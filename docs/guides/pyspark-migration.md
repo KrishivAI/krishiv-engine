@@ -79,9 +79,12 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Zstandard text files under the Spark 3.5 and 4.0 profiles](../concepts/known-differences.md#zstandard-text-files-under-the-spark-35-and-40-profiles) |
 | [A compressed text chunk that inflates past 128 MiB](../concepts/known-differences.md#a-compressed-text-chunk-that-inflates-past-128-mib) |
 | [UTF-16 and other character sets in CSV and JSON](../concepts/known-differences.md#utf-16-and-other-character-sets-in-csv-and-json) |
-| [A JSON field name with a lone surrogate under the 3.5 profile](../concepts/known-differences.md#a-json-field-name-with-a-lone-surrogate-under-the-35-profile) |
+| [A string that fails inside a nested value of a JSON record](../concepts/known-differences.md#a-string-that-fails-inside-a-nested-value-of-a-json-record) |
+| [JSON values in a string column](../concepts/known-differences.md#json-values-in-a-string-column) |
 | [`TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory](../concepts/known-differences.md#truncate-table--partition-of-a-partition-outside-the-tables-directory) |
-| [A malformed value of a Spark config key fails at `SET`](../concepts/known-differences.md#a-malformed-value-of-a-spark-config-key-fails-at-set) |
+| [A value of a Spark config key that Spark accepts and Krishiv refuses](../concepts/known-differences.md#a-value-of-a-spark-config-key-that-spark-accepts-and-krishiv-refuses) |
+| [Encryption keys in column names](../concepts/known-differences.md#encryption-keys-in-column-names) |
+| [Errors without Spark's position or class](../concepts/known-differences.md#errors-without-sparks-position-or-class) |
 | [JARs, archives and ORC](../concepts/known-differences.md#jars-archives-and-orc) |
 | [`DISTRIBUTE BY` under a `LIMIT`, and partition numbers](../concepts/known-differences.md#distribute-by-under-a-limit-and-partition-numbers) |
 | [`repartition(n)`, `coalesce(n)` and the files a write makes](../concepts/known-differences.md#repartitionn-coalescen-and-the-files-a-write-makes) |
@@ -100,6 +103,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [`PIVOT` cases Spark answers from undefined state are refused](../concepts/known-differences.md#pivot-cases-spark-answers-from-undefined-state-are-refused) |
 | [`spark.sql` with arguments or DataFrames over Spark Connect](../concepts/known-differences.md#sparksql-with-arguments-or-dataframes-over-spark-connect) |
 | [`createDataFrame` inputs in Python](../concepts/known-differences.md#createdataframe-inputs-in-python) |
+| [SQL functions over `TIME` with `spark.sql.timeType.enabled` off](../concepts/known-differences.md#sql-functions-over-time-with-sparksqltimetypeenabled-off) |
 | [`describe`, `summary`, `freqItems` and sampling in Python](../concepts/known-differences.md#describe-summary-freqitems-and-sampling-in-python) |
 | [Inferred join filters differ from Spark's](../concepts/known-differences.md#inferred-join-filters-differ-from-sparks) |
 | [A multi-table `INSERT` that fails while it runs keeps the clauses written before](../concepts/known-differences.md#a-multi-table-insert-that-fails-while-it-runs-keeps-the-clauses-written-before) |

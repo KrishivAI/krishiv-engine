@@ -13,7 +13,7 @@ assigned a default double summary value based on the mode: 0.0 for 'sum' mode, +
 'min' mode, -Infinity for 'max' mode, or 1.0 for 'alwaysone' mode. Users can set mode to 'sum',
 'min', 'max', or 'alwaysone' (defaults to 'sum').
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -44,7 +44,7 @@ tuple_intersection_theta_double(tupleSketch, thetaSketch, mode)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

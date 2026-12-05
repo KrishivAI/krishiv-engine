@@ -1233,6 +1233,29 @@ fn split_moves_bytes_into_a_new_reservation_of_the_consumer() {
     assert_eq!(q.reserved(), 0);
 }
 
+#[test]
+fn absorb_joins_a_reservation_of_the_same_consumer() {
+    let root = root(Some(1 << 20), 1);
+    let q = root.child("q", None);
+    let a = ConsumerHandle::register(Arc::clone(&q), "a", None);
+    let b = ConsumerHandle::register(Arc::clone(&q), "b", None);
+    let mut r = a.reservation();
+    r.try_grow(3_000).unwrap();
+    let mut other = a.reservation();
+    other.try_grow(5_000).unwrap();
+    let mut foreign = b.reservation();
+    foreign.try_grow(1_000).unwrap();
+    r.absorb(other).unwrap();
+    assert_eq!((r.size(), q.reserved()), (8_000, 9_000));
+    // Another consumer's reservation is refused: this one is unchanged,
+    // the refused one is dropped and released.
+    let e = r.absorb(foreign).unwrap_err();
+    assert!(matches!(e, MemoryError::UnknownConsumer { .. }), "{e:?}");
+    assert_eq!((r.size(), q.reserved()), (8_000, 8_000));
+    drop(r);
+    assert_eq!(q.reserved(), 0);
+}
+
 /// Bytes transferred to a spillable consumer are what the arbitrator sees:
 /// it asks that consumer to spill them (`min(spillable, used)`).
 #[tokio::test(start_paused = true)]

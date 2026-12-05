@@ -31,8 +31,8 @@ pub(crate) struct LexerFlags {
     pub allow_unquoted_field_names: bool,
     /// `allowUnquotedControlChars`.
     pub allow_unquoted_control_chars: bool,
-    /// `allowNonNumericNumbers` (Spark's default): the `NaN`, `Infinity`
-    /// and `INF` spellings, signed, as floating-point numbers.
+    /// `allowNonNumericNumbers` (Spark's default): the `NaN`, signed
+    /// `Infinity`, `+INF` and `-INF` spellings as floating-point numbers.
     pub allow_non_numeric_numbers: bool,
 }
 
@@ -397,7 +397,7 @@ impl<'a> Lexer<'a> {
         Ok(Token::Num(text, is_float))
     }
 
-    /// A non-numeric number (`NaN`, `Infinity` or `INF`, signed) at the
+    /// A non-numeric number (`NaN`, `Infinity`, `+INF` or `-INF`) at the
     /// cursor when the flag allows it: the token, or `None` when the
     /// cursor is not on one.
     fn non_numeric_if_allowed(&mut self) -> Result<Option<Token<'a>>, Error> {
@@ -408,20 +408,12 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// A non-numeric number (`NaN`, `Infinity` or `INF`, signed) at the
+    /// A non-numeric number (`NaN`, `Infinity`, `+INF` or `-INF`) at the
     /// cursor: the token, or `None` when the cursor is not on one. Longer
     /// spellings win (`+Infinity` before `+INF`), and the word must end
     /// there, as a literal's must.
     fn non_numeric(&mut self) -> Result<Option<Token<'a>>, Error> {
-        for word in [
-            "+Infinity",
-            "-Infinity",
-            "+INF",
-            "-INF",
-            "Infinity",
-            "NaN",
-            "INF",
-        ] {
+        for word in ["+Infinity", "-Infinity", "+INF", "-INF", "Infinity", "NaN"] {
             let end = self.pos.saturating_add(word.len());
             if self.bytes.get(self.pos..end) != Some(word.as_bytes()) {
                 continue;
@@ -644,7 +636,7 @@ fn skip_escape(bytes: &[u8], i: usize, quote: u8, flags: LexerFlags) -> Result<u
 pub(crate) fn non_numeric_value(raw: &str) -> Option<f64> {
     Some(match raw {
         "NaN" => f64::NAN,
-        "INF" | "+INF" | "Infinity" | "+Infinity" => f64::INFINITY,
+        "+INF" | "Infinity" | "+Infinity" => f64::INFINITY,
         "-INF" | "-Infinity" => f64::NEG_INFINITY,
         _ => return None,
     })

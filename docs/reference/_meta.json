@@ -2,6 +2,7 @@
   "index": "Reference",
   "sql": "SQL",
   "python": "Python",
+  "javascript": "JavaScript",
   "rust": "Rust",
   "config": "Configuration",
   "errors": "Error classes",

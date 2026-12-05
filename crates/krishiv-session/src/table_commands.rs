@@ -97,7 +97,7 @@ fn written_parts(name: &DdlName) -> Option<String> {
 
 /// `spark_catalog`.`ns`.`name`, as Spark prints a table.
 fn quoted(namespace: &str, name: &str) -> String {
-    format!("`spark_catalog`.`{namespace}`.`{name}`")
+    krishiv_common::names::quote_parts(&["spark_catalog", namespace, name].map(str::to_owned))
 }
 
 /// What a `DELETE`, `UPDATE` or `MERGE` asks of a table, for the checks that come before Spark finds
@@ -172,6 +172,9 @@ pub(crate) struct TableName {
     pub(crate) written: String,
     /// The name had no namespace part.
     pub(crate) bare: bool,
+    /// Written `session.view` or `system.session.view` and taken as that temporary view: it names
+    /// no permanent table, also once the view is gone (only the view was authorized).
+    pub(crate) session_view: bool,
 }
 
 impl TableName {
@@ -202,6 +205,7 @@ impl TableName {
             name,
             written: krishiv_common::names::quote_parts(parts),
             bare,
+            session_view: false,
         })
     }
 
@@ -233,6 +237,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<TableName, KrishivError> {
         let parts = crate::access::ddl_parts(name, env)?;
+        self.refuse_declared_table(&parts)?;
         TableName::resolve(&parts, &self.namespace_for(&parts, env)?, env)
     }
 
@@ -536,8 +541,8 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
         let cte_precedence = env.analysis.conf.cte_precedence;
-        if v.global && v.using.is_none() {
-            return self.create_global_temp_view(v, &env, ids).await;
+        if v.using.is_none() && (v.global || self.is_requalified_temp_view(v, &env)?) {
+            return self.create_named_temp_view(v, &env, ids).await;
         }
         let frozen_path = env.catalog.sql_path_snapshot();
         let frozen_namespace = env
@@ -588,6 +593,19 @@ impl Session {
                 .into());
             }
         }
+        // The view's `DEFAULT COLLATION`: its query analyses under it, and it is stored with the view.
+        let collation = match &v.collation {
+            Some(c) => krishiv_types::Collation::parse(
+                &c.parts
+                    .iter()
+                    .map(|p| p.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+            )?,
+            None => krishiv_types::Collation::UTF8_BINARY,
+        };
+        let mut env = env;
+        env.analysis.conf.default_collation = collation;
         let sql = original
             .get(query.span.start..query.span.end)
             .unwrap_or_default()
@@ -608,6 +626,7 @@ impl Session {
             &self.state.catalog,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
         ) {
             return Err(crate::view_session_refs::refusal(
                 &name.quoted(),
@@ -722,9 +741,11 @@ impl Session {
                 revision: 0,
                 author: self.state.principal.name.clone(),
                 kind: crate::store::ViewKind::Sql,
+                collation,
             }),
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
+            collation: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -745,48 +766,15 @@ impl Session {
             done?;
             return self.empty_frame().await;
         }
+        let parts = crate::access::ddl_parts(&d.name, &env)?;
+        if let Some(view) = self.session_view_target(&parts, &env)? {
+            self.state.catalog.drop_table(&view.name);
+            self.state.cache.forget_table(&view.name);
+            return self.empty_frame().await;
+        }
         let name = self.table_name(&d.name, &env)?;
         self.drop_stored_view(&name, d.if_exists)?;
         self.empty_frame().await
-    }
-
-    /// `CREATE [OR REPLACE] GLOBAL TEMPORARY VIEW name [(columns)] AS query`, kept in `global_temp`.
-    async fn create_global_temp_view(
-        &self,
-        v: &CreatePermanentView,
-        env: &QueryEnv,
-        ids: &[krishiv_sql::ast::Span],
-    ) -> Result<DataFrame, KrishivError> {
-        let parts = crate::access::ddl_parts(&v.name, env)?;
-        let (Some(query), [name]) = (&v.query, parts.as_slice()) else {
-            return Err(unsupported("qualified global temporary views"));
-        };
-        let columns = v
-            .columns
-            .iter()
-            .map(|c| match &c.name {
-                ColumnName::Ident(name) => Ok(ViewColumn {
-                    name: name.clone(),
-                    comment: c.comment.clone(),
-                    span: c.span,
-                }),
-                _ => Err(unsupported("IDENTIFIER() column names in views")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let view = CreateView {
-            or_replace: v.or_replace,
-            if_not_exists: v.if_not_exists,
-            name: Ident {
-                value: name.clone(),
-                quoted: false,
-                span: v.span,
-            },
-            columns,
-            collation: None,
-            query: query.clone(),
-            span: v.span,
-        };
-        self.create_temp_view(&view, true, ids, None).await
     }
 
     /// `CREATE TEMPORARY VIEW name (col type, ...) USING format [OPTIONS (...)]`: a read of the
@@ -799,7 +787,7 @@ impl Session {
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
         let parts = crate::access::ddl_parts(&v.name, env)?;
-        let [name] = parts.as_slice() else {
+        let Some(name) = self.own_temp_view_name(&parts) else {
             return Err(unsupported("qualified datasource temporary views"));
         };
         if crate::catalog::is_reserved_view_name(name) {
@@ -1169,6 +1157,12 @@ impl Session {
                 .await;
         }
         let mut changed = (*existing).clone();
+        let collation = existing
+            .view
+            .as_ref()
+            .map_or(krishiv_types::Collation::UTF8_BINARY, |v| v.collation);
+        let mut env = env;
+        env.analysis.conf.default_collation = collation;
         match &a.action {
             AlterViewAction::SetQuery {
                 query,
@@ -1190,6 +1184,7 @@ impl Session {
                     &self.state.catalog,
                     plan.root(),
                     env.analysis.conf.case_sensitive,
+                    self.session_qualifier(),
                 ) {
                     return Err(crate::view_session_refs::refusal(
                         &name.quoted(),
@@ -1248,6 +1243,8 @@ impl Session {
                         .view
                         .as_ref()
                         .map_or(crate::store::ViewKind::Sql, |v| v.kind.clone()),
+                    // `ALTER VIEW .. AS` keeps the view's default collation (design 3.2).
+                    collation,
                 });
             }
             AlterViewAction::SetSchemaBinding(binding) => {
@@ -1345,9 +1342,28 @@ impl Session {
                     // Spark alters the data schema: new columns go before the partition columns.
                     let at = changed.data_columns().count();
                     // Existing files have no such column: it reads as NULL.
+                    // A table `DEFAULT COLLATION` applies to the new string column too.
+                    let spec = match changed.collation.filter(|c| !c.is_utf8_binary()) {
+                        Some(c) => create::with_default_collation(
+                            &def.data_type,
+                            &krishiv_sql::ast::ObjectName {
+                                parts: vec![krishiv_sql::ast::Ident {
+                                    value: c.name(),
+                                    quoted: false,
+                                    span: Default::default(),
+                                }],
+                                span: Default::default(),
+                            },
+                        ),
+                        None => def.data_type.clone(),
+                    };
+                    // Spark checks the resolved type: a table default can collate a map key.
+                    crate::collation_defaults::refuse_collated_map_key(
+                        &spec.without_char_varchar().to_data_type()?,
+                    )?;
                     let column = StoreColumn::declared(
                         ident.value.clone(),
-                        &def.data_type,
+                        &spec,
                         None,
                         def.comment.clone(),
                     )?;
@@ -1514,6 +1530,7 @@ impl Session {
             name: table.name.clone(),
             written: String::new(),
             bare: false,
+            session_view: false,
         };
         match change {
             ColumnChange::Position => {
@@ -1700,67 +1717,6 @@ impl Session {
             .into());
         }
         Ok(to)
-    }
-
-    /// `ALTER TABLE old RENAME TO new`: a managed table's directory moves first, then the metadata; a failure in
-    /// between puts the directory back.
-    async fn rename_table(
-        &self,
-        table: &Arc<CatalogTable>,
-        to: &TableName,
-    ) -> Result<DataFrame, KrishivError> {
-        let to = &self.rename_target(table, to)?;
-        let store = &self.state.catalog.store;
-        let mut renamed = (**table).clone();
-        renamed.namespace.clone_from(&to.namespace);
-        renamed.name.clone_from(&to.name);
-        // The canonical directories moved (to, from), to move back on a failure.
-        let mut moved: Option<(PathBuf, PathBuf)> = None;
-        if table.managed {
-            let warehouse = self.warehouse_dir()?;
-            renamed.location = managed_location(&warehouse, &to.namespace, &to.name);
-            renamed.root = warehouse;
-            // Partitions inside the table's directory move with it.
-            for p in &mut renamed.layout.partitions {
-                if let Ok(rest) = p.location.strip_prefix(&table.location) {
-                    p.location = renamed.location.join(rest);
-                }
-            }
-            // Authorized before any file moves: the source must be deletable and the target creatable.
-            // Ordering: the files move first, on the canonical paths checked and verified after the move
-            // (`move_checked_dir`, which moves them back if a link was swapped in), then the catalog. If the
-            // catalog change fails the files move back. A move back that fails is the one state left where
-            // the catalog names an empty location: it is logged at error level with both paths and the
-            // statement fails with an internal error; the catalog is never pointed outside the checked paths.
-            let source = self.deletable_dir(table).await?;
-            self.allow_managed_location(&renamed.namespace, &renamed.name, &renamed.location);
-            let target = self
-                .authorize_path(&renamed.location, &[Privilege::Create], StatementClass::Ddl)
-                .await?;
-            let source = source.unwrap_or_else(|| table.location.clone());
-            self.move_checked_dir(&source, &target, StatementClass::Ddl)?;
-            moved = Some((target.path, source));
-        }
-        self.state
-            .cache
-            .invalidate_table(&format!("{}.{}", table.namespace, table.name));
-        // The entry read, swapped for the renamed one under one store lock: both names or neither,
-        // and no window where a reader finds neither or a restore replaces a newer object.
-        let failed = match store.rename_table_entry(table, renamed) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(internal(format!(
-                "{} was changed by another statement while this one ran; retry",
-                quoted(&table.namespace, &table.name)
-            ))),
-            Err(e) => Some(e),
-        };
-        if let Some(e) = failed {
-            if let Some((target, source)) = moved {
-                self.move_back(&target, &source)?;
-            }
-            return Err(e);
-        }
-        self.empty_frame().await
     }
 }
 
@@ -1960,6 +1916,7 @@ use options::options_of;
 mod tests;
 
 mod namespace_names;
+mod temp_view_names;
 pub(crate) use namespace_names::nested_namespace;
 mod owned_directory;
 pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
@@ -1972,6 +1929,7 @@ mod insert_parameters;
 mod writes;
 
 mod create;
+pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
 mod metric_view;

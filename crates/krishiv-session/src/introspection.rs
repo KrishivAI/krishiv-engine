@@ -127,7 +127,7 @@ pub(crate) fn keep(pattern: Option<&ShowPattern>, name: &str) -> bool {
 }
 
 /// `Fri Oct 30 03:13:32 UTC 2026`, as Spark prints a creation time.
-fn created_time(ms: i64) -> String {
+pub(crate) fn created_time(ms: i64) -> String {
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -211,19 +211,6 @@ fn shown_type(
         .get(&name.to_lowercase())
         .cloned()
         .unwrap_or_else(|| t.catalog_string())
-}
-
-/// A name as Spark's `quoteIfNeeded` writes it: bare when it is word characters
-/// and not all digits, else in backquotes.
-pub(crate) fn quote_if_needed(name: &str) -> String {
-    let plain = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !name.chars().all(|c| c.is_ascii_digit());
-    if plain {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
-    }
 }
 
 fn sql_literal(v: &str) -> String {
@@ -599,7 +586,7 @@ impl Session {
                 }
                 let columns = match namespace {
                     None => {
-                        let name = self.table_name(table, &env)?;
+                        let name = self.table_or_session_view(table, &env)?;
                         self.columns_of_relation(&name, Privilege::Browse, true)
                             .await?
                     }
@@ -757,6 +744,7 @@ impl Session {
                         &table,
                         self.view_binding_shown(),
                         self.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_2,
+                        self.state.profile.name_rule(),
                     )?)]],
                 )
                 .await
@@ -1076,6 +1064,15 @@ impl Session {
                 return Err(crate::table_commands::nested_namespace(&parts));
             }
         }
+        // `t IN session` names the temporary view `t` too.
+        if let ([qualifier], [written, _]) = (from.as_slice(), parts.as_slice())
+            && qualifier.eq_ignore_ascii_case(written)
+            && let Some(view) = self.session_view_target(&parts, env)?
+        {
+            return self
+                .columns_of_relation(&view, Privilege::Browse, true)
+                .await;
+        }
         let name = TableName::resolve(&parts, &self.namespace_for(&parts, env)?, env)?;
         let columns = self
             .columns_of_relation(&name, Privilege::Browse, true)
@@ -1099,7 +1096,7 @@ impl Session {
     /// The (name, type, comment) of the columns of a table, view or temporary view. A permanent
     /// view is checked for `privilege`: `Browse` for its schema, `Select` when the statement also
     /// shows statistics or partitions (ADR 0046 §4).
-    async fn columns_of_relation(
+    pub(crate) async fn columns_of_relation(
         &self,
         name: &TableName,
         privilege: Privilege,
@@ -1138,6 +1135,9 @@ impl Session {
                 .iter()
                 .map(|c| (c.name.clone(), c.data_type.clone(), None))
                 .collect());
+        }
+        if name.session_view {
+            return Err(name.not_found(self.search_path()));
         }
         let table = self.stored_relation_on(name, table_only).await?;
         if table.view.is_some() {
@@ -1226,14 +1226,15 @@ impl Session {
                         )
                         .await;
                 }
-                let name = self.table_name(table, &env)?;
+                let name = self.table_or_session_view(table, &env)?;
                 let privilege = if mode.is_some() || partition.is_some() {
                     Privilege::Select
                 } else {
                     Privilege::Browse
                 };
                 let columns = self.columns_of_relation(&name, privilege, false).await?;
-                let temp = self.temp_entry_of(&name, &env)
+                let temp = name.session_view
+                    || self.temp_entry_of(&name, &env)
                     || (!name.bare
                         && name
                             .namespace
@@ -1743,6 +1744,7 @@ fn create_statement(
     t: &CatalogTable,
     binding_enabled: bool,
     collate: bool,
+    rule: krishiv_common::names::NameRule,
 ) -> Result<String, KrishivError> {
     let column = |c: &crate::store::StoreColumn| -> Result<String, KrishivError> {
         // A `CHAR(n)` / `VARCHAR(n)` column prints its declared type (`CHAR(5)`); nested ones are refused like the
@@ -1751,11 +1753,15 @@ fn create_statement(
             Some(cv) if !cv.contains('<') => cv.to_uppercase(),
             _ => type_sql(&c.data_type)?,
         };
-        let mut out = format!("  {} {}", quote_if_needed(&c.name), shown);
+        let mut out = format!(
+            "  {} {}",
+            krishiv_common::names::quote_if_needed(&c.name, rule),
+            shown
+        );
         if !c.nullable {
             out.push_str(" NOT NULL");
         }
-        if collate && c.data_type == DataType::String {
+        if collate && c.data_type == DataType::String && !shown.contains(" COLLATE ") {
             out.push_str(" COLLATE UTF8_BINARY");
         }
         if let Some(default) = &c.default {
@@ -1772,14 +1778,24 @@ fn create_statement(
             .columns
             .iter()
             .map(|c| match &c.comment {
-                Some(m) => format!("  {} COMMENT {}", quote_if_needed(&c.name), sql_literal(m)),
-                None => format!("  {}", quote_if_needed(&c.name)),
+                Some(m) => format!(
+                    "  {} COMMENT {}",
+                    krishiv_common::names::quote_if_needed(&c.name, rule),
+                    sql_literal(m)
+                ),
+                None => format!(
+                    "  {}",
+                    krishiv_common::names::quote_if_needed(&c.name, rule)
+                ),
             })
             .collect::<Vec<_>>()
             .join(",\n");
         let mut out = format!("CREATE VIEW {}.{} (\n{cols})\n", t.namespace, t.name);
         if let Some(c) = &t.comment {
             out.push_str(&format!("COMMENT {}\n", sql_literal(c)));
+        }
+        if !view.collation.is_utf8_binary() {
+            out.push_str(&format!("DEFAULT COLLATION {}\n", view.collation.name()));
         }
         if !t.properties.is_empty() {
             let props = t
@@ -1808,6 +1824,9 @@ fn create_statement(
         "CREATE TABLE {name} (\n{cols})\nUSING {}\n",
         t.provider_written
     );
+    if let Some(c) = t.collation.filter(|c| !c.is_utf8_binary()) {
+        out.push_str(&format!("DEFAULT COLLATION {}\n", c.name()));
+    }
     let partitioning = |out: &mut String| {
         if t.is_partitioned() {
             out.push_str(&format!(
@@ -1815,7 +1834,7 @@ fn create_statement(
                 t.layout
                     .partition_columns
                     .iter()
-                    .map(|c| quote_if_needed(c))
+                    .map(|c| krishiv_common::names::quote_if_needed(c, rule))
                     .collect::<Vec<_>>()
                     .join(", ")
             ));

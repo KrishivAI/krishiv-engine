@@ -114,7 +114,7 @@ jobs:
         run: |
           js=true
           if [ "$EVENT" = "pull_request" ] && [ "$RUST" != "true" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(js/|\.github/workflows/ci\.yml$)'; then
+            | grep -qE '^(js/|docs/reference/javascript/|\.github/workflows/ci\.yml$)'; then
             js=false
           fi
           echo "js=$js" >> "$GITHUB_OUTPUT"
@@ -141,6 +141,7 @@ jobs:
       - name: Docs links and the generated migration guide
         run: |
           python3 tests/scripts/check_docs_links.py
+          python3 tests/scripts/check_commit_deny.py
           python3 tests/scripts/gen_migration_guide.py --check \
             || { echo "::error::docs/guides/pyspark-migration.md is stale: run tests/scripts/gen_migration_guide.py"; exit 1; }
       - name: markdownlint
@@ -230,6 +231,9 @@ jobs:
           npm ci
           npm run typecheck
           npm test
+          # docs/reference/javascript/ matches the types, and the documented examples run on the built package.
+          npm run docs:check
+          npm run examples
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
@@ -289,6 +293,13 @@ jobs:
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
+      # The interface parity matrix reads public-api.txt, js/src and the generated SQL pages: this
+      # fails when one of them changes format, which would silently empty a column.
+      - name: Parity matrix sources
+        run: python3 -I tests/scripts/gen_parity_matrix.py --check
+      # IE-12: every errorClass a surface raises is in a registry, and pinned SQLSTATEs match it.
+      - name: Error contract across surfaces
+        run: python3 -I tests/scripts/check_contracts.py
 
   fmt:
     needs: changes
@@ -587,6 +598,7 @@ jobs:
       - uses: $/.github/actions/setup-mold
       - run: cargo xtask layering
       - run: cargo xtask quarantine
+      - run: cargo xtask check-format-neutral
 
   # The generated Spark Connect types match the vendored protos (P2-T091a).
   # `tools/connect-protogen` is a workspace of its own (protox, prost-build),

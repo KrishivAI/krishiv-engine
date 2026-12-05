@@ -69,6 +69,7 @@ impl Session {
             view: None,
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
+            collation: table_collation(t)?,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -414,9 +415,13 @@ impl Session {
                     .unwrap_or_default()
                     .to_owned()
             });
+            let spec = match &t.collation {
+                Some(c) => with_default_collation(&def.data_type, c),
+                None => def.data_type.clone(),
+            };
             columns.push(StoreColumn::declared(
                 ident.value.clone(),
-                &def.data_type,
+                &spec,
                 default,
                 def.comment.clone(),
             )?);
@@ -441,6 +446,7 @@ impl Session {
             name: table.name.clone(),
             written: String::new(),
             bare: false,
+            session_view: false,
         };
         if mode == CreateMode::ErrorIfExists
             && self
@@ -530,6 +536,7 @@ impl Session {
             name: table.name.clone(),
             written: String::new(),
             bare: false,
+            session_view: false,
         };
         self.refuse_collated_namespace(&name)?;
         table.layout = crate::partitions::table_layout(
@@ -710,7 +717,7 @@ impl Session {
         let key =
             super::explicit_key(&table.options, |v: &String| Some(v.as_str())).map(str::to_owned);
         let dirs = self
-            .write_table_rows(&table, &df, write_mode, key.as_deref(), pre)
+            .write_table_rows(&table, &df, write_mode, key.as_deref(), None, pre)
             .await?;
         if let Some(owned) = owned {
             owned.keep();
@@ -835,6 +842,7 @@ impl Session {
             view: None,
             layout,
             column_stats: BTreeMap::new(),
+            collation: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -855,7 +863,7 @@ impl Session {
     /// `DROP TABLE [IF EXISTS] name [PURGE]`.
     pub(crate) async fn exec_drop_table(&self, d: &DropTable) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
-        let name = self.table_name(&d.name, &env)?;
+        let name = self.table_or_session_view(&d.name, &env)?;
         self.drop_named_table(&name, &env, d.if_exists).await?;
         self.empty_frame().await
     }
@@ -873,6 +881,11 @@ impl Session {
             // A temporary view shadows a table of the same bare name, and `DROP TABLE` drops it, as in Spark.
             self.state.catalog.drop_table(&name.name);
             self.state.cache.invalidate_table(&name.name);
+        } else if name.session_view {
+            // The view the statement named is gone since: as a missing one.
+            if !if_exists {
+                return Err(name.not_found(self.search_path()));
+            }
         } else if let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name) {
             if table
                 .view
@@ -1433,4 +1446,53 @@ pub(super) fn layout_of(
         ),
     )?;
     crate::partitions::table_layout(name, columns, partition_by, bucket, case_sensitive)
+}
+
+/// The table's `DEFAULT COLLATION`, parsed; `None` when it declares none.
+fn table_collation(t: &CreateTable) -> Result<Option<krishiv_types::Collation>, KrishivError> {
+    t.collation
+        .as_ref()
+        .map(|c| {
+            krishiv_types::Collation::parse(
+                &c.parts
+                    .iter()
+                    .map(|p| p.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+            )
+        })
+        .transpose()
+}
+
+/// `spec` with `collation` on every `STRING`, `CHAR` and `VARCHAR` (also inside arrays, maps and
+/// structs) that names none.
+pub(crate) fn with_default_collation(
+    spec: &krishiv_sql::ast::DataTypeSpec,
+    collation: &krishiv_sql::ast::ObjectName,
+) -> krishiv_sql::ast::DataTypeSpec {
+    use krishiv_sql::ast::DataTypeKind;
+    let mut out = spec.clone();
+    match &mut out.kind {
+        DataTypeKind::Primitive { name, .. }
+            if ["string", "char", "varchar", "character"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n))
+                && out.collation.is_none() =>
+        {
+            out.collation = Some(collation.clone());
+        }
+        DataTypeKind::Array(Some(e)) => **e = with_default_collation(e, collation),
+        DataTypeKind::Map(Some(kv)) => {
+            let (k, v) = &mut **kv;
+            *k = with_default_collation(k, collation);
+            *v = with_default_collation(v, collation);
+        }
+        DataTypeKind::Struct(Some(fields)) => {
+            for f in fields {
+                f.data_type = with_default_collation(&f.data_type, collation);
+            }
+        }
+        _ => {}
+    }
+    out
 }

@@ -38,6 +38,9 @@ pub struct ResolvedUdtf {
     /// The UDTF by name and registration version (a table kind: 300, 301,
     /// 302).
     pub udf: PythonUdfRef,
+    /// The name as it was registered: how Spark's analysis errors spell the function ([`PythonUdfRef::name`] is
+    /// the lower-case key).
+    pub registered_name: String,
     /// The declared result (a struct), or `None` when the UDTF has an
     /// `analyze` method that gives it per call.
     pub return_type: Option<DataType>,
