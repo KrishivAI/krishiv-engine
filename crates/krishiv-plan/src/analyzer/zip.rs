@@ -327,13 +327,14 @@ impl Resolver<'_> {
                 carriers
                     .entry(*id)
                     .or_default()
-                    .extend(outs.iter().map(|c| -> Arc<[Attr]> {
-                        c.iter().map(named).collect::<Vec<_>>().into()
+                    .extend(outs.iter().map(|c| super::resolve::Carrier {
+                        out: c.out.iter().map(named).collect::<Vec<_>>().into(),
+                        star_only: c.star_only,
                     }));
             }
         }
         if let Some(id) = o.plan_id {
-            carriers.insert(id, vec![shown]);
+            carriers.insert(id, vec![super::resolve::Carrier::own(shown)]);
         }
         res.carriers = Arc::new(carriers);
         // The result reads whatever either input reads from the enclosing query.

@@ -115,6 +115,26 @@ pub(super) enum Widen {
     },
 }
 
+/// The output of a relation that carries a `plan_id`, as an operator above it sees it.
+#[derive(Clone)]
+pub(super) struct Carrier {
+    pub(super) out: Arc<[Attr]>,
+    /// Behind a `Union` (Spark 4.0 on): `df["*"]` still expands it, since Spark's star lookup
+    /// descends through every child (`ColumnResolutionHelper`, v4.2.0 l. 712-724), but `df["c"]`
+    /// does not, since its column lookup stops at the `Union` (l. 630-635).
+    pub(super) star_only: bool,
+}
+
+impl Carrier {
+    /// The output of the relation itself.
+    pub(super) fn own(out: Arc<[Attr]>) -> Self {
+        Self {
+            out,
+            star_only: false,
+        }
+    }
+}
+
 /// A resolved relation and its output scope.
 #[derive(Clone)]
 pub(super) struct Rel {
@@ -125,7 +145,7 @@ pub(super) struct Rel {
     /// The outermost query level the subtree references, if any.
     pub(super) outer: Option<usize>,
     /// The outputs of the relations carrying each `plan_id` below.
-    pub(super) carriers: Arc<BTreeMap<PlanId, Vec<Arc<[Attr]>>>>,
+    pub(super) carriers: Arc<BTreeMap<PlanId, Vec<Carrier>>>,
     pub(super) agg: Option<Arc<AggInfo>>,
     /// Where dropped columns come back from, if anywhere.
     pub(super) widen: Option<Arc<Widen>>,
@@ -479,7 +499,7 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
 /// `r` also carrying its own output under `id`, when the relation it stands for had a `plan_id`.
 fn carrying(mut r: Rel, id: Option<PlanId>) -> Rel {
     if let Some(id) = id {
-        Arc::make_mut(&mut r.carriers).insert(id, vec![Arc::clone(&r.out)]);
+        Arc::make_mut(&mut r.carriers).insert(id, vec![Carrier::own(Arc::clone(&r.out))]);
     }
     r
 }
@@ -804,7 +824,7 @@ impl Resolver<'_> {
         let mut carriers = match kids {
             [k] => Arc::clone(&k.carriers),
             _ => {
-                let mut m: BTreeMap<PlanId, Vec<Arc<[Attr]>>> = BTreeMap::new();
+                let mut m: BTreeMap<PlanId, Vec<Carrier>> = BTreeMap::new();
                 for k in kids {
                     for (id, v) in k.carriers.iter() {
                         m.entry(*id).or_default().extend(v.iter().cloned());
@@ -814,7 +834,7 @@ impl Resolver<'_> {
             }
         };
         if let Some(id) = id {
-            Arc::make_mut(&mut carriers).insert(id, vec![Arc::clone(&out)]);
+            Arc::make_mut(&mut carriers).insert(id, vec![Carrier::own(Arc::clone(&out))]);
         }
         Rel {
             plan,

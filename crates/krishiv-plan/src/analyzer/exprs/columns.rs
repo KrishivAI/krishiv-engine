@@ -684,7 +684,7 @@ impl Resolver<'_> {
         // Only the operator's own subtree: Spark 4.2 does not resolve a
         // DataFrame reference against an enclosing query (golden case
         // `outer`).
-        let mut hits = pick(carriers(cx, id), cx.scope);
+        let mut hits = pick(carriers(cx, id, false), cx.scope);
         if hits.is_empty() {
             // A key a `USING` join merged away (`right["id"]` after
             // `left.join(right, "id")`) is hidden, not gone: Spark resolves
@@ -695,7 +695,7 @@ impl Resolver<'_> {
                 .iter()
                 .flat_map(|r| r.hidden.iter().cloned())
                 .collect();
-            hits = pick(carriers(cx, id), &hidden);
+            hits = pick(carriers(cx, id, false), &hidden);
         }
         match hits.len() {
             1 => Ok(hits.remove(0)),

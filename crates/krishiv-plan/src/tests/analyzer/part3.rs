@@ -572,12 +572,12 @@ fn legacy_cte_inlining_prefers_outer_definitions() {
     let nested = with(
         "t",
         LogicalPlan::table(["v"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
     let outer = with(
         "t2",
         nested,
-        LogicalPlan::table(["t2"]).project(vec![star()]),
+        LogicalPlan::table(["t2"]).project(vec![star_of(None)]),
     );
     let outer = with("t", LogicalPlan::table(["u"]), outer);
     let gone = eliminate(&Arc::new(outer), policy()).unwrap();
@@ -587,12 +587,12 @@ fn legacy_cte_inlining_prefers_outer_definitions() {
     let nested = with(
         "t3",
         LogicalPlan::table(["t1"]),
-        LogicalPlan::table(["t3"]).project(vec![star()]),
+        LogicalPlan::table(["t3"]).project(vec![star_of(None)]),
     );
     let outer = with(
         "t2",
         nested,
-        LogicalPlan::table(["t2"]).project(vec![star()]),
+        LogicalPlan::table(["t2"]).project(vec![star_of(None)]),
     );
     let outer = with("t1", LogicalPlan::table(["u"]), outer);
     let gone = eliminate(&Arc::new(outer), policy()).unwrap();
@@ -623,7 +623,7 @@ fn legacy_cte_self_reference_reads_the_outer_name_or_the_table() {
     let alone = with(
         "t",
         LogicalPlan::table(["t"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
     let gone = eliminate(&Arc::new(alone), policy).unwrap();
     assert_eq!(single_reads(&gone), ["t"]);
@@ -632,9 +632,13 @@ fn legacy_cte_self_reference_reads_the_outer_name_or_the_table() {
     let inner = with(
         "t",
         LogicalPlan::table(["t"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
-    let outer = with("t", LogicalPlan::table(["u"]), inner.project(vec![star()]));
+    let outer = with(
+        "t",
+        LogicalPlan::table(["u"]),
+        inner.project(vec![star_of(None)]),
+    );
     let gone = eliminate(&Arc::new(outer), policy).unwrap();
     assert_eq!(single_reads(&gone), ["u"]);
 }
@@ -700,7 +704,7 @@ fn exception_conflict_check_is_linear_on_shared_plans() {
 fn legacy_analysis_keeps_the_input_key_of_the_callers_plan() {
     use crate::analyzer::CtePrecedencePolicy;
     let plan = LogicalPlan::new(PlanNode::WithCte {
-        input: Arc::new(LogicalPlan::table(["t"]).project(vec![star()])),
+        input: Arc::new(LogicalPlan::table(["t"]).project(vec![star_of(None)])),
         ctes: vec![Cte {
             name: "t".to_owned(),
             plan: Arc::new(LogicalPlan::table(["u"])),
@@ -736,12 +740,12 @@ fn exception_cte_conflicts_follow_spark() {
     let nested = with(
         "t",
         LogicalPlan::table(["u"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
     let outer = with(
         "t2",
         nested,
-        LogicalPlan::table(["t2"]).project(vec![star()]),
+        LogicalPlan::table(["t2"]).project(vec![star_of(None)]),
     );
     let outer = with("t", LogicalPlan::table(["u"]), outer);
     let err = run(outer, &exc).unwrap_err();
@@ -760,12 +764,12 @@ fn exception_cte_conflicts_follow_spark() {
     let nested = with(
         "t",
         LogicalPlan::table(["u"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
     let outer = with(
         "t2",
         nested,
-        LogicalPlan::table(["t2"]).project(vec![star()]),
+        LogicalPlan::table(["t2"]).project(vec![star_of(None)]),
     );
     let outer = with("t", LogicalPlan::table(["u"]), outer);
     assert_eq!(class(&run(outer, &ctx())), "OK");
@@ -774,7 +778,7 @@ fn exception_cte_conflicts_follow_spark() {
     let inner = with(
         "t",
         LogicalPlan::table(["u"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
     let outer = with("t", LogicalPlan::table(["t"]), inner);
     assert_eq!(class(&run(outer, &exc)), "OK");
@@ -783,9 +787,13 @@ fn exception_cte_conflicts_follow_spark() {
     let inner = with(
         "aBc",
         LogicalPlan::table(["u"]),
-        LogicalPlan::table(["aBC"]).project(vec![star()]),
+        LogicalPlan::table(["aBC"]).project(vec![star_of(None)]),
     );
-    let mid = with("t", inner, LogicalPlan::table(["t"]).project(vec![star()]));
+    let mid = with(
+        "t",
+        inner,
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
+    );
     let outer = with("abc", LogicalPlan::table(["t"]), mid);
     let err = run(outer, &exc).unwrap_err();
     assert_eq!(
@@ -1209,8 +1217,71 @@ fn dataframe_reference_below_a_union_does_not_resolve() {
                 "{by_name} {below}"
             );
         }
-        let own = run(union(by_name).project(vec![col("a", 3)]), &ctx);
-        assert!(own.is_ok(), "{by_name}: {}", class(&own));
+        // The union's own reference resolves to the union's column: the same output (name, type,
+        // attribute id) as the bare name `a` over the union.
+        let own = run(union(by_name).project(vec![col("a", 3)]), &ctx).unwrap();
+        let bare = run(
+            union(by_name).project(vec![Expr::new(ExprNode::Column(ColumnRef::new(vec![
+                "a".to_owned(),
+            ])))]),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(own.output.len(), 1, "{by_name}");
+        assert_eq!(own.output[0].name, "a", "{by_name}");
+        assert_eq!(own.output, bare.output, "{by_name}");
+        assert_eq!(
+            own.plan.root().to_string(),
+            bare.plan.root().to_string(),
+            "{by_name}"
+        );
+    }
+}
+
+/// `df["*"]` with a plan id, or a bare `*`.
+fn star_of(id: Option<i64>) -> Expr {
+    Expr::new(ExprNode::Star(Star {
+        regex: None,
+        replace: Vec::new(),
+        position: None,
+        qualifier: Vec::new(),
+        except: Vec::new(),
+        plan_id: id.map(PlanId),
+    }))
+}
+
+/// A star still descends below a `Union` from Spark 4.0, though a column reference does not
+/// (`ColumnResolutionHelper`, v4.2.0 l. 712-724 against l. 630-635). Spark 4.0.5 and 4.2.1 Connect
+/// runs, `a = spark.range(1)`, `b = spark.range(1, 2)`: `a.union(b).select(a["*"])` is
+/// `['id'] [0, 1]` (the first input's columns are the union's), `select(b["*"])` is
+/// `CANNOT_RESOLVE_DATAFRAME_COLUMN`, and `u.select(u["*"])` is `['id'] [0, 1]`.
+#[test]
+fn dataframe_star_below_a_union_expands_the_first_input() {
+    let ctx = ctx();
+    let union = |by_name| {
+        with_id(
+            LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::new(df("t", 1)), Arc::new(df("t", 2))],
+                by_name,
+                allow_missing_columns: false,
+            }),
+            3,
+        )
+    };
+    for by_name in [false, true] {
+        let all = run(union(by_name).project(vec![star_of(None)]), &ctx).unwrap();
+        let names = |a: &AnalyzedPlan| a.output.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&all), ["a", "b", "c"], "{by_name}");
+        for id in [1, 3] {
+            let r = run(union(by_name).project(vec![star_of(Some(id))]), &ctx).unwrap();
+            assert_eq!(r.output, all.output, "{by_name} {id}");
+        }
+        let second = run(union(by_name).project(vec![star_of(Some(2))]), &ctx);
+        assert_eq!(
+            class(&second),
+            "CANNOT_RESOLVE_DATAFRAME_COLUMN",
+            "{by_name}"
+        );
     }
 }
 

@@ -391,10 +391,32 @@ impl Resolver<'_> {
     ) -> Result<Vec<Attr>, AnalysisError> {
         let cs = self.ctx.conf.case_sensitive;
         let out: Vec<Attr> = match s.plan_id {
-            Some(id) => carriers(cx, id)
-                .into_iter()
-                .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
-                .collect(),
+            Some(id) => {
+                let found = carriers(cx, id, true);
+                let kept: Vec<Attr> = found
+                    .iter()
+                    .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
+                    .cloned()
+                    .collect();
+                // The DataFrame's columns exist below but none reaches the operator: Spark 4.0 on
+                // refuses the star (4.0.5 and 4.2.1 Connect runs: `a.union(b).select(b["*"])`).
+                if kept.is_empty()
+                    && !found.is_empty()
+                    && self.ctx.profile >= crate::analyzer::SparkProfile::V4_0
+                {
+                    let origin = match origin.plan_id {
+                        Some(_) => origin,
+                        None => origin.with_plan_id(id),
+                    };
+                    return Err(AnalysisError::new(
+                        krishiv_common::error::CannotResolveDataframeColumn {
+                            name: "\"unresolveddataframestar()\"".to_owned(),
+                        },
+                        origin,
+                    ));
+                }
+                kept
+            }
             None => cx
                 .scope
                 .iter()

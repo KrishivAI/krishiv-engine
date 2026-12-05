@@ -310,7 +310,10 @@ impl Resolver<'_> {
             .map(|(id, outs)| {
                 let outs = outs
                     .iter()
-                    .map(|o| o.iter().map(sh).collect::<Vec<_>>().into())
+                    .map(|o| super::resolve::Carrier {
+                        out: o.out.iter().map(sh).collect::<Vec<_>>().into(),
+                        star_only: o.star_only,
+                    })
                     .collect();
                 (*id, outs)
             })
