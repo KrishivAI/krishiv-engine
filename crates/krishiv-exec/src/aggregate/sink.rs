@@ -1682,7 +1682,7 @@ impl Sink for HashAggregate {
             // Committed runs' held rows go first (design §4): they are
             // finished output, while pending runs and the table still grow.
             let pre = match global(&l.global)?.finished.as_ref() {
-                Some(f) => match Arc::clone(f).spill_first(target).await? {
+                Some(f) => match Arc::clone(f).spill_first().await? {
                     Some(freed) => freed,
                     // Another write of them just ended. Retry first only when
                     // the pool now grants the target: `reserve_with` asks a
@@ -1690,7 +1690,11 @@ impl Sink for HashAggregate {
                     // write that freed too little (few held rows, or the
                     // writer's retry took them) leaves this driver's runs and
                     // table to spill now. The probe goes to the pool, not to
-                    // the consumer's credit, as the retry does.
+                    // the consumer's credit, as the retry does. The probe
+                    // moves the pool's peak, and for an instant another
+                    // driver's `try_grow` may be refused (it then arbitrates,
+                    // never fails); where it succeeds the retry takes the same
+                    // bytes next, so the peak is reached anyway.
                     None => {
                         let c = ctx.consumer().consumer();
                         if c.pool().try_reserve(c.id(), target).is_ok() {
@@ -1707,13 +1711,18 @@ impl Sink for HashAggregate {
             if pre > 0 && pre >= target {
                 return Ok(pre);
             }
-            // The pending runs' states join the table. What the move frees: the run table's bytes less what the
-            // table's reservation grew by (all of them when the table
-            // took them over, counted below as the table's).
+            // The pending runs' states join the table. What the move frees:
+            // the run table's bytes less what the table's reservation grew
+            // by, signed. When the table took them over, they are counted
+            // below as the table's; when it grew by more (a fresh
+            // reservation taking its headroom with the move), the excess is
+            // taken off what the table's spill frees.
             let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
             let before = l.reservation.size();
             self.spill_runs(l)?;
-            let pre = pre + runs.saturating_sub(l.reservation.size().saturating_sub(before));
+            let growth = l.reservation.size().saturating_sub(before);
+            let pre = pre + runs.saturating_sub(growth);
+            let owed = growth.saturating_sub(runs);
             let g = global(&l.global)?;
             let mut combined = {
                 let mut inner = lock(&g.inner);
@@ -1743,7 +1752,7 @@ impl Sink for HashAggregate {
             let mut held = own
                 .as_ref()
                 .map(|_| std::mem::replace(&mut l.reservation, s.consumer.reservation()));
-            let freed_own = held.as_ref().map_or(0, Reservation::size);
+            let freed_own = held.as_ref().map_or(0, |h| h.size().saturating_sub(owed));
             let own_partition = l.partition;
             // The table spilled is part of this driver's map-task report.
             let mut report = l.exchange.as_ref().map(|_| ExchangeStats::new(PARTS));

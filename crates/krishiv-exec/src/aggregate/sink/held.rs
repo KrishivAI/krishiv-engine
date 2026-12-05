@@ -120,8 +120,9 @@ impl HashAggregate {
     /// Whether the driver's self-spill would free the `missing` bytes a
     /// slice was refused: a spilling aggregate whose table and combined
     /// tables (what that spill writes, as the refusal published them on
-    /// its signal) hold at least that much spills rather than applies smaller slices. A
-    /// table a spill would not shrink (a global aggregate's one group) slices.
+    /// its signal) hold at least that much spills rather than applies
+    /// smaller slices. A table a spill would not shrink (a global
+    /// aggregate's one group) slices.
     pub(super) fn spill_makes_room(&self, l: &Local, missing: usize) -> bool {
         let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
         if self.core.spec.spill.is_none() || (l.table.not_worth_spilling() && runs == 0) {

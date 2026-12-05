@@ -892,38 +892,46 @@ impl Finished {
     /// them was already running and this one waited for it to end (its
     /// bytes are back in the pool, so the driver retries its reservation
     /// before it moves pending runs or writes its table).
-    pub(super) async fn spill_first(self: Arc<Self>, target: usize) -> Result<Option<usize>> {
+    pub(super) async fn spill_first(self: Arc<Self>) -> Result<Option<usize>> {
         let mut waited = false;
         loop {
             let changed = self.changed.listen();
-            if !lock(&self.state).writing {
-                break;
+            if lock(&self.state).writing {
+                waited = true;
+                changed.await;
+                continue;
+            }
+            if waited {
+                self.sorted.waited.fetch_add(1, AtomicOrdering::Relaxed);
+                return Ok(None);
+            }
+            // The hook's spill on another worker may start a write between
+            // the check above and `write_held`'s lock: that answer is
+            // "busy", not "nothing held", so this driver waits for the
+            // write as above instead of spilling its runs and table.
+            if let Some(freed) = Arc::clone(&self).write_held().await? {
+                return Ok(Some(freed));
             }
             waited = true;
-            changed.await;
         }
-        if waited {
-            self.sorted.waited.fetch_add(1, AtomicOrdering::Relaxed);
-            return Ok(None);
-        }
-        self.spill_unread(target).await.map(Some)
     }
-}
 
-impl SpillUnread for Finished {
-    fn spill_unread(self: Arc<Self>, _target: usize) -> BoxFuture<'static, Result<usize>> {
+    /// Writes every held batch: the bytes freed (0 when none are held or
+    /// the pool refused the write's scratch), or `None` when another write
+    /// of them was already running.
+    fn write_held(self: Arc<Self>) -> BoxFuture<'static, Result<Option<usize>>> {
         Box::pin(async move {
-            let Some(s) = self.spiller.clone() else {
-                return Ok(0);
-            };
-            let batches = {
+            let (s, batches) = {
                 let mut st = lock(&self.state);
-                if st.writing || st.batches.is_empty() {
-                    return Ok(0);
+                if st.writing {
+                    return Ok(None);
                 }
+                let Some(s) = self.spiller.clone().filter(|_| !st.batches.is_empty()) else {
+                    return Ok(Some(0));
+                };
                 st.writing = true;
                 self.hook.set_spillable_bytes(0);
-                std::mem::take(&mut st.batches)
+                (s, std::mem::take(&mut st.batches))
             };
             let writing = Writing(&self);
             let guard = s.query.blocking_started();
@@ -975,8 +983,14 @@ impl SpillUnread for Finished {
                 }
             };
             drop(writing);
-            out
+            out.map(Some)
         })
+    }
+}
+
+impl SpillUnread for Finished {
+    fn spill_unread(self: Arc<Self>, _target: usize) -> BoxFuture<'static, Result<usize>> {
+        Box::pin(async move { Ok(self.write_held().await?.unwrap_or(0)) })
     }
 }
 
@@ -988,5 +1002,61 @@ impl HashAggregate {
             a.sorted = Some(Arc::new(sorted));
         }
         agg
+    }
+}
+
+#[cfg(all(test, not(loom)))]
+#[expect(
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    reason = "test-only runtime plumbing via #[tokio::test] and test assertions; never runs on a compute worker"
+)]
+mod held_tests {
+    use std::sync::Arc;
+
+    use krishiv_memory::{MemoryConfig, MemoryPool as _, SpillOwner, TreePool};
+
+    use super::{Finished, SortedBounds, SortedRuns, Writing, lock};
+    use crate::{
+        ExecConfig, OperatorId, QueryContext, QueryId, TaskContext, TokioExecutor, WorkloadClass,
+    };
+
+    fn finished() -> (Arc<TreePool>, Arc<SortedRuns>, Arc<Finished>) {
+        let root = TreePool::new(&MemoryConfig::default());
+        let q = QueryContext::new(
+            QueryId(1),
+            WorkloadClass::Batch,
+            ExecConfig::default(),
+            root.child("q", None),
+        );
+        let ctx = TaskContext::new(
+            q,
+            TokioExecutor::deterministic(1).unwrap(),
+            SpillOwner::new(),
+            OperatorId(1),
+            "agg",
+        );
+        let sorted = Arc::new(SortedRuns::new(Arc::new(SortedBounds::new()), 0));
+        let f = Finished::register(&ctx, &sorted, |_| None);
+        (root, sorted, f)
+    }
+
+    /// Nothing held is `Some(0)`; a write already running is `None` (busy),
+    /// and the driver's `spill_first` waits for it to end, then answers
+    /// `None` so its reservation is retried before anything else spills.
+    #[tokio::test]
+    async fn a_running_write_is_busy_not_empty() {
+        let (_root, sorted, f) = finished();
+        assert_eq!(Arc::clone(&f).write_held().await.unwrap(), Some(0));
+        assert_eq!(Arc::clone(&f).spill_first().await.unwrap(), Some(0));
+        assert_eq!(sorted.waited(), 0);
+        lock(&f.state).writing = true;
+        assert_eq!(Arc::clone(&f).write_held().await.unwrap(), None);
+        let first = tokio::spawn(Arc::clone(&f).spill_first());
+        tokio::task::yield_now().await;
+        assert!(!first.is_finished(), "waits while the write runs");
+        drop(Writing(&f));
+        assert_eq!(first.await.unwrap().unwrap(), None);
+        assert_eq!(sorted.waited(), 1);
     }
 }
