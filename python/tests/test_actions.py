@@ -466,14 +466,14 @@ def test_a_result_without_columns_keeps_its_rows(df: DataFrame, capsys: pytest.C
     assert empty.collect() == [Row(), Row(), Row()]  # one empty Row per row, as PySpark
     assert empty.head() == Row()
     assert repr(empty.head()) == "Row()"  # Spark 4.3.0; a hand-made `Row()` prints `<Row()>`
-    assert shown(empty, capsys) == "++\n||\n++\n||\n||\n||\n++\n"
+    assert shown(empty, capsys) == "++\n||\n++\n||\n||\n||\n++\n\n"
     assert empty.count() == 3
 
 
 def test_show_bounds_follow_spark(df: DataFrame, capsys: pytest.CaptureFixture[str]) -> None:
     one = df.select("id")
     assert shown(one, capsys, -5) == "+---+\n| id|\n+---+\n+---+\nonly showing top 0 rows\n"
-    assert shown(one.orderBy("id"), capsys, 2**31 - 1).count("\n") == 7  # no overflow of n + 1
+    assert shown(one.orderBy("id"), capsys, 2**31 - 1).count("\n") == 8  # no overflow of n + 1
 
 
 def test_timestamps_follow_the_time_zones(spark: SparkSession, capsys: pytest.CaptureFixture[str]) -> None:
