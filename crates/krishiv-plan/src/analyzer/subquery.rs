@@ -81,6 +81,7 @@ pub(super) fn rewrite(
     functions: &dyn FunctionRegistry,
     profile: SparkProfile,
     conf: &ResolutionConf,
+    folded_limits: &[Arc<Expr>],
 ) -> R<Arc<LogicalPlan>> {
     if !has_subquery(Node::Plan(root)) && !has_outer(Node::Plan(root)) {
         return Ok(Arc::clone(root));
@@ -88,6 +89,10 @@ pub(super) fn rewrite(
     let mut r = Rewriter {
         next_id: *next_id,
         ctes: split::cte_definitions(root),
+        folded_limits: folded_limits
+            .iter()
+            .map(|e| Arc::as_ptr(e) as usize)
+            .collect(),
         done: HashMap::new(),
         correlated: HashMap::new(),
         depth: 0,
@@ -117,6 +122,9 @@ pub(super) struct Rewriter {
     /// The `WITH` definitions of the plan, by the ids a reference names
     /// (a subquery's row bound reads a reference's definition).
     ctes: HashMap<Vec<crate::AttrId>, Arc<LogicalPlan>>,
+    /// The addresses of the `LIMIT`/`OFFSET` literals the resolver folded from
+    /// other expressions (`Resolver::folded_limits`, alive for this pass).
+    folded_limits: std::collections::HashSet<usize>,
     /// Each relation rewritten, by address (the original kept alive), so a
     /// relation shared by several parents or subqueries is rewritten once.
     done: HashMap<usize, (Arc<LogicalPlan>, Arc<LogicalPlan>)>,

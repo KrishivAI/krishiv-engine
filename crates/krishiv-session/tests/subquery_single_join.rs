@@ -157,7 +157,8 @@ fn spark_3_5_runs_a_subquery_of_at_most_one_row() -> R {
 
 /// Spark 3.5's `maxRows` beyond one-row sources (Spark 3.5.7 runs, the
 /// `#1168` Fable review follow-up 2): a grouped aggregate, `DISTINCT`, a
-/// sample, a window, a join, `INTERSECT`, `EXCEPT` and `OFFSET` keep their
+/// sample, a window, a join (a full outer one is bounded below by the sum of its
+/// inputs, so one row each is two), `INTERSECT`, `EXCEPT` and `OFFSET` keep their
 /// inputs' bound, grouping sets multiply it, and a literal `LIMIT` is its
 /// limit whatever its input (so `LIMIT 5` over one row is refused first as
 /// not aggregated).
@@ -175,6 +176,8 @@ fn spark_3_5_bounds_rows_as_its_max_rows_does() -> R {
         "(select a from values (1) v(a) join values (1) w(b) on a = b where a = c1)",
         "(select a from values (1) v(a) left semi join values (1), (2) w(b) on a = b where a = c1)",
         "(select a from values (1) v(a) left join values (1) w(b) on a = b where a = c1)",
+        "(select a from values (1) v(a) right join values (1) w(b) on a = b where a = c1)",
+        "(select a from values (1) v(a) left anti join values (2) w(b) on a = b where a = c1)",
         "(select a from (select 1 a intersect select a from values (1), (2) v(a)) where a = c1)",
         "(select a from (select 1 a except select 2) where a = c1)",
         "(select a from (select a, row_number() over (order by a) r from values (1) v(a)) where a = c1)",
@@ -190,6 +193,11 @@ fn spark_3_5_bounds_rows_as_its_max_rows_does() -> R {
         "(select a from values (1) v(a) where a = c1 limit 5)",
         "(select a from (select a from values (1) v(a) group by rollup(a)) where a = c1)",
         "(select a from values (1) v(a) cross join values (1), (2) w(b) where a = c1)",
+        "(select a from values (1) v(a) full join values (1) w(b) on a = b where a = c1)",
+        "(select a from (select a from values (1) v(a) group by cube(a)) where a = c1)",
+        // A limit or offset that is no literal has no bound (Spark's `IntegerLiteral` match).
+        "(select a from (select a from values (1), (2) v(a) limit 1 + 0) where a = c1)",
+        "(select a from (select a from values (1), (2) v(a) offset 0 + 1) where a = c1)",
         "(select a from (select a from values (1), (2) v(a) except select 2) where a = c1)",
     ];
     for sub in refused {

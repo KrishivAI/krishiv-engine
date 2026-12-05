@@ -557,7 +557,17 @@ impl Rewriter {
 /// bound, an `EXCEPT` the left one, a join as Spark bounds it, a `WITH`
 /// reference its definition (from `ctes`), through the operators that never
 /// add rows (`DISTINCT`, a sample without replacement, a window).
-fn max_rows(p: &LogicalPlan, ctes: &HashMap<Vec<AttrId>, Arc<LogicalPlan>>) -> Option<u128> {
+fn max_rows(p: &LogicalPlan, r: &Rewriter) -> Option<u128> {
+    // A literal the resolver folded from another expression is no
+    // `IntegerLiteral` to Spark 3.5 (its analysis folds nothing).
+    let literal = |e: &Arc<Expr>| match &e.node {
+        ExprNode::Literal(Literal::Integer(n))
+            if !r.folded_limits.contains(&(Arc::as_ptr(e) as usize)) =>
+        {
+            Some(*n)
+        }
+        _ => None,
+    };
     match &p.node {
         PlanNode::OneRowRelation => Some(1),
         PlanNode::InlineTable { rows, .. } => u128::try_from(rows.len()).ok(),
@@ -580,38 +590,30 @@ fn max_rows(p: &LogicalPlan, ctes: &HashMap<Vec<AttrId>, Arc<LogicalPlan>>) -> O
                 Grouping::Cube(keys) => 1_u128.checked_shl(u32::try_from(keys.len()).ok()?),
                 Grouping::GroupingSets { sets, .. } => u128::try_from(sets.len()).ok(),
             };
-            expand_bound(max_rows(input, ctes)?, sets?)
+            expand_bound(max_rows(input, r)?, sets?)
         }
         PlanNode::Expand {
             input, projections, ..
-        } => expand_bound(
-            max_rows(input, ctes)?,
-            u128::try_from(projections.len()).ok()?,
-        ),
-        PlanNode::Limit { limit, .. } => match &limit.node {
-            ExprNode::Literal(Literal::Integer(n)) => u128::try_from(*n).ok(),
-            _ => None,
-        },
-        PlanNode::Offset { input, offset } => match &offset.node {
-            ExprNode::Literal(Literal::Integer(n)) => {
-                let below = max_rows(input, ctes)?;
-                Some(u128::try_from(*n).map_or(below, |n| below.saturating_sub(n)))
-            }
-            _ => None,
-        },
+        } => expand_bound(max_rows(input, r)?, u128::try_from(projections.len()).ok()?),
+        PlanNode::Limit { limit, .. } => u128::try_from(literal(limit)?).ok(),
+        PlanNode::Offset { input, offset } => {
+            let n = literal(offset)?;
+            let below = max_rows(input, r)?;
+            Some(u128::try_from(n).map_or(below, |n| below.saturating_sub(n)))
+        }
         PlanNode::Union { inputs, .. } => inputs
             .iter()
-            .try_fold(0_u128, |n, i| n.checked_add(max_rows(i, ctes)?)),
+            .try_fold(0_u128, |n, i| n.checked_add(max_rows(i, r)?)),
         PlanNode::SetOp {
             left, right, op, ..
         } => match op {
-            SetOperation::Intersect => Some(max_rows(left, ctes)?.min(max_rows(right, ctes)?)),
-            SetOperation::Except => max_rows(left, ctes),
+            SetOperation::Intersect => Some(max_rows(left, r)?.min(max_rows(right, r)?)),
+            SetOperation::Except => max_rows(left, r),
         },
         PlanNode::Join {
             left, right, kind, ..
-        } => join_max_rows(kind, max_rows(left, ctes), max_rows(right, ctes)),
-        PlanNode::CteRef(r) => max_rows(ctes.get(&r.source)?, ctes),
+        } => join_max_rows(kind, max_rows(left, r), max_rows(right, r)),
+        PlanNode::CteRef(c) => max_rows(r.ctes.get(&c.source)?, r),
         PlanNode::Project { input, .. }
         | PlanNode::SubqueryAlias { input, .. }
         | PlanNode::Filter { input, .. }
@@ -621,7 +623,7 @@ fn max_rows(p: &LogicalPlan, ctes: &HashMap<Vec<AttrId>, Arc<LogicalPlan>>) -> O
         | PlanNode::Distinct { input }
         | PlanNode::Sample { input, .. }
         | PlanNode::Window { input, .. }
-        | PlanNode::Repartition { input, .. } => max_rows(input, ctes),
+        | PlanNode::Repartition { input, .. } => max_rows(input, r),
         _ => None,
     }
 }
@@ -714,7 +716,7 @@ impl Rewriter {
             PlanNode::Filter { input, .. } => matches!(input.node, PlanNode::Aggregate { .. }),
             _ => false,
         };
-        if self.single_join || aggregate || max_rows(plan, &self.ctes).is_some_and(|n| n <= 1) {
+        if self.single_join || aggregate || max_rows(plan, self).is_some_and(|n| n <= 1) {
             return Ok(());
         }
         Err(AnalysisError::new(
