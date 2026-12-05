@@ -896,12 +896,23 @@ fn in_memory_scans(node: &mut ExplainNode, relations: &[CacheRelation]) {
         }
         return;
     }
-    while let Some((at, end)) = hidden_name(&node.detail) {
-        let table = relations
+    name_caches(&mut node.detail, |hidden| {
+        relations
             .iter()
-            .find(|r| r.hidden.eq_ignore_ascii_case(&node.detail[at..end]))
-            .map_or("InMemoryTableScan", |r| r.table.as_str());
-        node.detail.replace_range(at..end, table);
+            .find(|r| r.hidden.eq_ignore_ascii_case(hidden))
+            .map_or("InMemoryTableScan", |r| r.table.as_str())
+    });
+}
+
+/// Replaces each hidden cache name in `detail` by what `table_of` calls that cache. An inserted
+/// name is not read again: it may itself hold such a text.
+fn name_caches<'a>(detail: &mut String, table_of: impl Fn(&str) -> &'a str) {
+    let mut from = 0;
+    while let Some((at, end)) = hidden_name(&detail[from..]) {
+        let (at, end) = (from + at, from + end);
+        let table = table_of(&detail[at..end]);
+        detail.replace_range(at..end, table);
+        from = at + table.len();
     }
 }
 
@@ -956,4 +967,19 @@ fn in_memory_nodes(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
         + if text.ends_with('\n') { "\n" } else { "" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_caches;
+
+    #[test]
+    fn a_cache_label_holding_a_hidden_name_is_read_once() {
+        let mut detail = "filter __krishiv_cache_1.a, __krishiv_cache_2.b".to_owned();
+        name_caches(&mut detail, |hidden| match hidden {
+            "__krishiv_cache_1" => "v__krishiv_cache_1",
+            _ => "w",
+        });
+        assert_eq!(detail, "filter v__krishiv_cache_1.a, w.b");
+    }
 }
