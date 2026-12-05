@@ -19,7 +19,12 @@ async fn child_read_without_credentials() {
     let opened = StoreRegistry::new(Arc::new(BTreeMap::<String, String>::new()))
         .open("s3a://no-such-bucket/x")
         .unwrap();
+    let started = std::time::Instant::now();
     let e = opened.store.head(&opened.key).await.unwrap_err();
+    // object_store's own budget against a missing service is over a minute; the short one is two
+    // retries with backoff under a second each.
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
     assert!(
         matches!(e, object_store::Error::Unauthenticated { .. }),
         "{e}"

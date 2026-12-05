@@ -3,9 +3,11 @@
 //!
 //! Outside EC2 there is no instance metadata service: object_store's retries of it take over a
 //! minute and its error names an address, not the missing credentials. [`InstanceRole`] asks with a
-//! short retry budget until the role has answered once and fails as `Unauthenticated` (which the
-//! I/O scheduler does not retry) naming the settings. After the first answer the store's own retry
-//! budget applies, so a busy metadata service never fails a query that already has a role.
+//! short retry budget until the role has answered once. When no service answered at all (every try
+//! failed to connect or timed out) it fails as `Unauthenticated` (which the I/O scheduler does not
+//! retry) naming the settings. A service that answers with an error (a throttle, a 5xx) exists, so
+//! the role is asked again with the store's own retry budget, as are all calls after the first
+//! answer: a busy metadata service on EC2 gets the same retries as without this provider.
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey, AwsCredential};
+use object_store::client::{HttpError, HttpErrorKind};
 use object_store::{CredentialProvider, RetryConfig};
 
 use super::{S3_ACCESS_KEY, S3_SECRET_KEY};
@@ -84,20 +87,38 @@ impl CredentialProvider for InstanceRole {
         if self.answered.load(Ordering::Acquire) {
             return self.after.get_credential().await;
         }
-        let credential = self.first.get_credential().await.map_err(|e| {
-            object_store::Error::Unauthenticated {
-                path: self.bucket.clone(),
-                source: format!(
-                    "no S3 credentials are configured (`{S3_ACCESS_KEY}` and `{S3_SECRET_KEY}`, or \
-                     the AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY environment variables) and \
-                     the EC2 instance metadata service gave none: {e}"
-                )
-                .into(),
+        let credential = match self.first.get_credential().await {
+            Ok(credential) => credential,
+            Err(e) if unreachable(&e) => {
+                return Err(object_store::Error::Unauthenticated {
+                    path: self.bucket.clone(),
+                    source: format!(
+                        "no S3 credentials are configured (`{S3_ACCESS_KEY}` and `{S3_SECRET_KEY}`, \
+                         or the AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY environment variables) \
+                         and no EC2 instance metadata service answered: {e}"
+                    )
+                    .into(),
+                });
             }
-        })?;
+            // The service answered, with an error: it exists, so it gets the store's budget.
+            Err(_) => self.after.get_credential().await?,
+        };
         self.answered.store(true, Ordering::Release);
         Ok(credential)
     }
+}
+
+/// Whether `e` failed because nothing answered: its cause is a connect failure or a timeout, not
+/// an answer of the metadata service.
+fn unreachable(e: &object_store::Error) -> bool {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(c) = cause {
+        if let Some(http) = c.downcast_ref::<HttpError>() {
+            return matches!(http.kind(), HttpErrorKind::Connect | HttpErrorKind::Timeout);
+        }
+        cause = c.source();
+    }
+    false
 }
 
 #[cfg(test)]
@@ -112,8 +133,9 @@ mod tests {
     const ROLE: &str = r#"{"AccessKeyId":"ASIAROLE","SecretAccessKey":"s","Token":"t",
         "Code":"Success","Expiration":"2099-01-01T00:00:00Z"}"#;
 
-    /// A metadata service with one role; returns its address and the request lines it saw.
-    async fn metadata_service() -> (String, Arc<Mutex<Vec<String>>>) {
+    /// A metadata service with one role that answers its first `throttled` requests with a 503;
+    /// returns its address and the request lines it saw.
+    async fn metadata_service(throttled: usize) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -139,9 +161,18 @@ mod tests {
                 } else {
                     ROLE
                 };
-                log.lock().unwrap().push(line);
+                let status = {
+                    let mut log = log.lock().unwrap();
+                    log.push(line);
+                    if log.len() <= throttled {
+                        "503 Service Unavailable"
+                    } else {
+                        "200 OK"
+                    }
+                };
+                let body = if status == "200 OK" { body } else { "" };
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();
@@ -218,7 +249,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_role_is_used_and_then_asked_with_the_stores_own_budget() {
-        let (endpoint, seen) = metadata_service().await;
+        let (endpoint, seen) = metadata_service(0).await;
         let role = InstanceRole::new(&builder(&endpoint), "b").unwrap();
         for _ in 0..3 {
             let credential = role.get_credential().await.unwrap();
@@ -232,5 +263,17 @@ mod tests {
             .filter(|l| l.starts_with("PUT "))
             .count();
         assert_eq!(tokens, 2);
+    }
+
+    #[tokio::test]
+    async fn a_throttled_metadata_service_gets_the_stores_own_budget() {
+        // Three 503s use up the short budget (one try and 2 retries) of the first ask.
+        let (endpoint, seen) = metadata_service(FIRST_RETRIES + 1).await;
+        let role = InstanceRole::new(&builder(&endpoint), "b").unwrap();
+        let credential = role.get_credential().await.unwrap();
+        assert_eq!(credential.key_id, "ASIAROLE");
+        let seen = seen.lock().unwrap();
+        let tokens = seen.iter().filter(|l| l.starts_with("PUT ")).count();
+        assert_eq!(tokens, FIRST_RETRIES + 2, "{seen:?}");
     }
 }
