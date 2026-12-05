@@ -701,6 +701,33 @@ fn a_dataframe_session_window_key_merges_and_a_selected_one_is_refused() -> R {
         .err()
         .ok_or("expected a refusal")?;
     assert_refused(&err, "a selected session_window column");
+    // A temporary view stores the analyzed plan: the range column stays refused when it is read back,
+    // also through a rename and a view over that view.
+    block_on(
+        df.select([col("c"), window()])
+            .create_or_replace_temp_view("sel"),
+    )?;
+    let run = |sql: &str| block_on(async { s.sql(sql).await?.collect().await });
+    block_on(df.select([window()]).create_or_replace_temp_view("only"))?;
+    block_on(async {
+        s.table("sel")
+            .select([col("c"), col("w").alias("z")])
+            .create_or_replace_temp_view("renamed")
+            .await
+    })?;
+    for sql in [
+        "SELECT w, count(*) FROM sel GROUP BY w",
+        "SELECT c, w, count(*) FROM sel GROUP BY ALL",
+        "SELECT DISTINCT w FROM only",
+        "SELECT z, count(*) FROM renamed GROUP BY z",
+    ] {
+        let err = run(sql).err().ok_or_else(|| format!("no error: {sql}"))?;
+        assert_refused(&err, sql);
+    }
+    assert_eq!(
+        rows(&s, "SELECT CAST(count(DISTINCT w) AS STRING) FROM sel")?,
+        ["4"]
+    );
     Ok(())
 }
 
