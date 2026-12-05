@@ -154,10 +154,14 @@ pub(super) fn one_row_aggregate(p: &Arc<LogicalPlan>) -> bool {
     walk(p)
 }
 
-/// Whether an aggregate sits under `p`'s projections and filters.
+/// Whether an aggregate that reads the outer query sits under `p`'s
+/// projections and filters. One that reads none is an uncorrelated input:
+/// the correlated filters above it lift out as over any other input (no
+/// count bug), as Spark 3.5.7 runs
+/// `(select a from (select a from t group by a) where a = c1)`.
 pub(super) fn aggregates_below(p: &LogicalPlan) -> bool {
     match &p.node {
-        PlanNode::Aggregate { .. } => true,
+        PlanNode::Aggregate { .. } => has_outer(Node::Plan(p)),
         PlanNode::Project { input, .. }
         | PlanNode::SubqueryAlias { input, .. }
         | PlanNode::Filter { input, .. }
