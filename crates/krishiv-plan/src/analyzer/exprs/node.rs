@@ -1703,7 +1703,7 @@ impl Resolver<'_> {
         if let ExprNode::Function(f) = &e.node
             && matches!(
                 &b.expr.node,
-                ExprNode::Resolved(ResolvedExpr::Function(r)) if !matches!(r.id, FunctionId::Udf { .. })
+                ExprNode::Resolved(ResolvedExpr::Function(r)) if !matches!(r.id, FunctionId::Udf { .. } | FunctionId::PythonUdf { .. })
             )
             && let Some(shown) = super::display::spark_display(
                 &f.name,

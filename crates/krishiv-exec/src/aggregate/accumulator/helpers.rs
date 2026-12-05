@@ -471,6 +471,15 @@ pub(super) fn byte_values(a: &ArrayRef) -> Result<Vec<&[u8]>> {
     })
 }
 
+/// The array objects a nested value taken from `a` owns on its own (the
+/// array and its children's, without buffers), once per row of `a`: what a
+/// nested `first`/`last`/`max_by` may keep beyond the value bytes.
+pub(super) fn nested_overhead(a: &ArrayRef) -> usize {
+    a.slice(0, 0)
+        .get_array_memory_size()
+        .saturating_mul(a.len())
+}
+
 /// An upper bound of the bytes `min`/`max` may keep from `a`: the lengths
 /// of its values (not the buffers it shares with other arrays).
 pub(super) fn value_bytes(a: &ArrayRef) -> usize {

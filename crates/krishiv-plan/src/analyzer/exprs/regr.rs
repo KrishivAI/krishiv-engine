@@ -9,15 +9,23 @@
 use super::*;
 
 impl Resolver<'_> {
-    /// Whether `name(kids)` is one of the two over a decimal.
+    /// Whether `name(kids)` is one of the two over a decimal. The other
+    /// operand must be numeric (or NULL) too: anything else stays on the
+    /// registry's aggregate, whose input check refuses it as Spark does
+    /// (`regr_avgx(map(1, 1), 2.0BD)` is a `DATATYPE_MISMATCH`).
     pub(super) fn is_decimal_regr_avg(name: &str, kids: &[Bound]) -> bool {
-        let averaged = match name {
-            "regr_avgy" => 0,
-            "regr_avgx" => 1,
+        let (averaged, other) = match name {
+            "regr_avgy" => (0, 1),
+            "regr_avgx" => (1, 0),
             _ => return false,
+        };
+        let numeric = |k: &Bound| match &k.ty.data_type {
+            None | Some(DataType::Null) => true,
+            Some(t) => coerce::is_numeric(t),
         };
         kids.get(averaged)
             .is_some_and(|k| matches!(k.ty.data_type, Some(DataType::Decimal(_))))
+            && kids.get(other).is_some_and(numeric)
     }
 
     /// The call as the `avg` Spark makes it, shown as written. `top` is the
@@ -59,7 +67,9 @@ impl Resolver<'_> {
             .flatten();
         let average = call("avg", vec![paired], f.distinct, filter);
         let mut b = self.expr_in(top, &average, cx)?;
-        b.carry_markers(&kids[..2]);
+        // Every child, the FILTER included: an outer reference in the
+        // filter alone still makes an enclosing subquery correlated.
+        b.carry_markers(kids);
         b.shown = Some(with_children(
             e,
             kids[..2].iter().map(Bound::shown).collect(),

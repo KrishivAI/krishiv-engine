@@ -81,6 +81,23 @@ fn array_and_map_arguments_keep_their_type() {
             "{1 -> one, 2 -> two}".to_owned()
         ]]
     );
+    // The type text is SQL: a field name with a space is quoted, and a
+    // struct of more than 25 fields keeps every field.
+    assert_eq!(
+        rows(&s, &format!("{sql}named_struct('a b', 1) AS p")),
+        vec![vec!["struct<a b:int>".to_owned(), "{1}".to_owned()]]
+    );
+    let wide = (0..30)
+        .map(|i| format!("'f{i}', {i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let got = rows(
+        &s,
+        &format!(
+            "EXECUTE IMMEDIATE 'SELECT CAST(:p.f29 AS STRING)' USING named_struct({wide}) AS p"
+        ),
+    );
+    assert_eq!(got, vec![vec!["29".to_owned()]]);
 }
 
 #[test]

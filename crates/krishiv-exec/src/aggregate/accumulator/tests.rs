@@ -535,3 +535,23 @@ fn first_and_last_take_nested_values() {
     let any = run(F::AnyValue { ignore_nulls: true });
     assert_eq!(lists(&any)[0], Some(vec![1, 2]));
 }
+
+/// `compact_views` keeps the length of a width-0 `FixedSizeList` with no null
+/// buffer (`try_new` would rebuild it with no rows).
+#[test]
+fn compact_views_keeps_a_width_zero_fixed_size_list() {
+    use arrow_array::{FixedSizeListArray, StringViewArray};
+    use arrow_schema::Field;
+    let field = Arc::new(Field::new("item", DataType::Utf8View, true));
+    let list = FixedSizeListArray::try_new_with_length(
+        field,
+        0,
+        Arc::new(StringViewArray::from(Vec::<Option<&str>>::new())),
+        None,
+        3,
+    )
+    .unwrap();
+    let compacted = compact_views(Arc::new(list));
+    assert_eq!(compacted.len(), 3);
+    assert_eq!(compacted.null_count(), 0);
+}

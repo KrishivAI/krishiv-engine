@@ -299,6 +299,16 @@ const GAPS: [&str; 12] = [
 /// are not yields NULL.
 const NULLABLE_BY_DESIGN: [&str; 1] = ["SELECT TRY_CAST(X'01' AS STRING) FROM n"];
 
+/// The corpus statements (with their configuration) in documented [`GAPS`].
+const KNOWN_GAP_CASES: [&str; 6] = [
+    "SELECT * FROM t JOIN u ON t.a = (SELECT max(i) FROM n WHERE n.i = u.a) {}",
+    "SELECT sum((SELECT max(a) FROM u WHERE u.a = t.a)) FROM t {}",
+    "SELECT count(*) FROM t GROUP BY (SELECT max(a) FROM u WHERE u.a = t.a) {}",
+    "SELECT a FROM t WHERE (SELECT max(u.a + t.a) FROM u WHERE u.a = t.a) > 1 {}",
+    "SELECT a FROM t WHERE (SELECT max(t.a) FROM u) > 1 {}",
+    "SELECT a, (SELECT max(u.a) + t.a FROM u WHERE u.a = t.a) FROM t {}",
+];
+
 /// Whether `got` fails with one of the [`GAPS`].
 fn known_gap(got: &Result<AnalyzedPlan, AnalysisError>) -> bool {
     got.as_ref().err().is_some_and(|e| {
@@ -316,6 +326,7 @@ fn resolution_corpus_matches_spark() {
     let mut failures = Vec::new();
     let mut raised = std::collections::BTreeSet::new();
     let mut gaps = 0;
+    let mut gap_cases: Vec<String> = Vec::new();
     let mut by_design = 0;
     for case in g["corpus"].as_array().unwrap() {
         let sql = case["sql"].as_str().unwrap();
@@ -323,6 +334,7 @@ fn resolution_corpus_matches_spark() {
         let got = analyze(&g, sql, conf);
         if known_gap(&got) {
             gaps += 1;
+            gap_cases.push(format!("{sql} {}", case["conf"]));
             continue;
         }
         let mut case = case.clone();
@@ -367,6 +379,12 @@ fn resolution_corpus_matches_spark() {
     // the cast the comparison adds, takes the scalar rewrite, #981; 6 since
     // the B3 SQL and session bundle, #1115, resolves one more as Spark does).
     assert_eq!(gaps, 6, "statements in documented gaps");
+    // And they are these six: a gap closed while another statement starts
+    // failing as a gap leaves the count alone, never the list.
+    assert_eq!(
+        gap_cases, KNOWN_GAP_CASES,
+        "the statements in documented gaps"
+    );
     assert_eq!(by_design, NULLABLE_BY_DESIGN.len());
     // Classes of lateral aliases, ordinals and type coercion, each matched
     // against Spark above.

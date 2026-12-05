@@ -14,7 +14,8 @@ use super::{Arg, Mismatch, is_ansi_interval, is_numeric};
 /// the other side's type, so text that is no value of it compares as NULL,
 /// except that a decimal with a fraction meets the string as a `double`.
 /// `None` for any other pair, which widens as usual; an ANSI interval is
-/// refused before this.
+/// refused before this, and a calendar interval is no comparable type
+/// (Spark's atomic-type promotion leaves it out).
 pub(super) fn comparison_type(a: &Arg<'_>, b: &Arg<'_>) -> Option<DataType> {
     use DataType as T;
     let ((Some(T::String), Some(other)) | (Some(other), Some(T::String))) = (a.ty, b.ty) else {
@@ -28,6 +29,7 @@ pub(super) fn comparison_type(a: &Arg<'_>, b: &Arg<'_>) -> Option<DataType> {
         | T::Map(_)
         | T::Struct(_)
         | T::Variant
+        | T::CalendarInterval
         | T::Geometry { .. }
         | T::Geography { .. } => None,
         t if t.is_collated_string() => None,

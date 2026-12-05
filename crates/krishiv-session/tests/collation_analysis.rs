@@ -619,6 +619,31 @@ fn a_permanent_view_default_collation_types_its_literals() {
     );
 }
 
+/// Two views with the same text and different default collations, read in one query, keep their
+/// own collations: equal texts are never one resolution across collation scopes.
+#[test]
+fn equal_view_texts_under_different_defaults_stay_apart() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    go("CREATE VIEW eq_lcase DEFAULT COLLATION UTF8_LCASE AS SELECT collation('A') AS c");
+    go("CREATE VIEW eq_unicode DEFAULT COLLATION UNICODE AS SELECT collation('A') AS c");
+    let b = go("SELECT a.c, b.c FROM eq_lcase a CROSS JOIN eq_unicode b");
+    let cell = |i: usize| {
+        let c = &b[0].columns()[i];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    assert_eq!(
+        (cell(0), cell(1)),
+        (
+            "SYSTEM.BUILTIN.UTF8_LCASE".to_owned(),
+            "SYSTEM.BUILTIN.UNICODE".to_owned()
+        )
+    );
+}
+
 fn class_of(s: &Session, sql: &str) -> ErrorClass {
     block_on(s.sql(sql)).unwrap_err().error_class()
 }

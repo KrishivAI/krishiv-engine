@@ -99,6 +99,18 @@ fn max_by_with_a_count_is_null_where_no_row_has_an_ordering_value() {
         .unwrap(),
         ["1|null", "2|[3]"]
     );
+    // A string count under a collated view default is still a string: it
+    // casts to the INT `k` as a plain one does.
+    rows(
+        &s,
+        "CREATE VIEW by_k_lcase DEFAULT COLLATION UTF8_LCASE AS \
+         SELECT max_by(10, 20, '1')[0] AS m",
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&s, "SELECT CAST(m AS STRING) FROM by_k_lcase").unwrap(),
+        ["10"]
+    );
 }
 
 #[test]
@@ -130,6 +142,23 @@ fn regr_averages_of_a_decimal_are_decimals() {
         .unwrap(),
         ["1.500000"]
     );
+    // The other operand is still checked: a map is no numeric input.
+    for sql in [
+        "SELECT regr_avgx(map(1, 1), CAST(2 AS DECIMAL(15,2)))",
+        "SELECT regr_avgy(CAST(2 AS DECIMAL(15,2)), map(1, 1))",
+    ] {
+        let err = rows(&s, sql).unwrap_err();
+        assert!(err.contains("DATATYPE_MISMATCH"), "{sql}: {err}");
+    }
+    // An outer reference in the FILTER alone makes the subquery correlated
+    // (refused by name for now, never run as an uncorrelated one).
+    let err = rows(
+        &s,
+        "SELECT o, (SELECT regr_avgx(a, CAST(b AS DECIMAL(15,2))) FILTER (WHERE a = o) \
+         FROM VALUES (1, 2), (2, 3) t(a, b)) FROM VALUES (1), (2) u(o)",
+    )
+    .unwrap_err();
+    assert!(err.contains("correlated scalar subquery"), "{err}");
 }
 
 #[test]
@@ -235,4 +264,17 @@ fn regexp_instr_ignores_its_index_and_counts_code_points() {
         ),
         "2|2|3|null"
     );
+}
+
+#[test]
+fn a_string_never_compares_as_a_calendar_interval() {
+    let s = Session::new().unwrap();
+    rows(&s, "SET spark.sql.ansi.enabled = false").unwrap();
+    rows(&s, "SET spark.sql.legacy.interval.enabled = true").unwrap();
+    // Either operand order is the same refusal: a calendar interval is not
+    // orderable, so no comparison type is found for the pair.
+    let left = rows(&s, "SELECT '1 month' = INTERVAL '1' MONTH").unwrap_err();
+    let right = rows(&s, "SELECT INTERVAL '1' MONTH = '1 month'").unwrap_err();
+    assert!(left.contains("DATATYPE_MISMATCH"), "{left}");
+    assert!(right.contains("DATATYPE_MISMATCH"), "{right}");
 }

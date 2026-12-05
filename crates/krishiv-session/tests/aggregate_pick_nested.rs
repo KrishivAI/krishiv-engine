@@ -8,9 +8,32 @@ use krishiv_session::Session;
 
 type R<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn rows(s: &Session, sql: &str) -> R<usize> {
+/// Every row of `sql`, each column cast to a string (`NULL` for a NULL).
+fn rows(s: &Session, sql: &str) -> R<Vec<Vec<String>>> {
     let batches = block_on(async { s.sql(sql).await?.collect().await })?;
-    Ok(batches.iter().map(arrow_array::RecordBatch::num_rows).sum())
+    let mut out = Vec::new();
+    for b in &batches {
+        let cols = b
+            .columns()
+            .iter()
+            .map(|c| arrow_cast::cast(c, &arrow_schema::DataType::Utf8))
+            .collect::<Result<Vec<_>, _>>()?;
+        for i in 0..b.num_rows() {
+            out.push(
+                cols.iter()
+                    .map(|c| {
+                        let c = arrow_array::cast::as_string_array(c);
+                        if c.is_null(i) {
+                            "NULL".to_owned()
+                        } else {
+                            c.value(i).to_owned()
+                        }
+                    })
+                    .collect(),
+            );
+        }
+    }
+    Ok(out)
 }
 
 #[test]
@@ -51,14 +74,31 @@ fn picked_nested_values_are_the_right_rows() -> R {
 #[test]
 fn nested_values_are_picked() -> R {
     let s = Session::new()?;
-    for q in [
-        "select c, first(v), last(v), any_value(v), first(v, true) from \
-         (select 1 c, array(n) v from values (1),(2) x(n)) group by c",
-        "select c, first(v) from (select 1 c, named_struct('a',1) v) group by c",
-        "select c, first(v) from (select 1 c, map('a', 1) v) group by c",
-        "select c, first(v), last(v) from (select 1 c, null v) group by c",
+    // `any_value` over one row is that row's value; NULL picks stay NULL.
+    for (q, want) in [
+        (
+            "select c, cast(first(v) as string), cast(last(v) as string), cast(first(v, true) as string) from \
+             (select 1 c, array(n) v from values (1),(2) x(n)) group by c",
+            vec!["1", "[1]", "[2]", "[1]"],
+        ),
+        (
+            "select c, cast(any_value(v) as string) from (select 1 c, array(7) v) group by c",
+            vec!["1", "[7]"],
+        ),
+        (
+            "select c, cast(first(v) as string) from (select 1 c, named_struct('a',1) v) group by c",
+            vec!["1", "{1}"],
+        ),
+        (
+            "select c, cast(first(v) as string) from (select 1 c, map('a', 1) v) group by c",
+            vec!["1", "{a -> 1}"],
+        ),
+        (
+            "select c, first(v), last(v) from (select 1 c, null v) group by c",
+            vec!["1", "NULL", "NULL"],
+        ),
     ] {
-        assert_eq!(rows(&s, q)?, 1, "{q}");
+        assert_eq!(rows(&s, q)?, [want], "{q}");
     }
     Ok(())
 }

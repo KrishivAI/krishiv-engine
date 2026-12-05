@@ -244,6 +244,10 @@ pub(super) struct Resolver<'a> {
     /// default collation ([`AnalysisContext::view_collations`]), each with its collation, the
     /// innermost view's where texts nest.
     pub(super) view_collation_nodes: HashMap<usize, krishiv_types::Collation>,
+    /// The collation scope of every relation under a view text with a default collation (by
+    /// address, the innermost text's), computed once before representatives are chosen: equal
+    /// relations under different defaults are never one representative, so never one resolution.
+    pub(super) collation_scopes: Option<HashMap<usize, krishiv_types::Collation>>,
     /// The collation string literals and plain string casts take at `Default` strength in the
     /// relation being resolved: its view's, else [`ResolutionConf::default_collation`].
     pub(super) default_collation: krishiv_types::Collation,
@@ -333,6 +337,7 @@ pub(super) fn resolve(
         fn_path: Vec::new(),
         view_nodes: HashSet::new(),
         view_collation_nodes: HashMap::new(),
+        collation_scopes: None,
         default_collation: ctx.conf.default_collation,
         in_stored_view: false,
         sql_calls: 0,
@@ -544,7 +549,12 @@ impl Resolver<'_> {
         }
         let keys = crate::encode::identity_keys(root);
         let first_call = self.keys.is_empty();
-        let mut first: HashMap<u128, Arc<LogicalPlan>> = HashMap::new();
+        if self.collation_scopes.is_none() {
+            self.collation_scopes = Some(self.view_text_scopes());
+        }
+        let scopes = self.collation_scopes.take().unwrap_or_default();
+        let signatures = scope_signatures(root, &scopes);
+        let mut first: HashMap<(u128, u64), Arc<LogicalPlan>> = HashMap::new();
         let mut stack = vec![Arc::clone(root)];
         let mut exprs: Vec<Arc<crate::Expr>> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -554,7 +564,10 @@ impl Resolver<'_> {
             }
             let key = keys.get(&std::ptr::from_ref(&*p)).copied();
             let rep = match key {
-                Some(k) => Arc::clone(first.entry(k).or_insert_with(|| Arc::clone(&p))),
+                Some(k) => {
+                    let scope = signatures.get(&addr(&*p)).copied().unwrap_or(0);
+                    Arc::clone(first.entry((k, scope)).or_insert_with(|| Arc::clone(&p)))
+                }
                 None => Arc::clone(&p),
             };
             self.canon.insert(addr(&*p), rep);
@@ -583,9 +596,40 @@ impl Resolver<'_> {
                 e.for_each_child(&mut |c| exprs.push(Arc::clone(c)));
             }
         }
+        self.collation_scopes = Some(scopes);
         if first_call {
             self.keys = keys.into_iter().map(|(p, k)| (p as usize, k)).collect();
         }
+    }
+
+    /// Every relation (by address) under the text of a view with a default collation, with the
+    /// innermost such text's collation: the texts are walked largest first, so a text inside
+    /// another overwrites its entries.
+    fn view_text_scopes(&self) -> HashMap<usize, krishiv_types::Collation> {
+        let mut roots: Vec<(usize, krishiv_types::Collation, Arc<LogicalPlan>)> = Vec::new();
+        for (collation, texts) in &self.ctx.view_collations {
+            for root in texts.roots() {
+                let mut size = 0;
+                let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(root), |node| {
+                    if matches!(node, crate::walk::Node::Plan(_)) {
+                        size += 1;
+                    }
+                    std::ops::ControlFlow::<()>::Continue(())
+                });
+                roots.push((size, *collation, Arc::clone(root)));
+            }
+        }
+        roots.sort_by_key(|(size, ..)| std::cmp::Reverse(*size));
+        let mut scopes = HashMap::new();
+        for (_, collation, root) in roots {
+            let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(&root), |node| {
+                if let crate::walk::Node::Plan(p) = node {
+                    scopes.insert(addr(p), collation);
+                }
+                std::ops::ControlFlow::<()>::Continue(())
+            });
+        }
+        scopes
     }
 
     /// The shared expression that passes `col` through a projection (see `pass_exprs`).
@@ -632,33 +676,15 @@ impl Resolver<'_> {
     /// the collation of the innermost text holding it: the texts are walked largest first, so a
     /// text inside another overwrites its entries.
     fn gather_view_collations(&mut self) {
-        let mut roots: Vec<(usize, krishiv_types::Collation, Arc<LogicalPlan>)> = Vec::new();
-        for (collation, texts) in &self.ctx.view_collations {
-            for root in texts.roots() {
-                let mut size = 0;
-                let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(root), |node| {
-                    if matches!(node, crate::walk::Node::Plan(_)) {
-                        size += 1;
-                    }
-                    std::ops::ControlFlow::<()>::Continue(())
-                });
-                roots.push((size, *collation, Arc::clone(root)));
-            }
-        }
-        roots.sort_by_key(|(size, ..)| std::cmp::Reverse(*size));
-        for (_, collation, root) in roots {
-            let mut nodes = Vec::new();
-            let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(&root), |node| {
-                if let crate::walk::Node::Plan(p) = node {
-                    nodes.push(addr(p));
-                    if let Some(rep) = self.canon.get(&addr(p)) {
-                        nodes.push(addr(&**rep));
-                    }
-                }
-                std::ops::ControlFlow::<()>::Continue(())
-            });
-            for n in nodes {
-                self.view_collation_nodes.insert(n, collation);
+        let scopes = self
+            .collation_scopes
+            .clone()
+            .unwrap_or_else(|| self.view_text_scopes());
+        for (node, collation) in scopes {
+            self.view_collation_nodes.insert(node, collation);
+            // A representative is chosen within its scope, so it carries the same collation.
+            if let Some(rep) = self.canon.get(&node) {
+                self.view_collation_nodes.insert(addr(&**rep), collation);
             }
         }
     }
@@ -1729,4 +1755,69 @@ impl<'a> Resolver<'a> {
             &ctx.variables
         }
     }
+}
+
+/// Per relation under `root` (by address), a signature of the collation scopes in its subtree:
+/// its own scope and every descendant's, subquery plans included; 0 where the subtree holds none.
+/// Two relations of equal structure are one representative only with equal signatures, so a
+/// relation above two view texts (a view's read projection) is not shared across their defaults.
+fn scope_signatures(
+    root: &Arc<LogicalPlan>,
+    scopes: &HashMap<usize, krishiv_types::Collation>,
+) -> HashMap<usize, u64> {
+    use std::hash::{Hash, Hasher};
+    let mut sigs: HashMap<usize, u64> = HashMap::new();
+    if scopes.is_empty() {
+        return sigs;
+    }
+    // Explicit post-order: a node is signed once all its children (and subquery plans) are.
+    let mut stack: Vec<(Arc<LogicalPlan>, bool)> = vec![(Arc::clone(root), false)];
+    let kids_of = |p: &Arc<LogicalPlan>| {
+        let mut kids: Vec<Arc<LogicalPlan>> = Vec::new();
+        p.for_each_child(&mut |c| kids.push(Arc::clone(c)));
+        let mut exprs: Vec<Arc<crate::Expr>> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        p.for_each_expr(&mut |e| exprs.push(Arc::clone(e)));
+        while let Some(e) = exprs.pop() {
+            if !seen.insert(addr(&*e)) {
+                continue;
+            }
+            if let crate::ExprNode::Subquery { plan, .. } = &e.node {
+                kids.push(Arc::clone(plan));
+            }
+            e.for_each_child(&mut |c| exprs.push(Arc::clone(c)));
+        }
+        kids
+    };
+    while let Some((p, expanded)) = stack.pop() {
+        let a = addr(&*p);
+        if sigs.contains_key(&a) {
+            continue;
+        }
+        let kids = kids_of(&p);
+        if !expanded {
+            stack.push((Arc::clone(&p), true));
+            stack.extend(
+                kids.into_iter()
+                    .filter(|k| !sigs.contains_key(&addr(&**k)))
+                    .map(|k| (k, false)),
+            );
+            continue;
+        }
+        let own = scopes.get(&a).copied();
+        let child_sigs: Vec<u64> = kids
+            .iter()
+            .map(|k| sigs.get(&addr(&**k)).copied().unwrap_or(0))
+            .collect();
+        let sig = if own.is_none() && child_sigs.iter().all(|&c| c == 0) {
+            0
+        } else {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            own.hash(&mut h);
+            child_sigs.hash(&mut h);
+            h.finish().max(1)
+        };
+        sigs.insert(a, sig);
+    }
+    sigs
 }

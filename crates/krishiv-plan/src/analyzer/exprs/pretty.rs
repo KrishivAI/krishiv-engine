@@ -775,7 +775,8 @@ pub(super) fn call(
         // two-argument math (`power`, `atan2`, `hypot`) print upper case,
         // as Spark's `UnaryMathExpression` / `BinaryMathExpression` do;
         // aliases (`pow`, `sign`) and the rest print lower case.
-        _ if is_upper_math(name) => {
+        // `SparkPartitionID.prettyName` is `SPARK_PARTITION_ID`.
+        _ if is_upper_math(name) || name.eq_ignore_ascii_case("spark_partition_id") => {
             let d = if distinct { "DISTINCT " } else { "" };
             format!("{}({d}{})", name.to_uppercase(), named(k, arg_names))
         }

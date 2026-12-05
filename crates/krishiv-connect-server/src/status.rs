@@ -179,6 +179,16 @@ pub(crate) fn exception_classes(
     if name == "CAST_INVALID_INPUT" {
         return cast_input_classes(parameters);
     }
+    // `SparkConnectConfigHandler` on a null value: `require(value != null, ...)`, an
+    // `IllegalArgumentException` (the class itself is Krishiv's, a recorded difference).
+    // Every other requirement is `ConfigHelpers.configRequirementError`, below.
+    if name == "INVALID_CONF_VALUE.REQUIREMENT"
+        && parameters
+            .iter()
+            .any(|(k, v)| *k == "confRequirement" && v.starts_with("value cannot be null for key:"))
+    {
+        return ILLEGAL_ARGUMENT_EXCEPTION;
+    }
     let state = class.sql_state();
     let by_prefix: &[(&str, &[&str])] = &[
         ("INVALID_HANDLE.", SPARK_SQL_EXCEPTION),
@@ -199,9 +209,6 @@ pub(crate) fn exception_classes(
         ),
         ("UNSUPPORTED_FEATURE.INTERRUPT_TYPE", SPARK_SQL_EXCEPTION),
         ("SQL_CONF_NOT_FOUND", SPARK_NO_SUCH_ELEMENT_EXCEPTION),
-        // `SparkConnectConfigHandler` on a null value: `require(value != null, ...)`, an
-        // `IllegalArgumentException` (the class itself is Krishiv's, a recorded difference).
-        ("INVALID_CONF_VALUE.REQUIREMENT", ILLEGAL_ARGUMENT_EXCEPTION),
         // `ConfigHelpers` (`configTypeMismatchError`, `configOutOfRangeOfOptionsError`,
         // `configRequirementError`) throw `SparkIllegalArgumentException`: the rejected value of a
         // registered key, which PySpark raises as `IllegalArgumentException`.

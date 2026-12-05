@@ -769,6 +769,28 @@ impl Accumulator {
                 }
                 let y = Col::of(ya)?;
                 let key_valid = |i: usize| nulls[1].as_ref().is_none_or(|n| n.is_valid(i));
+                if run.is_none() {
+                    // No snapshots read the winners between rows: the keys
+                    // decide each group's winner first, and only that row's
+                    // value is copied.
+                    let mut winners: std::collections::HashMap<usize, usize> =
+                        std::collections::HashMap::new();
+                    for (i, &g) in groups.iter().enumerate() {
+                        let g = g as usize;
+                        if active(i)
+                            && key_valid(i)
+                            && (!set[g] || keys.beats(g, &y, i, *max, *first_wins)?)
+                        {
+                            keys.put(g, &y, i, heap)?;
+                            set[g] = true;
+                            winners.insert(g, i);
+                        }
+                    }
+                    for (g, i) in winners {
+                        store_nested_pick(xa, i, g, valid(i), (set, null, heap, bytes, values))?;
+                    }
+                    return Ok(());
+                }
                 for (i, &g) in groups.iter().enumerate() {
                     let g = g as usize;
                     if active(i)
@@ -789,7 +811,7 @@ impl Accumulator {
                         };
                         let size = owned
                             .as_ref()
-                            .map_or(0, arrow_array::Array::get_buffer_memory_size);
+                            .map_or(0, arrow_array::Array::get_array_memory_size);
                         *heap = heap.saturating_sub(bytes[g]) + size;
                         bytes[g] = size;
                         values[g] = owned;
@@ -1271,7 +1293,7 @@ fn store_nested_pick(
     };
     let size = owned
         .as_ref()
-        .map_or(0, arrow_array::Array::get_buffer_memory_size);
+        .map_or(0, arrow_array::Array::get_array_memory_size);
     *heap = heap.saturating_sub(bytes[g]) + size;
     bytes[g] = size;
     values[g] = owned;

@@ -182,7 +182,11 @@ impl Resolver<'_> {
                     | DataType::Decimal(_)
                     | DataType::String
             ) | None
-        );
+        ) || kids[2]
+            .ty
+            .data_type
+            .as_ref()
+            .is_some_and(DataType::is_string_type);
         if !castable {
             // Spark's `k` is an INT with implicit casts only from
             // numbers and strings: anything else is a type mismatch.

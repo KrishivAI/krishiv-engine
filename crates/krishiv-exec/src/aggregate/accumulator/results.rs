@@ -354,11 +354,14 @@ pub(super) fn compact_views(a: ArrayRef) -> ArrayRef {
         DataType::FixedSizeList(field, size) => {
             let l = a.as_fixed_size_list();
             let values = compact_views(Arc::clone(l.values()));
-            match arrow_array::FixedSizeListArray::try_new(
+            // The length-aware form: `try_new` takes a width-0 list with no
+            // null buffer as zero rows, whatever its length.
+            match arrow_array::FixedSizeListArray::try_new_with_length(
                 Arc::clone(field),
                 *size,
                 values,
                 l.nulls().cloned(),
+                l.len(),
             ) {
                 Ok(compacted) => Arc::new(compacted),
                 Err(_) => a,

@@ -120,9 +120,22 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
         "org.apache.spark.SparkException"
     );
     // A null config value is Spark's `require`: PySpark raises `IllegalArgumentException`.
+    let null_value = [(
+        "confRequirement",
+        "value cannot be null for key: spark.sql.ansi.enabled".to_owned(),
+    )];
     assert_eq!(
-        first(ErrorClass::InvalidConfValueRequirement),
+        exception_classes(ErrorClass::InvalidConfValueRequirement, &null_value)[0],
         "java.lang.IllegalArgumentException"
+    );
+    // A typed requirement (`spark.sql.shuffle.partitions = 0`) is `configRequirementError`.
+    let typed = [(
+        "confRequirement",
+        "The shuffle partition number must be positive.".to_owned(),
+    )];
+    assert_eq!(
+        exception_classes(ErrorClass::InvalidConfValueRequirement, &typed)[0],
+        "org.apache.spark.SparkIllegalArgumentException"
     );
     // A rejected value of a Spark key: `SparkIllegalArgumentException`.
     for c in [

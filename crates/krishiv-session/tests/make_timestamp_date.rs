@@ -74,11 +74,15 @@ fn they_run_with_the_time_gate_off() {
         b[0].columns()[0].as_string_view().value(0),
         "2024-01-02 01:02:03"
     );
+    run("SET spark.sql.session.timeZone = UTC").unwrap();
     for call in ["make_timestamp", "try_make_timestamp_ltz"] {
-        run(&format!(
-            "SELECT {call}(date'2024-01-02', time'01:02:03', 'UTC')"
+        let b = run(&format!(
+            "SELECT CAST({call}(date'2024-01-02', time'01:02:03', 'UTC') AS STRING)"
         ))
         .unwrap();
+        let c = b[0].columns()[0].as_string_view();
+        assert!(!c.is_null(0), "{call}");
+        assert_eq!(c.value(0), "2024-01-02 01:02:03", "{call}");
     }
     let e = run("SELECT make_timestamp(date'2024-01-02', make_time(1, 2, 3))").unwrap_err();
     assert!(e.to_string().contains("UNSUPPORTED_TIME_TYPE"), "{e}");

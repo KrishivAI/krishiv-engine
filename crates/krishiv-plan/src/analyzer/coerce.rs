@@ -169,7 +169,7 @@ fn integral_digits(t: &DataType) -> Option<u8> {
     }
 }
 
-fn is_numeric(t: &DataType) -> bool {
+pub(super) fn is_numeric(t: &DataType) -> bool {
     integral_digits(t).is_some()
         || matches!(t, DataType::Float | DataType::Double | DataType::Decimal(_))
 }

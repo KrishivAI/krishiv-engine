@@ -641,11 +641,9 @@ fn render_value(value: &VariableValue, escaped_strings: bool) -> Result<String, 
     fn go(e: &IrExpr, escaped: bool) -> Result<String, KrishivError> {
         match &e.node {
             ExprNode::Literal(l) => render_literal(l, escaped),
-            ExprNode::Cast { expr, to, .. } => Ok(format!(
-                "CAST({} AS {})",
-                go(expr, escaped)?,
-                to.simple_string()
-            )),
+            ExprNode::Cast { expr, to, .. } => {
+                Ok(format!("CAST({} AS {})", go(expr, escaped)?, to.sql()))
+            }
             ExprNode::Function(f) => {
                 let args = f
                     .args
@@ -677,7 +675,7 @@ fn render_literal(value: &Literal, escaped_strings: bool) -> Result<String, Kris
     };
     match value {
         Literal::Null(None) => Ok("NULL".to_owned()),
-        Literal::Null(Some(t)) => Ok(format!("CAST(NULL AS {})", t.simple_string())),
+        Literal::Null(Some(t)) => Ok(format!("CAST(NULL AS {})", t.sql())),
         Literal::String(s) => {
             if escaped_strings && s.contains(['\\', '\'']) {
                 return Err(unsupported(
@@ -858,7 +856,7 @@ mod tests {
         );
         assert_eq!(
             session.bind_parameters("SELECT ?+1", &batch, 1).unwrap(),
-            "SELECT CAST(NULL AS bigint)+1"
+            "SELECT CAST(NULL AS BIGINT)+1"
         );
         assert_eq!(
             class(session.bind_parameters("SELECT ?, ?, ?", &batch, 0)),
