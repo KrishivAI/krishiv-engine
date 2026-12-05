@@ -734,3 +734,69 @@ async fn every_kind_survives_a_rebuild_and_a_move() {
     // The order-sensitive results saw every row: 6 is [9, 7, 9, 1].
     assert!(want.iter().any(|r| r.starts_with("6|")), "{want:?}");
 }
+
+/// A spill between morsels, with every run committed and none pending,
+/// reports only the bytes the pool gets back: the run table's spare
+/// capacity it drops, not its whole reservation (which it once counted as
+/// freed with nothing moved).
+#[tokio::test]
+async fn a_spill_with_no_pending_run_reports_what_it_frees() {
+    const KEYS: i64 = 1_000;
+    let s = input_schema();
+    let (_m, scope) = spill_dir();
+    let agg = HashAggregate::with_sorted(
+        HashAggregate::new(AggregateSpec {
+            spill: Some(scope),
+            // Weighted rows: no `min` / `max`.
+            ..spec(
+                &s,
+                vec![0],
+                vec![agg(Sum, 1, &s), agg(Count, 1, &s), agg(Avg, 1, &s)],
+            )
+        })
+        .unwrap(),
+        SortedRuns::new(cell(&[(0, KEYS - 1), (KEYS, 2 * KEYS - 1)]), 0),
+    );
+    let root = pool(1 << 30);
+    let q = QueryContext::new(
+        QueryId(11),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("q", Some(1 << 30)),
+    );
+    let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+    let ctx = TaskContext::new(q, executor, SpillOwner::new(), OperatorId(0), "agg");
+    let g = Sink::global_state(&*agg, &ctx).unwrap();
+    let mut l = Sink::local_state(&*agg, &ctx, &g).unwrap();
+    let keys: Vec<_> = (0..KEYS).map(Some).collect();
+    let first = RecordBatch::try_new(Arc::clone(&s), vec![i64s(&keys), i64s(&keys)]).unwrap();
+    agg.sink(Batch::new(first), &mut l, &g).unwrap();
+    // The morsel ends; the next batch commits its runs, and its weights
+    // send its one row to the hash table, so no run is pending.
+    Sink::position(&*agg, &mut l, &g, 1);
+    let one = i64s(&[Some(KEYS)]);
+    let second = RecordBatch::try_new(Arc::clone(&s), vec![Arc::clone(&one), one]).unwrap();
+    let weighted = Batch::with_weights(second, Weights::Column(Int64Array::from(vec![2]))).unwrap();
+    agg.sink(weighted, &mut l, &g).unwrap();
+    // Every key but the row group's two ends (on the hash path).
+    assert_eq!(
+        sink_metric(&agg, "sorted_runs_committed"),
+        u64::try_from(KEYS).unwrap() - 2
+    );
+    let before = root.reserved();
+    // A target past the held rows, so the spill goes on to the runs.
+    let freed = agg.spill(&mut l, 1 << 40, &ctx).await.unwrap();
+    assert!(freed > 0, "the run table's spare capacity is given back");
+    // The root counts in steps of the test pool's 16 KiB quantum: never
+    // more reported than it got back (before, the run table's 15,968
+    // reserved bytes were reported with none returned), and less than a
+    // step short.
+    let dropped = before - root.reserved();
+    assert!(freed <= dropped, "reported {freed}, the pool got {dropped}");
+    assert!(
+        dropped - freed < 16 << 10,
+        "reported {freed}, the pool got {dropped}"
+    );
+    agg.combine(l, &g).unwrap();
+    agg.finalize(&g, &ctx).await.unwrap();
+}

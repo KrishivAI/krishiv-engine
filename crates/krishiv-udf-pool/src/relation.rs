@@ -165,7 +165,7 @@ pub(crate) fn prepare(
             .zip(spec.output_arrow.fields())
             .map(|((n, t), f)| StructField::new(n.clone(), t.clone(), f.is_nullable())),
     );
-    let udtf = udtf_message(spec, &declared)?;
+    let udtf = udtf_message(spec, &registered.name, &declared)?;
     // A lateral UDTF's result leads with the input columns it carries; its own result is the rest.
     let declared = match &spec.udtf {
         Some(call) if !call.passthrough.is_empty() => StructType::new(
@@ -203,13 +203,14 @@ pub(crate) fn prepare(
 /// inconsistency.
 fn udtf_message(
     spec: &RelationCallSpec,
+    name: &str,
     declared: &StructType,
 ) -> Result<Option<serde_json::Value>, KrishivError> {
     let is_udtf = UDTF_KINDS.contains(&spec.eval_type.code());
     match (&spec.udtf, is_udtf) {
         (None, false) => Ok(None),
         (Some(call), true) => Ok(Some(serde_json::json!({
-            "name": spec.name,
+            "name": name,
             "return_type": krishiv_types::DataType::Struct(StructType::new(
                 declared.fields().iter().skip(call.passthrough.len()).cloned()
             ))
