@@ -41,6 +41,7 @@ fn scan(table: &str, output: Vec<BoundColumn>) -> Arc<LogicalPlan> {
         source: ReadSource::Table {
             name: vec![table.to_owned()],
             options: BTreeMap::new(),
+            time_travel: None,
         },
         output,
         version: None,

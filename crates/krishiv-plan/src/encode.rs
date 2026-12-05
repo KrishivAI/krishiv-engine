@@ -68,7 +68,7 @@ use crate::{
     CastMode, ColumnRef, DayTimeField, Expr, ExprNode, FieldOp, FunctionCall, Grouping,
     JoinCondition, JoinKind, Literal, LogicalPlan, NullOrdering, Plan, PlanId, PlanNode,
     ReadSource, ResolvedExpr, ResolvedFunction, SortDirection, SqlArgs, Star, SubqueryKind,
-    YearMonthField,
+    TimeTravel, YearMonthField,
 };
 
 /// The version of the canonical encoding layout.
@@ -1395,9 +1395,24 @@ impl<'k, 'a> Encoder<'k, 'a> {
         }
     }
 
-    fn source(&mut self, s: &ReadSource) {
+    fn source(&mut self, s: &'a ReadSource) {
+        // A read of the current version keeps its bytes; a time-travel clause is a prefix (tag 5,
+        // the clause, then the read), so no tag of a read without one changes.
+        match s.time_travel() {
+            None => {}
+            Some(TimeTravel::Version(v)) => {
+                self.u8(5);
+                self.u8(0);
+                self.str(v);
+            }
+            Some(TimeTravel::Timestamp(e)) => {
+                self.u8(5);
+                self.u8(1);
+                self.expr(e);
+            }
+        }
         match s {
-            ReadSource::Table { name, options } => {
+            ReadSource::Table { name, options, .. } => {
                 self.u8(1);
                 self.strs(name);
                 self.options(options);
@@ -1414,6 +1429,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 paths,
                 options,
                 schema,
+                ..
             } => {
                 // Tag 2 stays byte-identical for a read that infers; a
                 // declared schema is tag 4 (tag-2 fields, then the schema).

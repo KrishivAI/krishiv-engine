@@ -159,6 +159,7 @@ fn options_print_as_typed_values() {
         paths: vec![OptionValue::from_user("path", "/d")],
         options,
         schema: None,
+        time_travel: None,
     }));
     assert_eq!(
         plan.to_string(),

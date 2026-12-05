@@ -22,6 +22,9 @@ pub enum ReadSource {
         name: Vec<String>,
         /// Data source options.
         options: BTreeMap<String, OptionValue>,
+        /// The time-travel clause written on the reference (`VERSION AS OF 1`, `TIMESTAMP AS OF
+        /// '2026-01-01'`), as Spark's `RelationTimeTravel`; `None` reads the current version.
+        time_travel: Option<TimeTravel>,
     },
     /// Files of a format (`spark.read.parquet(path)`).
     #[non_exhaustive]
@@ -40,6 +43,9 @@ pub enum ReadSource {
         /// infers it from the files. Build with [`ReadSource::files`] and
         /// [`ReadSource::with_schema`].
         schema: Option<krishiv_types::StructType>,
+        /// The time-travel clause on a path reference (`` delta.`/p` VERSION AS OF 1 ``); set with
+        /// [`ReadSource::with_time_travel`].
+        time_travel: Option<TimeTravel>,
     },
     /// Arrow data held in the session's relation store (Spark's
     /// `LocalRelation`). Built only from a lease; the analyzer resolves it
@@ -47,7 +53,28 @@ pub enum ReadSource {
     Local(crate::LocalRelation),
 }
 
+/// A relation reference's time-travel clause, as written (Spark's `RelationTimeTravel`): the
+/// analyzer evaluates the timestamp (ANSI off, in the session time zone) when the relation
+/// resolves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TimeTravel {
+    /// `VERSION AS OF v`: the version as text (an integer or a string literal).
+    Version(String),
+    /// `TIMESTAMP AS OF expr`: the timestamp expression, unevaluated.
+    Timestamp(Box<crate::Expr>),
+}
+
 impl ReadSource {
+    /// A read of the table, view or CTE `name` with `options`, at its current version.
+    #[must_use]
+    pub fn table(name: Vec<String>, options: BTreeMap<String, OptionValue>) -> Self {
+        Self::Table {
+            name,
+            options,
+            time_travel: None,
+        }
+    }
+
     /// A read of files of `format` at `paths` whose schema is inferred.
     #[must_use]
     pub fn files(
@@ -60,6 +87,7 @@ impl ReadSource {
             paths,
             options,
             schema: None,
+            time_travel: None,
         }
     }
 
@@ -72,14 +100,53 @@ impl ReadSource {
                 format,
                 paths,
                 options,
+                time_travel,
                 ..
             } => Self::Files {
                 format,
                 paths,
                 options,
                 schema: Some(schema),
+                time_travel,
             },
             other @ (Self::Table { .. } | Self::Local(_)) => other,
+        }
+    }
+
+    /// This read with the time-travel clause `clause`; a local relation is returned unchanged.
+    #[must_use]
+    pub fn with_time_travel(self, clause: TimeTravel) -> Self {
+        match self {
+            Self::Table { name, options, .. } => Self::Table {
+                name,
+                options,
+                time_travel: Some(clause),
+            },
+            Self::Files {
+                format,
+                paths,
+                options,
+                schema,
+                ..
+            } => Self::Files {
+                format,
+                paths,
+                options,
+                schema,
+                time_travel: Some(clause),
+            },
+            other @ Self::Local(_) => other,
+        }
+    }
+
+    /// The time-travel clause of this read, if any.
+    #[must_use]
+    pub fn time_travel(&self) -> Option<&TimeTravel> {
+        match self {
+            Self::Table { time_travel, .. } | Self::Files { time_travel, .. } => {
+                time_travel.as_ref()
+            }
+            Self::Local(_) => None,
         }
     }
 }

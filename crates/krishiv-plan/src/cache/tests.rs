@@ -33,6 +33,7 @@ fn scan(ids: &[u64], names: &[&str]) -> LogicalPlan {
         source: ReadSource::Table {
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),
+            time_travel: None,
         },
         output,
         version: None,
@@ -691,6 +692,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
                         ),
                     ]),
                     schema: None,
+                    time_travel: None,
                 })),
             ),
             (
@@ -757,6 +759,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
                 node(PlanNode::Read(ReadSource::Table {
                     name: vec!["t".into()],
                     options: BTreeMap::from([("k".to_owned(), OptionValue::from_user("k", "v"))]),
+                    time_travel: None,
                 })),
             ),
         ]

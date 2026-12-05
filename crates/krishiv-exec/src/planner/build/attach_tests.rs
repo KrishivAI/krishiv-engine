@@ -19,6 +19,7 @@ fn scan(id: u64) -> PhysNode {
             source: ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),
+                time_travel: None,
             },
             output: Vec::new(),
             version: None,

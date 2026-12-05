@@ -327,6 +327,7 @@ fn requests_and_facts_go_through_provider_statistics() {
         source: ReadSource::Table {
             name: vec!["spark_catalog".into(), "default".into(), "t".into()],
             options: Default::default(),
+            time_travel: None,
         },
         output: Vec::<BoundColumn>::new(),
         version: None,

@@ -1591,6 +1591,7 @@ fn read_source(m: &pb::ReadSource) -> Result<ReadSource> {
         Kind::Table(t) => ReadSource::Table {
             name: t.name.clone(),
             options: options(&t.options)?,
+            time_travel: None,
         },
         Kind::Files(f) => {
             let files = ReadSource::files(

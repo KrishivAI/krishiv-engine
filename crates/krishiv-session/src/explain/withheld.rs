@@ -72,6 +72,7 @@ mod tests {
             source: krishiv_plan::ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
+                time_travel: None,
             },
             output: Vec::new(),
             version: None,

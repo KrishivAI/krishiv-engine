@@ -199,6 +199,7 @@ fn slice_ops() -> Vec<(&'static str, LogicalPlan)> {
         )],
         options: BTreeMap::new(),
         schema: None,
+        time_travel: None,
     }));
     let sql = LogicalPlan::new(PlanNode::Sql {
         query: "SELECT 1".to_owned(),

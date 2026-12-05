@@ -169,6 +169,7 @@ impl Session {
                 source: krishiv_plan::ReadSource::Table {
                     name: vec![name],
                     options: std::collections::BTreeMap::new(),
+                    time_travel: None,
                 },
                 output,
                 version: None,

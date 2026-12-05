@@ -348,6 +348,7 @@ fn scan_with(options: BTreeMap<String, OptionValue>) -> PhysicalPlan {
     scan.scan.source = ReadSource::Table {
         name: vec!["t".to_owned()],
         options,
+        time_travel: None,
     };
     plan_of(PhysNode::Scan(scan))
 }
@@ -1734,4 +1735,16 @@ fn every_table_write_mode_and_operation_round_trips() {
     for plan in plans {
         assert_eq!(format!("{:?}", round_trip(&plan)), format!("{plan:?}"));
     }
+}
+
+#[test]
+fn a_read_with_a_time_travel_clause_is_refused_never_sent_as_a_current_read() {
+    let mut scan = inventory::table_scan();
+    scan.scan.source = ReadSource::table(vec!["t".to_owned()], BTreeMap::new())
+        .with_time_travel(krishiv_plan::TimeTravel::Version("1".to_owned()));
+    let err = encode(&plan_of(PhysNode::Scan(scan))).unwrap_err();
+    assert!(
+        matches!(&err, CodecError::Unsupported(m) if m.contains("time-travel")),
+        "{err:?}"
+    );
 }

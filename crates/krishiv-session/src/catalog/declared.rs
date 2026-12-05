@@ -62,7 +62,7 @@ impl QueryCatalog {
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         for scan in scans {
-            let ReadSource::Table { name, options } = &scan.source else {
+            let ReadSource::Table { name, options, .. } = &scan.source else {
                 continue;
             };
             let key = Self::declared_key(name, scan.version);

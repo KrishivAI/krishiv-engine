@@ -666,7 +666,7 @@ impl QueryCatalog {
         }
         for scan in scans {
             match &scan.scan.source {
-                ReadSource::Table { name, options } => {
+                ReadSource::Table { name, options, .. } => {
                     let last = name.last().map_or("", String::as_str);
                     // A declared catalog's table is opened on the driver with the session's
                     // stores; a worker cannot open it yet (design P3-T067 PR-58b).
@@ -1266,7 +1266,7 @@ impl TableProviderResolver for QueryCatalog {
                         .into()
                     })
             }
-            ReadSource::Table { name, options } => {
+            ReadSource::Table { name, options, .. } => {
                 let last = name.last().map_or("", String::as_str);
                 // Analysis loaded every table a scan names.
                 let Some(table) = self.loaded_for(name) else {
@@ -1614,7 +1614,11 @@ struct Checker<'a> {
 
 impl Checker<'_> {
     fn check(&mut self, plan: &Arc<LogicalPlan>) -> Result<(), KrishivError> {
-        if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+        if let PlanNode::Read(ReadSource::Table {
+            name,
+            options,
+            time_travel: None,
+        }) = &plan.node
             && options.is_empty()
             && let Some(view) = match name.as_slice() {
                 [view]

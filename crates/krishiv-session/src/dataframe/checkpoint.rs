@@ -160,6 +160,7 @@ impl DataFrame {
         let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
             name: vec![LAZY_LEAF.to_owned()],
             options: std::collections::BTreeMap::new(),
+            time_travel: None,
         }))
         .with_origin(Origin::plan(marker));
         let mut out = Self {

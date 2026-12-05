@@ -186,6 +186,7 @@ mod tests {
             source: ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),
+                time_travel: None,
             },
             output: vec![s1.clone(), s2.clone()],
             version: None,

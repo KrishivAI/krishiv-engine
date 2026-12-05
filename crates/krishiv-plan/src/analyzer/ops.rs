@@ -91,6 +91,7 @@ impl Resolver<'_> {
         p: &LogicalPlan,
         name: &[String],
         options: &BTreeMap<String, krishiv_common::secret::OptionValue>,
+        time_travel: Option<&crate::TimeTravel>,
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
         let cs = self.ctx.conf.case_sensitive;
@@ -170,6 +171,7 @@ impl Resolver<'_> {
             source: ReadSource::Table {
                 name: parts,
                 options: options.clone(),
+                time_travel: time_travel.cloned(),
             },
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: meta.version,

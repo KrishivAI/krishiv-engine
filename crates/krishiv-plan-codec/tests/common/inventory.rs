@@ -159,6 +159,7 @@ pub(crate) fn table_scan() -> ScanNode {
             source: ReadSource::Table {
                 name: vec!["spark_catalog".into(), "default".into(), "t".into()],
                 options,
+                time_travel: None,
             },
             output: scan_columns(),
             version: Some(TableVersion(42)),

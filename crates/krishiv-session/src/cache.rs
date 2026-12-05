@@ -1231,6 +1231,7 @@ impl RelationCache {
                         source: ReadSource::Table {
                             name: vec![name],
                             options: BTreeMap::new(),
+                            time_travel: None,
                         },
                         output,
                         version: None,

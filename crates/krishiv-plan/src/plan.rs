@@ -17,7 +17,7 @@ pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
 mod source;
 pub(crate) use source::GENERATED_METADATA_KEY;
-pub use source::{ReadSource, Scan, TableVersion, without_generated_marker};
+pub use source::{ReadSource, Scan, TableVersion, TimeTravel, without_generated_marker};
 
 /// The IR version a [`Plan`] is written in. It changes when a node changes
 /// meaning; adding a node or field does not change it before 1.0.
@@ -1038,6 +1038,7 @@ impl LogicalPlan {
         Self::new(PlanNode::Read(ReadSource::Table {
             name: name.into_iter().map(Into::into).collect(),
             options: BTreeMap::new(),
+            time_travel: None,
         }))
     }
 

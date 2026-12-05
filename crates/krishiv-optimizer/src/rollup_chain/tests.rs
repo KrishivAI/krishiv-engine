@@ -77,6 +77,7 @@ fn project(exprs: Vec<Arc<Expr>>) -> Arc<LogicalPlan> {
         source: ReadSource::Table {
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),
+            time_travel: None,
         },
         output: Vec::new(),
         version: None,

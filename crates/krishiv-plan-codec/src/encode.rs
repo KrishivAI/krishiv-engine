@@ -1564,6 +1564,13 @@ pub(crate) fn percentile_expr(
 
 fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
+    // No plan-codec field carries a time-travel clause yet (ADR 0037 update 2026-12-05: a named
+    // feature comes with it); a read that has one is refused, never sent as a current read.
+    if source.time_travel().is_some() {
+        return Err(CodecError::Unsupported(
+            "a read with a time-travel clause".to_owned(),
+        ));
+    }
     let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
         options
             .iter()
@@ -1571,7 +1578,9 @@ fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSourc
             .collect::<Result<_>>()
     };
     let kind = match source {
-        ReadSource::Table { name, options: o } => Kind::Table(pb::TableSource {
+        ReadSource::Table {
+            name, options: o, ..
+        } => Kind::Table(pb::TableSource {
             name: name.clone(),
             options: options(o)?,
         }),

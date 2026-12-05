@@ -825,3 +825,46 @@ fn a_statement_nested_past_the_inline_limit_still_parses() {
         line(&deep).chars().take(200).collect::<String>()
     );
 }
+
+#[test]
+fn a_time_travel_clause_lowers_to_the_read_field_never_an_option() {
+    use krishiv_plan::{ReadSource, TimeTravel};
+    let read = |sql: &str| {
+        let plan = lower(sql).unwrap();
+        let mut found = None;
+        let mut stack = vec![Arc::clone(plan.root())];
+        while let Some(p) = stack.pop() {
+            if let PlanNode::Read(s) = &p.node {
+                found = Some(s.clone());
+            }
+            p.for_each_child(&mut |c| stack.push(Arc::clone(c)));
+        }
+        found.unwrap()
+    };
+    let ReadSource::Table {
+        name,
+        options,
+        time_travel,
+    } = read("select * from db.t version as of 3")
+    else {
+        panic!("not a table read")
+    };
+    assert_eq!(name, ["db", "t"]);
+    assert!(options.is_empty());
+    assert_eq!(time_travel, Some(TimeTravel::Version("3".to_owned())));
+    assert_eq!(
+        read("select * from t version as of 'v1'").time_travel(),
+        Some(&TimeTravel::Version("v1".to_owned()))
+    );
+    assert!(matches!(
+        read("select * from t timestamp as of '2026-01-01'").time_travel(),
+        Some(TimeTravel::Timestamp(_))
+    ));
+    assert!(read("select * from t").time_travel().is_none());
+    let files = read("select * from parquet.`/tmp/p` version as of 1");
+    assert!(matches!(files, ReadSource::Files { .. }));
+    assert_eq!(
+        files.time_travel(),
+        Some(&TimeTravel::Version("1".to_owned()))
+    );
+}

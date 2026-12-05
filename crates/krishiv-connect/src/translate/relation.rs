@@ -146,6 +146,7 @@ impl Translator<'_> {
                 PlanNode::Read(ReadSource::Table {
                     name: super::cached_remote_table(&c.relation_id),
                     options: std::collections::BTreeMap::new(),
+                    time_travel: None,
                 })
             }
             RelType::CollectMetrics(c) => PlanNode::CollectMetrics {
@@ -808,6 +809,7 @@ impl Translator<'_> {
             ReadType::NamedTable(t) => ReadSource::Table {
                 name: parse_multipart_identifier(&t.unparsed_identifier)?,
                 options: typed(&t.options),
+                time_travel: None,
             },
             ReadType::DataSource(d) => {
                 // Spark: a set and non-empty schema is the reader's schema.

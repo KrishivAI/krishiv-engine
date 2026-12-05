@@ -646,6 +646,7 @@ fn scan(name: &[&str], columns: &[(&str, DataType)]) -> LogicalPlan {
         source: ReadSource::Table {
             name: name.iter().map(|s| (*s).to_owned()).collect(),
             options: std::collections::BTreeMap::new(),
+            time_travel: None,
         },
         output: columns
             .iter()

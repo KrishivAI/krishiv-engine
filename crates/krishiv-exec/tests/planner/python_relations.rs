@@ -1236,6 +1236,7 @@ fn run_big(
                 "big".to_owned(),
             ],
             options: std::collections::BTreeMap::new(),
+            time_travel: None,
         },
         output: vec![k.clone(), v],
         version: None,

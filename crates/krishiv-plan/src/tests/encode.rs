@@ -442,6 +442,7 @@ fn keys_are_stable() {
     let read = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
         name: vec!["t".to_owned()],
         options: options.map(|(k, v)| (k.to_owned(), v)).into(),
+        time_travel: None,
     }));
     let (hash, encoding) = key(read);
     assert_eq!(encoding.len(), 124, "{encoding:?}");
@@ -599,4 +600,26 @@ fn cte_references_renamed_consistently_are_equal_modulo_attr_ids() {
     // Not a consistent renaming: the source ids differ from the output ids on one side only.
     let c = cte_ref([20, 21], [30, 31]);
     assert!(!a.structurally_eq_modulo_attr_ids(&c));
+}
+
+#[test]
+fn a_time_travel_clause_changes_the_key_and_a_current_read_keeps_its_bytes() {
+    use crate::TimeTravel;
+    let read = |tt: Option<TimeTravel>| {
+        let source = ReadSource::table(vec!["t".to_owned()], std::collections::BTreeMap::new());
+        LogicalPlan::new(PlanNode::Read(match tt {
+            Some(c) => source.with_time_travel(c),
+            None => source,
+        }))
+    };
+    let current = key(read(None));
+    assert_eq!(current, key(LogicalPlan::table(["t"])));
+    let v1 = key(read(Some(TimeTravel::Version("1".to_owned()))));
+    let v2 = key(read(Some(TimeTravel::Version("2".to_owned()))));
+    let ts = key(read(Some(TimeTravel::Timestamp(Box::new(Expr::literal(
+        Literal::String("2026-01-01".into()),
+    ))))));
+    assert_ne!(current, v1);
+    assert_ne!(v1, v2);
+    assert_ne!(v1, ts);
 }

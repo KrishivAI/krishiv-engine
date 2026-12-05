@@ -661,6 +661,7 @@ impl Lowerer {
                 PlanNode::Read(ReadSource::Table {
                     name: name.parts.iter().map(|p| p.value.clone()).collect(),
                     options: BTreeMap::new(),
+                    time_travel: None,
                 }),
                 name.span,
             ),

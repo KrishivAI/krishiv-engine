@@ -183,7 +183,11 @@ impl super::Expander<'_> {
     pub(super) fn anchored(&self, plan: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
         if self.view_namespace.is_some()
             && self.outside_session()
-            && let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+            && let PlanNode::Read(ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            }) = &plan.node
             && let [namespace, table] = name.as_slice()
             && !crate::system::is_system(namespace)
             && !namespace.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE)
@@ -192,6 +196,7 @@ impl super::Expander<'_> {
             let read = ReadSource::Table {
                 name,
                 options: options.clone(),
+                time_travel: time_travel.clone(),
             };
             return Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin));
         }
@@ -272,7 +277,12 @@ impl super::Expander<'_> {
     /// the name is a system table.
     pub(super) fn system_table_in_path(&self, plan: &Arc<LogicalPlan>) -> Option<Arc<LogicalPlan>> {
         let path = self.view_path.as_deref()?;
-        let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node else {
+        let PlanNode::Read(ReadSource::Table {
+            name,
+            options,
+            time_travel,
+        }) = &plan.node
+        else {
             return None;
         };
         let [bare] = name.as_slice() else {
@@ -292,6 +302,7 @@ impl super::Expander<'_> {
         let read = ReadSource::Table {
             name: qualified,
             options: options.clone(),
+            time_travel: time_travel.clone(),
         };
         Some(Arc::new(
             LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin),

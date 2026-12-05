@@ -161,6 +161,7 @@ impl Session {
                     source: ReadSource::Table {
                         name: vec![hidden],
                         options: BTreeMap::new(),
+                        time_travel: None,
                     },
                     output: bound(&columns),
                     version: None,

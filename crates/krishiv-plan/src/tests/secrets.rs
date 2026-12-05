@@ -46,6 +46,7 @@ fn read(secret: &str) -> LogicalPlan {
         )],
         options: options(secret),
         schema: None,
+        time_travel: None,
     }))
 }
 
@@ -54,6 +55,7 @@ fn scan(secret: &str) -> LogicalPlan {
         source: ReadSource::Table {
             name: vec!["t".to_owned()],
             options: options(secret),
+            time_travel: None,
         },
         output: Vec::new(),
         version: None,
@@ -125,6 +127,7 @@ fn inline_secrets_are_part_of_the_key() {
         Plan::try_new(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
             name: vec!["t".to_owned()],
             options,
+            time_travel: None,
         })))
         .unwrap()
         .canonical_encoding()

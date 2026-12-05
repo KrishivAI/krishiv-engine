@@ -102,6 +102,7 @@ fn read(source: SourceId, start: u32) -> Arc<LogicalPlan> {
         LogicalPlan::new(PlanNode::Read(ReadSource::Table {
             name: vec!["t".to_owned()],
             options: std::collections::BTreeMap::new(),
+            time_travel: None,
         }))
         .with_origin(Origin::sql(source, Span::new(start, start + 1))),
     )
@@ -158,6 +159,7 @@ fn a_definer_texts_reads_are_not_asked_of_the_principal() {
             LogicalPlan::new(PlanNode::Read(ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
+                time_travel: None,
             }))
             .with_origin(Origin::plan(crate::PlanId(3))),
         );

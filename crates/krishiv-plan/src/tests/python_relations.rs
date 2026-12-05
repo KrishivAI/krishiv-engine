@@ -35,6 +35,7 @@ fn scan(first: u64) -> Arc<LogicalPlan> {
         source: ReadSource::Table {
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),
+            time_travel: None,
         },
         output: vec![col(first, "k"), col(first + 1, "v")],
         version: None,

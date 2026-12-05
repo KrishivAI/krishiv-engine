@@ -50,6 +50,7 @@ fn read(path: &str) -> LogicalPlan {
         paths: vec![OptionValue::from_user("path", path)],
         options: BTreeMap::new(),
         schema: None,
+        time_travel: None,
     }))
 }
 

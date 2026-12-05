@@ -431,6 +431,7 @@ impl Gen<'_> {
             ReadSource::Table {
                 name: self.many(1, 2, Gen::name),
                 options,
+                time_travel: None,
             }
         } else {
             ReadSource::Files {
@@ -444,6 +445,7 @@ impl Gen<'_> {
                         self.flag(),
                     )])
                 }),
+                time_travel: None,
             }
         }
     }
@@ -1232,15 +1234,17 @@ fn m_window_spec(spec: &mut WindowSpec, w: &mut Walk) -> bool {
 
 fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
     let other = match s {
-        ReadSource::Table { name, options } => ReadSource::Files {
+        ReadSource::Table { name, options, .. } => ReadSource::Files {
             format: "parquet".to_owned(),
             paths: name.iter().cloned().map(OptionValue::Plain).collect(),
             options: options.clone(),
             schema: None,
+            time_travel: None,
         },
         ReadSource::Files { paths, options, .. } => ReadSource::Table {
             name: paths.iter().map(ToString::to_string).collect(),
             options: options.clone(),
+            time_travel: None,
         },
         ReadSource::Local(l) => ReadSource::Local(crate::LocalRelation::from_decoded(
             std::sync::Arc::clone(l.schema()),
@@ -1252,12 +1256,13 @@ fn m_source(s: &mut ReadSource, w: &mut Walk) -> bool {
     };
     site!(w, *s = other);
     match s {
-        ReadSource::Table { name, options } => m_strings(name, w) || m_options(options, w),
+        ReadSource::Table { name, options, .. } => m_strings(name, w) || m_options(options, w),
         ReadSource::Files {
             format,
             paths,
             options,
             schema,
+            ..
         } => {
             let flipped = schema.as_ref().map_or_else(
                 || {

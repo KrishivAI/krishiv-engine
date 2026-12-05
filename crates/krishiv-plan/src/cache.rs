@@ -272,9 +272,21 @@ impl Encoder {
         }
     }
 
-    fn source(&mut self, s: &ReadSource, _bias: u64) {
+    fn source(&mut self, s: &ReadSource, bias: u64) {
+        // Another version of the relation is another relation.
+        match s.time_travel() {
+            None => {}
+            Some(crate::TimeTravel::Version(v)) => {
+                self.tag("version-as-of");
+                self.text(v);
+            }
+            Some(crate::TimeTravel::Timestamp(e)) => {
+                self.tag("timestamp-as-of");
+                self.expr(e, bias);
+            }
+        }
         match s {
-            ReadSource::Table { name, options } => {
+            ReadSource::Table { name, options, .. } => {
                 self.tag("table");
                 self.num(name.len() as u64);
                 for part in name {
@@ -298,6 +310,7 @@ impl Encoder {
                 paths,
                 options,
                 schema,
+                ..
             } => {
                 self.tag("files");
                 self.text(format);

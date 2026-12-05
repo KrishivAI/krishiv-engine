@@ -951,7 +951,11 @@ impl Resolver<'_> {
         // out of line in `leaf_node`, so this frame (on the recursion path
         // of nested subqueries) stays small.
         match &p.node {
-            PlanNode::Read(ReadSource::Table { name, options }) => self.read(p, name, options, env),
+            PlanNode::Read(ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            }) => self.read(p, name, options, time_travel.as_ref(), env),
             PlanNode::OneRowRelation => Ok(self.wrap(Arc::clone(p), o.plan_id, Vec::new(), &[])),
             PlanNode::Project { input, exprs } => self.project(p, input, exprs, env),
             PlanNode::Generate {

@@ -155,18 +155,20 @@ impl Expander<'_> {
             ReadSource::Files {
                 format,
                 paths,
-                options,
+                time_travel: Some(_),
                 ..
-            } if options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION) => {
+            } => {
                 let path = paths
                     .first()
                     .and_then(|p| p.as_plain())
                     .unwrap_or("<redacted>");
                 format!("{}.{}", quote(format), quote(path))
             }
-            ReadSource::Table { name, options }
-                if options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION) =>
-            {
+            ReadSource::Table {
+                name,
+                time_travel: Some(_),
+                ..
+            } => {
                 let bare = match name.as_slice() {
                     [bare] => bare,
                     [namespace, view] if namespace.eq_ignore_ascii_case(GLOBAL_NAMESPACE) => {
@@ -273,7 +275,11 @@ impl Expander<'_> {
         self.refuse_time_travel_here(&plan, scope)?;
         // Inside a stored view a bare table name is the view's own namespace's, never a temporary view.
         if let Some(namespace) = &self.view_namespace
-            && let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+            && let PlanNode::Read(ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            }) = &plan.node
             && let [bare] = name.as_slice()
             && !scope
                 .iter()
@@ -298,12 +304,18 @@ impl Expander<'_> {
             let qualified = ReadSource::Table {
                 name: self.view_read_name(namespace, bare.clone()),
                 options: options.clone(),
+                time_travel: time_travel.clone(),
             };
             let plan =
                 Arc::new(LogicalPlan::new(PlanNode::Read(qualified)).with_origin(plan.origin));
             return self.expand_stored(plan, scope);
         }
-        if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+        // A clause (or any option) keeps the read for the time-travel refusal above.
+        if let PlanNode::Read(ReadSource::Table {
+            name,
+            options,
+            time_travel: None,
+        }) = &plan.node
             && options.is_empty()
         {
             // A bare name (not shadowed by a `WITH` definition) is a temporary view; `global_temp.name`
@@ -442,15 +454,17 @@ impl Expander<'_> {
             return Ok(plan);
         };
         let plan = self.anchored(plan);
-        let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node else {
+        let PlanNode::Read(ReadSource::Table {
+            name,
+            options,
+            time_travel,
+        }) = &plan.node
+        else {
             return Ok(plan);
         };
-        let travel = options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION);
-        // Other options beside the clause still reach the refusal of a view with it (Spark reports the clause).
-        if (!travel
-            && options
-                .keys()
-                .any(|k| k != krishiv_plan::TIME_TRAVEL_OPTION))
+        let travel = time_travel.is_some();
+        // Options beside the clause still reach the refusal of a view with it (Spark reports the clause).
+        if (!travel && !options.is_empty())
             || scope
                 .iter()
                 .any(|c| name.len() == 1 && same_name(c, &name[0], self.case_sensitive))

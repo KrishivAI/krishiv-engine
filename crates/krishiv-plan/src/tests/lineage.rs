@@ -160,6 +160,7 @@ fn nodes_an_analyzed_plan_never_holds_are_internal_errors() {
         LogicalPlan::new(PlanNode::Read(ReadSource::Table {
             name: vec!["t".to_owned()],
             options: std::collections::BTreeMap::new(),
+            time_travel: None,
         }))
     });
     let unresolved_expr = with_root(&a, |input| {

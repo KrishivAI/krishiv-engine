@@ -150,7 +150,12 @@ impl QueryCatalog {
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         for scan in scans {
-            let ReadSource::Table { name, options } = &scan.source else {
+            let ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            } = &scan.source
+            else {
                 continue;
             };
             // Analysis-only calls (`df.schema`, `DESCRIBE QUERY`, Connect `AnalyzePlan`) never
@@ -158,7 +163,7 @@ impl QueryCatalog {
             if self.is_declared_scan(name, scan.version) {
                 super::declared::refuse_snapshot_options(name, options)?;
             }
-            if options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION) {
+            if time_travel.is_some() {
                 // The relation resolved (a missing one failed in analysis): Spark's
                 // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog
                 // (a declared catalog's table) is named as written, never as `spark_catalog`'s.
@@ -254,7 +259,7 @@ impl QueryCatalog {
             .into_iter()
             .filter_map(|scan| {
                 let (key, source, partitions) = match &scan.source {
-                    ReadSource::Table { name, options } => {
+                    ReadSource::Table { name, options, .. } => {
                         let (key, table) = self.entry_of(name)?;
                         let TempTable::Files {
                             source,

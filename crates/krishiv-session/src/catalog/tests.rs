@@ -872,6 +872,7 @@ fn table_source(name: &str) -> ReadSource {
             name.to_owned(),
         ],
         options: BTreeMap::new(),
+        time_travel: None,
     }
 }
 

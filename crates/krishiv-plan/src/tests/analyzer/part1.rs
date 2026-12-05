@@ -468,6 +468,7 @@ fn no_relation_bypasses_the_policy() {
             paths,
             options: std::collections::BTreeMap::new(),
             schema: None,
+            time_travel: None,
         }))
     };
     let key = [("l_orderkey", DataType::Long)];
@@ -514,6 +515,7 @@ fn no_relation_bypasses_the_policy() {
             paths: path(),
             options: std::collections::BTreeMap::new(),
             schema: None,
+            time_travel: None,
         },
         output: Vec::new(),
         version: None,
@@ -986,6 +988,7 @@ fn unsupported_inputs_fail_explicitly() {
         paths: vec![krishiv_common::secret::OptionValue::from_user("path", "/d")],
         options: std::collections::BTreeMap::new(),
         schema: None,
+        time_travel: None,
     }));
     let sha = LogicalPlan::table(["t"]).project(vec![Expr::function("sentences", vec![c("b")])]);
     for plan in [files, sha] {
@@ -1044,6 +1047,7 @@ fn unsupported_inputs_fail_explicitly() {
             paths: vec![krishiv_common::secret::OptionValue::from_user("path", "/d")],
             options: std::collections::BTreeMap::new(),
             schema: None,
+            time_travel: None,
         },
         output: Vec::new(),
         version: None,

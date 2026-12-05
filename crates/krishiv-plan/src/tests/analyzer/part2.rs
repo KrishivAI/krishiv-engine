@@ -313,6 +313,7 @@ fn stars_in_calls_and_elsewhere() {
             paths: vec![krishiv_common::secret::OptionValue::from_user("path", "/d")],
             options: std::collections::BTreeMap::new(),
             schema: None,
+            time_travel: None,
         },
         output: Vec::new(),
         version: None,
@@ -345,6 +346,7 @@ fn resolved_output_follows_the_contract() {
             source: ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
+                time_travel: None,
             },
             output: ids.iter().map(|i| col(*i, "a")).collect(),
             version: None,

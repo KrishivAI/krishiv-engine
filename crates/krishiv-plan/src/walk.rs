@@ -325,6 +325,7 @@ const fn empty_plan() -> PlanNode {
     PlanNode::Read(ReadSource::Table {
         name: Vec::new(),
         options: BTreeMap::new(),
+        time_travel: None,
     })
 }
 

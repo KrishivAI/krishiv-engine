@@ -281,7 +281,7 @@ fn visit<'a>(
     match node {
         Node::Plan(p) => {
             match &p.node {
-                PlanNode::Read(ReadSource::Table { name, options }) => {
+                PlanNode::Read(ReadSource::Table { name, options, .. }) => {
                     let scopes = super::access::secret_scopes(options.values());
                     if !scopes.is_empty() {
                         found.push(Found::Secrets(scopes, p.origin));
@@ -302,7 +302,7 @@ fn visit<'a>(
                 // to load and no securable to check.
                 // A plan resolved elsewhere is checked like a fresh one.
                 PlanNode::Scan(s) => match &s.source {
-                    ReadSource::Table { name, options } => {
+                    ReadSource::Table { name, options, .. } => {
                         let scopes = super::access::secret_scopes(options.values());
                         if !scopes.is_empty() {
                             found.push(Found::Secrets(scopes, p.origin));
@@ -1424,6 +1424,7 @@ async fn bind_files(
             paths,
             options,
             schema,
+            time_travel,
         },
         Some(files),
     ) = (source, &ctx.files)
@@ -1487,6 +1488,7 @@ async fn bind_files(
             paths: qualified,
             options: options.clone(),
             schema: schema.clone(),
+            time_travel: time_travel.clone(),
         },
         columns,
     });

@@ -161,6 +161,7 @@ fn scan_of_t() -> Scan {
                 .map(str::to_owned)
                 .to_vec(),
             options: Default::default(),
+            time_travel: None,
         },
         output: Vec::new(),
         version: None,

@@ -81,6 +81,7 @@ mod tests {
         let source = ReadSource::Table {
             name: vec![name.to_owned()],
             options: std::collections::BTreeMap::new(),
+            time_travel: None,
         };
         Plan::new(PlanNode::Scan(Scan {
             source,

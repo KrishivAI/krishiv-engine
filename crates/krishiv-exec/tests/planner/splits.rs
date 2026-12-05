@@ -56,6 +56,7 @@ fn scan_plan(table: Arc<dyn TableProvider>, nullable: bool) -> (PhysicalPlan, Ar
                 "t".to_owned(),
             ],
             options: BTreeMap::new(),
+            time_travel: None,
         },
         output: vec![BoundColumn {
             id: AttrId(1),

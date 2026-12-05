@@ -309,6 +309,7 @@ fn scan(id: u64) -> PhysNode {
             source: krishiv_plan::ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),
+                time_travel: None,
             },
             output: vec![krishiv_plan::BoundColumn {
                 id: AttrId(id),

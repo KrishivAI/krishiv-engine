@@ -157,6 +157,7 @@ fn read(format: &str, paths: &[&str]) -> LogicalPlan {
             .collect(),
         options: BTreeMap::new(),
         schema: None,
+        time_travel: None,
     }))
 }
 
@@ -230,6 +231,7 @@ fn a_user_schema_reads_through_the_resolver_and_stays_on_the_scan() {
         paths: vec![OptionValue::from_user("path", "part")],
         options: BTreeMap::new(),
         schema: Some(schema.clone()),
+        time_travel: None,
     }));
     let r = run(plan, &ctx(&files));
     // Spark reports every column of a read nullable, whatever the schema says.
@@ -614,6 +616,7 @@ fn read_with_secret(table: bool) -> LogicalPlan {
         LogicalPlan::new(PlanNode::Read(ReadSource::Table {
             name: vec!["t".to_owned()],
             options,
+            time_travel: None,
         }))
     } else {
         LogicalPlan::new(PlanNode::Read(ReadSource::Files {
@@ -621,6 +624,7 @@ fn read_with_secret(table: bool) -> LogicalPlan {
             paths: vec![OptionValue::from_user("path", "/data/one")],
             options,
             schema: None,
+            time_travel: None,
         }))
     }
 }

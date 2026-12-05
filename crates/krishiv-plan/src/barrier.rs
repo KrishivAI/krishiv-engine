@@ -61,6 +61,7 @@ mod tests {
             source: ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: Default::default(),
+                time_travel: None,
             },
             output: vec![BoundColumn {
                 id: crate::AttrId(1),

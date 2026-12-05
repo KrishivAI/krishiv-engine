@@ -60,6 +60,7 @@ fn every_relation_prints_its_fields() {
                 source: crate::ReadSource::Table {
                     name: vec!["db".to_owned(), "t".to_owned()],
                     options: BTreeMap::new(),
+                    time_travel: None,
                 },
                 output: vec![bound("a", 1), bound("b", 2)],
                 version: Some(crate::TableVersion(3)),
@@ -123,6 +124,7 @@ fn every_relation_prints_its_fields() {
             PlanNode::Read(crate::ReadSource::Table {
                 name: vec!["we`ird".to_owned(), "t".to_owned()],
                 options: BTreeMap::new(),
+                time_travel: None,
             }),
             "Read `we``ird`.t",
         ),
