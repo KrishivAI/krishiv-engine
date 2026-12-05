@@ -151,48 +151,40 @@ impl PhysExpr for AndOr {
     }
 }
 
-/// A null-intolerant binary operator whose right operand is evaluated only on
-/// the rows where the left one is not NULL. Spark's `BinaryExpression.eval`
-/// returns NULL as soon as the left value is NULL, so an error in the right
-/// operand (`CAST_INVALID_INPUT`, `DIVIDE_BY_ZERO`, overflow) on such a row
-/// never surfaces. The left operand is evaluated once, then the right one over
-/// the rows it leaves, and `op` (the operator compiled over two placeholder
-/// columns, 0 and 1) combines the two columns.
+/// A null-intolerant operator whose argument is evaluated only on the rows
+/// where every earlier one is not NULL. Spark's `BinaryExpression.eval` (and
+/// the ternary and wider ones) returns NULL at the first NULL value, so an
+/// error in a later argument (`CAST_INVALID_INPUT`, `DIVIDE_BY_ZERO`,
+/// overflow) on such a row never surfaces. Each argument is evaluated once,
+/// over the rows the earlier ones leave, and `op` (the operator compiled over
+/// one placeholder column per argument, a constant kept as itself) combines
+/// the columns.
 #[derive(Debug)]
-struct LeftThenRight {
-    left: Arc<dyn PhysExpr>,
-    right: Arc<dyn PhysExpr>,
+struct InOrder {
+    args: Vec<Arc<dyn PhysExpr>>,
     op: Arc<dyn PhysExpr>,
     schema: SchemaRef,
 }
 
-/// `op` over the values of `left` and of `right`, the latter only where the
-/// former is not NULL.
-pub(super) fn left_then_right(
-    left: Arc<dyn PhysExpr>,
-    right: Arc<dyn PhysExpr>,
-    op: Arc<dyn PhysExpr>,
-) -> Arc<dyn PhysExpr> {
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("l", left.data_type().clone(), true),
-        Field::new("r", right.data_type().clone(), true),
-    ]));
-    Arc::new(LeftThenRight {
-        left,
-        right,
-        op,
-        schema,
-    })
+/// `op` over the values of `args`, each only where the ones before it are not
+/// NULL.
+pub(super) fn in_order(args: Vec<Arc<dyn PhysExpr>>, op: Arc<dyn PhysExpr>) -> Arc<dyn PhysExpr> {
+    let fields: Vec<Field> = args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| Field::new(format!("a{i}"), a.data_type().clone(), true))
+        .collect();
+    let schema = Arc::new(Schema::new(fields));
+    Arc::new(InOrder { args, op, schema })
 }
 
-impl PhysExpr for LeftThenRight {
-    /// `op` with its overflow as NULL; the operands still raise. `TryEval` turns any row failure into NULL, an
-    /// operand's too, by going row by row; this form saves that pass when only the operator overflows.
+impl PhysExpr for InOrder {
+    /// `op` with its overflow as NULL; the arguments still raise. `TryEval` turns any row failure into NULL, an
+    /// argument's too, by going row by row; this form saves that pass when only the operator overflows.
     fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
         let op = self.op.null_on_overflow()?;
-        Some(Arc::new(LeftThenRight {
-            left: Arc::clone(&self.left),
-            right: Arc::clone(&self.right),
+        Some(Arc::new(InOrder {
+            args: self.args.clone(),
             op,
             schema: Arc::clone(&self.schema),
         }))
@@ -208,39 +200,89 @@ impl PhysExpr for LeftThenRight {
 
     fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
         let rows = batch.num_rows();
-        let lv = self.left.eval(batch, partition)?;
-        let rv = match lv.array().logical_nulls().filter(|n| n.null_count() > 0) {
-            None => self.right.eval(batch, partition)?,
-            Some(nulls) => {
-                // A NULL literal on the left: no row evaluates the right side.
-                let set = if lv.is_scalar() {
+        // The rows no earlier argument has made NULL; `None` is all of them.
+        let mut set: Option<BooleanBuffer> = None;
+        let mut columns = Vec::with_capacity(self.args.len());
+        for arg in &self.args {
+            let value = match &set {
+                None => arg.eval(batch, partition)?,
+                Some(set) => Value::Array(super::eval_where(arg.as_ref(), batch, set, partition)?),
+            };
+            let nulls = value.array().logical_nulls().filter(|n| n.null_count() > 0);
+            if let Some(nulls) = nulls {
+                // A NULL literal: no row evaluates the later arguments.
+                let valid = if value.is_scalar() {
                     BooleanBuffer::new_unset(rows)
                 } else {
                     nulls.inner().clone()
                 };
-                Value::Array(super::eval_where(
-                    self.right.as_ref(),
-                    batch,
-                    &set,
-                    partition,
-                )?)
+                set = Some(match set {
+                    Some(set) => &set & &valid,
+                    None => valid,
+                });
             }
-        };
-        let columns = vec![lv.into_array(rows)?, rv.into_array(rows)?];
-        let pair = RecordBatch::try_new_with_options(
+            columns.push(value.into_array(rows)?);
+        }
+        let columns = RecordBatch::try_new_with_options(
             Arc::clone(&self.schema),
             columns,
             &RecordBatchOptions::new().with_row_count(Some(rows)),
         )
         .map_err(|e| internal(&e.to_string()))?;
-        self.op.eval(&pair, partition)
+        self.op.eval(&columns, partition)
+    }
+}
+
+/// `op` (an `IN` over its own value and list) only where `value` is not
+/// NULL: Spark's `In.eval` returns NULL without evaluating the list. The list
+/// stays inside `op`, which evaluates an item only while a row has no match.
+#[derive(Debug)]
+struct WhereValueSet {
+    value: Arc<dyn PhysExpr>,
+    op: Arc<dyn PhysExpr>,
+}
+
+/// `op` over the rows where `value`, its own first argument, is not NULL.
+pub(super) fn where_value_set(
+    value: Arc<dyn PhysExpr>,
+    op: Arc<dyn PhysExpr>,
+) -> Arc<dyn PhysExpr> {
+    Arc::new(WhereValueSet { value, op })
+}
+
+impl PhysExpr for WhereValueSet {
+    fn data_type(&self) -> &ArrowType {
+        self.op.data_type()
+    }
+
+    fn nullable(&self) -> bool {
+        self.op.nullable()
+    }
+
+    fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
+        let value = self.value.eval(batch, partition)?;
+        let nulls = value.array().logical_nulls().filter(|n| n.null_count() > 0);
+        let Some(nulls) = nulls else {
+            return self.op.eval(batch, partition);
+        };
+        let set = if value.is_scalar() {
+            BooleanBuffer::new_unset(batch.num_rows())
+        } else {
+            nulls.inner().clone()
+        };
+        Ok(Value::Array(super::eval_where(
+            self.op.as_ref(),
+            batch,
+            &set,
+            partition,
+        )?))
     }
 }
 
 /// A division-like operator (`/`, `%`, `div`, `pmod`) whose left operand is evaluated only on the rows Spark's
 /// `DivModLike.eval` reaches it: the divisor is evaluated first, over every row (so a failing divisor raises
 /// whatever the left value is), and the left value only where the divisor is set and, outside ANSI mode, not zero.
-/// Where the divisor is NULL, or zero without ANSI, the result is NULL and an error in the left operand never
+/// Where the divisor is NULL, or zero without ANSI (or in a `try_` form), the result is NULL and an error in the left operand never
 /// surfaces. `op` (the operator compiled over two placeholder columns, 0 and 1) combines the two columns.
 #[derive(Debug)]
 struct RightThenLeft {
@@ -1065,12 +1107,12 @@ mod tests {
             data_type: ArrowType::Int32,
         }));
         assert!(
-            left_then_right(col(0), col(1), op)
+            in_order(vec![col(0), col(1)], op)
                 .null_on_overflow()
                 .is_some()
         );
         assert!(
-            left_then_right(col(0), col(1), col(0))
+            in_order(vec![col(0), col(1)], col(0))
                 .null_on_overflow()
                 .is_none()
         );
