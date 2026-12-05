@@ -106,6 +106,9 @@ pub fn infer_json_with(
         match super::parse::per_row(text, || infer_top(&mut Lexer::new(text, opts.lexer()), &cx)) {
             Ok(ty) => out.push(Some(ty)),
             Err(WalkError::Parse(ParseError::TooDeep)) => out.push(None),
+            Err(WalkError::Parse(ParseError::NoThread)) => {
+                return Err(super::parse::no_thread_error());
+            }
             Err(WalkError::Parse(ParseError::Malformed)) => {
                 return Err(KrishivMalformedJson {
                     json: text.to_owned(),

@@ -208,8 +208,11 @@ enum Fault {
 }
 
 impl From<ParseError> for Fault {
-    fn from(_: ParseError) -> Self {
-        Self::Poison
+    fn from(e: ParseError) -> Self {
+        match e {
+            ParseError::NoThread => Self::Internal(super::parse::no_thread_error()),
+            ParseError::Malformed | ParseError::TooDeep => Self::Poison,
+        }
     }
 }
 
