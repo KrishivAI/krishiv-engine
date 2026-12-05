@@ -1346,6 +1346,11 @@ fn dataframe_star_is_all_or_nothing() {
             Ok(vec!["a", "b", "c"]),
         ),
         (
+            "other_dataframe",
+            df("t", 1).project(vec![star_of(Some(77))]),
+            Err("CANNOT_RESOLVE_DATAFRAME_COLUMN"),
+        ),
+        (
             "self_union",
             un(df("t", 1), df("t", 1)).project(vec![star_of(Some(1))]),
             Err("AMBIGUOUS_COLUMN_REFERENCE"),
@@ -1394,4 +1399,20 @@ fn dataframe_star_is_all_or_nothing() {
             Err(cls) => assert_eq!(class(&got), cls, "{name}"),
         }
     }
+}
+
+/// The 3.5 profile keeps its star as before: Spark 3.5 Connect has no DataFrame star, and the native
+/// APIs' star there gives the DataFrame's columns that reach the operator.
+#[test]
+fn dataframe_star_on_3_5_gives_the_columns_left() {
+    let mut ctx = ctx();
+    ctx.profile = SparkProfile::V3_5;
+    let c = |n: &str| Expr::new(ExprNode::Column(ColumnRef::new(vec![n.to_owned()])));
+    let r = run(
+        with_id(df("t", 1).project(vec![c("a")]), 2).project(vec![star_of(Some(1))]),
+        &ctx,
+    )
+    .unwrap();
+    let out: Vec<&str> = r.output.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(out, ["a"]);
 }

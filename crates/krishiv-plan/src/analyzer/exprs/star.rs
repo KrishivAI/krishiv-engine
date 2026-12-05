@@ -405,9 +405,9 @@ impl Resolver<'_> {
                         .chain(cx.rels.iter().flat_map(|r| r.hidden.iter()))
                         .any(|b| b.col.id == a.col.id)
                 };
-                let origin = match origin.plan_id {
-                    Some(_) => origin,
-                    None => origin.with_plan_id(id),
+                let origin = Origin {
+                    plan_id: origin.plan_id.or(Some(id)),
+                    ..origin
                 };
                 let name = || "\"unresolveddataframestar()\"".to_owned();
                 if v4 {
@@ -415,35 +415,30 @@ impl Resolver<'_> {
                     // DataFrame reaches it (`resolveDataFrameStarRecursively`, v4.2.0 l. 712-724;
                     // 4.0.5 Connect run: `df.select("id").select(df["*"])` is refused); two inputs
                     // that both keep it are ambiguous (l. 698-710: `a.union(a).select(a["*"])`).
-                    if found.iter().any(|c| c.ambiguous) {
+                    let kept: Vec<_> = found
+                        .iter()
+                        .filter(|c| c.out.iter().all(&reaches))
+                        .collect();
+                    if kept.len() > 1 || found.iter().any(|c| c.ambiguous) {
                         return Err(AnalysisError::new(
                             krishiv_common::error::AmbiguousColumnReference { name: name() },
                             origin,
                         ));
                     }
-                    let kept: Vec<_> = found
-                        .iter()
-                        .filter(|c| c.out.iter().all(&reaches))
-                        .collect();
-                    match kept.as_slice() {
-                        [c] => c
+                    match kept.first() {
+                        Some(c) => c
                             .out
                             .iter()
                             .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
                             .cloned()
                             .collect(),
-                        [] if !found.is_empty() => {
+                        // No column of it reaches the operator, or it is no DataFrame below
+                        // (`df1.select(df2["*"])`, `resolveDataFrameStar` l. 686-696).
+                        None => {
                             return Err(AnalysisError::new(
                                 krishiv_common::error::CannotResolveDataframeColumn {
                                     name: name(),
                                 },
-                                origin,
-                            ));
-                        }
-                        [] => Vec::new(),
-                        _ => {
-                            return Err(AnalysisError::new(
-                                krishiv_common::error::AmbiguousColumnReference { name: name() },
                                 origin,
                             ));
                         }
