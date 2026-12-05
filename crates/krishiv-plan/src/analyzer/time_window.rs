@@ -1667,13 +1667,41 @@ fn session_input(
             .with_origin(origin),
         ));
     };
-    let Grouping::GroupBy(exprs) = grouping else {
-        return Err(AnalysisError::new(
-            InternalError {
-                message: "Grouping Session should not be null.".to_owned(),
-            },
-            origin,
-        ));
+    let exprs = match grouping {
+        Grouping::GroupBy(exprs) => exprs,
+        // Spark merges under grouping sets that all hold the window. One set with every key is a plain
+        // grouping; several are not written here yet.
+        Grouping::GroupingSets { exprs, sets }
+            if sets
+                .iter()
+                .all(|set| set.iter().any(|k| unaliased(k) == unaliased(&exprs[at]))) =>
+        {
+            let [set] = sets.as_slice() else {
+                return Err(unsupported(
+                    "session_window with several grouping sets",
+                    origin,
+                ));
+            };
+            if !exprs
+                .iter()
+                .all(|e| set.iter().any(|k| unaliased(k) == unaliased(e)))
+            {
+                return Err(unsupported(
+                    "session_window with a grouping set that lacks a grouping key",
+                    origin,
+                ));
+            }
+            exprs
+        }
+        // A set without the window has no session: Spark fails the query.
+        _ => {
+            return Err(AnalysisError::new(
+                InternalError {
+                    message: "Grouping Session should not be null.".to_owned(),
+                },
+                origin,
+            ));
+        }
     };
     let others: Vec<Arc<Expr>> = exprs
         .iter()
