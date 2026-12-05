@@ -239,16 +239,33 @@ impl Resolver<'_> {
                     // aggregate below (`HAVING ... ORDER BY sum(b), 1`), as it did before.
                     let total = c.out.len() + added.len();
                     let ordinal = |o: &SortOrder| match &o.expr.node {
-                        ExprNode::Literal(Literal::Integer(n)) => usize::try_from(*n).ok(),
+                        ExprNode::Literal(Literal::Integer(n)) => Some(*n),
                         _ => None,
                     };
-                    let fits = order
-                        .iter()
-                        .all(|o| ordinal(o).is_none_or(|n| (1..=total).contains(&n)));
-                    let needs_added = order
-                        .iter()
-                        .any(|o| ordinal(o).is_some_and(|n| n > c.out.len()));
-                    if fits && needs_added {
+                    // A position outside `[1, total]` (zero and negatives included) is
+                    // reported first, against the columns the other keys add: Spark 4.2.1
+                    // and 4.3.0 give `ORDER BY -1, 2, b, missing` over `SELECT a` the
+                    // range [1, 2].
+                    if let Some((o, n)) = order.iter().find_map(|o| {
+                        ordinal(o)
+                            .filter(|n| {
+                                !usize::try_from(*n).is_ok_and(|n| (1..=total).contains(&n))
+                            })
+                            .map(|n| (o, n))
+                    }) {
+                        return Err(AnalysisError::new(
+                            OrderByPosOutOfRange {
+                                index: n.to_string(),
+                                size: total.to_string(),
+                            },
+                            o.expr.origin,
+                        ));
+                    }
+                    let needs_added = order.iter().any(|o| {
+                        ordinal(o)
+                            .is_some_and(|n| usize::try_from(n).is_ok_and(|n| n > c.out.len()))
+                    });
+                    if needs_added {
                         return Err(e);
                     }
                     &c.out[..]
