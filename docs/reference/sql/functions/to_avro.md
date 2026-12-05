@@ -9,7 +9,7 @@ description: "Converts a Catalyst binary input value into its corresponding Avro
 Converts a Catalyst binary input value into its
 corresponding Avro format result.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.0 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.0 and later.
 
 ## Syntax
 
@@ -45,7 +45,7 @@ Error: KRISHIV_UNSUPPORTED_FEATURE
 ## Version history
 
 - Added in Spark 4.0.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

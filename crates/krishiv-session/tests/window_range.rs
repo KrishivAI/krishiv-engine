@@ -367,3 +367,37 @@ fn a_bad_constant_map_key_raises_only_outside_a_conditional() {
         assert!(rows(&s, &sql).is_empty(), "{wrapped}");
     }
 }
+
+/// Spark's column name keeps `n PRECEDING` unless the bound is cast to the key's type: a date or
+/// timestamp key casts nothing, a numeric key casts a bound of another type.
+#[test]
+fn a_range_bound_names_preceding_unless_cast_to_the_key() {
+    let s = session();
+    for (key, bound, shown) in [
+        (
+            "date'2024-01-01'",
+            "INTERVAL '400' DAY PRECEDING",
+            "INTERVAL '400' DAY PRECEDING",
+        ),
+        (
+            "timestamp'2024-01-01 00:00:00'",
+            "INTERVAL '400' DAY PRECEDING",
+            "INTERVAL '400' DAY PRECEDING",
+        ),
+        ("date'2024-01-01'", "2 PRECEDING", "2 PRECEDING"),
+        ("1L", "2 PRECEDING", "(- 2) FOLLOWING"),
+    ] {
+        let sql = format!(
+            "SELECT count(*) OVER (ORDER BY k RANGE BETWEEN {bound} AND CURRENT ROW) \
+             FROM (SELECT {key} AS k)"
+        );
+        let batches = block_on(async { s.sql(&sql).await?.collect().await }).unwrap();
+        assert_eq!(
+            batches[0].schema().field(0).name(),
+            &format!(
+                "count(1) OVER (ORDER BY k ASC NULLS FIRST RANGE BETWEEN {shown} AND CURRENT ROW)"
+            ),
+            "{sql}"
+        );
+    }
+}

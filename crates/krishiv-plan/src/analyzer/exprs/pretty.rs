@@ -9,6 +9,16 @@ use super::*;
 /// `zone`, the session's resolved zone, through the same cast-to-string
 /// kernels `CAST(ts AS STRING)` uses.
 pub(in crate::analyzer) fn pretty(e: &Expr, zone: Option<SessionZone>) -> String {
+    pretty_with(e, zone, krishiv_common::names::NameRule::Spark4)
+}
+
+/// [`pretty`] with the `quoteIfNeeded` rule of the session's Spark profile, for an alias name inside the text
+/// (`Alias.sql`).
+pub(in crate::analyzer) fn pretty_with(
+    e: &Expr,
+    zone: Option<SessionZone>,
+    rule: krishiv_common::names::NameRule,
+) -> String {
     let mut done: HashMap<usize, String> = HashMap::new();
     let mut stack = vec![(e, false)];
     while let Some((x, expanded)) = stack.pop() {
@@ -26,7 +36,7 @@ pub(in crate::analyzer) fn pretty(e: &Expr, zone: Option<SessionZone>) -> String
             .iter()
             .map(|c| done.get(&addr(*c)).map_or("", String::as_str))
             .collect();
-        let mut s = pretty_node(x, &k, zone);
+        let mut s = pretty_node(x, &k, zone, rule);
         if s.len() > MAX_NAME {
             // A shared subexpression repeated in a name doubles it per level:
             // names stay bounded (Spark's would not).
@@ -70,7 +80,12 @@ pub(in crate::analyzer) fn outer_names(plan: &crate::LogicalPlan) -> String {
     names.join(", ")
 }
 
-pub(super) fn pretty_node(x: &Expr, k: &[&str], zone: Option<SessionZone>) -> String {
+pub(super) fn pretty_node(
+    x: &Expr,
+    k: &[&str],
+    zone: Option<SessionZone>,
+    rule: krishiv_common::names::NameRule,
+) -> String {
     match &x.node {
         ExprNode::Resolved(ResolvedExpr::Column(c) | ResolvedExpr::OuterColumn(c)) => {
             c.name.clone()
@@ -137,7 +152,13 @@ pub(super) fn pretty_node(x: &Expr, k: &[&str], zone: Option<SessionZone>) -> St
         }
         // An unresolved alias keeps `AS name` (a `struct` call rewritten
         // to `named_struct` shows its children as written).
-        ExprNode::Alias { name, .. } => format!("{} AS {name}", k[0]),
+        ExprNode::Alias { name, .. } => {
+            format!(
+                "{} AS {}",
+                k[0],
+                krishiv_common::names::quote_if_needed(name, rule)
+            )
+        }
         ExprNode::MultiAlias { names, .. } => format!("{} AS ({})", k[0], names.join(", ")),
         // Spark names a pipe item by the item.
         // A stored field is metadata only: named as its value.
@@ -150,7 +171,7 @@ pub(super) fn pretty_node(x: &Expr, k: &[&str], zone: Option<SessionZone>) -> St
             format!(
                 "{} AS {}",
                 k[0],
-                crate::analyzer::pivot::quote_if_needed(&output.name)
+                krishiv_common::names::quote_if_needed(&output.name, rule)
             )
         }
         ExprNode::Resolved(ResolvedExpr::StateInput { .. }) => k.join(", "),

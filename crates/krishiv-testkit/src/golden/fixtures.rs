@@ -8,6 +8,9 @@
 //! the rows are in the order Spark stores them, map entries included. Values decode to
 //! [`Cell`]s; an engine turns them into its own batches. [`SessionSetup::load_fixtures`] resolves
 //! the fixtures a run declares.
+//!
+//! Input values use the golden output decoder, which truncates an ANSI interval to its type's end
+//! field: a table with an interval column must hold values aligned to that field.
 
 use std::path::{Path, PathBuf};
 
