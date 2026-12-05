@@ -14,7 +14,7 @@ use crate::error::{Result, internal};
 use crate::join::{NestedLoopJoin, NestedLoopSpec};
 use crate::operator::{Operator, Source};
 use crate::operators::{
-    Expand, Filter, Generate, NullOf, Predicate, Project, ProjectItem, PushedFilter, ReplicateRows,
+    Filter, Generate, NullOf, Predicate, Project, ProjectItem, PushedFilter, ReplicateRows,
     ScanPushdowns, Sort, SortKey, TopN,
 };
 use crate::planner::eval::{self, Compiled, EvalEnv, Input, PhysExpr};
@@ -94,20 +94,6 @@ pub(crate) fn project_op(
         Some(nullable) => Project::try_new_nullable(schema, items, nullable),
         None => Project::try_new(schema, items),
     }
-}
-
-pub(crate) fn expand_op(
-    schema: &SchemaRef,
-    layout: &[AttrId],
-    projections: &[Vec<ProjectItemPlan>],
-    nullable: &[bool],
-    v: &Values<'_>,
-) -> Result<Arc<dyn Operator>> {
-    let projects = projections
-        .iter()
-        .map(|items| project_op(schema, layout, items, Some(nullable), v))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Expand::try_new(projects)?)
 }
 
 pub(crate) fn replicate_op(

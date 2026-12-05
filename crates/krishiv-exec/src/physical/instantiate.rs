@@ -80,6 +80,7 @@ use crate::values::{
 
 mod detached;
 mod distributed;
+mod expand;
 mod order;
 mod python_eval;
 mod python_relation;
@@ -98,11 +99,12 @@ mod compile;
 mod observe;
 
 pub(crate) use compile::{
-    Values, compile_all, expand_op, filter_op, generate_op, group_limit_op, nested_loop_join,
-    one_row, project_op, replicate_op, scan_filter, sort_op, top_n_op,
+    Values, compile_all, filter_op, generate_op, group_limit_op, nested_loop_join, one_row,
+    project_op, replicate_op, scan_filter, sort_op, top_n_op,
 };
 use compile::{compile_one, residual, top_n};
 use distributed::planned_schema_holds;
+pub(crate) use expand::expand_op;
 pub(crate) use join::{hash_join, sort_merge_join};
 pub(crate) use observe::collect_metrics_op;
 use order::{limit_reads_in_order, range_ordered_evals, reads_range_in_order};

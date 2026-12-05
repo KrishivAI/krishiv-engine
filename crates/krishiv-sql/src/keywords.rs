@@ -12,17 +12,15 @@
 
 /// Keyword classes by upper-case word, sorted: `R` reserved in ANSI mode
 /// with enforced keywords (every keyword outside `ansiNonReserved`), `C`
-/// starts a clause, `N` never names a function before `(` (structural or
-/// strict-non-reserved), `P` may start a keyword primary, `S`
+/// starts a clause, `P` may start a keyword primary, `S`
 /// strict-non-reserved.
 const KEYWORDS: &[(&str, u8)] = &[
     ("ALL", R),
-    ("AND", R | N),
-    ("ANTI", C | N | S),
+    ("AND", R),
+    ("ANTI", C | S),
     ("ANY", R),
-    ("AS", R | N),
+    ("AS", R),
     ("AUTHORIZATION", R),
-    ("BETWEEN", N),
     ("BOTH", R),
     ("CALL", R),
     ("CASE", R | P),
@@ -35,7 +33,7 @@ const KEYWORDS: &[(&str, u8)] = &[
     ("COLUMN", R),
     ("CONSTRAINT", R),
     ("CREATE", R),
-    ("CROSS", R | N | S),
+    ("CROSS", R | S),
     ("CURRENT_DATE", R | P),
     ("CURRENT_PATH", R | P),
     ("CURRENT_SCHEMA", R),
@@ -48,10 +46,10 @@ const KEYWORDS: &[(&str, u8)] = &[
     ("DATE_DIFF", P),
     ("DISTINCT", R),
     ("DISTRIBUTE", C),
-    ("ELSE", R | N),
-    ("END", R | N),
+    ("ELSE", R),
+    ("END", R),
     ("ESCAPE", R),
-    ("EXCEPT", R | N | S),
+    ("EXCEPT", R | S),
     ("EXECUTE", R),
     ("EXISTS", P),
     ("EXTRACT", P),
@@ -60,33 +58,33 @@ const KEYWORDS: &[(&str, u8)] = &[
     ("FILTER", R),
     ("FOR", R),
     ("FOREIGN", R),
-    ("FROM", R | N),
-    ("FULL", R | N | S),
+    ("FROM", R),
+    ("FULL", R | S),
     ("GRANT", R),
     ("GROUP", R),
-    ("HAVING", R | N),
-    ("IN", R | N),
-    ("INNER", R | N | S),
-    ("INTERSECT", R | N | S),
+    ("HAVING", R),
+    ("IN", R),
+    ("INNER", R | S),
+    ("INTERSECT", R | S),
     ("INTERVAL", P),
     ("INTO", R),
-    ("IS", R | N),
-    ("JOIN", R | N | S),
-    ("LATERAL", R | N | S),
+    ("IS", R),
+    ("JOIN", R | S),
+    ("LATERAL", R | S),
     ("LEADING", R),
     ("LEFT", R | S),
     ("LIMIT", C),
     // Spark 4.3 keyword (`#currentLike`); a primary only under the 4.3 grammar, an identifier
     // under 4.2. Reserved only under 4.3 with enforced keywords ([`RESERVED_IN_4_3`]).
     ("LOCALTIME", P),
-    ("MINUS", C | N | S),
-    ("NATURAL", R | N | S),
+    ("MINUS", C | S),
+    ("NATURAL", R | S),
     ("NOT", R),
     ("NULL", R | P),
     ("OFFSET", R),
-    ("ON", R | N | S),
+    ("ON", R | S),
     ("ONLY", R),
-    ("OR", R | N),
+    ("OR", R),
     ("ORDER", R),
     ("OUTER", R),
     ("OVERLAPS", R),
@@ -99,7 +97,7 @@ const KEYWORDS: &[(&str, u8)] = &[
     ("REFERENCES", R),
     ("RIGHT", R | S),
     ("SELECT", R),
-    ("SEMI", C | N | S),
+    ("SEMI", C | S),
     ("SESSION_USER", R | P),
     ("SOME", R),
     ("SORT", C),
@@ -109,7 +107,7 @@ const KEYWORDS: &[(&str, u8)] = &[
     ("SUBSTRING", P),
     ("TABLE", R),
     ("TABLESAMPLE", C),
-    ("THEN", R | N),
+    ("THEN", R),
     ("TIME", R),
     ("TIMEDIFF", P),
     ("TIMESTAMPADD", P),
@@ -119,15 +117,15 @@ const KEYWORDS: &[(&str, u8)] = &[
     ("TRIM", P),
     ("TRUE", P),
     ("TRY_CAST", P),
-    ("UNION", R | N | S),
+    ("UNION", R | S),
     ("UNIQUE", R),
     ("UNKNOWN", R),
     ("UNPIVOT", C),
     ("USER", R | P),
-    ("USING", R | N | S),
+    ("USING", R | S),
     ("WATERMARK", C),
-    ("WHEN", R | N),
-    ("WHERE", R | N),
+    ("WHEN", R),
+    ("WHERE", R),
     ("WINDOW", C),
     ("WITH", R),
     ("WITHIN", R),
@@ -171,15 +169,12 @@ pub(crate) fn is_kw(word: &str, kw: &str) -> bool {
 pub(crate) const RESERVED_WORD: u8 = 1;
 /// [`classify`] bit: starts a clause, so it is not an alias without `AS`.
 pub(crate) const CLAUSE_WORD: u8 = 2;
-/// [`classify`] bit: never names a function before `(`.
-pub(crate) const NOT_FUNCTION_WORD: u8 = 4;
 /// [`classify`] bit: may start a keyword primary (`CASE`, `CAST`, ...).
 pub(crate) const PRIMARY_WORD: u8 = 8;
 /// [`classify`] bit: strict-non-reserved (never a table alias).
 pub(crate) const STRICT_WORD: u8 = 16;
 const R: u8 = RESERVED_WORD;
 const C: u8 = CLAUSE_WORD;
-const N: u8 = NOT_FUNCTION_WORD;
 const P: u8 = PRIMARY_WORD;
 const S: u8 = STRICT_WORD;
 
@@ -738,7 +733,7 @@ mod tests {
         assert!(is_kw("\u{17F}elect", "SELECT"));
         assert!(!is_kw("selectx", "SELECT"));
         assert!(!is_kw("ß", "SS"));
-        assert_eq!(classify("From"), RESERVED_WORD | NOT_FUNCTION_WORD);
+        assert_eq!(classify("From"), RESERVED_WORD);
         assert_eq!(classify("year"), 0);
         assert_eq!(classify("cast"), RESERVED_WORD | PRIMARY_WORD);
         assert_eq!(classify("limit"), CLAUSE_WORD);

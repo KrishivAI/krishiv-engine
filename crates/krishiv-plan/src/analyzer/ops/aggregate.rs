@@ -616,11 +616,15 @@ impl Resolver<'_> {
         if let (Some(_), ExprNode::Resolved(ResolvedExpr::Alias { expr, output })) =
             (item.agg, &item.expr.node)
         {
-            let text = pretty(&qualified(expr, &c.out), self.ctx.conf.session_zone);
+            let rule = self.ctx.profile.name_rule();
+            let text = pretty_with(&qualified(expr, &c.out), self.ctx.conf.session_zone, rule);
             return Err(AnalysisError::new(
                 GroupByPosAggregate {
                     index: n.to_string(),
-                    agg_expr: format!("{text} AS {}", quote_if_needed(&output.name)),
+                    agg_expr: format!(
+                        "{text} AS {}",
+                        krishiv_common::names::quote_if_needed(&output.name, rule)
+                    ),
                 },
                 origin,
             ));

@@ -1491,6 +1491,8 @@ impl DataFrame {
             sort_by: None,
             bucket_table: false,
             format_set: false,
+            replace_under: None,
+            overwrite_dynamic: None,
         }
     }
 

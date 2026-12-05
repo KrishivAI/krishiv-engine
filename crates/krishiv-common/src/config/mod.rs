@@ -37,6 +37,7 @@ mod registry;
 mod registry_join;
 mod scan_instance;
 mod spark_defaults;
+mod spark_errors;
 #[cfg(test)]
 mod text_charsets_tests;
 #[cfg(test)]
@@ -489,15 +490,18 @@ pub struct ConfigEntry {
 
 impl ConfigEntry {
     /// Parses `raw` as this entry's type. `key` is the key as the user
-    /// wrote it, used in the error message.
+    /// wrote it, used in the error message; a Spark key's error is Spark's
+    /// `INVALID_CONF_VALUE`.
     pub fn parse(&self, key: &str, raw: &str) -> Result<ConfigValue, KrishivError> {
         self.value_type.parse(raw).map_err(|reason| {
-            KrishivInvalidConfigValue {
-                value: format!("'{raw}'"),
-                key: format!("\"{key}\""),
-                reason,
-            }
-            .into()
+            spark_errors::spark_error(key, raw, self.value_type).unwrap_or_else(|| {
+                KrishivInvalidConfigValue {
+                    value: format!("'{raw}'"),
+                    key: format!("\"{key}\""),
+                    reason,
+                }
+                .into()
+            })
         })
     }
 }
