@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
+# Adapted from apache/spark tag v4.2.0, sql/core/src/test/scala/org/apache/spark/sql/IntegratedUDFTestUtils.scala
+# (Licensed to the Apache Software Foundation under the Apache License, Version 2.0; see the NOTICE file at the
+# repository root).
 """The test table functions of Spark's ``udtf/udtf.sql``: the ``pythonScript`` of every entry of
-``AllTestUDTFs`` in apache/spark v4.2.0 ``sql/core/src/test/scala/org/apache/spark/sql/IntegratedUDFTestUtils.scala``
-(Apache License 2.0), copied with ``stripMargin`` applied and the Scala interpolations filled in. ``export_suite.py``
+``AllTestUDTFs``, copied with ``stripMargin`` applied and the Scala interpolations filled in. ``export_suite.py``
 pickles them for the replay in ``crates/krishiv-udf-pool/tests/udtf_goldens.rs``.
 """
 

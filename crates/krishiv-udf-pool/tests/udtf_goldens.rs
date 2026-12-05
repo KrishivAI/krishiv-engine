@@ -197,13 +197,8 @@ fn check_export(export: &Value, python: &Path, sources: &[&str], regenerate: &st
 /// minor version and the session's `arrow_default`.
 fn export(python: &Path, arrow_default: &str) -> serde_json::Map<String, Value> {
     let mut export = committed("udtf_cases.json.gz");
-    check_export(
-        &export,
-        python,
-        &SOURCES,
-        "regenerate it as python/tests/pyspark_udf/udtf/export_cases.py says",
-    );
     let regenerate = "regenerate it as python/tests/pyspark_udf/udtf/export_cases.py says";
+    check_export(&export, python, &SOURCES, regenerate);
     assert_eq!(
         export["arrow_default"], arrow_default,
         "the export's arrow default: {regenerate}"
@@ -660,30 +655,34 @@ fn sql_out(text: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// What differs between Krishiv's error and the `output` of a failed Spark statement.
+/// What differs between Krishiv's error and the `output` of a failed Spark statement. For an analysis error: the
+/// class, the SQLSTATE and every message parameter but `treeNode` (Spark's own plan printing) and `proposal`
+/// (Krishiv does not yet qualify the columns it proposes for an unqualified name, as Spark does where the
+/// candidates' qualifiers differ). For a Python exception: the worker's exception line.
 fn suite_error_difference(e: &krishiv_common::error::KrishivError, output: &str) -> Option<String> {
     let text = e.to_string();
-    let wanted: Vec<String> = if let Some(json) = output.find("\n{").map(|i| &output[i + 1..]) {
+    let matches = if let Some(json) = output.find("\n{").map(|i| &output[i + 1..]) {
         let err: Value = serde_json::from_str(json).expect("error json");
         let class = format!("[{}]", err["errorClass"].as_str().expect("errorClass"));
-        if !text.starts_with(&class) {
-            return Some(format!("raised {text}, Spark {output}"));
-        }
-        err["messageParameters"]["msg"]
-            .as_str()
-            .map(str::to_owned)
-            .into_iter()
-            .collect()
+        let got = e.message_parameters();
+        text.starts_with(&class)
+            && e.sql_state() == err["sqlState"].as_str()
+            && err["messageParameters"].as_object().is_none_or(|params| {
+                params
+                    .iter()
+                    .filter(|(k, _)| !["treeNode", "proposal"].contains(&k.as_str()))
+                    .all(|(k, v)| {
+                        got.iter()
+                            .any(|(name, value)| name == k && v.as_str() == Some(value.as_str()))
+                    })
+            })
     } else {
         // `org.apache.spark.api.python.PythonException`, then the worker's exception line.
         let line = output.lines().nth(1).expect("the Python exception");
         let from = line.find('[').filter(|_| line.starts_with("pyspark."));
-        vec![line[from.unwrap_or(0)..].to_owned()]
+        text.contains(&line[from.unwrap_or(0)..])
     };
-    wanted
-        .iter()
-        .any(|w| !text.contains(w.as_str()))
-        .then(|| format!("raised {text}, Spark {output}"))
+    (!matches).then(|| format!("raised {text} {:?}, Spark {output}", e.message_parameters()))
 }
 
 /// A row as Spark's `.sql.out` prints it: tab-separated, `NULL` for a null.
@@ -809,6 +808,14 @@ async fn argument_order_and_lateral_rules_are_spark_s() {
             format!("SELECT * FROM VALUES (0), (1) AS t(c), LATERAL (SELECT * FROM {table})"),
             "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
         ),
+        (
+            "SELECT * FROM range(2) JOIN LATERAL (SELECT * FROM udtf(1, 2) WHERE x > 0)".to_owned(),
+            "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
+        ),
+        (
+            "SELECT * FROM range(2) JOIN LATERAL (SELECT * FROM udtf(1, 2) LIMIT 1)".to_owned(),
+            "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
+        ),
     ];
     for (sql, want) in &refused {
         let e = match session.sql(sql).await {
@@ -824,6 +831,9 @@ async fn argument_order_and_lateral_rules_are_spark_s() {
         format!("SELECT * FROM VALUES (0) AS t(c) JOIN LATERAL {table}"),
         format!("SELECT * FROM range(2), {table}"),
         "SELECT * FROM range(2) AS t JOIN LATERAL (SELECT * FROM udtf(1, 2))".to_owned(),
+        "SELECT * FROM range(2) JOIN LATERAL (SELECT * FROM udtf(rand(), 1))".to_owned(),
+        "SELECT * FROM range(2) JOIN LATERAL (SELECT x + rand(0) FROM udtf(1, 2))".to_owned(),
+        "SELECT * FROM range(1) JOIN LATERAL (SELECT * FROM udtf(1, 2) WHERE x > 0)".to_owned(),
     ];
     for sql in &allowed {
         let rows = session
@@ -835,5 +845,37 @@ async fn argument_order_and_lateral_rules_are_spark_s() {
             .expect(sql);
         assert!(rows.iter().any(|b| b.num_rows() > 0), "{sql}");
     }
+    // With the one-row-relation rewrite off, Spark refuses the bare call too.
+    session
+        .conf()
+        .set(
+            "spark.sql.optimizer.optimizeOneRowRelationSubquery",
+            "false",
+        )
+        .expect("set conf");
+    let sql = "SELECT * FROM range(2) AS t JOIN LATERAL (SELECT * FROM udtf(1, 2))";
+    let e = match session.sql(sql).await {
+        Ok(df) => df.collect().await.expect_err(sql),
+        Err(e) => e,
+    };
+    assert!(
+        e.to_string()
+            .contains("NON_DETERMINISTIC_LATERAL_SUBQUERIES"),
+        "{e}"
+    );
+    // Case-sensitive names that differ in case are two names, not one given twice.
+    session
+        .conf()
+        .set("spark.sql.caseSensitive", "true")
+        .expect("set conf");
+    let sql = "SELECT * FROM udtf(a => 1, A => 2)";
+    let e = match session.sql(sql).await {
+        Ok(df) => df.collect().await.expect_err(sql),
+        Err(e) => e,
+    };
+    assert!(
+        !e.to_string().contains("DUPLICATE_ROUTINE_PARAMETER"),
+        "{e}"
+    );
     udfs.release();
 }
