@@ -36,9 +36,7 @@ def df(spark: SparkSession) -> DataFrame:
 
 def shown(df: DataFrame, capsys: pytest.CaptureFixture[str], *args: Any, **kwargs: Any) -> str:
     df.show(*args, **kwargs)
-    out = capsys.readouterr().out
-    assert out.endswith("\n\n")  # PySpark's `print` adds an empty line after the table text (PY-079)
-    return out[:-1]
+    return capsys.readouterr().out
 
 
 def test_smoke_select_one_to_arrow(spark: SparkSession) -> None:
@@ -163,6 +161,7 @@ def test_show(df: DataFrame, capsys: pytest.CaptureFixture[str]) -> None:
         "|  2|NULL| 2.5|\n"
         "|  3|   c|NULL|\n"
         "+---+----+----+\n"
+        "\n"  # PySpark's `print` adds an empty line after a complete result (PY-079)
     )
 
 
@@ -171,7 +170,7 @@ def test_show_limits_and_footer(df: DataFrame, capsys: pytest.CaptureFixture[str
     assert out == "+---+\n| id|\n+---+\n|  1|\n|  2|\n+---+\nonly showing top 2 rows\n"
     assert shown(df.orderBy("id").select("id"), capsys, 1).endswith("only showing top 1 row\n")
     assert shown(df.select("id"), capsys, 0) == "+---+\n| id|\n+---+\n+---+\nonly showing top 0 rows\n"
-    assert shown(df.filter(F.col("id") > 9).select("id"), capsys) == "+---+\n| id|\n+---+\n+---+\n"
+    assert shown(df.filter(F.col("id") > 9).select("id"), capsys) == "+---+\n| id|\n+---+\n+---+\n\n"
 
 
 def test_show_truncation_and_wide_characters(spark: SparkSession, capsys: pytest.CaptureFixture[str]) -> None:
@@ -182,6 +181,7 @@ def test_show_truncation_and_wide_characters(spark: SparkSession, capsys: pytest
         "+--------------------+------+\n"
         "|abcdefghijklmnopq...|日本語|\n"
         "+--------------------+------+\n"
+        "\n"
     )
     assert shown(q, capsys, truncate=False) == (
         "+--------------------------+------+\n"
@@ -189,15 +189,17 @@ def test_show_truncation_and_wide_characters(spark: SparkSession, capsys: pytest
         "+--------------------------+------+\n"
         "|abcdefghijklmnopqrstuvwxyz|日本語|\n"
         "+--------------------------+------+\n"
+        "\n"
     )
     assert shown(q, capsys, truncate=5).splitlines()[3] == "|ab...|日本語|"
 
 
 def test_show_vertical(spark: SparkSession, capsys: pytest.CaptureFixture[str]) -> None:
     q = spark.sql("select 1 as a, 'x' as b, 1.5 as c, cast(null as int) as d")
-    assert shown(q, capsys, vertical=True) == ("-RECORD 0---\n a   | 1    \n b   | x    \n c   | 1.5  \n d   | NULL \n")
+    assert shown(q, capsys, vertical=True) == ("-RECORD 0---\n a   | 1    \n b   | x    \n c   | 1.5  \n d   | NULL \n\n")
     assert shown(q.filter(F.col("a") > 9), capsys, vertical=True) == "(0 rows)\n"
     two = spark.sql("select 1 as a union all select 2").orderBy("a")
+    assert shown(two, capsys, 0, vertical=True) == "(0 rows)\n"
     assert shown(two, capsys, 1, vertical=True) == "-RECORD 0--\n a   | 1   \nonly showing top 1 row\n"
 
 

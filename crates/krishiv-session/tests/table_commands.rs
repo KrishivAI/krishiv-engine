@@ -797,7 +797,7 @@ fn existing_locations_and_names() {
     );
     assert_eq!(
         class(&s, "TRUNCATE TABLE ex"),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+        "CANNOT_TRUNCATE_EXTERNAL_TABLE"
     );
 }
 
@@ -1422,5 +1422,23 @@ fn the_smallest_repeated_column_is_reported_and_case_follows_the_session() {
         "CREATE TABLE c5 (A INT) USING parquet PARTITIONED BY (A INT)",
     ] {
         assert!(shown(sql).starts_with(upper), "{sql}: {}", shown(sql));
+    }
+}
+
+/// QA3-30: Spark 4.2.0 refuses `TRUNCATE TABLE` on an external table by name, a partition spec or not.
+#[test]
+fn truncating_an_external_table_is_refused_as_in_spark() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    let loc = dir.path().join("ext");
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE p (id INT, k STRING) USING parquet PARTITIONED BY (k) LOCATION '{}'",
+            sql_path(&loc)
+        ),
+    );
+    for sql in ["TRUNCATE TABLE p", "TRUNCATE TABLE p PARTITION (k = 'a')"] {
+        assert_eq!(class(&s, sql), "CANNOT_TRUNCATE_EXTERNAL_TABLE");
     }
 }

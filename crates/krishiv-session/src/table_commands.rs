@@ -852,7 +852,9 @@ impl Session {
         if let Some(path) = paths.first().and_then(OptionValue::as_plain) {
             let local = path.strip_prefix("file:").unwrap_or(path);
             let native = krishiv_exec::files::native_path(local);
-            if !path.contains("://") && !native.exists() {
+            // A glob names no file itself: the listing below expands it, and is `PATH_NOT_FOUND` for no match.
+            let glob = krishiv_io::partition::glob::has_glob(local);
+            if !path.contains("://") && !glob && !native.exists() {
                 let path = krishiv_exec::files::file_display(&native);
                 return Err(krishiv_common::error::PathNotFound { path }.into());
             }

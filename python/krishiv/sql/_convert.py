@@ -357,7 +357,8 @@ def table_cells(table: Any, zone: tzinfo = UTC) -> list[list[str]]:
 
 
 def show_string(names: list[str], rows: list[list[str]], n: int, truncate: bool | int, vertical: bool) -> str:
-    """The text ``DataFrame.show`` prints (``rows`` holds up to ``n + 1`` rows of cell text)."""
+    """``Dataset.showString`` (``rows`` holds up to ``n + 1`` rows of cell text): a complete result ends in a
+    newline, so ``print`` adds an empty line after it; the ``(0 rows)`` and ``only showing`` lines do not."""
     limit = 20 if truncate is True else 0 if truncate is False else int(truncate)
     shown = rows[:n]
     body = [[_truncate(v, limit) for v in row] for row in shown]
@@ -371,8 +372,6 @@ def show_string(names: list[str], rows: list[list[str]], n: int, truncate: bool 
                 f" {_pad(c, name_width, False)} | {_pad(v, value_width, False)} "
                 for c, v in zip(names, row, strict=True)
             )
-        if not body:
-            lines.append("(0 rows)")
     else:
         header = list(names)  # Spark truncates cells, never the header
         widths = [max([3, _width(h)] + [_width(r[i]) for r in body]) for i, h in enumerate(header)]
@@ -383,8 +382,10 @@ def show_string(names: list[str], rows: list[list[str]], n: int, truncate: bool 
             return "|" + "|".join(_pad(t, w, right) for t, w in zip(items, widths, strict=True)) + "|"
 
         lines = [rule, line(header), rule, *[line(r) for r in body], rule]
+    if vertical and not body:
+        return "(0 rows)"
     if len(rows) > n:
-        lines.append(f"only showing top {n} row{'s' if n != 1 else ''}")
+        return "\n".join([*lines, f"only showing top {n} row{'s' if n != 1 else ''}"])
     return "\n".join(lines) + "\n"
 
 

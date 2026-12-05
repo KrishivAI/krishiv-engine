@@ -2114,9 +2114,7 @@ class DataFrame:
             raise not_expected_type("truncate", "bool or int", truncate)
         rows = min(max(n, 0), _SHOW_MAX)  # Spark's bounds: MAX_ROUNDED_ARRAY_LENGTH - 1
         cells = _convert.table_cells(self.limit(rows + 1)._shown()._arrow("show"), self._session_zone())
-        print(
-            _convert.show_string(self.columns, cells, rows, truncate, vertical)
-        )  # the text ends in "\n": one empty line, as PySpark
+        print(_convert.show_string(self.columns, cells, rows, truncate, vertical))
 
     def _shown(self) -> DataFrame:
         """This frame with its interval columns as text, cast by the engine, which knows their fields."""

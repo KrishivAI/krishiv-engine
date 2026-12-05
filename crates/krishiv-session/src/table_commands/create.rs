@@ -815,8 +815,8 @@ impl Session {
         let name = self.table_name(&t.table, &env)?;
         let table = self.table_for_write(&name, "TRUNCATE TABLE", &env)?;
         if !table.managed {
-            return Err(KrishivUnsupportedFeature {
-                feature: "TRUNCATE TABLE on an external table".to_owned(),
+            return Err(krishiv_common::error::CannotTruncateExternalTable {
+                table_name: name.quoted(),
             }
             .into());
         }
