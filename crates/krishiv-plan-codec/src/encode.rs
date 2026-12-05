@@ -31,9 +31,10 @@ use krishiv_types::DataType;
 
 use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
+use crate::encode_sketch::count_min_expr;
 use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
-use crate::features::{Feature, formats_offsets, legacy_level, plan_features};
+use crate::features::{Feature, legacy_level, plan_features};
 use crate::proto as pb;
 use crate::{EPOCH, FORMAT_VERSION};
 
@@ -105,7 +106,9 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         explain,
         explain_root,
         warnings: plan.warnings().to_vec(),
-        env: Some(env(plan.env(), formats_offsets(plan.roots()))?),
+        // `plan_features` listed `second_offsets` exactly where the plan formats offsets and the
+        // session keeps their seconds, the one case the flag is written true.
+        env: Some(env(plan.env(), features.contains(&Feature::SecondOffsets))?),
         exprs: e.exprs,
         features: features.iter().map(|f| f.id().to_owned()).collect(),
         epoch: EPOCH,
@@ -208,7 +211,7 @@ fn layout(layout: &[AttrId]) -> Vec<u64> {
     layout.iter().map(|a| a.0).collect()
 }
 
-fn indexes(v: &[usize]) -> Vec<u64> {
+pub(crate) fn indexes(v: &[usize]) -> Vec<u64> {
     v.iter().map(|i| *i as u64).collect()
 }
 
@@ -603,6 +606,8 @@ impl Encoder {
                 AggregateOutput::Final => pb::AggregateOutput::Final,
                 AggregateOutput::Partial => pb::AggregateOutput::Partial,
             } as i32,
+            unique_keys: plan.unique_keys,
+            sorted_key: plan.sorted_key.map(|k| k as u64),
         })
     }
 
@@ -712,6 +717,14 @@ impl Encoder {
                     allow_exact: a.allow_exact,
                     distance: self.residual(a.distance.as_ref())?,
                     distance_on_every_pair: a.distance_on_every_pair,
+                    sort: a.sort.map(|s| pb::AsOfSortColumns {
+                        left: s.left as u64,
+                        right: s.right as u64,
+                        monotone: s.monotone,
+                    }),
+                    left_cast: self.residual(a.left_cast.as_ref())?,
+                    right_cast: self.residual(a.right_cast.as_ref())?,
+                    local_zone: a.local_zone.clone(),
                 }),
             },
         })
@@ -931,6 +944,15 @@ impl Encoder {
                 ansi: *ansi,
                 data_type: Some(spark_type(data_type, &self.nested)?),
                 nullable: *nullable,
+            }),
+            ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                function,
+                columns,
+                raw_type,
+            }) => Kind::FinalizeState(pb::FinalizeStateExpr {
+                function: Some(self.function(function)?),
+                columns: columns.iter().map(|c| self.child(c)).collect(),
+                raw_type: Some(spark_type(raw_type, &self.nested)?),
             }),
             ExprNode::Resolved(ResolvedExpr::Field {
                 base,
@@ -1279,10 +1301,7 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
         } => *accuracy <= 0 || bad_percentages(percentages),
         AggregateFunction::ApproxCountDistinct { p } => !(4..=30).contains(p),
         AggregateFunction::HistogramNumeric { nb } => *nb < 2,
-        AggregateFunction::HllSketchAgg { lg_k } => !(4..=21).contains(lg_k),
-        AggregateFunction::ThetaSketchAgg { lg_nom }
-        | AggregateFunction::ThetaUnionAgg { lg_nom } => !(4..=26).contains(lg_nom),
-        _ => false,
+        f => crate::encode_sketch::bad_parameter(f),
     };
     if invalid {
         return Err(CodecError::Unsupported(
@@ -1419,70 +1438,20 @@ fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::Aggr
                 nested,
             ));
         }
-        AggregateFunction::HllSketchAgg { lg_k } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::HllSketchAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_k),
-                a,
-                nested,
-            ));
+        AggregateFunction::HllSketchAgg { .. }
+        | AggregateFunction::HllUnionAgg { .. }
+        | AggregateFunction::ThetaSketchAgg { .. }
+        | AggregateFunction::ThetaUnionAgg { .. }
+        | AggregateFunction::ThetaIntersectionAgg
+        | AggregateFunction::KllSketchAgg { .. }
+        | AggregateFunction::KllMergeAgg { .. }
+        | AggregateFunction::TupleSketchAgg { .. }
+        | AggregateFunction::TupleUnionAgg { .. }
+        | AggregateFunction::TupleIntersectionAgg { .. } => {
+            return Ok(crate::encode_sketch::sketch_expr(a, nested));
         }
-        AggregateFunction::ThetaSketchAgg { lg_nom } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaSketchAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_nom),
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::ThetaUnionAgg { lg_nom } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaUnionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*lg_nom),
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::ThetaIntersectionAgg => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::ThetaIntersectionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                0,
-                a,
-                nested,
-            ));
-        }
-        AggregateFunction::HllUnionAgg { allow_different } => {
-            return Ok(percentile_expr(
-                pb::AggregateFunction::HllUnionAgg,
-                &[],
-                false,
-                false,
-                0,
-                false,
-                u32::from(*allow_different),
-                a,
-                nested,
-            ));
+        AggregateFunction::CountMinSketch { depth, width, seed } => {
+            return Ok(count_min_expr(*depth, *width, *seed, a, nested));
         }
         AggregateFunction::StddevSamp => (pb::AggregateFunction::StddevSamp, false),
         AggregateFunction::StddevPop => (pb::AggregateFunction::StddevPop, false),
@@ -1561,7 +1530,7 @@ fn udaf_call(call: &UdafCall, nested: &Cell<bool>) -> Result<pb::UdafCall> {
     clippy::too_many_arguments,
     reason = "one call site, every folded parameter"
 )]
-fn percentile_expr(
+pub(crate) fn percentile_expr(
     function: pb::AggregateFunction,
     percentages: &[f64],
     array: bool,

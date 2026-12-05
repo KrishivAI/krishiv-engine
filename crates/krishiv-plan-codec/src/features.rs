@@ -124,6 +124,8 @@ registry! {
     (aggregate_filter, AggregateFilter, POST_MIGRATION_READER_VERSION, Semantic, "An aggregate's `FILTER (WHERE ...)` mask column."),
     (any_value_by_aggregates, AnyValueByAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `any_value`, `max_by` and `min_by` aggregates."),
     (as_of_join, AsOfJoin, POST_MIGRATION_READER_VERSION, Semantic, "A sort-merge join's as-of match (`SortMergeJoinPlan.as_of`, Spark 4.3's `ASOF JOIN`): each left row with the nearest right row of its keys by the as-of columns; without it the join would return every matching pair."),
+    (as_of_join_local_descent, AsOfJoinLocalDescent, POST_MIGRATION_READER_VERSION, Semantic, "A forward as-of join on TIMESTAMP values in a session time zone whose local time runs backwards (`AsOfMergeSpec::local_zone`): a left row moves on from its first passing right row while the next passing row's local date-time is strictly smaller, as Spark 4.3.0's forward scan ranks by `R - L` over local date-times. A reader without it would take the first passing row."),
+    (as_of_join_sort_operands, AsOfJoinSortOperands, POST_MIGRATION_READER_VERSION, Semantic, "An as-of join whose inputs sort by other columns than the as-of columns (`AsOfMergeSpec::sort`): Spark sorts by the operands before the comparison's coercion. A reader without it would sort by the coerced values and could pick another row."),
     (binary_output_style, BinaryOutputStyle, POST_MIGRATION_READER_VERSION, Semantic, "The `binary_output_style` expression environment setting (`spark.sql.binaryOutputStyle`): `to_csv` and `to_xml` print binary fields as UTF-8 text, signed bytes, base64 or hex instead of `[45 61]`."),
     (bitmap_aggregates, BitmapAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The bitmap aggregates (`bitmap_construct_agg`, `bitmap_or_agg`, `bitmap_and_agg`): a 4,096-byte bitmap per group."),
     (calendar_struct, CalendarStruct, POST_MIGRATION_READER_VERSION, Semantic, "CALENDAR INTERVAL columns on the struct carrier (months, days, microseconds, each child marked `krishiv.calendar`; ADR 0009 update 2026-11-06). A reader without it would read the column as a plain STRUCT."),
@@ -131,11 +133,13 @@ registry! {
     (collated_min_max, CollatedMinMax, POST_MIGRATION_READER_VERSION, Semantic, "`max` and `min` of a collated string (`MAX_BY_KEY_FIRST`, `MIN_BY_KEY_FIRST`): the value of the largest or smallest collation key, the first of equal keys kept."),
     (collated_strings, CollatedStrings, POST_MIGRATION_READER_VERSION, Semantic, "STRING types with a collation other than UTF8_BINARY, by canonical name."),
     (collect_aggregates, CollectAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The collect and vector aggregates (`collect_list`, `collect_set`, `vector_sum`, `vector_avg`)."),
+    (count_min_sketch_aggregate, CountMinSketchAggregate, POST_MIGRATION_READER_VERSION, Semantic, "The `count_min_sketch` aggregate with its folded depth, width and seed: a count-min sketch per group."),
     (exchange_filters, ExchangeFilters, POST_MIGRATION_READER_VERSION, Optimization, "Runtime filters an exchange collects from the rows it writes, for scans of other stages (`ExchangePlan.filters`, distributed stages); without them the fragmenter drops the filters, which never changes rows."),
     (exchange_source, ExchangeSource, POST_MIGRATION_READER_VERSION, Semantic, "The `ExchangeSource` node: a plan fragment's read of an exchange another stage wrote (distributed stages)."),
     (existence_join, ExistenceJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `Existence` join type (Spark's `ExistenceJoin`: `EXISTS` and `IN` outside a filter conjunct), hash or nested loop."),
     (expand, Expand, 5, Semantic, "The `Expand` node and its `NullOf` project item (ROLLUP, CUBE, GROUPING SETS)."),
     (file_source_schema, FileSourceSchema, POST_MIGRATION_READER_VERSION, Semantic, "A user-declared schema on a file read (`ReadSource::Files.schema`). A reader without it would infer the columns again and misread formats such as CSV. The schema is a struct type, so a plan with one lists `nested_types` too."),
+    (finalize_state, FinalizeState, POST_MIGRATION_READER_VERSION, Optimization, "A merged partial aggregate (`AggregatePlan.unique_keys`) and the per-row finalisation of its states in a projection (`ResolvedExpr::FinalizeState`, design F-C2b). The rollup chain without it (`krishiv.optimizer.rollupFinalizePerSet=false`) is an equivalent plan."),
     (fixed_size_list_carrier, FixedSizeListCarrier, POST_MIGRATION_READER_VERSION, Semantic, "A vector column on the `FixedSizeList` carrier (design P3-T075): an `array<float>` or `array<double>` stored with its length. A reader without it would read the column through code that expects a plain list."),
     (fused_probe, FusedProbe, POST_MIGRATION_READER_VERSION, Optimization, "A hash join's probe selection (`HashJoinPlan.select`, design P2-E3 U2): a filter and a scan's runtime-filter row stage fused into the probe, which joins the selected rows by id; without it the planner keeps the `Filter` node and the scan's own row stage."),
     (generate, Generate, POST_MIGRATION_READER_VERSION, Semantic, "The `Generate` node (`explode`, `posexplode`, `inline` and their `_outer` forms)."),
@@ -149,6 +153,7 @@ registry! {
     (join_full_outer, JoinFullOuter, POST_MIGRATION_READER_VERSION, Semantic, "The `FULL_OUTER` hash join: both sides preserved, with no equivalent plan without it."),
     (join_single_match, JoinSingleMatch, POST_MIGRATION_READER_VERSION, Semantic, "The single-match flag of a `LeftOuter` hash join (a scalar subquery: more than one match per probe row is an error)."),
     (key_group_hash, KeyGroupHash, POST_MIGRATION_READER_VERSION, Semantic, "Hash exchanges that route by key-group ranges of the routing hash `H_kg` version 1 (XXH64, seed 0, of the normalized key bytes, folded over several columns)."),
+    (kll_sketch_aggregates, KllSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches KLL quantile aggregates (`kll_sketch_agg_bigint`, `_float`, `_double` with their folded k; `kll_merge_agg_*` with their folded k, if any): a sketch per group."),
     (lambda_functions, LambdaFunctions, POST_MIGRATION_READER_VERSION, Semantic, "Lambda expressions (`x -> body`) and variables: the bound bodies of higher-order function arguments (`transform`, `filter`, `exists`, `forall`)."),
     (late_fetch, LateFetch, POST_MIGRATION_READER_VERSION, Optimization, "The `LateFetch` node and a scan's row id: a top-N that ranks a narrow scan and reads the other columns of its rows afterwards."),
     (legacy_charset_switches, LegacyCharsetSwitches, POST_MIGRATION_READER_VERSION, Semantic, "The session's `encode`/`decode` switches (`spark.sql.legacy.javaCharsets`, `spark.sql.legacy.codingErrorAction`); without them a worker would refuse the charset or raise on malformed input."),
@@ -186,6 +191,7 @@ registry! {
     (time_precision_nanos, TimePrecisionNanos, POST_MIGRATION_READER_VERSION, Semantic, "A `TIME(p)` type with p in 7..9 (Spark 4.3's nanosecond `TIME`), alone or inside an array, map, struct or user-defined type: a reader that knows only `time_type` (p <= 6) would refuse it as corrupt. Such a type contributes this feature alone, not `time_type`; a `TIME(p <= 6)` elsewhere in the plan still adds `time_type` beside it."),
     (time_type, TimeType, POST_MIGRATION_READER_VERSION, Semantic, "The `TIME` type, with its precision."),
     (timestamp_nanos_types, TimestampNanosTypes, POST_MIGRATION_READER_VERSION, Semantic, "The nanosecond timestamp types `TIMESTAMP_LTZ(p)` and `TIMESTAMP_NTZ(p)`, p in 7..9 (Spark 4.3, `spark.sql.timestampNanosTypes.enabled`; Arrow `Timestamp(Nanosecond)`), alone or inside an array, map, struct or user-defined type: an older reader knows neither the kinds nor the Arrow carrier."),
+    (tuple_sketch_aggregates, TupleSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches Tuple aggregates (`tuple_sketch_agg_double`, `_integer`, `tuple_union_agg_*`, `tuple_intersection_agg_*`) with their folded lgNomEntries and summary mode: a sketch per group."),
     (udt_type, UdtType, POST_MIGRATION_READER_VERSION, Semantic, "User-defined types (Spark `UserDefinedType`): stored as their SQL type, with the class names in the plan."),
     (union_loop, UnionLoop, POST_MIGRATION_READER_VERSION, Semantic, "The `UnionLoop` and `LoopRef` nodes (recursive common table expressions run as a loop)."),
     (variant_explode, VariantExplode, POST_MIGRATION_READER_VERSION, Semantic, "The `variant_explode` generator (and `variant_explode_outer`): the fields of a variant object or the elements of a variant array."),
@@ -230,6 +236,11 @@ pub enum Construct<'a> {
     Item(&'a ProjectItemPlan),
     /// A join type.
     Join(JoinType),
+    /// The sort columns of an as-of join whose inputs sort by other columns than the as-of
+    /// columns.
+    AsOfSort(&'a krishiv_exec::AsOfSortColumns),
+    /// The session time zone a forward as-of join descends through local times in.
+    AsOfLocalZone(&'a str),
     /// An exchange's partitioning.
     Partitioning(&'a Partitioning),
     /// A window function.
@@ -263,6 +274,9 @@ pub enum Construct<'a> {
     Lambda,
     /// An expression pinned to an ANSI mode (`ResolvedExpr::EvalMode`).
     EvalMode,
+    /// A finalisation of aggregate states (`ResolvedExpr::FinalizeState`),
+    /// or an aggregate promising one row per key (`unique_keys`).
+    FinalizeState,
     /// A `WritePlan` with a bucket column.
     WriteBucketed,
     /// A `WritePlan` naming the Spark types of input columns.
@@ -584,6 +598,8 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             PhysNode::Exchange(e) if !e.filters.is_empty() => Some(Feature::ExchangeFilters),
             PhysNode::Exchange(_) => None,
         },
+        Construct::AsOfSort(_) => Some(Feature::AsOfJoinSortOperands),
+        Construct::AsOfLocalZone(_) => Some(Feature::AsOfJoinLocalDescent),
         Construct::Item(item) => match item {
             ProjectItemPlan::Column { .. } | ProjectItemPlan::Expr { .. } => None,
             ProjectItemPlan::NullOf { .. } => Some(Feature::Expand),
@@ -628,6 +644,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         // it misreads the higher-order call's argument.
         Construct::Lambda => Some(Feature::LambdaFunctions),
         Construct::EvalMode => Some(Feature::CapturedEvalMode),
+        Construct::FinalizeState => Some(Feature::FinalizeState),
         Construct::WriteBucketed => Some(Feature::WriteBucketed),
         Construct::WriteColumnTypes => Some(Feature::WriteColumnTypes),
         Construct::NestedLiteralType | Construct::SchemaType => Some(Feature::NestedTypes),
@@ -785,9 +802,18 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             AggregateFunction::HllSketchAgg { .. } | AggregateFunction::HllUnionAgg { .. } => {
                 Some(Feature::HllSketchAggregates)
             }
+            AggregateFunction::TupleSketchAgg { .. }
+            | AggregateFunction::TupleUnionAgg { .. }
+            | AggregateFunction::TupleIntersectionAgg { .. } => {
+                Some(Feature::TupleSketchAggregates)
+            }
+            AggregateFunction::KllSketchAgg { .. } | AggregateFunction::KllMergeAgg { .. } => {
+                Some(Feature::KllSketchAggregates)
+            }
             AggregateFunction::ThetaSketchAgg { .. }
             | AggregateFunction::ThetaUnionAgg { .. }
             | AggregateFunction::ThetaIntersectionAgg => Some(Feature::ThetaSketchAggregates),
+            AggregateFunction::CountMinSketch { .. } => Some(Feature::CountMinSketchAggregate),
             AggregateFunction::Udf(_) => Some(Feature::RustUdaf),
         },
         // Built-ins and registry functions travel by name; only a
@@ -839,10 +865,15 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 }
             }
         }
-        PhysNode::Aggregate { aggregate, .. } => aggregate
-            .aggregates
-            .iter()
-            .for_each(|a| aggregate_constructs(a, f)),
+        PhysNode::Aggregate { aggregate, .. } => {
+            if aggregate.unique_keys {
+                f(Construct::FinalizeState);
+            }
+            aggregate
+                .aggregates
+                .iter()
+                .for_each(|a| aggregate_constructs(a, f));
+        }
         PhysNode::HashJoin(j) => {
             f(Construct::Join(j.join_type));
             if j.select.is_some() {
@@ -855,7 +886,15 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 f(Construct::JoinFilterBound);
             }
         }
-        PhysNode::SortMergeJoin(j) => f(Construct::Join(j.join_type)),
+        PhysNode::SortMergeJoin(j) => {
+            f(Construct::Join(j.join_type));
+            if let Some(s) = j.as_of.as_ref().and_then(|a| a.sort.as_ref()) {
+                f(Construct::AsOfSort(s));
+            }
+            if let Some(z) = j.as_of.as_ref().and_then(|a| a.local_zone.as_deref()) {
+                f(Construct::AsOfLocalZone(z));
+            }
+        }
         PhysNode::NestedLoopJoin(j) => f(Construct::Join(j.join_type)),
         PhysNode::Generate { kind, .. } => f(Construct::Generator(*kind)),
         // The planner's schema is classified by field, as an exchange
@@ -944,6 +983,12 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         }
         if matches!(&e.node, ExprNode::Resolved(ResolvedExpr::EvalMode { .. })) {
             f(Construct::EvalMode);
+        }
+        if matches!(
+            &e.node,
+            ExprNode::Resolved(ResolvedExpr::FinalizeState { .. })
+        ) {
+            f(Construct::FinalizeState);
         }
         f(Construct::Expr(e));
         nested_literal_types(e, f);
@@ -1065,6 +1110,44 @@ fn types_of<'a>(node: &'a PhysNode) -> Vec<&'a DataType> {
     out
 }
 
+/// Whether `node` holds a [`ResolvedExpr::FinalizeState`] anywhere but as a
+/// whole `Project` item over state columns free of one: the only place a
+/// worker evaluates it (design F-C2b), so a decoder refuses the plan.
+pub(crate) fn finalize_state_misplaced(root: &PhysNode) -> bool {
+    fn is_finalize(e: &Expr) -> bool {
+        matches!(
+            &e.node,
+            ExprNode::Resolved(ResolvedExpr::FinalizeState { .. })
+        )
+    }
+    fn holds(e: &Expr) -> bool {
+        let mut found = is_finalize(e);
+        e.for_each_child(&mut |c| found = found || holds(c));
+        found
+    }
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let misplaced = match node {
+            PhysNode::Project { items, .. } => items.iter().any(|i| match i {
+                ProjectItemPlan::Expr { expr, .. } if is_finalize(expr) => {
+                    let mut nested = false;
+                    expr.for_each_child(&mut |c| nested = nested || holds(c));
+                    nested
+                }
+                ProjectItemPlan::Expr { expr, .. } => holds(expr),
+                ProjectItemPlan::Column { .. } | ProjectItemPlan::NullOf { .. } => false,
+            }),
+            _ => exprs_of(node).iter().any(|e| is_finalize(e)),
+        };
+        if misplaced {
+            return true;
+        }
+        stack.extend(node.children());
+        stack.extend(node.measure());
+    }
+    false
+}
+
 /// Every expression `node` holds, each once (shared subtrees visited once).
 fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
     fn items(items: &[ProjectItemPlan]) -> impl Iterator<Item = &Arc<Expr>> {
@@ -1103,7 +1186,8 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
             roots.extend(
                 j.as_of
                     .iter()
-                    .flat_map(|a| a.distance.iter())
+                    .flat_map(|a| [&a.distance, &a.left_cast, &a.right_cast])
+                    .flatten()
                     .flat_map(|d| &d.conjuncts),
             );
         }

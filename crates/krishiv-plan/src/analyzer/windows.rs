@@ -1589,6 +1589,21 @@ impl Resolver<'_> {
                         })?);
                         continue;
                     }
+                    if !numeric(&bt)
+                        && !matches!(bt, T::DayTimeInterval { .. } | T::CalendarInterval)
+                    {
+                        // A bound that is neither numeric nor an interval (datetime, string, boolean,
+                        // binary ...): Spark's `checkBoundary` rejects its type.
+                        return Err(AnalysisError::new(
+                            DatatypeMismatchSpecifiedWindowFrameUnacceptedType {
+                                sql_expr: frame_sql(shown),
+                                location: location.to_owned(),
+                                expr_type: quoted(&bt),
+                                expected_type: RANGE_BOUND_TYPES.to_owned(),
+                            },
+                            origin,
+                        ));
+                    }
                     if !numeric(&bt) && !matches!(bt, T::DayTimeInterval { .. }) {
                         return Err(unsupported("interval RANGE window frame bounds", origin));
                     }
@@ -1740,7 +1755,29 @@ impl Resolver<'_> {
             let mut input = |e: &Arc<Expr>, this: &mut Self| -> Arc<Expr> {
                 this.window_input(e, base, &mut extracted, &mut memo)
             };
-            let args = f.args.iter().map(|a| input(a, self)).collect();
+            // A percentile's percentages (`array(..)` of the doubles the
+            // analyzer folded) stay in the call: the planner reads them as
+            // plan data, never as an input column.
+            let percentile = matches!(
+                f.id.name(),
+                "percentile"
+                    | "percentile_approx"
+                    | "approx_percentile"
+                    | "percentile_cont"
+                    | "percentile_disc"
+            );
+            let args = f
+                .args
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    if percentile && i > 0 && literal_array(a) {
+                        Arc::clone(a)
+                    } else {
+                        input(a, self)
+                    }
+                })
+                .collect();
             let filter = f.filter.as_ref().map(|a| input(a, self));
             let function = Arc::new(
                 Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
@@ -1908,6 +1945,13 @@ impl Resolver<'_> {
         extracted.push((k, Arc::clone(e), a.clone()));
         col_expr(&a.col, e.origin)
     }
+}
+
+/// Whether `e` is an `array(..)` call over literals only.
+fn literal_array(e: &Expr) -> bool {
+    matches!(&e.node, ExprNode::Resolved(ResolvedExpr::Function(f))
+        if f.id.name() == "array"
+            && f.args.iter().all(|a| matches!(a.node, ExprNode::Literal(_))))
 }
 
 /// A key equal for windows with the same partitioning and ordering.

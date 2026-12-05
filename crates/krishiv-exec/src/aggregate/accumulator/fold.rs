@@ -59,8 +59,11 @@ impl Accumulator {
                     | Kind::Hist(_)
                     | Kind::Hll(_)
                     | Kind::Bitmap(_)
+                    | Kind::CountMin(_)
                     | Kind::HllSketch(_)
                     | Kind::ThetaSketch(_)
+                    | Kind::KllSketch(_)
+                    | Kind::TupleSketch(_)
             ))
             && !is_unit(w)
         {
@@ -100,12 +103,13 @@ impl Accumulator {
                 Kind::SumDec { .. }
                     | Kind::AvgDec { .. }
                     | Kind::Exact(_)
-                    | Kind::Approx(_)
                     | Kind::Hist(_)
-                    | Kind::Hll(_)
                     | Kind::Bitmap(_)
+                    | Kind::CountMin(_)
                     | Kind::HllSketch(_)
                     | Kind::ThetaSketch(_)
+                    | Kind::KllSketch(_)
+                    | Kind::TupleSketch(_)
                     | Kind::MinMax {
                         values: Values::Bytes(_),
                         ..
@@ -851,11 +855,30 @@ impl Accumulator {
                         "a quantile value column of another length than the group ids".to_owned(),
                     ));
                 }
+                let percentages = match &self.expr.function {
+                    AggregateFunction::PercentileApprox { percentages, .. } => {
+                        percentages.as_slice()
+                    }
+                    _ => &[],
+                };
                 for (i, &g) in groups.iter().enumerate() {
                     if let Some(v) = quantile::double_of(a, i)?
                         && valid(i)
                     {
                         gk.insert(g as usize, v, relative_error);
+                    }
+                    // A running window evaluates its partition's summary
+                    // here, compressing it in place as Spark's does.
+                    if let Some(r) = run {
+                        let to = r.snapshots[i];
+                        if to != Running::NONE {
+                            gk.freeze(
+                                r.parts[i] as usize,
+                                to as usize,
+                                percentages,
+                                relative_error,
+                            );
+                        }
                     }
                 }
             }
@@ -889,11 +912,16 @@ impl Accumulator {
                 }
                 for (i, &g) in groups.iter().enumerate() {
                     // A row the `FILTER` mask drops is skipped like a NULL.
-                    if !valid(i) {
-                        continue;
-                    }
-                    if let Some(x) = hll::hash_of(a, i)? {
+                    if valid(i)
+                        && let Some(x) = hll::hash_of(a, i)?
+                    {
                         h.add(g as usize, x);
+                    }
+                    if let Some(r) = run {
+                        let to = r.snapshots[i];
+                        if to != Running::NONE {
+                            h.freeze(r.parts[i] as usize, to as usize);
+                        }
                     }
                 }
             }
@@ -950,6 +978,48 @@ impl Accumulator {
                 let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
                     return Err(internal(
                         "a Theta sketch state of another type than binary".to_owned(),
+                    ));
+                };
+                h.merge(groups, states)?;
+            }
+            (Kind::CountMin(h), false) => h.update(groups, args[0], valid)?,
+            (Kind::CountMin(h), true) => {
+                let [states] = args else {
+                    return Err(internal(
+                        "a count-min state of another column than its bytes".to_owned(),
+                    ));
+                };
+                let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
+                    return Err(internal(
+                        "a count-min state of another type than binary".to_owned(),
+                    ));
+                };
+                h.merge(groups, states)?;
+            }
+            (Kind::TupleSketch(h), false) => h.update(groups, args, valid)?,
+            (Kind::TupleSketch(h), true) => {
+                let [states] = args else {
+                    return Err(internal(
+                        "a Tuple sketch state of another column than its bytes".to_owned(),
+                    ));
+                };
+                let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
+                    return Err(internal(
+                        "a Tuple sketch state of another type than binary".to_owned(),
+                    ));
+                };
+                h.merge(groups, states)?;
+            }
+            (Kind::KllSketch(h), false) => h.update(groups, args[0], valid)?,
+            (Kind::KllSketch(h), true) => {
+                let [states] = args else {
+                    return Err(internal(
+                        "a KLL sketch state of another column than its bytes".to_owned(),
+                    ));
+                };
+                let Some(states) = states.as_any().downcast_ref::<BinaryArray>() else {
+                    return Err(internal(
+                        "a KLL sketch state of another type than binary".to_owned(),
                     ));
                 };
                 h.merge(groups, states)?;

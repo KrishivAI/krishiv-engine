@@ -128,7 +128,9 @@ use super::merge_index::{MergeIndex, Slot};
 use super::table::{AggCore, batch, own_bytes};
 use std::collections::HashMap;
 
-use super::theta_sketch::{largest_array_bytes, sketch_bytes, sketch_row_bytes};
+use super::theta_sketch::{
+    largest_array_bytes, largest_sketch_bytes, sketch_bytes, sketch_row_bytes,
+};
 use super::{AggregateOutput, unsupported};
 use crate::error::{Result, internal};
 use crate::hash::{HashSeed, ProbeCount, ProbeTotals, grown, partitions_at, spill_partition_at};
@@ -1686,6 +1688,12 @@ fn layout(core: &AggCore) -> Result<&RowLayout> {
 }
 
 impl RowTable {
+    /// The stored hash `h` of each row of `keys`, as
+    /// [`for_each_hash`](Self::for_each_hash) reports it.
+    pub(crate) fn key_hashes(&self, keys: &[ArrayRef]) -> Result<Vec<u64>> {
+        Ok(layout(&self.core)?.encode(keys)?.hashes().to_vec())
+    }
+
     /// Whether two row references are in one radix partition.
     pub(crate) fn same_part(&self, a: u32, b: u32) -> bool {
         self.refs.part(a) == self.refs.part(b)

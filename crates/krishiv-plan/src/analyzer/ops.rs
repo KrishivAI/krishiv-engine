@@ -536,6 +536,22 @@ impl Resolver<'_> {
                 .find_map(|(name, expr)| is_json_tuple_call(expr).then(|| name.clone())),
             _ => None,
         });
+        // `json_tuple(..) AS (k, v)` names every output.
+        let names = exprs.iter().find_map(|e| match &e.node {
+            ExprNode::MultiAlias { names, expr } if is_json_tuple_call(expr) => Some(names.clone()),
+            _ => None,
+        });
+        if let Some(names) = &names
+            && names.len() != outputs
+        {
+            return Err(AnalysisError::new(
+                UdtfAliasNumberMismatch {
+                    aliases_size: outputs.to_string(),
+                    aliases_names: names.join(","),
+                },
+                items[index].expr.origin,
+            ));
+        }
         if let Some(name) = &alias
             && outputs != 1
         {
@@ -604,9 +620,10 @@ impl Resolver<'_> {
                 continue;
             }
             for n in 0..outputs {
-                let name = match &alias {
-                    Some(name) => name.clone(),
-                    None => format!("c{n}"),
+                let name = match (&alias, &names) {
+                    (Some(name), _) => name.clone(),
+                    (None, Some(names)) => names[n].clone(),
+                    (None, None) => format!("c{n}"),
                 };
                 let output = self.attr(
                     &name,
@@ -1251,7 +1268,7 @@ impl Resolver<'_> {
     /// filter (`restore`), and that is not such a stack: Spark does not
     /// resolve a sort through it (`GROUP BY x + 1 HAVING sum(l) > 1 ORDER BY
     /// x + 1` is UNRESOLVED_COLUMN, checked against 4.2.0).
-    fn through_to_agg(c: &Rel) -> Option<(Vec<Rel>, Rel)> {
+    fn through_to_agg(c: &Rel, past_restore: bool) -> Option<(Vec<Rel>, Rel)> {
         let mut layers = Vec::new();
         let mut cur = c.clone();
         loop {
@@ -1267,6 +1284,20 @@ impl Resolver<'_> {
             }
             let child = match cur.widen.as_deref() {
                 Some(Widen::Through { child }) => child.clone(),
+                // The projection `restore` puts over a `HAVING` that read a
+                // grouping column its select list drops (`SELECT 1 AS a, 2 AS a
+                // ... GROUP BY a HAVING a > 1 ORDER BY a`).
+                Some(Widen::Project { input, exprs })
+                    if past_restore
+                        && exprs.iter().all(|e| {
+                            matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)))
+                        })
+                        && matches!(cur.plan.node, PlanNode::Project { .. })
+                        && matches!(input.widen.as_deref(), Some(Widen::Through { .. }))
+                        && input.agg.is_none() =>
+                {
+                    input.clone()
+                }
                 _ => return None,
             };
             layers.push(cur);
@@ -1279,6 +1310,11 @@ impl Resolver<'_> {
     fn rewrapped(&self, layers: &[Rel], inner: Rel) -> Rel {
         let mut built = inner;
         for rel in layers.iter().rev() {
+            // A `restore` projection is dropped: the caller restores the
+            // columns it widened past.
+            if matches!(rel.widen.as_deref(), Some(Widen::Project { .. })) {
+                continue;
+            }
             let child = built;
             let plan = Arc::clone(&rel.plan)
                 .map_children(|_| Ok::<_, Infallible>(Arc::clone(&child.plan)))

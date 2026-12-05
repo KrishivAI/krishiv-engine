@@ -4,8 +4,6 @@ description: "How Python UDFs run in a single-node Krishiv server: sandboxed wor
 
 # Python UDFs in the server: the sandbox
 
-> The single-node server is not part of 0.2.0. This page describes how it runs Python UDFs.
-
 There are two ways to run a Python UDF in Krishiv, and they are protected differently.
 
 - **In your own process** (`@udf`, `pandas_udf` and `arrow_udf` in the Python package). The function runs in the
@@ -51,7 +49,7 @@ A UDF that breaks a limit gets an error, and the worker is replaced. The server 
 |---|---|
 | `PYTHON_EXCEPTION` | Your function raised an exception. The message includes the Python traceback. The worker is reused. |
 | `KRISHIV_PYTHON_WORKER_EXITED` | The worker stopped unexpectedly, through a crash, a signal, a memory limit or a protocol error. The message gives the exit code or signal and the last lines of the worker's stderr. |
-| `KRISHIV_UDF_SANDBOX_UNAVAILABLE` | The sandbox is on, but this system cannot enforce it. |
+| `KRISHIV_UDF_SANDBOX_UNAVAILABLE` | The sandbox is on, but this system cannot enforce it, or a worker could not start inside it. The server log names the step that failed. Up to 0.3.0 a worker could fail this way at random under the default `krishiv.python.worker.memoryLimit`; on those releases, set it to `8g`. |
 | `PYTHON_VERSION_MISMATCH` | The client's PySpark version does not match the worker's. |
 
 ## Settings

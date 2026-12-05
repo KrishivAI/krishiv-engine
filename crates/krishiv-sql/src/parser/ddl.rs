@@ -16,13 +16,14 @@ use super::{Close, Fail, PR, Parser};
 use crate::ast::{
     AddResource, AlterColumnAction, AlterNamespace, AlterNamespaceAction, AlterTable,
     AlterTableAction, AlterView, AlterViewAction, Analyze, AnalyzeColumns, AnalyzeTables, Cache,
-    CacheKind, Call, ChangeColumnAction, ColumnName, CreatePermanentView, DdlName, Delete,
-    Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView, FunctionScope, Ident,
-    Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge, MergeAction, MergeClause,
-    MergeInsert, MergeMatched, MergeSource, NamespaceKind, PartitionSpec, PartitionSpecPart,
-    PartitionWithLocation, PermanentViewColumn, Query, Refresh, RefreshKind, Relation, RelationExt,
-    Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause, SetExprKind, Show,
-    ShowKind, ShowPattern, Span, SqlSecurity, Statement, Truncate, Update, UpdateAssignment,
+    CacheKind, Call, ChangeColumnAction, ColumnDef, ColumnName, CreatePermanentView, DdlName,
+    Delete, Describe, DescribeKind, DescribeMode, DirectoryFormat, DropPermanentView,
+    FunctionScope, Ident, Insert, InsertClause, InsertDirectory, ListResource, LoadData, Merge,
+    MergeAction, MergeClause, MergeInsert, MergeMatched, MergeSource, NamespaceKind, PartitionSpec,
+    PartitionSpecPart, PartitionWithLocation, PermanentViewColumn, Query, Refresh, RefreshKind,
+    Relation, RelationExt, Repair, RepairAction, ResourceType, SchemaBinding, SchemaBindingClause,
+    SetExprKind, Show, ShowKind, ShowPattern, Span, SqlSecurity, Statement, Truncate, Update,
+    UpdateAssignment,
 };
 use krishiv_common::error::{
     LegacyErrorTemp0035, LegacyErrorTemp0064, MergeInsertValueCountMismatch, MergeWithoutWhen,
@@ -572,13 +573,23 @@ impl<'s> Parser<'s> {
 
     /// `ADD [COLUMN|COLUMNS]` columns: one column or a parenthesized list.
     fn alter_add_columns(&mut self) -> PR<AlterTableAction> {
-        if self.sym_at(0, Sym::LParen) {
-            Ok(AlterTableAction::AddColumns(
-                self.paren_list(Self::table_column)?,
-            ))
+        let columns = if self.sym_at(0, Sym::LParen) {
+            self.paren_list(Self::positioned_column)?
         } else {
-            Ok(AlterTableAction::AddColumns(vec![self.table_column()?]))
-        }
+            vec![self.positioned_column()?]
+        };
+        let (defs, positions) = columns.into_iter().unzip();
+        Ok(AlterTableAction::AddColumns(defs, positions))
+    }
+
+    /// A column of `ADD COLUMNS` with its optional `FIRST` or `AFTER column`, among its descriptors in any order
+    /// (a repeat is flagged on the column, which the validator reports as Spark does in its analysis).
+    fn positioned_column(&mut self) -> PR<(ColumnDef, Option<ChangeColumnAction>)> {
+        let start = self.start();
+        let mut position = None;
+        let mut def = self.table_column_at(Some(&mut position))?;
+        def.span = self.span_from(start);
+        Ok((def, position))
     }
 
     /// `DROP [COLUMN|COLUMNS]` columns: one column or a parenthesized
@@ -637,6 +648,10 @@ impl<'s> Parser<'s> {
                 name: self.rename_target()?,
                 span: self.span_from(start),
             });
+        }
+        // `ADD` starts `ADD PARTITION` in Spark's `ALTER VIEW` grammar: the error is at the word after it.
+        if self.kw_at(0, "ADD") {
+            self.pos += 1;
         }
         self.fail()
     }

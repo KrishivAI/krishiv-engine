@@ -226,6 +226,8 @@ pub(super) struct Resolver<'a> {
     /// node's children are bound, so a nested pass marks its root.
     pub(super) secret: std::collections::HashSet<usize>,
     pub(super) secret_scope: bool,
+    /// The expression being bound sits under a conditional (see `Ctx::cond`).
+    pub(super) in_cond: bool,
     op_outer: Option<usize>,
     pub(super) root_env: Option<Arc<Env>>,
     /// Constant folding's values over this pass (see `fold::Memo`).
@@ -262,6 +264,9 @@ pub(super) struct Resolver<'a> {
     pub(super) declared: HashMap<AttrId, Arc<str>>,
     /// The attributes that carry a column comment, by id (Spark's `comment` field metadata; see `comments`).
     pub(super) comments: HashMap<AttrId, Arc<str>>,
+    /// The attributes that hold one `session_window` range per row (Spark's `spark.sessionWindow` column
+    /// metadata), by id: see `refuse_session_range`.
+    pub(super) session_ranges: std::collections::HashSet<AttrId>,
     /// A `Hint` relation was resolved in this analysis (or in the prefix a warm start seeded from), so
     /// the hint passes have something to do; without one they skip their walks of the whole plan.
     pub(super) saw_hint: bool,
@@ -277,6 +282,7 @@ type Resolved = (
     Option<super::prefix::PrefixEntry>,
     bool,
     (std::collections::HashSet<u64>, bool),
+    bool,
 );
 
 pub(super) fn resolve(
@@ -311,6 +317,7 @@ pub(super) fn resolve(
         implicit_casts: std::cell::Cell::new(0),
         secret: std::collections::HashSet::new(),
         secret_scope: false,
+        in_cond: false,
         op_outer: None,
         root_env: None,
         folds: std::cell::RefCell::default(),
@@ -325,6 +332,7 @@ pub(super) fn resolve(
         built_ids: std::collections::HashSet::new(),
         declared: HashMap::new(),
         comments: HashMap::new(),
+        session_ranges: std::collections::HashSet::new(),
         saw_hint: false,
     };
     // Fresh ids start past every id the input already holds (a plan that
@@ -351,6 +359,7 @@ pub(super) fn resolve(
     // What the hints read, before they are dropped (P3-T062 review r-m1).
     // Both passes walk the whole plan, so a plan that resolved no hint skips them (a debug build checks
     // that the flag agrees with the walk).
+    let single_partition = r.saw_hint && super::hints::single_partition(&rel.plan);
     let (hinted, root, warnings) = if r.saw_hint {
         let hinted = super::reads::hint_reads(&rel.plan);
         // Hints name relations of their resolved subtree.
@@ -406,6 +415,7 @@ pub(super) fn resolve(
         entry,
         r.warm_started,
         hinted,
+        single_partition,
     ))
 }
 
@@ -1415,6 +1425,21 @@ impl Resolver<'_> {
                 // are: a missing relation fails the query even though no
                 // column error of the definition does.
                 self.check_unused_cte(c)?;
+                // Spark names a scalar subquery after its outer references,
+                // an unused definition's included (`scalarsubquery(id)` for
+                // `(WITH u AS (SELECT id) SELECT 1)`): keep such a
+                // definition in the plan when it resolves and reads one.
+                if !env.outer.is_empty() {
+                    let e = self.env(visible.clone(), scope, env.outer.clone());
+                    if let Ok(r) = self.rel(&c.plan, &e)
+                        && !super::exprs::outer_names(&r.plan).is_empty()
+                    {
+                        defs.push(Cte {
+                            name: c.name.clone(),
+                            plan: Arc::clone(&r.plan),
+                        });
+                    }
+                }
                 continue;
             }
             let e = self.env(visible.clone(), scope, env.outer.clone());

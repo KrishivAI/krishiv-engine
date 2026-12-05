@@ -8,7 +8,7 @@
 //! row of each element of the array it follows (a value that is no array has no rows, or an error under `ERROR ON ERROR`).
 //!
 //! Spark's behaviour, from a 4.3.0 run: the input must be one well-formed JSON value and nothing else (single
-//! quotes allowed); a NULL, blank or malformed input has no rows unless `ERROR ON ERROR`
+//! quotes and unescaped control characters allowed); a NULL, blank or malformed input has no rows unless `ERROR ON ERROR`
 //! (`MALFORMED_RECORD_IN_PARSING`, as does a value a trailing `[*]` follows that is no array); a missing row path has no rows; the first of duplicate keys wins. A column's
 //! value is NULL for a missing path or a JSON `null`, a string bare, anything else as compact JSON whose numbers
 //! print as Java's `BigDecimal.toString` does (`1.50` stays, `1e2` is `1E+2`, `-0` is `0`). A path exists even
@@ -30,11 +30,7 @@ use super::write::push_quoted;
 
 /// The document text as a value: one JSON value and nothing after it.
 fn parse_document(text: &str) -> Option<Owned> {
-    let flags = LexerFlags {
-        allow_single_quotes: true,
-        ..LexerFlags::strict()
-    };
-    let mut lexer = Lexer::new(text, flags);
+    let mut lexer = Lexer::new(text, LexerFlags::path_functions());
     let value = capture(&mut lexer, 0).ok()?;
     lexer.skip_trivia().ok()?;
     lexer.peek().ok()?.is_none().then_some(value)

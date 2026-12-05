@@ -432,6 +432,35 @@ fn an_unread_count_is_no_hold_back_beside_an_aggregate_that_moves() {
     assert_eq!(shown.matches("PartialAggregate [c#").count(), 2, "{shown}");
 }
 
+/// An anti join over a cross join that ordering forms into `x1 x (x2 join x3)` (proptest seed
+/// 11477032174943651972): the anti join reads only `x2 join x3`, so the first optimization moves
+/// it there, not a second one.
+#[test]
+fn an_anti_join_moves_into_the_tree_ordering_forms() {
+    let sql = "SELECT x2.b AS c0, count(*) AS c1 FROM t AS x1 CROSS JOIN t AS x2 \
+         JOIN t AS x3 ON x2.a = x3.c AND x2.b IN ('z', 'y') \
+         LEFT ANTI JOIN t AS x4 ON x3.c = x4.c AND NOT (x2.c > -1) \
+         WHERE x3.a IN (3, -1) GROUP BY x2.b";
+    let plan = support::resolve(sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+    let shown = once.root().to_string();
+    let anti = shown.find("Join LeftAnti").expect("an anti join");
+    let cross = shown.find("Join Inner\n").expect("the cross join");
+    assert!(
+        cross < anti,
+        "the anti join stays above the cross join:\n{shown}"
+    );
+    let db = data::small(7);
+    assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 

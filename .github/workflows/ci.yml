@@ -59,6 +59,7 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       python: ${{ steps.python.outputs.python }}
+      js: ${{ steps.js.outputs.js }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
@@ -98,11 +99,26 @@ jobs:
         run: |
           python=true
           if [ "$EVENT" = "pull_request" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(crates/krishiv-python/|python/|pyproject\.toml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/wheel-test\.sh$)'; then
+            | grep -qE '^(crates/krishiv-python/|python/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
+      # The npm package's job: the addon follows every Rust change, the TypeScript only js/.
+      - id: js
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUST: ${{ steps.filter.outputs.rust }}
+        run: |
+          js=true
+          if [ "$EVENT" = "pull_request" ] && [ "$RUST" != "true" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
+            | grep -qE '^(js/|docs/reference/javascript/|\.github/workflows/ci\.yml$)'; then
+            js=false
+          fi
+          echo "js=$js" >> "$GITHUB_OUTPUT"
+          echo "js package: $js"
 
   # Formatting and spelling of non-Rust files; no Rust toolchain needed.
   text-lint:
@@ -172,6 +188,62 @@ jobs:
           uv run --no-project --python 3.12 --with playwright==1.55.0 playwright install --with-deps chromium
           uv run --no-project --python 3.12 --with playwright==1.55.0 python ui/tests/check_pages.py
 
+  # The npm package `krishiv` (js/): typecheck and vitest on the supported Node majors (22 and 24, one addon
+  # build for both); the embedded-mode tests load the addon built from crates/krishiv-node (a debug build: the
+  # tests check behaviour, not speed). Runs when Rust or js/ changes (`changes.js`).
+  js:
+    needs: changes
+    if: needs.changes.outputs.js == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "false"
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: js
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: $/.github/actions/setup-mold
+      - name: Build the addon
+        run: |
+          cargo build -p krishiv-node --locked
+          cp target/debug/libkrishiv_node.so "$RUNNER_TEMP/krishiv.node"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Node 22 - install, typecheck, vitest
+        working-directory: js
+        env:
+          KRISHIV_NATIVE_ENGINE: ${{ runner.temp }}/krishiv.node
+        run: |
+          node --version
+          npm ci
+          npm run typecheck
+          npm test
+          # docs/reference/javascript/ matches the types, and the documented examples run on the built package.
+          npm run docs:check
+          npm run examples
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Node 24 - vitest
+        working-directory: js
+        env:
+          KRISHIV_NATIVE_ENGINE: ${{ runner.temp }}/krishiv.node
+        run: |
+          node --version
+          npm test
+
   # P2-T151: Python code quality (ruff lint + format, ty) for python/, bench/ and
   # tests/scripts/. Needs no Rust toolchain and no built extension, and it is cheap, so it
   # runs on every PR instead of being gated by `changes`. Required check (a maintainer
@@ -211,9 +283,22 @@ jobs:
           uv run --frozen --no-sync --project ../../python ruff check .
           uv run --frozen --no-sync --project ../../python ruff format --check .
           uv run --frozen --no-sync --project ../../python ty check .
+      # Unit tests of the third-party notices script the wheels, binaries and image ship with.
+      - name: tests/scripts/ (third-party notices tests)
+        working-directory: tests/scripts
+        env:
+          TPN_NO_CARGO: "1"
+        run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_third_party_notices.py
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
+      # The interface parity matrix reads public-api.txt, js/src and the generated SQL pages: this
+      # fails when one of them changes format, which would silently empty a column.
+      - name: Parity matrix sources
+        run: python3 -I tests/scripts/gen_parity_matrix.py --check
+      # IE-12: every errorClass a surface raises is in a registry, and pinned SQLSTATEs match it.
+      - name: Error contract across surfaces
+        run: python3 -I tests/scripts/check_contracts.py
 
   fmt:
     needs: changes
@@ -259,15 +344,22 @@ jobs:
           cargo tree -e normal -p krishiv --locked > "$RUNNER_TEMP/tree.txt"
           ! grep -q opentelemetry "$RUNNER_TEMP/tree.txt"
 
-  test:
+  # The workspace run is split over six runners with nextest's hash partitioning (a test's partition is fixed by
+  # its name, so the stages and the shards agree); `test` below is the one required check. A 2h15m single job
+  # held every PR.
+  test-shard:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     # The whole workspace test build fills the runner's disk ("No space left on device" in the bench-runner spill
     # tests, ld Bus errors; merge-queue ejections 2026-11-07/08). Line tables were not enough: on 2026-11-15 the job
     # started with 119 GB free and ended with 84 MB (#746, #756) or with ld killed by SIGBUS (#772). So the test
     # build carries no debug info (panic backtraces keep function names, not line numbers; no test reads DWARF),
-    # and the workspace run's test binaries are removed before the feature runs below build their own.
+    # and each stage's test binaries are removed before the next stage builds its own.
     env:
       CARGO_PROFILE_DEV_DEBUG: "false"
       CARGO_PROFILE_TEST_DEBUG: "false"
@@ -288,7 +380,8 @@ jobs:
         with:
           # Only a PR run saves: a queue ref's cache is never read again (only main's and the ref's own are);
           # main-measure.yml's `test` job saves the one the queue restores.
-          save-if: ${{ github.event_name == 'pull_request' }}
+          save-if: ${{ github.event_name == 'pull_request' && matrix.shard == 1 }}
+          shared-key: test-shard
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/install-tool
         with:
@@ -315,7 +408,7 @@ jobs:
       # A `--test` glob that matches a target whose `required-features` are off is an error (a whole-workspace run
       # skips it), so the stages name their targets: every integration test whose `required-features` the workspace
       # resolve has on (`cargo metadata` resolve), grouped by first letter.
-      - name: Workspace tests, in stages
+      - name: Workspace tests, shard ${{ matrix.shard }} of 6, in stages
         env:
           KRISHIV_REQUIRE_TARGETS: baseline,x86_64v3
           KRISHIV_SIM_TPCH_DIR: ${{ runner.temp }}/tpch-sf0.1
@@ -324,7 +417,7 @@ jobs:
         run: |
           stage() {
             echo "::group::nextest stage ($# args)"
-            cargo nextest run --workspace --locked --no-tests=pass "$@"
+            cargo nextest run --workspace --locked --no-tests=pass --partition "hash:${{ matrix.shard }}/6" "$@"
             echo "::endgroup::"
             find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
             df -h /
@@ -348,16 +441,48 @@ jobs:
             # shellcheck disable=SC2086
             stage $args
           done
-      - run: cargo test --workspace --doc --locked
-      # The workspace run's test executables are not reused by the feature runs below (other features, other
-      # hashes); libraries and build-script outputs stay, so those runs still reuse what they can.
-      - name: Remove the workspace run's test binaries
+      - name: Disk left
+        if: always()
         run: |
-          df -h /
-          find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
-          du -sh target 2> /dev/null || true
-          df -h /
-      # krishiv-python turns `delta` on for the whole workspace run above, so the build without it is tested alone.
+          df -h / "$RUNNER_TEMP"
+          du -sh target target/debug/deps target/debug/build 2> /dev/null || true
+
+  # Doctests and the feature-gated runs: not partitioned, they run once beside the shards.
+  test-extra:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    # The doctests and the runs with non-default features; the workspace tests are in `test-shard`. No debug info,
+    # as there, so this job shares the shards' cache and does not fill the runner's disk.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "false"
+      CARGO_PROFILE_TEST_DEBUG: "false"
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner image ships toolchains and images the build never uses (the job runs no containers).
+      - uses: $/.github/actions/free-disk
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only a PR run saves: a queue ref's cache is never read again (only main's and the ref's own are);
+          # main-measure.yml's `test` job saves the one the queue restores.
+          save-if: false
+          shared-key: test-shard
+      - uses: $/.github/actions/setup-mold
+      - uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-nextest
+      - uses: $/.github/actions/setup-uv
+      - run: cargo test --workspace --doc --locked
+      # krishiv-python turns `delta` on for the workspace run of `test-shard`, so the build without it is tested alone.
       - run: cargo nextest run -p krishiv-session --test delta_disabled --locked
       - run: cargo nextest run -p krishiv-session --features telemetry-otlp --test otlp_collector --locked
       # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
@@ -375,6 +500,24 @@ jobs:
         run: |
           df -h / "$RUNNER_TEMP"
           du -sh target target/debug/deps target/debug/build 2> /dev/null || true
+
+  # The required check keeps its old name: green when every shard and the extra runs are, skipped with the Rust
+  # filter (a skipped required check passes).
+  test:
+    needs: [changes, test-shard, test-extra]
+    if: always() && needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - name: Every shard passed
+        env:
+          RESULTS: ${{ needs.test-shard.result }} ${{ needs.test-extra.result }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
 
   deny:
     needs: changes

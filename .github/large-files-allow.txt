@@ -9,3 +9,5 @@ tests/fixtures/spark-4.2.1/*
 tests/fixtures/spark-4.1.4/*
 tests/fixtures/spark-4.0.5/*
 tests/fixtures/spark-3.5.9/*
+# PGO profile of the x86-64 release builds (cargo xtask pgo train; xtask/src/pgo.rs)
+pgo/krishiv-x86_64.profdata.zst

@@ -301,8 +301,9 @@ fn status(name: &str, def: Option<&FunctionDef>) -> &'static str {
 /// Spark's usage text links with HTML (`<a href="url">text</a>`), which a Markdown page shows as
 /// written: the tag and the whole address as one unbreakable word (a phone page scrolled sideways
 /// on it). Each becomes a Markdown link, or with `markdown` false its text alone (a page's
-/// description line is plain text). The brackets of the text are escaped, an address with a
-/// parenthesis goes in `<...>`, and an angle bracket of an address is percent-encoded.
+/// description line is plain text). A backslash and the brackets of the text are escaped outside
+/// its code spans, an address with a parenthesis or a space goes in `<...>`, and an angle bracket
+/// of an address is percent-encoded.
 fn html_links(desc: &str, markdown: bool) -> String {
     const OPEN: &str = "<a href=\"";
     let mut out = String::with_capacity(desc.len());
@@ -316,11 +317,11 @@ fn html_links(desc: &str, markdown: bool) -> String {
         };
         out.push_str(&rest[..start]);
         if markdown {
-            // A bracket in the text or a parenthesis in the address would end the link early,
-            // and an angle bracket in the address would end its `<...>` form.
-            let text = text.replace('[', "\\[").replace(']', "\\]");
+            // A bracket in the text, or a parenthesis or a space in the address, would end the
+            // link early, and an angle bracket in the address would end its `<...>` form.
+            let text = link_text(text);
             let url = url.replace('<', "%3C").replace('>', "%3E");
-            if url.contains(['(', ')']) {
+            if url.contains(['(', ')', ' ']) {
                 let _ = write!(out, "[{text}](<{url}>)");
             } else {
                 let _ = write!(out, "[{text}]({url})");
@@ -331,6 +332,31 @@ fn html_links(desc: &str, markdown: bool) -> String {
         rest = tail;
     }
     out.push_str(rest);
+    out
+}
+
+/// The text of a Markdown link: a backslash, then each bracket, gets a backslash before it, so
+/// none of them ends the link or reads as an escape. Inside a code span (between two single
+/// backquotes) a backslash is shown as written and a bracket ends nothing, so nothing is escaped
+/// there; a text whose backquotes do not pair up that simply has no span left alone.
+fn link_text(text: &str) -> String {
+    let spans = text.matches('`').count().is_multiple_of(2) && !text.contains("``");
+    let mut out = String::with_capacity(text.len() + 4);
+    for (i, piece) in text.split('`').enumerate() {
+        if i > 0 {
+            out.push('`');
+        }
+        if spans && i % 2 == 1 {
+            out.push_str(piece);
+        } else {
+            out.push_str(
+                &piece
+                    .replace('\\', "\\\\")
+                    .replace('[', "\\[")
+                    .replace(']', "\\]"),
+            );
+        }
+    }
     out
 }
 
@@ -400,6 +426,27 @@ fn page(
         m.push_str(
             "**Note.** Spark returns its version and a git revision (`4.2.0 <40-character hash>`). \
              Krishiv returns the Spark version it runs as, `4.2.0`, with no revision.\n\n",
+        );
+    }
+    if matches!(
+        doc.name.as_str(),
+        "tuple_sketch_agg_double" | "tuple_sketch_agg_integer"
+    ) && implemented
+    {
+        m.push_str(
+            "**Note.** Krishiv plans every aggregate as a partial and a final stage, so the final stage always \
+             merges the partial sketches and cuts the result to 2^`lgNomEntries` entries. Spark cuts the result \
+             only after a merge, so over a single partition (`range(100)` with `lgNomEntries` 5) it keeps every \
+             retained entry (51 at theta 0.3564956426418521) where Krishiv keeps fewer (the sketch bytes, \
+             `tuple_sketch_estimate_*` and `tuple_sketch_theta_*` differ). Over several partitions the results \
+             are the same, `lgNomEntries` 4 included.\n\n",
+        );
+    }
+    if doc.name.starts_with("kll_sketch_to_string_") && implemented {
+        m.push_str(
+            "**Note.** The text matches Spark line for line for a sketch that has not left exact mode. In \
+             estimation mode the levels, retained items and compact size are those of Krishiv's sketch, which \
+             differ from Spark's, and two runs of one query can differ from each other.\n\n",
         );
     }
     if !sig.is_empty() {
@@ -654,6 +701,30 @@ mod tests {
             html_links("<a href=\"https://e.org/a<b>(c)\">x</a>", true),
             "[x](<https://e.org/a%3Cb%3E(c)>)"
         );
+        // A backslash of the text is escaped before the brackets are (rendered by hand with
+        // markdown-it-py 3.0.0 in CommonMark mode: one link each, with the text as Spark wrote it).
+        for (text, url, want) in [
+            (
+                "x\\[1]",
+                "https://e.org/a",
+                "[x\\\\\\[1\\]](https://e.org/a)",
+            ),
+            ("x\\", "https://e.org/a", "[x\\\\](https://e.org/a)"),
+            ("`a[0]`", "https://e.org/a", "[`a[0]`](https://e.org/a)"),
+            (
+                "`a\\b` [c]",
+                "https://e.org/a",
+                "[`a\\b` \\[c\\]](https://e.org/a)",
+            ),
+            ("a`b[", "https://e.org/a", "[a`b\\[](https://e.org/a)"),
+            ("x", "https://e.org/a b", "[x](<https://e.org/a b>)"),
+        ] {
+            assert_eq!(
+                html_links(&format!("<a href=\"{url}\">{text}</a>"), true),
+                want,
+                "{text} {url}"
+            );
+        }
         // Text without a whole link is kept as written.
         for kept in ["a < b", "<a href=\"u", "<a href=\"u\">open"] {
             assert_eq!(html_links(kept, true), kept);

@@ -177,6 +177,29 @@ impl PySession {
         Ok(session)
     }
 
+    /// A new session on this session's engine (`SparkSession.newSession`): its own configuration
+    /// (the options this session was built with), temporary views and UDFs; the engine's
+    /// catalog, warehouse and the principal's global temporary views are shared, as in Spark.
+    fn new_session(&self, py: Python<'_>) -> Self {
+        let inner = self.inner.new_session();
+        inner.set_client_info(
+            krishiv_session::Transport::Embedded,
+            Some("krishiv-python"),
+            None,
+            None,
+        );
+        let live = std::sync::Arc::new(inner.clone());
+        crate::errors::register_session(&live);
+        let session = Self {
+            inner,
+            live,
+            udfs: std::sync::Arc::default(),
+        };
+        // As `new`: every session holds its UDF runtime from the start.
+        let _ = session.udf_runtime(py);
+        session
+    }
+
     /// A handle of this session whose frames carry the request tags `tags`
     /// (`SparkSession.addTag`): it shares the session's state and UDF runtime.
     fn tagged(&self, py: Python<'_>, tags: Vec<String>) -> PyResult<Self> {
@@ -578,6 +601,30 @@ impl PySession {
 
     fn conf_get(&self, key: &str) -> Option<String> {
         self.inner.conf().get(key)
+    }
+
+    /// What Spark's `spark.conf.get(key)` answers (acceptance SV-3): `(found, value)`; a key Spark registers
+    /// and Krishiv does not answers Spark's default, `(true, None)` for an optional one, and `(false, None)`
+    /// is `SQL_CONF_NOT_FOUND`.
+    fn conf_get_as_spark(&self, py: Python<'_>, key: &str) -> PyResult<(bool, Option<String>)> {
+        match self.inner.conf().get_as_spark(key) {
+            krishiv_session::SparkConfValue::Value(v) => Ok((true, Some(v))),
+            krishiv_session::SparkConfValue::NoValue => Ok((true, None)),
+            krishiv_session::SparkConfValue::NotFound => Ok((false, None)),
+            invalid => match invalid.into_error() {
+                Some(e) => Err(to_py(py, &e)),
+                None => Ok((false, None)),
+            },
+        }
+    }
+
+    /// Whether `key` is a non-static entry Spark registers and Krishiv does not (acceptance SV-3): Spark's
+    /// `isModifiable` is true for it.
+    fn conf_is_spark_session_key(&self, key: &str) -> bool {
+        self.inner
+            .conf()
+            .spark_entry(key)
+            .is_some_and(|e| !e.is_static)
     }
 
     fn conf_set(&self, py: Python<'_>, key: &str, value: &str) -> PyResult<()> {

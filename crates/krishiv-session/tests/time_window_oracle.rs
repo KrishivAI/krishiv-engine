@@ -319,3 +319,318 @@ fn a_lambda_variable_called_window_is_not_the_inner_window() -> R {
     }
     Ok(())
 }
+
+/// Rows of key `a` at 10:00, 10:02 and 10:20 and one of key `b` at 10:03.
+const SESSION_ROWS: &str = "FROM VALUES ('a', TIMESTAMP '2020-01-01 10:00:00'), \
+    ('a', TIMESTAMP '2020-01-01 10:02:00'), ('b', TIMESTAMP '2020-01-01 10:03:00'), \
+    ('a', TIMESTAMP '2020-01-01 10:20:00') AS x(c, ts)";
+const CALL: &str = "session_window(ts, '5 minutes')";
+
+#[test]
+fn a_session_window_grouped_by_position_all_or_alias_merges_sessions() -> R {
+    // Spark 4.2.0 (UTC).
+    let s = utc()?;
+    let merged = [
+        "{2020-01-01 10:00:00, 2020-01-01 10:08:00}\t3",
+        "{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+    ];
+    let by_key = [
+        "a\t{2020-01-01 10:00:00, 2020-01-01 10:07:00}\t2",
+        "a\t{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+        "b\t{2020-01-01 10:03:00, 2020-01-01 10:08:00}\t1",
+    ];
+    for (item, tail) in [
+        (CALL.to_owned(), "GROUP BY 1"),
+        (CALL.to_owned(), "GROUP BY ALL"),
+        (format!("{CALL} AS w"), "GROUP BY w"),
+        (format!("{CALL} AS w"), "GROUP BY W"),
+    ] {
+        let sql = format!(
+            "SELECT CAST(w AS STRING), CAST(n AS STRING) \
+             FROM (SELECT {item}, count(*) AS n {SESSION_ROWS} {tail}) AS q(w, n) ORDER BY 1"
+        );
+        assert_eq!(rows(&s, &sql)?, merged, "{item} {tail}");
+    }
+    for (select, tail) in [
+        (format!("c, {CALL} AS w, count(*) AS n"), "GROUP BY c, 2"),
+        (format!("c, {CALL} AS w, count(*) AS n"), "GROUP BY ALL"),
+        (format!("c, {CALL} AS w, count(*) AS n"), "GROUP BY 1, 2"),
+        (format!("c, {CALL} AS w, count(*) AS n"), "GROUP BY c, w"),
+        (
+            format!("c, {CALL} AS w, count(*) AS n"),
+            "GROUP BY 1, session_window(ts, '5 minutes')",
+        ),
+    ] {
+        let sql = format!(
+            "SELECT c, CAST(w AS STRING), CAST(n AS STRING) \
+             FROM (SELECT {select} {SESSION_ROWS} {tail}) ORDER BY 1, 2"
+        );
+        assert_eq!(rows(&s, &sql)?, by_key, "{select} {tail}");
+    }
+    let having = format!(
+        "SELECT CAST(w AS STRING), CAST(n AS STRING) FROM \
+         (SELECT {CALL} AS w, count(*) AS n {SESSION_ROWS} GROUP BY 1 HAVING count(*) > 1)"
+    );
+    assert_eq!(rows(&s, &having)?, merged[..1]);
+    Ok(())
+}
+
+#[test]
+fn a_session_window_alias_over_a_cte_or_files_merges_sessions() -> R {
+    // Spark 4.3.0 (UTC): the alias is the key whatever the input is.
+    let s = utc()?;
+    let by_key = [
+        "a\t{2020-01-01 10:00:00, 2020-01-01 10:07:00}\t2",
+        "a\t{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+        "b\t{2020-01-01 10:03:00, 2020-01-01 10:08:00}\t1",
+    ];
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("t").to_string_lossy().replace('\\', "/");
+    block_on(async {
+        s.sql(&format!(
+            "CREATE TABLE p USING parquet LOCATION '{path}' AS SELECT * {SESSION_ROWS}"
+        ))
+        .await?
+        .collect()
+        .await
+    })?;
+    let cte = format!("WITH s AS (SELECT * {SESSION_ROWS})");
+    for (with, from) in [
+        (cte.clone(), "s".to_owned()),
+        (
+            format!("WITH a AS (SELECT * {SESSION_ROWS}), s(c, ts) AS (SELECT * FROM a)"),
+            "s".to_owned(),
+        ),
+        // The definition's name hides the table of that name, which has no column `w` either.
+        (
+            format!("WITH p AS (SELECT * {SESSION_ROWS})"),
+            "p".to_owned(),
+        ),
+        (String::new(), format!("parquet.`{path}`")),
+    ] {
+        for tail in ["GROUP BY c, w", "GROUP BY ALL"] {
+            let sql = format!(
+                "{with} SELECT c, CAST(w AS STRING), CAST(n AS STRING) FROM \
+                 (SELECT c, {CALL} AS w, count(*) AS n FROM {from} {tail}) ORDER BY 1, 2"
+            );
+            assert_eq!(rows(&s, &sql)?, by_key, "{sql}");
+        }
+    }
+    // Definitions of one name inside each other are not followed without end: the key is then left as
+    // written, and refused.
+    let mut nested = format!("SELECT c, {CALL} AS w, count(*) FROM s GROUP BY c, w");
+    for _ in 0..12 {
+        nested = format!("WITH s AS (SELECT * FROM s) SELECT * FROM ({nested})");
+    }
+    let sql = format!("{cte} SELECT * FROM ({nested})");
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or("no error")?);
+    assert!(text.contains("session_window"), "{text}");
+    // Nor are definitions followed deeper in all than one plan may be.
+    let wrap = |from: &str| {
+        (0..200).fold(format!("SELECT * FROM {from}"), |q, _| {
+            format!("SELECT * FROM ({q})")
+        })
+    };
+    let chain = (1..8).fold(format!("{cte}, d0 AS ({})", wrap("s")), |text, at| {
+        format!("{text}, d{at} AS ({})", wrap(&format!("d{}", at - 1)))
+    });
+    let sql = format!("{chain} SELECT c, {CALL} AS w, count(*) FROM d7 GROUP BY c, w");
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or("no error")?);
+    assert!(text.contains("session_window"), "{text}");
+    // A column of the definition comes before the alias.
+    let sql = format!(
+        "WITH s AS (SELECT c, ts, 1 AS w {SESSION_ROWS}) \
+         SELECT c, {CALL} AS w, count(*) FROM s GROUP BY c, w, ts"
+    );
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or("no error")?);
+    assert!(text.contains("MissingAggregation"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_session_window_field_or_cast_as_the_grouping_key_does_not_merge() -> R {
+    // Spark 4.2.0: one group per row's own range.
+    let s = utc()?;
+    for tail in ["GROUP BY 1", "GROUP BY ALL", "GROUP BY s"] {
+        let sql = format!(
+            "SELECT CAST(s AS STRING), CAST(n AS STRING) FROM \
+             (SELECT {CALL}.start AS s, count(*) AS n {SESSION_ROWS} {tail}) ORDER BY 1"
+        );
+        assert_eq!(rows(&s, &sql)?.len(), 4, "{tail}");
+    }
+    let cast = format!(
+        "SELECT CAST({CALL} AS STRING) AS s, CAST(count(*) AS STRING) {SESSION_ROWS} GROUP BY 1"
+    );
+    assert_eq!(rows(&s, &cast)?.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn grouping_a_session_window_column_of_a_subquery_is_refused_not_split() -> R {
+    // Spark 4.2.0 merges each of these; Krishiv does not yet, and says so.
+    let s = utc()?;
+    let sub = format!("(SELECT c, {CALL} AS w {SESSION_ROWS})");
+    for sql in [
+        format!("SELECT w, count(*) FROM {sub} GROUP BY w"),
+        format!("SELECT w, count(*) FROM {sub} GROUP BY 1"),
+        format!("SELECT w, count(*) FROM {sub} GROUP BY ALL"),
+        format!("SELECT q.w, count(*) FROM {sub} AS q GROUP BY q.w"),
+        format!("SELECT z, count(*) FROM {sub} AS q(c, z) GROUP BY z"),
+        format!("SELECT w AS z, count(*) FROM {sub} GROUP BY z"),
+        format!("SELECT c, w, count(*) FROM (SELECT * FROM {sub} WHERE c = 'a') GROUP BY c, w"),
+        format!("WITH s AS {sub} SELECT c, w, count(*) FROM s GROUP BY c, w"),
+        format!(
+            "SELECT w, count(*) FROM (SELECT * FROM {sub} UNION ALL SELECT * FROM {sub}) GROUP BY w"
+        ),
+        format!("SELECT DISTINCT w FROM {sub}"),
+        format!("SELECT DISTINCT {CALL} {SESSION_ROWS}"),
+        format!("SELECT w, count(*) FROM {sub} GROUP BY ROLLUP(w)"),
+        format!("SELECT {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY GROUPING SETS ((1))"),
+    ] {
+        let err = block_on(async { s.sql(&sql).await?.collect().await });
+        let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
+        assert!(text.contains("session_window"), "{sql}: {text}");
+    }
+    // The subquery's column read, filtered or grouped by a field stays usable.
+    let field = format!(
+        "SELECT CAST(w.start AS STRING), CAST(count(*) AS STRING) FROM {sub} GROUP BY w.start"
+    );
+    assert_eq!(rows(&s, &field)?.len(), 4);
+    let count = format!("SELECT CAST(count(DISTINCT w) AS STRING) FROM {sub}");
+    assert_eq!(rows(&s, &count)?, ["4"]);
+    Ok(())
+}
+
+#[test]
+fn a_session_window_in_a_rollup_by_position_or_beside_a_column_alias_errors_as_spark_does() -> R {
+    let s = utc()?;
+    for (tail, want) in [
+        ("GROUP BY ROLLUP(1)", "Grouping Session should not be null"),
+        ("GROUP BY CUBE(1)", "Grouping Session should not be null"),
+    ] {
+        let sql = format!("SELECT {CALL} AS w, count(*) {SESSION_ROWS} {tail}");
+        let err = block_on(async { s.sql(&sql).await?.collect().await });
+        let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
+        assert!(text.contains(want), "{sql}: {text}");
+    }
+    // The name is the input column `ts` first.
+    let sql = format!("SELECT {CALL} AS ts, count(*) {SESSION_ROWS} GROUP BY ts");
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or("no error")?);
+    assert!(text.contains("MissingAggregation"), "{text}");
+    Ok(())
+}
+
+/// An input column called like the alias (or `all`) comes first even where the input's names are not listed
+/// in the plan (a view, `SELECT *`): Spark raises, the call is not rewritten to a merge.
+#[test]
+fn an_input_column_named_like_the_alias_or_all_wins_over_a_view_or_a_star() -> R {
+    let s = utc()?;
+    block_on(async {
+        s.sql(&format!(
+            "CREATE TEMPORARY VIEW v AS SELECT * {SESSION_ROWS}"
+        ))
+        .await?
+        .collect()
+        .await
+    })?;
+    block_on(async {
+        s.sql(
+            "CREATE TEMPORARY VIEW va AS SELECT c AS `all`, ts FROM VALUES \
+             ('a', TIMESTAMP '2020-01-01 10:00:00') AS x(c, ts)",
+        )
+        .await?
+        .collect()
+        .await
+    })?;
+    for sql in [
+        format!("SELECT {CALL} AS c, count(*) FROM v GROUP BY c"),
+        format!("SELECT {CALL} AS c, count(*) FROM (SELECT * {SESSION_ROWS}) GROUP BY c"),
+        format!("SELECT {CALL}, count(*) FROM va GROUP BY ALL"),
+    ] {
+        let err = block_on(async { s.sql(&sql).await?.collect().await });
+        let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
+        assert!(text.contains("MissingAggregation"), "{sql}: {text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_dataframe_session_window_key_merges_and_a_selected_one_is_refused() -> R {
+    use krishiv_session::functions::{call_function, col, lit};
+    let s = utc()?;
+    let df = block_on(s.sql(&format!("SELECT c, ts {SESSION_ROWS}")))?;
+    let window = || call_function("session_window", [col("ts"), lit("5 minutes")]).alias("w");
+    let count = || [call_function("count", [lit(1)]).alias("n")];
+    let merged = block_on(df.group_by([window()]).agg(count()).collect())?;
+    assert_eq!(
+        merged
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        2
+    );
+    let selected = df.select([window()]).group_by([col("w")]).agg(count());
+    let err = block_on(selected.collect())
+        .err()
+        .ok_or("expected a refusal")?;
+    assert!(format!("{err:?}").contains("session_window"), "{err:?}");
+    Ok(())
+}
+
+/// Over a table, a join and `SELECT *` (inputs whose columns the plan does not list) the alias and `ALL`
+/// merge sessions, and an input column called like the alias or `all` wins over them (`MISSING_AGGREGATION`).
+#[test]
+fn the_alias_and_all_merge_over_a_table_a_join_and_a_star_unless_a_column_shadows_them() -> R {
+    let s = utc()?;
+    let run = |sql: String| block_on(async { s.sql(&sql).await?.collect().await });
+    run(format!(
+        "CREATE TEMPORARY VIEW v AS SELECT * {SESSION_ROWS}"
+    ))?;
+    run("CREATE TABLE t USING parquet AS SELECT * FROM v".to_owned())?;
+    run("CREATE TEMPORARY VIEW wv AS SELECT c, ts, 1 AS w FROM v".to_owned())?;
+    run("CREATE TEMPORARY VIEW av AS SELECT c, ts, 1 AS `all` FROM v".to_owned())?;
+    let merged = [
+        "{2020-01-01 10:00:00, 2020-01-01 10:08:00}\t3",
+        "{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+    ];
+    let inputs = [
+        "t",
+        "v JOIN (SELECT DISTINCT c AS k FROM v) j ON v.c = j.k",
+        "(SELECT * FROM v)",
+    ];
+    for from in inputs {
+        for tail in ["GROUP BY ALL", "GROUP BY w", "GROUP BY 1"] {
+            let sql = format!(
+                "SELECT CAST(w AS STRING), CAST(n AS STRING) \
+                 FROM (SELECT {CALL} AS w, count(*) AS n FROM {from} {tail}) ORDER BY 1"
+            );
+            assert_eq!(rows(&s, &sql)?, merged, "{from} {tail}");
+        }
+    }
+    for (from, tail) in [
+        ("wv", "GROUP BY w"),
+        ("(SELECT * FROM wv)", "GROUP BY w"),
+        ("wv JOIN (SELECT 'a' AS k) j ON wv.c = j.k", "GROUP BY w"),
+        ("av", "GROUP BY ALL"),
+        ("(SELECT * FROM av)", "GROUP BY ALL"),
+        // An input whose columns cannot be listed is not guessed at.
+        (
+            "(WITH c AS (SELECT * FROM wv) SELECT * FROM c)",
+            "GROUP BY w",
+        ),
+    ] {
+        let err = run(format!(
+            "SELECT {CALL} AS w, count(*) AS n FROM {from} {tail}"
+        ));
+        let text = format!(
+            "{:?}",
+            err.err().ok_or_else(|| format!("no error: {from}"))?
+        );
+        assert!(text.contains("MissingAggregation"), "{from} {tail}: {text}");
+    }
+    Ok(())
+}

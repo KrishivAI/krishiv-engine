@@ -100,29 +100,6 @@ _RELATION_RUNNABLE = frozenset(
 )
 
 
-#: The grouped-aggregate kinds: they run in ``groupBy().agg``; over a window (PR-48b) they are not run yet.
-_AGG_EVAL_TYPES = frozenset(
-    {
-        PythonEvalType.SQL_GROUPED_AGG_PANDAS_UDF,
-        PythonEvalType.SQL_GROUPED_AGG_PANDAS_ITER_UDF,
-        PythonEvalType.SQL_GROUPED_AGG_ARROW_UDF,
-        PythonEvalType.SQL_GROUPED_AGG_ARROW_ITER_UDF,
-    }
-)
-
-
-class _AggregateCall(Column):
-    """A grouped-aggregate UDF's call: ``agg`` runs it, ``over`` refuses until window aggregates run (PR-48b)."""
-
-    __slots__ = ()
-
-    def over(self, window: Any) -> Column:
-        raise PySparkNotImplementedError(
-            errorClass="NOT_IMPLEMENTED",
-            messageParameters={"feature": "Python UDFs of eval type 203 (window aggregates)"},
-        )
-
-
 def _engine_ddl(dt: DataType, *, not_null: bool = False) -> str:
     """``dt`` as a DDL string the engine parses (struct field names backquoted). ``not_null`` keeps ``NOT NULL`` on the
     top-level struct's fields (a relation's result columns) only: nested fields stay nullable, as Spark's
@@ -166,7 +143,9 @@ def _engine_registration(
             messageParameters={"feature": f"Python UDFs of eval type {eval_type}"},
         )
     ddl = _engine_ddl(return_type)
-    return run, ddl, make_wrapper(func, run, _parse_datatype_string(ddl))
+    # The wrapper is built for the declared kind: a SQL_BATCHED_UDF (useArrow=False) runs Arrow-batched but
+    # keeps off the legacy pandas conversion, which Spark applies to SQL_ARROW_BATCHED_UDF only.
+    return run, ddl, make_wrapper(func, eval_type, _parse_datatype_string(ddl))
 
 
 # --- pyspark/sql/udf.py:73-85 ---
@@ -375,8 +354,6 @@ class UserDefinedFunction:
                 messageParameters={"feature": "keyword arguments of Python UDFs"},
             )
         call = self._handle_for_call().call([_named(arg, "col") for arg in args])
-        if self.evalType in _AGG_EVAL_TYPES:
-            return _AggregateCall(call)
         return Column(call)
 
     def _handle_for_call(self) -> Any:

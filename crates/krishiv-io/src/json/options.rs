@@ -6,7 +6,8 @@ use std::sync::LazyLock;
 
 use crate::error::Result;
 use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
-use crate::text::{Charset, LineSep, invalid_option, write_codec};
+use crate::text::{Charset, LineSep, file_charset, invalid_option, parse_mode, write_codec};
+use krishiv_kernels::csv::ParseMode;
 
 fn string(name: &'static str, doc: &'static str) -> OptionSpec {
     OptionSpec {
@@ -49,9 +50,6 @@ fn conf(
     }
 }
 
-/// The parse modes.
-const MODES: &[&str] = &["PERMISSIVE", "DROPMALFORMED", "FAILFAST"];
-
 /// The options as one list (a brace-delimited macro: `rustfmt` leaves the
 /// table one option per line).
 macro_rules! options {
@@ -75,6 +73,11 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         string("dateFormat", "The pattern of DATE values (default: Spark's lenient grammar).");
         string("timestampFormat", "The pattern of TIMESTAMP values.");
         string("timestampNTZFormat", "The pattern of TIMESTAMP_NTZ values.");
+        crate::text::compression_suffixes_spec();
+        crate::text::java_charsets_spec(crate::text::JAVA_CHARSETS_CONF);
+        crate::text::java_charsets_spec(crate::text::LEGACY_JAVA_CHARSETS_CONF);
+        conf(EXACT_STRINGS_CONF, OptionKind::Bool, OptionDefault::Bool(true), EXACT_STRINGS_CONF, "The session's `krishiv.io.json.exactStrings` (`spark.sql.json.enableExactStringParsing`, off under the 3.5 profile): without an `encoding`, a string column takes an object, array or number as written.");
+        conf(SURROGATES_CONF, OptionKind::Bool, OptionDefault::Bool(false), SURROGATES_CONF, "The session's `krishiv.io.json.surrogates` (from its Spark profile): without an `encoding` (or `charset`), UTF-8 bytes that encode a surrogate are read; so is a field name with a lone one (Spark before 4.2).");
         conf(crate::text::TIME_TYPE_CONF, OptionKind::Bool, OptionDefault::Bool(false), crate::text::TIME_TYPE_CONF, "The session's `spark.sql.timeType.enabled`: inference may give `TIME`.");
         string("timeFormat", "The pattern of TIME values (default: Spark's TIME grammar to read, the value's own digits to write).");
         conf(crate::text::TIME_NANOS_CONF, OptionKind::Bool, OptionDefault::Bool(true), crate::text::TIME_NANOS_CONF, "The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six.");
@@ -85,7 +88,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         conf("ignoreCorruptFiles", OptionKind::Bool, OptionDefault::Bool(false), "spark.sql.files.ignoreCorruptFiles", "Inference: a compressed file that breaks counts the lines decoded before the break, as the scan does (`spark.sql.files.ignoreCorruptFiles`).");
         conf("timeZone", OptionKind::String, OptionDefault::Str("UTC"), "spark.sql.session.timeZone", "The time zone of timestamps without an offset.");
         string("locale", "The locale of decimals and dates (only en-US).");
-        string("encoding", "The charset: UTF-8, ISO-8859-1 or US-ASCII.");
+        string("encoding", "The charset: UTF-8, ISO-8859-1, US-ASCII; reads with multiLine also take UTF-16, UTF-16LE, UTF-16BE, UTF-32 (writes in those are refused).");
         string("charset", "Alias of `encoding`.");
         string("lineSep", "The line separator (read: \\r, \\r\\n, \\n; write: \\n).");
         string("samplingRatio", "The fraction of records inference reads (default 1.0).");
@@ -116,13 +119,19 @@ pub(super) static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchem
 fn mode_spec() -> OptionSpec {
     OptionSpec {
         name: "mode",
-        kind: OptionKind::Enum(MODES),
+        kind: OptionKind::String,
         default: OptionDefault::Str("PERMISSIVE"),
         conf_fallback: None,
         metadata_key: false,
         doc: "How malformed records are handled.",
     }
 }
+
+/// The session's `krishiv.io.json.exactStrings`.
+pub(super) const EXACT_STRINGS_CONF: &str = "krishiv.io.json.exactStrings";
+
+/// The session's `krishiv.io.json.surrogates`.
+pub(super) const SURROGATES_CONF: &str = "krishiv.io.json.surrogates";
 
 /// How malformed records are handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +158,11 @@ pub(crate) struct Syntax {
     pub unquoted_controls: bool,
     /// `NaN` and `Infinity` are numbers (`allowNonNumericNumbers`).
     pub non_numeric: bool,
+    /// An `encoding` is named: Jackson parses characters, else bytes.
+    pub named: bool,
+    /// Bytes that encode a surrogate are read, and so is a field name with a
+    /// lone one ([`SURROGATES_CONF`]).
+    pub surrogates: bool,
 }
 
 impl From<&JsonOptions> for Syntax {
@@ -161,6 +175,8 @@ impl From<&JsonOptions> for Syntax {
             backslash_any: o.syntax.backslash_any,
             unquoted_controls: o.syntax.unquoted_controls,
             non_numeric: o.syntax.non_numeric,
+            named: o.syntax.named,
+            surrogates: o.syntax.surrogates,
         }
     }
 }
@@ -177,12 +193,19 @@ pub(crate) struct JsonOptions {
     pub mode: Mode,
     pub corrupt_column: String,
     pub charset: Charset,
+    /// `encoding` (or `charset`) is set.
+    pub charset_named: bool,
+    /// Without an `encoding`, a string column takes the text of a value that
+    /// is not a string as written ([`EXACT_STRINGS_CONF`]).
+    pub exact_strings: bool,
     pub line_sep: LineSep,
     pub drop_field_if_all_null: bool,
     pub ignore_null_fields: bool,
     /// `ignoreCorruptFiles` (or `spark.sql.files.ignoreCorruptFiles`): inference keeps the lines of a broken
     /// compressed file.
     pub ignore_corrupt_files: bool,
+    /// Which file suffixes name a compression codec.
+    pub suffixes: crate::text::codec::CompressionSuffixes,
 }
 
 impl JsonOptions {
@@ -207,12 +230,24 @@ impl JsonOptions {
         if let Some(l) = o.str("locale") {
             krishiv_kernels::json::check_locale(l)?;
         }
-        let charset = Charset::parse(o.str("encoding").or_else(|| o.str("charset")))?;
+        let class = if writing {
+            "JSONOptions"
+        } else {
+            "JSONOptionsInRead"
+        };
+        let charset = file_charset(o, class)?;
+        charset.check_scan(
+            "json",
+            o.str("encoding").or_else(|| o.str("charset")),
+            o.bool("multiLine").unwrap_or(false),
+            writing,
+            o.str("lineSep").is_some(),
+        )?;
         let line_sep = LineSep::parse(o.str("lineSep"), charset, "json")?;
-        let mode = match o.str("mode") {
-            Some("DROPMALFORMED") => Mode::DropMalformed,
-            Some("FAILFAST") => Mode::FailFast,
-            _ => Mode::Permissive,
+        let mode = match parse_mode("json", o.str("mode")) {
+            ParseMode::DropMalformed => Mode::DropMalformed,
+            ParseMode::FailFast => Mode::FailFast,
+            ParseMode::Permissive => Mode::Permissive,
         };
         Ok(Self {
             multi_line: o.bool("multiLine").unwrap_or(false),
@@ -229,6 +264,8 @@ impl JsonOptions {
                     .unwrap_or(false),
                 unquoted_controls: o.bool("allowUnquotedControlChars").unwrap_or(false),
                 non_numeric: o.bool("allowNonNumericNumbers").unwrap_or(true),
+                named: o.str("encoding").or_else(|| o.str("charset")).is_some(),
+                surrogates: o.bool(SURROGATES_CONF).unwrap_or(false),
             },
             mode,
             corrupt_column: o
@@ -236,11 +273,23 @@ impl JsonOptions {
                 .unwrap_or("_corrupt_record")
                 .to_owned(),
             charset,
+            charset_named: o.str("encoding").or_else(|| o.str("charset")).is_some(),
+            exact_strings: o.bool(EXACT_STRINGS_CONF).unwrap_or(true),
             line_sep,
             drop_field_if_all_null: o.bool("dropFieldIfAllNull").unwrap_or(false),
             ignore_null_fields: o.bool("ignoreNullFields").unwrap_or(true),
             ignore_corrupt_files: o.bool("ignoreCorruptFiles").unwrap_or(false),
+            suffixes: crate::text::codec::CompressionSuffixes::of(o),
         })
+    }
+
+    /// The charset of a file read whole and what is decoded of it: as named,
+    /// every byte; without an `encoding`, as Spark's parser detects it.
+    pub(crate) fn whole_file<'a>(&self, bytes: &'a [u8]) -> (Charset, &'a [u8]) {
+        if self.charset_named {
+            return (self.charset, bytes);
+        }
+        Charset::of_json(bytes)
     }
 }
 

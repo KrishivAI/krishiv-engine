@@ -46,6 +46,22 @@ pub static IO_TEXT_TIME_NANOS: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Spark's `TIME` gate (`spark.sql.timeType.enabled`, default off in 4.2 and 4.3).
+pub static TIME_TYPE: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.timeType.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether the `TIME` type is fully on, as Spark's `spark.sql.timeType.enabled`. Off, a `TIME` \
+          value is still produced, compared, combined, aggregated, grouped, sorted and shown, but the \
+          written type (a cast target, a typed `NULL`) and the time functions (`hour` or `extract` of a \
+          `TIME`, `make_time`, `to_time`, `time_diff`, `time_trunc`, `TIME + interval`, `TIME - TIME`, \
+          ...) are `UNSUPPORTED_TIME_TYPE`; CSV and JSON inference gives no `TIME`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: Some("spark.sql.timeType.enabled"),
+};
+
 /// Whether CSV and JSON file-read schema inference may give `TIME`.
 pub static IO_TEXT_INFER_TIME: ConfigEntry = ConfigEntry {
     key: "krishiv.io.text.inferTime",
@@ -56,6 +72,86 @@ pub static IO_TEXT_INFER_TIME: ConfigEntry = ConfigEntry {
           time-only string as `TIMESTAMP` either way. The session sets it from its Spark profile: \
           `true` under the 4.3 profile, `false` under older ones. `schema_of_csv` follows the \
           session's Spark profile directly.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Which suffixes name the compression codec of a CSV, JSON or text file.
+pub static IO_TEXT_COMPRESSION_SUFFIXES: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.compressionSuffixes",
+    value_type: ValueType::Enum(&["exact", "anyCase", "extended"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("extended"))),
+    doc: "Which file suffixes make a CSV, JSON or text read decompress a file. `exact`: `.gz`, \
+          `.deflate`, `.bz2`, `.lz4` and `.snappy` in lower case (Spark 3.5). `anyCase`: the same \
+          in any case (Spark 4.0). `extended`: also `.gzip`, `.zst` and `.zstd`, in any case \
+          (Spark 4.1 and later). A file with another suffix is read as text; a `.zst` or `.zstd` \
+          file under the first two is `KRISHIV_UNSUPPORTED_FEATURE`. The session sets it from its \
+          Spark profile.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Whether CSV and JSON files take Java's charset names.
+pub static IO_TEXT_JAVA_CHARSETS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.javaCharsets",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether `encoding` of a CSV or JSON read or write takes any alias of a supported charset \
+          (Spark 3.5) or only Spark 4's names (`iso-8859-1`, `us-ascii`, `utf-8`, in any case), \
+          raising `INVALID_PARAMETER_VALUE.CHARSET` for another. The session sets it from its Spark \
+          profile: `true` under the 3.5 profile. `spark.sql.legacy.javaCharsets` turns the aliases \
+          on under any profile.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Whether a string column of a JSON read takes other values as written.
+pub static IO_JSON_EXACT_STRINGS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.json.exactStrings",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a string column of a JSON file read without an `encoding` takes an object, array \
+          or number as the file writes it (Spark 4.0 and later) or as Jackson writes it, without \
+          white space and with Java's numbers (`1e2` is `100.0`; Spark 3.5). With an `encoding` it \
+          is always the latter. The session sets it from its Spark profile: `false` under 3.5; \
+          a value set by the user wins, so `true` under 3.5 gives the text as written, which Spark \
+          3.5 has no switch for. Spark's `spark.sql.json.enableExactStringParsing`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: Some("spark.sql.json.enableExactStringParsing"),
+};
+
+/// Whether JSON reads take encoded surrogates.
+pub static IO_JSON_SURROGATES: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.json.surrogates",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a JSON file read without an `encoding` takes UTF-8 bytes that encode a surrogate \
+          (a pair of them is its character, a lone one `?`) and a field name with a lone `\\ud800` \
+          escape (Spark before 4.2), or such a string makes its record malformed (Spark 4.2 and \
+          later). The session sets it from its Spark profile: `true` under profiles before 4.2.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Whether Parquet schema inference opens zero-byte files.
+pub static IO_PARQUET_INFER_EMPTY_FILES: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.inferFromEmptyFiles",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether Parquet schema inference opens a zero-byte file and fails on it with \
+          `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` (Spark up to 4.2: the first file, or every \
+          file under `mergeSchema`) or leaves it out (Spark 4.3.0). No read scans a zero-byte \
+          file. The session sets it from its Spark profile: `true` under profiles before 4.3.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.3.1",

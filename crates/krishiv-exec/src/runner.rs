@@ -617,7 +617,10 @@ fn start_group(
     // does (for a fan-in, the first member's): a sink that continues that
     // breaker's state adopts it (`aggregate/distinct.rs` `KeyFeed`); every
     // other sink ignores it.
-    let mut sink_ctx = ctx((*sink_id, sink.name()));
+    let flush_below = members
+        .iter()
+        .any(|m| m.operators.iter().any(|(_, op)| op.needs_flush()));
+    let mut sink_ctx = ctx((*sink_id, sink.name())).with_flush_below(flush_below);
     if let Some(input) = &first.input {
         sink_ctx = sink_ctx.with_dependency(read(input)?);
     }

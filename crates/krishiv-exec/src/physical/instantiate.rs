@@ -92,7 +92,11 @@ mod union;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
 mod aggregate;
+mod finalize;
 mod join;
+mod merged;
+pub(crate) use finalize::project_node_op;
+pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
 mod observe;
 use distributed::planned_schema_holds;
 pub(crate) use join::{hash_join, sort_merge_join};
@@ -490,10 +494,12 @@ fn instantiate_with_schemas(
             schemas: BTreeMap::new(),
             unit_weights: HashSet::new(),
             output_filters: HashMap::new(),
+            output_bounds: HashMap::new(),
             range_ordered: range_ordered_evals(plan.roots(), Some(plan.root())),
             salts: HashMap::new(),
             stages: HashMap::new(),
             partition_ordered: HashSet::new(),
+            sorted_scans: HashMap::new(),
         };
         for root in plan.roots() {
             cx.declare_filters(root)?;
@@ -569,6 +575,8 @@ struct Instantiation<'a> {
     unit_weights: HashSet<usize>,
     /// Output filters handed down by `Filter`s, by aggregate node address.
     output_filters: HashMap<usize, aggregate::PendingFilter>,
+    /// Bounds handed down by `TopN`s, by aggregate node address.
+    output_bounds: HashMap<usize, aggregate::PendingBound>,
     /// `PythonEval` nodes (by address) keeping a `range`'s order (`order.rs`).
     range_ordered: HashSet<usize>,
     /// The first unseeded-random salt of each shared plan, as the
@@ -579,6 +587,8 @@ struct Instantiation<'a> {
     /// The scans a `Sample` reads through split-keeping nodes: each reads
     /// its partitions whole and tags them ([`ScanPushdowns::partition_order`]).
     partition_ordered: HashSet<ScanId>,
+    /// Key-bounds cells sorted-runs aggregates hand the scans below them.
+    sorted_scans: HashMap<ScanId, crate::operators::SortedBoundsTarget>,
 }
 
 /// A shared plan's body and the sink that keeps its rows; every reader's pipeline depends on this one.
@@ -652,6 +662,8 @@ pub(crate) fn final_of(partial: &AggregatePlan) -> Result<AggregatePlan> {
         distinct: vec![false; aggregates.len()],
         aggregates,
         output: AggregateOutput::Final,
+        unique_keys: false,
+        sorted_key: None,
     })
 }
 
@@ -734,6 +746,8 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         distinct: vec![false; others.len()],
         aggregates: others,
         output: AggregateOutput::Partial,
+        unique_keys: false,
+        sorted_key: None,
     };
     let mut at = width;
     let mut merged = Vec::with_capacity(first.aggregates.len());
@@ -747,6 +761,8 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         distinct: vec![false; merged.len()],
         aggregates: merged.clone(),
         output: AggregateOutput::Partial,
+        unique_keys: false,
+        sorted_key: None,
     };
     let mut merged = merged.into_iter();
     let mut aggregates = Vec::with_capacity(single.aggregates.len());
@@ -765,6 +781,8 @@ pub(crate) fn distinct_phases(single: &AggregatePlan) -> Option<[AggregatePlan; 
         distinct: vec![false; aggregates.len()],
         aggregates,
         output: AggregateOutput::Final,
+        unique_keys: false,
+        sorted_key: None,
     };
     Some([first, merge, last])
 }
@@ -825,6 +843,8 @@ pub(crate) fn fused_distinct<'p>(
         aggregates,
         distinct,
         output: AggregateOutput::Final,
+        unique_keys: false,
+        sorted_key: None,
     };
     let phases = distinct_phases(&single)?;
     (phases[0] == *first && phases[1] == *merge && phases[2] == *last).then_some((
@@ -1085,7 +1105,7 @@ impl Instantiation<'_> {
                 nullable,
                 subqueries,
             } => self.with_subqueries(input, subqueries, |input, v| {
-                Ok(project_op(input, layout, items, nullable.as_deref(), v)? as Arc<dyn Operator>)
+                project_node_op(input, layout, items, nullable.as_deref(), v)
             }),
             PhysNode::CollectMetrics {
                 input,
@@ -1252,8 +1272,11 @@ impl Instantiation<'_> {
                 limit,
                 bound,
             } => {
+                self.note_output_bound(input, keys, *limit);
+                let below = input.as_ref();
                 let input = self.node(input)?;
                 let top = top_n(&input.schema, keys, *limit)?;
+                let top = self.top_n_bound(below, &input.schema, keys, top);
                 let top = Arc::new(match bound {
                     Some(id) => top.with_bound(Arc::clone(&self.values), *id),
                     None => top,
@@ -1261,6 +1284,7 @@ impl Instantiation<'_> {
                 Ok(breaker(input, Arc::clone(&top) as Arc<dyn Sink>, top))
             }
             PhysNode::Aggregate { input, aggregate } => {
+                check_unique_keys(aggregate)?;
                 if self.worker.fuse_aggregates
                     && let Some((partial, below, fused)) = fused_aggregate(aggregate, input)
                 {
@@ -1285,13 +1309,20 @@ impl Instantiation<'_> {
                     // plan's first phase does.
                     self.unit_weights.insert(std::ptr::from_ref(partial).addr());
                 }
+                if self.worker.fuse_aggregates
+                    && let Some((partial, below, fused)) = fused_partial_merge(aggregate, input)
+                {
+                    return self.fused(n, partial, below, &fused);
+                }
                 let unit = self.unit_weights.contains(&std::ptr::from_ref(n).addr());
+                let sorted = self.note_sorted(aggregate, input);
                 let input = self.node(input)?;
                 let mut spec =
                     aggregate_spec(&input.schema, aggregate, &self.env, self.spill.clone());
                 spec.require_unit_weights = unit;
                 let schema = spec.output_schema()?;
-                let node = self.aggregate_node_of(n, input.node, spec, &aggregate.distinct)?;
+                let node =
+                    self.aggregate_node_of(n, input.node, spec, &aggregate.distinct, sorted)?;
                 Ok(Built { node, schema })
             }
             PhysNode::HashJoin(j) => self.hash_join(j),
@@ -1373,12 +1404,13 @@ impl Instantiation<'_> {
             self.stages.insert(s.id, dynamic.clone());
         }
         let source = factory.build(ScanPushdowns {
-            projection: Some(s.projection.clone()),
+            projection: crate::operators::named_projection(&table, &s.projection),
             filters,
             dynamic,
             row_id: s.row_id,
             partition_order: self.partition_ordered.contains(&s.id),
             metadata: crate::operators::scan_metadata(&s.scan),
+            sorted_bounds: self.sorted_scans.remove(&s.id),
             ..ScanPushdowns::default()
         })?;
         Ok(Built {
@@ -1446,7 +1478,16 @@ impl Instantiation<'_> {
             return Err(internal("a write without a configuration".to_owned()));
         };
         let (options, _) = format.options().parse(&write.options, config)?;
-        let input = self.node(input)?;
+        // A writer over rows gathered into one partition is one task of one driver, as Spark's
+        // is: the rows go to one file (`coalesce(1)`, a global aggregate).
+        let gathered = matches!(
+            input,
+            PhysNode::Exchange(e) if matches!(e.partitioning, Partitioning::Single)
+        );
+        let mut input = self.node(input)?;
+        if gathered {
+            input.node = Arc::new(OrderedInput { inner: input.node });
+        }
         let mut fields: Vec<Arc<Field>> = input.schema.fields().to_vec();
         for (column, spark_type) in &write.column_types {
             let f = fields.get_mut(*column).ok_or_else(|| {
@@ -1465,7 +1506,7 @@ impl Instantiation<'_> {
             input.schema.metadata().clone(),
         ));
         let bucket_column = write.bucket.as_ref().map(|b| b.column);
-        let sink = Arc::new(FileWriteSink::try_new_bucketed(
+        let sink = FileWriteSink::try_new_bucketed(
             Arc::clone(&format),
             io,
             written,
@@ -1496,7 +1537,12 @@ impl Instantiation<'_> {
                     .collect::<Result<_>>()?,
             },
             bucket_column,
-        )?);
+        )?;
+        let sink = Arc::new(if gathered {
+            sink.with_one_writer()
+        } else {
+            sink
+        });
         Ok(Built {
             schema: Source::schema(sink.as_ref()),
             node: Arc::new(FileWrite {
@@ -1566,13 +1612,18 @@ impl Instantiation<'_> {
         below: &PhysNode,
         fused: &AggregatePlan,
     ) -> Result<Built> {
+        let sorted = self.note_sorted(fused, below);
         let input = self.node(below)?;
         let spec = aggregate_spec(&input.schema, fused, &self.env, self.spill.clone());
         let schema = spec.output_schema()?;
+        let agg = self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?;
         let node = Arc::new(FusedAggregateNode {
             partial: self.ids.get(&std::ptr::from_ref(partial).addr()).copied(),
             input: input.node,
-            agg: self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?,
+            agg: match sorted {
+                Some(s) => HashAggregate::with_sorted(agg, s),
+                None => agg,
+            },
         });
         Ok(Built { node, schema })
     }

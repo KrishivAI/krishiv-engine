@@ -125,7 +125,8 @@ first push, make the package public in its settings on GitHub. Verify:
 through `binaries.yml`, waits for the `release` environment's approval: create it with required reviewers and `v*` tags
 only). It attaches `krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krishiv-linux-aarch64`, `krishiv-macos-arm64`
 (plus `krishiv-macos-x86_64` and `krishiv-windows-x86_64.exe` when their jobs passed), one `.sha256` per binary,
-`SHA256SUMS`, the CycloneDX SBOMs, and checks the build-provenance attestation of every file before uploading
+`SHA256SUMS`, the CycloneDX SBOMs and the two installers `install.sh` and `install.ps1` (krishiv.ai/install.sh redirects to
+`releases/latest/download/install.sh`; `install-release.yml` runs the uploaded copy), and checks the build-provenance attestation of every file before uploading
 (`gh attestation verify <file> --repo KrishivAI/krishiv-engine`). musl CLI binaries are not built yet.
 
 ## Release integrity
@@ -135,6 +136,16 @@ only). It attaches `krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krish
   check a downloaded file: `gh attestation verify <file> --repo KrishivAI/krishiv-engine`.
 - **SBOMs:** one CycloneDX file per shipped package (facade, CLI, Python extension) sits in the bundle; attach them to
   the GitHub Release with the binaries and `SHA256SUMS`.
+- **Third-party notices:** every artifact that links third-party crates carries their license and notice texts,
+  written by `.github/scripts/third_party_notices.py` from `cargo metadata` for the artifact's package, features and
+  targets: each wheel holds `krishiv/THIRD-PARTY-NOTICES.txt` (the `notices` job in `wheels.yml`), each CLI binary
+  ships beside `<binary>.THIRD-PARTY-NOTICES.txt` (`binaries.yml`), each npm engine package
+  `@krishivai/engine-<platform>` holds `THIRD-PARTY-NOTICES.txt` beside `krishiv.node` (`node-addon-build.sh`; the pack
+  script refuses a package without it), and the image has
+  `/usr/share/doc/krishiv/{LICENSE,NOTICE,THIRD-PARTY-NOTICES.txt}`. A project that publishes its crates without a
+  license file gets its own license file vendored in `.github/notices/` (napi-rs). The bundle step of `release.yml` fails without
+  them, and `cargo xtask release-check` checks that each workflow writes them. Attach the binaries' notices to the
+  GitHub Release with the binaries.
 - **PyPI:** trusted publishing over OIDC, no token (`publish-pypi.yml`, `publish-testpypi.yml`).
 - **crates.io:** still a scoped token in the `crates-io` environment. crates.io supports trusted publishing
   (`rust-lang/crates-io-auth-action`); moving to it means registering the workflow on each crate and editing the
@@ -238,11 +249,13 @@ databaseId,startedAt,updatedAt,conclusion > before.json` before it merges and th
 PR gate). Then, in order (each step after the check is the owner's):
 
 1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`; the latest scheduled nightly is green on the commit.
-2. `cargo xtask changelog assemble X.Y.Z`, review the section, merge the release PR.
-3. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`.
-4. Sign and push the tag (`git tag -s`, `git verify-tag`).
-5. TestPyPI rehearsal, PyPI, crates.io, then the GitHub Release (see the step-by-step above).
-6. `cargo-semver-checks` (nightly job `semver-checks`) is blocking against the last release tag. For a minor release
+2. After step 1, with its changes committed (the version and the lockfile are part of every crate id the profile is keyed by, so a profile trained before them applies to nothing; training on an uncommitted tree records the previous commit with `+dirty`, which does not name the source trained), on an x86-64 Linux machine with `rustup component add llvm-tools`, `zstd` and the bench harness (`uv`), regenerate the PGO profile: `cargo xtask pgo train` (SF1 TPC-H and TPC-DS and ClickBench from `$KRISHIV_DATA/clickbench/`, under the three kernel targets; it refuses unless every query ran) and commit `pgo/krishiv-x86_64.profdata.zst` and `pgo/krishiv-x86_64.provenance.toml` in the release PR. Training builds `krishiv-cli` (with the release features) and the bench runner in one cargo invocation for `--target x86_64-unknown-linux-gnu`, so the CLI's crates get the ids of the CLI built alone that way. The x86-64-v3 and compat CLI binaries in `binaries.yml` and the amd64 image in `docker/Dockerfile` build that way with the flags `cargo xtask pgo use` prints (`-Cprofile-use=` and `-C llvm-args=-pgso=false`) and then fail unless their crate ids are the profile's (`cargo xtask pgo check-ids`; a mismatched build would get no profile data and no warning; a pull request that does not touch `pgo/` or `xtask/src/pgo.rs` only warns); the bench runner builds with `cargo xtask pgo runner`. An old profile of the same version only costs speed (rustc builds the changed functions unprofiled). The wheels, aarch64 and macOS builds have no profile yet (maturin builds `krishiv-python`, whose crates have other ids; none is trained for the other targets). No dependency, version or feature change may merge between training and the "Release artifacts" run (step 4): it changes crate ids, and the profiled builds then fail at `check-ids`.
+3. `cargo xtask changelog assemble X.Y.Z`, review the section, merge the release PR.
+3a. Package pages (at T-3, before the tag): `cargo xtask package-pages` writes "What's new in X.Y" from the release's Highlights (`docs/releases/X.Y.Z.md`) into `python/PYPI.md`, `crates/krishiv/README.md` and `crates/krishiv-cli/README.md`; commit it. `cargo xtask package-pages --check` and `source-guard` fail on a stale page or on "Spark alternative". Check the PyPI, crates.io, npm and GHCR pages read right.
+4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.
+5. Sign and push the tag (`git tag -s`, `git verify-tag`).
+6. TestPyPI rehearsal, PyPI, crates.io, then the GitHub Release (see the step-by-step above).
+7. `cargo-semver-checks` (nightly job `semver-checks`) is blocking against the last release tag. For a minor release
    it runs as a major one and lists the breaks in the job summary: copy them, each with a migration line, into the
    changelog's "Breaking" section (fragment type `breaking`); a patch release must show none. While a `*.breaking.md` fragment is pending the job checks as a minor
    and cannot fail on a break, so after `changelog assemble` (the fragment is gone) run the nightly workflow on the

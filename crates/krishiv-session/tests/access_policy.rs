@@ -107,11 +107,26 @@ fn filtered_reads(_: &Securable, p: Privilege) -> AccessDecision {
 
 /// A session under `policy`, with the table `t` (column `a`, three rows).
 fn session(policy: Arc<dyn AccessPolicy>) -> Session {
-    let s = Session::builder()
-        .principal(Principal::new("ana", PrincipalKind::User))
-        .access_policy(policy)
-        .build()
-        .unwrap();
+    with_t(
+        Session::builder()
+            .principal(Principal::new("ana", PrincipalKind::User))
+            .access_policy(policy),
+    )
+}
+
+/// [`session`] with its warehouse in `warehouse` (a static key: set when the session is built).
+fn session_in(policy: Arc<dyn AccessPolicy>, warehouse: &str) -> Session {
+    with_t(
+        Session::builder()
+            .principal(Principal::new("ana", PrincipalKind::User))
+            .access_policy(policy)
+            .config("spark.sql.warehouse.dir", warehouse),
+    )
+}
+
+/// The session `builder` builds, with the table `t` (column `a`, three rows).
+fn with_t(builder: krishiv_session::SessionBuilder) -> Session {
+    let s = builder.build().unwrap();
     let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
     let batch = RecordBatch::try_new(
         Arc::clone(&schema),
@@ -1246,10 +1261,7 @@ fn deny_view_reads(securable: &Securable, p: Privilege) -> AccessDecision {
 #[test]
 fn querying_a_permanent_view_checks_the_view_securable() {
     let dir = tempfile::tempdir().unwrap();
-    let s = session(Policy::new(deny_view_reads));
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(Policy::new(deny_view_reads), dir.path().to_str().unwrap());
     for sql in [
         "CREATE TABLE base (a INT) USING parquet",
         "CREATE VIEW inner_view AS SELECT a FROM base",
@@ -1303,10 +1315,7 @@ fn permanent_view_reads_leak_nothing_to_a_denied_principal() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     use std::sync::atomic::Ordering::SeqCst;
     let dir = tempfile::tempdir().unwrap();
-    let s = session(Policy::new(flagged));
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(Policy::new(flagged), dir.path().to_str().unwrap());
     for sql in [
         "CREATE TABLE base (a INT) USING parquet",
         "CREATE VIEW v AS SELECT a FROM base",
@@ -1360,10 +1369,7 @@ fn a_table_rule_on_a_view_name_applies_to_queries_of_it() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     use std::sync::atomic::Ordering::SeqCst;
     let dir = tempfile::tempdir().unwrap();
-    let s = session(Policy::new(flagged));
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(Policy::new(flagged), dir.path().to_str().unwrap());
     for sql in [
         "CREATE TABLE base (a INT) USING parquet",
         "CREATE VIEW v AS SELECT a FROM base",
@@ -1387,10 +1393,7 @@ fn statement_info_lists_the_view_securable() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = tempfile::tempdir().unwrap();
-    let s = session(Policy::new(flagged));
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(Policy::new(flagged), dir.path().to_str().unwrap());
     for sql in [
         "CREATE TABLE base (a INT) USING parquet",
         "CREATE VIEW v AS SELECT a FROM base",
@@ -1424,10 +1427,7 @@ fn statement_info_lists_the_view_securable() {
 #[test]
 fn describing_a_view_needs_the_view_securable() {
     let dir = tempfile::tempdir().unwrap();
-    let s = session(Policy::new(deny_view_selects));
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(Policy::new(deny_view_selects), dir.path().to_str().unwrap());
     block_on(async {
         s.sql("CREATE TABLE pt (a INT) USING parquet")
             .await?
@@ -1522,10 +1522,7 @@ fn browse_only_views(securable: &Securable, p: Privilege) -> AccessDecision {
 #[test]
 fn show_table_extended_leaves_out_a_view_it_may_not_read() {
     let dir = tempfile::tempdir().unwrap();
-    let s = session(Policy::new(browse_only_views));
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(Policy::new(browse_only_views), dir.path().to_str().unwrap());
     for sql in [
         "CREATE TABLE qt (a INT) USING parquet",
         "CREATE VIEW qv AS SELECT a FROM qt",
@@ -1549,16 +1546,28 @@ fn show_table_extended_leaves_out_a_view_it_may_not_read() {
 }
 
 /// An access policy whose rules and version change while a session lives.
+/// With `mixed_in_analysis`, an analysis' own `version()` is a fresh untrusted value, as an
+/// `external` provider gives one whose answers came from two versions, while the version outside
+/// any analysis stays put.
+#[derive(Default)]
 struct Flip {
     deny_views: std::sync::atomic::AtomicBool,
     version: std::sync::atomic::AtomicU64,
+    mixed_in_analysis: std::sync::atomic::AtomicBool,
+    untrusted: std::sync::atomic::AtomicU64,
 }
 
 impl AccessPolicy for Flip {
     fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
-        krishiv_plan::analyzer::PolicyVersion(
-            self.version.load(std::sync::atomic::Ordering::SeqCst),
-        )
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.mixed_in_analysis.load(SeqCst)
+            && krishiv_session::AnalysisStage::current().is_some()
+        {
+            return krishiv_plan::analyzer::PolicyVersion(
+                (1 << 63) | self.untrusted.fetch_add(1, SeqCst),
+            );
+        }
+        krishiv_plan::analyzer::PolicyVersion(self.version.load(SeqCst))
     }
 
     fn check<'a>(
@@ -1587,13 +1596,13 @@ fn a_new_policy_version_invalidates_cached_analysis() {
     use std::sync::atomic::Ordering::SeqCst;
     let dir = tempfile::tempdir().unwrap();
     let policy = Arc::new(Flip {
-        deny_views: std::sync::atomic::AtomicBool::new(false),
         version: std::sync::atomic::AtomicU64::new(1),
+        ..Flip::default()
     });
-    let s = session(Arc::clone(&policy) as Arc<dyn AccessPolicy>);
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(
+        Arc::clone(&policy) as Arc<dyn AccessPolicy>,
+        dir.path().to_str().unwrap(),
+    );
     for sql in [
         "CREATE TABLE base (a INT) USING parquet",
         "CREATE VIEW v AS SELECT a FROM base",
@@ -1605,6 +1614,48 @@ fn a_new_policy_version_invalidates_cached_analysis() {
     policy.deny_views.store(true, SeqCst);
     policy.version.store(2, SeqCst);
     assert_eq!(class(block_on(df.collect())), DENIED);
+}
+
+/// A DataFrame keeps its analysis under the version read in the analysis' own stage, not only
+/// the one read before it: an analysis whose stage took answers from two policy versions is
+/// analysed again on the frame's next action, though the version outside any analysis is
+/// unchanged (Fable review of #1154, finding 1: a revoked allow kept by a reused analysis).
+#[test]
+fn an_analysis_of_mixed_versions_is_not_reused() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let policy = Arc::new(Flip {
+        version: std::sync::atomic::AtomicU64::new(7),
+        ..Flip::default()
+    });
+    let s = session_in(
+        Arc::clone(&policy) as Arc<dyn AccessPolicy>,
+        dir.path().to_str().unwrap(),
+    );
+    // A view that reads no file: a frame over files is analysed again by every action anyway.
+    block_on(async {
+        s.sql("CREATE VIEW v AS SELECT id FROM range(3)")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap();
+    // `schema` then `collect` (Spark Connect's analyze then execute): with one version
+    // throughout, `collect` reuses the analysis `schema` made, so a rule changed without a new
+    // version is not seen (the provider's contract: a change moves the version).
+    let steady = block_on(s.sql("SELECT * FROM v")).unwrap();
+    block_on(steady.schema()).unwrap();
+    policy.deny_views.store(true, SeqCst);
+    assert_eq!(class(block_on(steady.collect())), "OK", "reused");
+    policy.deny_views.store(false, SeqCst);
+    // The analysis' stage mixed versions: `collect` analyses again and is refused.
+    policy.mixed_in_analysis.store(true, SeqCst);
+    let mixed = block_on(s.sql("SELECT * FROM v")).unwrap();
+    block_on(mixed.schema()).unwrap();
+    policy.mixed_in_analysis.store(false, SeqCst);
+    policy.deny_views.store(true, SeqCst);
+    assert_eq!(policy.version().0, 7, "the version outside is unchanged");
+    assert_eq!(class(block_on(mixed.collect())), DENIED);
 }
 
 fn no_modifying(_: &Securable, p: Privilege) -> AccessDecision {
@@ -1743,10 +1794,7 @@ fn dataframe_overwrites_need_drop_and_modify() {
 #[test]
 fn a_keyed_overwrite_retry_is_denied_like_the_first_try() {
     let dir = tempfile::tempdir().unwrap();
-    let s = session(Policy::new(no_drop));
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(Policy::new(no_drop), dir.path().to_str().unwrap());
     let write = |mode: &str, key: &str| {
         class(block_on(
             s.table("t")
@@ -1770,10 +1818,7 @@ fn a_keyed_overwrite_retry_is_denied_like_the_first_try() {
 #[test]
 fn a_keyed_delta_overwrite_is_allowed_like_the_unkeyed_one() {
     let dir = tempfile::tempdir().unwrap();
-    let s = session(Policy::new(no_drop));
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(Policy::new(no_drop), dir.path().to_str().unwrap());
     block_on(s.table("t").write().format("delta").save_as_table("d")).unwrap();
     let unkeyed = class(block_on(
         s.table("t")
@@ -1879,10 +1924,7 @@ fn a_denied_ctas_creates_no_directories() {
     std::fs::create_dir(&root).unwrap();
     let warehouse = tmp.path().join("outside").join("wh");
     let policy = PathPrefixPolicy::new([&root], Arc::new(AllowAll)).unwrap();
-    let s = session(Arc::new(policy));
-    s.conf()
-        .set("spark.sql.warehouse.dir", warehouse.to_str().unwrap())
-        .unwrap();
+    let s = session_in(Arc::new(policy), warehouse.to_str().unwrap());
     let e = block_on(async {
         s.sql("CREATE TABLE w USING parquet AS SELECT 1 AS a")
             .await?
@@ -1989,10 +2031,10 @@ fn no_writes_under_far_t(securable: &Securable, _: Privilege) -> AccessDecision 
 #[test]
 fn a_multi_table_insert_denied_in_a_later_clause_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let s = session(Policy::new(no_writes_under_far_t));
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(
+        Policy::new(no_writes_under_far_t),
+        dir.path().to_str().unwrap(),
+    );
     for sql in [
         "CREATE TABLE ok_t (a INT) USING parquet",
         "CREATE TABLE far_t (a INT) USING parquet",
@@ -2160,10 +2202,7 @@ fn deny_view_rows(securable: &Securable, p: Privilege) -> AccessDecision {
 #[test]
 fn browse_on_a_view_shows_its_schema_not_its_text_or_rows() {
     let dir = tempfile::tempdir().unwrap();
-    let s = session(Policy::new(deny_view_rows));
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
-        .unwrap();
+    let s = session_in(Policy::new(deny_view_rows), dir.path().to_str().unwrap());
     for sql in [
         "CREATE TABLE pt (a INT) USING parquet",
         "CREATE VIEW pv AS SELECT a, 42 AS secret_literal FROM pt",

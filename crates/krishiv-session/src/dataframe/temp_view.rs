@@ -138,7 +138,7 @@ impl DataFrame {
         let only_new = (!replace).then_some(case_sensitive);
         let taken = || -> KrishivError {
             let shown = if global {
-                format!("`{}`.`{view}`", crate::catalog::GLOBAL_NAMESPACE)
+                crate::catalog::taken_global_name(view, case_sensitive)
             } else {
                 format!("`{view}`")
             };
@@ -193,6 +193,7 @@ impl DataFrame {
             &self.session.state.catalog,
             analysis.analyzed.plan.root(),
             analysis.env.analysis.conf.case_sensitive,
+            global,
         )?;
         let table = TempTable::View {
             plan: expanded,

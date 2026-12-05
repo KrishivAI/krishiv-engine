@@ -13,11 +13,15 @@ mod bundle;
 mod check_compat;
 mod common;
 mod complete;
+#[cfg(all(feature = "server", unix))]
+mod container;
 mod deadline;
 #[cfg(feature = "server")]
 mod doctor;
 mod editor;
 mod format;
+#[cfg(feature = "server")]
+mod health;
 mod highlight;
 mod history;
 mod repl;
@@ -29,14 +33,32 @@ mod ui;
 
 use clap::Parser;
 
-#[cfg(feature = "mimalloc")]
+#[cfg(all(
+    feature = "mimalloc",
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// mimalloc, with blocks of `krishiv_alloc::remap::THRESHOLD` bytes and more
+/// as their own mappings, grown by `mremap` (perf gate L5 C3).
+#[cfg(all(feature = "mimalloc", target_os = "linux", target_env = "gnu"))]
+#[global_allocator]
+static GLOBAL: krishiv_alloc::remap::Binary<mimalloc::MiMalloc> =
+    krishiv_alloc::remap::Remap(mimalloc::MiMalloc);
+
 /// `--version` output: the crate version plus build info the bench harness reads
 /// (`allocator=<name>`, one `key=value` per line).
-#[cfg(feature = "mimalloc")]
+#[cfg(all(
+    feature = "mimalloc",
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
 const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\nallocator=mimalloc");
+/// `--version` output: the crate version plus build info the bench harness reads
+/// (`allocator=<name>`, one `key=value` per line). The remap threshold is part
+/// of the name, so results before and after a threshold change stay apart.
+#[cfg(all(feature = "mimalloc", target_os = "linux", target_env = "gnu"))]
+const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\nallocator=mimalloc+remap-8MiB");
 /// `--version` output: the crate version plus build info the bench harness reads
 /// (`allocator=<name>`, one `key=value` per line).
 #[cfg(not(feature = "mimalloc"))]
@@ -81,6 +103,10 @@ enum Command {
     /// TLS files, ports, directories and path allow lists; exit 1 when a check fails.
     #[cfg(feature = "server")]
     Doctor(doctor::DoctorArgs),
+    /// Ask the `krishiv server` on this host whether it is up (`/healthz`, HTTP or HTTPS):
+    /// exit 0 when it answers 200, else 1.
+    #[cfg(feature = "server")]
+    Health(health::HealthArgs),
     /// Open stored query profiles in the web UI with no server and no engine (`krishiv.history.path` stores).
     #[cfg(feature = "ui")]
     Ui(ui::UiArgs),
@@ -146,11 +172,28 @@ fn install_allocator_policy() {
     krishiv_memory::set_resident_probe(krishiv_memory::process_resident_bytes);
 }
 
+/// [`container::rewrite`], exiting 1 with its message when the container cannot be set up.
+#[cfg(all(feature = "server", unix))]
+#[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
+fn container_args(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    match container::rewrite(args, &|name| std::env::var(name).ok()) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("krishiv-image: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 #[inline(never)]
 fn run() {
     #[cfg(feature = "tokio-console")]
     krishiv::maybe_init_tokio_console();
-    let cli = Cli::parse();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // The container image starts `krishiv container-entrypoint ...`: it becomes another command line.
+    #[cfg(all(feature = "server", unix))]
+    let args = container_args(args);
+    let cli = Cli::parse_from(args);
     match cli.command {
         Command::CheckCompat(args) => std::process::exit(check_compat::run(&args)),
         Command::Sql(args) => std::process::exit(sql::run(&args)),
@@ -162,6 +205,8 @@ fn run() {
         Command::Server(args) => std::process::exit(server::run(&args)),
         #[cfg(feature = "server")]
         Command::Doctor(args) => std::process::exit(doctor::run(&args)),
+        #[cfg(feature = "server")]
+        Command::Health(args) => std::process::exit(health::run(&args)),
         #[cfg(feature = "ui")]
         Command::Ui(args) => std::process::exit(ui::run(&args)),
     }
@@ -209,6 +254,22 @@ fn run_mcp(data: std::path::PathBuf, allow_root: bool) -> i32 {
     reason = "queries the mimalloc heap through its C API to prove it backs the global allocator"
 )]
 mod tests {
+    /// The allocator name `--version` reports carries the remap threshold
+    /// the binary is built with.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn the_version_names_the_remap_threshold() {
+        let name = format!(
+            "allocator=mimalloc+remap-{}MiB",
+            krishiv_alloc::remap::THRESHOLD >> 20
+        );
+        assert!(
+            super::LONG_VERSION.lines().any(|l| l == name),
+            "{}",
+            super::LONG_VERSION
+        );
+    }
+
     #[test]
     fn mimalloc_is_the_global_allocator() {
         let boxed = Box::new([0_u8; 64]);

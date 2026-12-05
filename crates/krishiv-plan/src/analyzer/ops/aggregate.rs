@@ -71,6 +71,24 @@ impl Resolver<'_> {
         for e in exprs {
             match self.bind(e, &cx) {
                 Ok(b) => bounds.push(b),
+                // An `ORDER BY` path or subscript the output of that name cannot serve
+                // (`SELECT 'a' AS c ... GROUP BY c ORDER BY c.f`) reads the grouping column,
+                // as in Spark; when that fails too, the first error stands. `HAVING` reads the
+                // grouping column first and has no such retry.
+                Err(err)
+                    if op == "Sort"
+                        && matches!(
+                            err.error.error_class().name(),
+                            "INVALID_EXTRACT_BASE_FIELD_TYPE" | "FIELD_NOT_FOUND"
+                        ) =>
+                {
+                    let mut below = Self::cx(&info.keys, &rels, env, op);
+                    below.extra = Some(&agg.out);
+                    below.lenient = true;
+                    below.agg_scope = cx.agg_scope;
+                    below.grouping = cx.grouping;
+                    bounds.push(self.bind(e, &below).map_err(|_| err)?);
+                }
                 // A grouping expression written out in full (`GROUP BY x + 1
                 // ORDER BY x + 1`) is the aggregate's output, wherever it
                 // appears in the expression; names it does not cover stay
@@ -201,70 +219,81 @@ impl Resolver<'_> {
         }
         let mut changed = false;
         let out = Arc::clone(e)
-            .transform_down(&mut |x: Arc<Expr>| -> Result<Arc<Expr>, Infallible> {
-                // Leaves resolve by name; aggregate calls and the rest of
-                // the output are bound by the caller.
-                // A dotted name (`s.a`) may be a field of a grouped struct,
-                // which is a grouping expression, so it is probed.
-                let dotted = matches!(&x.node, ExprNode::Column(c) if c.name.len() > 1);
-                if !dotted
-                    && matches!(
-                        x.node,
-                        ExprNode::Column(_) | ExprNode::Literal(_) | ExprNode::Star(_)
-                    )
-                {
-                    return Ok(x);
-                }
-                let Ok(b) = self.expr(&x, &probe) else {
-                    return Ok(x);
-                };
-                if b.agg.is_some() || b.outer.is_some() || !b.lateral.is_empty() {
-                    return Ok(x);
-                }
-                // The probe's expressions are dropped on return: their
-                // addresses must not outlive them in a memo.
-                let key = semantic_key(&b.expr, &mut HashMap::new());
-                if !grouping.contains(&key) && !st.known.iter().any(|(k, _)| *k == key) {
-                    return Ok(x);
-                }
-                let a = match st.known.iter().find(|(k, _)| *k == key) {
-                    Some((_, a)) => a.clone(),
-                    None => {
-                        let output = self.attr(&pretty(&b.expr, self.ctx.conf.session_zone), &b.ty);
-                        // The aggregate computes the grouping expression
-                        // as written in `GROUP BY`: a commuted spelling
-                        // (`1 + a` for `a + 1`) would read `a` ungrouped.
-                        let computed = info
-                            .grouping
-                            .iter()
-                            .find(|g| semantic_key(g, st.memo) == key)
-                            .map_or_else(|| Arc::clone(&b.expr), Arc::clone);
-                        st.grown
-                            .aggregates
-                            .push(Arc::new(Expr::new(ExprNode::Resolved(
-                                ResolvedExpr::Alias {
-                                    expr: computed,
-                                    output: output.clone(),
-                                },
-                            ))));
-                        let a = Attr {
-                            col: output,
-                            qual: no_qual(),
-                            source: None,
-                            duplicate: false,
-                        };
-                        st.grown.out.push(a.clone());
-                        st.known.push((key, a.clone()));
-                        a
+            .transform_down_pruned(
+                &mut |x: Arc<Expr>| -> Result<(Arc<Expr>, bool), Infallible> {
+                    // Leaves resolve by name; aggregate calls and the rest of
+                    // the output are bound by the caller.
+                    // A dotted name (`s.a`) may be a field of a grouped struct,
+                    // which is a grouping expression, so it is probed.
+                    let dotted = matches!(&x.node, ExprNode::Column(c) if c.name.len() > 1);
+                    if !dotted
+                        && matches!(
+                            x.node,
+                            ExprNode::Column(_) | ExprNode::Literal(_) | ExprNode::Star(_)
+                        )
+                    {
+                        return Ok((x, true));
                     }
-                };
-                if !st.visible.contains(&a.col.id) && !st.pass.iter().any(|p| p.col.id == a.col.id)
-                {
-                    st.pass.push(a.clone());
-                }
-                changed = true;
-                Ok(col_expr(&a.col, x.origin))
-            })
+                    let Ok(b) = self.expr(&x, &probe) else {
+                        return Ok((x, true));
+                    };
+                    if b.agg.is_some() || b.outer.is_some() || !b.lateral.is_empty() {
+                        // An aggregate call's arguments read the input rows: a
+                        // grouping expression inside them stays as written.
+                        let call = matches!(
+                            &b.expr.node,
+                            ExprNode::Resolved(ResolvedExpr::Function(f))
+                                if f.kind == FunctionKind::Aggregate
+                        );
+                        return Ok((x, !call));
+                    }
+                    // The probe's expressions are dropped on return: their
+                    // addresses must not outlive them in a memo.
+                    let key = semantic_key(&b.expr, &mut HashMap::new());
+                    if !grouping.contains(&key) && !st.known.iter().any(|(k, _)| *k == key) {
+                        return Ok((x, true));
+                    }
+                    let a = match st.known.iter().find(|(k, _)| *k == key) {
+                        Some((_, a)) => a.clone(),
+                        None => {
+                            let output =
+                                self.attr(&pretty(&b.expr, self.ctx.conf.session_zone), &b.ty);
+                            // The aggregate computes the grouping expression
+                            // as written in `GROUP BY`: a commuted spelling
+                            // (`1 + a` for `a + 1`) would read `a` ungrouped.
+                            let computed = info
+                                .grouping
+                                .iter()
+                                .find(|g| semantic_key(g, st.memo) == key)
+                                .map_or_else(|| Arc::clone(&b.expr), Arc::clone);
+                            st.grown
+                                .aggregates
+                                .push(Arc::new(Expr::new(ExprNode::Resolved(
+                                    ResolvedExpr::Alias {
+                                        expr: computed,
+                                        output: output.clone(),
+                                    },
+                                ))));
+                            let a = Attr {
+                                col: output,
+                                qual: no_qual(),
+                                source: None,
+                                duplicate: false,
+                            };
+                            st.grown.out.push(a.clone());
+                            st.known.push((key, a.clone()));
+                            a
+                        }
+                    };
+                    if !st.visible.contains(&a.col.id)
+                        && !st.pass.iter().any(|p| p.col.id == a.col.id)
+                    {
+                        st.pass.push(a.clone());
+                    }
+                    changed = true;
+                    Ok((col_expr(&a.col, x.origin), false))
+                },
+            )
             .unwrap_or_else(|never| match never {});
         changed.then_some(out)
     }
@@ -401,6 +430,7 @@ impl Resolver<'_> {
         } else {
             self.group_keys(&c, keys, &items, env)?
         };
+        self.refuse_session_range(group.iter().map(|b| &*b.expr), p.origin)?;
         // No grouping (`HAVING` without `GROUP BY`): Spark's
         // `MISSING_GROUP_BY` for an ungrouped column.
         let global = group.is_empty();

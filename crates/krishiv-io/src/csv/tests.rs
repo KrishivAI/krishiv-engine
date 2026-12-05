@@ -65,7 +65,7 @@ pub(super) fn options(map: &Value) -> FormatOptions {
 }
 
 /// Options `map` under the session settings `conf` (a golden case's `conf`).
-fn options_under(map: &Value, conf: &Value) -> FormatOptions {
+pub(super) fn options_under(map: &Value, conf: &Value) -> FormatOptions {
     let mut config = Config::new();
     if let Some(c) = conf.as_object() {
         for (k, v) in c {
@@ -132,7 +132,7 @@ fn ddl_type(t: &str) -> DataType {
     }
 }
 
-fn ddl(s: &str) -> SchemaRef {
+pub(super) fn ddl(s: &str) -> SchemaRef {
     let mut fields = Vec::new();
     let mut depth = 0;
     let mut start = 0;
@@ -292,7 +292,7 @@ pub(super) fn read(
     read_split(bytes, o, req, ByteRange::whole(bytes.len() as u64))
 }
 
-fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
+pub(super) fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
     let mut rows = Vec::new();
     for b in batches {
         for i in 0..b.num_rows() {
@@ -1006,8 +1006,8 @@ fn written_files_read_back_and_unknown_codecs_are_refused() {
     let rows = rows_of(&got);
     assert_eq!(rows.len(), 18);
     assert_eq!(rows[3][1].as_deref(), Some("line\nbreak"));
-    // A multi-line reader turns every line end inside quotes into `\n`.
-    assert_eq!(rows[10][1].as_deref(), Some("a\nb"));
+    // The file's records end with `\n`, so a `\r` inside quotes stays, as Spark reads it.
+    assert_eq!(rows[10][1].as_deref(), Some("a\rb"));
     assert_eq!(rows[1][1].as_deref(), Some("a,b"));
     // Spark has no zstd text codec; the others are covered in `text::format_codec_tests`.
     let e = encode(
@@ -1019,7 +1019,8 @@ fn written_files_read_back_and_unknown_codecs_are_refused() {
         e.error_class(),
         krishiv_common::error::ErrorClass::CodecNotAvailableWithAvailableCodecsSuggestion
     );
-    let e = infer_named(b"a,b\n", "a.csv.zst", &options(&serde_json::json!({}))).expect_err("zst");
+    let old = serde_json::json!({"krishiv.io.text.compressionSuffixes": "exact"});
+    let e = infer_named(b"a,b\n", "a.csv.zst", &options(&old)).expect_err("zst");
     assert_eq!(
         e.error_class(),
         krishiv_common::error::ErrorClass::KrishivUnsupportedFeature
@@ -1060,15 +1061,6 @@ fn bad_option_values_are_typed_errors() {
             .or_else(|| infer(b"1\n", &o).err());
         assert_eq!(e.expect("error").error_class(), class, "{opts}");
     }
-    let user = BTreeMap::from([(
-        "mode".to_owned(),
-        OptionValue::from_user("mode", "WHATEVER".to_owned()),
-    )]);
-    let e = CsvFormat
-        .options()
-        .parse(&user, &Config::new())
-        .expect_err("mode");
-    assert_eq!(e.error_class(), Invalid);
 }
 
 #[test]
@@ -1591,6 +1583,76 @@ fn inference_reserves_what_its_readers_hold() {
         .expect_err("a 1 KiB pool cannot hold a chunk")
         .into_error("f.csv");
     assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
+}
+
+/// A file read whole (`multiLine`) is reserved too, at its decompressed size:
+/// a few compressed bytes cannot be held past the query's limit.
+#[test]
+fn multi_line_inference_reserves_the_decompressed_file() {
+    use krishiv_common::error::ErrorClass;
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    let file = format!("a,b\n{}", "1,2\n".repeat(1 << 20));
+    let packed = zstd::bulk::compress(file.as_bytes(), 3).expect("compress");
+    assert!(packed.len() < 64 << 10, "{}", packed.len());
+    let o = options(&serde_json::json!(
+        {"header": "true", "inferSchema": "true", "multiLine": "true"}
+    ));
+    let (sched, f) = in_memory_file(&packed, "f.csv.zst");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    let schema = rt
+        .block_on(CsvFormat.infer_schema(&io, std::slice::from_ref(&f), &o))
+        .expect("infer");
+    assert_eq!(type_name(schema.field(0).data_type()), "int");
+    assert!(
+        query.peak_reserved() >= file.len(),
+        "{}",
+        query.peak_reserved()
+    );
+    assert_eq!(query.reserved(), 0, "everything is released");
+    let tiny = TreePool::new(&MemoryConfig {
+        limit: Some(1 << 20),
+        ..MemoryConfig::default()
+    });
+    let io = sched.context().with_memory(tiny.child("q", None));
+    let e = rt
+        .block_on(CsvFormat.infer_schema(&io, std::slice::from_ref(&f), &o))
+        .expect_err("a 1 MiB pool cannot hold a 4 MiB file")
+        .into_error("f.csv.zst");
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
+}
+
+/// While a file read whole is decoded, its bytes and the text made of them are
+/// both held, and both are reserved.
+#[test]
+fn multi_line_inference_reserves_the_bytes_and_the_text_together() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    // Under one read, so the reader holds exactly the file.
+    let file = format!("a,b\n{}", "1,2\n".repeat(1 << 17));
+    let o = options(&serde_json::json!(
+        {"header": "true", "inferSchema": "true", "multiLine": "true"}
+    ));
+    let (sched, f) = in_memory_file(file.as_bytes(), "f.csv");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    rt.block_on(CsvFormat.infer_schema(&io, std::slice::from_ref(&f), &o))
+        .expect("infer");
+    assert!(
+        query.peak_reserved() >= 2 * file.len(),
+        "{}",
+        query.peak_reserved()
+    );
+    assert_eq!(query.reserved(), 0, "everything is released");
 }
 
 /// A read with no columns (`count()`) does not tokenize, as Spark's

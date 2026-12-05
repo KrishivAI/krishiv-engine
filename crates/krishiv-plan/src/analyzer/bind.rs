@@ -16,6 +16,7 @@ use krishiv_common::redact::RedactedSql;
 use krishiv_common::secret::OptionValue;
 
 use super::catalog::quoted;
+use super::time_window;
 use super::{
     AnalysisContext, AnalysisError, Catalog, FunctionLookup, NameForm, Privilege, Securable,
     SourceKind, TableColumn, TableIdent, TableKind, TableMeta,
@@ -125,7 +126,11 @@ pub(super) fn same(a: &str, b: &str, case_sensitive: bool) -> bool {
     krishiv_types::equals_ignore_case(a, b)
 }
 
-pub(super) async fn bind(plan: &Plan, ctx: &AnalysisContext) -> Result<Bindings, AnalysisError> {
+pub(super) async fn bind(
+    plan: &Plan,
+    ctx: &AnalysisContext,
+    first_source: u32,
+) -> Result<Bindings, AnalysisError> {
     let mut b = Bindings {
         search_path: search_path(ctx),
         ..Bindings::default()
@@ -141,10 +146,23 @@ pub(super) async fn bind(plan: &Plan, ctx: &AnalysisContext) -> Result<Bindings,
         ControlFlow::Continue(())
     });
     let mut roots = vec![Arc::clone(plan.root())];
+    // The texts whose window keys took an input of unknown columns to have none called like a select item.
+    let mut guarded = Vec::new();
     for (p, query, args) in sql {
-        let root = lower_sql(ctx, query, args, p.origin, &b)?;
+        let count = u32::try_from(b.sql.len()).unwrap_or(u32::MAX);
+        let source = SourceId(count.saturating_add(first_source));
+        let (root, guards) = lower_sql_guarded(ctx, query, args, p.origin, source, true)?;
+        if !guards.is_empty() {
+            guarded.push((addr(p), query, args, p.origin, source, guards));
+        }
         if std::ptr::eq(p, &**plan.root()) {
-            b.query_text = ctx.sql.as_ref().map(|f| f.redact(query));
+            // The text the spans index: the one the arguments are bound into.
+            b.query_text = ctx.sql.as_ref().map(|f| match args {
+                SqlArgs::None => f.redact(query),
+                _ => f
+                    .bind(query, args)
+                    .map_or_else(|_| f.redact(query), |t| f.redact(&t)),
+            });
         }
         b.sql.insert(addr(p), Arc::clone(&root));
         roots.push(root);
@@ -195,6 +213,15 @@ pub(super) async fn bind(plan: &Plan, ctx: &AnalysisContext) -> Result<Bindings,
     b.under_definer = true;
     load(ctx, &mut b, owner.into_iter().map(|(f, _)| f).collect()).await?;
     b.under_definer = false;
+    // Now the tables' columns are known: a text whose input has a column called like the alias or `all`
+    // lowers again without the guess (the column comes first, so the key is no select item).
+    for (key, query, args, origin, source, guards) in guarded {
+        let shadowed = time_window::shadowed(&guards, &b, ctx.conf.case_sensitive);
+        if shadowed {
+            let (root, _) = lower_sql_guarded(ctx, query, args, origin, source, false)?;
+            b.sql.insert(key, root);
+        }
+    }
     Ok(b)
 }
 
@@ -809,38 +836,65 @@ pub(super) fn search_path(ctx: &AnalysisContext) -> String {
     format!("[{}]", entries.join(", "))
 }
 
-fn lower_sql(
+pub(super) fn lower_sql(
     ctx: &AnalysisContext,
     query: &str,
     args: &SqlArgs,
     origin: Origin,
-    b: &Bindings,
+    source: SourceId,
 ) -> Result<Arc<LogicalPlan>, AnalysisError> {
-    if !matches!(args, SqlArgs::None) {
-        return Err(unsupported("SQL parameters", origin));
-    }
+    lower_sql_guarded(ctx, query, args, origin, source, false).map(|(root, _)| root)
+}
+
+/// [`lower_sql`]; with `optimistic`, the window keys that rest on an input of unknown columns are returned
+/// as guards for Bind to check against the loaded tables.
+fn lower_sql_guarded(
+    ctx: &AnalysisContext,
+    query: &str,
+    args: &SqlArgs,
+    origin: Origin,
+    source: SourceId,
+    optimistic: bool,
+) -> Result<(Arc<LogicalPlan>, Vec<time_window::Guard>), AnalysisError> {
     let Some(frontend) = &ctx.sql else {
         return Err(unsupported("SQL text without a SQL front end", origin));
     };
-    let source = SourceId(u32::try_from(b.sql.len()).unwrap_or(u32::MAX));
-    let lowered = super::time_window::rewrite(Arc::clone(frontend.lower(query, source)?.root()))?;
+    let bound;
+    let query = if matches!(args, SqlArgs::None) {
+        query
+    } else {
+        bound = frontend
+            .bind(query, args)
+            .map_err(|e| AnalysisError::new(e, origin))?;
+        &bound
+    };
+    let names = time_window::Names::of(&ctx.conf);
+    let (lowered, guards) = time_window::rewrite_guarded(
+        Arc::clone(frontend.lower(query, source)?.root()),
+        if optimistic {
+            names.optimistic()
+        } else {
+            names
+        },
+    )?;
     // SQL text follows the session's CTE precedence like the plan around it.
     let policy = super::legacy::CtePolicy {
         precedence: ctx.conf.cte_precedence,
         case_sensitive: ctx.conf.case_sensitive,
     };
-    match policy.precedence {
-        super::CtePrecedencePolicy::Corrected => Ok(lowered),
+    let lowered = match policy.precedence {
+        super::CtePrecedencePolicy::Corrected => lowered,
         super::CtePrecedencePolicy::Exception => {
-            match super::legacy::nested_conflict(&lowered, policy)? {
-                Some(conflict) => Err(conflict),
-                None => Ok(lowered),
+            if let Some(conflict) = super::legacy::nested_conflict(&lowered, policy)? {
+                return Err(conflict);
             }
+            lowered
         }
         super::CtePrecedencePolicy::Legacy => {
-            super::legacy::eliminate(&lowered, policy).map_err(|e| AnalysisError::new(e, origin))
+            super::legacy::eliminate(&lowered, policy).map_err(|e| AnalysisError::new(e, origin))?
         }
-    }
+    };
+    Ok((lowered, guards))
 }
 
 /// Where name `parts` live: the catalog and the identity to load.
@@ -1083,21 +1137,29 @@ async fn load(
         {
             continue;
         }
+        // A temporary table named past a `WITH` definition is bound as its bare name, keyed by the
+        // parts the plan holds.
+        let (parts, temporary) = match name {
+            [mark, bare] if mark == crate::TEMPORARY_TABLE_PART => {
+                (std::slice::from_ref(bare), true)
+            }
+            _ => (name, false),
+        };
         let search_path = b.search_path.clone();
         let not_found = || {
             AnalysisError::new(
                 TableOrViewNotFound {
-                    relation_name: quoted(name),
+                    relation_name: quoted(parts),
                     search_path: search_path.clone(),
                 },
                 origin,
             )
         };
-        let Some((catalog, ident)) = locate(ctx, name) else {
+        let Some((catalog, ident)) = locate(ctx, parts) else {
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, name, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, parts, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };
@@ -1115,7 +1177,7 @@ async fn load(
         // A bare name tries each schema of the SQL path in order, in the catalog of its entry (the
         // current namespace when the path names none of this catalog's).
         let mut candidates: Vec<(Arc<dyn Catalog>, TableIdent)> = Vec::new();
-        if name.len() == 1 && !scan {
+        if parts.len() == 1 && !scan && !temporary {
             for entry in ctx.catalogs.sql_path() {
                 let (c, namespace) = match entry.as_slice() {
                     // `system.builtin` and `system.session` hold functions, never tables: not candidates.
@@ -1141,16 +1203,18 @@ async fn load(
                 candidates.push((entry_catalog, ident));
             }
         }
-        let mut temporary_only = false;
-        if candidates.is_empty() {
+        let mut temporary_only = temporary;
+        if temporary {
+            candidates.push((Arc::clone(&catalog), ident.clone()));
+        } else if candidates.is_empty() {
             // A path with no schema of this catalog finds a bare name only
             // among the session's temporary views.
             let session = |e: &Vec<String>| {
                 matches!(e.as_slice(), [s, q]
                     if s.eq_ignore_ascii_case("system") && q.eq_ignore_ascii_case("session"))
             };
-            if name.len() > 1 || scan || ctx.catalogs.sql_path().iter().any(session) {
-                temporary_only = name.len() == 1 && !scan;
+            if parts.len() > 1 || scan || ctx.catalogs.sql_path().iter().any(session) {
+                temporary_only = parts.len() == 1 && !scan;
                 candidates.push((Arc::clone(&catalog), ident.clone()));
             }
         }
@@ -1183,7 +1247,7 @@ async fn load(
                 AnalysisError::new(
                     KrishivCatalogFailure {
                         catalog: quoted(std::slice::from_ref(&ident.catalog)),
-                        relation_name: quoted(name),
+                        relation_name: quoted(parts),
                         reason: format!(
                             "the catalog's answer ({}) is not shown; the server log has the detail",
                             e.error_class().name()
@@ -1194,7 +1258,7 @@ async fn load(
             };
             b.epochs.insert(catalog.name().to_owned(), catalog.epoch());
             meta = catalog
-                .load_table(&ident, version, form(name, cs, temporary_only))
+                .load_table(&ident, version, form(parts, cs, temporary_only))
                 .await
                 .map_err(failed)?;
             if let Some(m) = &meta
@@ -1206,7 +1270,7 @@ async fn load(
                 }
                 // Another spelling of a table already pinned: read the pin.
                 meta = catalog
-                    .load_table(&ident, Some(pinned), form(name, cs, temporary_only))
+                    .load_table(&ident, Some(pinned), form(parts, cs, temporary_only))
                     .await
                     .map_err(failed)?;
             }
@@ -1218,7 +1282,7 @@ async fn load(
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, name, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, parts, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };
