@@ -1392,15 +1392,20 @@ impl Resolver<'_> {
         {
             let FrameBound::Offset(x) = b else { continue };
             // Spark's parser negates every `n PRECEDING` bound (`UnaryMinus`), which raises for the most negative
-            // year-month interval whatever the key's direction (a descending key negates `FOLLOWING` bounds in the
+            // year-month or day-time interval whatever the key's direction (a descending key negates `FOLLOWING` bounds in the
             // executor).
             if let Some(inner) = crate::expr::negated(x)
                 && matches!(
                     &inner.node,
-                    ExprNode::Literal(Literal::YearMonthInterval {
-                        months: i32::MIN,
-                        ..
-                    })
+                    ExprNode::Literal(
+                        Literal::YearMonthInterval {
+                            months: i32::MIN,
+                            ..
+                        } | Literal::DayTimeInterval {
+                            micros: i64::MIN,
+                            ..
+                        }
+                    )
                 )
             {
                 return Err(AnalysisError::new(

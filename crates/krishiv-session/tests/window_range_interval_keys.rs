@@ -322,6 +322,66 @@ fn bounds_spark_refuses() {
     }
 }
 
+/// `PRECEDING` negates its bound: the minimum of an interval or integer type has no negation (Spark 4.2.0).
+#[test]
+fn a_minimum_preceding_bound_over_an_interval_key() {
+    let s = session();
+    let interval = "INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION";
+    let ym = "INTERVAL '-178956970-8' YEAR TO MONTH";
+    let dt = "INTERVAL '-106751991 04:00:54.775808' DAY TO SECOND";
+    for ansi in [true, false] {
+        block_on(async {
+            s.sql(&format!("SET spark.sql.ansi.enabled={ansi}"))
+                .await?
+                .collect()
+                .await
+        })
+        .unwrap();
+        for (key, bound, with_ansi, without) in [
+            ("ym", ym, interval, interval),
+            ("k", dt, interval, interval),
+            (
+                "k",
+                "-9223372036854775808L",
+                "ARITHMETIC_OVERFLOW",
+                "CAST_OVERFLOW",
+            ),
+            (
+                "ym",
+                "-9223372036854775808L",
+                "ARITHMETIC_OVERFLOW",
+                "CAST_OVERFLOW",
+            ),
+        ] {
+            for order in ["", " DESC"] {
+                let sql = format!(
+                    "SELECT sum(i) OVER (ORDER BY {key}{order} RANGE BETWEEN {bound} PRECEDING AND CURRENT ROW) FROM t"
+                );
+                assert_eq!(
+                    class(&s, &sql),
+                    if ansi { with_ansi } else { without },
+                    "{ansi} {sql}"
+                );
+            }
+        }
+        for (key, bound) in [("k", "-128Y"), ("k", "-32768S"), ("ym", "-2147483648")] {
+            let frame = format!("{bound} PRECEDING AND CURRENT ROW");
+            if ansi {
+                let sql =
+                    format!("SELECT sum(i) OVER (ORDER BY {key} RANGE BETWEEN {frame}) FROM t");
+                assert_eq!(class(&s, &sql), "ARITHMETIC_OVERFLOW", "{sql}");
+            } else {
+                // The bound stays negative, so the frame starts past the current row.
+                assert_eq!(
+                    sums(&s, "(SELECT * FROM t WHERE i = 1)", key, &frame),
+                    "1",
+                    "{frame}"
+                );
+            }
+        }
+    }
+}
+
 /// A key moved past its type raises whatever the ANSI mode, and only where the moved key is compared with a row.
 #[test]
 fn a_moved_key_past_the_interval_range_raises() {

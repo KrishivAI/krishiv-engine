@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use arrow_array::{Array, Decimal128Array, Int64Array};
 use krishiv_common::error::{
-    DatatypeMismatchRangeFrameInvalidType, DatatypeMismatchSpecifiedWindowFrameUnacceptedType,
-    KrishivError,
+    ArithmeticOverflow, DatatypeMismatchRangeFrameInvalidType,
+    DatatypeMismatchSpecifiedWindowFrameUnacceptedType, KrishivError,
 };
 use krishiv_kernels::interval_cast::{CastNames, number_to_day_time, number_to_year_month};
 use krishiv_types::interval_parse::{cast_to_day_time, cast_to_year_month};
@@ -204,6 +204,22 @@ impl Resolver<'_> {
         }
         let literal_needed =
             || unsupported("RANGE window frame bounds other than literals", origin);
+        // `n PRECEDING` is `UnaryMinus(n)`: the minimum of an integer type has no negation, which raises under ANSI
+        // and stays the minimum otherwise.
+        let x = match crate::expr::negated(x) {
+            Some(inner) if is_integral_minimum(inner) => {
+                if self.ctx.conf.ansi {
+                    let overflow = ArithmeticOverflow {
+                        message: "overflow".to_owned(),
+                        alternative: String::new(),
+                        config: "\"spark.sql.ansi.enabled\"".to_owned(),
+                    };
+                    return Err(AnalysisError::new(overflow, origin));
+                }
+                inner
+            }
+            _ => x,
+        };
         let value = cast_to_interval(x, bt, key, false)
             .ok_or_else(literal_needed)?
             .map_err(|e| AnalysisError::new(e, origin))?;
@@ -215,6 +231,19 @@ impl Resolver<'_> {
             _ => Err(literal_needed()),
         }
     }
+}
+
+/// Whether `x` is the literal minimum of an integer type.
+fn is_integral_minimum(x: &Expr) -> bool {
+    matches!(
+        x.node,
+        ExprNode::Literal(
+            Literal::Byte(i8::MIN)
+                | Literal::Short(i16::MIN)
+                | Literal::Integer(i32::MIN)
+                | Literal::Long(i64::MIN)
+        )
+    )
 }
 
 /// The interval literal of `value` (months or microseconds) in the interval type `to`.

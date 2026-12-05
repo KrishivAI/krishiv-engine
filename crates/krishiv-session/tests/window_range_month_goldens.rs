@@ -98,8 +98,10 @@ fn value(a: &ArrayRef, i: usize) -> Value {
             let months = a
                 .as_primitive::<arrow_array::types::IntervalYearMonthType>()
                 .value(i);
+            let sign = if months < 0 { "-" } else { "" };
+            let months = months.unsigned_abs();
             Value::from(format!(
-                "INTERVAL '{}-{}' YEAR TO MONTH",
+                "INTERVAL '{sign}{}-{}' YEAR TO MONTH",
                 months / 12,
                 months % 12
             ))
