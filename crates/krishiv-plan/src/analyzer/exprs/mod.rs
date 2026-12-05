@@ -75,6 +75,7 @@ mod node;
 mod operators;
 mod patterns;
 mod pretty;
+mod regr;
 pub(in crate::analyzer) use pretty::outer_names;
 mod semantic;
 mod shortcircuit;
