@@ -328,6 +328,8 @@ def cell(value: Any, arrow_type: Any, zone: tzinfo = UTC) -> str:
 
     from krishiv.sql.variant import _json, _Metadata, is_variant_struct
 
+    if isinstance(value, Geometry | Geography):
+        return _java_object_string(value)
     if is_variant_struct(arrow_type):
         out: list[str] = []
         _json(bytes(value["value"]), _Metadata(bytes(value["metadata"])), 0, zone, out)
@@ -336,7 +338,8 @@ def cell(value: Any, arrow_type: Any, zone: tzinfo = UTC) -> str:
         fields = [arrow_type.field(i) for i in range(arrow_type.num_fields)]
         return "{" + ", ".join(cell(value[f.name], f.type, zone) for f in fields) + "}"
     if pa.types.is_map(arrow_type):
-        pairs = (f"{cell(k, arrow_type.key_type, zone)} -> {cell(v, arrow_type.item_type, zone)}" for k, v in value)
+        items = value.items() if isinstance(value, dict) else value  # a dict once spatial values are converted
+        pairs = (f"{cell(k, arrow_type.key_type, zone)} -> {cell(v, arrow_type.item_type, zone)}" for k, v in items)
         return "{" + ", ".join(pairs) + "}"
     if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type) or pa.types.is_fixed_size_list(arrow_type):
         return "[" + ", ".join(cell(v, arrow_type.value_type, zone) for v in value) + "]"
@@ -417,9 +420,35 @@ def _truncate(text: str, limit: int) -> str:
     return text[:limit] if limit < 4 else text[: limit - 3] + "..."
 
 
-def table_cells(table: Any, zone: tzinfo = UTC) -> list[list[str]]:
-    """The cells of a pyarrow ``Table``, as ``show`` prints them, one list per row."""
-    columns = [[cell(v, col.type, zone) for v in col.to_pylist()] for col in table.columns]
+def _java_object_string(value: Geometry | Geography) -> str:
+    """What Spark's ``show`` prints for a geometry or geography value: the Java object string of the stored
+    value, whose hash code is the SQL ``hash`` of its bytes (the SRID, little-endian, then the WKB):
+    Murmur3 x86_32 with seed 42, each byte after the last whole word mixed on its own, sign-extended."""
+    data = struct.pack("<i", value.srid) + value.wkb
+    whole = len(data) - len(data) % 4
+    words = [word for (word,) in struct.iter_unpack("<I", data[:whole])]
+    words += [byte | 0xFFFFFF00 if byte > 127 else byte for byte in data[whole:]]
+    h = 42
+    for word in words:
+        k = _rotate(word * 0xCC9E2D51 & 0xFFFFFFFF, 15) * 0x1B873593 & 0xFFFFFFFF
+        h = (_rotate(h ^ k, 13) * 5 + 0xE6546B64) & 0xFFFFFFFF
+    h ^= len(data)
+    h = (h ^ h >> 16) * 0x85EBCA6B & 0xFFFFFFFF
+    h = (h ^ h >> 13) * 0xC2B2AE35 & 0xFFFFFFFF
+    return f"org.apache.spark.unsafe.types.BinaryView@{h ^ h >> 16:x}"
+
+
+def _rotate(word: int, bits: int) -> int:
+    return (word << bits | word >> (32 - bits)) & 0xFFFFFFFF
+
+
+def table_cells(table: Any, zone: tzinfo = UTC, schema: Callable[[], StructType] | None = None) -> list[list[str]]:
+    """The cells of a pyarrow ``Table``, as ``show`` prints them, one list per row. ``schema`` gives the
+    result types, which alone tell a geometry or geography column from a struct."""
+    values = [col.to_pylist() for col in table.columns]
+    for i, data_type in spatial_columns(table, schema):
+        values[i] = [spatial_value(v, data_type) for v in values[i]]
+    columns = [[cell(v, col.type, zone) for v in vals] for vals, col in zip(values, table.columns, strict=True)]
     if not columns:
         return [[] for _ in range(table.num_rows)]
     return [list(row) for row in zip(*columns, strict=True)]

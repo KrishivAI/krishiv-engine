@@ -709,6 +709,8 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   The instants are the same.
 - **Geometry, geography and variant columns** get Spark's Arrow shape at the top level of a result only, not inside a
   struct, array or map.
+- **`show` of a geometry or geography value** prints a Java object string, as Spark 4.2.0 and 4.3.0 do. Its hash is of
+  the stored bytes, which Krishiv keeps little-endian: for a value built from big-endian WKB, Spark prints another hash.
 - **The `metrics` response of ExecutePlan is empty** until the operator tree is wired through.
 - **A reattachable operation's query pauses** once `krishiv.connect.execute.aheadBytes` (64 MiB) of its responses are
   unread, whether or not a client is attached; Spark keeps producing and buffers every unread response.

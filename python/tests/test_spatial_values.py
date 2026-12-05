@@ -110,3 +110,14 @@ def test_refusals(make: object, error_class: str) -> None:
     with pytest.raises((IllegalArgumentException, PySparkValueError)) as raised:
         make()  # ty: ignore[call-non-callable]
     assert raised.value.getCondition() == error_class
+
+
+def test_show_prints_spatial_values_as_spark_does(capsys: pytest.CaptureFixture[str]) -> None:
+    # The hashes are those apache/spark:4.2.0 and 4.3.0 print for these values (QA3-36).
+    a, b = (f"org.apache.spark.unsafe.types.BinaryView@{h}" for h in ("15dc1861", "fc4ac8a6"))
+    krishiv.session().sql(
+        f"select st_geomfromwkb({POINT}, 4326) g, array(st_geomfromwkb({POINT}, 3857), null) a,"
+        f" map('k', st_geogfromwkb({POINT})) m, named_struct('srid', 1, 'wkb', X'01') s"
+    ).show(truncate=False)
+    row = capsys.readouterr().out.splitlines()[3]
+    assert row.split("|")[1:-1] == [a, f"[{b}, NULL]".ljust(len(b) + 8), f"{{k -> {a}}}".ljust(len(a) + 7), "{1, [01]}"]

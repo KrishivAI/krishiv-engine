@@ -245,8 +245,8 @@ class DataFrame:
         except ImportError:
             return None
         rows = _eager_max_rows(self._session)
-        table = self.limit(rows)._shown()._arrow("_repr_html_")
-        cells = _convert.table_cells(table, self._session_zone())
+        shown = self.limit(rows)._shown()
+        cells = _convert.table_cells(shown._arrow("_repr_html_"), self._session_zone(), lambda: shown.schema)
         columns = [(name, type_) for name, type_ in self.dtypes]
         return _convert.repr_html_string(columns, cells)
 
@@ -2113,7 +2113,8 @@ class DataFrame:
         if not isinstance(truncate, bool | int):
             raise not_expected_type("truncate", "bool or int", truncate)
         rows = min(max(n, 0), _SHOW_MAX)  # Spark's bounds: MAX_ROUNDED_ARRAY_LENGTH - 1
-        cells = _convert.table_cells(self.limit(rows + 1)._shown()._arrow("show"), self._session_zone())
+        shown = self.limit(rows + 1)._shown()
+        cells = _convert.table_cells(shown._arrow("show"), self._session_zone(), lambda: shown.schema)
         print(
             _convert.show_string(self.columns, cells, rows, truncate, vertical)
         )  # the text ends in "\n": one empty line, as PySpark
