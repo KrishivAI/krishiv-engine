@@ -43,30 +43,32 @@ use super::write::{push_quoted, push_quoted_escaping_surrogates};
 /// # Errors
 /// `INTERNAL_ERROR` when a deeply nested row cannot start the thread it is read on.
 pub fn get_json_object(json: &StringArray, path: &StringArray) -> Result<ArrayRef, KrishivError> {
-    let flags = LexerFlags::path_functions();
-    let mut out = Vec::with_capacity(json.len());
-    for i in 0..json.len() {
-        let steps = if json.is_null(i) || path.is_null(i) {
-            None
-        } else {
-            parse_path(path.value(i))
-        };
-        let value = match steps {
-            None => None,
-            Some(steps) => {
-                let text = json.value(i);
-                match per_row(text, || {
-                    lookup(Lexer::new(text, flags), &steps).ok_or(ParseError::Malformed)
-                }) {
-                    Ok(v) => Some(v),
-                    Err(ParseError::NoThread) => return Err(no_thread_error()),
-                    Err(ParseError::Malformed | ParseError::TooDeep) => None,
+    super::parse::per_batch::<ArrayRef>(json, || {
+        let flags = LexerFlags::path_functions();
+        let mut out = Vec::with_capacity(json.len());
+        for i in 0..json.len() {
+            let steps = if json.is_null(i) || path.is_null(i) {
+                None
+            } else {
+                parse_path(path.value(i))
+            };
+            let value = match steps {
+                None => None,
+                Some(steps) => {
+                    let text = json.value(i);
+                    match per_row(text, || {
+                        lookup(Lexer::new(text, flags), &steps).ok_or(ParseError::Malformed)
+                    }) {
+                        Ok(v) => Some(v),
+                        Err(ParseError::NoThread) => return Err(no_thread_error()),
+                        Err(ParseError::Malformed | ParseError::TooDeep) => None,
+                    }
                 }
-            }
-        };
-        out.push(value);
-    }
-    Ok(Arc::new(StringArray::from(out)))
+            };
+            out.push(value);
+        }
+        Ok(Arc::new(StringArray::from(out)))
+    })
 }
 
 /// The length of each row's top-level JSON array (`NULL` otherwise).
@@ -74,79 +76,84 @@ pub fn get_json_object(json: &StringArray, path: &StringArray) -> Result<ArrayRe
 /// # Errors
 /// `INTERNAL_ERROR` when a deeply nested row cannot start the thread it is read on.
 pub fn json_array_length(json: &StringArray) -> Result<ArrayRef, KrishivError> {
-    let flags = LexerFlags::path_functions();
-    let mut out = Int32Builder::new();
-    for i in 0..json.len() {
-        if json.is_null(i) {
-            out.append_null();
-            continue;
+    super::parse::per_batch::<ArrayRef>(json, || {
+        let flags = LexerFlags::path_functions();
+        let mut out = Int32Builder::new();
+        for i in 0..json.len() {
+            if json.is_null(i) {
+                out.append_null();
+                continue;
+            }
+            let text = json.value(i);
+            match per_row(text, || array_length(&mut Lexer::new(text, flags))) {
+                Ok(n) => out.append_value(n),
+                Err(ParseError::NoThread) => return Err(no_thread_error()),
+                Err(ParseError::Malformed | ParseError::TooDeep) => out.append_null(),
+            }
         }
-        let text = json.value(i);
-        match per_row(text, || array_length(&mut Lexer::new(text, flags))) {
-            Ok(n) => out.append_value(n),
-            Err(ParseError::NoThread) => return Err(no_thread_error()),
-            Err(ParseError::Malformed | ParseError::TooDeep) => out.append_null(),
-        }
-    }
-    Ok(Arc::new(out.finish()))
+        Ok(Arc::new(out.finish()))
+    })
 }
 
 /// The keys of each row's top-level JSON object (`NULL` otherwise).
 pub fn json_object_keys(json: &StringArray) -> Result<ArrayRef, KrishivError> {
-    use krishiv_common::error::InternalError;
-    let flags = LexerFlags::path_functions();
-    let mut items = StringViewBuilder::new();
-    let mut offsets = vec![0_i32];
-    let mut valid = Vec::with_capacity(json.len());
-    for i in 0..json.len() {
-        if json.is_null(i) {
-            let last = offsets.last().copied().ok_or_else(|| InternalError {
-                message: "a JSON object-keys column without a base offset".to_owned(),
-            })?;
-            offsets.push(last);
-            valid.push(false);
-            continue;
-        }
-        let text = json.value(i);
-        match per_row(text, || object_keys(&mut Lexer::new(text, flags))) {
-            Ok(keys) => {
-                for key in keys {
-                    items.append_value(&key);
-                }
-                let next = i32::try_from(items.len()).map_err(|_| InternalError {
-                    message: "a JSON object-keys column past the 32-bit offset limit".to_owned(),
-                })?;
-                offsets.push(next);
-                valid.push(true);
-            }
-            Err(ParseError::NoThread) => return Err(no_thread_error()),
-            Err(ParseError::Malformed | ParseError::TooDeep) => {
+    super::parse::per_batch::<ArrayRef>(json, || {
+        use krishiv_common::error::InternalError;
+        let flags = LexerFlags::path_functions();
+        let mut items = StringViewBuilder::new();
+        let mut offsets = vec![0_i32];
+        let mut valid = Vec::with_capacity(json.len());
+        for i in 0..json.len() {
+            if json.is_null(i) {
                 let last = offsets.last().copied().ok_or_else(|| InternalError {
                     message: "a JSON object-keys column without a base offset".to_owned(),
                 })?;
                 offsets.push(last);
                 valid.push(false);
+                continue;
+            }
+            let text = json.value(i);
+            match per_row(text, || object_keys(&mut Lexer::new(text, flags))) {
+                Ok(keys) => {
+                    for key in keys {
+                        items.append_value(&key);
+                    }
+                    let next = i32::try_from(items.len()).map_err(|_| InternalError {
+                        message: "a JSON object-keys column past the 32-bit offset limit"
+                            .to_owned(),
+                    })?;
+                    offsets.push(next);
+                    valid.push(true);
+                }
+                Err(ParseError::NoThread) => return Err(no_thread_error()),
+                Err(ParseError::Malformed | ParseError::TooDeep) => {
+                    let last = offsets.last().copied().ok_or_else(|| InternalError {
+                        message: "a JSON object-keys column without a base offset".to_owned(),
+                    })?;
+                    offsets.push(last);
+                    valid.push(false);
+                }
             }
         }
-    }
-    let field = Arc::new(Field::new("element", ArrowType::Utf8View, false));
-    let nulls = if valid.iter().all(|v| *v) {
-        None
-    } else {
-        Some(NullBuffer::from(valid))
-    };
-    arrow_array::ListArray::try_new(
-        field,
-        OffsetBuffer::new(ScalarBuffer::from(offsets)),
-        Arc::new(items.finish()),
-        nulls,
-    )
-    .map(|array| Arc::new(array) as ArrayRef)
-    .map_err(|e| {
-        krishiv_common::error::InternalError {
-            message: e.to_string(),
-        }
-        .into()
+        let field = Arc::new(Field::new("element", ArrowType::Utf8View, false));
+        let nulls = if valid.iter().all(|v| *v) {
+            None
+        } else {
+            Some(NullBuffer::from(valid))
+        };
+        arrow_array::ListArray::try_new(
+            field,
+            OffsetBuffer::new(ScalarBuffer::from(offsets)),
+            Arc::new(items.finish()),
+            nulls,
+        )
+        .map(|array| Arc::new(array) as ArrayRef)
+        .map_err(|e| {
+            krishiv_common::error::InternalError {
+                message: e.to_string(),
+            }
+            .into()
+        })
     })
 }
 

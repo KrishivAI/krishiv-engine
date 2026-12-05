@@ -71,6 +71,50 @@ std::thread_local! {
     /// [`per_row`] last cleared it: the row is then [`Error::NoThread`], even when the walk turned
     /// the error it saw into a `NULL` or a skipped value.
     static NO_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether this thread runs a batch [`per_batch`] found shallow: [`per_row`] then skips its
+    /// own [`nests`] scan, which would find the same.
+    static SHALLOW_BATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks this thread as running a shallow batch ([`SHALLOW_BATCH`]) until it is dropped.
+struct ShallowBatch;
+
+impl ShallowBatch {
+    fn enter() -> Self {
+        SHALLOW_BATCH.with(|b| b.set(true));
+        Self
+    }
+}
+
+impl Drop for ShallowBatch {
+    fn drop(&mut self) {
+        SHALLOW_BATCH.with(|b| b.set(false));
+    }
+}
+
+/// Runs one batch of walks over the row texts of `json`: once on a big stack when any row nests
+/// [`krishiv_common::stack::STEP`] containers, else on the current stack. So a batch starts at
+/// most one thread, however many of its rows are deep (Fable on #1168: one thread per deep row
+/// cost 0.09 ms a row, and `STEP` is 8 on Windows). Each row still goes through [`per_row`],
+/// which on the big stack runs it at once. When no thread can be started the batch is the query
+/// error [`no_thread_error`] and does not run.
+pub(crate) fn per_batch<T: Send>(
+    json: &arrow_array::StringArray,
+    batch: impl FnOnce() -> Result<T, krishiv_common::error::KrishivError> + Send,
+) -> Result<T, krishiv_common::error::KrishivError> {
+    if ON_BIG_STACK.with(std::cell::Cell::get) || SHALLOW_BATCH.with(std::cell::Cell::get) {
+        return batch();
+    }
+    if json
+        .iter()
+        .flatten()
+        .any(|text| nests(text, krishiv_common::stack::STEP))
+    {
+        moved(|| Ok::<_, Error>(batch())).unwrap_or_else(|_| Err(no_thread_error()))
+    } else {
+        let _shallow = ShallowBatch::enter();
+        batch()
+    }
 }
 
 /// A closure [`moved`] hands to the thread starter.
@@ -148,11 +192,12 @@ pub(crate) fn per_row<T: Send, E: From<Error> + Send>(
         return row();
     }
     NO_THREAD.with(|b| b.set(false));
-    let out = if nests(text, krishiv_common::stack::STEP) {
-        moved(row)
-    } else {
-        row()
-    };
+    let out =
+        if !SHALLOW_BATCH.with(std::cell::Cell::get) && nests(text, krishiv_common::stack::STEP) {
+            moved(row)
+        } else {
+            row()
+        };
     if NO_THREAD.with(|b| b.replace(false)) {
         Err(Error::NoThread.into())
     } else {
@@ -161,11 +206,10 @@ pub(crate) fn per_row<T: Send, E: From<Error> + Send>(
 }
 
 /// Whether `text` opens `limit` containers inside one another, skipping quoted strings (double
-/// or single quotes, backslash escapes) and `//` and `/* */` comments, as the lexer skips them
-/// with `allowComments` (a quote inside a comment must not hide the brackets after it). Without
-/// `allowComments` the lexer stops at the first `/` outside a string, so the brackets a skipped
-/// comment held are never walked. A bracket the lexer would read differently (in a text that is
-/// not JSON) only moves the row to a big stack when it need not, or leaves it to
+/// or single quotes, backslash escapes) and `allowComments` comments (`//` to the end of the
+/// line, `/* */`), so a quote in a comment hides no nesting (Fable on #1168). A bracket the
+/// lexer would read differently (in a text that is not JSON, where a `/` outside a string is
+/// malformed) only moves the row to a big stack when it need not, or leaves it to
 /// [`on_own_stack`]'s moves: never a different result.
 fn nests(text: &str, limit: usize) -> bool {
     let bytes = text.as_bytes();
@@ -175,6 +219,26 @@ fn nests(text: &str, limit: usize) -> bool {
     let mut i = 0_usize;
     while let Some(&b) = bytes.get(i) {
         i = i.saturating_add(1);
+        if b == b'/' && quote.is_none() {
+            match bytes.get(i) {
+                Some(b'/') => {
+                    i = bytes
+                        .get(i..)
+                        .and_then(|rest| rest.iter().position(|&c| matches!(c, b'\n' | b'\r')))
+                        .map_or(bytes.len(), |end| i.saturating_add(end));
+                }
+                Some(b'*') => {
+                    i = bytes
+                        .get(i.saturating_add(1)..)
+                        .and_then(|rest| rest.windows(2).position(|w| w == b"*/"))
+                        .map_or(bytes.len(), |end| {
+                            i.saturating_add(1).saturating_add(end).saturating_add(2)
+                        });
+                }
+                _ => {}
+            }
+            continue;
+        }
         if let Some(q) = quote {
             if escaped {
                 escaped = false;
@@ -194,25 +258,6 @@ fn nests(text: &str, limit: usize) -> bool {
                 }
             }
             b']' | b'}' => depth = depth.saturating_sub(1),
-            b'/' if bytes.get(i) == Some(&b'/') => {
-                while let Some(&c) = bytes.get(i) {
-                    if matches!(c, b'\n' | b'\r') {
-                        break;
-                    }
-                    i = i.saturating_add(1);
-                }
-            }
-            b'/' if bytes.get(i) == Some(&b'*') => {
-                // As `skip_trivia`: the comment ends at the first `/` after its opening whose
-                // previous byte is `*` (so `/*/` is a whole comment).
-                i = i.saturating_add(1);
-                while let Some(&c) = bytes.get(i) {
-                    i = i.saturating_add(1);
-                    if c == b'/' && bytes.get(i.saturating_sub(2)) == Some(&b'*') {
-                        break;
-                    }
-                }
-            }
             _ => {}
         }
     }
@@ -399,10 +444,16 @@ impl<'a> Lexer<'a> {
                 }
             } else if second == b'*' {
                 self.pos = self.pos.saturating_add(2);
+                // The `*` of the opening `/*` does not close it: `/*/` is still open (Jackson,
+                // checked on Spark 4.2.0).
+                let body = self.pos;
                 loop {
                     match self.bytes.get(self.pos).copied() {
                         None => return Err(Error::Malformed),
-                        Some(b'/') if self.bytes.get(self.pos.saturating_sub(1)) == Some(&b'*') => {
+                        Some(b'/')
+                            if self.pos > body
+                                && self.bytes.get(self.pos.saturating_sub(1)) == Some(&b'*') =>
+                        {
                             self.pos = self.pos.saturating_add(1);
                             break;
                         }
@@ -898,8 +949,8 @@ mod stack_tests {
     use arrow_array::{Array, Int32Array, StringArray};
 
     use super::{
-        Error, FAIL_STARTS, MOVES, NO_THREAD, ON_BIG_STACK, moved_with, nests, on_own_stack,
-        per_row,
+        Error, FAIL_STARTS, Lexer, LexerFlags, MOVES, NO_THREAD, ON_BIG_STACK, SHALLOW_BATCH,
+        moved_with, nests, on_own_stack, per_row,
     };
     use krishiv_common::stack::STEP;
 
@@ -913,10 +964,11 @@ mod stack_tests {
         format!("{}{inner}{}", "[".repeat(levels), "]".repeat(levels))
     }
 
-    /// Fable review of #1168 row 2: a deep level with many values moved to a new thread per value.
-    /// Now each row moves at most once, and the result is unchanged.
+    /// Fable reviews of #1168 row 2: a deep level with many values moved to a new thread per
+    /// value, then each deep row to its own thread. Now a batch moves at most once, and the result
+    /// is unchanged.
     #[test]
-    fn a_wide_deep_level_moves_once_per_row() -> Result<(), String> {
+    fn a_batch_of_deep_rows_moves_once() -> Result<(), String> {
         // Any width shows a move per value as that many moves; Miri walks 100,000 values for over
         // 30 minutes (the miri-kernels job's budget is 45), so it checks a narrower level.
         let width = if cfg!(miri) { 200 } else { 100_000 };
@@ -927,8 +979,8 @@ mod stack_tests {
             .map_err(|e| e.to_string())?;
         assert_eq!(
             moves() - before,
-            2,
-            "one move per deep row, none for the shallow one"
+            1,
+            "one move for the batch, not per deep row"
         );
         let got = got
             .as_any()
@@ -938,7 +990,7 @@ mod stack_tests {
         assert_eq!(got.value(2), "[1]");
         let before = moves();
         let lengths = crate::json::json_array_length(&json).map_err(|e| e.to_string())?;
-        assert_eq!(moves() - before, 2);
+        assert_eq!(moves() - before, 1);
         let lengths = lengths
             .as_any()
             .downcast_ref::<Int32Array>()
@@ -1084,9 +1136,97 @@ mod stack_tests {
         assert!(nests(&format!("/* \" */{deep}"), STEP));
         assert!(nests(&format!("// '\n{deep}"), STEP));
         assert!(nests(&format!("// '\r{deep}"), STEP));
-        assert!(nests(&format!("/*/{deep}"), STEP));
         assert!(!nests(&format!("/* {deep} */"), STEP));
         assert!(!nests(&format!("// {deep}"), STEP));
         assert!(!nests(&format!("/* {deep}"), STEP));
+    }
+
+    /// Fable on #1168: a quote in an `allowComments` comment hid the nesting after it.
+    #[test]
+    fn nests_skips_comments() {
+        let deep = "[".repeat(STEP);
+        assert!(nests(&format!("/* \" */ {deep}"), STEP));
+        assert!(nests(&format!("// \"\n{deep}"), STEP));
+        assert!(nests(&format!("// '\r{deep}"), STEP));
+        assert!(!nests(&format!("/* {deep} */"), STEP));
+        assert!(!nests(&format!("// {deep}"), STEP));
+        assert!(
+            !nests(&format!("/* {deep}"), STEP),
+            "an open comment runs to the end"
+        );
+        assert!(!nests(&format!("/*/ {deep}"), STEP), "`/*/` is still open");
+        assert!(nests(&format!("/**/{deep}"), STEP));
+        assert!(
+            nests(&format!("[\"/*\", {deep}"), STEP),
+            "a `/*` in a string is text"
+        );
+        assert!(
+            nests(&format!("/ {deep}"), STEP),
+            "a lone `/` is no comment"
+        );
+    }
+
+    /// Spark 4.2.0: `from_json('/*/ {"a":1}', 'a int', map('allowComments','true'))` is
+    /// `{"a":null}`: the `*` of `/*` does not close the comment. `/**/` does.
+    #[test]
+    fn the_opening_star_does_not_close_a_comment() {
+        let flags = LexerFlags {
+            allow_comments: true,
+            ..LexerFlags::strict()
+        };
+        assert_eq!(
+            Lexer::new("/*/ 1", flags).skip_trivia(),
+            Err(Error::Malformed)
+        );
+        let mut closed = Lexer::new("/**/ 1", flags);
+        assert_eq!(closed.skip_trivia(), Ok(()));
+        assert_eq!(closed.rest(), b"1");
+        let mut inner = Lexer::new("/*/ */1", flags);
+        assert_eq!(inner.skip_trivia(), Ok(()));
+        assert_eq!(inner.rest(), b"1");
+    }
+
+    /// A batch of shallow rows starts no thread, skips the per-row scan and leaves the thread
+    /// unmarked; a walk in it whose nesting the scan missed still moves at its deep level.
+    #[test]
+    fn a_shallow_batch_starts_no_thread() -> Result<(), String> {
+        let json = StringArray::from(vec![Some("[1]"), None, Some("{\"a\":[2]}")]);
+        let before = moves();
+        let seen = super::per_batch(&json, || {
+            let shallow = SHALLOW_BATCH.with(std::cell::Cell::get);
+            let row = per_row("[1]", || Ok::<_, Error>(3)).map_err(|_| no_thread())?;
+            let deep = on_own_stack(STEP, || {
+                Ok::<_, Error>(ON_BIG_STACK.with(std::cell::Cell::get))
+            })
+            .map_err(|_| no_thread())?;
+            Ok((shallow, row, deep))
+        })
+        .map_err(|e| e.to_string())?;
+        assert_eq!(seen, (true, 3, true));
+        assert_eq!(moves() - before, 1, "only the missed deep level moved");
+        assert!(!SHALLOW_BATCH.with(std::cell::Cell::get));
+        Ok(())
+    }
+
+    /// A deep batch whose thread cannot start is the query error, and nothing of it runs.
+    #[test]
+    fn a_deep_batch_without_a_thread_is_an_error() {
+        let deep = "[".repeat(STEP);
+        let json = StringArray::from(vec![deep.as_str()]);
+        FAIL_STARTS.with(|b| b.set(true));
+        let ran = std::sync::atomic::AtomicBool::new(false);
+        let out = super::per_batch(&json, || {
+            ran.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        });
+        FAIL_STARTS.with(|b| b.set(false));
+        NO_THREAD.with(|b| b.set(false));
+        let e = out.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("cannot start a thread"), "{e}");
+        assert!(!ran.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    fn no_thread() -> krishiv_common::error::KrishivError {
+        super::no_thread_error()
     }
 }

@@ -95,30 +95,34 @@ pub fn infer_json_with(
     opts: &JsonOptions,
     session: &InferSession<'_>,
 ) -> Result<Vec<Option<ArrowType>>, KrishivError> {
-    let cx = Cx { opts, session };
-    let mut out = Vec::with_capacity(json.len());
-    for i in 0..json.len() {
-        if json.is_null(i) {
-            out.push(None);
-            continue;
-        }
-        let text = json.value(i);
-        match super::parse::per_row(text, || infer_top(&mut Lexer::new(text, opts.lexer()), &cx)) {
-            Ok(ty) => out.push(Some(ty)),
-            Err(WalkError::Parse(ParseError::TooDeep)) => out.push(None),
-            Err(WalkError::Parse(ParseError::NoThread)) => {
-                return Err(super::parse::no_thread_error());
+    super::parse::per_batch(json, || {
+        let cx = Cx { opts, session };
+        let mut out = Vec::with_capacity(json.len());
+        for i in 0..json.len() {
+            if json.is_null(i) {
+                out.push(None);
+                continue;
             }
-            Err(WalkError::Parse(ParseError::Malformed)) => {
-                return Err(KrishivMalformedJson {
-                    json: text.to_owned(),
+            let text = json.value(i);
+            match super::parse::per_row(text, || {
+                infer_top(&mut Lexer::new(text, opts.lexer()), &cx)
+            }) {
+                Ok(ty) => out.push(Some(ty)),
+                Err(WalkError::Parse(ParseError::TooDeep)) => out.push(None),
+                Err(WalkError::Parse(ParseError::NoThread)) => {
+                    return Err(super::parse::no_thread_error());
                 }
-                .into());
+                Err(WalkError::Parse(ParseError::Malformed)) => {
+                    return Err(KrishivMalformedJson {
+                        json: text.to_owned(),
+                    }
+                    .into());
+                }
+                Err(WalkError::Type(e)) => return Err(e),
             }
-            Err(WalkError::Type(e)) => return Err(e),
         }
-    }
-    Ok(out)
+        Ok(out)
+    })
 }
 
 /// Why a walk stops: the text does not parse, or a value has no Spark type.
