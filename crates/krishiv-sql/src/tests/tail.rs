@@ -78,7 +78,8 @@ fn collate_expressions() {
         panic!()
     };
     assert!(data_type.collation.is_some());
-    assert_eq!(class("SELECT a COLLATE"), "PARSE_SYNTAX_ERROR");
+    // `SELECT a COLLATE` names `a` `COLLATE` (Spark 4.2.0 run; see the test below).
+    let _ = ok("SELECT a COLLATE");
     assert_eq!(class("SELECT a COLLATE 1"), "PARSE_SYNTAX_ERROR");
     // An unknown collation name is a Spark error at lowering.
     let e = lower(&ok("SELECT a COLLATE x FROM t"), krishiv_plan::SourceId(0)).unwrap_err();
@@ -188,6 +189,103 @@ fn collate_is_an_identifier_in_the_spark_3_5_grammar() {
     // From Spark 4.0 on both are the clause.
     assert!(parse_query("SELECT 'a' COLLATE UTF8_LCASE", &defaults()).is_ok());
     assert!(parse_query("SELECT CAST('a' AS STRING COLLATE UTF8_LCASE)", &defaults()).is_ok());
+}
+
+/// Spark 4.x takes `COLLATE` as a clause only when that reading can finish the statement, and
+/// reads `collate`, `collation` and `collations` as a bare alias otherwise (Spark 4.2.0 run, the
+/// same with `spark.sql.ansi.enabled` on and off).
+#[test]
+fn collation_words_are_bare_aliases_where_the_clause_cannot_finish() {
+    // (query, alias of the first item, whether its expression is a `COLLATE`)
+    for (sql, alias, collate) in [
+        ("SELECT 1 collate", Some("collate"), false),
+        (
+            "SELECT 1 collate FROM VALUES (1) AS t(a)",
+            Some("collate"),
+            false,
+        ),
+        (
+            "SELECT a collate FROM VALUES (1) AS t(a)",
+            Some("collate"),
+            false,
+        ),
+        (
+            "SELECT case collate FROM VALUES (1) AS t(case)",
+            Some("collate"),
+            false,
+        ),
+        (
+            "SELECT 1 collation FROM VALUES (1) AS t(a)",
+            Some("collation"),
+            false,
+        ),
+        (
+            "SELECT case collation FROM VALUES (1) AS t(case)",
+            Some("collation"),
+            false,
+        ),
+        (
+            "SELECT 1 collations FROM VALUES (1) AS t(a)",
+            Some("collations"),
+            false,
+        ),
+        ("SELECT 1 collate, 2", Some("collate"), false),
+        ("SELECT 1 collate ORDER BY 1", Some("collate"), false),
+        ("SELECT 1 collate GROUP BY 1", Some("collate"), false),
+        ("SELECT 1 collate LIMIT 1", Some("collate"), false),
+        ("SELECT 'a' collate unicode collate", Some("collate"), true),
+        // The clause: a collation named `WHERE` aliased `true`, `FROM` aliased `t2`, `from`.
+        ("SELECT 1 collate WHERE true", Some("true"), true),
+        ("SELECT a collate FROM t2", Some("t2"), true),
+        ("SELECT 'a' collate from", None, true),
+        (
+            "SELECT 'a' collate utf8_lcase FROM VALUES (1) AS t(a)",
+            None,
+            true,
+        ),
+    ] {
+        let q = parse_query(sql, &defaults()).unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let SetExprKind::Select(s) = &q.body.kind else {
+            panic!("{sql}")
+        };
+        let got = match &s.projection[0].alias {
+            Some(crate::ast::Alias::Name(a)) => Some(a.value.as_str()),
+            None => None,
+            Some(other) => panic!("{sql}: {other:?}"),
+        };
+        assert_eq!(got, alias, "{sql}");
+        assert_eq!(
+            matches!(s.projection[0].expr.kind, ExprKind::Collate(..)),
+            collate,
+            "{sql}"
+        );
+    }
+    // A set operator after the alias.
+    let q = ok("SELECT 1 collate UNION SELECT 2");
+    let SetExprKind::SetOp { left, .. } = &q.body.kind else {
+        panic!("{:?}", q.body.kind)
+    };
+    let SetExprKind::Select(s) = &left.kind else {
+        panic!()
+    };
+    assert!(matches!(
+        &s.projection[0].alias,
+        Some(crate::ast::Alias::Name(a)) if a.value == "collate"
+    ));
+    // Relation aliases.
+    for sql in [
+        "SELECT * FROM VALUES (1) collate",
+        "SELECT * FROM (SELECT 1 AS a) collate WHERE true",
+        "SELECT * FROM (SELECT 1 AS a) collation WHERE true",
+    ] {
+        assert!(parse_query(sql, &defaults()).is_ok(), "{sql}");
+    }
+    // With keywords enforced the words stay reserved.
+    let enforced = ParserOptions {
+        enforce_reserved_keywords: true,
+        ..ParserOptions::default()
+    };
+    assert!(parse_query("SELECT 1 collation FROM VALUES (1) AS t(a)", &enforced).is_err());
 }
 
 #[test]

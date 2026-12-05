@@ -229,8 +229,7 @@ impl Parser<'_> {
             || self.sym_at(n, Sym::DoubleColon)
             || self.any_kw_at(n, PREDICATES)
             || self.kw_at(n, "DIV")
-            // Spark 3.5 has no `collateClause`: there `COLLATE` is a word.
-            || (!self.opts.spark_3_5_grammar && self.kw_at(n, "COLLATE"))
+            || self.collate_clause_at(n)
             || (self.kw_at(n, "IS") && self.any_kw_at(n + 1, IS_TAIL))
             || (self.kw_at(n, "NOT") && self.any_kw_at(n + 1, PREDICATES))
     }

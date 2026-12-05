@@ -14,7 +14,7 @@ use crate::ast::{
     Truth, UnaryOp, VariantPath, VariantPathPart, VariantPathPartKind, WindowFrame, WindowRef,
     WindowSpec,
 };
-use crate::keywords::{PRIMARY_WORD, RESERVED_WORD};
+use crate::keywords::{CLAUSE_WORD, PRIMARY_WORD, RESERVED_WORD};
 use crate::lexer::{Sym, TokenKind, unescape_string};
 
 /// Binding powers, loosest first; prefix `NOT` and unary operators bind as
@@ -765,6 +765,43 @@ impl Parser<'_> {
         })
     }
 
+    /// Whether the `COLLATE` at offset `n` starts a `collateClause` (Spark 4.x) rather than
+    /// naming the select item `collate`. ANTLR takes the clause when its reading can finish
+    /// the statement, else the alias (Spark 4.2.0 run): `1 collate`, `1 collate, 2`,
+    /// `1 collate FROM VALUES (1) AS t(a)`, `1 collate ORDER BY 1`, `1 collate LIMIT 1` and
+    /// `1 collate UNION SELECT 2` are aliases; `'a' collate utf8_lcase`, `a collate FROM t2`
+    /// (collation `FROM`, alias `t2`), `1 collate WHERE true` and `'a' collate from` are
+    /// clauses. Only a keyword the rest of a select may start with is in doubt as the name;
+    /// the clause reading then finishes when an optional alias and the item's end (or a
+    /// clause) follow the name. Spark 3.5 has no `collateClause`: there `COLLATE` is a word.
+    pub(super) fn collate_clause_at(&self, n: usize) -> bool {
+        const TAIL: &[&str] = &[
+            "FROM",
+            "WHERE",
+            "GROUP",
+            "HAVING",
+            "ORDER",
+            "UNION",
+            "EXCEPT",
+            "INTERSECT",
+        ];
+        let tail_at = |n: usize| {
+            self.item_end_at(n)
+                || self.any_kw_at(n, TAIL)
+                || (self.kind(n) == Some(TokenKind::Word) && self.class(n) & CLAUSE_WORD != 0)
+        };
+        if self.opts.spark_3_5_grammar || !self.kw_at(n, "COLLATE") || self.item_end_at(n + 1) {
+            return false;
+        }
+        if !tail_at(n + 1) {
+            return true;
+        }
+        let k = n + 2;
+        let alias =
+            matches!(self.kind(k), Some(TokenKind::Word | TokenKind::QuotedIdent)) && !tail_at(k);
+        self.item_end_at(k) || (alias && tail_at(k + 1))
+    }
+
     #[inline(never)]
     fn postfix(&mut self, mut e: Expr, start: usize) -> PR<Expr> {
         let mut height = self.peak - self.depth;
@@ -777,7 +814,8 @@ impl Parser<'_> {
             } else if self.sym_at(0, Sym::Dot) && self.is_ident_at(1, true) {
                 self.bump();
                 ExprKind::Field(boxed(e), self.any_ident()?)
-            } else if !self.opts.spark_3_5_grammar && self.eat_kw("COLLATE") {
+            } else if self.collate_clause_at(0) {
+                self.bump();
                 ExprKind::Collate(boxed(e), self.table_name()?)
             } else if self.sym_at(0, Sym::Colon) {
                 ExprKind::VariantGet(boxed(e), Box::new(self.variant_path()?))

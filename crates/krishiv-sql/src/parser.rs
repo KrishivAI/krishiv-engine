@@ -1351,9 +1351,12 @@ impl<'s> Parser<'s> {
         {
             return Ok(None);
         }
+        // The collation words start nothing that may follow an item (a `COLLATE` here is
+        // not a clause, see `collate_clause_at`), so no reading competes with the alias:
+        // `SELECT 1 collation FROM t`, `FROM (..) collate WHERE x` (Spark 4.2.0 run).
         let keyword = !self.opts.enforce_reserved_keywords
             && self.kind(0) == Some(TokenKind::Word)
-            && self.item_end_at(1)
+            && (self.item_end_at(1) || self.any_kw_at(0, &["COLLATE", "COLLATION", "COLLATIONS"]))
             && (strict || self.class(0) & STRICT_WORD == 0);
         let clause = self.kind(0) == Some(TokenKind::Word) && self.class(0) & CLAUSE_WORD != 0;
         if !self.is_ident_at(0, keyword) || (clause && !keyword) {
