@@ -36,8 +36,8 @@ use crate::analyzer::AnalysisError;
 use crate::analyzer::exprs::pretty;
 use crate::walk::Node;
 use crate::{
-    BoundColumn, Builtin, Expr, ExprNode, FunctionKind, Grouping, JoinKind, Literal, LogicalPlan,
-    Origin, PlanNode, ResolvedExpr, SubqueryKind,
+    AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionKind, Grouping, JoinKind, Literal,
+    LogicalPlan, Origin, PlanNode, ResolvedExpr, SubqueryKind,
 };
 use krishiv_common::error::{
     UnsupportedSubqueryExpressionCategoryMustAggregateCorrelatedScalarSubquery,
@@ -548,27 +548,79 @@ impl Rewriter {
     }
 }
 
-/// Whether `p` has at most one row whatever its input (Spark's
-/// `maxRows <= 1`): a global aggregate, `LIMIT 0` or `1`, one row of
-/// literals, through the operators that never add rows.
-fn at_most_one_row(p: &LogicalPlan) -> bool {
+/// The most rows `p` can have whatever its input, when bounded (Spark's
+/// `maxRows`): a global aggregate, a literal `LIMIT`, one row of literals,
+/// an inline table, a `range`, a positional `UNION ALL` (the sum), a `WITH`
+/// reference (its definition, from `ctes`), through the operators that
+/// never add rows.
+fn max_rows(p: &LogicalPlan, ctes: &HashMap<Vec<AttrId>, Arc<LogicalPlan>>) -> Option<u128> {
     match &p.node {
-        PlanNode::OneRowRelation => true,
+        PlanNode::OneRowRelation => Some(1),
+        PlanNode::InlineTable { rows, .. } => u128::try_from(rows.len()).ok(),
+        PlanNode::Range {
+            start, end, step, ..
+        } => Some(range_len(*start, *end, *step)),
         PlanNode::Aggregate {
             grouping: Grouping::GroupBy(keys),
             ..
-        } => keys.is_empty(),
+        } if keys.is_empty() => Some(1),
         PlanNode::Limit { input, limit } => {
-            matches!(limit.node, ExprNode::Literal(Literal::Integer(0 | 1)))
-                || at_most_one_row(input)
+            let below = max_rows(input, ctes);
+            match &limit.node {
+                ExprNode::Literal(Literal::Integer(n)) => {
+                    let n = u128::try_from(*n).ok()?;
+                    Some(below.map_or(n, |b| b.min(n)))
+                }
+                _ => below,
+            }
         }
+        PlanNode::Union { inputs, .. } => inputs
+            .iter()
+            .try_fold(0_u128, |n, i| n.checked_add(max_rows(i, ctes)?)),
+        PlanNode::CteRef(r) => max_rows(ctes.get(&r.source)?, ctes),
         PlanNode::Project { input, .. }
         | PlanNode::SubqueryAlias { input, .. }
         | PlanNode::Filter { input, .. }
         | PlanNode::Sort { input, .. }
-        | PlanNode::Repartition { input, .. } => at_most_one_row(input),
-        _ => false,
+        | PlanNode::Shift { input, .. }
+        | PlanNode::WithCte { input, .. }
+        | PlanNode::Repartition { input, .. } => max_rows(input, ctes),
+        _ => None,
     }
+}
+
+/// The number of values `range(start, end, step)` gives (`step` is never
+/// zero).
+fn range_len(start: i64, end: i64, step: i64) -> u128 {
+    let (start, end, step) = (i128::from(start), i128::from(end), i128::from(step));
+    let span = if step > 0 { end - start } else { start - end };
+    if span <= 0 {
+        return 0;
+    }
+    let step = step.unsigned_abs();
+    span.unsigned_abs().div_ceil(step)
+}
+
+/// Every `WITH` definition under `root`, subquery plans included, by the
+/// output ids a [`crate::CteRef`] names it with.
+pub(super) fn cte_definitions(root: &Arc<LogicalPlan>) -> HashMap<Vec<AttrId>, Arc<LogicalPlan>> {
+    let mut out = HashMap::new();
+    let _ = crate::walk::visit_distinct(Node::Plan(root), |n| {
+        if let Node::Plan(p) = n
+            && let PlanNode::WithCte { ctes, .. } = &p.node
+        {
+            for c in ctes {
+                if let Some(cols) = c.plan.resolved_output() {
+                    out.insert(
+                        cols.into_iter().map(|b| b.id).collect(),
+                        Arc::clone(&c.plan),
+                    );
+                }
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    out
 }
 
 impl Rewriter {
@@ -589,7 +641,7 @@ impl Rewriter {
             PlanNode::Filter { input, .. } => matches!(input.node, PlanNode::Aggregate { .. }),
             _ => false,
         };
-        if self.single_join || aggregate || at_most_one_row(plan) {
+        if self.single_join || aggregate || max_rows(plan, &self.ctes).is_some_and(|n| n <= 1) {
             return Ok(());
         }
         Err(AnalysisError::new(

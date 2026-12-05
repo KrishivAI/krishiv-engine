@@ -379,6 +379,8 @@ impl Session {
             options,
             table_options,
             partition_by,
+            replace_under,
+            overwrite_dynamic,
         } = target;
         let mode = SaveMode::parse(&mode)?;
         unique_columns(physical.schema(), env.analysis.conf.case_sensitive)?;
@@ -425,8 +427,12 @@ impl Session {
                 Some(krishiv_exec::physical::BucketWrite { column, sort_by })
             }
         };
-        let dynamic =
-            !partitions.is_empty() && partition_overwrite_is_dynamic(&env.config, &options)?;
+        let dynamic = replace_under.is_some()
+            || !partitions.is_empty()
+                && match overwrite_dynamic {
+                    Some(decided) => decided,
+                    None => partition_overwrite_is_dynamic(&env.config, &options)?,
+                };
         let max_records = max_records_per_file(&options, format.name())?;
         self.authorize_write_options(&options, &table_options)
             .await?;
@@ -502,6 +508,10 @@ impl Session {
             .map(|w| w.partitioned(!partitions.is_empty() || bucket.is_some())) else {
                 // `ignore` found the path: nothing is written.
                 return Ok(Vec::new());
+            };
+            let write = match &replace_under {
+                Some(under) => write.replacing_under(under)?,
+                None => write,
             };
             // Boxed: the statement futures are on the recursion of nested
             // scripts, so a larger write future would overflow their stack.
@@ -685,6 +695,55 @@ impl Session {
                 .locate(path)?
                 .display,
         )
+    }
+
+    /// Registers `batches` (of `schema`) as the temporary table `name`,
+    /// replacing any table or view of that name.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use arrow_array::{Int32Array, RecordBatch};
+    /// use arrow_schema::{DataType, Field, Schema};
+    ///
+    /// # let session = krishiv_session::Session::new()?;
+    /// let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    /// let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int32Array::from(vec![1, 2]))]).unwrap();
+    /// session.register_batches("t", schema, vec![batch])?;
+    /// let rows = futures::executor::block_on(session.table("t").collect())?;
+    /// assert_eq!(rows[0].num_rows(), 2);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a column type Spark has no
+    /// equivalent of; `INTERNAL_ERROR` when a batch does not have `schema`;
+    /// `UNABLE_TO_ACQUIRE_MEMORY` when the relation store cannot hold the
+    /// batches' bytes (its pool is unbounded, so only a shut-down pool
+    /// refuses); `KRISHIV_RESERVED_TEMP_VIEW_NAME` when `name` starts with
+    /// the reserved snapshot prefix `` `__krishiv_snapshot_` `` or the cache
+    /// prefix `` `__krishiv_cache_` `` (in any letter case), which queries
+    /// cannot spell either.
+    pub fn register_batches(
+        &self,
+        name: &str,
+        schema: SchemaRef,
+        batches: Vec<RecordBatch>,
+    ) -> Result<(), KrishivError> {
+        if is_reserved_view_name(name) {
+            return Err(reserved_temp_view_name(name));
+        }
+        let (columns, table) = self.memory_table(schema, batches)?;
+        self.state.catalog.put(
+            name,
+            TempTable::Memory {
+                columns,
+                table: Arc::new(table),
+            },
+        );
+        // Replacing a table drops what was cached from the old one, and the
+        // registrations over it, as replacing a temporary view does in Spark.
+        self.state.cache.forget_table(name);
+        Ok(())
     }
 }
 
