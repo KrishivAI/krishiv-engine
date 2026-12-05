@@ -1771,39 +1771,31 @@ fn scope_signatures(
         return sigs;
     }
     // Explicit post-order: a node is signed once all its children (and subquery plans) are.
+    // The subquery plans under each expression are found once per pass (`subqueries`), so a
+    // shared expression DAG is walked once, not once per relation holding it (open issue 302(d)).
+    let mut subs: HashMap<usize, Arc<[SubqueryRef]>> = HashMap::new();
+    let mut kids_memo: HashMap<usize, Vec<Arc<LogicalPlan>>> = HashMap::new();
     let mut stack: Vec<(Arc<LogicalPlan>, bool)> = vec![(Arc::clone(root), false)];
-    let kids_of = |p: &Arc<LogicalPlan>| {
-        let mut kids: Vec<Arc<LogicalPlan>> = Vec::new();
-        p.for_each_child(&mut |c| kids.push(Arc::clone(c)));
-        let mut exprs: Vec<Arc<crate::Expr>> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        p.for_each_expr(&mut |e| exprs.push(Arc::clone(e)));
-        while let Some(e) = exprs.pop() {
-            if !seen.insert(addr(&*e)) {
-                continue;
-            }
-            if let crate::ExprNode::Subquery { plan, .. } = &e.node {
-                kids.push(Arc::clone(plan));
-            }
-            e.for_each_child(&mut |c| exprs.push(Arc::clone(c)));
-        }
-        kids
-    };
     while let Some((p, expanded)) = stack.pop() {
         let a = addr(&*p);
         if sigs.contains_key(&a) {
             continue;
         }
-        let kids = kids_of(&p);
         if !expanded {
+            let kids = relation_kids(&p, &mut subs);
             stack.push((Arc::clone(&p), true));
             stack.extend(
-                kids.into_iter()
-                    .filter(|k| !sigs.contains_key(&addr(&**k)))
-                    .map(|k| (k, false)),
+                kids.iter()
+                    .filter(|k| !sigs.contains_key(&addr(&***k)))
+                    .map(|k| (Arc::clone(k), false)),
             );
+            kids_memo.insert(a, kids);
             continue;
         }
+        let kids = match kids_memo.remove(&a) {
+            Some(kids) => kids,
+            None => relation_kids(&p, &mut subs),
+        };
         let own = scopes.get(&a).copied();
         let child_sigs: Vec<u64> = kids
             .iter()
@@ -1820,4 +1812,142 @@ fn scope_signatures(
         sigs.insert(a, sig);
     }
     sigs
+}
+
+/// A subquery expression (by address) and its plan.
+type SubqueryRef = (usize, Arc<LogicalPlan>);
+
+/// The relations `scope_signatures` signs below `p`: its children, then the plans of the distinct
+/// subquery expressions in its expressions (each counted once, as a visited set of expressions would).
+fn relation_kids(
+    p: &Arc<LogicalPlan>,
+    subs: &mut HashMap<usize, Arc<[SubqueryRef]>>,
+) -> Vec<Arc<LogicalPlan>> {
+    let mut kids: Vec<Arc<LogicalPlan>> = Vec::new();
+    p.for_each_child(&mut |c| kids.push(Arc::clone(c)));
+    let mut seen = std::collections::HashSet::new();
+    p.for_each_expr(&mut |e| {
+        for (id, plan) in subqueries(e, subs).iter() {
+            if seen.insert(*id) {
+                kids.push(Arc::clone(plan));
+            }
+        }
+    });
+    kids
+}
+
+/// The distinct subquery expressions under `e` (itself included), memoized by expression address
+/// for the pass: an explicit post-order, so a deep expression never recurses.
+fn subqueries(
+    e: &Arc<crate::Expr>,
+    subs: &mut HashMap<usize, Arc<[SubqueryRef]>>,
+) -> Arc<[SubqueryRef]> {
+    let mut stack: Vec<(Arc<crate::Expr>, bool)> = vec![(Arc::clone(e), false)];
+    while let Some((x, expanded)) = stack.pop() {
+        let a = addr(&*x);
+        if subs.contains_key(&a) {
+            continue;
+        }
+        let mut children: Vec<Arc<crate::Expr>> = Vec::new();
+        x.for_each_child(&mut |c| children.push(Arc::clone(c)));
+        if !expanded {
+            stack.push((Arc::clone(&x), true));
+            stack.extend(
+                children
+                    .into_iter()
+                    .filter(|c| !subs.contains_key(&addr(&**c)))
+                    .map(|c| (c, false)),
+            );
+            continue;
+        }
+        let mut list: Vec<SubqueryRef> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        if let crate::ExprNode::Subquery { plan, .. } = &x.node {
+            seen.insert(a);
+            list.push((a, Arc::clone(plan)));
+        }
+        for c in &children {
+            for item in subs.get(&addr(&**c)).into_iter().flat_map(|l| l.iter()) {
+                if seen.insert(item.0) {
+                    list.push(item.clone());
+                }
+            }
+        }
+        subs.insert(a, list.into());
+    }
+    subs.get(&addr(&**e))
+        .cloned()
+        .unwrap_or_else(|| Arc::from(Vec::new()))
+}
+
+#[cfg(test)]
+mod scope_signature_tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use super::{relation_kids, scope_signatures};
+    use crate::analyzer::bind::addr;
+    use crate::function::Builtin;
+    use crate::{Expr, LogicalPlan, SubqueryKind};
+
+    /// An expression `levels` deep in which each level reads the one below twice, one
+    /// `EXISTS` subquery at the bottom: 2^`levels` paths, about 2 x `levels` nodes.
+    fn shared_dag(levels: usize) -> (Arc<Expr>, Arc<LogicalPlan>) {
+        let bottom = Expr::subquery(SubqueryKind::Exists, LogicalPlan::table(["s"]));
+        let crate::ExprNode::Subquery { plan, .. } = &bottom.node else {
+            unreachable!("built as a subquery")
+        };
+        let plan = Arc::clone(plan);
+        // Under one `NOT`, so the copies of each level share the one subquery expression.
+        let bottom = Expr::builtin(Builtin::Not, vec![bottom]);
+        let top = (0..levels).fold(bottom, |e, _| {
+            Expr::builtin(Builtin::And, vec![e.clone(), e])
+        });
+        (Arc::new(top), plan)
+    }
+
+    #[test]
+    fn a_shared_expression_dag_is_walked_once_per_pass() {
+        let (pred, sub) = shared_dag(60);
+        // 200 relations hold the same predicate.
+        let root = Arc::new((0..200).fold(LogicalPlan::table(["t"]), |p, _| {
+            p.filter(Arc::clone(&pred))
+        }));
+        let mut subs = HashMap::new();
+        let kids = relation_kids(&root, &mut subs);
+        assert_eq!(kids.len(), 2, "the input, then the subquery plan once");
+        assert!(Arc::ptr_eq(&kids[1], &sub));
+        let memo = subs.len();
+        assert!(memo <= 2 * 60 + 2, "{memo} expressions memoized");
+        let mut p = Arc::clone(&kids[0]);
+        for _ in 1..200 {
+            let next = relation_kids(&p, &mut subs);
+            assert!(Arc::ptr_eq(&next[1], &sub));
+            p = Arc::clone(&next[0]);
+        }
+        assert_eq!(subs.len(), memo, "the other relations reuse the memo");
+
+        // A scope inside the subquery signs every relation above it, all alike but nonzero.
+        let scopes = HashMap::from([(addr(&*sub), krishiv_types::Collation::UTF8_LCASE)]);
+        let sigs = scope_signatures(&root, &scopes);
+        assert_eq!(
+            sigs.len(),
+            200 + 2,
+            "200 filters, the table and the subquery plan"
+        );
+        assert_ne!(sigs[&addr(&*sub)], 0);
+        assert_eq!(
+            sigs.values().filter(|&&s| s == 0).count(),
+            1,
+            "only `t` holds no scope"
+        );
+        assert_ne!(sigs[&addr(&*root)], 0);
+    }
+
+    #[test]
+    fn no_scopes_sign_nothing() {
+        let (pred, _) = shared_dag(4);
+        let root = Arc::new(LogicalPlan::table(["t"]).filter(pred));
+        assert!(scope_signatures(&root, &HashMap::new()).is_empty());
+    }
 }
