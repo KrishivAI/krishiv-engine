@@ -497,38 +497,12 @@ jobs:
             select=--workspace
             : > "$RUNNER_TEMP/features.txt"
           fi
-          # shellcheck disable=SC2086
-          stage $select --lib --bins
-          for range in a-c d-l m-r s t-z; do
-            args=$(python3 -I - "$range" "$RUNNER_TEMP/meta.json" "$RUNNER_TEMP/features.txt" "$PACKAGES" << 'PY'
-          import json, re, sys
-          rng, path, tree, scope = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-          meta = json.load(open(path))
-          members = [p for p in meta["packages"] if p["id"] in meta["workspace_members"]]
-          if scope:
-              # `name vX.Y.Z (/path)|f1,f2` per package of the selection's resolve (` (*)` marks a repeat); a
-              # workspace member is the one whose manifest directory is in the parentheses.
-              names_in = set(scope.split()) - {"-p"}
-              feats = {}
-              for line in open(tree):
-                  head, _, f = line.rstrip("\n").removesuffix(" (*)").rpartition("|")
-                  m = re.match(r"(\S+) v\S+ \((/[^)]*)\)", head)
-                  if m:
-                      feats.setdefault((m[1], m[2]), set()).update(x for x in f.split(",") if x)
-              def on(p):
-                  return feats.get((p["name"], p["manifest_path"].rsplit("/", 1)[0]), set())
-              members = [p for p in members if p["name"] in names_in]
-          else:
-              resolve = {n["id"]: set(n["features"]) for n in meta["resolve"]["nodes"]}
-              def on(p):
-                  return resolve[p["id"]]
-          names = sorted({t["name"] for p in members for t in p["targets"]
-                          if "test" in t["kind"] and set(t.get("required-features") or []) <= on(p)
-                          and re.match("[" + rng + "]", t["name"])})
-          print(" ".join("--test " + n for n in names))
-          PY
-            )
+          # The helper prints each stage's target arguments for the selection, or nothing for a stage with no
+          # target in it: `--lib` is an error when no selected package has a library (krishiv-cli is binaries only).
+          for range in units a-c d-l m-r s t-z; do
+            args=$(python3 -I .github/scripts/stage-args.py "$range" "$RUNNER_TEMP/meta.json" "$RUNNER_TEMP/features.txt" "$PACKAGES")
             [ -n "$args" ] || { echo "no test targets in $range"; continue; }
+            echo "stage $range: $args"
             # shellcheck disable=SC2086
             stage $select $args
           done

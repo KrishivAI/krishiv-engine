@@ -199,6 +199,74 @@ fn build_args_list_reads_only_its_block() {
     assert!(build_args_list("      - run: |\n          A=1\n").is_empty());
 }
 
+/// Runs `.github/scripts/stage-args.py` for `stage` over a two-member workspace: `cli` (a binary and a
+/// test that needs feature `f`) and `core` (a library and a test).
+#[cfg(unix)]
+fn stage_args(stage: &str, scope: &str, tree: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = r#"{"workspace_members": ["cli", "core"], "packages": [
+        {"id": "cli", "name": "krishiv-cli", "manifest_path": "/w/cli/Cargo.toml", "targets": [
+            {"name": "krishiv", "kind": ["bin"]},
+            {"name": "cli_flight", "kind": ["test"], "required-features": ["f"]},
+            {"name": "cli_smoke", "kind": ["test"]}]},
+        {"id": "core", "name": "krishiv-core", "manifest_path": "/w/core/Cargo.toml", "targets": [
+            {"name": "krishiv_core", "kind": ["lib"]},
+            {"name": "core_tests", "kind": ["test"]}]},
+        {"id": "dep", "name": "dep", "manifest_path": "/r/dep/Cargo.toml", "targets": [
+            {"name": "dep", "kind": ["lib"]}, {"name": "dep_tests", "kind": ["test"]}]}],
+        "resolve": {"nodes": [{"id": "cli", "features": ["f"]}, {"id": "core", "features": []},
+            {"id": "dep", "features": []}]}}"#;
+    std::fs::write(dir.path().join("meta.json"), meta).unwrap();
+    std::fs::write(dir.path().join("tree.txt"), tree).unwrap();
+    let out = Command::new("python3")
+        .arg("-I")
+        .arg(root().join(".github/scripts/stage-args.py"))
+        .args([stage, "meta.json", "tree.txt", scope])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+#[cfg(unix)] // runs python3 the way the CI step does
+fn the_staged_test_run_names_only_targets_its_selection_has() {
+    // The workspace: both unit kinds, and every member's test whose features the resolve has on.
+    assert_eq!(stage_args("units", "", ""), "--lib --bins");
+    assert_eq!(
+        stage_args("a-c", "", ""),
+        "--test cli_flight --test cli_smoke --test core_tests"
+    );
+    // A krishiv-cli-only scope has no library: `--lib` would make cargo refuse the whole stage.
+    let cli = "krishiv-cli v0.3.1 (/w/cli)|\n";
+    assert_eq!(stage_args("units", "-p krishiv-cli", cli), "--bins");
+    // Feature `f` is off in that selection, so its test is not named; a range with nothing prints nothing.
+    assert_eq!(stage_args("a-c", "-p krishiv-cli", cli), "--test cli_smoke");
+    assert_eq!(stage_args("d-l", "-p krishiv-cli", cli), "");
+    let both = "krishiv-cli v0.3.1 (/w/cli)|f\nkrishiv-core v0.3.1 (/w/core)|\n";
+    assert_eq!(
+        stage_args("units", "-p krishiv-cli -p krishiv-core", both),
+        "--lib --bins"
+    );
+    assert_eq!(
+        stage_args("a-c", "-p krishiv-cli -p krishiv-core", both),
+        "--test cli_flight --test cli_smoke --test core_tests"
+    );
+    assert_eq!(
+        stage_args(
+            "units",
+            "-p krishiv-core",
+            "krishiv-core v0.3.1 (/w/core)|\n"
+        ),
+        "--lib"
+    );
+}
+
 #[test]
 fn ci_policy_wiring() {
     let ci = read(".github/workflows/ci.yml");
@@ -227,14 +295,19 @@ fn ci_policy_wiring() {
         // executables): the selection is on every stage and no stage runs the scope whole.
         "            select=$PACKAGES\n",
         "            select=--workspace\n",
-        "          stage $select --lib --bins\n",
+        // The helper decides each stage's targets, the unit stage included: `--lib` is an error for a
+        // scope without a library (a krishiv-cli-only change).
+        "          for range in units a-c d-l m-r s t-z; do\n",
+        "python3 -I .github/scripts/stage-args.py \"$range\"",
         "            stage $select $args\n",
         "cargo tree --locked $PACKAGES -e normal,build,dev",
     ] {
         assert!(shard.contains(needle), "test-shard lacks {needle:?}");
     }
     assert!(
-        !shard.contains("            stage $PACKAGES\n") && !shard.contains("exit 0"),
+        !shard.contains("            stage $PACKAGES\n")
+            && !shard.contains("exit 0")
+            && !shard.contains("stage $select --lib"),
         "the scoped run builds its whole selection in one stage"
     );
     // The `hack` cache is saved by the nightly run (the job no longer runs on a pull request).

@@ -498,9 +498,21 @@ pub fn coverage_scope(paths: &[String], pkgs: &[crate::precheck::Pkg]) -> Covera
     }
 }
 
-/// The files whose change is tested against the whole workspace in a pull request's test run, as a
-/// self-test of the scoping: the gate files and the workflow that runs the scoped test shards.
-const TEST_GATE_FILES: &[&str] = &[".github/workflows/ci.yml"];
+/// The paths whose change is tested against the whole workspace in a pull request's test run, as a
+/// self-test of the scoping: the workflow that runs the scoped test shards, the actions it uses and
+/// its stage helper. An entry ending in `/` is a directory.
+const TEST_GATE_PATHS: &[&str] = &[
+    ".github/workflows/ci.yml",
+    ".github/actions/",
+    ".github/scripts/stage-args.py",
+];
+
+/// Whether `path` is one of [`TEST_GATE_PATHS`] or inside one of its directories.
+fn is_test_gate(path: &str) -> bool {
+    TEST_GATE_PATHS
+        .iter()
+        .any(|gate| path == *gate || (gate.ends_with('/') && path.starts_with(gate)))
+}
 
 /// Decides the *test run* scope of a pull request (`ci.yml` `changes.scope`): [`coverage_scope`],
 /// except that a path that can affect every crate makes it the whole workspace even beside a
@@ -524,7 +536,7 @@ pub fn test_scope(paths: &[String], pkgs: &[crate::precheck::Pkg]) -> CoverageSc
         .map(|p| p.trim())
         .filter(|p| !p.is_empty())
         .any(|path| {
-            TEST_GATE_FILES.contains(&path)
+            is_test_gate(path)
                 || crate::precheck::is_workspace_wide(path)
                 || (!is_coverage_neutral(path) && !owned(path))
         });
@@ -1501,6 +1513,8 @@ mod tests {
             "tests/spark-golden/known-failures.json",
             "fuzz/fuzz_targets/a.rs",
             ".github/workflows/ci.yml",
+            ".github/actions/setup-rust/action.yml",
+            ".github/scripts/stage-args.py",
         ] {
             assert_eq!(
                 super::test_scope(&paths(&["crates/krishiv-ui/src/a.rs", p]), &workspace()),
@@ -1519,6 +1533,8 @@ mod tests {
                     "crates/krishiv-exec/Cargo.toml",
                     "docs/guide.md",
                     ".github/workflows/nightly.yml",
+                    ".github/scripts/wheel-test.sh",
+                    ".github/actionsX/a.yml",
                 ]),
                 &workspace()
             ),
