@@ -6,11 +6,11 @@ use super::*;
 /// The collation and strength `e` carries, when it is a string.
 pub(super) fn strength_of(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strength)> {
     let key = std::ptr::from_ref(e) as usize;
-    if let Some(done) = memo.get(&key) {
+    if let Some(done) = memo.done.get(&key) {
         return *done;
     }
     let out = strength_of_uncached(e, memo);
-    memo.insert(key, out);
+    memo.done.insert(key, out);
     out
 }
 
@@ -32,7 +32,7 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
                 _ => None,
             }
         }
-        ExprNode::Literal(Literal::String(_)) => Some((Collation::UTF8_BINARY, Strength::Default)),
+        ExprNode::Literal(Literal::String(_)) => Some((memo.default, Strength::Default)),
         ExprNode::Alias { expr, .. } => strength_of(expr, memo),
         // A field read from a written cast of a value holding no string is default, however
         // deep (Spark's `GetStructField` takes its child's context).
@@ -43,6 +43,15 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
             DataType::CollatedString(c) => Some((*c, Strength::Default)),
             _ => None,
         },
+        // A written `CAST(x AS STRING)` under a default collation was typed with it at binding: it
+        // is the plain cast below, whose result takes the default, not an explicit collation.
+        ExprNode::Cast {
+            expr,
+            to: DataType::CollatedString(c),
+            mode,
+        } if *mode != CastMode::Default && !c.is_utf8_binary() && *c == memo.default => {
+            Some(plain_cast_strength(expr, memo))
+        }
         // A written `CAST(x AS STRING COLLATE c)` (bound, so never in `Default` mode) is
         // implicit when the type of `x` holds a string and default otherwise (Spark's
         // `CollationTypeCoercion`, run on 4.2.0): a `COLLATE` beats either. The analyzer's
@@ -65,14 +74,7 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
             expr,
             to: DataType::String,
             mode,
-        } if *mode != CastMode::Default => Some((
-            Collation::UTF8_BINARY,
-            if holds_string(expr).unwrap_or_else(|| strength_of(expr, memo).is_some()) {
-                Strength::Implicit
-            } else {
-                Strength::Default
-            },
-        )),
+        } if *mode != CastMode::Default => Some(plain_cast_strength(expr, memo)),
         ExprNode::Cast { expr, to, .. } if is_string(Some(to)) => strength_of(expr, memo),
         ExprNode::Function(f)
             if {
@@ -84,7 +86,7 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
             // `collation(x)` and `typeof(x)` return an ordinary string, and so do the
             // binary-result functions (`soundex`, `md5`, ...): the collation of the arguments
             // stops here.
-            Some((Collation::UTF8_BINARY, Strength::Default))
+            Some((memo.default, Strength::Default))
         }
         ExprNode::Resolved(ResolvedExpr::Function(f))
             if INSPECTS.contains(&f.id.name()) || {
@@ -93,7 +95,7 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
                 binary_result(f.id.name(), count) && !keeps_arg_collation(f.id.name())
             } =>
         {
-            Some((Collation::UTF8_BINARY, Strength::Default))
+            Some((memo.default, Strength::Default))
         }
         ExprNode::Function(_) | ExprNode::Resolved(ResolvedExpr::Function(_)) => {
             let name = match &e.node {
@@ -126,6 +128,16 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
         }
         _ => None,
     }
+}
+
+/// The strength of a written cast of `expr` to a string of the default collation.
+fn plain_cast_strength(expr: &Expr, memo: &mut Memo) -> (Collation, Strength) {
+    let strength = if holds_string(expr).unwrap_or_else(|| strength_of(expr, memo).is_some()) {
+        Strength::Implicit
+    } else {
+        Strength::Default
+    };
+    (memo.default, strength)
 }
 
 /// Whether the type of `e` holds a string, when `e` says its type.

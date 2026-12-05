@@ -186,6 +186,9 @@ pub(crate) struct ViewDef {
     pub(crate) author: String,
     /// A SQL view, or a metric view whose [`Self::sql`] is its YAML body (P3 4.2-MV).
     pub(crate) kind: ViewKind,
+    /// The view's `DEFAULT COLLATION` (`UTF8_BINARY` when it has none): the string literals and plain
+    /// string casts of its text take it, as the view's own columns do (Spark's `View.collation`).
+    pub(crate) collation: krishiv_types::Collation,
 }
 
 impl ViewDef {
@@ -292,6 +295,8 @@ pub(crate) struct CatalogTable {
     pub(crate) layout: TableLayout,
     /// `ANALYZE TABLE .. FOR COLUMNS` results by column name (Spark's `CatalogStatistics.colStats`).
     pub(crate) column_stats: BTreeMap<String, ColumnStats>,
+    /// The table's `DEFAULT COLLATION` (`None`: UTF8_BINARY, none declared).
+    pub(crate) collation: Option<krishiv_types::Collation>,
     /// Which entry of its name this is: set by the store when the table is created (a table dropped and created
     /// again, or replaced by `CREATE OR REPLACE`, gets a new one) and kept by [`CatalogStore::replace_table`]. A
     /// command that read the table and publishes later checks it, so a result never lands on a new table of the
@@ -1073,6 +1078,7 @@ mod tests {
             view: None,
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
+            collation: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -1204,6 +1210,7 @@ mod tests {
                 revision: 0,
                 author: author.into(),
                 kind: ViewKind::Sql,
+                collation: krishiv_types::Collation::UTF8_BINARY,
             });
             t
         };
