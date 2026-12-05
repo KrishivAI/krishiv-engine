@@ -2,15 +2,17 @@
 
 `docker/Dockerfile` builds `krishiv` with the server, Spark Connect, Arrow Flight SQL, the web console, Delta
 and Iceberg tables and the cloud object stores
-(`--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest`) on `debian:bookworm-slim`.
-It runs as uid/gid 10001 (never root), exposes two ports and has a `HEALTHCHECK` on `/healthz`.
+(`--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest`) on
+`gcr.io/distroless/cc-debian12`: glibc and CA certificates, with no shell and no package manager.
+It runs as uid/gid 10001 (never root), exposes two ports and has a `HEALTHCHECK` (`krishiv health`, which asks `/healthz`).
 
 | Port | Serves |
 |---|---|
 | 15002 | Spark Connect and Arrow Flight SQL (one listener) |
 | 8080 | admin: `/healthz`, `/readyz`, `/metrics`, the web console |
 
-`ENTRYPOINT ["docker-entrypoint.sh"]`, `CMD ["server"]`: `docker-entrypoint.sh` runs `krishiv server --host 0.0.0.0`
+`ENTRYPOINT ["/usr/local/bin/krishiv", "container-entrypoint"]`, `CMD ["server"]`: the entrypoint (part of the
+binary) runs `krishiv server --host 0.0.0.0`
 with authentication and TLS supplied (the server refuses a non-loopback bind without both, ADR 0046). Any other
 `krishiv` command passes through (`docker run --rm krishiv sql -e "SELECT 1"`).
 
@@ -19,6 +21,14 @@ Build (context: the repository root; amd64 and arm64 are built natively, one ima
 ```text
 docker buildx build -f docker/Dockerfile -t krishiv .
 docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile -t krishiv .   # multi-arch manifest
+```
+
+For a shell inside the container (troubleshooting), build the debug variant, which adds busybox:
+
+```text
+docker buildx build -f docker/Dockerfile -t krishiv:debug \
+  --build-arg RUNTIME_BASE=base-debug .
+docker run --rm -it --entrypoint /busybox/sh krishiv:debug
 ```
 
 ## Licenses

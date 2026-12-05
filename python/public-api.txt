@@ -144,6 +144,7 @@ Session.def interrupt_all(self) -> list[str]
 Session.def interrupt_operation(self, id: str) -> list[str]
 Session.def interrupt_tag(self, tag: str) -> list[str]
 Session.def metrics(self) -> list[dict[str, object]]
+Session.def new_session(self) -> Session
 Session.def read(self, format: str, paths: list[str], options: list[tuple[str, str]] | None=..., schema_json: str | None=..., schema_ddl: str | None=...) -> DataFrame
 Session.def refresh_files(self) -> None
 Session.def refresh_table(self, name: str) -> None

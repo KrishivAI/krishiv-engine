@@ -539,7 +539,9 @@ impl Session {
         for target in targets {
             let securables = self.securables_of(target.object, env).map_err(denied)?;
             for securable in securables {
-                reject_system_write(&securable, target.privilege).map_err(denied)?;
+                if !self.names_session_view(statement, &securable, target.privilege, env) {
+                    reject_system_write(&securable, target.privilege).map_err(denied)?;
+                }
                 if checked
                     .iter()
                     .any(|(s, p)| *s == securable && *p == target.privilege)
@@ -1059,6 +1061,35 @@ impl Session {
             }
             _ => parts,
         }
+    }
+
+    /// Whether `statement`, one that takes the name (`INSERT`, `DROP TABLE`, `DROP VIEW`), drops or
+    /// writes to `securable` as the temporary view named `system.session.view` (4.2 on), which is no object of the `system` catalog. The policy is
+    /// still asked about the name as written, so a view that goes away meanwhile gives nothing.
+    fn names_session_view(
+        &self,
+        statement: &Statement,
+        securable: &Securable,
+        privilege: Privilege,
+        env: &QueryEnv,
+    ) -> bool {
+        let takes_the_name = matches!(
+            statement,
+            Statement::Insert(_)
+                | Statement::DropTable(_)
+                | Statement::DropView(_)
+                | Statement::DropPermanentView(_)
+        );
+        let (Securable::Table(t) | Securable::View(t)) = securable else {
+            return false;
+        };
+        takes_the_name
+            && matches!(privilege, Privilege::Drop | Privilege::Modify)
+            && self.session_qualifier()
+            && crate::system::is_system(&t.catalog)
+            && matches!(t.namespace.as_slice(), [n] if n.eq_ignore_ascii_case("session"))
+            && !crate::catalog::is_reserved_view_name(&t.name)
+            && self.is_temp_name(&t.name, env)
     }
 
     /// The securables `object` stands for: as written, then folded.
