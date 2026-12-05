@@ -48,8 +48,26 @@ pub(crate) fn declared_variable_value(
         return crate::command::declared_value(array, row, declared).map(|(t, l)| (t, l.into()));
     }
     match declared {
-        Some(t) if t.contains_collation() => nested_variable_value(array, row, t.clone()),
+        Some(t) if t.contains_collation() || contains_ansi_interval(t) => {
+            nested_variable_value(array, row, t.clone())
+        }
         _ => arrow_variable_value(array, row),
+    }
+}
+
+/// Whether `t` holds an ANSI interval, whose fields its Arrow carrier does not say.
+fn contains_ansi_interval(t: &DataType) -> bool {
+    match t {
+        DataType::YearMonthInterval { .. } | DataType::DayTimeInterval { .. } => true,
+        DataType::Array(a) => contains_ansi_interval(a.element_type()),
+        DataType::Map(m) => {
+            contains_ansi_interval(m.key_type()) || contains_ansi_interval(m.value_type())
+        }
+        DataType::Struct(s) => s
+            .fields()
+            .iter()
+            .any(|f| contains_ansi_interval(f.data_type())),
+        _ => false,
     }
 }
 
@@ -63,29 +81,50 @@ fn nested_variable_value(
         return Ok((data_type.clone(), Literal::Null(Some(data_type)).into()));
     }
     let value = Expr::new(ExprNode::Cast {
-        expr: Arc::new(constructor(array, row)?),
+        expr: Arc::new(constructor(array, row, Some(&data_type))?),
         to: data_type.clone(),
         mode: CastMode::Default,
     });
     Ok((data_type, VariableValue::Nested(Arc::new(value))))
 }
 
-/// One value of `array` as an expression: a literal, or a constructor.
-fn element(array: &ArrayRef, row: usize) -> Result<Expr, KrishivError> {
+/// One value of `array` as an expression: a literal, or a constructor. `declared` is its type
+/// where the column's type is known, which alone holds an interval's fields.
+fn element(
+    array: &ArrayRef,
+    row: usize,
+    declared: Option<&DataType>,
+) -> Result<Expr, KrishivError> {
     if is_nested(array.data_type()) && !array.is_null(row) {
-        return constructor(array, row);
+        return constructor(array, row, declared);
     }
     if is_nested(array.data_type()) {
-        let t = DataType::from_arrow(array.data_type())?;
+        let t = match declared {
+            Some(t) => t.clone(),
+            None => DataType::from_arrow(array.data_type())?,
+        };
         return Ok(Expr::new(ExprNode::Literal(Literal::Null(Some(t)))));
     }
-    Ok(Expr::new(ExprNode::Literal(arrow_value(array, row)?.1)))
+    // A collation is left to the cast of the whole value.
+    let interval = declared.filter(|t| contains_ansi_interval(t));
+    let value = crate::command::declared_value(array, row, interval)?.1;
+    Ok(Expr::new(ExprNode::Literal(value)))
 }
 
 /// The constructor of the non-NULL nested value of `array` at `row`.
-fn constructor(array: &ArrayRef, row: usize) -> Result<Expr, KrishivError> {
+fn constructor(
+    array: &ArrayRef,
+    row: usize,
+    declared: Option<&DataType>,
+) -> Result<Expr, KrishivError> {
+    let element_type = match declared {
+        Some(DataType::Array(a)) => Some(a.element_type()),
+        _ => None,
+    };
     let items = |values: &ArrayRef| -> Result<Vec<Expr>, KrishivError> {
-        (0..values.len()).map(|i| element(values, i)).collect()
+        (0..values.len())
+            .map(|i| element(values, i, element_type))
+            .collect()
     };
     Ok(match array.data_type() {
         ArrowType::List(_) => Expr::function("array", items(&array.as_list::<i32>().value(row))?),
@@ -95,11 +134,17 @@ fn constructor(array: &ArrayRef, row: usize) -> Result<Expr, KrishivError> {
         ArrowType::Struct(fields) => {
             let s = array.as_struct();
             let mut args = Vec::with_capacity(fields.len() * 2);
-            for (f, c) in fields.iter().zip(s.columns()) {
+            for (i, (f, c)) in fields.iter().zip(s.columns()).enumerate() {
+                let field_type = match declared {
+                    Some(DataType::Struct(t)) => {
+                        t.fields().get(i).map(krishiv_types::StructField::data_type)
+                    }
+                    _ => None,
+                };
                 args.push(Expr::new(ExprNode::Literal(Literal::String(
                     f.name().clone(),
                 ))));
-                args.push(element(c, row)?);
+                args.push(element(c, row, field_type)?);
             }
             Expr::function("named_struct", args)
         }
@@ -107,9 +152,13 @@ fn constructor(array: &ArrayRef, row: usize) -> Result<Expr, KrishivError> {
             let entries = array.as_map().value(row);
             let (keys, values) = (entries.column(0), entries.column(1));
             let mut args = Vec::with_capacity(entries.len() * 2);
+            let (key_type, value_type) = match declared {
+                Some(DataType::Map(m)) => (Some(m.key_type()), Some(m.value_type())),
+                _ => (None, None),
+            };
             for i in 0..entries.len() {
-                args.push(element(keys, i)?);
-                args.push(element(values, i)?);
+                args.push(element(keys, i, key_type)?);
+                args.push(element(values, i, value_type)?);
             }
             Expr::function("map", args)
         }

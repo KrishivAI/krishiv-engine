@@ -716,3 +716,46 @@ fn scripts_return_ansi_interval_results_and_for_loop_variables_hold_them() {
         "interval year|INTERVAL '1' YEAR|2021-01-01"
     );
 }
+
+#[test]
+fn a_for_loop_variable_keeps_the_fields_of_intervals_inside_it() {
+    let s = Session::new().unwrap();
+    // Spark 4.2.1.
+    for (expr, expected) in [
+        (
+            "array(INTERVAL '3' DAY, NULL)",
+            "array<interval day>|[INTERVAL '3' DAY, null]",
+        ),
+        (
+            "array(INTERVAL '2' MONTH)",
+            "array<interval month>|[INTERVAL '2' MONTH]",
+        ),
+        (
+            "map(INTERVAL '1' YEAR, INTERVAL '2' HOUR)",
+            "map<interval year,interval hour>|{INTERVAL '1' YEAR -> INTERVAL '02' HOUR}",
+        ),
+        (
+            "named_struct('i', INTERVAL '1 02' DAY TO HOUR, 's', 'x')",
+            "struct<i:interval day to hour,s:string>|{INTERVAL '1 02' DAY TO HOUR, x}",
+        ),
+        (
+            "array(array(INTERVAL '1' MINUTE), NULL)",
+            "array<array<interval minute>>|[[INTERVAL '01' MINUTE], null]",
+        ),
+        (
+            "named_struct('i', INTERVAL '1' DAY, 's', collate('A', 'UTF8_LCASE'))",
+            "struct<i:interval day,s:string collate UTF8_LCASE>|{INTERVAL '1' DAY, A}",
+        ),
+    ] {
+        let sql = format!(
+            "BEGIN FOR r AS SELECT {expr} AS a DO \
+             SELECT concat_ws('|', typeof(r.a), CAST(r.a AS STRING)); END FOR; END"
+        );
+        let out = block_on(async { s.sql(&sql).await?.collect().await }).unwrap();
+        assert_eq!(
+            arrow_array::cast::AsArray::as_string_view(out[0].column(0).as_ref()).value(0),
+            expected,
+            "{expr}"
+        );
+    }
+}

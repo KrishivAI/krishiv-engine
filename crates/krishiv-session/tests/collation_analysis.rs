@@ -2401,3 +2401,19 @@ fn a_void_operand_compared_with_a_collated_string_is_not_refused() {
         assert_eq!(one(&sql), want, "{sql}");
     }
 }
+
+/// A void value meets any type, collated or not (Spark 4.2.1).
+#[test]
+fn a_void_value_meets_any_type() {
+    for (sql, expected) in [
+        ("SELECT CAST(map(1, NULL)[1] = 5 AS STRING)", "NULL"),
+        ("SELECT CAST(map(1, NULL)[1] = 'a' AS STRING)", "NULL"),
+        ("SELECT typeof(coalesce(map(1, NULL)[1], 2))", "int"),
+        (
+            "SELECT typeof(array(map(1, NULL)[1], array(1)))",
+            "array<array<int>>",
+        ),
+    ] {
+        assert_eq!(one(sql), expected, "{sql}");
+    }
+}
