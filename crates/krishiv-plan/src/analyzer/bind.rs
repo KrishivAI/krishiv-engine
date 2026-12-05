@@ -19,7 +19,7 @@ use super::catalog::quoted;
 use super::time_window;
 use super::{
     AnalysisContext, AnalysisError, Catalog, FunctionLookup, NameForm, Privilege, Securable,
-    SourceKind, TableColumn, TableIdent, TableKind, TableMeta,
+    SourceKind, SparkProfile, TableColumn, TableIdent, TableKind, TableMeta,
 };
 use crate::walk::{self, Node};
 use crate::{
@@ -635,10 +635,11 @@ fn check_function(
     // UDF only; any other qualifier is an unresolved routine.
     // A function stored in a namespace of the session's catalog is named by
     // its qualifier.
-    if !f.qualifier.is_empty()
-        && !is_session_qualifier(&f.qualifier)
-        && !is_builtin_qualifier(&f.qualifier)
-    {
+    // Spark 3.5 has neither the `builtin` nor the `session` namespace: there such a qualifier is
+    // a name like any other (a Spark 3.5.9 run).
+    let system_qualifier = is_session_qualifier(&f.qualifier) || is_builtin_qualifier(&f.qualifier);
+    let pre_4_0 = ctx.profile < SparkProfile::V4_0;
+    if !f.qualifier.is_empty() && (pre_4_0 || !system_qualifier) {
         let mut named = f.qualifier.clone();
         named.push(f.name.clone());
         if matches!(
@@ -647,6 +648,9 @@ fn check_function(
         ) {
             return Ok(());
         }
+    }
+    if pre_4_0 && system_qualifier {
+        return Err(unresolved_as_written(ctx, f, origin));
     }
     check_function_namespace(ctx, f, origin)?;
     let (parts, builtin) = qualified_parts(f, &search_path(ctx), origin)?;
@@ -693,32 +697,7 @@ fn check_function(
             .first()
             .is_some_and(|a| matches!(a.node, crate::ExprNode::Literal(crate::Literal::String(_))))
     {
-        // Written with a qualifier, as Spark names it: `system.builtin.f` is looked up in the
-        // session catalog (a namespace of two parts), `builtin.f` is not found as written.
-        let mut written = f.qualifier.clone();
-        written.push(f.name.clone());
-        if f.qualifier.len() >= 2
-            && let Some((catalog, _)) = locate(ctx, &written)
-        {
-            return Err(AnalysisError::new(
-                RequiresSinglePartNamespace {
-                    session_catalog: catalog.name().to_owned(),
-                    identifier: quoted(&written),
-                },
-                origin,
-            ));
-        }
-        return Err(AnalysisError::new(
-            UnresolvedRoutine {
-                routine_name: quoted(if f.qualifier.is_empty() {
-                    &parts
-                } else {
-                    &written
-                }),
-                search_path: search_path(ctx),
-            },
-            origin,
-        ));
+        return Err(unresolved_as_written(ctx, f, origin));
     }
     let named = f.arg_names.iter().any(Option::is_some);
     // The canonical operators exist in every profile; the analyzer types
@@ -792,6 +771,35 @@ fn check_function(
         }
         _ => Ok(()),
     }
+}
+
+/// The error of a qualified call no catalog holds, naming the function as written: `a.b.f` is
+/// looked up in the session catalog (a namespace of two parts), `a.f` is not found.
+fn unresolved_as_written(
+    ctx: &AnalysisContext,
+    f: &crate::FunctionCall,
+    origin: Origin,
+) -> AnalysisError {
+    let mut parts = f.qualifier.clone();
+    parts.push(f.name.clone());
+    if f.qualifier.len() >= 2
+        && let Some((catalog, _)) = locate(ctx, &parts)
+    {
+        return AnalysisError::new(
+            RequiresSinglePartNamespace {
+                session_catalog: catalog.name().to_owned(),
+                identifier: quoted(&parts),
+            },
+            origin,
+        );
+    }
+    AnalysisError::new(
+        UnresolvedRoutine {
+            routine_name: quoted(&parts),
+            search_path: search_path(ctx),
+        },
+        origin,
+    )
 }
 
 /// Whether `qualifier` names the built-in catalog (`builtin` or

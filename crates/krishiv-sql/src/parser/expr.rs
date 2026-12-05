@@ -1578,11 +1578,31 @@ impl Parser<'_> {
         let mut within_group = vec![];
         if self.kw_at(0, "WITHIN") && self.kw_at(1, "GROUP") {
             self.pos += 2;
+            // Spark 3.5 reads `WITHIN GROUP` only after the bare `percentile_cont(p)` /
+            // `percentile_disc(p)`; after any other call `WITHIN` is an alias and the `(`
+            // after `GROUP` is where its parse fails (a Spark 3.5.9 run).
+            let percentile = name.parts.len() == 1
+                && ["percentile_cont", "percentile_disc"]
+                    .iter()
+                    .any(|n| name.parts[0].value.eq_ignore_ascii_case(n))
+                && quantifier.is_none()
+                && args.len() == 1;
+            if self.opts.spark_3_5_grammar && !percentile {
+                return self.fail();
+            }
             self.expect_sym(Sym::LParen)?;
             self.expect_kw("ORDER")?;
             self.expect_kw("BY")?;
-            within_group = self.comma_sep(|p| p.sort_item(false))?;
-            self.expect_sym(Sym::RParen)?;
+            within_group = if self.opts.spark_3_5_grammar {
+                // One sort item, then `)`: at a `,` ANTLR inserts the `)` (`: missing ')'`).
+                let item = self.sort_item(false)?;
+                self.expect_closing(Sym::RParen, Close::DropOrInsert)?;
+                vec![item]
+            } else {
+                let items = self.comma_sep(|p| p.sort_item(false))?;
+                self.expect_sym(Sym::RParen)?;
+                items
+            };
         }
         let mut filter = None;
         if self.kw_at(0, "FILTER") && self.sym_at(1, Sym::LParen) {

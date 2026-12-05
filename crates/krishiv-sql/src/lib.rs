@@ -135,6 +135,11 @@ pub struct ParserOptions {
     /// microsecond type, 7..=9 the nanosecond types, refused as Spark's default refuses them),
     /// and a `TIME` literal keeps up to 9 fractional digits. Off, the Spark 4.2 grammar.
     pub spark_4_3: bool,
+    /// Spark 3.5's grammar (the session's profile is before Spark 4.0; not a Spark config):
+    /// `WITHIN GROUP` follows only the bare `percentile_cont` / `percentile_disc` of one
+    /// argument and takes one sort item (`SqlBaseParser.g4` rule `percentile` at v3.5.x), so a
+    /// qualified name, `DISTINCT` or a second ordering there is `PARSE_SYNTAX_ERROR`.
+    pub spark_3_5_grammar: bool,
     /// `spark.sql.timestampNanosTypes.enabled` (internal in Spark 4.3, off): Spark builds the
     /// nanosecond timestamp types when on; Krishiv has none yet, so under [`Self::spark_4_3`]
     /// a nanosecond type is `KRISHIV_UNSUPPORTED_FEATURE` instead of `FEATURE_NOT_ENABLED`.
@@ -214,6 +219,7 @@ impl ParserOptions {
             ),
             schema_level_collations: on("spark.sql.collation.schemaLevel.enabled", false),
             spark_4_3: true,
+            spark_3_5_grammar: false,
             timestamp_nanos_types: on("spark.sql.timestampNanosTypes.enabled", false),
             asof_join: on("spark.sql.join.asofJoin.enabled", false),
             time_travel_at_syntax: on("spark.sql.timeTravel.atSyntax.enabled", true),
