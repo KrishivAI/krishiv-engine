@@ -1792,10 +1792,8 @@ fn scope_signatures(
             kids_memo.insert(a, kids);
             continue;
         }
-        let kids = match kids_memo.remove(&a) {
-            Some(kids) => kids,
-            None => relation_kids(&p, &mut subs),
-        };
+        // Recorded when the node was expanded, which comes first.
+        let kids = kids_memo.remove(&a).unwrap_or_default();
         let own = scopes.get(&a).copied();
         let child_sigs: Vec<u64> = kids
             .iter()
