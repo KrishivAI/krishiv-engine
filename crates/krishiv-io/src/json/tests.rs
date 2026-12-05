@@ -344,19 +344,27 @@ fn tokenizer_reads_flat_values() {
     assert_eq!(o.fields[0].1, JVal::Str("Aß𝄞".to_owned(), None));
     // A lone surrogate is read as `?` in a value; in a field name the record is malformed.
     // A datetime pattern reads U+FFFF there, which no pattern matches (Spark keeps the surrogate).
-    for (lone, text, pattern) in [
-        ("{\"s\":\"\\uD83D\"}", "?", "\u{ffff}"),
-        ("{\"s\":\"\\uDE00\"}", "?", "\u{ffff}"),
+    // Each keeps its offset and unit, which a compact string column writes.
+    for (lone, text, pattern, units) in [
+        ("{\"s\":\"\\uD83D\"}", "?", "\u{ffff}", &[(0, 0xD83D)][..]),
+        ("{\"s\":\"\\uDE00\"}", "?", "\u{ffff}", &[(0, 0xDE00)]),
         (
             "{\"s\":\"?\\uD800x?\\uD83D\\uDE00\\uD800\"}",
             "??x?\u{1f600}?",
             "?\u{ffff}x?\u{1f600}\u{ffff}",
+            &[(1, 0xD800), (8, 0xD800)],
         ),
     ] {
         let Ok(Top::Object(o)) = parse_line(lone, s) else {
             panic!("{lone:?}")
         };
-        let want = JVal::Str(text.to_owned(), Some(pattern.into()));
+        let want = JVal::Str(
+            text.to_owned(),
+            Some(Box::new(super::decode::Lone {
+                pattern: pattern.into(),
+                units: units.into(),
+            })),
+        );
         assert_eq!(o.fields[0].1, want, "{lone:?}");
     }
     assert_eq!(

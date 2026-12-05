@@ -130,3 +130,39 @@ fn a_string_column_takes_jacksons_text_under_3_5() {
         assert_eq!(got[0][1].as_deref(), want, "{exact}");
     }
 }
+
+#[test]
+fn a_broken_string_inside_a_compact_string_column_is_as_spark_3_5_reads_it() {
+    // Spark 3.5.7 (and 4.2.0 with exact strings off): a bad escape at any
+    // depth makes the record malformed; a lone escaped surrogate inside is
+    // written back as its escape, read directly it is `?`.
+    let corrupt = |json: &str| {
+        let got = row(json.as_bytes(), COLUMNS, false);
+        assert_eq!(got[..2], [None, None], "{json}: {got:?}");
+        assert_eq!(got[2].as_deref(), Some(json), "{json}");
+    };
+    for json in [
+        r#"{"a":1,"b":{"x":"\q","y":1}}"#,
+        r#"{"a":1,"b":["x","\q",2]}"#,
+        r#"{"a":1,"b":"\q"}"#,
+        r#"{"a":1,"b":{"x":{"c":["\q"]}}}"#,
+        r#"{"a":1,"b":[{"x":"x\qy"}]}"#,
+    ] {
+        corrupt(json);
+    }
+    for (json, want) in [
+        (
+            r#"{"a":1,"b":{"x":"\ud800","y":1}}"#,
+            r#"{"x":"\uD800","y":1}"#,
+        ),
+        (r#"{"a":1,"b":["\ud800",2]}"#, r#"["\uD800",2]"#),
+        (r#"{"a":1,"b":"\ud800"}"#, "?"),
+        (r#"{"a":1,"b":{"x":"ok"}}"#, r#"{"x":"ok"}"#),
+    ] {
+        assert_eq!(
+            b_of(json.as_bytes(), false).as_deref(),
+            Some(want),
+            "{json}"
+        );
+    }
+}

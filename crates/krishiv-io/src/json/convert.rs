@@ -10,7 +10,7 @@ use krishiv_kernels::text::{
     java_parse_decimal, java_parse_double, java_parse_float, java_parse_integral,
 };
 
-use super::decode::JVal;
+use super::decode::{JVal, Lone};
 use crate::csv::convert::{Conv, Kind, Val, interval_of_text};
 use crate::error::unsupported;
 use crate::text::{Datetimes, Parsed, spark_type_name};
@@ -58,10 +58,10 @@ pub(crate) struct JsonConverter<'a> {
 
 /// The texts a datetime parse of the string `s` reads (`pat`: its text for a
 /// user's pattern when it holds a lone surrogate).
-fn parsed<'a>(s: &'a str, pat: &'a Option<Box<str>>) -> Parsed<'a> {
+fn parsed<'a>(s: &'a str, lone: &'a Option<Box<Lone>>) -> Parsed<'a> {
     Parsed {
         text: s,
-        pattern: pat.as_deref().unwrap_or(s),
+        pattern: lone.as_ref().map_or(s, |l| &l.pattern),
     }
 }
 
@@ -258,14 +258,14 @@ fn push_compact(v: &JVal, out: &mut String) {
         JVal::Null | JVal::Broken(_) => out.push_str("null"),
         JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         JVal::Num(t, is_float) => push_json_number(t, *is_float, out),
-        JVal::Str(s, _) => push_string(s, out),
+        JVal::Str(s, lone) => push_string(s, lone.as_ref().map_or(&[], |l| &l.units), out),
         JVal::Object(fields, _) => {
             out.push('{');
             for (i, (name, v)) in fields.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
-                push_string(name, out);
+                push_string(name, &[], out);
                 out.push(':');
                 push_compact(v, out);
             }
@@ -284,10 +284,16 @@ fn push_compact(v: &JVal, out: &mut String) {
     }
 }
 
-/// Appends `s` quoted, escaped as Jackson's generator does.
-fn push_string(s: &str, out: &mut String) {
+/// Appends `s` quoted, escaped as Jackson's generator does: the `?` at
+/// each offset of `lone` is that lone surrogate, which it escapes too.
+fn push_string(s: &str, lone: &[(usize, u32)], out: &mut String) {
     out.push('"');
-    for c in s.chars() {
+    let mut lone = lone.iter().peekable();
+    for (at, c) in s.char_indices() {
+        if let Some((_, unit)) = lone.next_if(|(l, _)| *l == at) {
+            out.push_str(&format!("\\u{unit:04X}"));
+            continue;
+        }
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),

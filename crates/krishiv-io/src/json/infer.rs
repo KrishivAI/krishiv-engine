@@ -17,7 +17,7 @@ use krishiv_kernels::json::decimal::{
 use krishiv_kernels::text::java_parse_long;
 use krishiv_memory::Reservation;
 
-use super::decode::{JVal, Reason, Top, WholeText, no_record};
+use super::decode::{JVal, Lone, Reason, Top, WholeText, no_record};
 use super::options::{JsonOptions, sampling_ratio};
 use super::options::{Mode, Syntax};
 use crate::csv::sampling::Sampler;
@@ -290,11 +290,11 @@ impl Infer<'_> {
     /// `timestampFormat` without the fallback, and under LEGACY a
     /// `TIMESTAMP` for any zone-less timestamp text (SPARK-46769). A parse
     /// failure of any kind is no match (`allCatch`, `parseOptional`).
-    fn timestamp_of_string(&self, s: &str, pat: &Option<Box<str>>) -> Ty {
+    fn timestamp_of_string(&self, s: &str, lone: &Option<Box<Lone>>) -> Ty {
         // A user's pattern reads a lone surrogate as Spark's Java string holds it.
         let p = || crate::text::Parsed {
             text: s,
-            pattern: pat.as_deref().unwrap_or(s),
+            pattern: lone.as_ref().map_or(s, |l| &l.pattern),
         };
         if self.time_type && matches!(self.dt.parse_time(p()), Ok(Some(_))) {
             Ty::Time
