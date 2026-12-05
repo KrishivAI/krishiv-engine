@@ -13,7 +13,7 @@ Pick the form that matches how you will use Krishiv.
 | The `krishiv sql` shell | the `krishiv` binary | [Run SQL from the command line](../guides/run-sql-from-the-command-line.md) |
 | Krishiv from Rust | `cargo add krishiv` | [Rust reference](../reference/rust/index.md) |
 
-<!-- RELEASE-DAY: every command below is checked on a clean machine against the published 0.3.0 artifacts before the tag is announced. -->
+<!-- RELEASE-DAY: every command below is checked on a clean machine against the published 0.3.1 artifacts before the tag is announced. -->
 
 ## Python
 
@@ -73,7 +73,7 @@ The official image runs `krishiv server`: Spark Connect and Arrow Flight SQL on 
 on `8080`. It runs as a non-root user and has a health check.
 
 ```bash
-docker pull ghcr.io/krishivai/krishiv:0.3.0
+docker pull ghcr.io/krishivai/krishiv:0.3.1
 ```
 
 Images exist for `linux/amd64` and `linux/arm64`. A server on a non-loopback address needs authentication and TLS before
@@ -136,8 +136,8 @@ To download by hand instead:
 
 ```bash
 # Replace <asset> with the file for your platform from the release page.
-curl -fsSLO https://github.com/KrishivAI/krishiv-engine/releases/download/v0.3.0/<asset>
-curl -fsSLO https://github.com/KrishivAI/krishiv-engine/releases/download/v0.3.0/<asset>.sha256
+curl -fsSLO https://github.com/KrishivAI/krishiv-engine/releases/download/v0.3.1/<asset>
+curl -fsSLO https://github.com/KrishivAI/krishiv-engine/releases/download/v0.3.1/<asset>.sha256
 sha256sum -c <asset>.sha256
 chmod +x <asset> && ./<asset> --version
 ```
@@ -156,17 +156,17 @@ Building needs Rust 1.97 or newer. Features are additive; the [Rust reference](.
 
 ## Platforms and versions
 
-<!-- PLATFORMS: the table states what the RC acceptance run passed; Windows x86-64 and macOS x86-64 are in only if their CI jobs pass. -->
+<!-- PLATFORMS: the table states what the release workflows build and check (release.yml, wheels.yml, binaries.yml). -->
 
 | Platform | Python wheel | CLI binary | Docker |
 |---|---|---|---|
 | Linux x86-64 (glibc and musl) | yes | yes | yes |
 | Linux aarch64 | yes | yes | yes |
 | macOS arm64 | yes | yes | no |
-| macOS x86-64 | pending | pending | no |
-| Windows x86-64 | pending | pending | no |
+| macOS x86-64 | no | no | no |
+| Windows x86-64 | yes | yes | no |
 
-Python 3.11 to 3.14 on every platform with a wheel. A platform marked pending ships only if its release checks pass.
+Python 3.11 to 3.14 on every platform with a wheel. Python UDF workers and their sandbox are Linux-only.
 
 ## What each artifact includes
 
@@ -176,7 +176,7 @@ Python 3.11 to 3.14 on every platform with a wheel. A platform marked pending sh
 | `krishiv` release binary | yes | yes | yes | yes |
 | Python wheel | yes | yes, from 0.3.1 (the 0.3.0 wheel: no) | no | yes |
 
-The 0.3.0 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no
+The 0.3.1 release binary is built with `server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` (no
 `oidc`, no Kafka); a build without a feature refuses its tables (`DATA_SOURCE_NOT_FOUND` for Delta). The Python wheel
 has no Flight SQL. A source build gets the same set with those cargo features.
 
@@ -192,7 +192,7 @@ krishiv --version
 With only the Docker image, start it on loopback and check its health endpoint (the image has no host CLI or Python package):
 
 ```bash
-docker run -d --name krishiv -p 127.0.0.1:15002:15002 -p 127.0.0.1:8080:8080 ghcr.io/krishivai/krishiv:0.3.0
+docker run -d --name krishiv -p 127.0.0.1:15002:15002 -p 127.0.0.1:8080:8080 ghcr.io/krishivai/krishiv:0.3.1
 # The image serves TLS with a self-signed certificate (-k); retry while the server starts.
 curl -fsSk --retry 30 --retry-delay 1 --retry-all-errors https://127.0.0.1:8080/healthz
 ```

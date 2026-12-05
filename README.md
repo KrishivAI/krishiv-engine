@@ -33,7 +33,7 @@ the JVM, on a vectorized, Arrow-native engine. It runs in your own process or as
 next releases land, with one engine for batch, streaming and always-fresh views.
 
 > [!NOTE]
-> **Krishiv 0.3 is out** ([release notes](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.0)): the
+> **Krishiv 0.3 is out** ([release notes](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.1)): the
 > embedded core plus `krishiv server` (Spark Connect, Arrow Flight SQL, a web console), on
 > [PyPI](https://pypi.org/project/krishiv/) and [crates.io](https://crates.io/crates/krishiv).
 > APIs can still change before 1.0.
@@ -61,8 +61,8 @@ cargo install krishiv-cli   # needs Rust 1.97 or newer
 That default build is the embedded CLI: it has no `krishiv server` subcommand. For the server with the web console, Flight
 SQL, Spark Connect, cloud stores and lakehouse tables, build with
 `cargo install krishiv-cli --features ui,flight-sql,connect,cloud,delta,iceberg,catalog-iceberg-rest`, or skip the build:
-the prebuilt binaries on the [0.3.0 release page](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.0) (Linux
-x86_64 and aarch64, macOS arm64) and the Docker image `ghcr.io/krishivai/krishiv:0.3.0` include all of these.
+the prebuilt binaries on the [0.3.1 release page](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.1) (Linux
+x86_64 and aarch64, macOS arm64, Windows x86_64) and the Docker image `ghcr.io/krishivai/krishiv:0.3.1` include all of these.
 
 From 0.3.1, a one-line script will install a prebuilt binary (Linux x86-64 and aarch64, macOS arm64, and macOS x86-64
 when the release has it; the checksum is verified before anything is installed). Until that release, krishiv.ai does not serve the script:
@@ -72,7 +72,7 @@ curl -fsSL https://krishiv.ai/install.sh | sh
 ```
 
 Install with the `pyarrow` extra: `collect()` returns a list of `Row` objects, `toArrow()` a PyArrow `Table`, and `show()` prints and returns `None`. Wheels cover Linux x86_64
-and aarch64 (manylinux and musllinux x86_64) and macOS arm64. For an x86-64 CPU without AVX2 use
+and aarch64 (manylinux and musllinux x86_64), macOS arm64 and Windows x86_64. For an x86-64 CPU without AVX2 use
 `pip install krishiv-compat` ([Supported CPUs](#supported-cpus)).
 
 ```python
@@ -134,11 +134,11 @@ published TPC results. TPC-H is a trademark of the Transaction Processing Perfor
 
 <p align="center"><img src="docs/assets/console-sql-editor.png" alt="The krishiv server web console SQL editor: a GROUP BY query over a Parquet file with its result table (country, product, orders, revenue)" width="900"></p>
 
-The full list is in the [0.3.0 release notes](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.0).
+The full list is in the [0.3.1 release notes](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.1).
 
 ## Status and roadmap at a glance
 
-Krishiv is at **`0.3.0`**. The embedded core (in-process batch SQL and DataFrames over Arrow, from Python) and the
+Krishiv is at **`0.3.1`**. The embedded core (in-process batch SQL and DataFrames over Arrow, from Python) and the
 single-node server (Spark Connect) run; streaming, incremental views and distributed execution are still being built.
 
 | Milestone | Focus | Status |
