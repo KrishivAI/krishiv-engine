@@ -59,7 +59,7 @@ tracing-opentelemetry = { workspace = true, optional = true }
 prost = { workspace = true, optional = true, features = ["std"] }
 reqwest = { workspace = true, optional = true, features = ["blocking", "rustls"] }
 # Server TLS (P3-T002 PR-14c; design §3.5): rustls on the aws-lc-rs provider, never OpenSSL.
-rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tracing-subscriber = { workspace = true, optional = true, features = ["registry", "std"] }
 # Delta tables (`delta.rs`, feature `delta`).
 krishiv-connectors-delta = { path = "../krishiv-connectors-delta", version = "=0.3.0", optional = true }

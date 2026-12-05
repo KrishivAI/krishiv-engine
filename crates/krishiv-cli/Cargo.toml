@@ -41,7 +41,7 @@ axum = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"], optional = true }
 serde_json = { workspace = true }
 # `krishiv health` and the container entrypoint (feature `server`).
-rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"], optional = true }
+rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"], optional = true }
 getrandom = { workspace = true, optional = true }
 jiff = { workspace = true, features = ["std"], optional = true }
@@ -53,7 +53,7 @@ arrow-flight = { workspace = true, features = ["flight-sql"] }
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["std"] }
 tonic = { workspace = true, features = ["channel"] }
-rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tempfile.workspace = true
 libmimalloc-sys = { workspace = true, features = ["extended"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

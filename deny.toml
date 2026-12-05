@@ -143,6 +143,10 @@ deny = [
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
     { crate = "iceberg-storage-opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
+    # Post-quantum TLS (rustls `prefer-post-quantum` on aws-lc-rs): `ring` has no ML-KEM. Today only
+    # parquet 58.4 (iceberg 0.11's subtree, its `crypto` feature) links it. A new dependent fails
+    # here: use rustls on aws-lc-rs, or add it to `wrappers` with a justification.
+    { crate = "ring", wrappers = ["parquet"], reason = "rustls runs on aws-lc-rs for post-quantum key exchange; ring has none" },
     # Single-version crates (deny duplicates).
     { crate = "tokio", deny-multiple-versions = true },
     { crate = "prost", deny-multiple-versions = true },
