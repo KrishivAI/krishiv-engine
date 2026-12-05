@@ -1003,9 +1003,17 @@ fn deep<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, KrishivError> {
     })
 }
 
-/// The values of the pivots collected so far, by the encoded pivot input and column: a chain of
-/// pivots without values asks each once, not once per enclosing pivot.
-type PivotMemo = std::collections::HashMap<Vec<u8>, Vec<krishiv_plan::Literal>>;
+/// What one pre-pass has computed so far, so that a chain of requests asks each once, not once
+/// per translation of every enclosing one.
+#[derive(Default)]
+struct Memo {
+    /// How many requests of the pre-pass are being answered inside one another.
+    depth: usize,
+    /// The values of pivots, by the encoded pivot input and column.
+    pivots: std::collections::HashMap<Vec<u8>, Vec<krishiv_plan::Literal>>,
+    /// The rows of `describe`, `summary` and `crosstab`, by the encoded input and the call.
+    statistics: std::collections::HashMap<(Vec<u8>, String), arrow_array::RecordBatch>,
+}
 
 /// The plan translated, with its local relations (`createDataFrame`) built by an async pre-pass, as
 /// the translator is synchronous: a first translation records what the plan needs, the relations are
@@ -1024,19 +1032,19 @@ async fn translate_locals(
         decompressed,
         udfs,
         options,
-        &mut PivotMemo::new(),
+        &mut Memo::default(),
     )
     .await
 }
 
-/// [`translate_locals`] sharing the pivot values found so far.
+/// [`translate_locals`] sharing what the pre-pass has computed so far.
 async fn translate_locals_memo(
     entry: &SessionEntry,
     plan: Input<'_>,
     decompressed: Option<&[u8]>,
     udfs: &mut InlineUdfs<'_>,
     options: &QueryOptions,
-    memo: &mut PivotMemo,
+    memo: &mut Memo,
 ) -> Result<(Translated, Vec<String>), KrishivError> {
     let translate = translate_conf(entry.session());
     let cached = translate.cached_remote.clone();
@@ -1084,6 +1092,11 @@ async fn translate_locals_memo(
     Ok((translated, cached.take()))
 }
 
+/// Most pivots without values, `describe`, `summary` and `crosstab` calls inside one another.
+/// Each level is answered from within the one above it, on the worker's stack: more would
+/// overflow it, which aborts the server.
+const MAX_NESTED_REQUESTS: usize = 8;
+
 /// [`translate_locals`] for a relation the host synthesizes (a pivot's values query), as a
 /// bound plan. Boxed: the pre-pass recurses through the pivot's own input. The query's own
 /// Python UDFs are checked (`Usage` on `System("udf")`) and registered before it is bound: it
@@ -1097,12 +1110,23 @@ fn request_translated<'a>(
     input: Input<'a>,
     udfs: &'a mut InlineUdfs<'_>,
     options: &'a QueryOptions,
-    memo: &'a mut PivotMemo,
+    memo: &'a mut Memo,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Requested, KrishivError>> + Send + 'a>>
 {
     Box::pin(async move {
-        let (translated, cached) =
-            translate_locals_memo(entry, input, None, udfs, options, memo).await?;
+        if memo.depth >= MAX_NESTED_REQUESTS {
+            return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: format!(
+                    "more than {MAX_NESTED_REQUESTS} pivots without values, describe, summary or \
+                     crosstab calls inside one another"
+                ),
+            }
+            .into());
+        }
+        memo.depth += 1;
+        let translated = translate_locals_memo(entry, input, None, udfs, options, memo).await;
+        memo.depth -= 1;
+        let (translated, cached) = translated?;
         match translated {
             Translated::Relation(logical) => {
                 // `seen`, not `has_pending`: a UDF the session already holds runs too, and the

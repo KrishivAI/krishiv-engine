@@ -2093,6 +2093,53 @@ async fn a_crosstab_over_its_cells_is_refused() {
         status.message().contains("100000 distinct values"),
         "{status:?}"
     );
+    // Few cells, but 65 keys of a mebibyte each.
+    let pairs = "SELECT concat(repeat('x', 1048576), id) AS k, 1 AS v FROM range(65)";
+    let status = run(&server, crosstab(sql(pairs), "k", "v"))
+        .await
+        .expect_err("refused");
+    assert!(status.message().contains("67108864 bytes"), "{status:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_describes_compute_each_layer_once() {
+    let server = start().await;
+    let rows: usize = run_batches(&server, nested_describes(8))
+        .await
+        .expect("runs")
+        .iter()
+        .map(RecordBatch::num_rows)
+        .sum();
+    assert_eq!(rows, 5);
+    // Deeper than the worker's stack holds: refused, not a crash.
+    for layers in [9, 40] {
+        let status = run(&server, nested_describes(layers))
+            .await
+            .expect_err("refused");
+        assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
+        assert!(
+            status.message().contains("inside one another"),
+            "{status:?}"
+        );
+    }
+}
+
+/// `layers` calls of `describe`, each over the renamed result of the one below.
+fn nested_describes(layers: usize) -> pb::Relation {
+    let mut input = sql("SELECT id FROM range(3)");
+    let mut names = vec!["id".to_owned()];
+    for layer in 0..layers {
+        let described = relation(RelType::Describe(Box::new(pb::StatDescribe {
+            input: Some(Box::new(input)),
+            cols: Vec::new(),
+        })));
+        names.insert(0, format!("c{layer}"));
+        input = relation(RelType::ToDf(Box::new(pb::ToDf {
+            input: Some(Box::new(described)),
+            column_names: names.clone(),
+        })));
+    }
+    input
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
