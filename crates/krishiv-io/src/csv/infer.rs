@@ -13,7 +13,7 @@ use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
 use krishiv_kernels::text::{java_parse_double, java_parse_long};
 use krishiv_memory::Reservation;
 
-use super::decode::skip_line;
+use super::decode::{skip_line, token_slots};
 use super::options::CsvOptions;
 use super::sampling::Sampler;
 use super::tokenizer::{Eol, Token, TokenizeError, Tokenizer};
@@ -451,11 +451,17 @@ impl InferPartition for Part {
                 continue;
             };
             // The decoded line and its tokens are each at most the line's
-            // text.
-            let charset = sh.opts.charset;
+            // text; the token vector grows to twice the line's slots.
+            let o = &sh.opts;
             let chunk = self
                 .line_room
-                .next(r, |b| charset.decoded_len(b).saturating_mul(2))
+                .next(r, |b| {
+                    let slots = token_slots(o, b).saturating_mul(2);
+                    o.charset
+                        .decoded_len(b)
+                        .saturating_mul(2)
+                        .saturating_add(slots.saturating_mul(size_of::<Token>()))
+                })
                 .map_err(|e| e.at(&file.display_path()))?;
             let Some(chunk) = chunk else {
                 return Ok(Run::Reserve);

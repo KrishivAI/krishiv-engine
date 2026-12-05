@@ -29,7 +29,7 @@ use arrow_schema::{DataType, Field, Fields};
 use krishiv_common::error::KrishivError;
 
 use super::convert::{JsonConverter, kind_of};
-use super::decode::JVal;
+use super::decode::{JVal, NameLone};
 use crate::csv::convert::{Column, Conv, Kind, Val};
 use crate::error::{internal, unsupported};
 use crate::text::spark_type_name;
@@ -176,8 +176,8 @@ impl JsonConverter<'_> {
                     }
                 }
             }
-            (Shape::Struct(fields, index), JVal::Object(members, ..)) => {
-                self.object(fields, index, members, record)
+            (Shape::Struct(fields, index), JVal::Object(members, _, lone)) => {
+                self.object(fields, index, members, lone.as_deref(), record)
             }
             (Shape::List(element), JVal::Array(items, _)) => {
                 let mut out = Vec::with_capacity(items.len());
@@ -227,11 +227,16 @@ impl JsonConverter<'_> {
         fields: &[(String, Shape)],
         index: &HashMap<String, usize>,
         members: &[(String, JVal)],
+        lone: Option<&NameLone>,
         record: &str,
     ) -> Result<NVal, Fail> {
         let mut out = vec![NVal::Null; fields.len()];
         let mut bad = None;
-        for (k, v) in members {
+        for (n, (k, v)) in members.iter().enumerate() {
+            // A name holding a lone surrogate (read as `?`) matches no field.
+            if lone.is_some_and(|l| l.iter().any(|(i, _)| *i == n)) {
+                continue;
+            }
             let Some(&i) = index.get(k) else {
                 continue;
             };

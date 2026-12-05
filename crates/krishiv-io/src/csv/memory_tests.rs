@@ -136,3 +136,112 @@ fn inference_reserves_a_line_before_it_is_built() {
         .into_error("f.csv");
     assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
 }
+
+/// Scans no column of `file` (`count()`) with `extra` options under a pool
+/// of `limit` bytes; the number of rows read.
+fn bare_count(
+    rt: &tokio::runtime::Runtime,
+    sched: &Arc<IoScheduler>,
+    file: &FileRef,
+    extra: &serde_json::Value,
+    limit: usize,
+) -> Result<usize, krishiv_common::error::KrishivError> {
+    let o = options(extra);
+    let req = ScanRequest::new(ddl("a int, b string"), Vec::new());
+    let root = TreePool::new(&MemoryConfig {
+        limit: Some(limit),
+        ..MemoryConfig::default()
+    });
+    let pool = root.child("q", None);
+    rt.block_on(async {
+        let id = pool.register("scan", None);
+        let mut s = ScanStream::open(
+            &sched.context(),
+            &CsvFormat,
+            file.clone(),
+            ByteRange::whole(file.size),
+            &req,
+            &o,
+            Reservation::new(Arc::clone(&pool), id),
+            ScanOptions::default(),
+        )
+        .await?;
+        let mut rows = 0;
+        while let Some(b) = s.next_batch().await? {
+            rows += b.num_rows();
+        }
+        Ok(rows)
+    })
+}
+
+/// A bare scan (`count()`) builds no text or tokens from a line, so it
+/// reserves only the line; with a non-ASCII comment character it decodes
+/// each line to look for it, and reserves that text too.
+#[test]
+fn a_bare_scan_reserves_only_what_it_builds() {
+    let line = format!("2,{}\n", "x".repeat(4 << 20));
+    let bytes = format!("1,a\n{line}3,c\n").into_bytes();
+    let (sched, file) = in_memory_file(&bytes, "f.csv");
+    let rt = runtime();
+    // The reader holds up to twice the line while it spans reads.
+    let limit = 7 * line.len() / 2;
+    let rows = bare_count(&rt, &sched, &file, &serde_json::json!({}), limit)
+        .expect("a bare scan holds the line and the reader's bytes");
+    assert_eq!(rows, 3);
+    let e = bare_count(
+        &rt,
+        &sched,
+        &file,
+        &serde_json::json!({"comment": "§"}),
+        limit,
+    )
+    .expect_err("the decoded text does not fit");
+    assert!(refused(&e), "{e}");
+}
+
+/// A line of empty fields builds a token slot per field, far more than its
+/// text: inference and a scan reserve the slots before tokenizing.
+#[test]
+fn token_slots_of_empty_fields_are_reserved() {
+    let fields = 1 << 20;
+    let line = format!("{}\n", ",".repeat(fields - 1));
+    let (sched, file) = in_memory_file(line.as_bytes(), "f.csv");
+    let extra = serde_json::json!({"maxColumns": (2 * fields).to_string()});
+    let slots = fields * size_of::<super::tokenizer::Token>();
+    let rt = runtime();
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    let o = options(
+        &serde_json::json!({"inferSchema": "true", "maxColumns": (2 * fields).to_string()}),
+    );
+    let schema = rt
+        .block_on(CsvFormat.infer_schema(&io, std::slice::from_ref(&file), &o))
+        .map_err(|e| e.into_error("f.csv"))
+        .expect("infer");
+    assert_eq!(schema.fields().len(), fields);
+    assert!(query.peak_reserved() >= slots, "{}", query.peak_reserved());
+    assert_eq!(query.reserved(), 0, "everything is released");
+    // A scan of a narrow schema grows its token vector to the line's fields.
+    let o = options(&extra);
+    let req = ScanRequest::all(ddl("a string"));
+    let pool = root.child("s", None);
+    let id = pool.register("scan", None);
+    rt.block_on(async {
+        let mut s = ScanStream::open(
+            &sched.context(),
+            &CsvFormat,
+            file.clone(),
+            ByteRange::whole(file.size),
+            &req,
+            &o,
+            Reservation::new(Arc::clone(&pool), id),
+            ScanOptions::default(),
+        )
+        .await
+        .expect("open");
+        while s.next_batch().await.expect("scan").is_some() {}
+    });
+    assert!(pool.peak_reserved() >= slots, "{}", pool.peak_reserved());
+    assert_eq!(pool.reserved(), 0, "everything is released");
+}

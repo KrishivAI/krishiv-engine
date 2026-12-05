@@ -235,8 +235,13 @@ impl CsvDecoder {
             let prefix = &mut self.prefix;
             match &mut self.source {
                 Source::Lines(main) => {
+                    let bare = self.bare && !self.header_pending;
                     match self.line_room.next(prefix.as_mut().unwrap_or(main), |b| {
-                        line_built(self.o.charset, b, self.data_names.len())
+                        if bare {
+                            bare_built(&self.o, b)
+                        } else {
+                            line_built(&self.o, b, self.data_names.len())
+                        }
                     })? {
                         None => return Ok(Next::Reserve),
                         Some(ReadChunk::NeedData(range)) => return Ok(Next::NeedData(range)),
@@ -454,17 +459,47 @@ fn skip_bare(o: &CsvOptions, bytes: &[u8], first: bool) -> bool {
     }
 }
 
+/// What a bare scan builds from a line: nothing, unless [`skip_bare`]
+/// decodes it to look for a non-ASCII comment character.
+fn bare_built(o: &CsvOptions, bytes: &[u8]) -> usize {
+    match o.syntax.comment {
+        Some(c) if !c.is_ascii() => o.charset.decoded_len(bytes).saturating_mul(2),
+        _ => 0,
+    }
+}
+
 /// What a line's bytes are built into: its text (none when [`line_text`]
 /// takes UTF-8 bytes without a copy) and its tokens (at most the text,
-/// beside the `columns` token slots).
-fn line_built(charset: Charset, bytes: &[u8], columns: usize) -> usize {
+/// beside their slots: `columns` of them, or twice [`token_slots`] when the
+/// line has more fields and the vector grows).
+fn line_built(o: &CsvOptions, bytes: &[u8], columns: usize) -> usize {
     // A valid UTF-8 line is checked once here and is its own text.
-    let text = if charset == Charset::Utf8 && std::str::from_utf8(bytes).is_ok() {
+    let text = if o.charset == Charset::Utf8 && std::str::from_utf8(bytes).is_ok() {
         bytes.len()
     } else {
-        charset.decoded_len(bytes).saturating_mul(2)
+        o.charset.decoded_len(bytes).saturating_mul(2)
     };
-    text.saturating_add(columns.saturating_mul(size_of::<Token>()))
+    let slots = token_slots(o, bytes);
+    let slots = if slots > columns {
+        slots.saturating_mul(2)
+    } else {
+        columns
+    };
+    text.saturating_add(slots.saturating_mul(size_of::<Token>()))
+}
+
+/// The most tokens the tokenizer pushes for a line: one more than its
+/// separators (counted by the separator's first character, a single byte in
+/// the ASCII-compatible charsets lines are read in; else one per decoded
+/// byte), and never past `maxColumns`.
+pub(super) fn token_slots(o: &CsvOptions, bytes: &[u8]) -> usize {
+    let seps = match o.syntax.sep.chars().next() {
+        Some(c) if c.is_ascii() && o.charset.ascii_compatible() => {
+            memchr::memchr_iter(c as u8, bytes).count()
+        }
+        _ => o.charset.decoded_len(bytes),
+    };
+    seps.saturating_add(1).min(o.syntax.max_columns)
 }
 
 /// A line's text: the bytes themselves when they are UTF-8 in a UTF-8 file
