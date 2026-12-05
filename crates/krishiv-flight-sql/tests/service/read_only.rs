@@ -300,3 +300,45 @@ async fn a_cookie_never_crosses_between_read_only_and_writable() {
         .expect_err("the read-only session has the writable call's view");
     assert_ne!(class_of(&e), REFUSED, "{e:?}");
 }
+
+/// The read-only confirmation in `metadata` (`applied`), if any.
+fn confirmed(metadata: &tonic::metadata::MetadataMap) -> Option<&str> {
+    metadata.get(HEADER).and_then(|v| v.to_str().ok())
+}
+
+/// Every Flight SQL response to a read-only request confirms it (`x-krishiv-read-only: applied`,
+/// set by Connect's shared auth layer): a statement's info, its fetch and a refusal; a request
+/// without the header gets none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_response_confirms_the_header_was_applied() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    let cmd = CommandStatementQuery {
+        query: "SELECT * FROM range(3)".to_owned(),
+        transaction_id: None,
+    };
+    let descriptor = FlightDescriptor::new_cmd(cmd.as_any().encode_to_vec());
+    let response = h
+        .client
+        .get_flight_info(asked(descriptor.clone(), None, true))
+        .await
+        .expect("a read");
+    assert_eq!(confirmed(response.metadata()), Some("applied"));
+    let cookie = set_cookie(response.metadata()).expect("a session cookie");
+    let fetch = h
+        .client
+        .do_get(asked(ticket(&response.into_inner()), Some(&cookie), true))
+        .await
+        .expect("fetch");
+    assert_eq!(confirmed(fetch.metadata()), Some("applied"));
+    let refusal = update(&mut h, Some(&cookie), true, WRITES[0])
+        .await
+        .expect_err("a write");
+    assert_eq!(class_of(&refusal), REFUSED);
+    assert_eq!(confirmed(refusal.metadata()), Some("applied"));
+    let writable = h
+        .client
+        .get_flight_info(asked(descriptor, None, false))
+        .await
+        .expect("a read");
+    assert_eq!(confirmed(writable.metadata()), None);
+}

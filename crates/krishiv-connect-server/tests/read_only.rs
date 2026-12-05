@@ -735,3 +735,129 @@ async fn add_artifacts_is_refused() {
         .expect_err("an artifact in a read-only session");
     assert_eq!(error_class(&status), REFUSED, "{status:?}");
 }
+
+/// The `x-krishiv-read-only` value in `metadata`, if any.
+fn confirmation(metadata: &tonic::metadata::MetadataMap) -> Option<String> {
+    metadata
+        .get("x-krishiv-read-only")
+        .map(|v| v.to_str().expect("ascii").to_owned())
+}
+
+/// The session a request asking `read_only` uses: [`WRITABLE`] without the header (an id
+/// belongs to one owner).
+fn session_for(read_only: Option<&str>) -> &'static str {
+    if read_only.is_some() {
+        SESSION
+    } else {
+        WRITABLE
+    }
+}
+
+/// The confirmation of an `ExecutePlan` of `plan`: the stream's headers, or the refusal's.
+async fn execute_confirmation(
+    run: &Running,
+    plan: pb::Plan,
+    read_only: Option<&str>,
+) -> Option<String> {
+    let body = pb::ExecutePlanRequest {
+        session_id: session_for(read_only).to_owned(),
+        plan: Some(plan),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let answer = grpc
+        .server_streaming(
+            request(body, read_only),
+            path("ExecutePlan"),
+            tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(),
+        )
+        .await;
+    match answer {
+        Ok(response) => {
+            let seen = confirmation(response.metadata());
+            let mut s = response.into_inner();
+            // A refusal can also come as the stream's first message: its status carries the
+            // header too, and it must agree with the stream's own.
+            if let Err(status) = s.message().await {
+                assert_eq!(confirmation(status.metadata()), seen, "{status:?}");
+            }
+            seen
+        }
+        Err(status) => confirmation(status.metadata()),
+    }
+}
+
+/// The confirmation of a unary `Config` get, or of its refusal.
+async fn config_confirmation(run: &Running, op: ConfOp, read_only: Option<&str>) -> Option<String> {
+    let body = pb::ConfigRequest {
+        session_id: session_for(read_only).to_owned(),
+        operation: Some(pb::config_request::Operation { op_type: Some(op) }),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    match grpc
+        .unary(
+            request(body, read_only),
+            path("Config"),
+            tonic_prost::ProstCodec::<pb::ConfigRequest, pb::ConfigResponse>::default(),
+        )
+        .await
+    {
+        Ok(response) => confirmation(response.metadata()),
+        Err(status) => confirmation(status.metadata()),
+    }
+}
+
+fn get_keys() -> ConfOp {
+    ConfOp::Get(pb::config_request::Get {
+        keys: vec!["spark.sql.ansi.enabled".to_owned()],
+    })
+}
+
+fn set_key() -> ConfOp {
+    ConfOp::Set(pb::config_request::Set {
+        pairs: vec![pb::KeyValue {
+            key: "spark.sql.ansi.enabled".to_owned(),
+            value: Some("false".to_owned()),
+        }],
+        ..Default::default()
+    })
+}
+
+/// Every response to a request whose header was applied confirms it (`applied`): a stream, a
+/// unary reply and a refusal; a request without the header, or with one that is refused, gets
+/// no confirmation, so a client that needs read-only can refuse an engine that ignored it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_response_confirms_the_header_was_applied() {
+    let run = start().await;
+    let applied = Some("applied".to_owned());
+    assert_eq!(
+        execute_confirmation(&run, sql_root("SELECT 1"), Some("true")).await,
+        applied
+    );
+    assert_eq!(
+        execute_confirmation(&run, sql_command("CREATE TABLE t (a INT)"), Some("true")).await,
+        applied,
+        "a refused write is confirmed too"
+    );
+    assert_eq!(
+        config_confirmation(&run, get_keys(), Some("true")).await,
+        applied
+    );
+    assert_eq!(
+        config_confirmation(&run, set_key(), Some("true")).await,
+        applied
+    );
+    assert_eq!(
+        execute_confirmation(&run, sql_root("SELECT 1"), None).await,
+        None
+    );
+    assert_eq!(config_confirmation(&run, get_keys(), None).await, None);
+    assert_eq!(
+        execute_confirmation(&run, sql_root("SELECT 1"), Some("TRUE")).await,
+        None,
+        "an unreadable header is refused unconfirmed"
+    );
+}

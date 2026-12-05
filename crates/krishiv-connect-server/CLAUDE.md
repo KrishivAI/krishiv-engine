@@ -70,7 +70,10 @@ Paths are relative to this crate.
   (`Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile`); `read_only::allows`, first
   in `enforce`, refuses every `Check` but `Plan`, `OwnSession` and `Unsupported` with the same class (writes, side
   effects, client code, privilege checks); the session refuses non-read SQL, `Config` set/unset and temporary views
-  itself; `tests/read_only.rs`.
+  itself; `AuthLayer` stamps `x-krishiv-read-only: applied` (`read_only::APPLIED`) on every response to a request whose
+  header was applied (stream, reply and refusal), the client's fail-closed confirmation (an engine without ON-E1 ignores
+  the header); `tests/read_only.rs` (`a_read_only_response_confirms_the_header_was_applied`, and the Flight SQL one);
+  guide `docs/guides/access-control.md` "Read-only sessions".
   `src/auth/act_as.rs` (P3-T061 I2/I3, note amendment A12) trusted impersonation, per RPC in the layer: only
   `x-krishiv-act-as-user` (+ `-groups`, `-tenant`, URL-encoded) or `x-krishiv-act-as-token` asks, never
   `UserContext.user_id`; decided by `ServerAuth::impersonate` / `impersonate_signed` from the connection's own peer

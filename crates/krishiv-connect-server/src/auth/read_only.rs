@@ -7,6 +7,8 @@
 //! - The value must be exactly `true`. Any other value, a value that is not text, or the header
 //!   twice is unreadable and refused, never read as "writable" (fail closed, as act-as).
 //! - No header: the session is the caller's ordinary one.
+//! - Applied: every response carries `x-krishiv-read-only: applied` ([`APPLIED`]), so a client can
+//!   refuse an engine that ignored the header.
 
 use krishiv_common::error::{KrishivError, KrishivMcpStatementNotAllowed};
 use krishiv_session::{Session, StatementClass};
@@ -19,6 +21,10 @@ pub(crate) const READ_ONLY: &str = "x-krishiv-read-only";
 
 /// The header's one accepted value.
 const TRUE: &[u8] = b"true";
+
+/// The value of the [`READ_ONLY`] response header on every response to a request whose header
+/// was applied ([`super::layer::AuthLayer`]): the client's confirmation that its session only reads.
+pub(crate) const APPLIED: &str = "applied";
 
 /// What a request's headers ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
