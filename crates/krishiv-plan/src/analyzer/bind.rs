@@ -782,6 +782,33 @@ fn unresolved_as_written(
 ) -> AnalysisError {
     let mut parts = f.qualifier.clone();
     parts.push(f.name.clone());
+    // Spark 3.5 has no `system` catalog, so `system.builtin.f` is looked up in the session
+    // catalog under the namespace `system`.`builtin`, and its error names that namespace
+    // without the function (`spark_catalog requires a single-part namespace, but got
+    // `system`.`builtin`.`, a Spark 3.5.9 run). Krishiv renders 4.x's template, whose text has
+    // the word `identifier` before the name.
+    if ctx.profile < SparkProfile::V4_0 && f.qualifier.len() >= 2 {
+        let system = f.qualifier[0].eq_ignore_ascii_case("system");
+        let catalog = if system {
+            ctx.catalogs.catalog(ctx.catalogs.current_catalog())
+        } else {
+            locate(ctx, &parts).map(|(c, _)| c)
+        };
+        if let Some(catalog) = catalog {
+            let namespace = if system || ctx.catalogs.catalog(&f.qualifier[0]).is_none() {
+                &f.qualifier[..]
+            } else {
+                &f.qualifier[1..]
+            };
+            return AnalysisError::new(
+                RequiresSinglePartNamespace {
+                    session_catalog: catalog.name().to_owned(),
+                    identifier: quoted(namespace),
+                },
+                origin,
+            );
+        }
+    }
     if f.qualifier.len() >= 2
         && let Some((catalog, _)) = locate(ctx, &parts)
     {

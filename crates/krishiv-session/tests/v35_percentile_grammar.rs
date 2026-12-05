@@ -89,3 +89,83 @@ fn a_plain_call_is_an_unresolved_routine_on_3_5_only() -> R {
     assert_eq!(class, "WRONG_NUM_ARGS.WITHOUT_SUGGESTION", "{text}");
     Ok(())
 }
+
+#[test]
+fn filter_applies_to_the_within_group_form_on_3_5() -> R {
+    let s = Session::builder().profile(SparkProfile::V3_5).build()?;
+    assert_eq!(
+        cells(
+            &s,
+            "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY id) FILTER (WHERE id > 4) \
+             FROM range(10)"
+        )?,
+        [["7.0"]]
+    );
+    Ok(())
+}
+
+/// Spark 3.5's rule `percentile` takes a bare name, one argument without `DISTINCT` and one sort
+/// item; the other forms fail to parse (Spark 3.5.9 run, 2026-12-05).
+#[test]
+fn the_forms_outside_the_3_5_rule_fail_to_parse() -> R {
+    let s = Session::builder().profile(SparkProfile::V3_5).build()?;
+    for (sql, at) in [
+        (
+            "SELECT builtin.percentile_cont(0.5) WITHIN GROUP (ORDER BY id) FROM range(10)",
+            "'('",
+        ),
+        (
+            "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY id, id) FROM range(10)",
+            "','",
+        ),
+        (
+            "SELECT percentile_cont(DISTINCT 0.5) WITHIN GROUP (ORDER BY id) FROM range(10)",
+            "'('",
+        ),
+    ] {
+        let (class, text) = error(&s, sql)?;
+        assert_eq!(class, "PARSE_SYNTAX_ERROR", "{sql}: {text}");
+        assert!(text.contains(&format!("at or near {at}")), "{sql}: {text}");
+    }
+    let (_, text) = error(
+        &s,
+        "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY id, id) FROM range(10)",
+    )?;
+    assert!(text.contains(": missing ')'"), "{text}");
+    Ok(())
+}
+
+/// Spark 3.5 has no `builtin` / `session` namespaces: such a qualifier is a name like any other
+/// (Spark 3.5.9 run). From 4.0 they resolve the built-in.
+#[test]
+fn builtin_and_session_qualifiers_are_names_on_3_5_only() -> R {
+    let old = Session::builder().profile(SparkProfile::V3_5).build()?;
+    for (sql, name) in [
+        ("SELECT builtin.abs(-1)", "`builtin`.`abs`"),
+        ("SELECT session.abs(-1)", "`session`.`abs`"),
+    ] {
+        let (class, text) = error(&old, sql)?;
+        assert_eq!(class, "UNRESOLVED_ROUTINE", "{sql}: {text}");
+        assert!(text.contains(name), "{sql}: {text}");
+    }
+    for sql in [
+        "SELECT system.builtin.abs(-1)",
+        "SELECT system.session.abs(-1)",
+    ] {
+        let (class, text) = error(&old, sql)?;
+        assert_eq!(class, "REQUIRES_SINGLE_PART_NAMESPACE", "{sql}: {text}");
+        // Spark 3.5.9: "spark_catalog requires a single-part namespace, but got
+        // `system`.`builtin`." Krishiv renders the 4.x template, which adds the word `identifier`.
+        assert!(
+            text.starts_with("[REQUIRES_SINGLE_PART_NAMESPACE] spark_catalog requires"),
+            "{sql}: {text}"
+        );
+        assert!(text.contains(" `system`.`"), "{sql}: {text}");
+        assert!(!text.contains("abs"), "{sql}: {text}");
+    }
+    let new = Session::builder().profile(SparkProfile::V4_1).build()?;
+    for sql in ["SELECT builtin.abs(-1)", "SELECT system.builtin.abs(-1)"] {
+        assert_eq!(cells(&new, sql)?, [["1"]], "{sql}");
+    }
+    Ok(())
+}
