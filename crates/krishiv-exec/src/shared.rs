@@ -969,12 +969,12 @@ impl ReaderGlobal {
         }
         for attempt in 0.. {
             let reservation = consumer.reservation();
-            let file = Arc::clone(&file);
+            let opened = Arc::clone(&file);
             let (reader, skip) = state;
             let (next, out) = run_blocking(&*self.output.executor, move || {
                 let (mut reader, mut skip) = match reader {
                     Some(r) => (r, skip),
-                    None => match file.reader(reservation) {
+                    None => match opened.reader(reservation) {
                         Ok(r) => (r, skip),
                         Err(e) => return Ok((None, Err(KrishivError::from(e)))),
                     },
@@ -999,10 +999,13 @@ impl ReaderGlobal {
                     return Ok((batch, reader));
                 }
                 Err(e) if is_refusal(&e) && attempt < READ_RETRIES => {
-                    // Waits for the pool (spilling others) for about a frame.
+                    // Waits for the pool (arbitrating: others spill) for what
+                    // the file can need, so a read is not refused again; a
+                    // wait that cannot be met fails this read, it aborts no
+                    // other query.
                     consumer
                         .reservation()
-                        .grow(SCRATCH_BYTES)
+                        .grow_without_abort(file.max_read_reservation().max(SCRATCH_BYTES))
                         .await
                         .map_err(KrishivError::from)?;
                     state = match next {

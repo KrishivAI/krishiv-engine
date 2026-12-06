@@ -247,10 +247,10 @@ fn a_map_over_a_union_all_keeps_the_order_of_each_member() {
     }
 }
 
-/// The same with a member that cannot split (a one-slice range): the other
-/// members still come in order.
+/// The same with a one-lane member (a one-slice range): both members run in
+/// lanes, and the rows still come in order.
 #[test]
-fn a_map_over_a_union_all_with_an_unsplittable_member_keeps_the_order() {
+fn a_map_over_a_union_all_with_a_one_lane_member_keeps_the_order() {
     let env = env();
     let sql = "SELECT id FROM range(0, 400000, 1, 100) UNION ALL \
                SELECT id + 400000 FROM range(0, 1000, 1, 1)";
