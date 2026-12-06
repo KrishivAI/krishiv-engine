@@ -1108,7 +1108,8 @@ fn time_parser_policy_parses_and_defaults() {
     assert_eq!(
         c.get(&LEGACY_TIME_PARSER_POLICY)
             .and_then(ConfigValue::as_str),
-        Some("EXCEPTION")
+        // Spark 4's default; the session gives the 3.5 profile `EXCEPTION`.
+        Some("CORRECTED")
     );
     c.set("spark.sql.legacy.timeParserPolicy", "legacy")
         .unwrap();

@@ -165,9 +165,13 @@ impl JsonConverter<'_> {
                     Ok(val) => Ok(NVal::Leaf(val)),
                     Err(Conv::Malformed) => Err(Fail::Whole(None)),
                     Err(Conv::Fatal(e)) => {
+                        // `JacksonParser.parse` lets a `SparkUpgradeException` through
+                        // whatever the parse mode (`timeParserPolicy=EXCEPTION`).
                         if matches!(
                             e.error_class().name(),
-                            "KRISHIV_UNSUPPORTED_FEATURE" | "INVALID_TIMEZONE"
+                            "KRISHIV_UNSUPPORTED_FEATURE"
+                                | "INVALID_TIMEZONE"
+                                | "INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER"
                         ) {
                             Err(Fail::Fatal(e))
                         } else {

@@ -42,6 +42,7 @@ mod zone_names;
 use krishiv_common::error::{
     InconsistentBehaviorCrossVersionDatetimePatternRecognition,
     InconsistentBehaviorCrossVersionDatetimeWeekBasedPattern,
+    InconsistentBehaviorCrossVersionParseDatetimeByNewParser,
     InvalidDatetimePatternIllegalCharacter, InvalidDatetimePatternLength,
     InvalidDatetimePatternWithSuggestion, KrishivError, KrishivUnsupportedFeature,
     UnsupportedFeatureTimestampNanosWithLegacyTimeParser,
@@ -596,6 +597,18 @@ impl DateTimePattern {
     pub(crate) fn parse_detailed(&self, s: &str) -> Result<parse::Resolved, parse::Fail> {
         parse::parse_detailed(&self.items, s)
     }
+}
+
+/// Spark's `failToParseDateTimeInNewParserError` (`checkParsedDiff` under
+/// `spark.sql.legacy.timeParserPolicy=EXCEPTION`): the new parser refuses
+/// `text`, which the legacy one reads.
+#[must_use]
+pub fn parse_by_new_parser(text: &str) -> KrishivError {
+    InconsistentBehaviorCrossVersionParseDatetimeByNewParser {
+        datetime: format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'")),
+        config: POLICY_CONF.to_owned(),
+    }
+    .into()
 }
 
 /// Spark's `TimestampFormatter.legacyNanosUnsupported`.

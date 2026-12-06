@@ -99,6 +99,12 @@ pub(crate) fn legacy_parser(o: &crate::options::FormatOptions) -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("LEGACY"))
 }
 
+/// Whether the session's parser policy is `EXCEPTION` ([`PARSER_POLICY_CONF`]).
+pub(crate) fn exception_parser(o: &crate::options::FormatOptions) -> bool {
+    o.str(PARSER_POLICY_CONF)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("EXCEPTION"))
+}
+
 /// Whether schema inference may give `TIME`: the session's gate and its
 /// Spark 4.3 profile ([`TIME_INFER_CONF`]).
 pub(crate) fn infers_time(o: &crate::options::FormatOptions) -> bool {

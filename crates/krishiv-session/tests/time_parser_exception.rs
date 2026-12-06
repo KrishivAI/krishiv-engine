@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: Apache-2.0
+//! JSON and CSV file reads under `spark.sql.legacy.timeParserPolicy = EXCEPTION`, against Spark
+//! 3.5.7, 4.0.0, 4.2.1 and 4.3.0 runs of `tests/scripts/probe_time_parser_exception.scala` (all four
+//! gave the same results): a `DATE`, `TIMESTAMP` or `TIMESTAMP_NTZ` text the new parser refuses
+//! fails the query with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` when the
+//! legacy `FastDateFormat` reads it, after the fallback found nothing; with no pattern named the
+//! check is against Spark's default patterns (`yyyy-MM-dd`, `yyyy-MM-dd HH:mm:ss`), and an unnamed
+//! `timestampNTZFormat` is not checked. The parse mode does not catch it. EXCEPTION is the 3.5
+//! profile's default; the 4.x profiles default to CORRECTED, which reads such texts as NULL.
+#![cfg(test)]
+
+use arrow_array::Array;
+use arrow_array::cast::AsArray;
+use futures::executor::block_on;
+use krishiv_plan::analyzer::SparkProfile;
+use krishiv_session::Session;
+
+/// What a read gives: the value as a string, or the error's `datetime` text.
+#[derive(Debug, PartialEq, Eq)]
+enum Want {
+    Value(Option<String>),
+    Upgrade(String),
+}
+
+#[expect(non_snake_case, reason = "reads as the variant it builds")]
+fn Value(v: Option<&str>) -> Want {
+    Want::Value(v.map(str::to_owned))
+}
+
+#[expect(non_snake_case, reason = "reads as the variant it builds")]
+fn Upgrade(text: &str) -> Want {
+    Want::Upgrade(text.to_owned())
+}
+
+const SEC61: &str = "2020-01-01 10:00:61.000000";
+const DAY32: &str = "32/01/2020";
+const MICROS: &str = "yyyy-MM-dd HH:mm:ss.SSSSSS";
+const DMY: &str = "dd/MM/yyyy";
+
+fn session(profile: SparkProfile, policy: Option<&str>) -> Session {
+    let s = Session::builder().profile(profile).build().unwrap();
+    block_on(s.sql("SET spark.sql.session.timeZone = UTC")).unwrap();
+    if let Some(p) = policy {
+        block_on(s.sql(&format!("SET spark.sql.legacy.timeParserPolicy = {p}"))).unwrap();
+    }
+    s
+}
+
+/// Reads `text` as one record of column `t` of `typ` in `format` with `options`.
+fn read(
+    s: &Session,
+    dir: &std::path::Path,
+    format: &str,
+    typ: &str,
+    text: &str,
+    options: &[(&str, &str)],
+) -> Want {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = dir.join(format!("{n}.{format}"));
+    let line = if format == "json" {
+        format!("{{\"t\":\"{text}\"}}\n")
+    } else {
+        format!("{text}\n")
+    };
+    std::fs::write(&file, line).unwrap();
+    let mut reader = s
+        .read()
+        .format(format)
+        .schema_ddl(&format!("t {typ}"))
+        .unwrap();
+    for (k, v) in options {
+        reader = reader.option(k, v);
+    }
+    let at = format!("{format} {typ} {text:?} {options:?}");
+    let df = reader.load([file.to_str().unwrap()]);
+    block_on(df.create_or_replace_temp_view("v")).unwrap_or_else(|e| panic!("{at}: {e}"));
+    let df =
+        block_on(s.sql("SELECT CAST(t AS STRING) FROM v")).unwrap_or_else(|e| panic!("{at}: {e}"));
+    match block_on(df.collect()) {
+        Ok(batches) => {
+            let col = batches[0].column(0);
+            let got = (!col.is_null(0)).then(|| col.as_string_view().value(0).to_owned());
+            Want::Value(got)
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            assert!(
+                msg.contains("INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER"),
+                "{at}: {msg}"
+            );
+            assert!(
+                msg.contains("\"spark.sql.legacy.timeParserPolicy\""),
+                "{at}: {msg}"
+            );
+            let start = msg.find("Fail to parse '").map(|i| i + 15).unwrap();
+            let end = start + msg[start..].find("' in the new parser").unwrap();
+            Want::Upgrade(msg[start..end].to_owned())
+        }
+    }
+}
+
+/// Named patterns, with and without the fallback (Spark 4.3.0 part 1 of the probe).
+#[test]
+fn a_named_pattern_fails_on_a_text_only_the_legacy_parser_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(SparkProfile::V4_3, Some("EXCEPTION"));
+    for format in ["json", "csv"] {
+        for (typ, opt) in [
+            ("timestamp", "timestampFormat"),
+            ("date", "dateFormat"),
+            ("timestamp_ntz", "timestampNTZFormat"),
+        ] {
+            for (pattern, text) in [(MICROS, SEC61), (DMY, DAY32)] {
+                for fallback in [None, Some("true")] {
+                    let mut options = vec![(opt, pattern)];
+                    if let Some(f) = fallback {
+                        options.push(("enableDateTimeParsingFallback", f));
+                    }
+                    let got = read(&s, dir.path(), format, typ, text, &options);
+                    // The fallback reads the date before the time of day.
+                    let want = if typ == "date" && text == SEC61 && fallback.is_some() {
+                        Value(Some("2020-01-01"))
+                    } else {
+                        Upgrade(text)
+                    };
+                    assert_eq!(got, want, "{format} {typ} {pattern} {fallback:?}");
+                }
+            }
+        }
+        // A text the new parser reads, and one neither reads.
+        let fmt = [("timestampFormat", MICROS)];
+        assert_eq!(
+            read(
+                &s,
+                dir.path(),
+                format,
+                "timestamp",
+                "2020-01-01 10:00:00.000000",
+                &fmt
+            ),
+            Value(Some("2020-01-01 10:00:00"))
+        );
+        assert_eq!(
+            read(&s, dir.path(), format, "timestamp", "abc", &fmt),
+            Value(None)
+        );
+        // The parse mode does not catch it.
+        for mode in ["DROPMALFORMED", "FAILFAST", "PERMISSIVE"] {
+            let options = [("timestampFormat", DMY), ("mode", mode)];
+            assert_eq!(
+                read(&s, dir.path(), format, "timestamp", DAY32, &options),
+                Upgrade(DAY32),
+                "{format} {mode}"
+            );
+        }
+    }
+}
+
+/// No pattern named (part 2 of the probe): the default patterns decide.
+#[test]
+fn no_pattern_checks_against_the_default_patterns() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(SparkProfile::V4_3, Some("EXCEPTION"));
+    // (text, timestamp, date, timestamp_ntz)
+    let cases: [(&str, Want, Want, Want); 9] = [
+        (
+            SEC61,
+            Upgrade(SEC61),
+            Value(Some("2020-01-01")),
+            Value(None),
+        ),
+        (
+            "2020-01-01 10:00:61",
+            Upgrade("2020-01-01 10:00:61"),
+            Value(Some("2020-01-01")),
+            Value(None),
+        ),
+        (DAY32, Value(None), Value(None), Value(None)),
+        (
+            "2020-01-32",
+            Value(None),
+            Upgrade("2020-01-32"),
+            Value(None),
+        ),
+        (
+            "2020-02-30",
+            Value(None),
+            Upgrade("2020-02-30"),
+            Value(None),
+        ),
+        (
+            "2020-01-01T10:00:00.000+00:00",
+            Value(Some("2020-01-01 10:00:00")),
+            Value(Some("2020-01-01")),
+            Value(None),
+        ),
+        ("abc", Value(None), Value(None), Value(None)),
+        (
+            "2020-1-1 1:2:3",
+            Value(Some("2020-01-01 01:02:03")),
+            Value(Some("2020-01-01")),
+            Value(Some("2020-01-01 01:02:03")),
+        ),
+        (
+            "2020-01-01 25:00:00",
+            Upgrade("2020-01-01 25:00:00"),
+            Value(Some("2020-01-01")),
+            Value(None),
+        ),
+    ];
+    for format in ["json", "csv"] {
+        for (text, ts, date, ntz) in &cases {
+            for (typ, want) in [("timestamp", ts), ("date", date), ("timestamp_ntz", ntz)] {
+                let got = read(&s, dir.path(), format, typ, text, &[]);
+                assert_eq!(&got, want, "{format} {typ} {text}");
+            }
+        }
+        // A whole number is no date in CSV (JSON reads it as a day count since the epoch).
+        assert_eq!(read(&s, dir.path(), "csv", "date", "1", &[]), Value(None));
+        assert_eq!(
+            read(&s, dir.path(), format, "timestamp", "1", &[]),
+            Value(None)
+        );
+    }
+}
+
+/// EXCEPTION is the 3.5 profile's default; 4.x reads the same text as NULL (CORRECTED).
+#[test]
+fn the_profile_default_decides() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = [("timestampFormat", DMY)];
+    let v35 = session(SparkProfile::V3_5, None);
+    assert_eq!(
+        read(&v35, dir.path(), "json", "timestamp", DAY32, &opts),
+        Upgrade(DAY32)
+    );
+    assert_eq!(
+        read(&v35, dir.path(), "csv", "date", "2020-02-30", &[]),
+        Upgrade("2020-02-30")
+    );
+    for profile in [SparkProfile::V4_0, SparkProfile::V4_2, SparkProfile::V4_3] {
+        let s = session(profile, None);
+        assert_eq!(
+            read(&s, dir.path(), "json", "timestamp", DAY32, &opts),
+            Value(None)
+        );
+        assert_eq!(
+            read(&s, dir.path(), "csv", "date", "2020-02-30", &[]),
+            Value(None)
+        );
+    }
+    let corrected = session(SparkProfile::V3_5, Some("CORRECTED"));
+    assert_eq!(
+        read(&corrected, dir.path(), "json", "timestamp", DAY32, &opts),
+        Value(None)
+    );
+}
+
+/// Inference never fails (Spark's `allCatch`): the column stays a string.
+#[test]
+fn inference_is_not_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(SparkProfile::V4_3, Some("EXCEPTION"));
+    let file = dir.path().join("infer.csv");
+    std::fs::write(&file, format!("{SEC61}\n{DAY32}\n")).unwrap();
+    let df = s
+        .read()
+        .format("csv")
+        .option("inferSchema", "true")
+        .option("timestampFormat", DMY)
+        .load([file.to_str().unwrap()]);
+    let rows: usize = block_on(df.collect())
+        .unwrap()
+        .iter()
+        .map(arrow_array::RecordBatch::num_rows)
+        .sum();
+    assert_eq!(rows, 2);
+}

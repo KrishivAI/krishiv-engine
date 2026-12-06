@@ -7,8 +7,8 @@ use krishiv_common::config::{
     ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_JSON_EXACT_STRINGS,
     IO_JSON_SURROGATES, IO_PARQUET_INFER_EMPTY_FILES, IO_TEXT_COMPRESSION_SUFFIXES,
     IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
-    LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE,
-    Scope, ValueType, lookup,
+    LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS, LEGACY_TIME_PARSER_POLICY,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -49,7 +49,7 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 12] = [
+static PROFILE_KEYS: [&ConfigEntry; 13] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
@@ -62,6 +62,7 @@ static PROFILE_KEYS: [&ConfigEntry; 12] = [
     &IO_JSON_SURROGATES,
     &LEGACY_JAVA_CHARSETS,
     &LEGACY_CODING_ERROR_ACTION,
+    &LEGACY_TIME_PARSER_POLICY,
 ];
 
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
@@ -95,6 +96,11 @@ fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigV
     // the charset cannot code (3.5.7 run; 4.0 is strict).
     if entry.key == LEGACY_JAVA_CHARSETS.key || entry.key == LEGACY_CODING_ERROR_ACTION.key {
         return (profile < SparkProfile::V4_0).then_some(ConfigValue::Bool(true));
+    }
+    // `spark.sql.legacy.timeParserPolicy` is `EXCEPTION` in 3.5 and `CORRECTED` from 4.0 (3.5.7, 4.0.0 and
+    // 4.3.0 runs of `spark.conf.get`).
+    if entry.key == LEGACY_TIME_PARSER_POLICY.key {
+        return (profile < SparkProfile::V4_0).then(|| ConfigValue::String("EXCEPTION".into()));
     }
     // Up to 4.2, Parquet schema inference opens zero-byte files too.
     if entry.key == IO_PARQUET_INFER_EMPTY_FILES.key {

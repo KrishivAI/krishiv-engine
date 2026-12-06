@@ -1682,13 +1682,16 @@ pub static BINARY_OUTPUT_STYLE: ConfigEntry = ConfigEntry {
 pub static LEGACY_TIME_PARSER_POLICY: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.legacy.timeParserPolicy",
     value_type: ValueType::Enum(&["EXCEPTION", "LEGACY", "CORRECTED"]),
-    default: Some(ConfigValue::String(Cow::Borrowed("EXCEPTION"))),
+    default: Some(ConfigValue::String(Cow::Borrowed("CORRECTED"))),
     doc: "How the datetime pattern functions (`date_format`, `to_date`, `to_timestamp`, \
           `unix_timestamp`, `from_unixtime`) and the JSON, CSV and XML functions read and print \
           patterns. `LEGACY` is the pre-3.0 behaviour: `SimpleDateFormat` for the datetime \
           functions, and a lenient commons-lang `FastDateFormat` for the `DATE` and `TIMESTAMP` \
           fields of the JSON, CSV and XML functions; `CORRECTED` and `EXCEPTION` use the \
-          `DateTimeFormatter` patterns.",
+          `DateTimeFormatter` patterns. Under `EXCEPTION` (the Spark 3.5 profile's default) a JSON \
+          or CSV file read fails with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` \
+          on a `DATE` or `TIMESTAMP` text the `DateTimeFormatter` pattern refuses and the legacy \
+          `FastDateFormat` one reads.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
