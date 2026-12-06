@@ -245,3 +245,68 @@ fn token_slots_of_empty_fields_are_reserved() {
     assert!(pool.peak_reserved() >= slots, "{}", pool.peak_reserved());
     assert_eq!(pool.reserved(), 0, "everything is released");
 }
+
+/// A comment line is dropped before it is tokenized, so a scan and
+/// inference reserve no token slots for it: a comment of a million commas
+/// reads in a pool far smaller than those slots would be.
+#[test]
+fn a_comment_line_reserves_no_token_slots() {
+    let fields = 1 << 20;
+    let comment = format!("#{}\n", ",".repeat(fields - 1));
+    let bytes = format!("1,a\n{comment}2,b\n").into_bytes();
+    let (sched, file) = in_memory_file(&bytes, "f.csv");
+    let extra = serde_json::json!({"comment": "#", "maxColumns": (2 * fields).to_string()});
+    let slots = fields * size_of::<super::tokenizer::Token>();
+    // The reader holds the line while it spans reads; the line room is its text.
+    let limit = 8 * comment.len();
+    assert!(limit < slots, "the slots alone would not fit");
+    let rt = runtime();
+    let rows = bare_count(&rt, &sched, &file, &extra, usize::MAX).expect("count");
+    assert_eq!(rows, 2);
+    // A scan of both columns tokenizes the data lines only.
+    let o = options(&extra);
+    let req = ScanRequest::all(ddl("a int, b string"));
+    let root = TreePool::new(&MemoryConfig {
+        limit: Some(limit),
+        ..MemoryConfig::default()
+    });
+    let pool = root.child("s", None);
+    let id = pool.register("scan", None);
+    let rows = rt.block_on(async {
+        let mut s = ScanStream::open(
+            &sched.context(),
+            &CsvFormat,
+            file.clone(),
+            ByteRange::whole(file.size),
+            &req,
+            &o,
+            Reservation::new(Arc::clone(&pool), id),
+            ScanOptions::default(),
+        )
+        .await
+        .expect("open");
+        let mut rows = 0;
+        while let Some(b) = s
+            .next_batch()
+            .await
+            .expect("the comment's slots are not reserved")
+        {
+            rows += b.num_rows();
+        }
+        rows
+    });
+    assert_eq!(rows, 2);
+    assert_eq!(pool.reserved(), 0, "everything is released");
+    // Inference skips the comment the same way.
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    let o = options(&serde_json::json!({
+        "inferSchema": "true", "comment": "#", "maxColumns": (2 * fields).to_string()
+    }));
+    let schema = rt
+        .block_on(CsvFormat.infer_schema(&io, std::slice::from_ref(&file), &o))
+        .map_err(|e| e.into_error("f.csv"))
+        .expect("the comment's slots are not reserved in inference");
+    assert_eq!(schema.fields().len(), 2);
+    assert_eq!(query.reserved(), 0, "everything is released");
+}

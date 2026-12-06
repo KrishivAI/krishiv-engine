@@ -459,6 +459,14 @@ fn skip_bare(o: &CsvOptions, bytes: &[u8], first: bool) -> bool {
     }
 }
 
+/// A line Spark's `filterCommentAndEmpty` drops before tokenizing (white
+/// space only, or the comment character first), known from its bytes in an
+/// ASCII-compatible charset: it needs no token slots. Its first line's byte
+/// order mark is not stripped here, so such a line keeps its slots.
+pub(super) fn comment_or_blank(o: &CsvOptions, bytes: &[u8]) -> bool {
+    o.charset.ascii_compatible() && skip_bare(o, bytes, false)
+}
+
 /// What a bare scan builds from a line: nothing, unless [`skip_bare`]
 /// decodes it to look for a non-ASCII comment character.
 fn bare_built(o: &CsvOptions, bytes: &[u8]) -> usize {
@@ -479,7 +487,11 @@ fn line_built(o: &CsvOptions, bytes: &[u8], columns: usize) -> usize {
     } else {
         o.charset.decoded_len(bytes).saturating_mul(2)
     };
-    let slots = token_slots(o, bytes);
+    let slots = if comment_or_blank(o, bytes) {
+        0
+    } else {
+        token_slots(o, bytes)
+    };
     let slots = if slots > columns {
         slots.saturating_mul(2)
     } else {
