@@ -49,7 +49,8 @@ A different grouping uses the same definition: `SELECT measure(total) FROM mv` r
 ## Limits
 
 - A read of a metric view needs an aggregate. `SELECT * FROM mv` reads the stored schema (`region`, `total`) but
-  does not run, as in Spark; group by the dimensions and use `measure()`.
+  does not run, as in Spark; group by the dimensions and use `measure()`. It fails with Spark's `INTERNAL_ERROR`
+  (see [Spark internal errors, reproduced by class](../concepts/known-differences.md#spark-internal-errors-reproduced-by-class)).
 - `measure()` takes a measure's name. A dimension or a projection's alias is not a measure and is refused.
 - A measure that contains a subquery or a SQL user-defined function is refused with
   `KRISHIV_UNSUPPORTED_FEATURE` when it is read.

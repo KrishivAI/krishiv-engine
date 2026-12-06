@@ -689,12 +689,12 @@ impl Session {
                     // `ShowCreateTableCommand` refuses a metric view; `AS SERDE` reaches Hive's
                     // printer, which throws a plain `IllegalArgumentException` (4.2.1 golden).
                     if *serde {
-                        return Err(krishiv_common::error::InternalError {
+                        return Err(KrishivError::from(krishiv_common::error::InternalError {
                             message: "Unknown table type is found at showCreateHiveTable: \
                                       CatalogTableType(METRIC_VIEW)"
                                 .to_owned(),
-                        }
-                        .into());
+                        })
+                        .reproducing_spark_internal());
                     }
                     return Err(
                         krishiv_common::error::UnsupportedShowCreateTableOnMetricView {

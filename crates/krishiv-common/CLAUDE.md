@@ -17,7 +17,7 @@ Paths are relative to this crate.
 - `src/config/registry_join.rs` join entries re-exported by `config`: hash join (`rowLayout`, `fuseProbeSelect`, `idleSpillAfter`, `coalesceInput`), sort-merge join (`strategy`, `smj.bufferBytes`), Spark 4.3 ASOF JOIN (`spark.sql.join.asofJoin.enabled`, `sortMergeAsOfJoin.enabled`)
 - `src/config/mod.rs` configuration types and lookup
 - `src/experimental.rs` `krishiv.experimental.*` gating
-- `src/error/mod.rs` error type carrying a Spark error class and SQLSTATE; `src/error/template.rs` message templates; `src/error/render.rs` `render_with_context` (message plus the SQL span: the summary text is engine-defined, the offsets follow the Spark 4.2.0 goldens)
+- `src/error/mod.rs` error type carrying a Spark error class and SQLSTATE; `KrishivError::reproducing_spark_internal` marks a Spark internal error Krishiv reproduces on purpose (`spark_internal_reproduced`, metric-view design §5: user audience, so clients get its text; `is_spark_internal_reproduced` for whatever counts internal errors as bugs; Flight SQL logs a marked one at `debug`); `src/error/template.rs` message templates; `src/error/render.rs` `render_with_context` (message plus the SQL span: the summary text is engine-defined, the offsets follow the Spark 4.2.0 goldens)
 - `build.rs` generates the error registry from `vendored/spark-error-conditions*.json` (4.2.1 and 4.3.0), `vendored/delta-error-classes.json` and `krishiv-error-classes.json`
 - `src/secret/mod.rs` typed secrets; `OptionValue::from_user` is the single classifier (ADR 0038)
 - `src/redact.rs` redaction of untyped free text

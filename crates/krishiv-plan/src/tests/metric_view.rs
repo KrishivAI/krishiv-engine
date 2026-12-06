@@ -10,6 +10,7 @@ use super::analyzer::{ctx, run};
 use super::dsl::{c, f};
 use crate::analyzer::{is_unplannable, refuse_unplannable};
 use crate::{Expr, Grouping, LogicalPlan, MetricColumn, PlanNode};
+use krishiv_common::error::KrishivError;
 use krishiv_types::DataType;
 
 fn column(name: &str, expr: Expr, data_type: DataType) -> MetricColumn {
@@ -148,6 +149,12 @@ fn a_leftover_measure_is_refused_before_a_leftover_read() {
     let e = refuse_unplannable(analyzed.plan.root()).unwrap_err();
     assert!(e.to_string().contains("UnevaluableAggregateFunc"), "{e}");
     assert!(is_unplannable(&e));
+    assert!(e.is_spark_internal_reproduced());
+    // The same text from anywhere else is a Krishiv internal error, not Spark's planning failure.
+    let unmarked = KrishivError::from(krishiv_common::error::InternalError {
+        message: e.message_parameters()[0].1.clone(),
+    });
+    assert!(!is_unplannable(&unmarked));
 }
 
 /// A read over a source that repeats a name (#941 review 49995de79). A dimension or measure that

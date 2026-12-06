@@ -152,6 +152,15 @@ column with an alias to read it by name.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
   zone that does not exist give NULL; Spark refuses the zone.
 
+## Spark internal errors, reproduced by class
+
+Some statements fail in Spark with `INTERNAL_ERROR` (SQLSTATE `XX000`): a read of a metric view with no aggregate,
+`measure()` left outside one, `measure()` of a dimension, a metric view expression over 1,024 characters, and
+`SHOW CREATE TABLE ... AS SERDE` of a metric view. Krishiv fails them with the same class, SQLSTATE and the start of
+Spark's message; the rest of Spark's text (plan dumps, `ExprId` numbers, Java exception text) is not reproduced.
+These errors are not Krishiv bugs: unlike Krishiv's own internal errors, their message is sent to Spark Connect and
+Flight SQL clients, and servers log them as a user's error.
+
 ## JARs, archives and ORC
 
 - `spark.jars`, `spark.jars.packages`, `spark.jars.excludes`, `spark.jars.ivy` and `spark.archives` set on a session

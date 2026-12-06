@@ -236,7 +236,8 @@ impl Resolver<'_> {
                 return Err(AnalysisError::new(
                     KrishivError::from(InternalError {
                         message: format!("key not found: ExprId({},{})", id.0, "metric-view"),
-                    }),
+                    })
+                    .reproducing_spark_internal(),
                     p.origin,
                 ));
             }
@@ -820,16 +821,16 @@ pub fn refuse_unplannable(plan: &LogicalPlan) -> Result<(), KrishivError> {
         std::ops::ControlFlow::Continue(())
     });
     if measure {
-        return Err(InternalError {
+        return Err(KrishivError::from(InternalError {
             message: UNEVALUABLE.to_owned(),
-        }
-        .into());
+        })
+        .reproducing_spark_internal());
     }
     if read {
-        return Err(InternalError {
+        return Err(KrishivError::from(InternalError {
             message: PLANNING_FAILED.to_owned(),
-        }
-        .into());
+        })
+        .reproducing_spark_internal());
     }
     Ok(())
 }
@@ -838,7 +839,8 @@ pub fn refuse_unplannable(plan: &LogicalPlan) -> Result<(), KrishivError> {
 /// failure, in every mode).
 #[must_use]
 pub fn is_unplannable(e: &KrishivError) -> bool {
-    e.error_class() == krishiv_common::error::ErrorClass::InternalError
+    e.is_spark_internal_reproduced()
+        && e.error_class() == krishiv_common::error::ErrorClass::InternalError
         && e.message_parameters()
             .iter()
             .any(|(k, v)| *k == "message" && (v == PLANNING_FAILED || v == UNEVALUABLE))

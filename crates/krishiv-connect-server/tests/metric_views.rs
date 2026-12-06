@@ -232,11 +232,13 @@ async fn a_read_with_no_aggregate_fails_at_planning_as_sparks_does() {
     let r = start().await;
     execute(&r, sql(CREATE)).await.expect("create");
     let status = run(&r, table("mv")).await.expect_err("no aggregate");
-    // The class and SQLSTATE are Spark's; the server withholds an internal error's text from
-    // clients (design note §5's `spark_internal_reproduced` marker, which would show Spark's text,
-    // is not built yet).
+    // The class, SQLSTATE and message are Spark's: a Spark internal error reproduced on purpose
+    // is marked (design note §5, `spark_internal_reproduced`), so the server sends its text as
+    // Spark does, where a Krishiv internal error's text is withheld.
     assert!(
-        status.message().starts_with("[INTERNAL_ERROR]") && status.message().contains("XX000"),
+        status.message().starts_with("[INTERNAL_ERROR]")
+            && status.message().contains("phase planning failed")
+            && status.message().contains("XX000"),
         "{}",
         status.message()
     );
@@ -291,7 +293,10 @@ async fn a_dataframe_temp_view_over_a_metric_view_reads_as_sparks_does() {
             .expect("view");
         let status = run(&r, sql_relation(then)).await.expect_err(then);
         assert!(
-            status.message().starts_with("[INTERNAL_ERROR]") && status.message().contains("XX000"),
+            status.message().starts_with("[INTERNAL_ERROR]")
+                && (status.message().contains("phase planning failed")
+                    || status.message().contains("UnevaluableAggregateFunc"))
+                && status.message().contains("XX000"),
             "{then}: {}",
             status.message()
         );

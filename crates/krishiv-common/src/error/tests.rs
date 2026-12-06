@@ -617,6 +617,50 @@ fn for_client_redacts_operator_classes() {
 }
 
 #[test]
+fn a_reproduced_spark_internal_error_is_marked_and_shown_to_its_user() {
+    let plain = KrishivError::from(InternalError {
+        message: "key not found: ExprId(7,metric-view)".into(),
+    });
+    assert!(!plain.is_spark_internal_reproduced());
+    assert_eq!(plain.audience(), Audience::Operator);
+    assert!(!plain.for_client().to_string().contains("key not found"));
+
+    let marked = plain.clone().reproducing_spark_internal();
+    assert!(marked.is_spark_internal_reproduced());
+    assert_eq!(marked.error_class(), ErrorClass::InternalError);
+    assert_eq!(marked.sql_state(), Some("XX000"));
+    assert_eq!(marked.to_string(), plain.to_string());
+    assert_eq!(marked.audience(), Audience::User);
+    // Clients get Spark's text, and the mark stays on every form a server or the session makes.
+    let client = marked.for_client();
+    assert_eq!(client.error().to_string(), plain.to_string());
+    assert!(client.error().is_spark_internal_reproduced());
+    let context = ErrorQueryContext {
+        context_type: ErrorContextType::Sql,
+        fragment: String::new(),
+        start: 0,
+        stop: 0,
+        object_type: String::new(),
+        object_name: String::new(),
+        call_site: String::new(),
+        summary: String::new(),
+    };
+    for kept in [
+        marked.redacted(),
+        marked.clone().with_redacted_parameters(),
+        marked
+            .clone()
+            .with_query_context(context)
+            .without_query_contexts(),
+        marked.clone().with_cause(plain.clone()),
+        marked.clone().in_release(SparkRelease::V4_3),
+    ] {
+        assert!(kept.is_spark_internal_reproduced(), "{kept:?}");
+    }
+    assert_ne!(marked, plain);
+}
+
+#[test]
 fn error_id_joins_the_full_and_client_forms() {
     let e = KrishivError::from(KrishivSpillIoError {
         operation: "read".into(),

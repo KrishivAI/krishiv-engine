@@ -248,11 +248,11 @@ impl Session {
                     statement,
                 )
             } else {
-                InternalError {
+                KrishivError::from(InternalError {
                     message: "Cannot find main error class 'MISSING_CLAUSES_FOR_OPERATION'"
                         .to_owned(),
-                }
-                .into()
+                })
+                .reproducing_spark_internal()
             });
         }
         let env = self.query_env();
@@ -265,13 +265,13 @@ impl Session {
             // `MetricViewCanonical` 127-131: a plain JVM exception, outside Spark's error classes.
             let length = c.expr.encode_utf16().count();
             if length > PROPERTY_LIMIT {
-                return Err(InternalError {
+                return Err(KrishivError::from(InternalError {
                     message: format!(
                         "Expression length {length} exceeds maximum allowed size {PROPERTY_LIMIT} for column '{}'",
                         c.name
                     ),
-                }
-                .into());
+                })
+                .reproducing_spark_internal());
             }
             let item = krishiv_sql::parse_named_expression(&c.expr, &env.parser)
                 .map_err(|e| at_statement(e.error))?;
