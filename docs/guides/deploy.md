@@ -40,6 +40,7 @@ not print the derived value. `EXPLAIN ANALYZE` prints the limit the query ran un
 Settings are given as `--conf KEY=VALUE`. The server is standalone: one process plans and runs every query
 itself, and there is no coordinator or worker mode yet (see [distributed](#distributed)). See [configuration](../reference/config/index.md) and
 [known differences](../concepts/known-differences.md#krishiv-server-spark-connect).
+To connect a stock PySpark client to the server, see [Connect PySpark](run-krishiv-in-docker.md#connect-pyspark).
 
 ```bash
 krishiv server --port 8080 --connect-port 15002
