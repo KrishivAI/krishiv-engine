@@ -1490,6 +1490,22 @@ fn blocked(
     }))
 }
 
+impl RelationSink {
+    /// Whether the node's result list is read back in the order it was
+    /// written. A group's rows come back in the order its task yielded
+    /// them (Spark: one task per partition), so grouped and cogrouped
+    /// output reads in order too; unlike [`Sink::keeps_source_order`] this
+    /// does not make the drivers lane-bound, groups arrive through an
+    /// exchange.
+    pub(crate) fn reads_in_order(&self) -> bool {
+        self.keeps_source_order()
+            || matches!(
+                self.shape,
+                RelationShape::Grouped { .. } | RelationShape::CoGrouped { .. }
+            )
+    }
+}
+
 impl Sink for RelationSink {
     fn name(&self) -> &'static str {
         "PythonRelation"

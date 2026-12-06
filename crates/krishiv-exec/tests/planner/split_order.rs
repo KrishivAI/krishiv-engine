@@ -267,3 +267,27 @@ fn a_map_over_a_union_all_with_a_one_lane_member_keeps_the_order() {
         assert_eq!(at, None, "row {at:?} is out of order");
     }
 }
+
+/// A group's task yields one running count per frame: the collected counts
+/// are in the order it yielded them, whichever driver read which batch of
+/// the node's result list.
+#[test]
+fn a_grouped_map_returns_a_groups_frames_in_the_order_its_task_yielded_them() {
+    let env = env();
+    for _ in 0..8 {
+        let (rel, _) = input(&env, RANGE);
+        let node = LogicalPlan::new(PlanNode::GroupMap {
+            input: rel,
+            keys: vec![],
+            udf: udf("running", PythonEvalType::GroupedMapArrow),
+            output: vec![bound(900, "n", DataType::Long)],
+        });
+        let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
+        let got = longs(&out, 0);
+        assert!(got.len() > 4, "{} frames", got.len());
+        assert!(
+            got.windows(2).all(|w| w[0] < w[1]),
+            "counts out of order: {got:?}"
+        );
+    }
+}

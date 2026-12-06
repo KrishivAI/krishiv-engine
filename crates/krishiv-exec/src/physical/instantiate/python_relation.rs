@@ -133,7 +133,7 @@ impl Instantiation<'_> {
             },
             self.spill.clone(),
         )?;
-        let source = if sink.keeps_source_order() {
+        let source = if sink.reads_in_order() {
             SharedSource::ordered(sink.schema())
         } else {
             SharedSource::new(sink.schema())

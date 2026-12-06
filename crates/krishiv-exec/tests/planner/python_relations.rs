@@ -43,6 +43,8 @@ enum Mode {
     /// first two columns) when the frames lead with the bounds, else the
     /// partition's rows; all at the partition's end.
     FrameRows,
+    /// A grouped map yielding one running row count per frame.
+    Running,
 }
 
 #[derive(Debug, Default)]
@@ -82,6 +84,7 @@ impl UdfRuntime for Runtime {
             "burst" => Mode::Burst,
             "iterplus" => Mode::PlusOne,
             "framerows" => Mode::FrameRows,
+            "running" => Mode::Running,
             _ => Mode::Count,
         };
         assert_eq!(spec.input_names.len(), spec.input_types.len(), "{spec:?}");
@@ -263,6 +266,10 @@ impl UdfTask for Task {
                             }
                         }
                         Mode::Count => {}
+                        Mode::Running => {
+                            let b = self.count(s.rows);
+                            s.out.push_back(b);
+                        }
                         Mode::PlusOne => {
                             let a = batch
                                 .column(0)
@@ -310,6 +317,9 @@ impl UdfTask for Task {
                         )
                         .unwrap();
                         s.out.push_back(b);
+                    }
+                    if self.mode == Mode::Running {
+                        s.rows = 0;
                     }
                     if self.mode == Mode::Count {
                         let n = std::mem::take(&mut s.rows);
