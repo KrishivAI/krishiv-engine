@@ -116,10 +116,17 @@ fn outside_strings(syntax: Syntax, bytes: &[u8]) -> Option<(usize, usize)> {
             Some(_) if b == b'\\' => {
                 match bytes.get(i + 1) {
                     Some(b'"' | b'\'' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {}
-                    Some(b'u')
-                        if bytes
+                    // `parse_quoted` sends every `\u` to `push_unicode`, with or
+                    // without `backslash_any`: one without four hex digits fails
+                    // the string.
+                    Some(b'u') => {
+                        if !bytes
                             .get(i + 2..i + 6)
-                            .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) => {}
+                            .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+                        {
+                            return None;
+                        }
+                    }
                     // The character after the backslash is read as itself;
                     // a multi-byte one's other bytes are no quote.
                     Some(_) if syntax.backslash_any => {}
@@ -279,6 +286,28 @@ mod tests {
         let mut double_only = syntax;
         double_only.single_quotes = false;
         assert!(parse_line(&single, double_only).is_err());
+        // With `allowBackslashEscapingAnyCharacter` a `\u` without four hex
+        // digits still fails the string, and the parser reads on over the
+        // commas inside its quotes (review of 2f7c64282, finding 1).
+        let mut any = syntax;
+        any.backslash_any = true;
+        let bad_unicode = format!("[\"a\\uZ{}]", ",1".repeat(5_000));
+        check(&bad_unicode, any, 400);
+    }
+
+    /// A record that fails after its string failed has built the tree of
+    /// what came before the error; the bound covers that tree too (review of
+    /// 2f7c64282, nit 1).
+    #[test]
+    fn a_record_failing_late_reserves_what_it_built() {
+        let syntax = syntax_of(&serde_json::json!({}));
+        let read_on = format!("[\"a\\q{}]", ",1".repeat(5_000));
+        let built = top_held(&parse_line(&read_on, syntax).expect("reads on"));
+        // The same record with a stray quote at the end: "expected a comma".
+        let late = format!("[\"a\\q{}\"]", ",1".repeat(5_000));
+        assert!(parse_line(&late, syntax).is_err());
+        let bound = tree_size(syntax, Charset::Utf8, late.as_bytes(), late.len());
+        assert!(built <= bound, "{built} > {bound}");
     }
 
     /// Escaped JSON inside a string, Hangul (whose UTF-8 lead byte is 0xED)
