@@ -48,11 +48,14 @@ use crate::executor::{Executor, run_blocking};
 use crate::morsel::{Lane, MorselCursor};
 use crate::operator::{GlobalState, LocalState, Sink, SinkStatus, Source};
 use crate::operators::{global_ref, local_mut, owned_rows};
-use crate::output_spill::{OutputSpill, SpillUnread, refused};
+use crate::output_spill::{OutputSpill, SpillUnread, is_refusal, refused};
 use crate::sync::{Mutex, lock};
 
 /// What a spill writer is lent from the memory it frees.
 const SCRATCH_BYTES: usize = 1 << 20;
+
+/// Times a spill read that the pool refused waits for memory and repeats.
+const READ_RETRIES: usize = 64;
 
 /// A run of batches of the list: in memory, or in one spill file (in the
 /// same order).
@@ -953,22 +956,62 @@ impl ReaderGlobal {
         reader: Option<SpillReader>,
         consumer: &Arc<ConsumerHandle>,
     ) -> Result<(Option<Batch>, SpillReader)> {
-        let reservation = consumer.reservation();
-        run_blocking(&*self.output.executor, move || {
-            let mut reader = match reader {
-                Some(r) => r,
-                None => {
-                    let mut r = file.reader(reservation).map_err(KrishivError::from)?;
-                    for _ in 0..want {
-                        r.next().transpose().map_err(KrishivError::from)?;
+        // A reader's frame is reserved when it is read, and a refusal leaves
+        // the reader at the start of the frame: lanes read several files at
+        // once, so under pressure the read waits for memory (arbitrating, as
+        // a grow does) and is repeated instead of failing the query.
+        let mut state = (reader, 0);
+        let fresh = state.0.is_none();
+        if fresh {
+            state.1 = want;
+        }
+        for attempt in 0.. {
+            let reservation = consumer.reservation();
+            let file = Arc::clone(&file);
+            let (reader, skip) = state;
+            let (next, out) = run_blocking(&*self.output.executor, move || {
+                let (mut reader, mut skip) = match reader {
+                    Some(r) => (r, skip),
+                    None => match file.reader(reservation) {
+                        Ok(r) => (r, skip),
+                        Err(e) => return Ok((None, Err(KrishivError::from(e)))),
+                    },
+                };
+                while skip > 0 {
+                    match reader.next().transpose() {
+                        Ok(_) => skip -= 1,
+                        Err(e) => return Ok((Some((reader, skip)), Err(KrishivError::from(e)))),
                     }
-                    r
                 }
-            };
-            let batch = reader.next().transpose().map_err(KrishivError::from)?;
-            Ok((batch, reader))
-        })
-        .await
+                match reader.next().transpose() {
+                    Ok(batch) => Ok((Some((reader, 0)), Ok(batch))),
+                    Err(e) => Ok((Some((reader, 0)), Err(KrishivError::from(e)))),
+                }
+            })
+            .await?;
+            match out {
+                Ok(batch) => {
+                    let Some((reader, _)) = next else {
+                        return Err(internal("a spill read lost its reader".to_owned()));
+                    };
+                    return Ok((batch, reader));
+                }
+                Err(e) if is_refusal(&e) && attempt < READ_RETRIES => {
+                    // Waits for the pool (spilling others) for about a frame.
+                    consumer
+                        .reservation()
+                        .grow(SCRATCH_BYTES)
+                        .await
+                        .map_err(KrishivError::from)?;
+                    state = match next {
+                        Some((r, skip)) => (Some(r), skip),
+                        None => (None, want),
+                    };
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(internal("a spill read did not end".to_owned()))
     }
 
     /// The next batch of a lane: the segments dealt to it, each read from its
