@@ -282,10 +282,7 @@ impl Session {
     pub async fn authorize_set_key(&self, key: &str) -> Result<(), KrishivError> {
         // ON-E1: a read-only session changes no setting, whatever the key.
         if self.state.read_only {
-            return Err(krishiv_common::error::KrishivMcpStatementNotAllowed {
-                statement_class: krishiv_sql::StatementClass::Session.name().to_owned(),
-            }
-            .into());
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
         if krishiv_common::config::lookup(key)
             .or_else(|| {

@@ -492,7 +492,8 @@ impl Session {
         self.state.memory.reserved()
     }
 
-    /// The runtime configuration.
+    /// The runtime configuration. A read-only session's (ON-E1) refuses every `set` and `unset`
+    /// with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, as `SET` is refused there.
     ///
     /// ```
     /// let session = krishiv_session::Session::new()?;
@@ -501,7 +502,7 @@ impl Session {
     /// ```
     #[must_use]
     pub fn conf(&self) -> RuntimeConf {
-        RuntimeConf::new(Arc::clone(&self.state.conf))
+        RuntimeConf::of(&self.state)
     }
 
     /// Runs `query` as Spark's `spark.sql` does: parses and analyzes it now
@@ -861,10 +862,15 @@ impl Session {
     /// # Errors
     /// `FAILED_EXECUTE_UDF` (naming `unknown` if there is no name) when the
     /// UDF's `name` panics, is empty, or holds a `.` or a backtick.
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session (ON-E1), as
+    /// `CREATE TEMPORARY FUNCTION` is refused there.
     pub fn register_udf(
         &self,
         udf: impl krishiv_udf_sdk::ScalarUdf,
     ) -> Result<(), krishiv_common::error::KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let udf: Arc<dyn krishiv_udf_sdk::ScalarUdf> = Arc::new(udf);
         let named = || guard_call("unknown", "name", || udf.name().to_owned());
         let done = self.state.udfs.register(Arc::clone(&udf));
@@ -880,6 +886,9 @@ impl Session {
         &self,
         udaf: impl krishiv_udf_sdk::AggregateUdf,
     ) -> Result<(), krishiv_common::error::KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let udaf: Arc<dyn krishiv_udf_sdk::AggregateUdf> = Arc::new(udaf);
         let named = || guard_call("unknown", "name", || udaf.name().to_owned());
         let done = self.state.udfs.register_aggregate(Arc::clone(&udaf));

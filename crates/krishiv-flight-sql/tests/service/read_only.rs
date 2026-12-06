@@ -124,7 +124,7 @@ async fn a_read_passes_and_every_write_is_refused() {
     let missing = statement(&mut h, Some(&cookie), true, "SELECT * FROM v")
         .await
         .expect_err("the refused view exists");
-    assert_ne!(class_of(&missing), REFUSED);
+    assert_eq!(class_of(&missing), "TABLE_OR_VIEW_NOT_FOUND", "{missing:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -238,6 +238,7 @@ async fn set_session_options_changes_nothing() {
         "a writable session refused: {:?}",
         result.errors
     );
+    let before = session_options(&mut h, &cookie).await;
     let action = Action::new(SET_SESSION_OPTIONS, request.encode_to_vec());
     let answer = match h.client.do_action(asked(action, Some(&cookie), true)).await {
         Ok(response) => response.into_inner().try_collect::<Vec<_>>().await,
@@ -252,27 +253,39 @@ async fn set_session_options_changes_nothing() {
             }
         }
     }
+    let after = session_options(&mut h, &cookie).await;
+    for name in names {
+        assert_eq!(
+            after.get(name),
+            before.get(name),
+            "{name} changed (absent stays absent)"
+        );
+    }
+    assert_eq!(
+        after.get("schema"),
+        Some(&Some(OptionValue::StringValue("default".to_owned()))),
+        "the schema moved"
+    );
+}
+
+/// The read-only session `cookie`'s options, by name (`None`: shown without a value).
+async fn session_options(
+    h: &mut Harness,
+    cookie: &str,
+) -> std::collections::HashMap<String, Option<OptionValue>> {
     let action = Action::new(GET_SESSION_OPTIONS, Vec::new());
     let response = h
         .client
-        .do_action(asked(action, Some(&cookie), true))
+        .do_action(asked(action, Some(cookie), true))
         .await
         .expect("get options");
     let results: Vec<_> = response.into_inner().try_collect().await.expect("results");
-    let options = GetSessionOptionsResult::decode(results[0].body.as_ref())
+    GetSessionOptionsResult::decode(results[0].body.as_ref())
         .expect("result")
-        .session_options;
-    let shown = |name: &str| options.get(name).and_then(|v| v.option_value.clone());
-    assert_ne!(
-        shown(names[0]),
-        Some(OptionValue::StringValue("7".to_owned())),
-        "the option was set"
-    );
-    assert_eq!(
-        shown("schema"),
-        Some(OptionValue::StringValue("default".to_owned())),
-        "the schema moved"
-    );
+        .session_options
+        .into_iter()
+        .map(|(name, v)| (name, v.option_value))
+        .collect()
 }
 
 /// A cookie names a session of one owner; the read-only flag is part of the owner, so the same
@@ -293,7 +306,7 @@ async fn a_cookie_never_crosses_between_read_only_and_writable() {
     let e = statement(&mut h, Some(&writable), true, "SELECT * FROM mine")
         .await
         .expect_err("the read-only call reached the writable session");
-    assert_ne!(class_of(&e), REFUSED, "{e:?}");
+    assert_eq!(class_of(&e), "TABLE_OR_VIEW_NOT_FOUND", "{e:?}");
     // Read-only first: the same cookie without the header is not that session, so it writes in a
     // session of its own and the read-only one stays without the view.
     let (_, read_only) = statement(&mut h, None, true, "SELECT 1")
@@ -316,7 +329,7 @@ async fn a_cookie_never_crosses_between_read_only_and_writable() {
     let e = statement(&mut h, Some(&read_only), true, "SELECT * FROM theirs")
         .await
         .expect_err("the read-only session has the writable call's view");
-    assert_ne!(class_of(&e), REFUSED, "{e:?}");
+    assert_eq!(class_of(&e), "TABLE_OR_VIEW_NOT_FOUND", "{e:?}");
 }
 
 /// The read-only confirmation in `metadata` (`applied`), if any.

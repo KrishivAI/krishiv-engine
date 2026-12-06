@@ -289,7 +289,17 @@ async fn a_read_passes_in_a_read_only_session() {
     let out = execute(&run, sql_command("SELECT * FROM range(2)"), Some("true"))
         .await
         .expect("read as a sql command");
-    assert!(!out.is_empty());
+    // A query as a command is answered with its relation, to be run by the client's next request.
+    let answered: Vec<_> = out
+        .iter()
+        .filter_map(|r| match &r.response_type {
+            Some(pb::execute_plan_response::ResponseType::SqlCommandResult(c)) => {
+                c.relation.clone()
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answered, [sql_relation("SELECT * FROM range(2)")]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -318,7 +328,7 @@ async fn every_sql_write_is_refused_and_changes_nothing() {
     let status = execute(&run, sql_root("SELECT * FROM v"), Some("true"))
         .await
         .expect_err("the refused view exists");
-    assert_ne!(error_class(&status), REFUSED);
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
     let got = config(
         &run,
         ConfOp::GetAll(pb::config_request::GetAll::default()),
@@ -404,8 +414,9 @@ async fn the_same_session_id_without_the_header_is_another_session() {
     .expect("the writable session makes a view");
     let status = execute(&run, sql_root("SELECT * FROM mine"), Some("true"))
         .await
-        .expect_err("the read-only session sees the writable one's view");
-    assert_ne!(error_class(&status), REFUSED);
+        .expect_err("the read-only caller reached the writable session");
+    // The id is held by the writable owner, so the read-only one gets the answer of an unknown id.
+    assert_eq!(error_class(&status), "INVALID_HANDLE.SESSION_NOT_FOUND");
     let out = execute(&run, sql_root("SELECT * FROM mine"), None)
         .await
         .expect("the writable session still has it");
@@ -865,4 +876,29 @@ async fn a_read_only_response_confirms_the_header_was_applied() {
         None,
         "an unreadable header is refused unconfirmed"
     );
+}
+
+/// `spark.catalog.dropTempView` / `dropGlobalTempView` in a read-only session are refused, never
+/// answered `false` as if the view were missing (CodeRabbit review of #1162).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_catalog_drop_of_a_view_is_refused() {
+    use krishiv_connect::proto::v4_3::catalog::CatType;
+
+    let run = start().await;
+    for (what, kind) in [
+        (
+            "dropTempView",
+            CatType::DropTempView(pb::DropTempView {
+                view_name: "v".to_owned(),
+            }),
+        ),
+        (
+            "dropGlobalTempView",
+            CatType::DropGlobalTempView(pb::DropGlobalTempView {
+                view_name: "v".to_owned(),
+            }),
+        ),
+    ] {
+        refused(execute(&run, catalog(kind), Some("true")).await, what);
+    }
 }

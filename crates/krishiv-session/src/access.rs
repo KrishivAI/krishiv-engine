@@ -42,7 +42,7 @@ pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
 pub use statement_context::StatementContext;
 
 use crate::dataframe::DataFrame;
-use crate::session::{QueryEnv, Session, sql_context};
+use crate::session::{QueryEnv, Session, SessionState, sql_context};
 
 /// The namespace global temporary views live in (Spark's default
 /// `spark.sql.globalTempDatabase`).
@@ -322,7 +322,7 @@ pub(crate) fn audit<T>(
 ) -> Result<T, KrishivError> {
     result.map_err(|e| {
         if e.error_class() == ErrorClass::KrishivInsufficientPermissions {
-            log_denial(session, class, &e);
+            log_denial(&session.state, class, &e);
         }
         session.read_only_refusal(class, e)
     })
@@ -350,9 +350,36 @@ pub(crate) fn audit_read<T>(
 /// `roles` (the role matrix decides `System(..)` and the `system` catalog), without it `roles`;
 /// `policy_epoch` is the policy's version (the grants epoch mixed in); the query id is the
 /// enclosing span's.
-fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
+fn log_denial(session: &SessionState, class: StatementClass, e: &KrishivError) {
+    log_denial_by(session, class, e, None);
+}
+
+/// The `provider` label of a refusal the read-only rule of a read-only session made itself, before
+/// any policy was asked (ON-E1): a statement class, a setting, a temporary view.
+const READ_ONLY_PROVIDER: &str = "read_only";
+
+/// ON-E1: writes the one `krishiv::audit` record of `e`, a `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` the
+/// read-only rule of `session` made itself (no policy was asked, so [`audit`] never sees it), with
+/// `provider` `read_only`, and returns `e`. It is not counted: the session's denial counts are by
+/// privilege, and no privilege was asked.
+pub(crate) fn audit_read_only(
+    session: &SessionState,
+    class: StatementClass,
+    e: KrishivError,
+) -> KrishivError {
+    log_denial_by(session, class, &e, Some(READ_ONLY_PROVIDER));
+    e
+}
+
+/// [`log_denial`] with the `provider` label given (`None`: the policy that decided).
+fn log_denial_by(
+    session: &SessionState,
+    class: StatementClass,
+    e: &KrishivError,
+    provider: Option<&'static str>,
+) {
     if e.error_class() == ErrorClass::KrishivInsufficientPermissions
-        && let Some((counts, surface)) = session.state.denials.get()
+        && let Some((counts, surface)) = session.denials.get()
         && let Some((_, privilege)) = e
             .message_parameters()
             .iter()
@@ -361,21 +388,21 @@ fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
         counts.record_named(*surface, privilege);
     }
     // ADR 0046 §5: the client's own `user_id` is recorded, marked unverified, never used.
-    let client_user_id = session.state.activity.client_user_id();
-    let provider = if session.state.grants.is_some() {
+    let client_user_id = session.activity.client_user_id();
+    let provider = if let Some(provider) = provider {
+        provider
+    } else if session.grants.is_some() {
         crate::grants::denial_provider(e).as_str()
     } else {
         // Another provider in a list (`external`, ADR 0049 §3) names itself; the role matrix otherwise.
         session
-            .state
             .policy
             .refusal_label()
             .unwrap_or(crate::grants::DecidedBy::Roles.as_str())
     };
     // A refusal of a principal acting for this one (the definer of a `SQL SECURITY DEFINER` view
     // the session read, P3-T062 §2.4) names it: the record shows both.
-    let own =
-        krishiv_common::names::quote_parts(std::slice::from_ref(&session.state.principal.name));
+    let own = krishiv_common::names::quote_parts(std::slice::from_ref(&session.principal.name));
     let acting_as = e
         .message_parameters()
         .iter()
@@ -384,17 +411,17 @@ fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
         .filter(|p| *p != own);
     tracing::warn!(
         target: "krishiv::audit",
-        principal = %session.state.principal.name,
+        principal = %session.principal.name,
         acting_as = acting_as.as_deref(),
-        delegated_by = session.state.principal.delegated_by.as_deref(),
-        definer_for = session.state.principal.definer_for.as_deref(),
+        delegated_by = session.principal.delegated_by.as_deref(),
+        definer_for = session.principal.definer_for.as_deref(),
         client_user_id_unverified = client_user_id.as_deref(),
         statement_class = class.name(),
         error_class = e.error_class().name(),
         denial = %e,
         decision = "deny",
         provider,
-        policy_epoch = session.state.policy.version().0,
+        policy_epoch = session.policy.version().0,
         "access denied"
     );
 }
@@ -433,10 +460,28 @@ impl Session {
                 required_targets(statement, &env.parser)
                     .iter()
                     .map(|t| t.privilege),
-            )?;
+            )
+            .map_err(|e| audit_read_only(&self.state, class, e))?;
         }
         self.fresh_access_stage().await;
         self.check_targets(statement, env, Some(class)).await
+    }
+
+    /// ON-E1: the refusal of a change a read-only session makes no matter what it names (a
+    /// setting, a temporary view, a request class a transport refuses),
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming `class`, with its one `krishiv::audit` record
+    /// (provider `read_only`; not counted, since no privilege was asked).
+    ///
+    /// Public for server adapters that refuse a request of a read-only session before the session
+    /// sees it (Spark Connect's request classes), so the refusal is audited as the session's own
+    /// are; not meant as user API.
+    #[must_use = "the refusal to return"]
+    pub fn refuse_read_only(&self, class: StatementClass) -> KrishivError {
+        audit_read_only(
+            &self.state,
+            class,
+            statement_not_allowed(class.name().to_owned()),
+        )
     }
 
     /// ON-E1: in a read-only session, a refusal the read-only rule made (a privilege outside
@@ -540,7 +585,7 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let denied = |e: KrishivError| {
             if let Some(class) = class {
-                log_denial(self, class, &e);
+                log_denial(&self.state, class, &e);
             }
             self.read_only_refusal(class.unwrap_or(StatementClass::Read), e)
         };
@@ -1385,7 +1430,7 @@ pub(crate) fn canonical_dir(
     class: StatementClass,
 ) -> Result<Checked, KrishivError> {
     let lexical = lexical_dir(path).map_err(|e| {
-        log_denial(session, class, &e);
+        log_denial(&session.state, class, &e);
         session.read_only_refusal(class, e)
     })?;
     physical(session, lexical, privilege, class)
@@ -1468,7 +1513,7 @@ pub(crate) fn unresolved(
 ) -> KrishivError {
     let securable = Securable::Path(OptionValue::from_user("path", display.to_owned()));
     let e = insufficient_permissions(&session.state.principal, &securable, privilege);
-    log_denial(session, class, &e);
+    log_denial(&session.state, class, &e);
     session.read_only_refusal(class, e)
 }
 

@@ -1393,12 +1393,27 @@ fn a_read_only_child_session_only_reads() {
         refused
     );
     assert_eq!(rows(&base, "SELECT * FROM global_temp.g").1.len(), 1);
+    // A missing view is refused too: the refusal comes before the existence check, so it says
+    // nothing about which global views exist.
+    assert_eq!(
+        class(block_on(s.catalog().drop_global_temp_view("no_such_view"))).name(),
+        refused
+    );
+    // The session's runtime configuration refuses every change and keeps the value.
+    let key = "spark.sql.caseSensitive";
+    let before = s.conf().get(key);
+    assert_eq!(class(s.conf().set(key, "true")).name(), refused);
+    assert_eq!(class(s.conf().unset(key)).name(), refused);
+    assert_eq!(s.conf().get(key), before);
+    // No UDF registers: user code cannot reach a read-only session's analysis.
+    assert_eq!(class(s.register_udf(One)).name(), refused);
+    assert!(block_on(s.sql("SELECT one()")).is_err());
 }
 
 /// ON-E1: a read the caller's own policy denies stays `KRISHIV_INSUFFICIENT_PERMISSIONS` in a
 /// read-only session (the client lacks the grant); a write is the read-only class.
 #[test]
-fn a_read_only_session_keeps_its_policys_read_denials() {
+fn a_read_only_session_keeps_the_policy_read_denials() {
     use std::sync::Arc;
 
     use krishiv_session::auth::{Role, RolePolicy};
@@ -1423,4 +1438,38 @@ fn a_read_only_session_keeps_its_policys_read_denials() {
         class(block_on(s.sql("DROP VIEW IF EXISTS people"))).name(),
         "KRISHIV_MCP_STATEMENT_NOT_ALLOWED"
     );
+}
+
+/// A native UDF of no arguments answering 1 (the read-only test's registration).
+#[derive(Debug)]
+struct One;
+
+impl krishiv_session::ScalarUdf for One {
+    fn name(&self) -> &str {
+        "one"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn signature(&self) -> &krishiv_session::Signature {
+        static SIG: std::sync::OnceLock<krishiv_session::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| krishiv_session::Signature::Exact(Vec::new()))
+    }
+    fn return_field(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<krishiv_session::ReturnField, krishiv_session::UdfError> {
+        Ok(krishiv_session::ReturnField {
+            data_type: krishiv_types::DataType::Integer,
+            nullable: false,
+        })
+    }
+    fn invoke(
+        &self,
+        _: &[krishiv_session::UdfArg<'_>],
+        _: usize,
+        _: &krishiv_session::InvokeContext,
+    ) -> Result<arrow_array::ArrayRef, krishiv_session::UdfError> {
+        Ok(std::sync::Arc::new(arrow_array::Int32Array::from(vec![1])) as arrow_array::ArrayRef)
+    }
 }

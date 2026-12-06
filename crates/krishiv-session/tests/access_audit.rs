@@ -223,3 +223,65 @@ fn a_withheld_explain_leaves_no_audit_record() {
     .unwrap_err();
     assert_eq!(vee().len(), 1, "{:?}", vee());
 }
+
+/// ON-E1: every refusal the read-only rule makes itself, before any policy is asked (a statement
+/// class, a setting through SQL or `conf()`, a temporary view, a drop through the catalog API),
+/// leaves one `krishiv::audit` record with provider `read_only`.
+#[test]
+fn each_read_only_refusal_leaves_one_audit_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let base = Session::new().unwrap();
+    let s = base.new_read_only_session_as_with_profile(
+        Principal::new("rho", PrincipalKind::User),
+        Arc::new(krishiv_session::AllowAll),
+        base.spark_profile(),
+    );
+    let take = || {
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|r: &String| r.contains("principal=rho "));
+        *all = rest;
+        own
+    };
+    let df = block_on(s.sql("SELECT 1 AS a")).unwrap();
+    assert!(take().is_empty(), "a read leaves no audit record");
+    let check = |what: &str, class: &str, refused: Option<krishiv_common::error::KrishivError>| {
+        let e = refused.unwrap_or_else(|| panic!("{what} was not refused"));
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+            "{what}"
+        );
+        let records = take();
+        assert_eq!(records.len(), 1, "{what}: {records:?}");
+        let r = &records[0];
+        assert!(
+            r.contains(&format!("statement_class={class}")),
+            "{what}: {r}"
+        );
+        assert!(
+            r.contains("error_class=KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+            "{what}: {r}"
+        );
+        assert!(r.contains("provider=read_only"), "{what}: {r}");
+    };
+    check(
+        "DROP TABLE",
+        "DDL",
+        block_on(s.sql("DROP TABLE IF EXISTS t")).err(),
+    );
+    check("SET", "SESSION", block_on(s.sql("SET a = b")).err());
+    check("conf().set", "SESSION", s.conf().set("a", "b").err());
+    check("conf().unset", "SESSION", s.conf().unset("a").err());
+    check(
+        "temp view",
+        "SESSION",
+        block_on(df.create_temp_view("v")).err(),
+    );
+    check(
+        "drop_global_temp_view",
+        "DDL",
+        block_on(s.catalog().drop_global_temp_view("g")).err(),
+    );
+}

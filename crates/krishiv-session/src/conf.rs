@@ -726,11 +726,42 @@ fn split_unit(raw: &str) -> Option<(i128, String)> {
 #[derive(Debug, Clone)]
 pub struct RuntimeConf {
     store: Arc<ConfStore>,
+    /// `Some` for the configuration of a read-only session (ON-E1): `set` and `unset` are refused,
+    /// and the refusal is audited against the session while it lives.
+    read_only: Option<std::sync::Weak<crate::session::SessionState>>,
 }
 
 impl RuntimeConf {
     pub(crate) fn new(store: Arc<ConfStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            read_only: None,
+        }
+    }
+
+    /// The configuration of `session`: read-only when the session is (ON-E1).
+    pub(crate) fn of(session: &Arc<crate::session::SessionState>) -> Self {
+        Self {
+            store: Arc::clone(&session.conf),
+            read_only: session.read_only.then(|| Arc::downgrade(session)),
+        }
+    }
+
+    /// ON-E1: `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` (`SESSION`) for a change of a read-only session's
+    /// configuration, as `SET` gives it; `Ok` for any other session.
+    fn refuse_read_only(&self) -> Result<(), KrishivError> {
+        let Some(state) = &self.read_only else {
+            return Ok(());
+        };
+        let class = krishiv_sql::StatementClass::Session;
+        let e: KrishivError = krishiv_common::error::KrishivMcpStatementNotAllowed {
+            statement_class: class.name().to_owned(),
+        }
+        .into();
+        Err(match state.upgrade() {
+            Some(state) => crate::access::audit_read_only(&state, class, e),
+            None => e,
+        })
     }
 
     /// The value of `key`: a set value or a registered entry's default;
@@ -853,6 +884,7 @@ impl RuntimeConf {
     /// Spark key that is not a SQL one (`spark.executor.memory`); `KRISHIV_UNKNOWN_CONFIG` for an
     /// unknown `krishiv.*` key; `KRISHIV_INVALID_CONFIG_VALUE` for a value
     /// of the wrong type. Unknown keys of other prefixes are kept.
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for any key of a read-only session (ON-E1).
     /// `INVALID_CONF_VALUE.TIME_ZONE` for a session time zone (`spark.sql.session.timeZone`
     /// or `krishiv.sql.session.timeZone`) no zone database entry or offset names.
     ///
@@ -863,6 +895,7 @@ impl RuntimeConf {
     /// pair keeps Spark's text. Settings given at startup (`SessionBuilder::config`, the CLI's
     /// `--conf`) are the operator's own input and are not covered: their errors repeat the value.
     pub fn set(&self, key: &str, value: &str) -> Result<(), KrishivError> {
+        self.refuse_read_only()?;
         self.set_unredacted(key, value).map_err(|e| {
             if is_redacted_setting(key, Some(value)) {
                 e.with_value_redacted(value, key)
@@ -921,8 +954,10 @@ impl RuntimeConf {
     /// ```
     ///
     /// # Errors
-    /// `CANNOT_MODIFY_STATIC_CONFIG` or `CANNOT_MODIFY_CONFIG` as for [`Self::set`].
+    /// `CANNOT_MODIFY_STATIC_CONFIG` or `CANNOT_MODIFY_CONFIG` as for [`Self::set`];
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for any key of a read-only session (ON-E1).
     pub fn unset(&self, key: &str) -> Result<(), KrishivError> {
+        self.refuse_read_only()?;
         if !self.is_modifiable(key) && !self.core_change_allowed(key) {
             return Err(cannot_modify(key));
         }

@@ -10,7 +10,7 @@
 //! - Applied: every response carries `x-krishiv-read-only: applied` ([`APPLIED`]), so a client can
 //!   refuse an engine that ignored the header.
 
-use krishiv_common::error::{KrishivError, KrishivMcpStatementNotAllowed};
+use krishiv_common::error::KrishivError;
 use krishiv_session::{Session, StatementClass};
 use tonic::codegen::http::HeaderMap;
 
@@ -50,7 +50,8 @@ pub(super) fn asks(headers: &HeaderMap) -> Asked {
 /// Whether a read-only `session` may run a request of class `check` (ON-E1): a plan (its
 /// statements are refused by the session itself unless they read) and the requests on the session's
 /// own bookkeeping pass; a write, a side effect, client code and any privilege check are refused
-/// with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, before the policy is asked. A writable session passes.
+/// with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, before the policy is asked, and audited
+/// (`Session::refuse_read_only`). A writable session passes.
 ///
 /// # Errors
 /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming the class refused.
@@ -64,10 +65,7 @@ pub(crate) fn allows(check: &Check, session: &Session) -> Result<(), KrishivErro
         Check::SideEffect => StatementClass::Session,
         Check::Privilege { class, .. } => *class,
     };
-    Err(KrishivMcpStatementNotAllowed {
-        statement_class: class.name().to_owned(),
-    }
-    .into())
+    Err(session.refuse_read_only(class))
 }
 
 #[cfg(test)]
@@ -104,7 +102,8 @@ mod tests {
             &[b" true"],
             &[b"1"],
             &[b""],
-            &[b"tru\xe9"],
+            // `true` with its last letter replaced by a byte that is no UTF-8.
+            &[&[b't', b'r', b'u', 0xe9][..]],
             &[b"true", b"true"],
         ] {
             assert_eq!(asks(&headers(bad)), Asked::Unreadable, "{bad:?}");
