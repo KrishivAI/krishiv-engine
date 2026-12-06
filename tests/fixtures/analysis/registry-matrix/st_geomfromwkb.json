@@ -1,36 +1,12 @@
 {
   "entries": [
     {
-      "id": "st_geomfromwkb#13fccb2c3a8d/ansi_on",
-      "reason": "SELECT hex(st_asbinary(st_geomfromwkb('1'))) | DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
-    },
-    {
-      "id": "st_geomfromwkb#13fccb2c3a8d/ansi_off",
-      "reason": "SELECT hex(st_asbinary(st_geomfromwkb('1'))) | DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
-    },
-    {
-      "id": "st_geomfromwkb#1d6f5dcea5ef/ansi_on",
-      "reason": "SELECT hex(st_asbinary(st_geomfromwkb('abc', 4326))) | DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
-    },
-    {
-      "id": "st_geomfromwkb#1d6f5dcea5ef/ansi_off",
-      "reason": "SELECT hex(st_asbinary(st_geomfromwkb('abc', 4326))) | DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
-    },
-    {
       "id": "st_geomfromwkb#232bcdda476c/ansi_on",
       "reason": "SELECT hex(st_asbinary(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040', CAST(1 AS TINYINT)))) | ST_INVALID_SRID_VALUE"
     },
     {
       "id": "st_geomfromwkb#232bcdda476c/ansi_off",
       "reason": "SELECT hex(st_asbinary(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040', CAST(1 AS TINYINT)))) | ST_INVALID_SRID_VALUE"
-    },
-    {
-      "id": "st_geomfromwkb#4213b399c048/ansi_on",
-      "reason": "SELECT hex(st_asbinary(st_geomfromwkb('1', 4326))) | DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
-    },
-    {
-      "id": "st_geomfromwkb#4213b399c048/ansi_off",
-      "reason": "SELECT hex(st_asbinary(st_geomfromwkb('1', 4326))) | DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
     },
     {
       "id": "st_geomfromwkb#44acb8f0ce3e/ansi_on",
@@ -63,14 +39,6 @@
     {
       "id": "st_geomfromwkb#6412039462f6/ansi_off",
       "reason": "SELECT hex(st_asbinary(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040', CAST(-2147483648 AS INT)))) | ST_INVALID_SRID_VALUE"
-    },
-    {
-      "id": "st_geomfromwkb#71ebdaff5791/ansi_on",
-      "reason": "SELECT hex(st_asbinary(st_geomfromwkb('abc'))) | DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
-    },
-    {
-      "id": "st_geomfromwkb#71ebdaff5791/ansi_off",
-      "reason": "SELECT hex(st_asbinary(st_geomfromwkb('abc'))) | DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
     },
     {
       "id": "st_geomfromwkb#857985fd69d4/ansi_on",

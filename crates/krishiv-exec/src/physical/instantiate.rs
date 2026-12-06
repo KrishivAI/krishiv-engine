@@ -66,9 +66,9 @@ use crate::join::{
 use crate::loops::UnionLoopSource;
 use crate::operator::{Operator, Sink, Source};
 use crate::operators::{
-    Expand, FileWrite, FileWriteSink, Filter, FilterPushdown, Generate, LateFetch, NullOf,
-    Predicate, Project, ProjectItem, PushedFilter, ReplicateRows, RuntimeFilters, Sample,
-    ScanPushdown, ScanPushdowns, Sort, SortKey, TopN,
+    FileWrite, FileWriteSink, Filter, FilterPushdown, Generate, LateFetch, NullOf, Predicate,
+    Project, ProjectItem, PushedFilter, ReplicateRows, RuntimeFilters, Sample, ScanPushdown,
+    ScanPushdowns, Sort, SortKey, TopN,
 };
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::planner::TableProviderResolver;
@@ -83,6 +83,7 @@ use crate::window::{GroupLimitPlan, WindowGroupLimit};
 
 mod detached;
 mod distributed;
+mod expand;
 mod order;
 mod python_eval;
 mod python_relation;
@@ -99,6 +100,7 @@ pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
 mod observe;
 use distributed::planned_schema_holds;
+pub(crate) use expand::expand_op;
 pub(crate) use join::{hash_join, sort_merge_join};
 pub(crate) use observe::collect_metrics_op;
 use order::{limit_reads_in_order, range_ordered_evals, reads_range_in_order};
@@ -1807,20 +1809,6 @@ pub(crate) fn project_op(
         Some(nullable) => Project::try_new_nullable(schema, items, nullable),
         None => Project::try_new(schema, items),
     }
-}
-
-pub(crate) fn expand_op(
-    schema: &SchemaRef,
-    layout: &[AttrId],
-    projections: &[Vec<ProjectItemPlan>],
-    nullable: &[bool],
-    v: &Values<'_>,
-) -> Result<Arc<dyn Operator>> {
-    let projects = projections
-        .iter()
-        .map(|items| project_op(schema, layout, items, Some(nullable), v))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Expand::try_new(projects)?)
 }
 
 pub(crate) fn replicate_op(

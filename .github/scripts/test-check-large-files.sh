@@ -52,7 +52,10 @@ git reset -q --hard HEAD~1
 # The hook itself.
 hooks=$(cd "$(dirname "$script")/../../.githooks" && pwd)
 mkdir -p "$tmp/w/.github/scripts" && cp "$script" .github/scripts/
-mkdir "$tmp/hooks" && cp "$hooks/pre-commit" "$tmp/hooks/"
+mkdir "$tmp/hooks" && cp "$hooks/pre-commit" "$hooks/scope.sh" "$hooks/check-identity.sh" "$tmp/hooks/"
+# the identity check runs in the same hook: a throwaway allowlist for the test repo
+git -C "$tmp/w" var GIT_AUTHOR_IDENT | sed -n 's/^.*<\(.*\)> .*$/\1/p' > "$tmp/allowed-emails.txt"
+export KRISHIV_ALLOWED_EMAILS_FILE="$tmp/allowed-emails.txt"
 git config core.hooksPath "$tmp/hooks"
 head -c 1048577 /dev/zero > spill.bin && git add spill.bin
 if out=$(SKIP_CLIPPY=1 git commit -m spill 2>&1); then fail "hook let a large file through"; fi
