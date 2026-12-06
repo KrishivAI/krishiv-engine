@@ -122,8 +122,19 @@ lacks its closing quote, makes the whole record null, where Spark reads on after
 
 A string column over a JSON object, array or number takes its text as written without an `encoding`, and Jackson's
 compact text with one; under the 3.5 profile, or with `spark.sql.json.enableExactStringParsing` off, always the compact
-text, as in Spark. A lone surrogate inside such a value is `?` in the compact text, where Spark writes the escape
-(`\uD83D`).
+text, as in Spark. A lone surrogate inside such a value, in a string or a member name, is written as its escape
+(`\uD83D`) in the compact text, as Spark writes it.
+
+## JSON member names with a lone surrogate under the 3.5 profile
+
+Spark 3.5 keeps a lone surrogate (`{"n\ud83dx": 1}`) in a field name as Java holds it; so does Spark 4.x for an escaped
+one when the read names an `encoding`. An Arrow name is UTF-8 and cannot hold one, so on those reads only, a field Krishiv
+infers from such a name holds a private-use character in its place: U+F0000 for U+D800 through U+F07FF for U+DFFF
+(`n\u{F003D}x`), where Spark's name prints as `n?x`. As in Spark, the field is a different field from `n?x`, sorts by
+the surrogate's UTF-16 unit, matches only members with the same surrogate (never a field named `?` in a user's schema),
+and a map key shows it as `?`. On those reads only (the 3.5 profile, or an `encoding` set), a member name that holds one
+of those private-use characters itself reads as the surrogate it stands for. Every other read keeps such a character
+as it is, and leaves a record with a lone surrogate in a name malformed, as Spark 4.x does.
 
 ## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
 
@@ -132,13 +143,26 @@ a matched partition whose directory does not resolve to its own path inside the 
 `LOCATION` elsewhere, or reached through a link), so a truncate never deletes outside the table. Drop the partition, or
 `ALTER TABLE ... PARTITION ... SET LOCATION` it into the table, to truncate.
 
-## A malformed value of a Spark config key fails at `SET`
+## A value of a Spark config key that Spark accepts and Krishiv refuses
 
-A Spark key that Krishiv maps to a typed setting (for example
-`spark.sql.autoBroadcastJoinThreshold`) is checked when it is set: a value
-that does not parse fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE`.
-Spark stores the string and fails when a query reads it, with
-`INVALID_CONF_VALUE.TYPE_MISMATCH` (SQLSTATE 22022).
+A Spark key that Krishiv maps to a typed setting is checked when it is set, as Spark checks a registered key
+(`SET spark.sql.autoBroadcastJoinThreshold=abc` is `INVALID_CONF_VALUE.TYPE_MISMATCH` in both). What is left
+of the difference: a value Spark accepts but Krishiv does not, such as `spark.sql.files.openCostInBytes=-1`
+(a size Krishiv holds as unsigned). It fails the `SET` with `KRISHIV_INVALID_CONFIG_VALUE` (SQLSTATE 22023).
+
+## Encryption keys in column names
+
+The key argument of `aes_encrypt`, `aes_decrypt` and `try_aes_decrypt` prints as `***` in column names, plans and
+errors, where Spark prints it; the arguments Spark's functions default are not written into the name either. Name the
+column with an alias to read it by name.
+
+## Errors without Spark's position or class
+
+- `SCALAR_SUBQUERY_TOO_MANY_ROWS` carries no `== SQL` position.
+- A file the process may not read fails with `KRISHIV_OBJECT_STORE_REQUEST_FAILED` (a `SparkException` over Spark
+  Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
+- Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
+  zone that does not exist give NULL; Spark refuses the zone.
 
 ## JARs, archives and ORC
 

@@ -2,7 +2,8 @@
 //! What the JSON decoder holds is reserved from the query's pool before it is
 //! built: a file read whole (`multiLine`) holds its bytes, the decoded text
 //! and, with a corrupt column, the text shown there; a line holds its bytes,
-//! its text and, when the text has marks, the raw text of the record.
+//! its text and, when the text has marks, the raw text of the record; both
+//! also hold the value tree parsed from the text (`tree_size`).
 
 use std::sync::Arc;
 
@@ -204,7 +205,12 @@ fn a_line_reserves_its_text_before_it_is_built() {
 fn a_line_reserves_its_value_tree_before_it_is_built() {
     let line = format!("{{\"b\":[{}1],\"a\":2}}", "1,".repeat(100_000));
     let bytes = format!("{{\"a\":1}}\n{line}\n{{\"a\":3}}\n").into_bytes();
-    let tree = super::tree_size::tree_size(line.as_bytes(), line.len());
+    let tree = super::tree_size::tree_size(
+        super::tests::syntax_of(&serde_json::json!({})),
+        crate::text::Charset::Utf8,
+        line.as_bytes(),
+        line.len(),
+    );
     assert!(tree > 8 * line.len(), "the tree outweighs the text: {tree}");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_time()

@@ -63,6 +63,183 @@ impl LexerFlags {
     }
 }
 
+std::thread_local! {
+    /// Whether this thread is a big-stack thread a row moved to ([`per_row`], [`on_own_stack`]):
+    /// a walk there never moves again.
+    static ON_BIG_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether a walk on this thread could not start a big-stack thread ([`moved`]) since
+    /// [`per_row`] last cleared it: the row is then [`Error::NoThread`], even when the walk turned
+    /// the error it saw into a `NULL` or a skipped value.
+    static NO_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A closure [`moved`] hands to the thread starter.
+type Moved<'a, T, E> = Box<dyn FnOnce() -> Option<Result<T, E>> + Send + 'a>;
+
+/// Runs `f` on a new big stack ([`krishiv_common::stack::on_big_stack`]) marked as one;
+/// [`Error::NoThread`] when no thread can be started.
+fn moved<T: Send, E: From<Error> + Send>(f: impl FnOnce() -> Result<T, E> + Send) -> Result<T, E> {
+    #[cfg(test)]
+    if FAIL_STARTS.with(std::cell::Cell::get) {
+        return moved_with(f, |g: Moved<'_, T, E>| {
+            drop(g);
+            None
+        });
+    }
+    moved_with(f, |g: Moved<'_, T, E>| {
+        krishiv_common::stack::on_big_stack(g)
+    })
+}
+
+/// [`moved`] with the thread starter `start`, which runs the closure it is given on a new thread
+/// and returns its value, or drops it unrun and returns `None` when no thread can be started.
+/// `f` never runs on the current stack instead: a walk that kept failing to move would go on
+/// down to [`MAX_JSON_DEPTH`] there and overflow it (CodeRabbit on #1168). The failure is
+/// [`Error::NoThread`] and marks the thread ([`NO_THREAD`]) for [`per_row`].
+fn moved_with<'a, T: Send + 'a, E: From<Error> + Send + 'a>(
+    f: impl FnOnce() -> Result<T, E> + Send + 'a,
+    start: impl FnOnce(Moved<'_, T, E>) -> Option<Option<Result<T, E>>>,
+) -> Result<T, E> {
+    #[cfg(test)]
+    MOVES.with(|m| m.set(m.get().wrapping_add(1)));
+    let mut slot = Some(f);
+    let taken = &mut slot;
+    let ran = start(Box::new(move || {
+        ON_BIG_STACK.with(|b| b.set(true));
+        taken.take().map(|f| f())
+    }))
+    .flatten();
+    if let Some(out) = ran {
+        out
+    } else {
+        // No thread started, or (no starter does this) one took `f` and gave nothing back.
+        NO_THREAD.with(|b| b.set(true));
+        Err(Error::NoThread.into())
+    }
+}
+
+/// The query error of a row that is [`Error::NoThread`]: the host is out of threads or memory,
+/// so the row has no answer (never a `NULL`).
+pub(crate) fn no_thread_error() -> krishiv_common::error::KrishivError {
+    krishiv_common::error::InternalError {
+        message: "cannot start a thread for a deeply nested JSON value".to_owned(),
+    }
+    .into()
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many times this thread moved a walk to a big stack (tests count threads with it).
+    pub(crate) static MOVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Makes every [`moved`] on this thread fail to start its thread (tests of [`Error::NoThread`]).
+    pub(crate) static FAIL_STARTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs one row's walk over `text`: on the current stack when the text nests fewer than
+/// [`krishiv_common::stack::STEP`] containers, else once on a big stack, where no level of the
+/// walk moves again ([`on_own_stack`]). So a row starts at most one thread, however many values
+/// sit at a deep level. A row any of whose levels could not move ([`moved`]) is
+/// [`Error::NoThread`], whatever the walk made of it.
+pub(crate) fn per_row<T: Send, E: From<Error> + Send>(
+    text: &str,
+    row: impl FnOnce() -> Result<T, E> + Send,
+) -> Result<T, E> {
+    if ON_BIG_STACK.with(std::cell::Cell::get) {
+        return row();
+    }
+    NO_THREAD.with(|b| b.set(false));
+    let out = if nests(text, krishiv_common::stack::STEP) {
+        moved(row)
+    } else {
+        row()
+    };
+    if NO_THREAD.with(|b| b.replace(false)) {
+        Err(Error::NoThread.into())
+    } else {
+        out
+    }
+}
+
+/// Whether `text` opens `limit` containers inside one another, skipping quoted strings (double
+/// or single quotes, backslash escapes) and `//` and `/* */` comments, as the lexer skips them
+/// with `allowComments` (a quote inside a comment must not hide the brackets after it). Without
+/// `allowComments` the lexer stops at the first `/` outside a string, so the brackets a skipped
+/// comment held are never walked. A bracket the lexer would read differently (in a text that is
+/// not JSON) only moves the row to a big stack when it need not, or leaves it to
+/// [`on_own_stack`]'s moves: never a different result.
+fn nests(text: &str, limit: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut depth = 0_usize;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut i = 0_usize;
+    while let Some(&b) = bytes.get(i) {
+        i = i.saturating_add(1);
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'[' | b'{' => {
+                depth = depth.saturating_add(1);
+                if depth >= limit {
+                    return true;
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            b'/' if bytes.get(i) == Some(&b'/') => {
+                while let Some(&c) = bytes.get(i) {
+                    if matches!(c, b'\n' | b'\r') {
+                        break;
+                    }
+                    i = i.saturating_add(1);
+                }
+            }
+            b'/' if bytes.get(i) == Some(&b'*') => {
+                // As `skip_trivia`: the comment ends at the first `/` after its opening whose
+                // previous byte is `*` (so `/*/` is a whole comment).
+                i = i.saturating_add(1);
+                while let Some(&c) = bytes.get(i) {
+                    i = i.saturating_add(1);
+                    if c == b'/' && bytes.get(i.saturating_sub(2)) == Some(&b'*') {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Runs `walk`, one level `depth` containers deep of a recursive walk over a document. A row
+/// [`per_row`] moved to a big stack runs every level there. Otherwise (a walk not started through
+/// [`per_row`], or a row whose nesting it underestimated) every
+/// [`krishiv_common::stack::STEP`] levels move to a big stack, where the walk then stays, so a walk
+/// down to [`MAX_JSON_DEPTH`] never overflows the caller's stack (sanitizer and debug builds
+/// overflowed the 2 MiB stack of a test thread). When no thread can be started the level is
+/// [`Error::NoThread`] and does not run.
+pub(crate) fn on_own_stack<T: Send, E: From<Error> + Send>(
+    depth: usize,
+    walk: impl FnOnce() -> Result<T, E> + Send,
+) -> Result<T, E> {
+    if depth > 0
+        && depth.checked_rem(krishiv_common::stack::STEP) == Some(0)
+        && !ON_BIG_STACK.with(std::cell::Cell::get)
+    {
+        moved(walk)
+    } else {
+        walk()
+    }
+}
+
 /// Why a text is not the JSON the caller wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -70,6 +247,9 @@ pub(crate) enum Error {
     Malformed,
     /// Nesting past [`MAX_JSON_DEPTH`].
     TooDeep,
+    /// A deep level could not start the big-stack thread it runs on ([`on_own_stack`]): a query
+    /// error ([`no_thread_error`]), never a `NULL`.
+    NoThread,
 }
 
 /// A JSON string with its quotes, validated but not unescaped.
@@ -527,6 +707,11 @@ impl<'a> Lexer<'a> {
 
     /// [`Self::skip_value`] with the current nesting depth.
     pub(crate) fn skip_value_at(&mut self, depth: usize) -> Result<(), Error> {
+        on_own_stack(depth, || self.skip_value_here(depth))
+    }
+
+    /// [`Self::skip_value_at`] on the current stack.
+    fn skip_value_here(&mut self, depth: usize) -> Result<(), Error> {
         if depth > MAX_JSON_DEPTH {
             return Err(Error::TooDeep);
         }
@@ -725,4 +910,204 @@ fn unescape(raw: &str, allow_backslash_escaping_any: bool, lone: Option<char>) -
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use std::sync::Arc;
+
+    use arrow_array::{Array, Int32Array, StringArray};
+
+    use super::{
+        Error, FAIL_STARTS, MOVES, NO_THREAD, ON_BIG_STACK, moved_with, nests, on_own_stack,
+        per_row,
+    };
+    use krishiv_common::stack::STEP;
+
+    fn moves() -> usize {
+        MOVES.with(std::cell::Cell::get)
+    }
+
+    /// A text `levels` arrays deep whose innermost array holds `width` scalars.
+    fn deep_and_wide(levels: usize, width: usize) -> String {
+        let inner = vec!["1"; width].join(",");
+        format!("{}{inner}{}", "[".repeat(levels), "]".repeat(levels))
+    }
+
+    /// Fable review of #1168 row 2: a deep level with many values moved to a new thread per value.
+    /// Now each row moves at most once, and the result is unchanged.
+    #[test]
+    fn a_wide_deep_level_moves_once_per_row() -> Result<(), String> {
+        // Any width shows a move per value as that many moves; Miri walks 100,000 values for over
+        // 30 minutes (the miri-kernels job's budget is 45), so it checks a narrower level.
+        let width = if cfg!(miri) { 200 } else { 100_000 };
+        let text = deep_and_wide(STEP + 1, width);
+        let json = StringArray::from(vec![text.as_str(), text.as_str(), "[1]"]);
+        let before = moves();
+        let got = crate::json::get_json_object(&json, &StringArray::from(vec!["$"; 3]))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            moves() - before,
+            2,
+            "one move per deep row, none for the shallow one"
+        );
+        let got = got
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or("not a string array")?;
+        assert_eq!(got.value(0), text);
+        assert_eq!(got.value(2), "[1]");
+        let before = moves();
+        let lengths = crate::json::json_array_length(&json).map_err(|e| e.to_string())?;
+        assert_eq!(moves() - before, 2);
+        let lengths = lengths
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .ok_or("not an int array")?;
+        assert_eq!(lengths.value(0), 1);
+        Ok(())
+    }
+
+    /// CodeRabbit on #1168: with `allowComments`, a quote inside a comment hid the brackets after
+    /// it from `nests`, so the row stayed on the caller's stack and moved once per value of its
+    /// deep level. It moves once, as the comment-free control does.
+    #[test]
+    fn a_comment_hides_no_nesting() -> Result<(), Error> {
+        let width = if cfg!(miri) { 20 } else { 1_000 };
+        let flags = super::LexerFlags {
+            allow_comments: true,
+            ..super::LexerFlags::strict()
+        };
+        // The values sit at depth `STEP`, where a walk left on the caller's stack moves once each.
+        let plain = deep_and_wide(STEP, width);
+        for text in [
+            plain.clone(),
+            format!("/* ' */{plain}"),
+            format!("// \"\n{plain}"),
+        ] {
+            let before = moves();
+            per_row(&text, || super::Lexer::new(&text, flags).skip_value())?;
+            assert_eq!(moves() - before, 1, "{}", &text[..12]);
+        }
+        Ok(())
+    }
+
+    /// A walk not started through `per_row` moves at the first `STEP` level, then stays.
+    #[test]
+    fn a_moved_walk_never_moves_again() -> Result<(), Error> {
+        let before = moves();
+        let deep = on_own_stack(STEP, || {
+            on_own_stack(STEP * 2, || {
+                Ok::<_, Error>(ON_BIG_STACK.with(std::cell::Cell::get))
+            })
+        })?;
+        assert!(deep);
+        assert_eq!(moves() - before, 1);
+        assert_eq!(on_own_stack(STEP - 1, || Ok::<_, Error>(7))?, 7);
+        assert_eq!(moves() - before, 1);
+        Ok(())
+    }
+
+    /// Fable review of #1168 row 3 and CodeRabbit on it: a failed spawn ran as `TooDeep` (a
+    /// NULL), then on the current stack (which a deep walk can overflow). It is now an error and
+    /// `f` does not run.
+    #[test]
+    fn a_failed_spawn_is_an_error_and_does_not_run() {
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        let out = moved_with(
+            move || {
+                seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok::<_, Error>(())
+            },
+            |g| {
+                drop(g);
+                None
+            },
+        );
+        assert_eq!(out, Err(Error::NoThread));
+        assert!(!ran.load(std::sync::atomic::Ordering::Relaxed));
+        // A starter that took the closure and lost its value is the one impossible case.
+        let lost = moved_with(
+            || Ok::<_, Error>(1),
+            |g| {
+                let _ = g();
+                Some(None)
+            },
+        );
+        assert_eq!(lost, Err(Error::NoThread));
+        NO_THREAD.with(|b| b.set(false));
+    }
+
+    /// A row whose walk swallowed a failed move (into a `NULL` or a skip) is still `NoThread`.
+    #[test]
+    fn per_row_reports_a_swallowed_failed_move() {
+        let out = per_row("[1]", || {
+            NO_THREAD.with(|b| b.set(true));
+            Ok::<_, Error>(1)
+        });
+        assert_eq!(out, Err(Error::NoThread));
+        assert_eq!(per_row("[1]", || Ok::<_, Error>(2)), Ok(2));
+    }
+
+    /// CodeRabbit on #1168: with every thread start failing, documents nested to the limit on a
+    /// small stack end in the query error (no overflow, no `NULL`), and shallow rows still work.
+    #[test]
+    fn failing_starts_on_a_small_stack_are_query_errors() -> Result<(), String> {
+        let run = || -> Result<(), String> {
+            FAIL_STARTS.with(|b| b.set(true));
+            let deepest = deep_and_wide(super::MAX_JSON_DEPTH, 1);
+            let json = StringArray::from(vec![deepest.as_str()]);
+            let path = StringArray::from(vec!["$"]);
+            for got in [
+                crate::json::get_json_object(&json, &path).map(drop),
+                crate::json::json_array_length(&json).map(drop),
+                crate::json::json_object_keys(&json).map(drop),
+            ] {
+                let e = got.err().ok_or("a failed start gave an answer")?;
+                assert!(e.to_string().contains("cannot start a thread"), "{e}");
+            }
+            // A level the row did not move (its nesting underestimated) fails the same way.
+            assert_eq!(
+                on_own_stack(STEP, || Ok::<_, Error>(())),
+                Err(Error::NoThread)
+            );
+            NO_THREAD.with(|b| b.set(false));
+            let shallow = StringArray::from(vec!["[1,[2]]"]);
+            let lengths = crate::json::json_array_length(&shallow).map_err(|e| e.to_string())?;
+            assert_eq!(lengths.len(), 1);
+            Ok(())
+        };
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(run)
+            .map_err(|e| e.to_string())?
+            .join()
+            .map_err(|_| "the small-stack thread panicked".to_owned())?
+    }
+
+    #[test]
+    fn nests_skips_strings_and_counts_depth() {
+        assert!(nests(&"[".repeat(STEP), STEP));
+        assert!(!nests(&"[".repeat(STEP - 1), STEP));
+        assert!(!nests(&"[]".repeat(STEP * 4), STEP));
+        let quoted = format!("[\"{}\"]", "[".repeat(STEP));
+        assert!(!nests(&quoted, STEP));
+        let single = format!("['{}']", "{".repeat(STEP));
+        assert!(!nests(&single, STEP));
+        let escaped = format!("[\"\\\"{}\"]", "[".repeat(STEP));
+        assert!(!nests(&escaped, STEP));
+        assert!(nests(&format!("{{\"a\":{}", "[".repeat(STEP - 1)), STEP));
+        // A quote inside a comment does not hide the brackets after it (with `allowComments`
+        // the lexer walks them), and brackets inside a comment do not count.
+        let deep = "[".repeat(STEP);
+        assert!(nests(&format!("/* ' */{deep}"), STEP));
+        assert!(nests(&format!("/* \" */{deep}"), STEP));
+        assert!(nests(&format!("// '\n{deep}"), STEP));
+        assert!(nests(&format!("// '\r{deep}"), STEP));
+        assert!(nests(&format!("/*/{deep}"), STEP));
+        assert!(!nests(&format!("/* {deep} */"), STEP));
+        assert!(!nests(&format!("// {deep}"), STEP));
+        assert!(!nests(&format!("/* {deep}"), STEP));
+    }
 }

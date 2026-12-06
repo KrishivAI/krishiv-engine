@@ -83,7 +83,20 @@ fn a_field_name_with_a_lone_surrogate_is_read() {
         assert_eq!(b_of(json, exact).as_deref(), Some("k"));
         for multi in [false, true] {
             let schema = infer(json, &opts(multi, exact)).expect("infer");
-            assert_eq!(schema, ddl("a bigint, b string, n?x bigint"));
+            // The lone `\ud83d` keeps its own character (U+F003D): Spark's
+            // Java name keeps the surrogate, never a plain `?`.
+            let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+            assert_eq!(names, ["a", "b", "n\u{f003d}x"]);
+            let got =
+                rows_of(&read(json, &opts(multi, exact), &ScanRequest::all(schema)).expect("read"));
+            assert_eq!(
+                got,
+                [vec![
+                    Some("1".to_owned()),
+                    Some("k".to_owned()),
+                    Some("2".to_owned())
+                ]]
+            );
         }
     }
     let nested = br#"{"a":1,"b":{ "n\ud83dx":2}}"#;
@@ -278,6 +291,123 @@ fn cell(a: &dyn arrow_array::Array, i: usize) -> String {
             .as_primitive::<arrow_array::types::Int32Type>()
             .value(i)
             .to_string(),
+        DataType::Int64 => a
+            .as_primitive::<arrow_array::types::Int64Type>()
+            .value(i)
+            .to_string(),
         _ => a.as_string::<i32>().value(i).to_owned(),
     }
+}
+
+/// Under the 3.5 profile a member name holding a lone surrogate infers a
+/// field of its own, apart from a `?` member, sorted by its UTF-16 unit, and
+/// an inferred read fills it; a map key shows it as `?` (Spark 3.5.10 run:
+/// `qinfer.py` in perf4-jfu-probe).
+#[test]
+fn a_lone_surrogate_name_infers_its_own_field() {
+    let text = concat!(
+        "{\"\\ud800\":4,\"t\":4}\n",
+        "{\"?\":1,\"t\":1}\n",
+        "{\"s\":{\"\\udc00\":5,\"?\":6,\"\\ue000\":7},\"t\":5}\n",
+    );
+    let o = opts(false, false);
+    let schema = infer(text.as_bytes(), &o).expect("infer");
+    let lone = |unit: u32| {
+        char::from_u32(0xF_0000 + unit - 0xD800)
+            .expect("char")
+            .to_string()
+    };
+    let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+    assert_eq!(names, ["?", "s", "t", &lone(0xD800)]);
+    let DataType::Struct(nested) = schema.field(1).data_type() else {
+        panic!("s is a struct: {schema:?}");
+    };
+    let nested: Vec<String> = nested.iter().map(|f| f.name().clone()).collect();
+    assert_eq!(nested, ["?", &lone(0xDC00), "\u{e000}"]);
+    let got = read(text.as_bytes(), &o, &ScanRequest::all(Arc::clone(&schema))).expect("read");
+    let got: Vec<Vec<String>> = got
+        .iter()
+        .flat_map(|b| {
+            (0..b.num_rows()).map(|i| b.columns().iter().map(|c| cell(c.as_ref(), i)).collect())
+        })
+        .collect();
+    let row = |v: [&str; 4]| v.map(str::to_owned).to_vec();
+    assert_eq!(
+        got,
+        [
+            row(["null", "null", "4", "4"]),
+            row(["1", "null", "1", "null"]),
+            row(["null", "{6,5,7}", "5", "null"]),
+        ]
+    );
+    // A map key shows the surrogate as `?`.
+    let map = Arc::new(Schema::new(vec![Field::new_map(
+        "m",
+        "entries",
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Int64, true),
+        false,
+        true,
+    )]));
+    let got = read(b"{\"m\":{\"a\\ud800\":8}}\n", &o, &ScanRequest::all(map)).expect("read");
+    let keys = got[0]
+        .column(0)
+        .as_map()
+        .keys()
+        .as_string::<i32>()
+        .value(0)
+        .to_owned();
+    assert_eq!(keys, "a?");
+}
+
+/// Under the 4.x profiles no member name is keyed, so a genuine U+F0000
+/// (the stand-in of a lone U+D800 under 3.5) is a plain character: a map
+/// key keeps it, the compact text of a string column writes its UTF-16 pair,
+/// and inference sorts it by that pair (`String.compareTo`: U+10000, units
+/// D800 DC00, before U+F0000, units DB80 DC00, before U+E000).
+#[test]
+fn a_private_use_name_is_a_plain_character_under_4x() {
+    let o = options(&serde_json::json!({}));
+    let map = Arc::new(Schema::new(vec![Field::new_map(
+        "m",
+        "entries",
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Int64, true),
+        false,
+        true,
+    )]));
+    for text in [
+        "{\"m\":{\"\\udb80\\udc00\":8}}\n",
+        "{\"m\":{\"\u{f0000}\":8}}\n",
+    ] {
+        let got = read(text.as_bytes(), &o, &ScanRequest::all(Arc::clone(&map))).expect("read");
+        let key = got[0]
+            .column(0)
+            .as_map()
+            .keys()
+            .as_string::<i32>()
+            .value(0)
+            .to_owned();
+        assert_eq!(key, "\u{f0000}", "{text}");
+    }
+    // Exact string parsing off (a 4.x session with the 3.5 text switch):
+    // the compact text, never a lone surrogate.
+    let compact = options(&serde_json::json!({EXACT_STRINGS_CONF: "false"}));
+    let got = read(
+        "{\"s\":{\"\u{f0000}\":1}}\n".as_bytes(),
+        &compact,
+        &ScanRequest::all(ddl("s string")),
+    )
+    .expect("read");
+    assert_eq!(
+        rows_of(&got),
+        [vec![Some("{\"\\uDB80\\uDC00\":1}".to_owned())]]
+    );
+    let schema = infer(
+        "{\"\u{f0000}\":1,\"\u{10000}\":2,\"\u{e000}\":3}\n".as_bytes(),
+        &o,
+    )
+    .expect("infer");
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["\u{10000}", "\u{f0000}", "\u{e000}"]);
 }
