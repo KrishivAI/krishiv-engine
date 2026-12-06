@@ -48,6 +48,16 @@ as the other tables (time travel to each landed snapshot, DML on top); step 4 ch
 and parents, and both engines' reads. The `DELETE`s run before the appends: Krishiv's conflict filter is every row
 (the session passes no read filter yet), so a `DELETE` after a concurrent append conflicts under `serializable`.
 
+## `iceberg_oracle_goldens.sh` (Spark only; 0.4 W3, IF-9)
+
+`gen_iceberg_oracle_goldens.py` writes `summaries.json` (the `operation` and whole `summary` map, volatile values masked,
+of every snapshot added by INSERT, INSERT OVERWRITE, DELETE, UPDATE, MERGE and CTAS, on unpartitioned and partitioned
+tables, copy-on-write and merge-on-read, format versions 2 and 3; plus what Spark does with `format-version` 4) and
+`metadata-tables.json` (every metadata table's schema and rows on one multi-snapshot fixture with a delete, a branch, a
+tag and a partition-spec change). `SPARK_IMAGE` and `ICEBERG_RT` choose the oracle; the default is the current 4.1 pair,
+and the bump to Spark 4.2 needs the 4.2 runtime artifact checked first. Not run yet (needs the server, one run at a time);
+no Krishiv test consumes the files yet.
+
 ## `delta_roundtrip.sh` (Spark first, Spark last)
 
 1. `gen_delta_roundtrip.py create`: Spark makes `plain`, `part` (partitioned by `x`), `dv` (a deletion vector) and
