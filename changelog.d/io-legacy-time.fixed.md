@@ -8,3 +8,10 @@ when the fallback is on (`"123"` is `1970-05-04`), with Java's integer rules, so
 On the Spark 3.5, 4.0 and 4.1 profiles a `builtin.f(..)` or `system.builtin.f(..)` call is refused as those releases
 refuse it (`UNRESOLVED_ROUTINE`, and `REQUIRES_SINGLE_PART_NAMESPACE` for `system.builtin`): the qualifiers are
 Spark 4.2's, and they resolved to the built-in on every profile.
+
+From the Spark 4.2 profile on, `builtin.` and `system.builtin.` name the built-in generators and table functions too:
+`SELECT builtin.explode(..)`, `selectExpr` / `withColumn` of one, `FROM builtin.range(..)`, `FROM builtin.explode(..)`
+and `LATERAL builtin.explode(..)` run as Spark runs them (they were `KRISHIV_UNSUPPORTED_FEATURE` or
+`UNRESOLVABLE_TABLE_VALUED_FUNCTION`), and `FROM a.b.range(1)` is `REQUIRES_SINGLE_PART_NAMESPACE`. Before 4.2 a
+qualified table-function name is the parse error `INVALID_SQL_SYNTAX.INVALID_TABLE_VALUED_FUNC_NAME`, and on every
+profile a `LATERAL VIEW` generator of three parts is `INVALID_SQL_SYNTAX.UNSUPPORTED_FUNC_NAME`.

@@ -162,7 +162,8 @@ pub struct ParserOptions {
     /// Spark 4.2 names of temporary functions: one may be qualified with `session` or
     /// `system.session`, and any other qualifier is `INVALID_TEMP_OBJ_QUALIFIER`. Off, a
     /// temporary function's name has one part. `CREATE TEMPORARY VIEW` takes the same two
-    /// qualifiers while this is on. Not a Spark config: the session sets it from its
+    /// qualifiers while this is on, and a call qualified `builtin` or `system.builtin` is marked
+    /// [`Function::builtin`](ast::Function) (a generator so named lowers as one). Not a Spark config: the session sets it from its
     /// profile.
     pub qualified_temp_functions: bool,
 }

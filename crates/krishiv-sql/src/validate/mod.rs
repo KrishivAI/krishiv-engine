@@ -70,14 +70,15 @@ use krishiv_common::error::{
     InvalidSqlSyntaxCreateFuncWithColumnConstraints,
     InvalidSqlSyntaxCreateFuncWithGeneratedColumnsAsParameters, InvalidSqlSyntaxEmptyInPredicate,
     InvalidSqlSyntaxEmptyPartitionValue, InvalidSqlSyntaxEmptyQuantifiedPattern,
-    InvalidSqlSyntaxInvalidWindowReference, InvalidSqlSyntaxRepetitiveWindowDefinition,
-    InvalidSqlSyntaxShowFunctionsInvalidPattern, InvalidSqlSyntaxUnresolvedWindowReference,
-    InvalidSqlSyntaxVariableTypeOrDefaultRequired, InvalidStatementOrClause, KrishivError,
-    LegacyErrorTemp0035, LegacyErrorTemp0051, LegacyErrorTemp0064, LegacyErrorTemp1292,
-    UnsupportedFeatureContinueExceptionHandler, UnsupportedFeatureDescTableColumnJson,
-    UnsupportedFeatureDescTableColumnPartition, UnsupportedFeatureLateralJoinUsing,
-    UnsupportedFeatureSchemaLevelCollations, UnsupportedFeatureSetPropertiesAndDbproperties,
-    UnsupportedFeatureSqlCursor, UnsupportedFeatureTemporaryViewWithSchemaBindingMode,
+    InvalidSqlSyntaxInvalidTableValuedFuncName, InvalidSqlSyntaxInvalidWindowReference,
+    InvalidSqlSyntaxRepetitiveWindowDefinition, InvalidSqlSyntaxShowFunctionsInvalidPattern,
+    InvalidSqlSyntaxUnresolvedWindowReference, InvalidSqlSyntaxVariableTypeOrDefaultRequired,
+    InvalidStatementOrClause, KrishivError, LegacyErrorTemp0035, LegacyErrorTemp0051,
+    LegacyErrorTemp0064, LegacyErrorTemp1292, UnsupportedFeatureContinueExceptionHandler,
+    UnsupportedFeatureDescTableColumnJson, UnsupportedFeatureDescTableColumnPartition,
+    UnsupportedFeatureLateralJoinUsing, UnsupportedFeatureSchemaLevelCollations,
+    UnsupportedFeatureSetPropertiesAndDbproperties, UnsupportedFeatureSqlCursor,
+    UnsupportedFeatureTemporaryViewWithSchemaBindingMode,
 };
 
 pub(crate) use self::types::data_type;
@@ -1393,7 +1394,9 @@ impl Checker<'_> {
         }
         self.select_items(&s.projection)?;
         for view in &s.lateral_views {
+            // `withGenerate` visits the arguments before the name.
             view.args.iter().try_for_each(|e| self.expr(e))?;
+            relation::lateral_view_name(view)?;
         }
         if let Some(e) = &s.selection {
             self.expr(e)?;
@@ -1425,7 +1428,9 @@ impl Checker<'_> {
     fn from(&self, f: &FromClause) -> R {
         f.relations.iter().try_for_each(|r| self.relation(r))?;
         for view in &f.lateral_views {
+            // `withGenerate` visits the arguments before the name.
             view.args.iter().try_for_each(|e| self.expr(e))?;
+            relation::lateral_view_name(view)?;
         }
         if let Some(p) = &f.pivot {
             self.select_items(&p.aggregates)?;
@@ -1550,8 +1555,24 @@ impl Checker<'_> {
             TableFactorKind::Values(rows) => self.inline_table(rows, f.alias.as_ref(), f.span),
             TableFactorKind::Unnest { args, .. } => args.iter().try_for_each(|a| self.expr(a)),
             TableFactorKind::TableFunction {
-                dynamic_name, args, ..
+                name,
+                dynamic_name,
+                args,
+                ..
             } => {
+                // Before Spark 4.2 a table function's name has one part (`builtin.range`,
+                // `db.f` included; Spark 3.5.7, 4.0.0 and 4.1.0 runs).
+                if dynamic_name.is_none()
+                    && name.parts.len() > 1
+                    && !self.opts.qualified_temp_functions
+                {
+                    return Err(at(
+                        InvalidSqlSyntaxInvalidTableValuedFuncName {
+                            func_name: relation::quoted_name(name),
+                        },
+                        f.span,
+                    ));
+                }
                 if let Some(d) = dynamic_name {
                     self.expr(&d.expr)?;
                 }

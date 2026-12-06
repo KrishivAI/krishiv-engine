@@ -1316,10 +1316,14 @@ impl Parser<'_> {
                         (self.identifier_word(word), Some(d))
                     }
                 };
+                let builtin = dynamic_name.is_none()
+                    && self.opts.qualified_temp_functions
+                    && name.names_builtin();
                 TableFactorKind::TableFunction {
                     name,
                     dynamic_name,
                     args,
+                    builtin,
                 }
             } else {
                 let at_suffix = self.at_suffix_clause(name_start)?;

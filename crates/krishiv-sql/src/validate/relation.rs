@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The checks Spark's `AstBuilder` makes on `NEAREST BY` and `ASOF` joins and
-//! on the `TABLE(...)` arguments of table-valued functions.
+//! on the `TABLE(...)` arguments of table-valued functions, and the names of table functions
+//! and `LATERAL VIEW` generators.
 
 use krishiv_common::error::{
     AsofJoinMatchConditionInvalidOperator,
@@ -222,4 +223,28 @@ fn first_comparison(sql: &str, e: &Expr) -> Option<String> {
         }
     });
     found
+}
+
+/// `name` as Spark's `toSQLId` prints a multi-part name: each part quoted, joined by `.`.
+pub(super) fn quoted_name(name: &crate::ast::ObjectName) -> String {
+    name.parts
+        .iter()
+        .map(|p| quote(&p.value))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// `AstBuilder.visitFunctionName` on a `LATERAL VIEW`'s generator: a name of more than two parts
+/// is `INVALID_SQL_SYNTAX.UNSUPPORTED_FUNC_NAME` (`system.builtin.explode` included; Spark 3.5.7,
+/// 4.1.0 and 4.2.0 runs).
+pub(super) fn lateral_view_name(view: &crate::ast::LateralView) -> R {
+    if view.function.parts.len() > 2 {
+        return Err(at(
+            krishiv_common::error::InvalidSqlSyntaxUnsupportedFuncName {
+                func_name: quoted_name(&view.function),
+            },
+            view.span,
+        ));
+    }
+    Ok(())
 }

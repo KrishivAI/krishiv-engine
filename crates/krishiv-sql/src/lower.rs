@@ -1029,8 +1029,11 @@ impl Lowerer {
         let ExprKind::Function(f) = &e.kind else {
             return None;
         };
-        let [name] = &f.name.parts[..] else {
-            return None;
+        // `builtin.explode(..)` / `system.builtin.explode(..)` from Spark 4.2 on.
+        let name = match &f.name.parts[..] {
+            [name] => name,
+            [.., name] if f.builtin => name,
+            _ => return None,
         };
         let lower = name.value.to_ascii_lowercase();
         // `stack` is `inline` over an array of structs ([`Self::generator_arg`]).

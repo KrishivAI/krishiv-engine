@@ -15,19 +15,30 @@ impl DataFrame {
         Origin::plan(self.session.next_plan_id())
     }
 
+    /// Whether `builtin.f` names the built-in `f` (Spark 4.2's grammar, as the session parses).
+    fn builtin_qualifiers(&self) -> bool {
+        self.session.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_2
+    }
+
     /// `SELECT items`, the generator calls among them lifted into `Generate` nodes.
     pub(super) fn select_lifting_generators(&self, items: Vec<Arc<Expr>>) -> Self {
         self.derive(krishiv_plan::select_with_generators(
             Arc::clone(&self.plan),
             items,
+            self.builtin_qualifiers(),
             || self.next_origin(),
         ))
     }
 
     /// `withColumn(name, value)` for a generator `value`, `None` for any other.
     pub(super) fn with_column_generator(&self, name: &str, value: &Arc<Expr>) -> Option<Self> {
-        let node: PlanNode =
-            krishiv_plan::with_column_generator(&self.plan, name, value, || self.next_origin())?;
+        let node: PlanNode = krishiv_plan::with_column_generator(
+            &self.plan,
+            name,
+            value,
+            self.builtin_qualifiers(),
+            || self.next_origin(),
+        )?;
         Some(self.derive(node))
     }
 }

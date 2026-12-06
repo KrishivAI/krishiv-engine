@@ -1245,6 +1245,7 @@ impl Parser<'_> {
             null_treatment: None,
             over: None,
             dynamic_name: None,
+            builtin: false,
             span,
         }
     }
@@ -1623,6 +1624,7 @@ impl Parser<'_> {
             );
             unit.expr.kind = ExprKind::Keyword(id);
         }
+        let builtin = self.opts.qualified_temp_functions && name.names_builtin();
         Ok(Function {
             name,
             quantifier,
@@ -1632,6 +1634,7 @@ impl Parser<'_> {
             null_treatment,
             over,
             dynamic_name: None,
+            builtin,
             span: self.span_from(start),
         })
     }

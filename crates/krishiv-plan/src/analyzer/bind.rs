@@ -957,7 +957,10 @@ fn lower_sql_guarded(
 }
 
 /// Where name `parts` live: the catalog and the identity to load.
-fn locate(ctx: &AnalysisContext, parts: &[String]) -> Option<(Arc<dyn Catalog>, TableIdent)> {
+pub(super) fn locate(
+    ctx: &AnalysisContext,
+    parts: &[String],
+) -> Option<(Arc<dyn Catalog>, TableIdent)> {
     let (last, init) = parts.split_last()?;
     let named = (parts.len() > 1)
         .then(|| ctx.catalogs.catalog(&parts[0]))
