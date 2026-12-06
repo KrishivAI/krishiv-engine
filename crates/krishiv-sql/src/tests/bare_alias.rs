@@ -242,6 +242,10 @@ fn from_is_a_column_after_a_logical_operator_where_that_reading_parses() {
         ("SELECT a and FROM t from WHERE true", "t", Some("WHERE")),
         ("SELECT a or FROM t from WHERE true", "t", Some("WHERE")),
         ("SELECT a like FROM t from WHERE true", "t", Some("WHERE")),
+        // `REGEXP` is `RLIKE`.
+        ("SELECT 1 rlike FROM t", "t", None),
+        ("SELECT 1 regexp FROM t", "t", None),
+        ("SELECT a regexp FROM t from WHERE true", "t", Some("WHERE")),
         // The operator reading cannot finish: `and` is the alias, `FROM t` the clause.
         ("SELECT a and FROM t where LIMIT 1", "and", Some("t")),
     ] {

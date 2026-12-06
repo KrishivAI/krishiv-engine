@@ -285,14 +285,14 @@ impl Parser<'_> {
             })
     }
 
-    /// Whether the token before is `AND`, `OR` or a `LIKE` word.
+    /// Whether the token before is `AND`, `OR` or a `LIKE` word (`REGEXP` is `RLIKE`'s other spelling).
     fn logical_operator_before(&self) -> bool {
         self.pos
             .checked_sub(1)
             .and_then(|i| self.toks.get(i))
             .is_some_and(|t| {
                 t.kind == TokenKind::Word
-                    && ["AND", "OR", "LIKE", "RLIKE", "ILIKE"]
+                    && ["AND", "OR", "LIKE", "RLIKE", "REGEXP", "ILIKE"]
                         .iter()
                         .any(|w| crate::keywords::is_kw(t.span.text(self.src), w))
             })

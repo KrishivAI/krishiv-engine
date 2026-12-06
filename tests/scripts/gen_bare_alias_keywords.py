@@ -64,7 +64,7 @@ PAIR_CONTEXTS = {
 PAIR_KEYWORDS = [
     "and", "as", "between", "case", "end", "from", "group", "having", "in", "is", "join", "like",
     "limit", "not", "offset", "on", "or", "order", "select", "tablesample", "union", "when",
-    "where", "window",
+    "where", "window", "rlike", "regexp",
 ]  # fmt: skip
 
 # The parsed plan's relation and alias (`rel=<table|none> alias=<alias|none>`), over a plain table
@@ -100,7 +100,8 @@ def plan_signature(spark: SparkSession, sql: str) -> str:
 
 
 def plan_results(spark: SparkSession, keywords: list[str]) -> dict[str, dict[str, str]]:
-    """`plan_signature` for every keyword and keyword pair. `JOIN` is left out: the statement then
+    """`plan_signature` for every keyword and keyword pair (the signature reads the first `SubqueryAlias`
+    of the plan: a context with a subquery or a CTE would compare the wrong alias). `JOIN` is left out: the statement then
     has two relations, and the signature reads the first alias of the plan, not the first relation's."""
     plans: dict[str, dict[str, str]] = {c: {} for c in [*PLAN_CONTEXTS, *PLAN_PAIR_CONTEXTS]}
     for kw in keywords:

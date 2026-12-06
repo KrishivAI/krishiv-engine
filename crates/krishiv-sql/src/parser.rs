@@ -772,7 +772,8 @@ fn alias_refine<'a, R: TopRule>(
     }
 }
 
-/// The most parses [`run`] spends on alias retries: a statement that needs more than about 15 keywords read as aliases (`1 and, 2 or, ...`) is rejected, where Spark parses it.
+/// The most parses [`run`] spends on alias retries: a statement that needs more than about 15
+/// keywords read as aliases (`1 and, 2 or, ...`) is rejected, where Spark parses it.
 const MAX_ALIAS_RETRIES: usize = 16;
 
 /// The keywords worth an alias retry after a parse that read up to token `far` failed, nearest
