@@ -199,3 +199,35 @@ fn two_keywords_in_one_statement_agree_with_spark() {
         diffs.join("\n")
     );
 }
+
+/// A `::` complex type that is retried as a bare type does not hide the alias retries after it
+/// (Spark 4.2.0 `parsePlan` + `spark.sql(..).columns`, review of 96ce00ba5): the column is `a`
+/// or `from`, and a failure keeps Spark's message, with no recovery hint.
+#[test]
+fn a_cast_before_a_keyword_alias_still_retries_the_alias() {
+    for ty in ["array<int>", "map<int,int>", "struct<a:int>"] {
+        for (sql, column) in [
+            (format!("SELECT a::{ty} FROM t where LIMIT 1"), "a"),
+            (format!("SELECT a::{ty} from FROM t where LIMIT 1"), "from"),
+        ] {
+            let q = parse_query(&sql, &ParserOptions::default())
+                .unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+            let item = &first_select(&q.body).projection[0];
+            let name = match &item.alias {
+                Some(Alias::Name(a)) => a.value.as_str(),
+                None => "a",
+                Some(other) => panic!("{sql}: {other:?}"),
+            };
+            assert_eq!(name, column, "{sql}");
+        }
+        let sql = format!("SELECT a::{ty} and)");
+        let e = parse_query(&sql, &ParserOptions::default())
+            .unwrap_err()
+            .error
+            .to_string();
+        assert!(
+            e.contains("near ')'") && !e.contains("extra input"),
+            "{sql}: {e}"
+        );
+    }
+}

@@ -621,7 +621,7 @@ fn run<R: TopRule>(src: &str, toks: Vec<Token>, opts: ParserOptions) -> Result<R
                     .finish(out)
                     .and_then(|out| checked::<R>(out, src, opts, deep));
             }
-            Err(Fail::Syntax) if retry.far >= p.far => {
+            Err(Fail::Syntax) if retry.far > p.far => {
                 return Err(retry.error_with_recovery::<R>(opts).into());
             }
             Err(_) => {}
