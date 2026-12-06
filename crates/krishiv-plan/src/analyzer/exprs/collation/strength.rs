@@ -298,7 +298,7 @@ fn is_contextless_map(e: &Expr) -> bool {
 
 /// Whether an array or struct constructor, itself or read by fields and elements, holds a map
 /// with no collation context.
-fn holds_contextless_map(e: &Expr) -> bool {
+pub(super) fn holds_contextless_map(e: &Expr) -> bool {
     holds_contextless_map_in(e, &mut std::collections::HashSet::new())
 }
 

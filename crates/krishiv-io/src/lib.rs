@@ -67,6 +67,8 @@ pub use format::{
     MetadataNeeds, PushReadAt, ReadAt, ScanUnit, ScanUnitMetrics, Splittable, Step, UnitPlan,
     WrittenFile,
 };
+#[cfg(target_os = "linux")]
+pub use io::anchored_dir::AnchoredDir;
 #[cfg(unix)]
 pub use io::beneath::{AnchorError, BeneathStore};
 pub use io::local_dirs::LocalDirsAsMissing;

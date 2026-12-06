@@ -106,3 +106,23 @@ fn collation_and_typeof_end_the_propagation() {
         );
     }
 }
+
+/// `array(prev, prev)` sixty levels deep is one node per level to a DAG walk and 2^60 paths to a
+/// tree walk: the visited set of the contextless-map walk keeps it linear.
+#[test]
+fn a_shared_array_dag_is_walked_once_per_node() {
+    let mut e = leaf(Collation::UTF8_LCASE);
+    for _ in 0..60 {
+        let call = crate::FunctionCall {
+            name: "array".to_owned(),
+            qualifier: Vec::new(),
+            args: vec![Arc::clone(&e), Arc::clone(&e)],
+            arg_names: Vec::new(),
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+        };
+        e = Arc::new(Expr::new(ExprNode::Function(call)));
+    }
+    assert!(!strength::holds_contextless_map(&e));
+}

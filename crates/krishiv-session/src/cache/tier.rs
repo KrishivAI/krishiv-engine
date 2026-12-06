@@ -94,7 +94,17 @@ pub(crate) struct CacheDisk {
     pub(crate) executor: Arc<dyn Executor>,
     pub(crate) spill: Arc<Mutex<Option<SpillManager>>>,
     pub(crate) config: SpillConfig,
+    /// The directory `config.dir` names through its descriptor (a checkpoint's): kept open until the
+    /// write ends, even if its future is dropped, since a closed descriptor number may be reused.
+    pub(crate) held: Held,
 }
+
+/// What keeps a descriptor-named spill directory open.
+#[cfg(target_os = "linux")]
+pub(crate) type Held = Option<Arc<krishiv_io::AnchoredDir>>;
+/// What keeps a descriptor-named spill directory open (only Linux names one).
+#[cfg(not(target_os = "linux"))]
+pub(crate) type Held = Option<Arc<()>>;
 
 impl CacheDisk {
     /// Writes `batches` (of `schema`) to a spill file in a new scope of its
@@ -108,6 +118,7 @@ impl CacheDisk {
     ) -> Result<SpillFile, KrishivError> {
         let spill = Arc::clone(&self.spill);
         let config = self.config.clone();
+        let held = self.held.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.executor
             .spawn_blocking(Box::new(move || {
@@ -128,6 +139,9 @@ impl CacheDisk {
                     }
                     Ok(writer.finish()?)
                 })();
+                // The manager (and its session directory) goes before the descriptor that names it.
+                drop(spill);
+                drop(held);
                 drop(tx.send(written));
             }))
             .await?;

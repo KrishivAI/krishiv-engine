@@ -22,6 +22,7 @@ use krishiv_types::batch::Batch;
 use super::{DataFrame, StorageLevel};
 use crate::cache::{CacheDisk, batch_bytes};
 use crate::session::Session;
+use crate::table_commands::CheckedDir;
 
 /// The table name of the leaf that stands for a lazy checkpoint until its rows are taken; it is
 /// replaced before any analysis, so it is never looked up. It starts with the reserved cache prefix: no
@@ -67,6 +68,8 @@ impl Drop for Materializing<'_> {
 struct CheckpointFile {
     _file: SpillFile,
     _spill: Arc<Mutex<Option<SpillManager>>>,
+    /// Last: the spill directory is named through this descriptor until the files are gone.
+    _anchor: crate::cache::Held,
 }
 
 impl LazyCheckpoint {
@@ -159,7 +162,7 @@ impl DataFrame {
     async fn checkpoint_to(
         &self,
         eager: bool,
-        dir: Option<PathBuf>,
+        dir: Option<CheckedDir>,
         written: Option<PathBuf>,
     ) -> Result<DataFrame, KrishivError> {
         if let Some(error) = &self.invalid {
@@ -204,7 +207,7 @@ impl DataFrame {
     }
 
     /// Runs this frame and holds its rows: the frame a checkpoint returns.
-    async fn take_snapshot(&self, dir: Option<PathBuf>) -> Result<DataFrame, KrishivError> {
+    async fn take_snapshot(&self, dir: Option<CheckedDir>) -> Result<DataFrame, KrishivError> {
         let schema = self.schema().await?;
         let batches: Vec<RecordBatch> = self.collect().await?;
         // The analysed schema can name a type (`Utf8View`) the result batches carry as another
@@ -233,11 +236,11 @@ impl DataFrame {
                 // Once more right before the write: the directory still resolves to the one the
                 // policy allowed.
                 self.session.recheck_checkpoint_dir(&dir)?;
-                Some(write_file(&self.session, dir, &schema, &batches).await?)
+                Some(write_file(&self.session, &dir, &schema, &batches).await?)
             }
             None => None,
         };
-        let disk_bytes = file.as_ref().map_or(0, |(f, _)| f.bytes());
+        let disk_bytes = file.as_ref().map_or(0, |(f, _, _)| f.bytes());
         let mut frame = self.session.script_result(schema, batches).await?;
         frame.keep.push(Arc::new(
             state
@@ -245,10 +248,11 @@ impl DataFrame {
                 .checkpoints
                 .add(u64::try_from(memory_bytes).unwrap_or(u64::MAX), disk_bytes),
         ));
-        if let Some((file, spill)) = file {
+        if let Some((file, spill, anchor)) = file {
             frame.keep.push(Arc::new(CheckpointFile {
                 _file: file,
                 _spill: spill,
+                _anchor: anchor,
             }));
         }
         Ok(frame)
@@ -287,32 +291,27 @@ impl DataFrame {
 
 impl Session {
     /// Refuses (42501, as a policy denial) a checkpoint directory that no longer resolves to
-    /// `allowed`, the canonical path the policy was asked about.
-    fn recheck_checkpoint_dir(&self, allowed: &Path) -> Result<(), KrishivError> {
-        let now =
-            crate::access::canonical_dir(self, allowed, Privilege::Modify, StatementClass::Write)?;
-        if krishiv_exec::files::native_path(&now.at.display) == allowed {
-            Ok(())
-        } else {
-            Err(crate::access::unresolved(
-                self,
-                StatementClass::Write,
-                &now.shown,
-                Privilege::Modify,
-            ))
-        }
+    /// `allowed.path`, the canonical path the policy was asked about. The denial names
+    /// `allowed.shown`, the text the ask was made with, never the directory a link leads to.
+    fn recheck_checkpoint_dir(&self, allowed: &CheckedDir) -> Result<(), KrishivError> {
+        let at = crate::access::lexical_dir(&allowed.path)
+            .inspect_err(|e| crate::access::log_denial(self, StatementClass::Write, e))?;
+        let checked = crate::access::Checked {
+            at,
+            shown: allowed.shown.clone(),
+        };
+        crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)
     }
 
     /// Asks the policy about writing checkpoint files under `dir`: the canonical directory it was
     /// asked about, the one to write to.
-    async fn authorize_checkpoint_dir(&self, dir: &Path) -> Result<PathBuf, KrishivError> {
+    async fn authorize_checkpoint_dir(&self, dir: &Path) -> Result<CheckedDir, KrishivError> {
         self.authorize_path(
             dir,
             &[Privilege::Modify, Privilege::Create],
             StatementClass::Write,
         )
         .await
-        .map(|checked| checked.path)
     }
 }
 
@@ -331,10 +330,36 @@ impl Drop for Unregister {
 /// Writes `batches` to a spill-format file in a directory of its own under `dir`.
 async fn write_file(
     session: &Session,
-    dir: PathBuf,
+    dir: &CheckedDir,
     schema: &SchemaRef,
     batches: &[RecordBatch],
-) -> Result<(SpillFile, Arc<Mutex<Option<SpillManager>>>), KrishivError> {
+) -> Result<
+    (
+        SpillFile,
+        Arc<Mutex<Option<SpillManager>>>,
+        crate::cache::Held,
+    ),
+    KrishivError,
+> {
+    // The directory is opened once, link by link, and the files are made through that descriptor:
+    // a link put at the path after the check leads nowhere (Linux; elsewhere the re-check before
+    // the write is all there is).
+    #[cfg(target_os = "linux")]
+    let (dir, held): (PathBuf, crate::cache::Held) = match krishiv_io::AnchoredDir::open(&dir.path)
+    {
+        Ok(anchored) => (anchored.path(), Some(Arc::new(anchored))),
+        Err(krishiv_io::AnchorError::Swapped(_)) => {
+            return Err(crate::access::unresolved(
+                session,
+                StatementClass::Write,
+                &dir.shown,
+                Privilege::Modify,
+            ));
+        }
+        Err(e) => return Err(crate::session::internal(e.to_string())),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (dir, held): (PathBuf, crate::cache::Held) = (dir.path.clone(), None);
     let state = &session.state;
     let canonical = crate::carrier::canonical_schema(Arc::clone(schema));
     let batches = batches
@@ -357,6 +382,7 @@ async fn write_file(
             dir,
             ..SpillConfig::from_config(&state.runtime.config)
         },
+        held: held.clone(),
     };
     let consumer = state.memory.register("checkpoint", None);
     // Unregisters on every exit path, a dropped (cancelled) future included.
@@ -368,5 +394,5 @@ async fn write_file(
     let file = disk.write(canonical, batches, scratch).await;
     // Poisoned or not, the manager stays with the file.
     drop(spill.lock().unwrap_or_else(PoisonError::into_inner));
-    Ok((file?, spill))
+    Ok((file?, spill, held))
 }
