@@ -529,7 +529,7 @@ const SHARED_TEST_INPUTS: &[(&str, Option<&str>)] = &[
 /// crate's own change. Such a path is one `precheck` calls workspace-wide (the root manifest and
 /// lock file, toolchain and lint configuration, `.cargo/`, `proto/`), a gate file, or any path
 /// that is neither coverage-neutral nor inside a package directory (`.config/nextest.toml`,
-/// `tests/` goldens, `fuzz/`, `ui/`). A [`SHARED_TEST_INPUTS`] path adds the package whose tests
+/// `tests/` goldens, `fuzz/`, `ui/`). A `SHARED_TEST_INPUTS` path adds the package whose tests
 /// read it, or the whole workspace. A pull request with only coverage-neutral paths is
 /// [`CoverageScope::None`].
 #[must_use]
