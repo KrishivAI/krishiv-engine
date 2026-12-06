@@ -87,7 +87,9 @@ Paths are relative to this crate.
   flag is part of `SessionOwner`, so a cookie or prepared handle made with it is unknown to the same caller without it
   (and the reverse); read statements and prepared reads run; every statement that is not a `READ` (as a statement, an
   update or a prepared statement or update), reads by path and `SetSessionOptions` are refused with
-  `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, and each refusal leaves one `krishiv::audit` record (`tests/service/read_only.rs`)
+  `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` (`tests/service/read_only.rs`); each refusal leaves one `krishiv::audit` record
+  (the session's and Connect's shared refusal, `Session::refuse_read_only`: krishiv-session `tests/access_audit.rs`,
+  krishiv-connect-server `tests/read_only.rs` `each_connect_read_only_refusal_leaves_one_audit_record`)
 - `tests/service.rs` end to end over a Connect listener with token auth (round trip, cookie and cookie-less sessions,
   commands once, re-fetch clock, owner binding, cancel, limits, auth)
 - `src/session_options.rs` Flight's session options (design §3.2; Flight.proto messages declared here with prost,

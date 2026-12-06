@@ -748,6 +748,9 @@ impl crate::Session {
     /// version, which plans name the UDF by. The callable itself stays with
     /// the runtime set by [`set_python_udf_runtime`](Self::set_python_udf_runtime),
     /// keyed by name and version.
+    ///
+    /// It has no error to give, so it does not refuse in a read-only session (ON-E1): the transports
+    /// refuse client code before it is reached (Spark Connect's `register_function` and inline UDFs).
     pub fn register_python_udf(&self, def: PythonUdfDef) -> PythonUdfEntry {
         self.state.python_udfs.register(def)
     }

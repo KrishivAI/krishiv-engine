@@ -919,6 +919,12 @@ impl Session {
     /// ```
     #[must_use = "whether the view existed"]
     pub fn drop_temp_view(&self, name: &str) -> bool {
+        // ON-E1: a read-only session drops nothing. There is no error to give, so the refusal is
+        // audited and the answer is `false` (servers refuse the call before it reaches here).
+        if self.state.read_only {
+            let _refused = self.refuse_read_only(krishiv_sql::StatementClass::Ddl);
+            return false;
+        }
         if is_global_key(name) {
             return false;
         }

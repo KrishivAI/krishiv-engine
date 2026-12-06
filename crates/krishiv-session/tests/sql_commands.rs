@@ -1407,6 +1407,23 @@ fn a_read_only_child_session_only_reads() {
     assert_eq!(s.conf().get(key), before);
     // No UDF registers: user code cannot reach a read-only session's analysis.
     assert_eq!(class(s.register_udf(One)).name(), refused);
+    // Nor a temporary table: the session's own registrations are refused as its temporary views are.
+    let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "a",
+        arrow_schema::DataType::Int32,
+        false,
+    )]));
+    assert_eq!(
+        class(s.register_batches("mem", std::sync::Arc::clone(&schema), Vec::new())).name(),
+        refused
+    );
+    let source: krishiv_session::BatchSource = std::sync::Arc::new(|| Ok(Vec::new()));
+    assert_eq!(
+        class(s.register_batch_source("src", "test", schema, source)).name(),
+        refused
+    );
+    let names = s.temp_table_names();
+    assert!(!names.iter().any(|n| n == "mem" || n == "src"), "{names:?}");
     assert!(block_on(s.sql("SELECT one()")).is_err());
 }
 

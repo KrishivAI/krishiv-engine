@@ -727,13 +727,17 @@ impl Session {
     /// refuses); `KRISHIV_RESERVED_TEMP_VIEW_NAME` when `name` starts with
     /// the reserved snapshot prefix `` `__krishiv_snapshot_` `` or the cache
     /// prefix `` `__krishiv_cache_` `` (in any letter case), which queries
-    /// cannot spell either.
+    /// cannot spell either. `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session (ON-E1),
+    /// as a temporary view is refused there.
     pub fn register_batches(
         &self,
         name: &str,
         schema: SchemaRef,
         batches: Vec<RecordBatch>,
     ) -> Result<(), KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         if is_reserved_view_name(name) {
             return Err(reserved_temp_view_name(name));
         }

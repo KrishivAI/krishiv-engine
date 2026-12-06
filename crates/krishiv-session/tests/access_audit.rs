@@ -284,4 +284,107 @@ fn each_read_only_refusal_leaves_one_audit_record() {
         "DDL",
         block_on(s.catalog().drop_global_temp_view("g")).err(),
     );
+    check(
+        "authorize_set_key",
+        "SESSION",
+        block_on(s.authorize_set_key("a")).err(),
+    );
+    check("register_udf", "SESSION", s.register_udf(One).err());
+    check("register_udaf", "SESSION", s.register_udaf(Count).err());
+    check(
+        "register_python_udtf",
+        "SESSION",
+        s.register_python_udtf(krishiv_session::PythonUdtfDef {
+            name: "t".to_owned(),
+            eval_type: krishiv_plan::PythonEvalType::TableUdf,
+            return_type: None,
+            deterministic: false,
+        })
+        .err(),
+    );
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    check(
+        "register_batches",
+        "SESSION",
+        s.register_batches("mem", Arc::clone(&schema), Vec::new())
+            .err(),
+    );
+    let source: krishiv_session::BatchSource = Arc::new(|| Ok(Vec::new()));
+    check(
+        "register_batch_source",
+        "SESSION",
+        s.register_batch_source("src", "test", schema, source).err(),
+    );
+    // A temporary view's drop has no error to give: it answers `false`, audited.
+    assert!(!s.drop_temp_view("v"));
+    let records = take();
+    assert_eq!(records.len(), 1, "drop_temp_view: {records:?}");
+    assert!(records[0].contains("provider=read_only"), "{records:?}");
+}
+
+/// A scalar UDF the read-only session must refuse to register.
+#[derive(Debug)]
+struct One;
+
+impl krishiv_session::ScalarUdf for One {
+    fn name(&self) -> &str {
+        "one"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn signature(&self) -> &krishiv_session::Signature {
+        static SIG: std::sync::OnceLock<krishiv_session::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| krishiv_session::Signature::Exact(Vec::new()))
+    }
+    fn return_field(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<krishiv_session::ReturnField, krishiv_session::UdfError> {
+        Err(krishiv_session::UdfError::new("never called"))
+    }
+    fn invoke(
+        &self,
+        _: &[krishiv_session::UdfArg<'_>],
+        _: usize,
+        _: &krishiv_session::InvokeContext,
+    ) -> Result<arrow_array::ArrayRef, krishiv_session::UdfError> {
+        Err(krishiv_session::UdfError::new("never called"))
+    }
+}
+
+/// An aggregate UDF the read-only session must refuse to register (never run).
+#[derive(Debug)]
+struct Count;
+
+impl krishiv_session::AggregateUdf for Count {
+    fn name(&self) -> &str {
+        "count_udaf"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn signature(&self) -> &krishiv_session::Signature {
+        static SIG: std::sync::OnceLock<krishiv_session::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| krishiv_session::Signature::Exact(Vec::new()))
+    }
+    fn return_field(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<krishiv_session::ReturnField, krishiv_session::UdfError> {
+        Err(krishiv_session::UdfError::new("never called"))
+    }
+    fn state_fields(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<Vec<krishiv_session::StateField>, krishiv_session::UdfError> {
+        Err(krishiv_session::UdfError::new("never called"))
+    }
+    fn accumulator(
+        &self,
+        _: &[krishiv_session::ArgField],
+        _: &krishiv_session::InvokeContext,
+    ) -> Result<Box<dyn krishiv_session::GroupsAccumulator>, krishiv_session::UdfError> {
+        Err(krishiv_session::UdfError::new("never called"))
+    }
 }

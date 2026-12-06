@@ -55,6 +55,11 @@ fn secret(dir: &Path, token: &str) -> String {
 /// A server with one admin token (`dana`), sessions from `role_sessions`, local paths confined
 /// to `<dir>/data`.
 async fn start() -> Running {
+    start_with(None).await
+}
+
+/// [`start`] with the persisted-function catalog `store`, if any.
+async fn start_with(store: Option<Arc<dyn krishiv_connect_server::FunctionStore>>) -> Running {
     let dir = tempfile::tempdir().expect("tempdir");
     let a = secret(dir.path(), ADMIN);
     let auth = AuthConfig::from_settings([
@@ -74,7 +79,11 @@ async fn start() -> Running {
     let denials = Arc::new(krishiv_session::auth::DeniedCounts::new());
     let factory =
         role_sessions(Session::new().expect("session"), &config, denials).expect("factory");
-    let manager = Arc::new(SessionManager::new(factory, SessionLimits::default()));
+    let mut manager = SessionManager::new(factory, SessionLimits::default());
+    if let Some(store) = store {
+        manager = manager.with_function_store(store);
+    }
+    let manager = Arc::new(manager);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let server = ConnectServer::new(manager, ConnectServerConfig::default())
@@ -901,4 +910,182 @@ async fn a_catalog_drop_of_a_view_is_refused() {
     ] {
         refused(execute(&run, catalog(kind), Some("true")).await, what);
     }
+}
+
+/// The `krishiv::audit` records written in this test process, as `field=value` lines. nextest runs
+/// each test in a process of its own, so the global subscriber sees only its test's records.
+static AUDIT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+struct AuditCapture;
+
+struct AuditFields(String);
+
+impl tracing::field::Visit for AuditFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={value:?} ", field.name());
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={value} ", field.name());
+    }
+}
+
+impl tracing::Subscriber for AuditCapture {
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+        m.target() == "krishiv::audit"
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() == "krishiv::audit" {
+            let mut f = AuditFields(String::new());
+            event.record(&mut f);
+            AUDIT.lock().expect("records").push(f.0);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The audit records written since the last call.
+fn audit_records() -> Vec<String> {
+    std::mem::take(&mut *AUDIT.lock().expect("records"))
+}
+
+/// Asserts `records` is one read-only refusal of `class` (provider `read_only`).
+fn one_read_only_record(records: &[String], class: &str, what: &str) {
+    assert_eq!(records.len(), 1, "{what}: {records:?}");
+    let r = &records[0];
+    assert!(r.contains("principal=dana "), "{what}: {r}");
+    assert!(
+        r.contains(&format!("statement_class={class} ")),
+        "{what}: {r}"
+    );
+    assert!(
+        r.contains(&format!("error_class={REFUSED} ")),
+        "{what}: {r}"
+    );
+    assert!(r.contains("provider=read_only "), "{what}: {r}");
+}
+
+/// Each refusal Connect makes for a read-only session leaves exactly one `krishiv::audit` record
+/// (provider `read_only`): a write command, a side effect, client code, a `Config` set and a catalog
+/// drop. A read leaves none (Fable review of 5024b9d68, finding 2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_connect_read_only_refusal_leaves_one_audit_record() {
+    let _ = tracing::subscriber::set_global_default(AuditCapture);
+    let run = start().await;
+    execute(&run, sql_command("SELECT 1"), Some("true"))
+        .await
+        .expect("a read");
+    assert_eq!(audit_records(), Vec::<String>::new(), "a read");
+
+    refused(
+        execute(&run, sql_command("CREATE TABLE t (x INT)"), Some("true")).await,
+        "CREATE TABLE",
+    );
+    one_read_only_record(&audit_records(), "DDL", "CREATE TABLE");
+
+    let cache = pb::catalog::CatType::CacheTable(pb::CacheTable {
+        table_name: "t".to_owned(),
+        storage_level: None,
+    });
+    refused(
+        execute(&run, catalog(cache), Some("true")).await,
+        "cacheTable",
+    );
+    one_read_only_record(&audit_records(), "SESSION", "cacheTable");
+
+    let register = CommandType::RegisterFunction(Box::new(pb::CommonInlineUserDefinedFunction {
+        function_name: "f".to_owned(),
+        ..Default::default()
+    }));
+    refused(
+        execute(&run, command(register), Some("true")).await,
+        "register_function",
+    );
+    one_read_only_record(&audit_records(), "SESSION", "register_function");
+
+    let status = config(&run, set_key(), Some("true"))
+        .await
+        .expect_err("a config set");
+    assert_eq!(error_class(&status), REFUSED);
+    one_read_only_record(&audit_records(), "SESSION", "Config set");
+
+    let drop = pb::catalog::CatType::DropTempView(pb::DropTempView {
+        view_name: "v".to_owned(),
+    });
+    refused(
+        execute(&run, catalog(drop), Some("true")).await,
+        "dropTempView",
+    );
+    one_read_only_record(&audit_records(), "DDL", "dropTempView");
+}
+
+/// A persisted-function catalog that lists nothing and counts its listings.
+#[derive(Debug, Default)]
+struct CountingStore {
+    lists: std::sync::atomic::AtomicUsize,
+}
+
+impl krishiv_connect_server::FunctionStore for CountingStore {
+    fn list(
+        &self,
+        _: Option<&str>,
+    ) -> Result<Vec<krishiv_connect::translate::PythonUdf>, krishiv_common::error::KrishivError>
+    {
+        self.lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Vec::new())
+    }
+    fn put(
+        &self,
+        _: Option<&str>,
+        _: &str,
+        _: &krishiv_connect::translate::PythonUdf,
+        _: bool,
+    ) -> Result<krishiv_connect_server::StoreChange, krishiv_common::error::KrishivError> {
+        Ok(krishiv_connect_server::StoreChange::Done)
+    }
+    fn owner(
+        &self,
+        _: Option<&str>,
+        _: &str,
+    ) -> Result<Option<String>, krishiv_common::error::KrishivError> {
+        Ok(None)
+    }
+    fn remove(
+        &self,
+        _: Option<&str>,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<krishiv_connect_server::StoreChange, krishiv_common::error::KrishivError> {
+        Ok(krishiv_connect_server::StoreChange::Done)
+    }
+}
+
+/// On a server with a persisted-function catalog, a read-only session's first request loads no
+/// function and asks no client-code check, so a read writes no audit refusal (Fable review of
+/// 5024b9d68, finding 1). A writable session of the same caller still loads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_session_loads_no_persisted_functions_and_audits_no_probe() {
+    let _ = tracing::subscriber::set_global_default(AuditCapture);
+    let store = Arc::new(CountingStore::default());
+    let run = start_with(Some(Arc::<CountingStore>::clone(&store))).await;
+    execute(&run, sql_root("SELECT 1"), Some("true"))
+        .await
+        .expect("a read");
+    let analyzed = execute(&run, sql_root("SELECT 2"), Some("true")).await;
+    assert!(analyzed.is_ok(), "{analyzed:?}");
+    assert_eq!(audit_records(), Vec::<String>::new());
+    assert_eq!(store.lists.load(std::sync::atomic::Ordering::SeqCst), 0);
+    execute_in(&run, WRITABLE, sql_root("SELECT 1"), None)
+        .await
+        .expect("a writable read");
+    assert_eq!(store.lists.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
