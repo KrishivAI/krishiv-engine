@@ -277,7 +277,7 @@ impl Resolver<'_> {
                 // named by its qualifier (`default.f`, `spark_catalog.default.f`).
                 if !f.qualifier.is_empty()
                     && !super::super::bind::is_session_qualifier(&f.qualifier)
-                    && !super::super::bind::is_builtin_qualifier(&f.qualifier)
+                    && !super::super::bind::is_builtin_qualifier(&f.qualifier, self.ctx.profile)
                 {
                     let mut named = f.qualifier.clone();
                     named.push(f.name.clone());
@@ -288,7 +288,8 @@ impl Resolver<'_> {
                     }
                 }
                 super::super::bind::check_function_namespace(self.ctx, f, e.origin)?;
-                let (parts, builtin) = qualified_parts(f, &self.b.search_path, e.origin)?;
+                let (parts, builtin) =
+                    qualified_parts(f, self.ctx.profile, &self.b.search_path, e.origin)?;
                 let session_qualified = super::super::bind::is_session_qualifier(&f.qualifier);
                 let lookup_name = builtin.as_deref().unwrap_or(&f.name);
                 // A SQL-bodied function of the session: the call is replaced by

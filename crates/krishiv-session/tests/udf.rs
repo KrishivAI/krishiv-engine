@@ -2144,3 +2144,95 @@ fn a_builtin_qualified_call_does_not_reach_a_temporary_sql_function() {
         "{e}"
     );
 }
+
+/// What one statement gives on `profile`: its rows as text, or the error class with its
+/// parameters.
+fn outcome_on(profile: krishiv_plan::analyzer::SparkProfile, sql: &str) -> String {
+    let s = Session::builder().profile(profile).build().unwrap();
+    block_on(async {
+        s.sql("CREATE TEMPORARY VIEW t AS SELECT 1 AS n")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        match s.sql(sql).await {
+            Ok(df) => match df.collect().await {
+                Ok(b) => format!(
+                    "rows {}",
+                    b.iter().map(RecordBatch::num_rows).sum::<usize>()
+                ),
+                Err(e) => format!("{} {:?}", e.error_class().name(), e.message_parameters()),
+            },
+            Err(e) => format!("{} {:?}", e.error_class().name(), e.message_parameters()),
+        }
+    })
+}
+
+/// `builtin.` and `system.builtin.` are Spark 4.2's qualifiers (Spark 3.5.7, 4.0.0, 4.1.0 and 4.2.0
+/// runs): before it `builtin` is a namespace like any other, so every such call is an unresolved
+/// routine named as written, and `system.builtin.f` a two-part namespace of the session catalog.
+#[test]
+fn builtin_qualifiers_are_spark_4_2_forms() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let path = "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]";
+    let unresolved = |name: &str| {
+        format!("UNRESOLVED_ROUTINE [(\"routineName\", \"{name}\"), (\"searchPath\", \"{path}\")]")
+    };
+    let cases = [
+        ("SELECT builtin.abs(-1)", "`builtin`.`abs`"),
+        ("SELECT BUILTIN.abs(-1)", "`BUILTIN`.`abs`"),
+        ("SELECT builtin.count(*) FROM t", "`builtin`.`count`"),
+        ("SELECT builtin.sum(n) FROM t", "`builtin`.`sum`"),
+        ("SELECT builtin.explode(array(1, 2))", "`builtin`.`explode`"),
+        (
+            "SELECT builtin.row_number() OVER (ORDER BY n) FROM t",
+            "`builtin`.`row_number`",
+        ),
+        (
+            "SELECT builtin.current_date() IS NOT NULL",
+            "`builtin`.`current_date`",
+        ),
+        (
+            "SELECT builtin.sum(n), explode(array(1)) FROM t",
+            "`builtin`.`sum`",
+        ),
+    ];
+    for profile in [SparkProfile::V3_5, SparkProfile::V4_0, SparkProfile::V4_1] {
+        for (sql, name) in cases {
+            assert_eq!(
+                outcome_on(profile, sql),
+                unresolved(name),
+                "{profile:?} {sql}"
+            );
+        }
+        for (sql, name) in [
+            ("SELECT system.builtin.abs(-1)", "`system`.`builtin`.`abs`"),
+            ("SELECT SYSTEM.BUILTIN.abs(-1)", "`SYSTEM`.`BUILTIN`.`abs`"),
+        ] {
+            assert_eq!(
+                outcome_on(profile, sql),
+                format!(
+                    "REQUIRES_SINGLE_PART_NAMESPACE [(\"sessionCatalog\", \"spark_catalog\"), (\"identifier\", \"{name}\")]"
+                ),
+                "{profile:?} {sql}"
+            );
+        }
+    }
+    for sql in [
+        "SELECT builtin.abs(-1)",
+        "SELECT BUILTIN.abs(-1)",
+        "SELECT system.builtin.abs(-1)",
+        "SELECT SYSTEM.BUILTIN.abs(-1)",
+        "SELECT builtin.count(*) FROM t",
+        "SELECT builtin.sum(n) FROM t",
+        "SELECT builtin.row_number() OVER (ORDER BY n) FROM t",
+        "SELECT builtin.current_date() IS NOT NULL",
+    ] {
+        assert_eq!(outcome_on(SparkProfile::V4_2, sql), "rows 1", "{sql}");
+    }
+    assert_eq!(
+        outcome_on(SparkProfile::V4_2, "SELECT builtin.nosuch(1)"),
+        unresolved("`builtin`.`nosuch`")
+    );
+}

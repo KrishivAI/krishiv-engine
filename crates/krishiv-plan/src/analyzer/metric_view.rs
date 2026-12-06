@@ -920,13 +920,14 @@ fn names_column(columns: &[&MetricColumn], name: &str, same: impl Fn(&str, &str)
 /// The measure `measure(m)` names (unresolved). Only the built-in reads a measure: a call
 /// qualified by anything but `builtin.` / `system.builtin.` is a catalog function of that name
 /// (Spark 4.2.1: `default.measure(m)` over a measure is `MISSING_AGGREGATION`, #941 review).
+/// Metric views exist from 4.2 on, where both qualifiers name the built-ins.
 fn measure_name(x: &Expr) -> Option<&str> {
     let ExprNode::Function(f) = &x.node else {
         return None;
     };
     if !f.name.eq_ignore_ascii_case(MEASURE)
         || f.args.len() != 1
-        || !(f.qualifier.is_empty() || super::bind::is_builtin_qualifier(&f.qualifier))
+        || !(f.qualifier.is_empty() || super::bind::names_builtin(&f.qualifier))
     {
         return None;
     }

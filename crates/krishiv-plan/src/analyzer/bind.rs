@@ -346,7 +346,7 @@ fn visit<'a>(
                         match node {
                             Node::Plan(q) => next.push((Node::Plan(q), Arc::clone(env))),
                             Node::Expr(e) => {
-                                if let Some(path) = descriptors::descriptor_path(e) {
+                                if let Some(path) = descriptors::descriptor_path(e, ctx.profile) {
                                     found.push(Found::Descriptor(path, e.origin));
                                 }
                                 walk::children(Node::Expr(e), &mut stack);
@@ -364,7 +364,7 @@ fn visit<'a>(
             if let ExprNode::Function(f) = &e.node {
                 check_function(ctx, f, e.origin)?;
             }
-            if let Some(path) = descriptors::descriptor_path(e) {
+            if let Some(path) = descriptors::descriptor_path(e, ctx.profile) {
                 found.push(Found::Descriptor(path, e.origin));
             }
             if let ExprNode::Subquery { plan, .. } = &e.node {
@@ -552,7 +552,7 @@ pub(super) fn sql_call(
     ctx: &AnalysisContext,
     f: &crate::FunctionCall,
 ) -> Option<Arc<super::SqlFunction>> {
-    if !is_registry_call(&f.name) || is_builtin_qualifier(&f.qualifier) {
+    if !is_registry_call(&f.name) || is_builtin_qualifier(&f.qualifier, ctx.profile) {
         return None;
     }
     let parts = if f.qualifier.is_empty() {
@@ -592,9 +592,17 @@ pub(super) fn check_function_namespace(
 ) -> Result<(), AnalysisError> {
     if f.qualifier.len() < 2
         || is_session_qualifier(&f.qualifier)
-        || is_builtin_qualifier(&f.qualifier)
+        || is_builtin_qualifier(&f.qualifier, ctx.profile)
     {
         return Ok(());
+    }
+    // Before 4.2 `system.builtin` names no catalog (Krishiv's own `system` catalog
+    // included): the name falls to the current catalog as a two-part namespace (Spark 3.5.7,
+    // 4.0.0 and 4.1.0 runs), as `system.builtin.f` of no built-in does from 4.2 on.
+    if names_builtin(&f.qualifier) {
+        let mut parts = f.qualifier.clone();
+        parts.push(f.name.clone());
+        return Err(builtin_miss(ctx, &parts, &search_path(ctx), origin));
     }
     let mut named = f.qualifier.clone();
     named.push(f.name.clone());
@@ -637,7 +645,7 @@ fn check_function(
     // its qualifier.
     if !f.qualifier.is_empty()
         && !is_session_qualifier(&f.qualifier)
-        && !is_builtin_qualifier(&f.qualifier)
+        && !is_builtin_qualifier(&f.qualifier, ctx.profile)
     {
         let mut named = f.qualifier.clone();
         named.push(f.name.clone());
@@ -649,7 +657,7 @@ fn check_function(
         }
     }
     check_function_namespace(ctx, f, origin)?;
-    let (parts, builtin) = qualified_parts(f, &search_path(ctx), origin)?;
+    let (parts, builtin) = qualified_parts(f, ctx.profile, &search_path(ctx), origin)?;
     // A session-qualified call resolves through the full parts (UDFs only).
     if is_session_qualifier(&f.qualifier) {
         let named = f.arg_names.iter().any(Option::is_some);
@@ -792,9 +800,20 @@ fn check_function(
 }
 
 /// Whether `qualifier` names the built-in catalog (`builtin` or
-/// `system.builtin`, case-insensitively): such a call reaches built-ins
-/// only.
-pub(crate) fn is_builtin_qualifier(qualifier: &[String]) -> bool {
+/// `system.builtin`, case-insensitively) under `profile`: such a call reaches
+/// built-ins only. The qualified forms are Spark 4.2's; before it (3.5.7,
+/// 4.0.0, 4.1.0 runs) `builtin` is a namespace like any other, so `builtin.abs`
+/// is an unresolved routine and `system.builtin.abs` a two-part namespace of
+/// the session catalog (`REQUIRES_SINGLE_PART_NAMESPACE`).
+pub(crate) fn is_builtin_qualifier(qualifier: &[String], profile: super::SparkProfile) -> bool {
+    profile >= super::SparkProfile::V4_2 && names_builtin(qualifier)
+}
+
+/// Whether `qualifier` is spelled `builtin` or `system.builtin`
+/// (case-insensitively), whatever the profile: for shape checks made where no
+/// profile is known, or only on 4.2+ constructs, whose call is resolved (and
+/// refused before 4.2) later.
+pub(crate) fn names_builtin(qualifier: &[String]) -> bool {
     matches!(qualifier, [q] if q.eq_ignore_ascii_case("builtin"))
         || matches!(qualifier, [s, b]
         if s.eq_ignore_ascii_case("system") && b.eq_ignore_ascii_case("builtin"))
@@ -847,6 +866,7 @@ pub(super) fn is_session_qualifier(qualifier: &[String]) -> bool {
 /// carries no builtin name; any other qualifier is `UNRESOLVED_ROUTINE`.
 pub(super) fn qualified_parts(
     f: &crate::FunctionCall,
+    profile: super::SparkProfile,
     search_path: &str,
     origin: Origin,
 ) -> Result<(Vec<String>, Option<String>), AnalysisError> {
@@ -858,7 +878,7 @@ pub(super) fn qualified_parts(
     if is_session_qualifier(&f.qualifier) {
         return Ok((parts, None));
     }
-    if !is_builtin_qualifier(&f.qualifier) {
+    if !is_builtin_qualifier(&f.qualifier, profile) {
         return Err(AnalysisError::new(
             UnresolvedRoutine {
                 routine_name: quoted(&parts),

@@ -56,7 +56,8 @@ fn generator_call(item: &Expr) -> Option<Call> {
 
 /// Whether `e` calls a built-in aggregate function outside a window. A call counts only when it
 /// is unqualified or qualified `builtin` / `system.builtin`, as the analyzer resolves it: `session.sum(x)` and
-/// `ns.sum(x)` are UDF calls. Each distinct node is visited once (expressions are DAGs).
+/// `ns.sum(x)` are UDF calls. Each distinct node is visited once (expressions are DAGs). The qualifier is
+/// read by its spelling: before Spark 4.2 a `builtin.sum(x)` call is refused when it resolves, whatever node holds it.
 fn has_aggregate(e: &Expr) -> bool {
     let mut seen: HashSet<*const Expr> = HashSet::new();
     let mut stack: Vec<&Expr> = vec![e];
@@ -65,7 +66,7 @@ fn has_aggregate(e: &Expr) -> bool {
             continue;
         }
         if let ExprNode::Function(call) = &e.node
-            && (call.qualifier.is_empty() || crate::analyzer::is_builtin_qualifier(&call.qualifier))
+            && (call.qualifier.is_empty() || crate::analyzer::names_builtin(&call.qualifier))
             && crate::analyzer::BuiltinFunctions::is_aggregate(&call.name)
         {
             return true;
