@@ -832,3 +832,108 @@ fn a_name_the_source_lost_reads_the_readers_session_variable_as_spark_does() {
     .unwrap();
     assert_eq!(longs(&b, 1), vec![10]);
 }
+
+#[derive(Debug)]
+struct PlusOne;
+
+impl krishiv_udf_sdk::ScalarUdf for PlusOne {
+    fn name(&self) -> &str {
+        "f"
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn signature(&self) -> &krishiv_udf_sdk::Signature {
+        static SIG: std::sync::OnceLock<krishiv_udf_sdk::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| {
+            krishiv_udf_sdk::Signature::Exact(vec![krishiv_udf_sdk::UdfInputType::Exact(
+                krishiv_types::DataType::Integer,
+            )])
+        })
+    }
+
+    fn return_field(
+        &self,
+        _: &[krishiv_udf_sdk::ArgField],
+    ) -> Result<krishiv_udf_sdk::ReturnField, krishiv_udf_sdk::UdfError> {
+        Ok(krishiv_udf_sdk::ReturnField {
+            data_type: krishiv_types::DataType::Integer,
+            nullable: true,
+        })
+    }
+
+    fn invoke(
+        &self,
+        args: &[krishiv_udf_sdk::UdfArg<'_>],
+        _rows: usize,
+        _: &krishiv_udf_sdk::InvokeContext,
+    ) -> Result<arrow_array::ArrayRef, krishiv_udf_sdk::UdfError> {
+        Ok(args[0].array())
+    }
+}
+
+fn py_def(name: &str) -> krishiv_session::PythonUdfDef {
+    krishiv_session::PythonUdfDef {
+        name: name.to_owned(),
+        eval_type: krishiv_plan::PythonEvalType::ArrowBatched,
+        return_type: krishiv_types::DataType::Long,
+        deterministic: true,
+        thread_safe: true,
+    }
+}
+
+fn metric_view(name: &str, measure: &str) -> String {
+    format!(
+        "CREATE VIEW {name} WITH METRICS LANGUAGE YAML AS $$\nversion: 0.1\nsource: src\n\
+         dimensions:\n  - name: region\n    expr: region\nmeasures:\n  - name: m\n    expr: {measure}\n$$"
+    )
+}
+
+#[test]
+fn a_subquery_in_a_lambda_or_a_window_spec_is_refused_at_read() {
+    let (s, _dir) = session();
+    run(&s, "CREATE TABLE other (m INT) USING parquet").unwrap();
+    for (name, measure) in [
+        (
+            "in_lambda",
+            "sum(n) + size(transform(array(1), x -> x + (SELECT max(m) FROM other)))",
+        ),
+        (
+            "in_window",
+            "sum(sum(n)) OVER (ORDER BY (SELECT max(m) FROM other))",
+        ),
+    ] {
+        run(&s, &metric_view(name, measure)).unwrap();
+        let e = run(&s, &format!("SELECT measure(m) FROM {name}")).unwrap_err();
+        assert_eq!(class(&e), "KRISHIV_UNSUPPORTED_FEATURE", "{name}: {e}");
+        assert!(e.to_string().contains("a subquery"), "{name}: {e}");
+    }
+}
+
+#[test]
+fn a_session_function_that_takes_a_stored_functions_name_is_refused_at_read() {
+    for shadow in ["temporary SQL", "Rust", "Python"] {
+        let (s, _dir) = session();
+        run(&s, "CREATE FUNCTION f(x INT) RETURNS INT RETURN x + 1").unwrap();
+        run(&s, &metric_view("mf", "sum(f(n))")).unwrap();
+        run(&s, "DROP FUNCTION f").unwrap();
+        match shadow {
+            "temporary SQL" => {
+                run(
+                    &s,
+                    "CREATE TEMPORARY FUNCTION f(x INT) RETURNS INT RETURN x + 1",
+                )
+                .unwrap();
+            }
+            "Rust" => s.register_udf(PlusOne).unwrap(),
+            _ => {
+                s.register_python_udf(py_def("f"));
+            }
+        }
+        let e = run(&s, "SELECT measure(m) FROM mf").unwrap_err();
+        assert_eq!(class(&e), "KRISHIV_UNSUPPORTED_FEATURE", "{shadow}: {e}");
+        assert!(e.to_string().contains("calling `f`"), "{shadow}: {e}");
+    }
+}
