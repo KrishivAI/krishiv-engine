@@ -476,6 +476,20 @@ pub(crate) mod tests {
         command
     }
 
+    /// A script that starts `holder` as a grandchild out of the shell's process group, prints `hi` only once
+    /// it has left (a fixed sleep lost that race on a loaded runner, and the group kill took it), and exits.
+    /// The returned directory holds the mark and must outlive the run.
+    fn with_escaped_grandchild(holder: &str) -> (tempfile::TempDir, Command) {
+        let dir = tempfile::tempdir().expect("dir");
+        // The inner shell runs after `setsid`, so its mark says it is out of the group.
+        let mut command = sh(&format!(
+            "/usr/bin/setsid /bin/sh -c ': > \"$LEFT\"; {holder}' & \
+             while [ ! -e \"$LEFT\" ]; do sleep 0.01; done; echo hi"
+        ));
+        command.env("LEFT", dir.path().join("left"));
+        (dir, command)
+    }
+
     /// Whether `pid` is gone (or a zombie no one has reaped yet), waiting up to 5 s for it.
     pub(crate) fn gone(pid: u32) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -603,12 +617,9 @@ pub(crate) mod tests {
         // Out of its group: the timeout still covers the reads.
         if Path::new("/usr/bin/setsid").is_file() {
             let started = Instant::now();
-            let err = run_with_timeout(
-                &mut sh("/usr/bin/setsid sleep 5 & sleep 0.2; echo hi"),
-                Duration::from_secs(1),
-                1024,
-            )
-            .expect_err("the pipe stays open");
+            let (_dir, mut command) = with_escaped_grandchild("exec sleep 5");
+            let err = run_with_timeout(&mut command, Duration::from_secs(1), 1024)
+                .expect_err("the pipe stays open");
             assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
             assert!(
                 started.elapsed() < Duration::from_secs(4),
@@ -626,12 +637,9 @@ pub(crate) mod tests {
             return;
         }
         let started = Instant::now();
-        let err = run_with_timeout(
-            &mut sh("/usr/bin/setsid sh -c 'sleep 0.5; exec yes' & sleep 0.2; echo hi"),
-            Duration::from_secs(20),
-            64 * 1024,
-        )
-        .expect_err("too much");
+        let (_dir, mut command) = with_escaped_grandchild("sleep 0.5; exec yes");
+        let err = run_with_timeout(&mut command, Duration::from_secs(20), 64 * 1024)
+            .expect_err("too much");
         assert!(err.to_string().contains("more than 65536 bytes"), "{err}");
         assert!(
             started.elapsed() < Duration::from_secs(10),

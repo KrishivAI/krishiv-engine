@@ -2,7 +2,7 @@
 description: "Krishiv: a Spark-compatible query engine, embedded."
 ---
 
-**Version:** 0.3.0
+**Version:** 0.3.1
 
 # Module `krishiv`
 

@@ -2,7 +2,7 @@
 description: "Krishiv sessions: Spark SQL and DataFrames over the engine."
 ---
 
-**Version:** 0.3.0
+**Version:** 0.3.1
 
 # Module `krishiv_session`
 
