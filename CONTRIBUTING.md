@@ -233,10 +233,13 @@ CI runs in three tiers, so a pull request gets its answer in about 20 minutes:
   Python quality) and the tests of the crates you changed plus every crate that depends on them
   (`cargo xtask coverage-scope --tests`), with diff coverage of the added lines. A change that can affect every
   crate (the root `Cargo.toml` or `Cargo.lock`, toolchain or lint configuration, `.cargo/`, protos, `.config/`,
-  shared test data, `ci.yml`, the TPC-H and TPC-DS queries under `bench/queries/`) runs the whole workspace, beside a
-  crate's own change too. A change under `crates/krishiv-kernels/`, `crates/krishiv-python/`,
-  `crates/krishiv-arrow-bridge/` or `crates/krishiv-common/` also runs the Miri jobs (path gates in `ci.yml`; no
-  other crate has a Miri job, so a pull request elsewhere gets no Miri run even if it changes `unsafe` code); a change to the Python package or bindings builds one smoke wheel (abi3, CPython 3.11)
+  shared test data, `ci.yml`, any file under `bench/queries/`) runs the whole workspace, beside a crate's own change
+  too, and a change under `bench/src/` runs the `krishiv-cli` tests (`check_compat` reads the harness); other `bench/`
+  paths run no Rust job. The Miri jobs run on a change under `crates/krishiv-kernels/`, `crates/krishiv-python/`,
+  `crates/krishiv-arrow-bridge/` or `crates/krishiv-common/`, or to the root `Cargo.toml`, `Cargo.lock`,
+  `rust-toolchain.toml` or `ci.yml` (path gates in `ci.yml`); the AVX2 UTF-8 job runs for `crates/krishiv-kernels/`
+  and those four root files only. No other crate has a Miri job, so a pull request elsewhere gets no Miri run even if
+  it changes `unsafe` code; a change to the Python package or bindings builds one smoke wheel (abi3, CPython 3.11)
   and runs the Python tests; a change to the benchmarked paths runs CodSpeed. The build-time and size budgets
   are measured on the pull request; wheel sizes are measured on `main` every night.
 - **Merge queue:** the whole workspace test suite, the two main wheels (abi3 and free-threaded 3.14t), clippy,

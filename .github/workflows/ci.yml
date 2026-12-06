@@ -32,7 +32,8 @@ env:
 #   `cargo hack --each-feature check`, check not test). `--all-features` test runs,
 #   coverage, mutation, fuzz and macro benchmarks run nightly on GitHub-hosted
 #   runners (nightly.yml).
-# - Docs/bench/plan-only PRs skip the Rust jobs (`changes` job). `changes` and
+# - Docs/plan-only PRs and bench PRs outside the test inputs (bench/queries/, bench/src/) skip the Rust jobs
+#   (`changes` job). `changes` and
 #   `policy` (pr-policy.yml) only build the small `xtask` crate; they always run
 #   so that DCO and the size cap still apply to docs PRs.
 # - Label changes do not start this workflow (a relabel would cancel and rebuild
@@ -49,7 +50,7 @@ env:
 # toolchain installed below honours it.
 
 jobs:
-  # Decides whether the Rust jobs run. Docs/bench/plan-only PRs skip them.
+  # Decides whether the Rust jobs run. Docs/plan-only PRs and bench PRs outside bench/queries/ and bench/src/ skip them.
   changes:
     # A draft pull request skips every heavy job below (they need this one, or carry the same test);
     # marking it ready starts the full run (`ready_for_review`). A skipped job satisfies a required check,
@@ -105,7 +106,7 @@ jobs:
         run: |
           python=true
           if [ "$EVENT" = "pull_request" ] && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-            | grep -qE '^(crates/krishiv-python/|python/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
+            | grep -qE '^(crates/krishiv-python/|python/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label)\.sh$|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"

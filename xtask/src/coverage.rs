@@ -524,6 +524,17 @@ const SHARED_TEST_INPUTS: &[(&str, Option<&str>)] = &[
     ("bench/src/", Some("krishiv-cli")),
 ];
 
+/// Whether `path` is a coverage-neutral input that Rust tests read (`bench/queries/`, `bench/src/`).
+/// `ci::rust_relevant` asks this, so a pull request with only such paths still runs the Rust jobs
+/// that [`test_scope`] scopes; the two decisions read one list.
+#[must_use]
+pub fn is_shared_test_input(path: &str) -> bool {
+    let path = path.trim();
+    SHARED_TEST_INPUTS
+        .iter()
+        .any(|(dir, _)| path.starts_with(dir))
+}
+
 /// Decides the *test run* scope of a pull request (`ci.yml` `changes.scope`): [`coverage_scope`],
 /// except that a path that can affect every crate makes it the whole workspace even beside a
 /// crate's own change. Such a path is one `precheck` calls workspace-wide (the root manifest and
@@ -1609,6 +1620,23 @@ mod tests {
             super::coverage_scope(&paths(&["bench/queries/tpch/q01.sql"]), &ws),
             super::CoverageScope::None
         );
+        // ci.yml reads the test scope only when `changes.rust` is true: a bench-only pull request
+        // whose test scope is not empty must also be Rust-relevant, or its tests are skipped.
+        for list in [
+            &["bench/queries/tpch/q01.sql"][..],
+            &["bench/queries/export_queries.py"],
+            &["bench/src/krishiv_bench/run.py"],
+            &["bench/README.md"],
+            &["bench/baselines/x.json", "bench/README.md"],
+            &["bench/src/krishiv_bench/run.py", "bench/README.md"],
+        ] {
+            let scoped = super::test_scope(&paths(list), &ws) != super::CoverageScope::None;
+            assert_eq!(
+                crate::ci::rust_relevant(list.iter().copied()),
+                scoped,
+                "{list:?}"
+            );
+        }
     }
 
     #[test]
