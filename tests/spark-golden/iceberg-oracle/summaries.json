@@ -1,0 +1,2631 @@
+{
+  "v2/copy-on-write/part": {
+    "ctas": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_none": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "delete_partition": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_rows": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "3"
+          }
+        }
+      ]
+    },
+    "insert": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "insert_empty": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "insert_overwrite_dynamic": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "deleted-data-files": "2",
+            "deleted-records": "4",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "merge": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "3",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "1",
+            "spark.merge-into.num-target-rows-deleted": "0",
+            "spark.merge-into.num-target-rows-inserted": "1",
+            "spark.merge-into.num-target-rows-matched-deleted": "0",
+            "spark.merge-into.num-target-rows-matched-updated": "1",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "1",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "5"
+          }
+        }
+      ]
+    },
+    "merge_delete": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "1",
+            "spark.merge-into.num-target-rows-deleted": "1",
+            "spark.merge-into.num-target-rows-inserted": "0",
+            "spark.merge-into.num-target-rows-matched-deleted": "1",
+            "spark.merge-into.num-target-rows-matched-updated": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "0",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "3"
+          }
+        }
+      ]
+    },
+    "update": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "update_none": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    }
+  },
+  "v2/copy-on-write/unpart": {
+    "ctas": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_none": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "delete_partition": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "2",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_rows": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "3"
+          }
+        }
+      ]
+    },
+    "insert": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "6",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "insert_empty": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "insert_overwrite_dynamic": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "4",
+            "deleted-records": "4",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "merge": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "0",
+            "spark.merge-into.num-target-rows-inserted": "1",
+            "spark.merge-into.num-target-rows-matched-deleted": "0",
+            "spark.merge-into.num-target-rows-matched-updated": "1",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "1",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "5"
+          }
+        }
+      ]
+    },
+    "merge_delete": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "1",
+            "spark.merge-into.num-target-rows-inserted": "0",
+            "spark.merge-into.num-target-rows-matched-deleted": "1",
+            "spark.merge-into.num-target-rows-matched-updated": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "0",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "3"
+          }
+        }
+      ]
+    },
+    "update": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "update_none": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    }
+  },
+  "v2/merge-on-read/part": {
+    "ctas": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_none": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "delete_partition": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_rows": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "added-delete-files": "1",
+            "added-files-size": "<varies>",
+            "added-position-delete-files": "1",
+            "added-position-deletes": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "insert": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "insert_empty": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "insert_overwrite_dynamic": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "deleted-data-files": "2",
+            "deleted-records": "4",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "merge": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "2",
+            "added-delete-files": "1",
+            "added-files-size": "<varies>",
+            "added-position-delete-files": "1",
+            "added-position-deletes": "1",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "0",
+            "spark.merge-into.num-target-rows-inserted": "1",
+            "spark.merge-into.num-target-rows-matched-deleted": "0",
+            "spark.merge-into.num-target-rows-matched-updated": "1",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "1",
+            "total-data-files": "4",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "merge_delete": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "added-delete-files": "1",
+            "added-files-size": "<varies>",
+            "added-position-delete-files": "1",
+            "added-position-deletes": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "1",
+            "spark.merge-into.num-target-rows-inserted": "0",
+            "spark.merge-into.num-target-rows-matched-deleted": "1",
+            "spark.merge-into.num-target-rows-matched-updated": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "0",
+            "total-data-files": "2",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "update": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-delete-files": "1",
+            "added-files-size": "<varies>",
+            "added-position-delete-files": "1",
+            "added-position-deletes": "1",
+            "added-records": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "3",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "5"
+          }
+        }
+      ]
+    },
+    "update_none": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    }
+  },
+  "v2/merge-on-read/unpart": {
+    "ctas": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_none": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "delete_partition": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "2",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_rows": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "3"
+          }
+        }
+      ]
+    },
+    "insert": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "6",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "insert_empty": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "insert_overwrite_dynamic": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "4",
+            "deleted-records": "4",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "merge": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-delete-files": "1",
+            "added-files-size": "<varies>",
+            "added-position-delete-files": "1",
+            "added-position-deletes": "1",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "0",
+            "spark.merge-into.num-target-rows-inserted": "1",
+            "spark.merge-into.num-target-rows-matched-deleted": "0",
+            "spark.merge-into.num-target-rows-matched-updated": "1",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "1",
+            "total-data-files": "5",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "merge_delete": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "added-delete-files": "1",
+            "added-files-size": "<varies>",
+            "added-position-delete-files": "1",
+            "added-position-deletes": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "1",
+            "spark.merge-into.num-target-rows-inserted": "0",
+            "spark.merge-into.num-target-rows-matched-deleted": "1",
+            "spark.merge-into.num-target-rows-matched-updated": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "0",
+            "total-data-files": "4",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "update": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-delete-files": "1",
+            "added-files-size": "<varies>",
+            "added-position-delete-files": "1",
+            "added-position-deletes": "1",
+            "added-records": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "5",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "5"
+          }
+        }
+      ]
+    },
+    "update_none": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    }
+  },
+  "v3/copy-on-write/part": {
+    "ctas": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_none": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "delete_partition": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_rows": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "3"
+          }
+        }
+      ]
+    },
+    "insert": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "insert_empty": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "insert_overwrite_dynamic": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "deleted-data-files": "2",
+            "deleted-records": "4",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "merge": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "3",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "1",
+            "spark.merge-into.num-target-rows-deleted": "0",
+            "spark.merge-into.num-target-rows-inserted": "1",
+            "spark.merge-into.num-target-rows-matched-deleted": "0",
+            "spark.merge-into.num-target-rows-matched-updated": "1",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "1",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "5"
+          }
+        }
+      ]
+    },
+    "merge_delete": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "1",
+            "spark.merge-into.num-target-rows-deleted": "1",
+            "spark.merge-into.num-target-rows-inserted": "0",
+            "spark.merge-into.num-target-rows-matched-deleted": "1",
+            "spark.merge-into.num-target-rows-matched-updated": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "0",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "3"
+          }
+        }
+      ]
+    },
+    "update": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "update_none": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    }
+  },
+  "v3/copy-on-write/unpart": {
+    "ctas": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_none": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "delete_partition": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "2",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_rows": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "3"
+          }
+        }
+      ]
+    },
+    "insert": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "6",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "insert_empty": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "insert_overwrite_dynamic": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "4",
+            "deleted-records": "4",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "merge": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "0",
+            "spark.merge-into.num-target-rows-inserted": "1",
+            "spark.merge-into.num-target-rows-matched-deleted": "0",
+            "spark.merge-into.num-target-rows-matched-updated": "1",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "1",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "5"
+          }
+        }
+      ]
+    },
+    "merge_delete": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "1",
+            "spark.merge-into.num-target-rows-inserted": "0",
+            "spark.merge-into.num-target-rows-matched-deleted": "1",
+            "spark.merge-into.num-target-rows-matched-updated": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "0",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "3"
+          }
+        }
+      ]
+    },
+    "update": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "update_none": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    }
+  },
+  "v3/merge-on-read/part": {
+    "ctas": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_none": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "delete_partition": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_rows": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "added-delete-files": "1",
+            "added-dvs": "1",
+            "added-files-size": "<varies>",
+            "added-position-deletes": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "insert": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "insert_empty": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "insert_overwrite_dynamic": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "deleted-data-files": "2",
+            "deleted-records": "4",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "merge": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "2",
+            "added-delete-files": "1",
+            "added-dvs": "1",
+            "added-files-size": "<varies>",
+            "added-position-deletes": "1",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "0",
+            "spark.merge-into.num-target-rows-inserted": "1",
+            "spark.merge-into.num-target-rows-matched-deleted": "0",
+            "spark.merge-into.num-target-rows-matched-updated": "1",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "1",
+            "total-data-files": "4",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "merge_delete": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "added-delete-files": "1",
+            "added-dvs": "1",
+            "added-files-size": "<varies>",
+            "added-position-deletes": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "1",
+            "spark.merge-into.num-target-rows-inserted": "0",
+            "spark.merge-into.num-target-rows-matched-deleted": "1",
+            "spark.merge-into.num-target-rows-matched-updated": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "0",
+            "total-data-files": "2",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "update": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-delete-files": "1",
+            "added-dvs": "1",
+            "added-files-size": "<varies>",
+            "added-position-deletes": "1",
+            "added-records": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "3",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "5"
+          }
+        }
+      ]
+    },
+    "update_none": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    }
+  },
+  "v3/merge-on-read/unpart": {
+    "ctas": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_none": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "delete_partition": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "2",
+            "deleted-records": "2",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "2",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "delete_rows": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "3",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "3"
+          }
+        }
+      ]
+    },
+    "insert": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "added-data-files": "2",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "6",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "insert_empty": {
+      "snapshots": [
+        {
+          "operation": "append",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "insert_overwrite_dynamic": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-files-size": "<varies>",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "deleted-data-files": "4",
+            "deleted-records": "4",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "0",
+            "manifests-replaced": "1",
+            "removed-files-size": "<varies>",
+            "spark.app.id": "<varies>",
+            "total-data-files": "1",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "2"
+          }
+        }
+      ]
+    },
+    "merge": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-delete-files": "1",
+            "added-dvs": "1",
+            "added-files-size": "<varies>",
+            "added-position-deletes": "1",
+            "added-records": "2",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "0",
+            "spark.merge-into.num-target-rows-inserted": "1",
+            "spark.merge-into.num-target-rows-matched-deleted": "0",
+            "spark.merge-into.num-target-rows-matched-updated": "1",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "1",
+            "total-data-files": "5",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "6"
+          }
+        }
+      ]
+    },
+    "merge_delete": {
+      "snapshots": [
+        {
+          "operation": "delete",
+          "summary": {
+            "added-delete-files": "1",
+            "added-dvs": "1",
+            "added-files-size": "<varies>",
+            "added-position-deletes": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "1",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "spark.merge-into.num-target-rows-copied": "0",
+            "spark.merge-into.num-target-rows-deleted": "1",
+            "spark.merge-into.num-target-rows-inserted": "0",
+            "spark.merge-into.num-target-rows-matched-deleted": "1",
+            "spark.merge-into.num-target-rows-matched-updated": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+            "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+            "spark.merge-into.num-target-rows-updated": "0",
+            "total-data-files": "4",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "4"
+          }
+        }
+      ]
+    },
+    "update": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "added-data-files": "1",
+            "added-delete-files": "1",
+            "added-dvs": "1",
+            "added-files-size": "<varies>",
+            "added-position-deletes": "1",
+            "added-records": "1",
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "1",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "2",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "5",
+            "total-delete-files": "1",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "1",
+            "total-records": "5"
+          }
+        }
+      ]
+    },
+    "update_none": {
+      "snapshots": [
+        {
+          "operation": "overwrite",
+          "summary": {
+            "app-id": "<varies>",
+            "app-name": "iceberg-oracle-goldens",
+            "changed-partition-count": "0",
+            "engine-name": "<varies>",
+            "engine-version": "<varies>",
+            "iceberg-version": "<varies>",
+            "manifests-created": "0",
+            "manifests-kept": "1",
+            "manifests-replaced": "0",
+            "spark.app.id": "<varies>",
+            "total-data-files": "4",
+            "total-delete-files": "0",
+            "total-equality-deletes": "0",
+            "total-files-size": "<varies>",
+            "total-position-deletes": "0",
+            "total-records": "4"
+          }
+        }
+      ]
+    }
+  },
+  "v4_create": {
+    "ok": true
+  }
+}
