@@ -141,6 +141,21 @@ impl PythonUdfLibrary {
         entry
     }
 
+    /// Removes the registration of `name` (any case) if it is still at `version`, so a later
+    /// registration of the name stays; whether one was removed. Only the `unstable-ir` surface
+    /// ([`crate::Session::unregister_python_udf`]) calls it.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn unregister(&self, name: &str, version: u32) -> bool {
+        let key = name.to_lowercase();
+        let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        if inner.udfs.get(&key).is_none_or(|e| e.version != version) {
+            return false;
+        }
+        inner.udfs.remove(&key);
+        inner.epoch = inner.epoch.wrapping_add(1);
+        true
+    }
+
     /// Registers the Python UDTF `def` under its lower-case name, replacing
     /// any UDTF of that name, and returns the registration with its new
     /// version.
@@ -817,6 +832,14 @@ impl crate::Session {
             .persisted_functions
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+    }
+
+    /// Removes the Python UDF registration `name` if it is still at `version` (a later
+    /// registration of the name stays); whether one was removed. A server takes out the copy of a
+    /// persisted function it loaded into the session when the stored function is dropped.
+    #[cfg(feature = "unstable-ir")]
+    pub fn unregister_python_udf(&self, name: &str, version: u32) -> bool {
+        self.state.python_udfs.unregister(name, version)
     }
 
     /// The hook for persisted Python UDFs, if the session has one.
