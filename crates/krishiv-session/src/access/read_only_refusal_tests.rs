@@ -80,3 +80,50 @@ fn a_read_needing_more_than_select_says_which() {
     let write = text(StatementClass::Write, &[]).unwrap_err();
     assert!(write.contains("is of class WRITE."), "{write}");
 }
+
+/// The refusals made around the policy: a target the statement check refuses itself (`check_targets`),
+/// a directory that cannot be placed (`canonical_dir`) and a path that cannot be resolved
+/// (`unresolved`); in a read-only session a path is refused by the read-only rule.
+#[test]
+fn refusals_around_the_policy() {
+    let base = Session::new().unwrap();
+    let e = futures::executor::block_on(base.sql("DROP TABLE system.queries"))
+        .err()
+        .unwrap();
+    assert_eq!(e.error_class().name(), "KRISHIV_RESERVED_NAME", "{e}");
+
+    let s = base.new_read_only_session_with_profile(base.spark_profile());
+    let relative = super::canonical_dir(
+        &s,
+        std::path::Path::new("relative/dir"),
+        Privilege::Select,
+        StatementClass::Read,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        relative.to_string().contains("relative paths"),
+        "{relative}"
+    );
+
+    let unresolved = super::unresolved(&s, StatementClass::Read, "file:/gone/p", Privilege::Select);
+    assert_eq!(
+        unresolved.error_class().name(),
+        "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+        "{unresolved}"
+    );
+    assert!(
+        unresolved.to_string().contains("but it reads by path."),
+        "{unresolved}"
+    );
+
+    // A configuration handle that outlived its read-only session still refuses a change.
+    let conf = s.conf();
+    drop(s);
+    let after = conf.set("a", "b").err().unwrap();
+    assert_eq!(
+        after.error_class().name(),
+        "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+        "{after}"
+    );
+}
