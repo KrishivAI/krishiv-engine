@@ -285,6 +285,19 @@ impl Parser<'_> {
             })
     }
 
+    /// Whether the token before is `AND`, `OR` or a `LIKE` word.
+    fn logical_operator_before(&self) -> bool {
+        self.pos
+            .checked_sub(1)
+            .and_then(|i| self.toks.get(i))
+            .is_some_and(|t| {
+                t.kind == TokenKind::Word
+                    && ["AND", "OR", "LIKE", "RLIKE", "ILIKE"]
+                        .iter()
+                        .any(|w| crate::keywords::is_kw(t.span.text(self.src), w))
+            })
+    }
+
     fn exists_follows(&self) -> bool {
         self.kw_at(0, "EXISTS") && self.sym_at(1, Sym::LParen) && self.query_follows(2)
     }
@@ -1104,9 +1117,20 @@ impl Parser<'_> {
         // is a column whatever follows, as the operator needs an operand
         // (`1 + FROM range(1)` is `1 + from AS range`, then the `(` fails;
         // Spark 4.2.0, SQL-38).
+        // After `AND`, `OR` or `LIKE` the same holds where the statement needs it: Spark takes this
+        // reading when it parses to the end, an alias otherwise (`1 and FROM t` is `(1 AND from)
+        // AS t`), so it is a retry of `run`.
+        let forced_column = !identifier
+            && !self.opts.enforce_reserved_keywords
+            && self.class(0) & PRIMARY_WORD == 0
+            && self.logical_operator_before();
+        if forced_column && !self.force_column.contains(&self.pos) {
+            self.column_candidates.push(self.pos);
+        }
         let keyword_column = !identifier
             && !self.opts.enforce_reserved_keywords
-            && (self.kw_at(0, "NOT")
+            && (forced_column && self.force_column.contains(&self.pos)
+                || self.kw_at(0, "NOT")
                 || (self.kw_at(0, "CASE") && self.case_is_column())
                 || (self.class(0) & PRIMARY_WORD == 0 && self.operator_before()));
         if !identifier && (reserved_call || keyword_column || self.reserved_column_here()) {

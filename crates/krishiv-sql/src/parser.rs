@@ -209,6 +209,11 @@ pub(crate) struct Parser<'s> {
     alias_first: Vec<usize>,
     /// The keywords to read as aliases without `AS` (a retry of [`run`]).
     force_alias: Vec<usize>,
+    /// The words after `AND`, `OR` or `LIKE` that start no primary, by token, and that an operand
+    /// could be as a column (`1 and FROM t`: Spark reads `1 AND from` and the alias `t`).
+    column_candidates: Vec<usize>,
+    /// The keywords to read as columns there (a retry of [`run`]).
+    force_column: Vec<usize>,
     /// Reading the bodies of a multi-table insert: `INSERT INTO|OVERWRITE`
     /// starts the next clause, never an implicit alias.
     insert_bodies: bool,
@@ -628,9 +633,11 @@ fn run<R: TopRule>(src: &str, toks: Vec<Token>, opts: ParserOptions) -> Result<R
         }
     }
     // ANTLR reads a keyword as an alias without `AS` where its other reading (a clause, an
-    // operator) fails later on: `FROM t where LIMIT 1`, `SELECT 1 and FROM t` (Spark 4.2.0 run,
-    // `tests/fixtures/spark-4.2.0/bare-alias-keywords.json`). The first error stays the one
-    // reported.
+    // operator) fails later on: `FROM t where LIMIT 1`, `SELECT 1 and FROM t where LIMIT 1` (Spark
+    // 4.2 runs, `tests/fixtures/spark-4.2.0/bare-alias-keywords.json`). Where the operator
+    // reading parses to the end it wins, with `FROM` as its operand and the word after as the
+    // item's alias (`SELECT 1 and FROM t` is `(1 AND from) AS t`): the column retries come
+    // first. The first error stays the one reported.
     let mut budget = MAX_ALIAS_RETRIES;
     if let Some(done) = alias_failure_retry::<R>(src, &p, opts, &mut budget) {
         return done;
@@ -638,15 +645,15 @@ fn run<R: TopRule>(src: &str, toks: Vec<Token>, opts: ParserOptions) -> Result<R
     Err(failed.into())
 }
 
-/// Parses with `forced` read as aliases.
+/// Parses with the first list of `forced` read as aliases and the second as columns.
 fn alias_attempt<'a, R: TopRule>(
     src: &'a str,
     toks: &[Token],
     opts: ParserOptions,
-    forced: Vec<usize>,
+    forced: (Vec<usize>, Vec<usize>),
 ) -> (Parser<'a>, Result<R::Out, Fail>) {
     let mut retry = Parser::new(src, toks.to_vec(), opts, None);
-    retry.force_alias = forced;
+    (retry.force_alias, retry.force_column) = forced;
     let out = R::parse(&mut retry);
     (retry, out)
 }
@@ -671,22 +678,36 @@ fn alias_failure_retry<R: TopRule>(
         .collect();
     first.sort_unstable();
     first.dedup();
-    let mut keywords = first.clone();
+    // Where the operator reading of `1 and FROM t` (`FROM` a column) parses to the end, ANTLR
+    // takes it before any alias: the columns come first.
+    let mut columns: Vec<usize> = p
+        .column_candidates
+        .iter()
+        .copied()
+        .filter(|&k| k <= p.far)
+        .collect();
+    columns.sort_unstable();
+    columns.dedup();
+    let mut keywords: Vec<(bool, usize)> = columns.into_iter().map(|k| (true, k)).collect();
+    keywords.extend(first.iter().map(|&k| (false, k)));
     keywords.extend(
         alias_retries(&p.alias_candidates, p.far)
             .into_iter()
-            .filter(|k| !first.contains(k)),
+            .filter(|k| !first.contains(k))
+            .map(|k| (false, k)),
     );
-    for keyword in keywords {
-        if p.force_alias.contains(&keyword) {
+    for (column, keyword) in keywords {
+        let (mut aliases, mut columns) = (p.force_alias.clone(), p.force_column.clone());
+        let set = if column { &mut columns } else { &mut aliases };
+        if set.contains(&keyword) {
             continue;
         }
+        set.push(keyword);
         if *budget == 0 {
             return None;
         }
         *budget -= 1;
-        let mut forced = p.force_alias.clone();
-        forced.push(keyword);
+        let forced = (aliases, columns);
         let (retry, out) = alias_attempt::<R>(src, &p.toks, opts, forced);
         match out {
             Ok(out) => {
@@ -735,8 +756,9 @@ fn alias_refine<'a, R: TopRule>(
                 break;
             }
             *budget -= 1;
-            let mut forced = p.force_alias.clone();
-            forced.push(keyword);
+            let mut aliases = p.force_alias.clone();
+            aliases.push(keyword);
+            let forced = (aliases, p.force_column.clone());
             let (retry, res) = alias_attempt::<R>(src, &p.toks, opts, forced);
             if let Ok(o) = res {
                 next = Some((retry, o));
@@ -750,7 +772,7 @@ fn alias_refine<'a, R: TopRule>(
     }
 }
 
-/// The most parses [`run`] spends on alias retries.
+/// The most parses [`run`] spends on alias retries: a statement that needs more than about 15 keywords read as aliases (`1 and, 2 or, ...`) is rejected, where Spark parses it.
 const MAX_ALIAS_RETRIES: usize = 16;
 
 /// The keywords worth an alias retry after a parse that read up to token `far` failed, nearest
@@ -988,6 +1010,8 @@ impl<'s> Parser<'s> {
             alias_candidates: vec![],
             alias_first: vec![],
             force_alias: vec![],
+            column_candidates: vec![],
+            force_column: vec![],
             insert_bodies: false,
             current_like_alias: None,
             asof_right: false,

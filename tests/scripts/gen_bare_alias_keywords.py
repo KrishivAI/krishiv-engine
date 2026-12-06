@@ -67,6 +67,55 @@ PAIR_KEYWORDS = [
     "where", "window",
 ]  # fmt: skip
 
+# The parsed plan's relation and alias (`rel=<table|none> alias=<alias|none>`), over a plain table
+# name: an alias after the table decides which of the two readings of `1 and FROM t` (an operator
+# with `FROM` as its operand, or an alias and the clause) Spark takes, and the column names of
+# `outcome` cannot tell (the analyzer rejects the column `FROM`). `parsePlan` only, no table needed.
+PLAN_CONTEXTS = {
+    "q_item_rel": "SELECT 1 {k} FROM t",
+    "q_item_rel_where": "SELECT 1 {k} FROM t WHERE true",
+    "q_rel": "SELECT * FROM t {k}",
+    "q_rel_where": "SELECT * FROM t {k} WHERE true",
+}
+PLAN_PAIR_CONTEXTS = {
+    "q_item_rel_rel": "SELECT 1 {a} FROM t {b}",
+    "q_item_rel_rel_where": "SELECT 1 {a} FROM t {b} WHERE true",
+}
+
+
+def plan_signature(spark: SparkSession, sql: str) -> str:
+    """The relation and the relation alias of the parsed (unresolved) plan, or `ERR <condition>`."""
+    try:
+        plan = spark._jsparkSession.sessionState().sqlParser().parsePlan(sql).toString()  # noqa: SLF001
+    except Exception as e:  # every failure is recorded by its condition
+        cond = getattr(e, "getCondition", lambda: None)()
+        if cond is None:
+            found = re.search(r"\[([A-Z][A-Z0-9_.]*)\]", str(e))
+            cond = found.group(1) if found else type(e).__name__
+        return "ERR " + cond
+    rel = re.search(r"UnresolvedRelation \[([^\]]*)\]", plan)
+    alias = re.search(r"SubqueryAlias (\S+)", plan)
+    name = rel.group(1).split(",")[-1].strip().strip("`").lower() if rel else "none"
+    return f"rel={name} alias={alias.group(1).strip('`').lower() if alias else 'none'}"
+
+
+def plan_results(spark: SparkSession, keywords: list[str]) -> dict[str, dict[str, str]]:
+    """`plan_signature` for every keyword and keyword pair. `JOIN` is left out: the statement then
+    has two relations, and the signature reads the first alias of the plan, not the first relation's."""
+    plans: dict[str, dict[str, str]] = {c: {} for c in [*PLAN_CONTEXTS, *PLAN_PAIR_CONTEXTS]}
+    for kw in keywords:
+        if kw == "JOIN":
+            continue
+        for ctx, template in PLAN_CONTEXTS.items():
+            plans[ctx][kw] = plan_signature(spark, template.format(k=kw.lower()))
+    for a in PAIR_KEYWORDS:
+        for b in PAIR_KEYWORDS:
+            if b == "join":
+                continue
+            for ctx, template in PLAN_PAIR_CONTEXTS.items():
+                plans[ctx][f"{a} {b}"] = plan_signature(spark, template.format(a=a, b=b))
+    return plans
+
 
 def outcome(spark: SparkSession, sql: str) -> str:
     """The query's output column names, or `ERR <condition>`."""
@@ -106,6 +155,7 @@ def main() -> None:
                     seen = pairs[ctx].setdefault(f"{a} {b}", got)
                     if seen != got:
                         raise SystemExit(f"ANSI on and off differ: {ctx} {a} {b}: {seen} vs {got}")
+    plans = plan_results(spark, keywords)
     doc = {
         "format_version": FORMAT_VERSION,
         "generator": GENERATOR,
@@ -114,6 +164,8 @@ def main() -> None:
         "results": results,
         "pair_contexts": PAIR_CONTEXTS,
         "pair_results": pairs,
+        "plan_contexts": {**PLAN_CONTEXTS, **PLAN_PAIR_CONTEXTS},
+        "plan_results": plans,
     }
     OUT.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
     print(f"{OUT}: {len(keywords)} keywords x {len(CONTEXTS)} contexts")

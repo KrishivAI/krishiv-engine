@@ -1462,7 +1462,7 @@ fn spark_3_5_parse_error_hints_after_a_type_keyword() {
             assert_eq!(hint(sql, &d), v42_msg, "4.2: {sql}");
         }
     }
-    // Column types: Spark 3.5 hints after `INT` but not after `STRING` (the follow set differs).
+    // Column types: Spark 3.5 hints after `INT` and after `STRING` alike; the follow sets differ only at `COLLATE`.
     let stmt = |sql: &str, o: &ParserOptions| {
         let e = parse_statement(sql, o).unwrap_err();
         let p = e.error.message_parameters();
