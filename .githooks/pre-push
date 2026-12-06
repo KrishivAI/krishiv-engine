@@ -94,7 +94,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       status=1
     fi
     if [ -z "$base" ]; then
-      echo "pre-push: no comparison base (origin/main is not fetched), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
+      echo "pre-push: no merge base with origin/main (not fetched, or an orphan branch), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
     fi
     if [ -n "$base" ] && [ "$status" = 0 ] && ! scoped_checks "$base" "$local_sha"; then
       echo "pre-push: scoped checks failed (KRISHIV_SKIP_TESTS=1 skips the tests only, not workflow-lint; CI runs everything)" >&2
