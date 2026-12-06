@@ -953,11 +953,10 @@ fn read_scalar_token(lexer: &mut Lexer<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> 
 fn legacy_date_fallback(text: &str) -> Option<i32> {
     let clean = text.replace("GMT", "");
     spark_string_to_date(&clean).or_else(|| {
-        let days: i32 = text.parse().ok()?;
-        i32::try_from(crate::datetime_pattern::legacy::rebase_julian_days(
-            i64::from(days),
-        ))
-        .ok()
+        // Java's `parseInt`: a sign, any BMP Unicode digit (Spark 4.3.0 run: a JSON file's
+        // `"\u0661\u0662\u0663"` reads `1970-05-04`), no space.
+        let days = crate::text::java_parse_integral(text, 32)?;
+        i32::try_from(crate::datetime_pattern::legacy::rebase_julian_days(days)).ok()
     })
 }
 

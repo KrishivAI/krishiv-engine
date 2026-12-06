@@ -488,6 +488,12 @@ fn read_text(s: &Session, path: &Path, format: &str, ty: &str, options: &str) ->
 /// time; `Etc/+1` reads as nothing). A named pattern under LEGACY scales its `S` run and rolls
 /// seconds over; the fallback is on unless `enableDateTimeParsingFallback` is false. A
 /// `TIMESTAMP_LTZ(9)` reads as NULL under LEGACY, a `TIMESTAMP_NTZ(9)` as under CORRECTED.
+/// EXCEPTION (not the default: Spark 4 defaults to CORRECTED) reads the cases without a pattern
+/// as CORRECTED does (Spark 4.3.0 run: the default formatters make no legacy check); with a named
+/// pattern Spark fails the query with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`
+/// when the legacy parser reads a text the new one refuses (`2020-01-01 10:00:61.000000`,
+/// `32/01/2020`). Krishiv does not model EXCEPTION yet (queue row "timeParserPolicy=EXCEPTION"),
+/// so those cases are left out here.
 #[test]
 fn file_reads_follow_the_time_parser_policy() {
     let dir = tempfile::tempdir().unwrap();
@@ -517,7 +523,6 @@ fn file_reads_follow_the_time_parser_policy() {
         for (policy, want_ts, want_ltz9) in [
             ("CORRECTED", corrected_ts.as_str(), corrected_ts.as_str()),
             ("LEGACY", legacy_ts.as_str(), " ;  ;  ;  ;  ;  ;  ;  ;  ; "),
-            // The default policy reads as CORRECTED until EXCEPTION is modelled (queue row).
             ("EXCEPTION", corrected_ts.as_str(), corrected_ts.as_str()),
         ] {
             s.conf()
@@ -581,12 +586,118 @@ fn file_reads_follow_the_time_parser_policy() {
                 ),
             ];
             for (path, ty, options, want) in cases {
+                // EXCEPTION with a named pattern: see the doc comment.
+                if policy == "EXCEPTION" && !options.is_empty() {
+                    continue;
+                }
                 assert_eq!(
                     read_text(&s, path, format, ty, options),
                     want,
                     "{policy} {format} {ty} {options}"
                 );
             }
+        }
+    }
+}
+
+/// The date fallback of JSON and CSV file reads (Spark 4.3.0 run, session zone
+/// `America/Los_Angeles`): the text as written, then (fallback on) without `GMT`; JSON then reads
+/// a whole number as a day count since the epoch (`JacksonParser`: Java's `parseInt`, so a sign
+/// and other Unicode digits read, a space or an `int` overflow does not), CSV does not. CSV's
+/// strict `yyyy-MM-dd` default (`preferDate`) reads only the first text with the fallback off.
+#[test]
+fn file_dates_fall_back_as_spark_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session("America/Los_Angeles");
+    let texts = [
+        "2020-01-01",
+        "2020-1-1",
+        "32/01/2020",
+        "2020-01-01T10:00:00",
+        "2020-01-01 GMT",
+        "2020-01-01GMT",
+        "123",
+        "-5",
+        "+7",
+        "\u{0661}\u{0662}\u{0663}",
+        "2147483648",
+        " 12",
+    ];
+    let off = ", enableDateTimeParsingFallback 'false'";
+    let json_on = "2020-01-01 ; 2020-01-01 ;  ; 2020-01-01 ; 2020-01-01 ; 2020-01-01 ; \
+                   1970-05-04 ; 1969-12-27 ; 1970-01-08 ; 1970-05-04 ;  ; ";
+    let csv_on =
+        "2020-01-01 ; 2020-01-01 ;  ; 2020-01-01 ; 2020-01-01 ; 2020-01-01 ;  ;  ;  ;  ;  ; ";
+    for format in ["json", "csv"] {
+        let path = text_file(dir.path(), "dates", format, &texts);
+        let on = if format == "json" { json_on } else { csv_on };
+        for (policy, options, want) in [
+            ("CORRECTED", "", on),
+            ("LEGACY", "", on),
+            ("EXCEPTION", "", on),
+            (
+                "CORRECTED",
+                off,
+                if format == "json" {
+                    "2020-01-01 ; 2020-01-01 ;  ; 2020-01-01 ; 2020-01-01 ;  ;  ;  ;  ;  ;  ; "
+                } else {
+                    "2020-01-01 ;  ;  ;  ;  ;  ;  ;  ;  ;  ;  ; "
+                },
+            ),
+            (
+                "LEGACY",
+                off,
+                "2020-01-01 ; 2020-01-01 ;  ; 2020-01-01 ; 2020-01-01 ; 2020-01-01 ;  ;  ;  ;  ;  ; ",
+            ),
+        ] {
+            s.conf()
+                .set("spark.sql.legacy.timeParserPolicy", policy)
+                .unwrap();
+            assert_eq!(
+                read_text(&s, &path, format, "DATE", options),
+                want,
+                "{policy} {format} {options}"
+            );
+        }
+    }
+    // `from_json` takes the same steps (Spark 4.3.0 run).
+    for (text, want) in [
+        ("123", "1970-05-04"),
+        ("-5", "1969-12-27"),
+        ("\u{0661}\u{0662}\u{0663}", "1970-05-04"),
+        (" 12", ""),
+        ("2147483648", ""),
+    ] {
+        let q = format!("SELECT CAST(from_json('{{\"s\":\"{text}\"}}', 's DATE').s AS STRING)");
+        assert_eq!(run(&s, &q), want, "{q}");
+    }
+}
+
+/// With the fallback off and no pattern nothing drops `GMT` (Spark 4.3.0 run): a `TIMESTAMP` or
+/// `TIMESTAMP_NTZ` column reads `2020-01-01GMT 10:00:00` as NULL; with the fallback on (the
+/// default) the `TIMESTAMP` column reads it without `GMT`, as local time.
+#[test]
+fn gmt_is_dropped_only_by_the_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session("America/Los_Angeles");
+    let off = ", enableDateTimeParsingFallback 'false'";
+    for format in ["json", "csv"] {
+        let path = text_file(
+            dir.path(),
+            "gmt",
+            format,
+            &["2020-01-01GMT 10:00:00", "2020-01-01 10:00:00"],
+        );
+        for (ty, options, want) in [
+            ("TIMESTAMP", off, " ; 2020-01-01 10:00:00"),
+            ("TIMESTAMP_NTZ", off, " ; 2020-01-01 10:00:00"),
+            ("TIMESTAMP", "", "2020-01-01 10:00:00 ; 2020-01-01 10:00:00"),
+        ] {
+            assert_eq!(
+                read_text(&s, &path, format, ty, options),
+                want,
+                "{format} {ty} {options}"
+            );
         }
     }
 }

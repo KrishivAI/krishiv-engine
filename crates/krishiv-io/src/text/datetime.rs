@@ -53,6 +53,12 @@ pub(crate) struct Datetimes {
     today: i32,
     fallback_date: bool,
     fallback_timestamp: bool,
+    /// The JSON date fallback's last step: a text that is a whole number is
+    /// a day count since the epoch, rebased from the Julian calendar
+    /// (`JacksonParser`, Spark 1.5's storage; CSV has no such step). Spark
+    /// 4.3.0 run: JSON `"123"` reads `1970-05-04`, `"-5"` `1969-12-27`, CSV
+    /// `123` NULL.
+    epoch_days: bool,
 }
 
 /// Spark's `cleanLegacyTimestampStr`: the fallback (only) drops `GMT`, after
@@ -65,6 +71,15 @@ fn clean(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// `s` as a day count since the epoch, rebased from the Julian calendar:
+/// `JacksonParser`'s `rebaseJulianToGregorianDays(parser.getText.toInt)`
+/// (Java's `parseInt`: an optional sign, any BMP Unicode digit, no space;
+/// one out of `int` range is no number).
+fn epoch_day(s: &str) -> Option<i32> {
+    let days = krishiv_kernels::text::java_parse_integral(s, 32)?;
+    i32::try_from(krishiv_kernels::datetime_pattern::legacy::rebase_julian_days(days)).ok()
+}
+
 impl Datetimes {
     /// The conversions of `o` for the JSON reader and writer: its `timeZone`
     /// and patterns. For reading ([`Purpose::Parse`]) an unset pattern means
@@ -74,7 +89,7 @@ impl Datetimes {
     /// # Errors
     /// An invalid pattern or time zone.
     pub(crate) fn new(o: &FormatOptions, purpose: Purpose) -> Result<Self, KrishivError> {
-        Self::build(o, purpose, false)
+        Self::build(o, purpose, false, true)
     }
 
     /// [`Datetimes::new`] for the CSV reader and writer. Under `preferDate`
@@ -87,13 +102,14 @@ impl Datetimes {
     /// # Errors
     /// An invalid pattern or time zone.
     pub(crate) fn csv(o: &FormatOptions, purpose: Purpose) -> Result<Self, KrishivError> {
-        Self::build(o, purpose, crate::text::prefer_date(o)?)
+        Self::build(o, purpose, crate::text::prefer_date(o)?, false)
     }
 
     fn build(
         o: &FormatOptions,
         purpose: Purpose,
         strict_date_default: bool,
+        epoch_days: bool,
     ) -> Result<Self, KrishivError> {
         let configured = o.str("timeZone").unwrap_or("UTC");
         let rules = resolve_zone(configured);
@@ -182,6 +198,7 @@ impl Datetimes {
             ntz,
             time,
             time_micros_only: !o.bool(crate::text::TIME_NANOS_CONF).unwrap_or(true),
+            epoch_days,
         })
     }
 
@@ -206,7 +223,8 @@ impl Datetimes {
             None => spark_string_to_date(s),
         };
         match parsed {
-            None if self.fallback_date => Ok(spark_string_to_date(&clean(s))),
+            None if self.fallback_date => Ok(spark_string_to_date(&clean(s))
+                .or_else(|| self.epoch_days.then(|| epoch_day(s)).flatten())),
             other => Ok(other),
         }
     }
@@ -247,27 +265,18 @@ impl Datetimes {
         }
     }
 
-    /// A `TIMESTAMP_NTZ` under `timestampNTZFormat` alone (the zone-less
-    /// grammar when unset), without the fallback: Spark's inference
-    /// (`parseWithoutTimeZoneOptional(text, false)`).
+    /// A `TIMESTAMP_NTZ` (local microseconds) from text: `timestampNTZFormat`,
+    /// else the zone-less grammar, with no fallback whatever the policy, for
+    /// reading and inference alike (Spark's `parseWithoutTimeZone(datum, false)`
+    /// and `parseWithoutTimeZoneOptional(text, false)`).
     ///
     /// # Errors
     /// A text the pattern refuses with an error of its own.
-    pub(crate) fn parse_ntz_exact(&self, s: &str) -> Result<Option<i64>, KrishivError> {
+    pub(crate) fn parse_ntz(&self, s: &str) -> Result<Option<i64>, KrishivError> {
         match &self.ntz {
             Some(p) => p.parse_local(s, false),
             None => Ok(spark_string_to_timestamp_ntz(s)),
         }
-    }
-
-    /// A `TIMESTAMP_NTZ` (local microseconds) from text: the pattern, else the
-    /// default grammar; no fallback after a pattern fails (Spark's
-    /// `parseWithoutTimeZone(datum, false)`, whatever the policy).
-    ///
-    /// # Errors
-    /// A region zone id in the text.
-    pub(crate) fn parse_ntz(&self, s: &str) -> Result<Option<i64>, KrishivError> {
-        self.parse_ntz_exact(s)
     }
 
     /// A `TIME` (nanoseconds since midnight) from text: `timeFormat` exactly
