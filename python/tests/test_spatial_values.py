@@ -121,3 +121,22 @@ def test_show_prints_spatial_values_as_spark_does(capsys: pytest.CaptureFixture[
     ).show(truncate=False)
     row = capsys.readouterr().out.splitlines()[3]
     assert row.split("|")[1:-1] == [a, f"[{b}, NULL]".ljust(len(b) + 8), f"{{k -> {a}}}".ljust(len(a) + 7), "{1, [01]}"]
+
+
+@pytest.mark.parametrize(("key", "printed"), [("named_struct('a', 1)", "{1}"), ("array(1)", "[1]")])
+def test_show_prints_a_spatial_map_under_a_nested_key(
+    key: str, printed: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    krishiv.session().sql(f"select map({key}, st_geomfromwkb({POINT}, 4326)) m").show(truncate=False)
+    row = capsys.readouterr().out.splitlines()[3]
+    assert row == f"|{{{printed} -> org.apache.spark.unsafe.types.BinaryView@15dc1861}}|"
+
+
+def test_show_hashes_tail_bytes_with_the_sign_bit_as_the_sql_hash_does(capsys: pytest.CaptureFixture[str]) -> None:
+    # POINT (1 -2): the last coordinate byte is 0xC0, the one byte after the last whole word of SRID and WKB.
+    wkb = "X'0101000000000000000000F03F00000000000000C0'"
+    session = krishiv.session()
+    session.sql(f"select st_geomfromwkb({wkb}, 4326) g").show(truncate=False)
+    printed = capsys.readouterr().out.splitlines()[3].strip("|")
+    (hashed,) = session.sql(f"select hash(concat(X'E6100000', {wkb})) h").collect()[0]
+    assert printed == f"org.apache.spark.unsafe.types.BinaryView@{hashed & 0xFFFFFFFF:x}"

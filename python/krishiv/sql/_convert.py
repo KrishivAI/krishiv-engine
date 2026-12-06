@@ -188,7 +188,12 @@ def spatial_value(value: Any, data_type: DataType) -> Any:
     if isinstance(data_type, ArrayType):
         return [spatial_value(v, data_type.elementType) for v in value]
     if isinstance(data_type, MapType):
-        return {k: spatial_value(v, data_type.valueType) for k, v in dict(value).items()}
+        entries = value.items() if isinstance(value, dict) else value
+        pairs = [(k, spatial_value(v, data_type.valueType)) for k, v in entries]
+        try:
+            return dict(pairs)
+        except TypeError:  # a struct or array key from ``to_pylist``: kept as pairs, which ``cell`` prints
+            return pairs
     types = [f.dataType for f in data_type.fields]  # ty: ignore[unresolved-attribute]  # only a struct is left
     if isinstance(value, Row):
         return _create_row(value.__fields__, [spatial_value(v, t) for v, t in zip(value, types, strict=True)])

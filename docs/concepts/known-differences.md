@@ -711,6 +711,8 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   struct, array or map.
 - **`show` of a geometry or geography value** prints a Java object string, as Spark 4.2.0 and 4.3.0 do. Its hash is of
   the stored bytes, which Krishiv keeps little-endian: for a value built from big-endian WKB, Spark prints another hash.
+- **`krishiv.sql.types` spatial types** accept every SRID and CRS name of Spark's JVM registry (`EPSG:4326` included);
+  PySpark 4.3.0's Python classes know only SRID 0, 3857 and 4326 (`SRID:0`, `EPSG:3857`, `OGC:CRS84`) and refuse the rest.
 - **The `metrics` response of ExecutePlan is empty** until the operator tree is wired through.
 - **A reattachable operation's query pauses** once `krishiv.connect.execute.aheadBytes` (64 MiB) of its responses are
   unread, whether or not a client is attached; Spark keeps producing and buffers every unread response.
