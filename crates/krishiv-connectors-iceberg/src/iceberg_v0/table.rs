@@ -108,6 +108,9 @@ pub struct IcebergTable {
     /// The catalog's commit endpoint, when the table was loaded through one
     /// that can commit: providers opened over it accept appends.
     pub(super) committer: Option<Arc<dyn CommitTable>>,
+    /// The clock maintenance procedures read instead of the I/O runtime's: a
+    /// test replaying a recorded run sets the run's time.
+    pub(super) clock: Option<Arc<dyn CommitClock>>,
 }
 
 impl fmt::Debug for IcebergTable {
@@ -246,6 +249,7 @@ impl IcebergTable {
             max_metadata_bytes: max_metadata_bytes(config),
             manifest_cache_bytes,
             committer: None,
+            clock: None,
         })
     }
 
@@ -254,6 +258,13 @@ impl IcebergTable {
     #[must_use]
     pub(crate) fn with_committer(mut self, committer: Arc<dyn CommitTable>) -> Self {
         self.committer = Some(committer);
+        self
+    }
+
+    /// The same table with maintenance procedures reading `clock`.
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn CommitClock>) -> Self {
+        self.clock = Some(clock);
         self
     }
 
@@ -291,7 +302,10 @@ impl IcebergTable {
         Ok((
             committer,
             self.table.file_io().clone(),
-            make_clock(&self.registered)?,
+            match &self.clock {
+                Some(clock) => Arc::clone(clock),
+                None => make_clock(&self.registered)?,
+            },
         ))
     }
 
