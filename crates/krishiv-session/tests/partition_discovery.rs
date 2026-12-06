@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, Int32Array, RecordBatch, StringArray};
+use arrow_array::types::{DurationMicrosecondType, IntervalYearMonthType};
+use arrow_array::{Array, ArrayRef, Int32Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use futures::executor::block_on;
 use krishiv_session::Session;
@@ -708,16 +709,18 @@ fn merge_schema_widens_interval_ranges() {
     };
     let format = "parquet";
     {
-        for (name, parts, want) in [
+        for (name, parts, want, values) in [
             (
                 "ym",
                 ["INTERVAL '1' YEAR", "INTERVAL '2' MONTH"],
                 "INTERVAL YEAR TO MONTH",
+                [2, 12],
             ),
             (
                 "dt",
                 ["INTERVAL '2' SECOND", "INTERVAL '1' DAY"],
                 "INTERVAL DAY TO SECOND",
+                [2_000_000, 86_400_000_000],
             ),
             (
                 "nested",
@@ -726,6 +729,7 @@ fn merge_schema_widens_interval_ranges() {
                     "named_struct('x', INTERVAL '3' DAY)",
                 ],
                 "STRUCT<x: INTERVAL DAY TO MINUTE>",
+                [3_720_000_000, 259_200_000_000],
             ),
         ] {
             let root = written(name, format, parts);
@@ -737,12 +741,30 @@ fn merge_schema_widens_interval_ranges() {
             let schema = block_on(df.schema()).unwrap();
             let got = krishiv_types::DataType::from_arrow_field(schema.field(0)).unwrap();
             assert_eq!(got.sql(), want, "{format} {name}");
-            let read: usize = block_on(df.collect())
+            let mut read: Vec<i64> = block_on(df.collect())
                 .unwrap()
                 .iter()
-                .map(RecordBatch::num_rows)
-                .sum();
-            assert_eq!(read, 2, "{format} {name}");
+                .flat_map(|b| interval_values(b.column(0)))
+                .collect();
+            read.sort_unstable();
+            assert_eq!(read, values, "{format} {name}");
         }
+    }
+}
+
+/// The months or microseconds of an interval column, or of the one field of a struct of one.
+fn interval_values(column: &ArrayRef) -> Vec<i64> {
+    match column.data_type() {
+        DataType::Struct(_) => interval_values(column.as_struct().column(0)),
+        DataType::Interval(_) => column
+            .as_primitive::<IntervalYearMonthType>()
+            .values()
+            .iter()
+            .map(|v| i64::from(*v))
+            .collect(),
+        _ => column
+            .as_primitive::<DurationMicrosecondType>()
+            .values()
+            .to_vec(),
     }
 }

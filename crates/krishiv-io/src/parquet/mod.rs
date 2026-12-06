@@ -39,6 +39,7 @@
 
 mod bloom_probe;
 mod calendar;
+mod carrier;
 mod collation;
 mod decode;
 mod dict_probe;

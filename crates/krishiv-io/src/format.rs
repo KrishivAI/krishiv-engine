@@ -201,6 +201,11 @@ impl MetadataNeeds {
 pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     /// The file-native schema.
     fn schema(&self) -> SchemaRef;
+    /// [`Self::schema`] with what the format knows about how each column is
+    /// stored, for resolving a table's types against the file's.
+    fn mapping_schema(&self) -> SchemaRef {
+        self.schema()
+    }
     /// Whole-file statistics.
     fn statistics(&self) -> FileStatistics;
     /// Heap bytes held, for the cache's byte bound.
