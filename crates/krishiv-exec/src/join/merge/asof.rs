@@ -28,7 +28,10 @@
 //! a residual raises here where it raises in Spark (session tests
 //! `a_residual_raising_on_sparks_stopping_row_raises`,
 //! `a_residual_raising_past_sparks_stopping_row_does_not_raise`,
-//! `sparks_stopping_row_in_the_next_pair_batch`).
+//! `sparks_stopping_row_in_the_next_pair_batch`, `rounds_after_a_raising_batch_follow_each_left_row`).
+//! When several rows raise, the earliest round's error is reported, where Spark reports the first
+//! left row's in sort order: the class differs only for a residual with two sub-expressions that
+//! raise different errors on different rows.
 //!
 //! When the comparison casts an operand in a way that does not keep its order (`INT >= STRING`),
 //! each input sorts by its operand as written ([`AsOfMergeSpec::sort`], Spark's
@@ -936,25 +939,30 @@ impl Merge {
             // The batch evaluated the residual past where Spark's scan stops for some rows: in
             // rounds, each of only every live row's next pair, the pairs Spark's scan reaches.
             // An error of a round is Spark's too (SQL form; the Connect form's join evaluates
-            // every pair).
+            // every pair). Which error: the earliest round's, then the first in left-row order,
+            // where Spark raises the first left row's in sort order. The two differ only for a
+            // residual with two sub-expressions that raise different errors on different rows.
             Err(_) if !a.every_pair => {
                 let mut queue: Vec<Vec<usize>> = vec![Vec::new(); width];
                 for (j, &(i, _)) in pairs.iter().enumerate() {
                     queue[i - start].push(j);
                 }
                 let mut next = vec![0usize; width];
+                // The rows still taking pairs: a round costs its live rows, not the slice.
+                let mut live: Vec<usize> = (0..width).filter(|&at| !queue[at].is_empty()).collect();
                 loop {
-                    let round: Vec<usize> = (0..width)
-                        .filter(|&at| state[at] != DONE)
-                        .filter_map(|at| {
-                            let j = queue[at].get(next[at]).copied()?;
-                            next[at] += 1;
-                            Some(j)
-                        })
-                        .collect();
-                    if round.is_empty() {
+                    live.retain(|&at| state[at] != DONE && next[at] < queue[at].len());
+                    if live.is_empty() {
                         break;
                     }
+                    let round: Vec<usize> = live
+                        .iter()
+                        .map(|&at| {
+                            let j = queue[at][next[at]];
+                            next[at] += 1;
+                            j
+                        })
+                        .collect();
                     let some: Vec<(usize, usize)> = round.iter().map(|&j| pairs[j]).collect();
                     let mask = self.as_of_pairs(&l, c, &filter, &some)?;
                     for (k, &j) in round.iter().enumerate() {
@@ -1342,7 +1350,10 @@ impl Merge {
     /// compact batch, its bytes reserved, so the slice keeps no read chunk alive (a spilled group
     /// would otherwise come back into memory, unreserved, a chunk per open row). Each distinct right
     /// row is copied once, however many open rows picked it, and the copy's estimated bytes are
-    /// reserved before it is made.
+    /// reserved before it is made. The estimate is each source batch's average bytes per row, so a
+    /// picked row much larger than its batch's average (one 64 KiB row among small ones) is copied
+    /// before its excess is reserved, by the true-up after the copy; that excess is bounded by one
+    /// source batch, which the read chunk already reserves.
     async fn as_of_compact(&mut self, slice: &mut AsOfSlice, serial: u64) -> Result<()> {
         let from = slice.next - slice.start;
         if !slice.best[from..]

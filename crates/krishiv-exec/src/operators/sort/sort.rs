@@ -1721,17 +1721,19 @@ async fn open_parallel(
 }
 
 /// Writes the rest of `merger` with `writer` in batches of `rows` rows,
-/// checking cancellation between batches (blocking I/O).
+/// checking cancellation between batches (blocking I/O). `keys`, an empty
+/// reservation of the writer's consumer, accounts the key rows measured.
 fn write_rest(
     merger: &mut Merger,
     mut writer: SpillWriter,
+    keys: Reservation,
     rows: usize,
     query: &QueryContext,
 ) -> Result<SpillRun> {
-    let mut sizes = RunSizes::new();
+    let mut sizes = RunSizes::new(keys);
     while let Some(batch) = merger.next(rows)? {
         query.check_cancelled()?;
-        sizes.add(merger.encoder(), &batch)?;
+        sizes.add(merger, &batch)?.map_err(KrishivError::from)?;
         writer.write(&batch).map_err(KrishivError::from)?;
     }
     let file = writer.finish().map_err(KrishivError::from)?;

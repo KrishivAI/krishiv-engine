@@ -188,6 +188,45 @@ fn sparks_stopping_row_in_the_next_pair_batch() {
     }
 }
 
+/// Several left rows through the rounds that follow a raising batch: each row stops at its own
+/// stopping row, a row done early takes no more pairs, and an error is raised only when a row
+/// still open reaches it. `v = 0` at `t = 5` is past every stop in A, A3 and C, so the first
+/// batch's error is not Spark's. C and D have an equi key, so the slice of key 1 starts at left
+/// row 1, not 0. Spark 4.3.0 (`local[1]`, 2026-12-06): A `1|2, 2|3`; A3 adds `3|2`; B and D
+/// `DIVIDE_BY_ZERO`; C `0|1|2, 1|1|2, 1|2|3`.
+#[test]
+fn rounds_after_a_raising_batch_follow_each_left_row() {
+    let s = session();
+    let one = |left: &str| {
+        format!(
+            "SELECT l.id, r.t FROM VALUES {left} AS l(id, t) ASOF JOIN \
+             VALUES (2, 1), (3, 1), (4, 1), (5, 0) AS r(t, v) \
+             MATCH_CONDITION (l.t <= r.t) ON 10 / (r.v * l.id) > 0"
+        )
+    };
+    assert_eq!(rows(&s, &one("(1, 1), (2, 3)")), ["1|2", "2|3"]);
+    assert_eq!(
+        rows(&s, &one("(1, 1), (2, 3), (3, 2)")),
+        ["1|2", "2|3", "3|2"]
+    );
+    assert_eq!(error(&s, &one("(1, 1), (2, 4)")), "DIVIDE_BY_ZERO");
+    let keyed = |left: &str| {
+        format!(
+            "SELECT l.g, l.id, r.t FROM VALUES {left} AS l(g, id, t) ASOF JOIN \
+             VALUES (0, 2, 1), (1, 2, 1), (1, 3, 1), (1, 4, 1), (1, 5, 0) AS r(g, t, v) \
+             MATCH_CONDITION (l.t <= r.t) ON l.g = r.g AND 10 / (r.v * l.id) > 0"
+        )
+    };
+    assert_eq!(
+        rows(&s, &keyed("(0, 1, 1), (1, 1, 1), (1, 2, 3)")),
+        ["0|1|2", "1|1|2", "1|2|3"]
+    );
+    assert_eq!(
+        error(&s, &keyed("(0, 1, 1), (1, 1, 1), (1, 2, 4)")),
+        "DIVIDE_BY_ZERO"
+    );
+}
+
 /// Two interval types of one family meet at the wider range (`INTERVAL HOUR` against
 /// `INTERVAL DAY TO SECOND`): the cast keeps the order, so a forward join runs. Spark 4.3.0 run
 /// (2026-12-03): forward 11, backward 10, day-time and year-month alike.

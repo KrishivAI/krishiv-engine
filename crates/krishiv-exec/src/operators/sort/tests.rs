@@ -859,6 +859,55 @@ async fn merge_budget_covers_per_source_metadata() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A loser-tree merge measures each output's key rows from the rows it
+/// picked, without encoding them again: the same size an encode of the
+/// output gives, for fixed-width and string keys.
+#[test]
+fn a_tree_merge_measures_its_key_rows_as_an_encode_does() {
+    use super::merge::RunSizes;
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("s", DataType::Utf8, true),
+        Field::new("k", DataType::Int64, false),
+    ]));
+    let keys = KeyEncoder::new(&schema, &[SortKey::asc(0), SortKey::desc(1)]).unwrap();
+    let run = |offset: i64| {
+        let s: ArrayRef = Arc::new(arrow_array::StringArray::from_iter((0..300i64).map(|i| {
+            (i % 7 != 0)
+                .then(|| format!("{:0>w$}", i + offset, w = usize::try_from(i % 90).unwrap()))
+        })));
+        let k: ArrayRef = Arc::new(Int64Array::from_iter_values(
+            (0..300i64).map(|i| i * offset),
+        ));
+        let batch = Batch::new(RecordBatch::try_new(Arc::clone(&schema), vec![s, k]).unwrap());
+        Arc::new(SortedBatch::new(batch, &keys, None).unwrap())
+    };
+    let root = TreePool::new(&MemoryConfig::default());
+    let handle = ConsumerHandle::register(root.child("q", None), "sort", None);
+    let mut merger = Merger::new(
+        Arc::clone(&schema),
+        Arc::clone(&keys),
+        vec![run(1), run(3)],
+        &[],
+        &handle,
+    )
+    .unwrap();
+    let mut outputs = 0;
+    while let Some(batch) = merger.next(97).unwrap() {
+        let mut picked = RunSizes::new(handle.reservation());
+        picked.add(&merger, &batch).unwrap().unwrap();
+        let mut encoded = RunSizes::new(handle.reservation());
+        encoded.add_encoded(&keys, &batch).unwrap().unwrap();
+        assert_eq!(picked.max_key_bytes(), encoded.max_key_bytes());
+        assert_eq!(
+            keys.encode(batch.data()).unwrap().size(),
+            encoded.max_key_bytes()
+        );
+        outputs += 1;
+    }
+    assert_eq!(outputs, 7);
+}
+
 /// A run's merge budget covers its key rows where they encode larger than
 /// the batch: an `i64` key is 8 bytes of data and 17 of key row. With only
 /// the budget in the pool, the merge opens on it alone (it once took the
@@ -889,8 +938,8 @@ async fn a_merge_budget_covers_key_rows_larger_than_the_batch() {
                 (0..batch_rows as i64).rev().map(|i| i * 2 + r),
             ));
             let batch = Batch::new(RecordBatch::try_new(Arc::clone(&schema), vec![k]).unwrap());
-            let mut sizes = RunSizes::new();
-            sizes.add(&encoder, &batch).unwrap();
+            let mut sizes = RunSizes::new(writer_handle.reservation());
+            sizes.add_encoded(&encoder, &batch).unwrap().unwrap();
             let scratch = writer_handle.reservation().for_spill_scratch();
             let mut writer = scope.writer(Arc::clone(&schema), scratch).unwrap();
             writer.write(&batch).unwrap();
