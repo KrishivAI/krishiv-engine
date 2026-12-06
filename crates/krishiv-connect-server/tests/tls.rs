@@ -122,6 +122,14 @@ async fn tls_channel(addr: SocketAddr, identity: Option<&str>) -> Channel {
                 let tcp = TcpStream::connect(addr).await?;
                 let name = ServerName::try_from("localhost").map_err(std::io::Error::other)?;
                 let tls = connector.connect(name, tcp).await?;
+                // The listener and a default client agree on the post-quantum group.
+                assert_eq!(
+                    tls.get_ref()
+                        .1
+                        .negotiated_key_exchange_group()
+                        .map(tokio_rustls::rustls::crypto::SupportedKxGroup::name),
+                    Some(tokio_rustls::rustls::NamedGroup::X25519MLKEM768)
+                );
                 Ok::<_, std::io::Error>(TokioIo::new(tls))
             }
         }))
