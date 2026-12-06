@@ -273,7 +273,10 @@ impl RunSizes {
 
     /// Counts `batch` with its key rows encoded by `encoder` to measure
     /// them: one more row encode, its memory reserved while the rows
-    /// exist. `Ok(Err(_))`: the pool refused that memory.
+    /// exist. The rows are encoded before the reservation, since their
+    /// size is known only then, so for that moment they are unreserved;
+    /// they are dropped at once if the pool refuses. `Ok(Err(_))`: the
+    /// pool refused that memory.
     pub(crate) fn add_encoded(
         &mut self,
         encoder: &KeyEncoder,
