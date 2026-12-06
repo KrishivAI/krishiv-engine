@@ -241,3 +241,59 @@ async fn a_read_with_no_aggregate_fails_at_planning_as_sparks_does() {
         status.message()
     );
 }
+
+/// A `spark.sql(text)` relation.
+fn sql_relation(text: &str) -> pb::Relation {
+    relation(RelType::Sql(pb::Sql {
+        query: text.to_owned(),
+        ..Default::default()
+    }))
+}
+
+/// `df.createOrReplaceTempView(name)`.
+fn temp_view(input: pb::Relation, name: &str) -> pb::Plan {
+    pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(pb::command::CommandType::CreateDataframeView(Box::new(
+                pb::CreateDataFrameViewCommand {
+                    input: Some(input),
+                    name: name.to_owned(),
+                    is_global: false,
+                    replace: true,
+                },
+            ))),
+        }))),
+    }
+}
+
+/// Follow-up F1 (goldens `read_temp_view_api`, Spark 4.2.1 and 4.3.0): a temporary view made by
+/// `createOrReplaceTempView` over an aggregated read keeps the measures' values; one over a read
+/// with no aggregate is created, and reading it fails as Spark's planning does, also under a
+/// `measure()` aggregate outside the view.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dataframe_temp_view_over_a_metric_view_reads_as_sparks_does() {
+    let r = start().await;
+    execute(&r, sql(CREATE)).await.expect("create");
+    execute(&r, temp_view(by_region(), "agg"))
+        .await
+        .expect("aggregate view");
+    let rows = run(&r, table("agg")).await.expect("read");
+    assert_eq!(rows, strings(&[&["a", "3", "2"], &["b", "5", "1"]]));
+    for (input, then) in [
+        (
+            "SELECT * FROM mv",
+            "SELECT region, measure(total) FROM r GROUP BY region",
+        ),
+        ("SELECT region FROM mv", "SELECT * FROM r"),
+    ] {
+        execute(&r, temp_view(sql_relation(input), "r"))
+            .await
+            .expect("view");
+        let status = run(&r, sql_relation(then)).await.expect_err(then);
+        assert!(
+            status.message().starts_with("[INTERNAL_ERROR]") && status.message().contains("XX000"),
+            "{then}: {}",
+            status.message()
+        );
+    }
+}
