@@ -20,6 +20,7 @@
               shifts and roundings use checked or saturating steps"
 )]
 
+use crate::cast::text::java_shortest;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 
 /// A value to format.
@@ -234,31 +235,17 @@ fn shift_of(chars: &[Char]) -> u32 {
 
 /// The shortest decimal digits of a finite `v`: `(digits, exponent)` with
 /// value `0.digits * 10^exponent` and no leading or trailing zeros
-/// (`"0"` and `1` for zero).
+/// (`"0"` and `1` for zero). The digits are Java's
+/// ([`java_shortest`]: of two equally close ones, the even one).
 fn shortest_digits(v: f64) -> (String, i32) {
-    let text = format!("{v:?}");
-    let lower = text.to_ascii_lowercase();
-    let (mantissa, exp) = match lower.split_once('e') {
-        Some((m, e)) => (m, e.parse().unwrap_or(0)),
-        None => (lower.as_str(), 0),
+    let Some(shortest) = java_shortest(v).filter(|s| s.digits != 0) else {
+        return ("0".to_owned(), 1);
     };
-    let point = mantissa.find('.').unwrap_or(mantissa.len());
-    let int_len = i32::try_from(
-        mantissa[..point]
-            .chars()
-            .filter(char::is_ascii_digit)
-            .count(),
-    )
-    .unwrap_or(i32::MAX);
-    let stripped: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let leading =
-        i32::try_from(stripped.chars().take_while(|c| *c == '0').count()).unwrap_or(i32::MAX);
-    let digits = stripped.trim_matches('0');
-    if digits.is_empty() {
-        ("0".to_owned(), 1)
-    } else {
-        (digits.to_owned(), exp + int_len - leading)
-    }
+    let digits = shortest.digits.to_string();
+    let exp = i32::try_from(shortest.exp)
+        .unwrap_or(i32::MAX)
+        .saturating_add(1);
+    (digits.trim_end_matches('0').to_owned(), exp)
 }
 
 /// Whether a shortest-digit tie (`5` followed by zeros) rounds up, from
@@ -533,6 +520,11 @@ mod tests {
         // The shortest digits show ties the exact value is just below:
         // `2.675` is `2.67499...`, `0.8055` is `0.80549...`.
         assert_eq!(format("0.00", Value::Float(2.675)).unwrap(), "2.67");
+        // Two equally close shortest decimals: the even one, as the JVM.
+        assert_eq!(
+            format("#,##0.00", Value::Float(1_489_430_400_000_000.2)).unwrap(),
+            "1,489,430,400,000,000.20"
+        );
         assert_eq!(format("0.000", Value::Float(0.8055)).unwrap(), "0.805");
     }
 

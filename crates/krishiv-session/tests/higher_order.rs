@@ -1373,3 +1373,14 @@ fn lambda_parameters_may_be_keywords() {
     let e = error(&s, "SELECT transform(array(1), (x) -> x + 1)");
     assert_eq!(e.error_class(), ErrorClass::ParseSyntaxError, "{e}");
 }
+
+#[test]
+fn the_default_name_of_spark_partition_id_is_upper_case() {
+    let s = session();
+    let name = |sql: &str| {
+        let batches = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+        batches[0].schema().field(0).name().clone()
+    };
+    // Spark 4.2.0: `SparkPartitionID.prettyName` is upper case.
+    assert_eq!(name("SELECT spark_partition_id()"), "SPARK_PARTITION_ID()");
+}

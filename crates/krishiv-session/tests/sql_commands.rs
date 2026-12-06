@@ -232,11 +232,12 @@ fn bucketing_max_buckets_limit_is_configured_and_validated() {
             "SET spark.sql.sources.bucketing.maxBuckets = {bad}"
         )))
         .unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivInvalidConfigValue,
-            "{bad}"
-        );
+        let class = if bad == "many" {
+            ErrorClass::InvalidConfValueTypeMismatch
+        } else {
+            ErrorClass::InvalidConfValueRequirement
+        };
+        assert_eq!(e.error_class(), class, "{bad}");
     }
     // The default limit applies: above 100,000 buckets fails.
     let over = "CREATE TABLE t (a INT) CLUSTERED BY (a) INTO 100001 BUCKETS";
