@@ -810,3 +810,25 @@ fn the_pre_4_2_syntax_error_names_the_keyword_not_the_body() {
         assert!(!text.contains("hunter2"), "{text}");
     }
 }
+
+#[test]
+fn a_name_the_source_lost_reads_the_readers_session_variable_as_spark_does() {
+    // The source is re-created without `n`, and the reader declares a variable `n`: Spark 4.2.0 and
+    // 4.3.0 answer `sum(n)` from the variable (`a 10`), as the measure is resolved where the read
+    // is (review 2026-11-20 delta, Low 2: the guess that no variable answers was wrong).
+    let (s, _dir) = session();
+    for sql in [
+        "DROP TABLE src",
+        "CREATE TABLE src (region STRING, m INT) USING parquet",
+        "INSERT INTO src VALUES ('a', 1)",
+        "DECLARE VARIABLE n INT DEFAULT 10",
+    ] {
+        run(&s, sql).unwrap();
+    }
+    let b = run(
+        &s,
+        "SELECT region, measure(total) FROM mv GROUP BY region ORDER BY region",
+    )
+    .unwrap();
+    assert_eq!(longs(&b, 1), vec![10]);
+}
