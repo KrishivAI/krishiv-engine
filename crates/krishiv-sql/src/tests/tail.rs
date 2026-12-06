@@ -177,13 +177,19 @@ fn collate_is_an_identifier_in_the_spark_3_5_grammar() {
             "{sql}: {}",
             e.error
         );
-        // From 4.0 on the clause parses (a schema's collation is then UNSUPPORTED_FEATURE, as in Spark 4.3.0).
-        if let Err(e) = parse_statement(sql, &defaults()) {
+        // From 4.0 on the clause parses; a schema's collation is then UNSUPPORTED_FEATURE, as in
+        // Spark 4.3.0, and only for the two schema statements.
+        let got = parse_statement(sql, &defaults());
+        if sql.starts_with("ALTER SCHEMA") {
+            let e = got.unwrap_err();
             assert_eq!(
                 e.error.error_class().name(),
                 "UNSUPPORTED_FEATURE.SCHEMA_LEVEL_COLLATIONS",
                 "{sql}"
             );
+        } else {
+            // CREATE SCHEMA keeps the clause in the tree; the session refuses it.
+            assert!(got.is_ok(), "{sql}");
         }
     }
     // From Spark 4.0 on both are the clause.
@@ -278,7 +284,23 @@ fn collation_words_are_bare_aliases_where_the_clause_cannot_finish() {
         "SELECT * FROM (SELECT 1 AS a) collate WHERE true",
         "SELECT * FROM (SELECT 1 AS a) collation WHERE true",
     ] {
-        assert!(parse_query(sql, &defaults()).is_ok(), "{sql}");
+        let q = parse_query(sql, &defaults()).unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let SetExprKind::Select(s) = &q.body.kind else {
+            panic!("{sql}")
+        };
+        let from = s.from.as_ref().unwrap();
+        let name = from.relations[0]
+            .primary
+            .alias
+            .as_ref()
+            .and_then(|a| a.name.as_ref())
+            .map(|n| n.value.as_str());
+        let expected = if sql.contains("collation") {
+            "collation"
+        } else {
+            "collate"
+        };
+        assert_eq!(name, Some(expected), "{sql}");
     }
     // With keywords enforced the words stay reserved.
     let enforced = ParserOptions {
