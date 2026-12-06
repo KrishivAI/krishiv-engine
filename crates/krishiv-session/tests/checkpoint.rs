@@ -765,3 +765,51 @@ fn the_checkpoint_files_stay_in_the_checked_directory_when_it_is_replaced_by_a_l
         "the files go with the snapshot"
     );
 }
+
+/// A checkpoint directory that is a regular file, or below one, is a storage error: no policy refused it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_checkpoint_directory_that_is_a_file_is_a_storage_error_not_a_denial() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("file.txt");
+    std::fs::write(&file, "x").unwrap();
+    for (i, cp) in [file.clone(), file.join("cp")].into_iter().enumerate() {
+        let wh = dir.path().join(format!("w{i}"));
+        let s = session(&wh, &[("spark.checkpoint.dir", cp.to_str().unwrap())]);
+        let df = block_on(s.sql("SELECT * FROM src")).unwrap();
+        let err = block_on(df.checkpoint(true)).err().unwrap();
+        assert_ne!(
+            err.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{err}"
+        );
+        assert_eq!(err.error_class().name(), "KRISHIV_SPILL_IO_ERROR", "{err}");
+    }
+}
+
+/// A missing checkpoint directory under a parent that cannot be written names the directory as set.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_checkpoint_directory_under_an_unwritable_parent_is_a_spill_io_error_naming_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let parent = root.join("ro");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // Root ignores the mode.
+    if std::fs::create_dir(parent.join("probe")).is_ok() {
+        return;
+    }
+    let cp = parent.join("cp");
+    let s = session(
+        dir.path(),
+        &[("spark.checkpoint.dir", cp.to_str().unwrap())],
+    );
+    let df = block_on(s.sql("SELECT * FROM src")).unwrap();
+    let err = block_on(df.checkpoint(true)).err().unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(err.error_class().name(), "KRISHIV_SPILL_IO_ERROR", "{err}");
+    assert!(err.to_string().contains("ro/cp"), "{err}");
+}

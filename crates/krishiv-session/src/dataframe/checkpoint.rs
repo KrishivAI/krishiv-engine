@@ -327,6 +327,16 @@ impl Drop for Unregister {
     }
 }
 
+/// A failure to make the checkpoint directory, naming it as configured.
+fn spill_io_error(shown: &str, reason: &str) -> KrishivError {
+    krishiv_common::error::KrishivSpillIoError {
+        operation: "create".to_owned(),
+        path: shown.to_owned(),
+        reason: format!("{reason}; set `spark.checkpoint.dir` to a writable local directory"),
+    }
+    .into()
+}
+
 /// Writes `batches` to a spill-format file in a directory of its own under `dir`.
 async fn write_file(
     session: &Session,
@@ -349,14 +359,15 @@ async fn write_file(
     {
         Ok(anchored) => (anchored.path(), Some(Arc::new(anchored))),
         Err(krishiv_io::AnchorError::Swapped(_)) => {
-            return Err(crate::access::unresolved(
-                session,
-                StatementClass::Write,
+            // The audited denial only when the path now resolves elsewhere; a file where a
+            // directory was checked is a storage error, as for an ordinary write.
+            session.recheck_checkpoint_dir(dir)?;
+            return Err(spill_io_error(
                 &dir.shown,
-                Privilege::Modify,
+                "a component of the path is not a directory",
             ));
         }
-        Err(e) => return Err(crate::session::internal(e.to_string())),
+        Err(e) => return Err(spill_io_error(&dir.shown, &e.to_string())),
     };
     #[cfg(not(target_os = "linux"))]
     let (dir, held): (PathBuf, crate::cache::Held) = (dir.path.clone(), None);

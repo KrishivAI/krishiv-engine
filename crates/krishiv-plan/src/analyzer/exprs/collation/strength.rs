@@ -154,15 +154,26 @@ fn holds_string(e: &Expr) -> Option<bool> {
         |t: &DataType| t.any_type(&|t| matches!(t, DataType::String | DataType::CollatedString(_)));
     match &e.node {
         ExprNode::Alias { expr, .. } => holds_string(expr),
-        ExprNode::Collate { .. } | ExprNode::Literal(Literal::String(_)) => Some(true),
-        // A nested literal may hold strings; its elements are not read here.
-        ExprNode::Literal(
-            Literal::Map(_)
-            | Literal::Array { .. }
-            | Literal::KeyValueMap { .. }
-            | Literal::Struct { .. },
-        ) => None,
-        ExprNode::Literal(_) => Some(false),
+        // The options-only map literal holds strings.
+        ExprNode::Collate { .. } | ExprNode::Literal(Literal::String(_) | Literal::Map(_)) => {
+            Some(true)
+        }
+        // The other nested literals say their declared type (their elements are not read).
+        ExprNode::Literal(Literal::Array { data_type, .. }) => {
+            Some(has(&DataType::Array(Arc::clone(data_type))))
+        }
+        ExprNode::Literal(Literal::KeyValueMap { data_type, .. }) => {
+            Some(has(&DataType::Map(Arc::clone(data_type))))
+        }
+        ExprNode::Literal(Literal::Struct { data_type, .. }) => {
+            Some(has(&DataType::Struct(StructType::clone(data_type))))
+        }
+        // An EXISTS subquery is a boolean, which holds no string.
+        ExprNode::Literal(_)
+        | ExprNode::Subquery {
+            kind: SubqueryKind::Exists,
+            ..
+        } => Some(false),
         // A scalar subquery has the type of the one column its bound plan outputs.
         ExprNode::Subquery {
             kind: SubqueryKind::Scalar,

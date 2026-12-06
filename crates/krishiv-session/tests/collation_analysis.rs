@@ -2606,9 +2606,9 @@ fn a_void_value_meets_any_type() {
 fn between_checks_each_comparison_on_its_own() {
     // The lower bound has no context; the upper bound's collation is explicit and wins its own
     // comparison, so only a pair that itself mixes a contextless value with another collation fails.
-    let sql = "SELECT v BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND ('c' COLLATE UTF8_BINARY) \
-               FROM (SELECT 'B' COLLATE UTF8_LCASE AS v) t";
-    assert!(run(sql).is_ok(), "{:?}", run(sql).err());
+    let sql = "SELECT CAST(v BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND ('c' COLLATE UTF8_BINARY) \
+               AS STRING) FROM (SELECT 'B' COLLATE UTF8_LCASE AS v) t";
+    assert_eq!(one(sql), "true", "{sql}");
 }
 
 #[test]
@@ -2616,12 +2616,12 @@ fn between_with_one_contextless_bound_and_a_plain_other_bound_runs() {
     // Neither comparison pairs the contextless bound with another collation, so both run, as
     // `v >= lo AND v <= hi` does.
     for sql in [
-        "SELECT v BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND 'c' \
+        "SELECT CAST(v BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND 'c' AS STRING) \
          FROM (SELECT 'B' COLLATE UTF8_LCASE AS v) t",
-        "SELECT ('B' COLLATE UTF8_LCASE) BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND h \
+        "SELECT CAST(('B' COLLATE UTF8_LCASE) BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND h AS STRING) \
          FROM (SELECT 'c' AS h) t",
     ] {
-        assert!(run(sql).is_ok(), "{sql}: {:?}", run(sql).err());
+        assert_eq!(one(sql), "true", "{sql}");
     }
 }
 
@@ -2645,4 +2645,12 @@ fn a_nested_concat_keeps_a_string_fields_implicit_collation() {
     let nested = run(&format!("select typeof(concat(concat(s.f, ''), v)) {from}"));
     assert_eq!(format!("{flat:?}"), format!("{nested:?}"));
     assert_eq!(flat.unwrap(), ["string collate null"]);
+}
+
+#[test]
+fn a_written_collated_cast_of_exists_is_default_strength() {
+    // A boolean holds no string, so the cast is default strength and UNICODE wins the concat.
+    let sql = "SELECT collation(concat(CAST(EXISTS(SELECT 1) AS STRING COLLATE UTF8_LCASE), \
+               CAST('x' AS STRING COLLATE UNICODE)))";
+    assert_eq!(one(sql), "SYSTEM.BUILTIN.UNICODE", "{sql}");
 }

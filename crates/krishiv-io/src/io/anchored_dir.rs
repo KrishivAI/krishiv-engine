@@ -4,6 +4,8 @@
 //! and opens files below it by name (the spill files of a checkpoint). A link swapped into the checked
 //! path after the open leads nowhere: the descriptor names the directory that was opened.
 //!
+//! Needs `/proc` mounted: without it the files cannot be made by the descriptor's path.
+//!
 //! The caller keeps the value alive for as long as anything uses [`AnchoredDir::path`]: a closed
 //! descriptor number may be reused.
 
@@ -35,6 +37,11 @@ impl AnchoredDir {
     /// path was checked); [`AnchorError::Io`] otherwise.
     pub fn open(dir: &Path) -> Result<Self, AnchorError> {
         let swapped = || AnchorError::Swapped(dir.display().to_string());
+        if !dir.is_absolute() {
+            return Err(AnchorError::Io(std::io::Error::other(
+                "the directory is not absolute and normalized",
+            )));
+        }
         let mut fd = openat(CWD, "/", DIR, Mode::empty()).map_err(|e| AnchorError::Io(e.into()))?;
         for c in dir.components() {
             let name = match c {
