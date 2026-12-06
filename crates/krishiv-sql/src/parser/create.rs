@@ -682,6 +682,12 @@ impl Parser<'_> {
         let start = self.start();
         let name = self.column_name()?;
         let data_type = self.data_type()?;
+        if !self.opts.spark_3_5_grammar
+            && self.bare_keyword_type(&data_type)
+            && !self.continues_type(&data_type)
+        {
+            self.no_recovery = Some(self.pos);
+        }
         let mut not_null = false;
         let mut default = None;
         let mut generated = None;

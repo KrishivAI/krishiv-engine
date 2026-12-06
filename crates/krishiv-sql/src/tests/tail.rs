@@ -1405,3 +1405,92 @@ fn a_case_column_takes_an_alias() {
         s.projection[0]
     );
 }
+
+/// Spark 3.5 reports `extra input` after a bare type keyword and `missing ')'` at a `COLLATE` after
+/// `STRING`/`INT` (4.2 gives no hint after a bare type keyword; outputs of a Spark 3.5.10 run, S2C-3).
+#[test]
+fn spark_3_5_parse_error_hints_after_a_type_keyword() {
+    let v35 = ParserOptions {
+        spark_3_5_grammar: true,
+        ..ParserOptions::default()
+    };
+    let hint = |sql: &str, o: &ParserOptions| {
+        let e = parse_query(sql, o).unwrap_err();
+        let p = e.error.message_parameters();
+        format!("{}{}", p[0].1, p[1].1)
+    };
+    let d = ParserOptions::default();
+    for (sql, v35_msg, v42_msg) in [
+        (
+            "SELECT CAST('a' AS STRING foo)",
+            "'foo': extra input 'foo'",
+            "'foo'",
+        ),
+        (
+            "SELECT CAST('a' AS INT foo)",
+            "'foo': extra input 'foo'",
+            "'foo'",
+        ),
+        (
+            "SELECT CAST('a' AS INT COLLATE x)",
+            "'COLLATE': missing ')'",
+            "'COLLATE'",
+        ),
+        (
+            "SELECT CAST('a' AS STRING COLLATE x)",
+            "'COLLATE': missing ')'",
+            "",
+        ),
+        (
+            "SELECT CAST('a' AS VARCHAR(3) foo)",
+            "'foo': extra input 'foo'",
+            "'foo': extra input 'foo'",
+        ),
+        (
+            "SELECT CAST(1 AS TIMESTAMP foo)",
+            "'foo': extra input 'foo'",
+            "'foo'",
+        ),
+        (
+            "SELECT CAST(1 AS INTERVAL foo)",
+            "'foo': extra input 'foo'",
+            "'foo'",
+        ),
+    ] {
+        assert_eq!(hint(sql, &v35), v35_msg, "3.5: {sql}");
+        if !v42_msg.is_empty() {
+            assert_eq!(hint(sql, &d), v42_msg, "4.2: {sql}");
+        }
+    }
+    // Column types: Spark 3.5 hints after `INT` but not after `STRING` (the follow set differs).
+    let stmt = |sql: &str, o: &ParserOptions| {
+        let e = parse_statement(sql, o).unwrap_err();
+        let p = e.error.message_parameters();
+        format!("{}{}", p[0].1, p[1].1)
+    };
+    let ef = "'foo': extra input 'foo'";
+    for (sql, v35_msg, v42_msg) in [
+        ("CREATE TABLE t (a INT foo) USING parquet", ef, "'foo'"),
+        ("CREATE TABLE t (a STRING foo) USING parquet", ef, "'foo'"),
+        (
+            "CREATE TABLE t (a INT foo, b INT) USING parquet",
+            "'foo'",
+            "'foo'",
+        ),
+        (
+            "CREATE TABLE t (a INT, b INT foo) USING parquet",
+            ef,
+            "'foo'",
+        ),
+        ("CREATE TABLE t (a DECIMAL(3,1) foo) USING parquet", ef, ef),
+        ("CREATE TABLE t (a ARRAY<INT> foo) USING parquet", ef, ef),
+        (
+            "CREATE TABLE t (a INT COLLATE x) USING parquet",
+            "'COLLATE'",
+            "'COLLATE'",
+        ),
+    ] {
+        assert_eq!(stmt(sql, &v35), v35_msg, "3.5: {sql}");
+        assert_eq!(stmt(sql, &d), v42_msg, "4.2: {sql}");
+    }
+}

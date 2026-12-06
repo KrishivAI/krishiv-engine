@@ -197,6 +197,9 @@ pub(crate) struct Parser<'s> {
     cast_types: Vec<usize>,
     /// A complex type keyword after `::` to read as a bare type.
     force_bare: Option<usize>,
+    /// The token after a bare type keyword in a column definition: ANTLR is still predicting the
+    /// type's optional parts there, so a closing failure at it carries no recovery hint (Spark 4.x).
+    no_recovery: Option<usize>,
     /// The keywords read as something else where an alias without `AS` could stand (a clause,
     /// an operator), by token, for [`run`]'s alias retries.
     alias_candidates: Vec<usize>,
@@ -901,6 +904,7 @@ impl<'s> Parser<'s> {
             deferred: None,
             cast_types: vec![],
             force_bare,
+            no_recovery: None,
             alias_candidates: vec![],
             alias_first: vec![],
             force_alias: None,

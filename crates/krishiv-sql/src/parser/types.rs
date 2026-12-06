@@ -190,7 +190,12 @@ impl Parser<'_> {
     fn extra_after_type(&mut self, t: &DataTypeSpec, follow: &[Sym]) {
         // A character no token starts with is dropped like any other.
         let unrecognized = self.kind(0) == Some(TokenKind::Unrecognized);
-        if self.bare_keyword_type(t) && !self.continues_type(t) && !unrecognized {
+        // Spark 3.5 has no such rule: it drops the token whenever the one after it fits.
+        if !self.opts.spark_3_5_grammar
+            && self.bare_keyword_type(t)
+            && !self.continues_type(t)
+            && !unrecognized
+        {
             return;
         }
         let fits = match self.kind(1) {

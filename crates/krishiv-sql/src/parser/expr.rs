@@ -1214,7 +1214,11 @@ impl Parser<'_> {
             let data_type = Box::new(self.data_type()?);
             // After a bare type keyword, ANTLR is still predicting the
             // type's optional parts: no recovery hint (see `extra_after_type`).
-            if self.bare_keyword_type(&data_type) && !self.continues_type(&data_type) {
+            // Spark 3.5 predicts without that rule and always recovers.
+            if !self.opts.spark_3_5_grammar
+                && self.bare_keyword_type(&data_type)
+                && !self.continues_type(&data_type)
+            {
                 self.expect_sym(Sym::RParen)?;
             } else {
                 self.expect_closing(Sym::RParen, Close::DropOrInsert)?;
