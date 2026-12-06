@@ -35,8 +35,8 @@
 //! duplicate object keys the last one that reads wins for structs; map
 //! entries keep document order (duplicates kept).
 
-use std::cell::Cell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use arrow_array::builder::ArrayBuilder;
 use arrow_array::builder::{
@@ -85,7 +85,7 @@ pub fn read_json(
         opts,
         zone,
         today,
-        malformed: Cell::new(false),
+        malformed: AtomicBool::new(false),
     };
     let fail_fast = matches!(opts.mode, ParseMode::FailFast);
     // The corrupt-record column: the last top-level field of that name (a
@@ -103,7 +103,7 @@ pub fn read_json(
     };
     let mut records = corrupt.map(|_| StringViewBuilder::with_capacity(json.len()));
     for i in 0..json.len() {
-        ctx.malformed.set(false);
+        ctx.malformed.store(false, Relaxed);
         if json.is_null(i) {
             out.append_null().map_err(|e| match e {
                 Fault::Internal(e) => e,
@@ -120,8 +120,9 @@ pub fn read_json(
             continue;
         }
         let text = json.value(i);
-        let mut lexer = Lexer::new(text, opts.lexer());
-        match read_top(&mut lexer, &mut out, &ctx) {
+        match super::parse::per_row(text, || {
+            read_top(&mut Lexer::new(text, opts.lexer()), &mut out, &ctx)
+        }) {
             Err(Fault::Poison | Fault::Sealed)
                 if fail_fast
                     && matches!(out, Builder::Struct { .. })
@@ -143,9 +144,9 @@ pub fn read_json(
             // A row that read: complete.
             Ok(()) => {}
             // A row that sealed itself as `NULL`: complete.
-            Err(Fault::Sealed) => ctx.malformed.set(true),
+            Err(Fault::Sealed) => ctx.malformed.store(true, Relaxed),
             Err(Fault::Poison) => {
-                ctx.malformed.set(true);
+                ctx.malformed.store(true, Relaxed);
                 append_malformed(&mut out).map_err(|e| match e {
                     Fault::Internal(e) => e,
                     // A poisoned row appends nothing, so the fallback
@@ -159,7 +160,7 @@ pub fn read_json(
             Err(Fault::Internal(e)) => return Err(e),
         }
         if let Some(records) = records.as_mut() {
-            records.append_option(ctx.malformed.get().then_some(text));
+            records.append_option(ctx.malformed.load(Relaxed).then_some(text));
         }
     }
     // The corrupt-record column replaces the `NULL`s its builder collected.
@@ -207,8 +208,11 @@ enum Fault {
 }
 
 impl From<ParseError> for Fault {
-    fn from(_: ParseError) -> Self {
-        Self::Poison
+    fn from(e: ParseError) -> Self {
+        match e {
+            ParseError::NoThread => Self::Internal(super::parse::no_thread_error()),
+            ParseError::Malformed | ParseError::TooDeep => Self::Poison,
+        }
     }
 }
 
@@ -232,7 +236,7 @@ struct Ctx<'a> {
     zone: &'a dyn TimeZoneRules,
     today: i32,
     /// Whether any value of the current record failed to read.
-    malformed: Cell<bool>,
+    malformed: AtomicBool,
 }
 
 /// One row's value at the top level: empty input is `NULL`; anything else is
@@ -371,9 +375,9 @@ fn read_struct(
                         return Err(Poison.into());
                     }
                     // The field sealed itself as `NULL`: it is complete.
-                    Err(Fault::Sealed) => ctx.malformed.set(true),
+                    Err(Fault::Sealed) => ctx.malformed.store(true, Relaxed),
                     Err(Fault::Poison) => {
-                        ctx.malformed.set(true);
+                        ctx.malformed.store(true, Relaxed);
                         child.append_null()?;
                     }
                     Err(Fault::Internal(e)) => return Err(Fault::Internal(e)),
@@ -406,7 +410,7 @@ fn last_readable(
                 if matches!(ctx.opts.mode, ParseMode::FailFast) {
                     return Err(Poison.into());
                 }
-                ctx.malformed.set(true);
+                ctx.malformed.store(true, Relaxed);
             }
             Err(Fault::Internal(e)) => return Err(Fault::Internal(e)),
         }
@@ -729,6 +733,15 @@ fn append_key(keys: &mut Builder, key: Key) {
 /// `null`. Past [`super::parse::MAX_JSON_DEPTH`] (Jackson's default, 1000)
 /// is a conversion failure.
 fn render_compact_value(
+    lexer: &mut Lexer<'_>,
+    text: &mut String,
+    depth: usize,
+) -> Result<(), Fault> {
+    super::parse::on_own_stack(depth, || render_compact_value_here(lexer, text, depth))
+}
+
+/// [`render_compact_value`] on the current stack.
+fn render_compact_value_here(
     lexer: &mut Lexer<'_>,
     text: &mut String,
     depth: usize,
