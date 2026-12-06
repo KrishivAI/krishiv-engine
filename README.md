@@ -60,7 +60,7 @@ cargo install krishiv-cli   # needs Rust 1.97 or newer
 
 That default build is the embedded CLI: it has no `krishiv server` subcommand. For the server with the web console, Flight
 SQL, Spark Connect, cloud stores and lakehouse tables, build with
-`cargo install krishiv-cli --features ui,flight-sql,connect,cloud,delta,iceberg,catalog-iceberg-rest`, or skip the build:
+`cargo install krishiv-cli --features ui,flight-sql,connect,cloud,delta,catalog-iceberg-rest`, or skip the build:
 the prebuilt binaries on the [0.3.1 release page](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.1) (Linux
 x86_64 and aarch64, macOS arm64, Windows x86_64) and the Docker image `ghcr.io/krishivai/krishiv:0.3.1` include all of these.
 
