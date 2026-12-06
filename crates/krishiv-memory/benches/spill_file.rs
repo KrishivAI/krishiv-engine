@@ -174,15 +174,31 @@ fn bench_small_frames(c: &mut Criterion) {
         })
         .expect("spill dir");
         let scope = manager.scope().expect("scope");
+        let spill = || {
+            let mut writer = scope
+                .writer(Arc::clone(&schema), Reservation::new(Arc::clone(&pool), id))
+                .expect("writer");
+            for batch in &input {
+                writer.write(batch).expect("write");
+            }
+            writer.finish().expect("finish")
+        };
         group.bench_function(format!("write_{name}"), |b| {
+            b.iter(|| black_box(spill().bytes()));
+        });
+        // The read side: arrow-ipc decodes each LZ4 buffer through a new
+        // `FrameDecoder`, which zero-fills a 64 KiB block buffer per buffer.
+        let file = spill();
+        group.bench_function(format!("read_{name}"), |b| {
             b.iter(|| {
-                let mut writer = scope
-                    .writer(Arc::clone(&schema), Reservation::new(Arc::clone(&pool), id))
-                    .expect("writer");
-                for batch in &input {
-                    writer.write(batch).expect("write");
-                }
-                black_box(writer.finish().expect("finish").bytes())
+                let reader = file
+                    .reader(Reservation::new(Arc::clone(&pool), id))
+                    .expect("reader");
+                black_box(
+                    reader
+                        .map(|batch| batch.expect("read").num_rows())
+                        .sum::<usize>(),
+                )
             });
         });
     }
