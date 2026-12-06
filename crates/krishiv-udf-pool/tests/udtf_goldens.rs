@@ -24,6 +24,7 @@
     clippy::print_stderr,
     clippy::expect_used,
     clippy::panic,
+    clippy::unwrap_in_result,
     reason = "the skip note and the case tally; test helpers sit outside #[test] fns"
 )]
 
@@ -152,20 +153,23 @@ fn repo() -> PathBuf {
 /// The case sources whose SHA-256 the export records.
 const SOURCES: [&str; 2] = ["cases.py", "export_cases.py"];
 
-/// The committed `export_cases.py` record of every case (`tests/goldens/udtf_cases.json.gz`), after checking
-/// it is the export of today's sources (hashed by `python`, the workers' interpreter) for `python`'s CPython
-/// minor version and the session's `arrow_default`.
-fn export(python: &Path, arrow_default: &str) -> serde_json::Map<String, Value> {
+/// The committed gzip JSON export `name` under `tests/goldens`.
+fn committed(name: &str) -> Value {
     use std::io::Read as _;
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/udtf_cases.json.gz");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/goldens")
+        .join(name);
     let mut text = String::new();
     flate2::read::GzDecoder::new(std::fs::File::open(&path).expect("the committed export"))
         .read_to_string(&mut text)
         .expect("gzip");
-    let mut export: Value = serde_json::from_str(&text).expect("json");
-    let regenerate = "regenerate it as python/tests/pyspark_udf/udtf/export_cases.py says";
+    serde_json::from_str(&text).expect("json")
+}
+
+/// Fails when a source of `export` changed since it was written, or `python` is another CPython minor version.
+fn check_export(export: &Value, python: &Path, sources: &[&str], regenerate: &str) {
     let dir = repo().join("python/tests/pyspark_udf/udtf");
-    for source in SOURCES {
+    for source in sources {
         let out = Command::new(python)
             .args([
                 "-I",
@@ -186,6 +190,15 @@ fn export(python: &Path, arrow_default: &str) -> serde_json::Map<String, Value> 
         python_version(python).as_str(),
         "the export's code objects are for another CPython: {regenerate} on the workers' version"
     );
+}
+
+/// The committed `export_cases.py` record of every case (`tests/goldens/udtf_cases.json.gz`), after checking
+/// it is the export of today's sources (hashed by `python`, the workers' interpreter) for `python`'s CPython
+/// minor version and the session's `arrow_default`.
+fn export(python: &Path, arrow_default: &str) -> serde_json::Map<String, Value> {
+    let mut export = committed("udtf_cases.json.gz");
+    let regenerate = "regenerate it as python/tests/pyspark_udf/udtf/export_cases.py says";
+    check_export(&export, python, &SOURCES, regenerate);
     assert_eq!(
         export["arrow_default"], arrow_default,
         "the export's arrow default: {regenerate}"
@@ -439,6 +452,45 @@ const VIEWS: [&str; 2] = [
     "CREATE OR REPLACE TEMP VIEW e AS SELECT * FROM t WHERE id < 0",
 ];
 
+/// Registers the exported UDTF `u` on `session` and its payload on the pool.
+fn register(
+    session: &Session,
+    udfs: &SessionUdfs,
+    worker: &str,
+    u: &Value,
+) -> Result<(), krishiv_common::error::KrishivError> {
+    let code = i32::try_from(u["eval_type"].as_i64().expect("eval type")).expect("code");
+    let eval_type = PythonEvalType::from_code(code).expect("a UDTF eval type");
+    let return_type = u["return_type"]
+        .as_str()
+        .map(|t| match t.strip_prefix("json:") {
+            Some(json) => DataType::from_json(json).expect("return type"),
+            None => krishiv_types::parse_data_type(t).expect("return type"),
+        });
+    let name = u["name"].as_str().expect("name");
+    let entry = session.register_python_udtf(PythonUdtfDef {
+        name: name.to_owned(),
+        eval_type,
+        return_type,
+        deterministic: u["deterministic"].as_bool().unwrap_or(false),
+    })?;
+    let hex = u["command"].as_str().expect("command");
+    let command: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
+        .collect();
+    udfs.register(
+        name,
+        entry.version,
+        PythonPayload {
+            command: Arc::from(command),
+            eval_type: code,
+            python_ver: worker.to_owned(),
+        },
+    );
+    Ok(())
+}
+
 /// One case run: `None` when it answers as Spark did.
 async fn run_case(
     session: &Session,
@@ -448,45 +500,13 @@ async fn run_case(
     want: &Value,
 ) -> Option<String> {
     for u in record["udtfs"].as_array().expect("udtfs") {
-        let code = i32::try_from(u["eval_type"].as_i64().expect("eval type")).expect("code");
-        let eval_type = PythonEvalType::from_code(code).expect("a UDTF eval type");
-        let return_type = u["return_type"]
-            .as_str()
-            .map(|t| match t.strip_prefix("json:") {
-                Some(json) => DataType::from_json(json).expect("return type"),
-                None => krishiv_types::parse_data_type(t).expect("return type"),
-            });
-        let name = u["name"].as_str().expect("name");
-        let def = PythonUdtfDef {
-            name: name.to_owned(),
-            eval_type,
-            return_type,
-            deterministic: u["deterministic"].as_bool().unwrap_or(false),
-        };
-        let entry = match session.register_python_udtf(def) {
-            Ok(entry) => entry,
-            // A return type that is no struct: the client refuses it (`UDTF_RETURN_TYPE_MISMATCH`) before it
-            // registers anything.
-            Err(e) => {
-                let condition = want["error"]["condition"].as_str().unwrap_or_default();
-                return (condition != "UDTF_RETURN_TYPE_MISMATCH")
-                    .then(|| format!("registration: {e}"));
-            }
-        };
-        let hex = u["command"].as_str().expect("command");
-        let command: Vec<u8> = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
-            .collect();
-        udfs.register(
-            name.to_lowercase(),
-            entry.version,
-            PythonPayload {
-                command: Arc::from(command),
-                eval_type: code,
-                python_ver: worker.to_owned(),
-            },
-        );
+        // A return type that is no struct: the client refuses it (`UDTF_RETURN_TYPE_MISMATCH`) before it
+        // registers anything.
+        if let Err(e) = register(session, udfs, worker, u) {
+            let condition = want["error"]["condition"].as_str().unwrap_or_default();
+            return (condition != "UDTF_RETURN_TYPE_MISMATCH")
+                .then(|| format!("registration: {e}"));
+        }
     }
     let sql = record["sql"].as_str().expect("sql");
     let run = async {
@@ -617,4 +637,254 @@ async fn udtfs_match_pyspark_4_2_0() {
         "{} cases differ: {differ:#?}",
         differ.len()
     );
+}
+
+/// A statement of a Spark `.sql.out` file: its text, the expected schema and output.
+fn sql_out(text: &str) -> Vec<(String, String, String)> {
+    text.split("-- !query\n")
+        .skip(1)
+        .map(|block| {
+            let (sql, rest) = block.split_once("\n-- !query schema\n").expect("schema");
+            let (schema, output) = rest.split_once("\n-- !query output").expect("output");
+            (
+                sql.to_owned(),
+                schema.to_owned(),
+                output.trim_matches('\n').to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// What differs between Krishiv's error and the `output` of a failed Spark statement. For an analysis error: the
+/// class, the SQLSTATE and every message parameter but `treeNode` (Spark's own plan printing) and `proposal`
+/// (Krishiv does not yet qualify the columns it proposes for an unqualified name, as Spark does where the
+/// candidates' qualifiers differ). For a Python exception: the worker's exception line.
+fn suite_error_difference(e: &krishiv_common::error::KrishivError, output: &str) -> Option<String> {
+    let text = e.to_string();
+    let matches = if let Some(json) = output.find("\n{").map(|i| &output[i + 1..]) {
+        let err: Value = serde_json::from_str(json).expect("error json");
+        let class = format!("[{}]", err["errorClass"].as_str().expect("errorClass"));
+        let got = e.message_parameters();
+        text.starts_with(&class)
+            && e.sql_state() == err["sqlState"].as_str()
+            && err["messageParameters"].as_object().is_none_or(|params| {
+                params
+                    .iter()
+                    .filter(|(k, _)| !["treeNode", "proposal"].contains(&k.as_str()))
+                    .all(|(k, v)| {
+                        got.iter()
+                            .any(|(name, value)| name == k && v.as_str() == Some(value.as_str()))
+                    })
+            })
+    } else {
+        // `org.apache.spark.api.python.PythonException`, then the worker's exception line.
+        let line = output.lines().nth(1).expect("the Python exception");
+        let from = line.find('[').filter(|_| line.starts_with("pyspark."));
+        text.contains(&line[from.unwrap_or(0)..])
+    };
+    (!matches).then(|| format!("raised {text} {:?}, Spark {output}", e.message_parameters()))
+}
+
+/// A row as Spark's `.sql.out` prints it: tab-separated, `NULL` for a null.
+fn hive_row(batch: &RecordBatch, r: usize) -> String {
+    batch
+        .columns()
+        .iter()
+        .map(|c| match cell(c.as_ref(), r) {
+            Value::Null => "NULL".to_owned(),
+            Value::String(s) => s,
+            other => other.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\t")
+}
+
+/// A session with every test table function of the export registered.
+fn suite_session(worker_py: &Path, export: &Value) -> (Session, Arc<SessionUdfs>) {
+    let session = Session::new().expect("session");
+    let udfs = Arc::new(SessionUdfs::new(
+        pool(worker_py),
+        Owner {
+            principal: "alice".to_owned(),
+            session: "suite".to_owned(),
+            tenant: None,
+            capped: true,
+        },
+    ));
+    session.set_python_udf_runtime(Arc::clone(&udfs) as Arc<_>);
+    let worker = python_version(worker_py);
+    for u in export["udtfs"].as_array().expect("udtfs") {
+        register(&session, &udfs, &worker, u).expect("register");
+    }
+    (session, udfs)
+}
+
+/// Every statement of Spark 4.2.0's `udtf/udtf.sql` answers as its result file says, with the suite's own test
+/// table functions (`suite_udtfs.py`) on the pool. The SQL golden runner cannot register them, so this is the
+/// test that covers its `udtf/udtf` statements.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spark_s_udtf_sql_file_answers_with_the_suite_s_udtfs() {
+    let Some(worker_py) = interpreter() else {
+        return;
+    };
+    let export = committed("udtf_suite.json.gz");
+    check_export(
+        &export,
+        &worker_py,
+        &["suite_udtfs.py", "export_suite.py"],
+        "regenerate it as python/tests/pyspark_udf/udtf/export_suite.py says",
+    );
+    let (session, udfs) = suite_session(&worker_py, &export);
+    let file =
+        std::fs::read_to_string(repo().join("tests/spark-golden/v4.2.0/results/udtf/udtf.sql.out"))
+            .expect("the result file");
+    let statements = sql_out(&file);
+    assert_eq!(statements.len(), 73);
+    let mut differ: BTreeMap<usize, String> = BTreeMap::new();
+    for (i, (sql, schema, output)) in statements.iter().enumerate() {
+        let run = async {
+            let df = session.sql(sql).await?;
+            let got = df.schema().await?;
+            let batches = df.collect().await?;
+            Ok::<_, krishiv_common::error::KrishivError>((got, batches))
+        };
+        let spark_failed = output.starts_with("org.apache.");
+        let diff = match run.await {
+            Ok((got, batches)) => {
+                let (got_schema, _) = answer(&got, &[]);
+                let mut got_rows: Vec<String> = batches
+                    .iter()
+                    .flat_map(|b| (0..b.num_rows()).map(|r| hive_row(b, r)))
+                    .collect();
+                got_rows.sort();
+                let mut want_rows: Vec<&str> = output.lines().collect();
+                want_rows.sort_unstable();
+                (spark_failed || got_schema != *schema || got_rows != want_rows).then(|| {
+                    format!("returned {got_schema} {got_rows:?}, Spark {schema} {output:?}")
+                })
+            }
+            Err(e) if spark_failed => suite_error_difference(&e, output),
+            Err(e) => Some(format!("raised {e}, Spark {output:?}")),
+        };
+        if let Some(d) = diff {
+            differ.insert(i, format!("{sql}\n  {d}"));
+        }
+    }
+    udfs.release();
+    assert!(
+        differ.is_empty(),
+        "{} statements differ: {differ:#?}",
+        differ.len()
+    );
+}
+
+/// Rules of Spark 4.2.0 around the suite's statements, each run there: a name given twice is compared without case; a
+/// positional argument may not follow a named one; a nondeterministic table function over a `TABLE` argument runs
+/// under `LATERAL` only beside an input of at most one row, one over scalar arguments beside any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn argument_order_and_lateral_rules_are_spark_s() {
+    let Some(worker_py) = interpreter() else {
+        return;
+    };
+    let export = committed("udtf_suite.json.gz");
+    let (session, udfs) = suite_session(&worker_py, &export);
+    let table = "udtflaststring(TABLE(SELECT 'a' AS input))";
+    let refused = [
+        (
+            "SELECT * FROM udtfwithsinglepartition(initial_count => 1, INITIAL_COUNT => 2)"
+                .to_owned(),
+            "[DUPLICATE_ROUTINE_PARAMETER_ASSIGNMENT.DOUBLE_NAMED_ARGUMENT_REFERENCE] Call to routine \
+             `UDTFWithSinglePartition`",
+        ),
+        (
+            "SELECT * FROM udtfwithsinglepartition(initial_count => 1, 2)".to_owned(),
+            "UNEXPECTED_POSITIONAL_ARGUMENT",
+        ),
+        (
+            format!("SELECT * FROM range(2) JOIN LATERAL {table}"),
+            "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
+        ),
+        (
+            format!("SELECT * FROM VALUES (0), (1) AS t(c), LATERAL (SELECT * FROM {table})"),
+            "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
+        ),
+        (
+            "SELECT * FROM range(2) JOIN LATERAL (SELECT * FROM udtf(1, 2) WHERE x > 0)".to_owned(),
+            "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
+        ),
+        (
+            "SELECT * FROM range(2) JOIN LATERAL (SELECT * FROM udtf(1, 2) LIMIT 1)".to_owned(),
+            "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
+        ),
+        (
+            "SELECT * FROM VALUES (1), (2) AS t(a), LATERAL (SELECT * FROM udtf(t.a, 1) WHERE x > 0)"
+                .to_owned(),
+            "NON_DETERMINISTIC_LATERAL_SUBQUERIES",
+        ),
+    ];
+    for (sql, want) in &refused {
+        let e = match session.sql(sql).await {
+            Ok(df) => df.collect().await.expect_err(sql),
+            Err(e) => e,
+        };
+        assert!(e.to_string().contains(want), "{sql}: {e}");
+    }
+    let allowed = [
+        format!("SELECT * FROM range(1) JOIN LATERAL {table}"),
+        format!("SELECT * FROM range(0, 2, 2) JOIN LATERAL {table}"),
+        format!("SELECT * FROM range(1, -1, -2) JOIN LATERAL {table}"),
+        format!("SELECT * FROM VALUES (0) AS t(c) JOIN LATERAL {table}"),
+        format!("SELECT * FROM range(2), {table}"),
+        "SELECT * FROM range(2) AS t JOIN LATERAL (SELECT * FROM udtf(1, 2))".to_owned(),
+        "SELECT * FROM range(2) JOIN LATERAL (SELECT * FROM udtf(rand(), 1))".to_owned(),
+        "SELECT * FROM range(2) JOIN LATERAL (SELECT x + rand(0) FROM udtf(1, 2))".to_owned(),
+        "SELECT * FROM range(1) JOIN LATERAL (SELECT * FROM udtf(1, 2) WHERE x > 0)".to_owned(),
+        // The exception ignores whether the arguments are deterministic.
+        "SELECT * FROM VALUES (1), (2) AS t(a), LATERAL udtf(CAST(rand() * 10 AS INT) + t.a, 1)".to_owned(),
+        "SELECT * FROM VALUES (1), (2) AS t(a), LATERAL (SELECT x FROM udtf(CAST(rand() * 10 AS INT) + 1, 1))"
+            .to_owned(),
+    ];
+    for sql in &allowed {
+        let rows = session
+            .sql(sql)
+            .await
+            .expect(sql)
+            .collect()
+            .await
+            .expect(sql);
+        assert!(rows.iter().any(|b| b.num_rows() > 0), "{sql}");
+    }
+    // With the one-row-relation rewrite off, Spark refuses the bare call too.
+    session
+        .conf()
+        .set(
+            "spark.sql.optimizer.optimizeOneRowRelationSubquery",
+            "false",
+        )
+        .expect("set conf");
+    let sql = "SELECT * FROM range(2) AS t JOIN LATERAL (SELECT * FROM udtf(1, 2))";
+    let e = match session.sql(sql).await {
+        Ok(df) => df.collect().await.expect_err(sql),
+        Err(e) => e,
+    };
+    assert!(
+        e.to_string()
+            .contains("NON_DETERMINISTIC_LATERAL_SUBQUERIES"),
+        "{e}"
+    );
+    // Case-sensitive names that differ in case are two names, not one given twice.
+    session
+        .conf()
+        .set("spark.sql.caseSensitive", "true")
+        .expect("set conf");
+    let sql = "SELECT * FROM udtf(a => 1, A => 2)";
+    let e = match session.sql(sql).await {
+        Ok(df) => df.collect().await.expect_err(sql),
+        Err(e) => e,
+    };
+    assert!(
+        !e.to_string().contains("DUPLICATE_ROUTINE_PARAMETER"),
+        "{e}"
+    );
+    udfs.release();
 }

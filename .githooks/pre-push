@@ -6,8 +6,17 @@
 # Also runs the ruff version pinned in python/uv.lock (via uvx) on the Python
 # files a push changes (format --check + check), as CI does; skipped with a
 # message when uv is not installed (KRISHIV_UVX overrides the command).
+# Scoped checks (merge pipeline): `cargo xtask workflow-lint` when .github changed, and
+# `cargo nextest` for the crates the branch touches since it left origin/main (scope.sh; the workspace for a root
+# Cargo.toml/Cargo.lock, toolchain, .cargo/ change). A change only under tests/ or
+# .config/nextest.toml runs no tests locally. KRISHIV_HOOKS_FULL=1 runs the whole workspace;
+# KRISHIV_SKIP_TESTS=1 skips the tests; a missing cargo-nextest skips them with a message.
+# CI always runs everything.
 # Install with `cargo xtask setup`.
 set -eu
+
+# shellcheck disable=SC1091
+. "$(dirname "$0")/scope.sh"
 
 if [ "${KRISHIV_ALLOW_MAIN_PUSH:-0}" = "1" ]; then
   echo "pre-push: KRISHIV_ALLOW_MAIN_PUSH=1, guard bypassed" >&2
@@ -40,6 +49,32 @@ ruff_check() {
     return 1
   fi
 }
+# scoped_checks <base> <local sha>: tests only for the crates the push changes
+# (merge pipeline; CI runs the whole workspace) and the lint of a changed
+# .github tree. KRISHIV_HOOKS_FULL=1 runs the whole workspace; KRISHIV_SKIP_TESTS=1
+# skips the tests.
+scoped_checks() {
+  changed=$(git diff --name-only --no-renames --diff-filter=ACMRDT "$1" "$2" 2>/dev/null || true)
+  [ -n "$changed" ] || return 0
+  # The checks read the working tree, so they say nothing about a commit that is not checked out.
+  if [ "$(git rev-parse --verify -q "$2^{commit}")" != "$(git rev-parse --verify -q HEAD)" ]; then
+    echo "pre-push: the pushed commit is not checked out, so its scoped checks are skipped (CI still runs everything)" >&2
+    return 0
+  fi
+  if printf '%s\n' "$changed" | command grep -q '^\.github/'; then
+    cargo xtask workflow-lint </dev/null || return 1
+  fi
+  [ "${KRISHIV_SKIP_TESTS:-0}" = "1" ] && return 0
+  if [ "${KRISHIV_HOOKS_FULL:-0}" = "1" ]; then pkgs=WORKSPACE; else pkgs=$(printf '%s\n' "$changed" | scope_packages); fi
+  command -v cargo-nextest >/dev/null 2>&1 || { echo "pre-push: cargo-nextest not installed, skipping tests (CI still runs them)" >&2; return 0; }
+  if [ "$pkgs" = "WORKSPACE" ]; then
+    # git exports GIT_DIR into hooks; tests that run git in scratch repos need a clean environment (a subshell keeps it for the hook)
+    ( unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; cargo nextest run --workspace --locked --no-tests=pass --status-level fail --final-status-level fail </dev/null ) || return 1
+  elif [ -n "${pkgs# }" ]; then
+    # shellcheck disable=SC2086
+    ( unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; cargo nextest run $pkgs --locked --no-tests=pass --status-level fail --final-status-level fail </dev/null ) || return 1
+  fi
+}
 # stdin: <local ref> <local sha> <remote ref> <remote sha> per ref being pushed.
 while read -r local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
@@ -56,6 +91,13 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       base="$remote_sha"
     fi
     if [ -n "$base" ] && ! ruff_check "$base" "$local_sha"; then
+      status=1
+    fi
+    if [ -z "$base" ]; then
+      echo "pre-push: no merge base with origin/main (not fetched, or an orphan branch), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
+    fi
+    if [ -n "$base" ] && [ "$status" = 0 ] && ! scoped_checks "$base" "$local_sha"; then
+      echo "pre-push: scoped checks failed (KRISHIV_SKIP_TESTS=1 skips the tests only, not workflow-lint; CI runs everything)" >&2
       status=1
     fi
   fi

@@ -80,7 +80,8 @@ fn array_length_counts_top_level_elements() {
         Some("[1,2,3,4,5"),
         Some("[1,2"),
         Some("   [7]   "),
-    ]));
+    ]))
+    .unwrap();
     assert_eq!(
         ints(out.as_primitive::<Int32Type>()),
         [
@@ -177,7 +178,7 @@ fn get_json_object_selects_fields_indexes_and_wildcards() {
         Some("a"),
         Some("$.a"),
     ]);
-    let got = get_json_object(&json, &path);
+    let got = get_json_object(&json, &path).unwrap();
     assert_eq!(
         rows(got.as_string::<i32>()),
         [

@@ -652,30 +652,27 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 };
                 *first = nested_cast::interval_leaves(Arc::clone(first), from);
             }
-            // Evaluated once, the operator then sees the two operands as the
-            // columns 0 and 1 of a batch of their values.
-            let right_first = divides_right_first(f, &args, input.env.ansi);
-            let split = if right_first || guards_right_operand(f, &args, input.env.ansi) {
-                let (right, left) = (args.pop(), args.pop());
-                left.zip(right)
-            } else {
-                None
-            };
-            if let Some((l, r)) = &split {
-                args = vec![
-                    Arc::new(Column {
-                        index: 0,
-                        data_type: l.data_type().clone(),
-                        // A divisor that goes first leaves NULLs in the left column where it is skipped.
-                        nullable: l.nullable() || right_first,
-                    }),
-                    Arc::new(Column {
-                        index: 1,
-                        data_type: r.data_type().clone(),
-                        nullable: true,
-                    }),
-                ];
+            // Spark's `StringLocate.eval` reads `start` first and returns 0 at a NULL one without
+            // evaluating `substr` or `str` (an ANSI error there never shows).
+            if let FunctionId::Registry { name, .. } = &f.id
+                && name == "locate"
+                && let Some(start) = args.get(2)
+                && start.is_constant()
+                && start.nullable()
+            {
+                return Ok(Arc::new(Lit {
+                    value: Arc::new(arrow_array::Int32Array::from(vec![0])),
+                }));
             }
+            // Evaluated once, the operator then sees its arguments as the
+            // columns of a batch of their values.
+            let order = argument_order(f, &args, input.env.ansi);
+            // `IN` keeps its arguments: only its value is read outside it.
+            let value = args.first().cloned();
+            let held = match order {
+                Some(Order::ValueFirst) => value.map(|v| vec![v]),
+                order => order.map(|order| placeholders(&mut args, order)),
+            };
             let built = match &f.id {
                 FunctionId::Builtin(b) => builtin(*b, f, args, input, e),
                 FunctionId::Registry { name, .. } => {
@@ -705,13 +702,20 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 }
                 _ => Err(unsupported_expr(e)),
             };
-            match split {
-                Some((l, r)) if right_first => {
-                    built.map(|op| logic::right_then_left(l, r, op, input.env.ansi))
+            let Some((order, held)) = order.zip(held) else {
+                return built;
+            };
+            built.and_then(|op| match order {
+                Order::DivisorFirst { ansi } => {
+                    let [l, r] = <[_; 2]>::try_from(held).map_err(|_| arity())?;
+                    Ok(logic::right_then_left(l, r, op, ansi))
                 }
-                Some((l, r)) => built.map(|op| logic::left_then_right(l, r, op)),
-                None => built,
-            }
+                Order::LeftToRight => Ok(logic::in_order(held, op)),
+                Order::ValueFirst => {
+                    let [value] = <[_; 1]>::try_from(held).map_err(|_| arity())?;
+                    Ok(logic::where_value_set(value, op))
+                }
+            })
         }
         // Evaluated only as a whole physical `Project` item, with that
         // operator's reservation (`project_node_op`): anywhere else a rule
@@ -725,17 +729,66 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
     }
 }
 
-/// Spark's `BinaryExpression.eval` returns NULL on a NULL left
-/// value without evaluating the right operand: when the right operand may
-/// raise and the left may be NULL, the right one is evaluated only where the
-/// left is set (see [`logic::left_then_right`]). Not `/`, `%` and `div`: Spark's
-/// `DivModLike.eval` evaluates the divisor first, and a failing divisor raises
-/// whatever the left value is.
-fn guards_right_operand(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: bool) -> bool {
-    let guarded = match &f.id {
+/// The order in which an operator's arguments are evaluated, where it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// Each argument only where the earlier ones are not NULL
+    /// ([`logic::in_order`]).
+    LeftToRight,
+    /// `IN`: the list only where the value is not NULL.
+    ValueFirst,
+    /// The divisor, then the left value where Spark reaches it
+    /// ([`logic::right_then_left`]); `ansi` unset also skips it for a zero divisor.
+    DivisorFirst { ansi: bool },
+}
+
+/// `None` where the order cannot show: no argument that may raise follows one
+/// that may be NULL (for a divisor, the left value cannot raise), or all are
+/// constants.
+fn argument_order(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: bool) -> Option<Order> {
+    if args.len() < 2 || args.len() != f.args.len() {
+        return None;
+    }
+    // Constants stay constants (`is_constant`): `aes_encrypt` folds constant arguments to one IV.
+    if args.iter().all(|a| a.is_constant()) {
+        return None;
+    }
+    if let Some(order) = divisor_first(f, args, ansi) {
+        let left_ir = f.args.first()?;
+        return (krishiv_plan::is_deterministic(left_ir) && krishiv_plan::may_raise(left_ir, ansi))
+            .then_some(order);
+    }
+    let order = ordered(f, args)?;
+    // The first argument that may stop the later ones, and one after it that may raise.
+    let stop = args.iter().position(|a| a.nullable())?;
+    if order == Order::ValueFirst && stop != 0 {
+        return None;
+    }
+    let raises = f
+        .args
+        .iter()
+        .skip(stop + 1)
+        .any(|a| krishiv_plan::may_raise(a, ansi));
+    // Splitting evaluates the later arguments up to the stopping one over their own rows, so those
+    // must be deterministic; the first is evaluated over the whole batch, as it would be unsplit
+    // (a nondeterministic first argument keeps its stream, CodeRabbit on #1128).
+    let deterministic = f
+        .args
+        .iter()
+        .take(stop + 1)
+        .skip(1)
+        .all(|a| krishiv_plan::is_deterministic(a));
+    (raises && deterministic).then_some(order)
+}
+
+/// Spark's null-intolerant expressions that return NULL at the first NULL
+/// argument without evaluating the later ones (each run on Spark 4.3.0).
+fn ordered(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>]) -> Option<Order> {
+    let ordered = match &f.id {
         // `interval / number` is Spark's `DivideYMInterval`/`DivideDTInterval`, a plain `BinaryExpression`
         // (left first), not a `DivModLike`.
         FunctionId::Builtin(Builtin::Divide) => has_interval_left(args),
+        FunctionId::Builtin(Builtin::In) => return Some(Order::ValueFirst),
         FunctionId::Builtin(b) => matches!(
             b,
             Builtin::Eq
@@ -746,51 +799,119 @@ fn guards_right_operand(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: 
                 | Builtin::Add
                 | Builtin::Subtract
                 | Builtin::Multiply
+                | Builtin::Like
+                | Builtin::ILike
+                | Builtin::RLike
+                | Builtin::Concat
+                | Builtin::DateAddInterval
+                | Builtin::TimestampAddInterval
+                | Builtin::TimestampAddYmInterval
+                | Builtin::DateAddYmInterval
+                | Builtin::CalendarAdd
+                | Builtin::CalendarSubtract
         ),
         FunctionId::Registry { name, .. } => {
-            // `nullif`, `date_add`/`date_sub`, Spark's `BinaryMathExpression`s (`power`, `atan2`, `hypot`, `log(base, x)`), the bitwise
-            // and shift operators, and the string and date `BinaryExpression`s: all return NULL on a NULL left value
-            // before looking at the right one.
-            matches!(
-                name.as_str(),
-                "nullif"
-                    | "date_add"
-                    | "date_sub"
-                    | "power"
-                    | "pow"
-                    | "atan2"
-                    | "hypot"
-                    | "log"
-                    | "&"
-                    | "|"
-                    | "^"
-                    | "<<"
-                    | ">>"
-                    | ">>>"
-                    | "shiftleft"
-                    | "shiftright"
-                    | "shiftrightunsigned"
-                    | "instr"
-                    | "contains"
-                    | "startswith"
-                    | "endswith"
-                    | "add_months"
-                    | "datediff"
-                    | "date_diff"
-            )
+            // Not `concat_ws`, `greatest` and `least` (they skip NULLs).
+            // `locate(substr, str, start)` evaluates its start first: in order only when that is a constant.
+            (name == "locate" && args.get(2).is_none_or(|start| start.is_constant()))
+                || matches!(
+                    name.as_str(),
+                    "nullif"
+                        | "date_add"
+                        | "date_sub"
+                        | "power"
+                        | "pow"
+                        | "atan2"
+                        | "hypot"
+                        | "log"
+                        | "&"
+                        | "|"
+                        | "^"
+                        | "<<"
+                        | ">>"
+                        | ">>>"
+                        | "shiftleft"
+                        | "shiftright"
+                        | "shiftrightunsigned"
+                        | "instr"
+                        | "contains"
+                        | "startswith"
+                        | "endswith"
+                        | "add_months"
+                        | "datediff"
+                        | "date_diff"
+                        | "try_add"
+                        | "try_subtract"
+                        | "try_multiply"
+                        | "substring"
+                        | "substr"
+                        | "substring_index"
+                        | "left"
+                        | "right"
+                        | "lpad"
+                        | "rpad"
+                        | "repeat"
+                        | "split"
+                        | "split_part"
+                        | "replace"
+                        | "translate"
+                        | "overlay"
+                        | "regexp_replace"
+                        | "like"
+                        | "ilike"
+                        | "rlike"
+                        | "regexp"
+                        | "regexp_like"
+                        | "find_in_set"
+                        | "levenshtein"
+                        | "format_number"
+                        | "conv"
+                        | "width_bucket"
+                        | "sequence"
+                        | "slice"
+                        | "element_at"
+                        | "array_contains"
+                        | "array_position"
+                        | "array_remove"
+                        | "array_append"
+                        | "make_date"
+                        | "make_interval"
+                        | "make_timestamp"
+                        | "months_between"
+                        | "next_day"
+                        | "trunc"
+                        | "date_trunc"
+                        | "date_format"
+                        | "from_unixtime"
+                        | "to_date"
+                )
         }
         _ => false,
     };
-    guarded
-        && matches!(
-            (args, f.args.as_slice()),
-            ([left, right], [left_ir, right_ir])
-                // Two constants stay one constant (`is_constant`): `aes_encrypt` folds constant arguments to one IV.
-                if !(left.is_constant() && right.is_constant())
-                    && left.nullable()
-                    && krishiv_plan::is_deterministic(left_ir)
-                    && krishiv_plan::may_raise(right_ir, ansi)
-        )
+    ordered.then_some(Order::LeftToRight)
+}
+
+/// Replaces each argument that is not a constant by the column of its value,
+/// and gives back the arguments themselves.
+fn placeholders(args: &mut [Arc<dyn PhysExpr>], order: Order) -> Vec<Arc<dyn PhysExpr>> {
+    let divisor_first = matches!(order, Order::DivisorFirst { .. });
+    args.iter_mut()
+        .enumerate()
+        .map(|(index, arg)| {
+            let held = Arc::clone(arg);
+            // A divisor that goes first replaces both operands.
+            if divisor_first || !held.is_constant() {
+                *arg = Arc::new(Column {
+                    index,
+                    data_type: held.data_type().clone(),
+                    // The first argument keeps its own nullability unless a divisor that goes first
+                    // leaves NULLs in it where it is skipped.
+                    nullable: index > 0 || divisor_first || held.nullable(),
+                });
+            }
+            held
+        })
+        .collect()
 }
 
 /// Whether the left operand of a binary operator is an interval (a year-month or day-time carrier).
@@ -801,31 +922,30 @@ fn has_interval_left(args: &[Arc<dyn PhysExpr>]) -> bool {
     )
 }
 
-/// Spark's `DivModLike.eval` (`/`, `%`, `div`, `pmod`) evaluates the divisor first and the left operand only where
-/// the divisor is set (and, outside ANSI mode, not zero): an error in the left operand on the other rows never
-/// surfaces (see [`logic::right_then_left`]). Only worth the split when the left operand may raise.
+/// Spark's `DivModLike.eval` (`/`, `%`, `div`, `pmod`, `try_divide`, `try_mod`) evaluates the divisor first and the
+/// left operand only where the divisor is set (and, outside ANSI mode or in a `try_` form, not zero): an error in
+/// the left operand on the other rows never surfaces (see [`logic::right_then_left`]).
 ///
 /// Known divergence: this is the interpreted `eval`, which Spark runs only when it folds constants. Its generated
 /// code (the default) checks a zero divisor *before* the left operand when both operands are non-nullable and ANSI
 /// is on (`DivModLike.doGenCode`), so `(coalesce(a, 0L) + 1L) div coalesce(z, 0L)` raises the division by zero
 /// where this raises the left's error first. Not matched (it needs Spark's nullability in the IR); recorded in
 /// `ops/queue-sonnet.md`.
-fn divides_right_first(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: bool) -> bool {
-    let division = match &f.id {
-        FunctionId::Builtin(Builtin::Divide) => !has_interval_left(args),
-        FunctionId::Builtin(b) => matches!(b, Builtin::Remainder | Builtin::IntegralDivide),
-        FunctionId::Registry { name, .. } => name == "pmod",
-        _ => false,
-    };
-    division
-        && matches!(
-            (args, f.args.as_slice()),
-            ([left, right], [left_ir, _])
-                // Two constants stay one constant (`is_constant`): `aes_encrypt` folds constant arguments to one IV.
-                if !(left.is_constant() && right.is_constant())
-                    && krishiv_plan::is_deterministic(left_ir)
-                    && krishiv_plan::may_raise(left_ir, ansi)
-        )
+fn divisor_first(f: &ResolvedFunction, args: &[Arc<dyn PhysExpr>], ansi: bool) -> Option<Order> {
+    if args.len() != 2 {
+        return None;
+    }
+    let ansi = match &f.id {
+        FunctionId::Builtin(Builtin::Divide) => (!has_interval_left(args)).then_some(ansi),
+        FunctionId::Builtin(Builtin::Remainder | Builtin::IntegralDivide) => Some(ansi),
+        FunctionId::Registry { name, .. } => match name.as_str() {
+            "pmod" => Some(ansi),
+            "try_divide" | "try_mod" if !has_interval_left(args) => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }?;
+    Some(Order::DivisorFirst { ansi })
 }
 
 /// The `ansiEnabled` a calendar operator takes as its last argument.

@@ -822,55 +822,6 @@ impl Session {
         DataFrameReader::new(self.clone())
     }
 
-    /// Registers `batches` (of `schema`) as the temporary table `name`,
-    /// replacing any table or view of that name.
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use arrow_array::{Int32Array, RecordBatch};
-    /// use arrow_schema::{DataType, Field, Schema};
-    ///
-    /// # let session = krishiv_session::Session::new()?;
-    /// let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
-    /// let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int32Array::from(vec![1, 2]))]).unwrap();
-    /// session.register_batches("t", schema, vec![batch])?;
-    /// let rows = futures::executor::block_on(session.table("t").collect())?;
-    /// assert_eq!(rows[0].num_rows(), 2);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    ///
-    /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for a column type Spark has no
-    /// equivalent of; `INTERNAL_ERROR` when a batch does not have `schema`;
-    /// `UNABLE_TO_ACQUIRE_MEMORY` when the relation store cannot hold the
-    /// batches' bytes (its pool is unbounded, so only a shut-down pool
-    /// refuses); `KRISHIV_RESERVED_TEMP_VIEW_NAME` when `name` starts with
-    /// the reserved snapshot prefix `` `__krishiv_snapshot_` `` or the cache
-    /// prefix `` `__krishiv_cache_` `` (in any letter case), which queries
-    /// cannot spell either.
-    pub fn register_batches(
-        &self,
-        name: &str,
-        schema: SchemaRef,
-        batches: Vec<RecordBatch>,
-    ) -> Result<(), KrishivError> {
-        if is_reserved_view_name(name) {
-            return Err(reserved_temp_view_name(name));
-        }
-        let (columns, table) = self.memory_table(schema, batches)?;
-        self.state.catalog.put(
-            name,
-            TempTable::Memory {
-                columns,
-                table: Arc::new(table),
-            },
-        );
-        // Replacing a table drops what was cached from the old one, and the
-        // registrations over it, as replacing a temporary view does in Spark.
-        self.state.cache.forget_table(name);
-        Ok(())
-    }
-
     /// Registers a native Rust scalar UDF under its name
     /// (case-insensitive), replacing any UDF of that name. Built-ins keep precedence on the
     /// bare search path; qualify with `system.session` (or `session`) to
@@ -1390,6 +1341,7 @@ impl Session {
             stored_view_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
             // Set per analysis to the temporary views it inlined.
             temp_view_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
+            view_collations: Vec::new(),
         };
         // The epoch the query's catalog reads at: entries it loads are at least as new.
         let catalog_epoch = krishiv_plan::analyzer::Catalog::epoch(&*catalog);
@@ -1564,8 +1516,16 @@ impl Session {
         // Every temporary view's text: the metric-view rule stops there, as at a permanent view's.
         let temp_texts =
             krishiv_plan::analyzer::views::DefinerTexts::new(expansion.temp_texts.clone());
-        let trusting_views =
-            definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts);
+        // The texts of views with a default collation, one set per collation.
+        let mut collations =
+            definer::collation_texts(&expansion.stored_reads, &expansion.temp_collations);
+        let trusting_views = definer::trusting_context(
+            &env.analysis,
+            &texts,
+            &stored_texts,
+            &temp_texts,
+            &collations,
+        );
         let views_analysis = trusting_views.as_ref().unwrap_or(&env.analysis);
         // (Boxed: `analyze_in` runs on the deepest stacks, where the size of its
         // future counts.)
@@ -1585,12 +1545,24 @@ impl Session {
         let (renamed, mut kept) = crate::view_schema::apply_renames_keeping(
             &expansion.plan,
             &renames,
-            &[&texts, &stored_texts, &temp_texts],
+            &[&texts, &stored_texts, &temp_texts]
+                .into_iter()
+                .chain(collations.iter().map(|(_, t)| t))
+                .collect::<Vec<_>>(),
         );
+        for (_, set) in collations.iter_mut().rev() {
+            *set = kept.pop().unwrap_or_default();
+        }
         let temp_texts = kept.pop().unwrap_or_default();
         let stored_texts = kept.pop().unwrap_or_default();
         let texts = kept.pop().unwrap_or_default();
-        let trusting = definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts);
+        let trusting = definer::trusting_context(
+            &env.analysis,
+            &texts,
+            &stored_texts,
+            &temp_texts,
+            &collations,
+        );
         let analysis = trusting.as_ref().unwrap_or(&env.analysis);
         let plan = Plan::try_new(renamed)?;
         // The bodies of the functions the plan calls read views the same way:
