@@ -557,9 +557,10 @@ impl Session {
                 }
                 // Registered at once (`is_cached` answers from the call on); `LAZY` stops there,
                 // else one `count()` reads every batch into the cache without keeping the rows.
+                let rule = self.state.profile.name_rule();
                 let label = parts
                     .iter()
-                    .map(|p| crate::introspection::quote_if_needed(p))
+                    .map(|p| krishiv_common::names::quote_if_needed(p, rule))
                     .collect::<Vec<_>>()
                     .join(".");
                 let frame = self

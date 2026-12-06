@@ -894,6 +894,7 @@ impl Resolver<'_> {
             pairs,
             conf.legacy_time_parser,
             &session,
+            self.ctx.profile.name_rule(),
         )
     }
 
