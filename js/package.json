@@ -26,7 +26,10 @@
   "scripts": {
     "build": "tsup src/index.ts --format esm,cjs --dts --clean --external @grpc/grpc-js --external protobufjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "docs": "node scripts/api-docs.mjs",
+    "docs:check": "node scripts/api-docs.mjs --check",
+    "examples": "npm run build && node examples/quickstart.mjs && node examples/files.mjs && node examples/errors.mjs"
   },
   "optionalDependencies": {
     "@grpc/grpc-js": "^1.14.0",

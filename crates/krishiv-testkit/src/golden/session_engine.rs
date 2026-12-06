@@ -36,7 +36,7 @@ use krishiv_sql::ParserOptions;
 use krishiv_sql::ast::{DescribeKind, ShowKind, Statement};
 use krishiv_types::DataType;
 
-use super::cell::{Cell, CellFormat};
+use super::cell::{Cell, CellFormat, day_time_to_field, year_month_to_field};
 use super::fixtures::{Table, fixtures_dir};
 use super::run::{Engine, EngineError, QueryOutput};
 use super::setup::SessionSetup;
@@ -500,7 +500,8 @@ impl Engine for SessionEngine {
         for batch in &batches {
             // Each column's Spark type, from the batch's own field. A
             // geometry or geography column keeps its type in the analysed
-            // output only (the batch holds a plain struct).
+            // output only (the batch holds a plain struct), and so do an
+            // interval's start and end fields, at any depth.
             let types = batch
                 .schema()
                 .fields()
@@ -510,6 +511,7 @@ impl Engine for SessionEngine {
                     Some(t @ (DataType::Geometry { .. } | DataType::Geography { .. })) => {
                         Ok(t.clone())
                     }
+                    Some(t) if holds_interval(t) => Ok(t.clone()),
                     _ => DataType::from_arrow_field(f).map_err(|e| engine_error(&e)),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -549,6 +551,17 @@ fn describe_cell(cell: Cell) -> Cell {
     };
     let width = 20_usize.saturating_sub(text.encode_utf16().count());
     Cell::Str(format!("{text}{}", " ".repeat(width)))
+}
+
+/// Whether `ty` is, or nests, an ANSI interval.
+fn holds_interval(ty: &DataType) -> bool {
+    match ty {
+        DataType::YearMonthInterval { .. } | DataType::DayTimeInterval { .. } => true,
+        DataType::Array(a) => holds_interval(a.element_type()),
+        DataType::Map(m) => holds_interval(m.key_type()) || holds_interval(m.value_type()),
+        DataType::Struct(s) => s.fields().iter().any(|f| holds_interval(f.data_type())),
+        _ => false,
+    }
 }
 
 /// The value at `row` of `col`, a column of Spark type `ty`.
@@ -610,14 +623,20 @@ fn arrow_cell(col: &ArrayRef, row: usize, ty: &DataType) -> Result<Cell, EngineE
         (DataType::TimestampNtz, ArrowType::Timestamp(..)) => {
             Cell::TimestampNtz(col.as_primitive::<TimestampMicrosecondType>().value(row))
         }
-        (DataType::YearMonthInterval { .. }, ArrowType::Interval(_)) => Cell::YearMonth(
-            col.as_primitive::<arrow_array::types::IntervalYearMonthType>()
-                .value(row),
-        ),
-        (DataType::DayTimeInterval { .. }, ArrowType::Duration(_)) => Cell::DayTime(
-            col.as_primitive::<arrow_array::types::DurationMicrosecondType>()
-                .value(row),
-        ),
+        (DataType::YearMonthInterval { end, .. }, ArrowType::Interval(_)) => {
+            Cell::YearMonth(year_month_to_field(
+                col.as_primitive::<arrow_array::types::IntervalYearMonthType>()
+                    .value(row),
+                *end,
+            ))
+        }
+        (DataType::DayTimeInterval { end, .. }, ArrowType::Duration(_)) => {
+            Cell::DayTime(day_time_to_field(
+                col.as_primitive::<arrow_array::types::DurationMicrosecondType>()
+                    .value(row),
+                *end,
+            ))
+        }
         (DataType::CalendarInterval, ArrowType::Interval(_)) => {
             let v = col
                 .as_primitive::<arrow_array::types::IntervalMonthDayNanoType>()
@@ -853,14 +872,20 @@ fn nested_cell(col: &ArrayRef, row: usize, ty: &DataType) -> Result<Cell, Engine
                     .value(row),
             )
         }
-        (DataType::YearMonthInterval { .. }, ArrowType::Interval(_)) => Cell::YearMonth(
-            col.as_primitive::<arrow_array::types::IntervalYearMonthType>()
-                .value(row),
-        ),
-        (DataType::DayTimeInterval { .. }, ArrowType::Duration(_)) => Cell::DayTime(
-            col.as_primitive::<arrow_array::types::DurationMicrosecondType>()
-                .value(row),
-        ),
+        (DataType::YearMonthInterval { end, .. }, ArrowType::Interval(_)) => {
+            Cell::YearMonth(year_month_to_field(
+                col.as_primitive::<arrow_array::types::IntervalYearMonthType>()
+                    .value(row),
+                *end,
+            ))
+        }
+        (DataType::DayTimeInterval { end, .. }, ArrowType::Duration(_)) => {
+            Cell::DayTime(day_time_to_field(
+                col.as_primitive::<arrow_array::types::DurationMicrosecondType>()
+                    .value(row),
+                *end,
+            ))
+        }
         (DataType::CalendarInterval, ArrowType::Interval(_)) => {
             let v = col
                 .as_primitive::<arrow_array::types::IntervalMonthDayNanoType>()
@@ -1385,6 +1410,32 @@ mod tests {
             "no session"
         );
         assert_eq!(idle.name(), "krishiv-session");
+        Ok(())
+    }
+
+    #[test]
+    fn intervals_print_to_their_end_field_while_the_value_keeps_the_rest() -> R {
+        let mut e = engine(vec![]).map_err(err)?;
+        // Spark 4.2.0 `spark-sql` prints these.
+        let out = e
+            .execute(
+                "SELECT CAST(80.654321BD AS INTERVAL HOUR TO MINUTE) AS m, \
+                 CAST(80.654321BD AS INTERVAL HOUR TO MINUTE) + INTERVAL '0' SECOND AS s, \
+                 ARRAY(CAST(1.5BD AS INTERVAL DAY)) AS a, \
+                 NAMED_STRUCT('y', CAST(1.5BD AS INTERVAL YEAR)) AS t, \
+                 MAP(CAST(1.5BD AS INTERVAL HOUR), CAST(1.5BD AS INTERVAL MINUTE)) AS k",
+            )
+            .map_err(err)?;
+        assert_eq!(
+            out.rows,
+            [[
+                "0 01:20:00.000000000",
+                "0 01:20:39.259260000",
+                "[1 00:00:00.000000000]",
+                "{\"y\":1-0}",
+                "{0 01:00:00.000000000:0 00:01:00.000000000}"
+            ]]
+        );
         Ok(())
     }
 

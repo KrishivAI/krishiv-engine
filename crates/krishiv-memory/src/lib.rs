@@ -89,7 +89,7 @@ mod sync;
 
 pub use clock::{Clock, SystemClock};
 pub use cohort::{Cohort, Seat, SeatState};
-pub use consumer::{ConsumerHandle, GrantCredit, SpillStats, SpillWriting};
+pub use consumer::{ConsumerHandle, Finishing, GrantCredit, SpillStats, SpillWriting};
 pub use error::MemoryError;
 pub use limit::{
     DEFAULT_LIMIT_PERCENT, FALLBACK_LIMIT, MIN_HEADROOM, default_limit, effective_memory_limit,

@@ -1185,6 +1185,21 @@ def _scalar_arrow_iter(f: Callable[..., Any], return_type: Any) -> Runner:
     return run
 
 
+class _GroupedAgg:
+    """A grouped-aggregate UDF's runner, which also carries the runner of its window kind (:data:`WINDOW_OF`):
+    the embedded runtime calls ``window`` for a call over a window, as Spark runs the same UDF as
+    ``ArrowWindowPythonExec``'s eval type there (``worker.py:3509-3536``)."""
+
+    __slots__ = ("_run", "window")
+
+    def __init__(self, run: Runner, window: Runner) -> None:
+        self._run = run
+        self.window = window
+
+    def __call__(self, source: FrameSource, key_count: int, arity: int) -> Iterator[Any]:
+        return self._run(source, key_count, arity)
+
+
 def make_relation(f: Callable[..., Any], eval_type: int, return_type: Any) -> Runner:
     """The runner of ``f`` for the relation kind ``eval_type`` (``read_single_udf``, ``worker.py:1064-1188``,
     then ``read_udfs``'s loop for that kind)."""
@@ -1202,10 +1217,14 @@ def make_relation(f: Callable[..., Any], eval_type: int, return_type: Any) -> Ru
         return _cogrouped_map_pandas(f, return_type)
     if eval_type == SQL_COGROUPED_MAP_ARROW_UDF and isinstance(return_type, StructType):
         return _cogrouped_map_arrow(f, return_type)
-    if eval_type in (SQL_GROUPED_AGG_PANDAS_UDF, SQL_GROUPED_AGG_PANDAS_ITER_UDF):
-        return _grouped_agg_pandas(f, return_type, eval_type == SQL_GROUPED_AGG_PANDAS_ITER_UDF)
-    if eval_type in (SQL_GROUPED_AGG_ARROW_UDF, SQL_GROUPED_AGG_ARROW_ITER_UDF):
-        return _grouped_agg_arrow(f, return_type, eval_type == SQL_GROUPED_AGG_ARROW_ITER_UDF)
+    if eval_type == SQL_GROUPED_AGG_PANDAS_UDF:
+        return _GroupedAgg(_grouped_agg_pandas(f, return_type, False), _window_agg_pandas(f, return_type))
+    if eval_type == SQL_GROUPED_AGG_PANDAS_ITER_UDF:
+        return _grouped_agg_pandas(f, return_type, True)
+    if eval_type == SQL_GROUPED_AGG_ARROW_UDF:
+        return _GroupedAgg(_grouped_agg_arrow(f, return_type, False), _window_agg_arrow(f, return_type))
+    if eval_type == SQL_GROUPED_AGG_ARROW_ITER_UDF:
+        return _grouped_agg_arrow(f, return_type, True)
     if eval_type == SQL_WINDOW_AGG_PANDAS_UDF:
         return _window_agg_pandas(f, return_type)
     if eval_type == SQL_WINDOW_AGG_ARROW_UDF:

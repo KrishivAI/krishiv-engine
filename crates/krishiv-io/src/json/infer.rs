@@ -17,7 +17,7 @@ use krishiv_kernels::json::decimal::{
 use krishiv_kernels::text::java_parse_long;
 use krishiv_memory::Reservation;
 
-use super::decode::{JVal, Reason, Top, parse_line, parse_next};
+use super::decode::{JVal, Reason, Top, WholeText, no_record};
 use super::options::{JsonOptions, sampling_ratio};
 use super::options::{Mode, Syntax};
 use crate::csv::sampling::Sampler;
@@ -248,6 +248,8 @@ impl Infer<'_> {
             JVal::Null => Ty::Null,
             // Empty strings infer as nulls (Spark treats them alike until
             // the fields are merged).
+            // A record holding one is corrupt before its fields are looked at.
+            JVal::Broken(_) => Ty::Str,
             JVal::Str(s) if s.is_empty() => Ty::Null,
             JVal::Str(s) => {
                 if self.prefers_decimal
@@ -487,10 +489,8 @@ impl InferPartition for Part {
                     } else {
                         &line[..]
                     };
-                    if line
-                        .iter()
-                        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-                    {
+                    let mut text = WholeText::line(&sh.opts, line);
+                    if no_record(text.text(), sh.syntax) {
                         continue;
                     }
                     if let Some(sm) = &mut self.sampler
@@ -498,8 +498,7 @@ impl InferPartition for Part {
                     {
                         continue;
                     }
-                    let text = sh.opts.charset.decode(line).into_owned();
-                    let rec = parse_line(&text, sh.syntax);
+                    let rec = text.parse_line(sh.syntax).and_then(Top::whole);
                     self.ty = root.absorb(&inf, self.ty.take(), &rec)?;
                 }
             }
@@ -520,7 +519,7 @@ impl InferPartition for Part {
 
 /// The text of `file`, read whole (`multiLine`), with the reservation of its
 /// bytes from the query's pool, to be held as long as the text is.
-async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)> {
+async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(WholeText, Option<Reservation>)> {
     let codec = crate::text::codec::Codec::of_path(ctx.file.path.as_ref(), ctx.o.suffixes);
     let mut r = WholeReader::new(ctx.file.size, ByteRange::whole(ctx.file.size)).compressed(codec);
     let mut held = ctx.io.reservation();
@@ -542,11 +541,16 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)
             continue;
         }
         let bytes = r.take().unwrap_or_default();
-        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        let text = ctx.o.charset.decode(bytes).into_owned();
+        let (charset, body) = ctx.o.whole_file(&bytes);
+        // The bytes and the text made of them are both held while decoding.
+        let decoded = WholeText::malformed_size(ctx.o, charset, body)
+            .unwrap_or_else(|| charset.decoded_len(body));
         ctx.io
-            .resize_reservation(&mut held, text.capacity())
+            .resize_reservation(&mut held, bytes.capacity().saturating_add(decoded))
             .await?;
+        let text = WholeText::of(ctx.o, charset, body);
+        drop(bytes);
+        ctx.io.resize_reservation(&mut held, text.size()).await?;
         return Ok((text, held));
     }
 }
@@ -652,14 +656,14 @@ pub(crate) fn infer<'a>(
             let mut part = None;
             for file in files {
                 let ctx = ctx_of(file);
-                let (text, _held) = whole_text(&ctx)
+                let (mut text, _held) = whole_text(&ctx)
                     .await
                     .map_err(|e| e.at(&ctx.file.display_path()))?;
                 // One record per file, its first value, as the reader
                 // sees it (Spark's `JsonInferSchema` over one root).
-                match parse_next(&text, 0, syntax) {
+                match text.record(syntax) {
                     Ok(None) => {}
-                    Ok(Some((top, _))) => part = rm.absorb(&inf, part, &Ok(top))?,
+                    Ok(Some(top)) => part = rm.absorb(&inf, part, &top.whole())?,
                     Err(reason) => part = rm.absorb(&inf, part, &Err(reason))?,
                 }
             }

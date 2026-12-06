@@ -463,6 +463,7 @@ def test_a_result_without_columns_keeps_its_rows(df: DataFrame, capsys: pytest.C
     assert empty.toArrow().num_rows == 3
     assert empty.collect() == [Row(), Row(), Row()]  # one empty Row per row, as PySpark
     assert empty.head() == Row()
+    assert repr(empty.head()) == "Row()"  # Spark 4.3.0; a hand-made `Row()` prints `<Row()>`
     assert shown(empty, capsys) == "++\n||\n++\n||\n||\n||\n++\n"
     assert empty.count() == 3
 

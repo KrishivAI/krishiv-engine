@@ -9,7 +9,7 @@ description: "Converts a Catalyst binary input value into its corresponding Prot
 Converts a Catalyst binary input value into its corresponding
 Protobuf format result.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.0 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.0 and later.
 
 ## Syntax
 
@@ -39,7 +39,7 @@ Error: DATATYPE_MISMATCH.NON_STRUCT_TYPE
 ## Version history
 
 - Added in Spark 4.0.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

@@ -125,7 +125,11 @@ fn allowlist_matches_expected_paths() {
 #[test]
 fn docs_bench_and_plan_only_changes_skip_rust_jobs() {
     assert!(!rust_relevant(["docs/guide/intro.md", "docs/img/a.png"]));
-    assert!(!rust_relevant(["bench/src/krishiv_bench/cli.py"]));
+    // Rust tests read the queries and the harness (`coverage::is_shared_test_input`); the rest of bench/ is skipped.
+    assert!(rust_relevant(["bench/src/krishiv_bench/cli.py"]));
+    assert!(rust_relevant(["bench/queries/tpch/q01.sql"]));
+    assert!(!rust_relevant(["bench/README.md"]));
+    assert!(!rust_relevant(["bench/baselines/compose.yaml"]));
     assert!(!rust_relevant([
         "CHANGELOG.md",
         ".superpowers/sdd/x/report.md"

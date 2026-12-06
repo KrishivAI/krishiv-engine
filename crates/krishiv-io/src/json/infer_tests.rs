@@ -489,3 +489,26 @@ fn inference_reserves_the_decompressed_bytes() {
         assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
     }
 }
+
+/// While a file read whole is decoded, its bytes and the text made of them are
+/// both held, and both are reserved.
+#[test]
+fn multi_line_inference_reserves_the_bytes_and_the_text_together() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    // Under one read, so the reader holds exactly the file.
+    let file = format!("{{\"a\":\"{}\"}}\n", "x".repeat(512 << 10));
+    let (rt, sched, files) = stage(&[("f.json", file.as_bytes())]);
+    let o = options(&serde_json::json!({"multiLine": "true"}));
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    rt.block_on(JsonFormat.infer_schema(&io, &files, &o))
+        .map_err(|e| e.into_error("f.json"))
+        .expect("infer");
+    assert!(
+        query.peak_reserved() >= 2 * file.len(),
+        "{}",
+        query.peak_reserved()
+    );
+    assert_eq!(query.reserved(), 0, "everything is released");
+}

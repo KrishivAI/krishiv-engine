@@ -9,7 +9,7 @@ description: "Returns the estimated number of unique values given the binary rep
 Returns the estimated number of unique values given the binary representation
 of a Datasketches HllSketch.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -40,7 +40,7 @@ hll_sketch_estimate(expr)
 ## Version history
 
 - Added in Spark 3.5.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

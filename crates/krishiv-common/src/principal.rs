@@ -8,6 +8,29 @@ fn quoted(parts: &[String]) -> String {
     parts.iter().map(quote).collect::<Vec<_>>().join(".")
 }
 
+/// The `/etc/passwd` name of the process's effective user id (Linux).
+fn process_account() -> Option<String> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let accounts = std::fs::read_to_string("/etc/passwd").ok()?;
+    account_name(&status, &accounts)
+}
+
+/// The name `accounts` (`passwd` lines) gives the effective user id in
+/// `status` (`/proc/<pid>/status`: `Uid: real effective saved fs`).
+fn account_name(status: &str, accounts: &str) -> Option<String> {
+    let uid = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))?
+        .split_whitespace()
+        .nth(1)?;
+    accounts.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        let id = fields.nth(1)?;
+        (id == uid && !name.is_empty()).then(|| name.to_owned())
+    })
+}
+
 /// Who runs a query. Build it with [`Principal::new`]; more attributes
 /// arrive with authentication (P2-T136).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -92,12 +115,16 @@ impl Principal {
         self.name.is_empty()
     }
 
-    /// The embedded default: the local OS user.
+    /// The embedded default: the local OS user, from `USER` or `USERNAME`,
+    /// else (a service or container with neither) the account of the
+    /// process's user id, as the JVM's `user.name` is; `unknown` when the
+    /// system names none.
     #[must_use]
     pub fn local_user() -> Self {
         let name = ["USER", "USERNAME"]
             .iter()
-            .find_map(|k| std::env::var(k).ok())
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+            .or_else(process_account)
             .unwrap_or_else(|| "unknown".to_owned());
         Self::new(name, PrincipalKind::User)
     }
@@ -178,6 +205,16 @@ impl std::fmt::Display for PrincipalKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_process_account_is_the_effective_users_passwd_name() {
+        let status = "Name:\tx\nUid:\t1000\t1001\t1001\t1001\nGid:\t1\n";
+        let accounts =
+            "root:x:0:0::/root:/bin/sh\nana:x:1000:1000::/h:/bin/sh\nben:x:1001:1001::/h:/bin/sh\n";
+        assert_eq!(account_name(status, accounts).as_deref(), Some("ben"));
+        assert_eq!(account_name(status, "root:x:0:0::/root:/bin/sh\n"), None);
+        assert_eq!(account_name("Name:\tx\n", accounts), None);
+    }
 
     #[test]
     fn a_principal_key_leaves_groups_and_the_definer_reader_out() {

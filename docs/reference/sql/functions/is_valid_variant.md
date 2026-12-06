@@ -8,7 +8,7 @@ description: "Returns true if the variant is valid, false if it is malformed, NU
 
 Returns true if the variant is valid, false if it is malformed, NULL if `v` is NULL.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -45,7 +45,7 @@ true
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

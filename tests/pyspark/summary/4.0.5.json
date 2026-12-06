@@ -2,8 +2,8 @@
  "client_only": 71,
  "counts": {
   "error": 79,
-  "fail": 632,
-  "pass": 392,
+  "fail": 635,
+  "pass": 389,
   "skip": 357,
   "timeout": 3
  },
@@ -30,9 +30,9 @@
   "test_connect_plan.py"
  ],
  "not_run": 60,
- "pass_rate": 25.74,
- "pass_rate_without_client_only": 25.9,
- "passed": 392,
+ "pass_rate": 25.54,
+ "pass_rate_without_client_only": 25.69,
+ "passed": 389,
  "passed_ids": [
   "arrow/test_parity_arrow_python_udf.py::ArrowPythonUDFParityTests::test_err_return_type",
   "arrow/test_parity_arrow_python_udf.py::ArrowPythonUDFParityTests::test_err_udf_init",
@@ -196,7 +196,6 @@
   "test_parity_functions.py::FunctionsParityTests::test_bit_length_function",
   "test_parity_functions.py::FunctionsParityTests::test_bool_ndarray",
   "test_parity_functions.py::FunctionsParityTests::test_bucket",
-  "test_parity_functions.py::FunctionsParityTests::test_collation",
   "test_parity_functions.py::FunctionsParityTests::test_collect_functions",
   "test_parity_functions.py::FunctionsParityTests::test_convert_timezone",
   "test_parity_functions.py::FunctionsParityTests::test_corr",
@@ -210,7 +209,6 @@
   "test_parity_functions.py::FunctionsParityTests::test_dayofweek",
   "test_parity_functions.py::FunctionsParityTests::test_empty_ndarray",
   "test_parity_functions.py::FunctionsParityTests::test_expr",
-  "test_parity_functions.py::FunctionsParityTests::test_first_last_ignorenulls",
   "test_parity_functions.py::FunctionsParityTests::test_from_csv",
   "test_parity_functions.py::FunctionsParityTests::test_from_xml",
   "test_parity_functions.py::FunctionsParityTests::test_functions_broadcast",
@@ -308,7 +306,6 @@
   "test_parity_types.py::TypesParityTests::test_calendar_interval_type",
   "test_parity_types.py::TypesParityTests::test_calendar_interval_type_constructor",
   "test_parity_types.py::TypesParityTests::test_calendar_interval_type_with_sf",
-  "test_parity_types.py::TypesParityTests::test_collated_string",
   "test_parity_types.py::TypesParityTests::test_convert_list_to_str",
   "test_parity_types.py::TypesParityTests::test_convert_row_to_dict",
   "test_parity_types.py::TypesParityTests::test_create_dataframe_from_dataclasses",

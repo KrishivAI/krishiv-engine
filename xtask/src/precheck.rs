@@ -236,7 +236,7 @@ const WORKSPACE_WIDE: &[&str] = &[
     ".rustfmt.toml",
 ];
 
-fn is_workspace_wide(path: &str) -> bool {
+pub(crate) fn is_workspace_wide(path: &str) -> bool {
     WORKSPACE_WIDE.contains(&path) || path.starts_with(".cargo/") || path.starts_with("proto/")
 }
 

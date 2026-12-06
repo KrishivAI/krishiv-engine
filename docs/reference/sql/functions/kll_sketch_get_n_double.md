@@ -8,7 +8,7 @@ description: "Returns the number of items collected in the sketch."
 
 Returns the number of items collected in the sketch.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -39,7 +39,7 @@ kll_sketch_get_n_double(expr)
 ## Version history
 
 - Added in Spark 4.1.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

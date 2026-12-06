@@ -98,6 +98,8 @@ pub struct EngineRuntime {
     pub(crate) admission: Option<Arc<dyn crate::admission::AdmissionController>>,
     /// The same controller as `admission`, kept by its own type for `system.resource_groups`.
     pub(crate) resource_groups: Option<Arc<crate::resource_groups::ResourceGroups>>,
+    /// The global temporary views, one set per principal, shared by its sessions.
+    pub(crate) global_views: crate::catalog::GlobalViewSets,
     /// The sessions, live and recently ended (`system.sessions`).
     pub(crate) sessions: Arc<crate::sessions::SessionRegistry>,
     /// The session actions running now, cancellable before their query exists.
@@ -493,6 +495,7 @@ impl EngineRuntime {
             deadlines: OnceLock::new(),
             live: Mutex::new(LiveSet::default()),
             admin_defaults: RwLock::default(),
+            global_views: crate::catalog::GlobalViewSets::default(),
             sessions: Arc::default(),
             admission,
             resource_groups,

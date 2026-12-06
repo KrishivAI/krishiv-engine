@@ -75,7 +75,7 @@ fn array_length(args: &[BindArg]) -> Result<Binding, KrishivError> {
         return Err(bad_types("json_array_length", args));
     }
     Ok(Binding::new(ArrowDataType::Int32, |x: &Inputs<'_>| {
-        Ok(json_array_length(&x.strings(0)?))
+        json_array_length(&x.strings(0)?)
     }))
 }
 
@@ -128,7 +128,7 @@ fn table_value(args: &[BindArg]) -> Result<Binding, KrishivError> {
         return Err(bad_types("__json_table_value", args));
     }
     Ok(Binding::new(ArrowDataType::Utf8, |x: &Inputs<'_>| {
-        Ok(json_table_value(&x.strings(0)?, &x.strings(1)?))
+        json_table_value(&x.strings(0)?, &x.strings(1)?)
     }))
 }
 
@@ -142,7 +142,7 @@ fn table_exists(args: &[BindArg]) -> Result<Binding, KrishivError> {
         return Err(bad_types("__json_table_exists", args));
     }
     Ok(Binding::new(ArrowDataType::Boolean, |x: &Inputs<'_>| {
-        Ok(json_table_exists(&x.strings(0)?, &x.strings(1)?))
+        json_table_exists(&x.strings(0)?, &x.strings(1)?)
     }))
 }
 
@@ -155,7 +155,7 @@ fn get_object(args: &[BindArg]) -> Result<Binding, KrishivError> {
         return Err(bad_types("get_json_object", args));
     }
     Ok(Binding::new(ArrowDataType::Utf8, |x: &Inputs<'_>| {
-        Ok(get_json_object(&x.strings(0)?, &x.strings(1)?))
+        get_json_object(&x.strings(0)?, &x.strings(1)?)
     }))
 }
 
@@ -213,6 +213,7 @@ pub fn schema_of_json_ddl(
     pairs: &[(String, String)],
     legacy: bool,
     session: &krishiv_kernels::json::InferSession<'_>,
+    names: krishiv_common::names::NameRule,
 ) -> Result<Option<String>, KrishivError> {
     let options = JsonOptions::from_map_with(&pairs.iter().cloned().collect(), legacy)?;
     let drop = options.drop_field_if_all_null;
@@ -224,7 +225,7 @@ pub fn schema_of_json_ddl(
         .flatten()
         .and_then(|ty| render_schema(&ty, drop))
         .and_then(|rendered| DataType::from_arrow(&rendered).ok())
-        .map(|parsed| parsed.sql()))
+        .map(|parsed| parsed.sql_with(names)))
 }
 
 /// The schema `schema_of_json` renders: a `VOID` reads as `STRING`,

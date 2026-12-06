@@ -347,6 +347,7 @@ impl Session {
             &self.state.catalog,
             plan.root(),
             env.analysis.conf.case_sensitive,
+            self.session_qualifier(),
         ) {
             return Err(crate::view_session_refs::refusal(
                 &shown,
@@ -463,9 +464,11 @@ impl Session {
                     parser: env.parser,
                     ansi: env.analysis.conf.ansi,
                 }),
+                collation: krishiv_types::Collation::UTF8_BINARY,
             }),
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
+            collation: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,

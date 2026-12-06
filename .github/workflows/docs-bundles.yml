@@ -1,0 +1,84 @@
+name: Docs bundles
+
+# Builds the engine docs as a versioned bundle (format vyasa-docs-bundle/2, built by Vyasa's docs-bundle action) and
+# keeps it as a workflow artifact with its .sha256: `docs-bundle-engine-<minor>` (0-3) or `docs-bundle-engine-next`.
+# - a release tag vX.Y.Z builds that minor's bundle from the tag (a patch tag rebuilds the minor);
+# - the nightly schedule builds `next` from main (staging only);
+# - manual dispatch builds any release tag again, which is how 0.2 and 0.3 are backfilled (ref v0.2.0, v0.3.0).
+# The builder fails on a broken internal link, a missing image or a duplicate path, so a broken bundle never leaves CI.
+# Attaching the bundle to the GitHub Release waits for the owner-approved release-publishing change (release.yml).
+# Design: vyasa-cms/vyasa-internal specs/2026-11-30-docs-bundles-design.md, sections 3 and 7.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  schedule:
+    - cron: "40 2 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: A release tag (v0.3.0) or main (builds next)
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-bundles-${{ github.event.inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    if: github.repository == 'KrishivAI/krishiv-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The builder reads the docs folder at the ref from git, and the release tags pick the latest minor.
+          fetch-depth: 0
+      - name: Ref, version and latest minor
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_REF: ${{ github.event.inputs.ref }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            push) ref="$TAG" ;;
+            workflow_dispatch) ref="$INPUT_REF" ;;
+            *) ref=main ;;
+          esac
+          if [ "$ref" = main ]; then
+            git branch -f main origin/main 2>/dev/null || true
+            version=next
+          elif [[ "$ref" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]]; then
+            git rev-parse --verify --quiet "refs/tags/$ref" >/dev/null || { echo "no tag $ref" >&2; exit 1; }
+            version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          else
+            echo "ref must be main or a release tag vX.Y.Z, not '$ref'" >&2
+            exit 1
+          fi
+          latest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -E 's/^v([0-9]+\.[0-9]+)\..*/\1/' \
+            | sort -t. -k1,1n -k2,2n | tail -1)
+          [ -n "$latest" ] || { echo "no release tag" >&2; exit 1; }
+          { echo "ref=$ref"; echo "version=$version"; echo "latest=$latest"; } >> "$GITHUB_OUTPUT"
+          echo "Building $version from $ref (latest $latest)"
+      # Pinned to vyasa#185's head until it merges; then the action and vyasa-ref move to the merge commit on main.
+      - uses: vyasa-cms/vyasa/.github/actions/docs-bundle@b0d00e635369f0b6741d182637c791e3d9965431
+        with:
+          product: engine
+          title: Krishiv Engine
+          folder: docs
+          ref: ${{ steps.pick.outputs.ref }}
+          version: ${{ steps.pick.outputs.version }}
+          latest: ${{ steps.pick.outputs.latest }}
+          latest-label: ${{ steps.pick.outputs.latest }} (latest)
+          vyasa-ref: b0d00e635369f0b6741d182637c791e3d9965431

@@ -273,3 +273,37 @@ fn a_cut_in_a_later_stream_keeps_the_earlier_streams() {
         assert_eq!(got, complete_lines(&first, &sep, false), "{codec:?}");
     }
 }
+
+/// A line over many chunks is searched once: the reader remembers how far it
+/// has looked, less the bytes that may begin a terminator the next chunk ends.
+#[test]
+fn a_long_line_is_searched_once() {
+    let custom = || LineSep::Custom(b"||".to_vec());
+    for (file, sep, straddle) in [
+        (&b"aaaaaaaaaaa\r\nbb\r\n"[..], LineSep::Default, 1),
+        (&b"aaaaaaaaaaa||bb||"[..], custom(), 1),
+    ] {
+        let size = file.len() as u64;
+        let mut r = LineReader::new(size, ByteRange::new(0, size), true, sep);
+        let (mut lines, mut fetched) = (Vec::new(), 0);
+        loop {
+            match r.next_line().expect("read") {
+                ReadChunk::End => break,
+                ReadChunk::Line(l, _) => lines.push(String::from_utf8(l).expect("utf8")),
+                ReadChunk::NeedData(want) => {
+                    if lines.is_empty() && fetched > 0 {
+                        assert_eq!(r.searched(), fetched - straddle, "after {fetched} bytes");
+                    }
+                    // Four bytes at a time, whatever the reader asks for.
+                    let end = want.end.min(want.start + 4);
+                    let range = want.start..end;
+                    fetched = usize::try_from(end).expect("small");
+                    let at = usize::try_from(range.start).expect("small")..fetched;
+                    let bytes = Bytes::copy_from_slice(&file[at]);
+                    r.push(&range, &bytes).expect("push");
+                }
+            }
+        }
+        assert_eq!(lines, ["aaaaaaaaaaa", "bb"]);
+    }
+}

@@ -257,6 +257,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
             distinct: vec![false],
             output: AggregateOutput::Final,
             unique_keys: false,
+            sorted_key: None,
         },
     };
     let legacy = || {
@@ -366,6 +367,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
                 distinct: vec![false],
                 output: AggregateOutput::Final,
                 unique_keys: false,
+                sorted_key: None,
             },
         },
         legacy(),
@@ -1002,6 +1004,72 @@ fn a_reader_without_as_of_join_refuses_an_as_of_merge() {
         }
     );
     assert_eq!(Feature::AsOfJoin.kind(), FeatureKind::Semantic);
+}
+
+/// An as-of join whose inputs sort by their operands as written (`AsOfMergeSpec::sort`) needs
+/// `as_of_join_sort_operands`: a reader without it would sort by the compared values and could
+/// pick another row (design unit 0). A plain as-of join does not list it.
+#[test]
+fn a_reader_without_sort_operands_refuses_an_as_of_join_that_sorts_by_them() {
+    let case = |name: &str| {
+        cases()
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .1
+    };
+    assert!(!plan_features(&case("as_of_join")).contains(&Feature::AsOfJoinSortOperands));
+    let plan = case("as_of_join_sort_operands");
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::AsOfJoinSortOperands), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::AsOfJoinSortOperands)
+        .chain([Feature::SortMergeJoin])
+        .collect();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &ReaderFeatures::only(known)).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["as_of_join_sort_operands".to_owned()]
+        }
+    );
+    assert_eq!(Feature::AsOfJoinSortOperands.kind(), FeatureKind::Semantic);
+}
+
+/// A forward as-of join that descends through local times (`AsOfMergeSpec::local_zone`) needs
+/// `as_of_join_local_descent`: a reader without it would take the first passing row. A plain
+/// as-of join does not list it.
+#[test]
+fn a_reader_without_local_descent_refuses_an_as_of_join_that_descends() {
+    let case = |name: &str| {
+        cases()
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .1
+    };
+    assert!(!plan_features(&case("as_of_join")).contains(&Feature::AsOfJoinLocalDescent));
+    let plan = case("as_of_join_local_descent");
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::AsOfJoinLocalDescent), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::AsOfJoinLocalDescent)
+        .chain([Feature::SortMergeJoin])
+        .collect();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &ReaderFeatures::only(known)).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["as_of_join_local_descent".to_owned()]
+        }
+    );
+    assert_eq!(Feature::AsOfJoinLocalDescent.kind(), FeatureKind::Semantic);
 }
 
 /// The features an as-of join's distance expression uses are named in the header: a distance
@@ -1839,6 +1907,7 @@ fn a_nested_type_only_in_an_arrow_field_needs_the_feature() {
                 aggregates: vec![aggregate],
                 output: krishiv_exec::aggregate::AggregateOutput::Partial,
                 unique_keys: false,
+                sorted_key: None,
             },
         }),
         // The plan's output schema.

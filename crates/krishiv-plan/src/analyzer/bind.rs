@@ -1137,21 +1137,29 @@ async fn load(
         {
             continue;
         }
+        // A temporary table named past a `WITH` definition is bound as its bare name, keyed by the
+        // parts the plan holds.
+        let (parts, temporary) = match name {
+            [mark, bare] if mark == crate::TEMPORARY_TABLE_PART => {
+                (std::slice::from_ref(bare), true)
+            }
+            _ => (name, false),
+        };
         let search_path = b.search_path.clone();
         let not_found = || {
             AnalysisError::new(
                 TableOrViewNotFound {
-                    relation_name: quoted(name),
+                    relation_name: quoted(parts),
                     search_path: search_path.clone(),
                 },
                 origin,
             )
         };
-        let Some((catalog, ident)) = locate(ctx, name) else {
+        let Some((catalog, ident)) = locate(ctx, parts) else {
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, name, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, parts, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };
@@ -1169,7 +1177,7 @@ async fn load(
         // A bare name tries each schema of the SQL path in order, in the catalog of its entry (the
         // current namespace when the path names none of this catalog's).
         let mut candidates: Vec<(Arc<dyn Catalog>, TableIdent)> = Vec::new();
-        if name.len() == 1 && !scan {
+        if parts.len() == 1 && !scan && !temporary {
             for entry in ctx.catalogs.sql_path() {
                 let (c, namespace) = match entry.as_slice() {
                     // `system.builtin` and `system.session` hold functions, never tables: not candidates.
@@ -1195,16 +1203,18 @@ async fn load(
                 candidates.push((entry_catalog, ident));
             }
         }
-        let mut temporary_only = false;
-        if candidates.is_empty() {
+        let mut temporary_only = temporary;
+        if temporary {
+            candidates.push((Arc::clone(&catalog), ident.clone()));
+        } else if candidates.is_empty() {
             // A path with no schema of this catalog finds a bare name only
             // among the session's temporary views.
             let session = |e: &Vec<String>| {
                 matches!(e.as_slice(), [s, q]
                     if s.eq_ignore_ascii_case("system") && q.eq_ignore_ascii_case("session"))
             };
-            if name.len() > 1 || scan || ctx.catalogs.sql_path().iter().any(session) {
-                temporary_only = name.len() == 1 && !scan;
+            if parts.len() > 1 || scan || ctx.catalogs.sql_path().iter().any(session) {
+                temporary_only = parts.len() == 1 && !scan;
                 candidates.push((Arc::clone(&catalog), ident.clone()));
             }
         }
@@ -1237,7 +1247,7 @@ async fn load(
                 AnalysisError::new(
                     KrishivCatalogFailure {
                         catalog: quoted(std::slice::from_ref(&ident.catalog)),
-                        relation_name: quoted(name),
+                        relation_name: quoted(parts),
                         reason: format!(
                             "the catalog's answer ({}) is not shown; the server log has the detail",
                             e.error_class().name()
@@ -1248,7 +1258,7 @@ async fn load(
             };
             b.epochs.insert(catalog.name().to_owned(), catalog.epoch());
             meta = catalog
-                .load_table(&ident, version, form(name, cs, temporary_only))
+                .load_table(&ident, version, form(parts, cs, temporary_only))
                 .await
                 .map_err(failed)?;
             if let Some(m) = &meta
@@ -1260,7 +1270,7 @@ async fn load(
                 }
                 // Another spelling of a table already pinned: read the pin.
                 meta = catalog
-                    .load_table(&ident, Some(pinned), form(name, cs, temporary_only))
+                    .load_table(&ident, Some(pinned), form(parts, cs, temporary_only))
                     .await
                     .map_err(failed)?;
             }
@@ -1272,7 +1282,7 @@ async fn load(
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, name, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, parts, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };

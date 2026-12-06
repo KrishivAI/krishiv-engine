@@ -20,9 +20,31 @@
 //! Spark stops at it. Backward evaluates every pair the comparison allows and emits a row once a
 //! right row is past its value; the best rows of the rows still open are copied out of each read
 //! chunk, reserved ([`Merge::as_of_compact`]). Values compare by their sort rows (canonical floats;
-//! structs and arrays in Spark's order). Because pairs go through the residual a batch at a time,
-//! forward may evaluate it on right rows past the two Spark's scan stops at: a residual that
-//! raises only there (`10 / q.v` with a later `v = 0`) raises here and not in Spark.
+//! structs and arrays in Spark's order). Pairs go through the residual a batch at a time, so
+//! forward evaluates it on right rows past a row's match too. Spark 4.3.0's
+//! `findBestForwardNearest` evaluates it up to the row that ends its scan, the first passing pair
+//! whose distance does not improve: a residual raising on that row raises in both engines, but one
+//! raising only on a later row (`10 / (r.v * l.id)` with `v = 0` two rows past the match) raises
+//! here while Spark returns the match, a known divergence (session tests
+//! `a_residual_raising_on_sparks_stopping_row_raises`,
+//! `a_residual_raising_past_sparks_stopping_row_diverges`).
+//!
+//! When the comparison casts an operand in a way that does not keep its order (`INT >= STRING`),
+//! each input sorts by its operand as written ([`AsOfMergeSpec::sort`], Spark's
+//! `matchSortExpressions`) and the as-of columns, the comparison's values, are no longer in order:
+//! then each left row reads its group from the first row, as Spark's `findBestBackward` does
+//! ([`Merge::as_of_scan`]; backward only, the planner refuses forward). Each right row costs the
+//! left rows still open, not the slice's width. Spark casts the values per pair, so there the
+//! values below the sorts are try-mode casts, and a value whose cast failed raises its ANSI error
+//! ([`AsOfMergeSpec::left_cast`], [`AsOfMergeSpec::right_cast`]) only where Spark's scan would
+//! compare it: a left one at its first right row, a right one when the scan reaches it with a
+//! left row open; never past where the scan stops, nor in a group no left row reads.
+//!
+//! Forward on `TIMESTAMP` values in a session zone whose local time runs backwards (a DST
+//! fallback), Spark 4.3.0 ranks the passing rows by `R - L` over local date-times and keeps a row
+//! while the next passing one is strictly nearer ([`AsOfMergeSpec::local_zone`]): from its first
+//! passing row a left row moves on while the next passing row's local time is strictly smaller
+//! ([`Merge::as_of_descend`]; with a residual, a matched row waits for its next passing pair).
 //!
 //! Spark's distance ([`AsOfDistance`], planned only when it may raise) is evaluated where Spark
 //! evaluates it, over a narrow batch of the columns it reads. SQL (Spark's scan): forward only,
@@ -39,10 +61,12 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use arrow_array::{Array, RecordBatch};
+use arrow_array::{Array, RecordBatch, TimestampMicrosecondArray};
 use arrow_row::Rows;
-use arrow_schema::{DataType, Schema, SchemaRef};
+use arrow_schema::{DataType, Schema, SchemaRef, TimeUnit};
 use krishiv_common::error::KrishivError;
+use krishiv_kernels::cast::TimeZoneRules;
+use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 use krishiv_types::batch::Batch;
 
 use super::{Chunk, Keyed, Merge, PAIR_BATCH, Phase, gather};
@@ -78,6 +102,50 @@ pub struct AsOfMergeSpec {
     /// Spark's Connect form (`RewriteAsOfJoin`'s `min_by`): the distance of every passing pair
     /// counts, in both directions.
     pub distance_on_every_pair: bool,
+    /// The columns the inputs sort by when they are not the as-of columns: Spark sorts by the
+    /// operands before the comparison's coercion. `None`: both sort by their as-of column.
+    pub sort: Option<AsOfSortColumns>,
+    /// Out of sort order with ANSI casts (Spark's per-pair comparison, design finding 7): the
+    /// comparison's cast of the left sort operand, over the probe then build columns, whose as-of
+    /// column is the same cast in try mode. The scan evaluates it on a left row whose as-of value
+    /// is NULL and sort value is not, when the row meets its first right row, so it raises what
+    /// Spark's comparison raises there and nowhere else.
+    pub left_cast: Option<crate::physical::Residual>,
+    /// The same for the right sort operand: evaluated on a right row the scan reaches while a
+    /// left row is undecided.
+    pub right_cast: Option<crate::physical::Residual>,
+    /// Forward (SQL form) on `TIMESTAMP` values in a session time zone whose local time runs
+    /// backwards somewhere (a DST fallback): that zone's id. Spark 4.3.0's forward scan
+    /// (`findBestForwardNearest`) ranks the passing right rows by `R - L` over local date-times
+    /// and keeps a row while the next passing one is strictly nearer, so from its first passing
+    /// row a left row moves on while the next passing row's local time is strictly smaller
+    /// (`Merge::as_of_walk`). `None`: the first passing row.
+    pub local_zone: Option<String>,
+}
+
+/// The checks an as-of merge evaluates, compiled ([`AsOfMergeSpec::distance`],
+/// [`AsOfMergeSpec::left_cast`], [`AsOfMergeSpec::right_cast`]).
+#[derive(Debug, Clone, Default)]
+pub struct AsOfChecks {
+    /// Spark's distance.
+    pub distance: Option<AsOfDistance>,
+    /// The left value's ANSI cast.
+    pub left_cast: Option<AsOfDistance>,
+    /// The right value's ANSI cast.
+    pub right_cast: Option<AsOfDistance>,
+}
+
+/// The columns an as-of merge's inputs sort by ([`AsOfMergeSpec::sort`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AsOfSortColumns {
+    /// The left (probe) input's sort column.
+    pub left: usize,
+    /// The right (build) input's sort column.
+    pub right: usize,
+    /// Whether the as-of columns are in order in this sort (each is an order-keeping cast of its
+    /// sort column): the merge then walks the group once; otherwise each left row reads its group
+    /// from the first row (backward only).
+    pub monotone: bool,
 }
 
 /// An as-of join's distance check compiled for the merge: Spark's `orderExpression` over a
@@ -100,6 +168,11 @@ pub struct AsOfDistance {
 pub(crate) struct AsOfMerge {
     pub(crate) left_column: usize,
     pub(crate) right_column: usize,
+    /// The columns the inputs sort by (the as-of columns unless [`AsOfMergeSpec::sort`]).
+    pub(crate) sort_columns: (usize, usize),
+    /// The as-of columns are not in sort order: each left row reads its group from the first row
+    /// ([`Merge::as_of_scan`]).
+    scan: bool,
     left: Arc<KeyEncoder>,
     right: Arc<KeyEncoder>,
     backward: bool,
@@ -108,6 +181,12 @@ pub(crate) struct AsOfMerge {
     distance: Option<AsOfDistance>,
     /// The distance counts on every passing pair ([`AsOfMergeSpec::distance_on_every_pair`]).
     every_pair: bool,
+    /// The as-of values' ANSI casts, out of sort order ([`AsOfMergeSpec::left_cast`]).
+    left_cast: Option<AsOfDistance>,
+    /// [`AsOfMergeSpec::right_cast`].
+    right_cast: Option<AsOfDistance>,
+    /// [`AsOfMergeSpec::local_zone`], resolved.
+    descent: Option<ZoneRef>,
 }
 
 /// Whether sort rows of `a` and `b` compare as one type: equal but for nested field names and
@@ -137,8 +216,13 @@ impl AsOfMerge {
         left: &Schema,
         right: &Schema,
         spec: &AsOfMergeSpec,
-        distance: Option<AsOfDistance>,
+        checks: AsOfChecks,
     ) -> Result<Self> {
+        let AsOfChecks {
+            distance,
+            left_cast,
+            right_cast,
+        } = checks;
         let types = (
             left.fields().get(spec.left_column).map(|f| f.data_type()),
             right.fields().get(spec.right_column).map(|f| f.data_type()),
@@ -151,9 +235,50 @@ impl AsOfMerge {
                 ));
             }
         }
+        let scan = spec.sort.is_some_and(|s| !s.monotone);
+        if (left_cast.is_some() || right_cast.is_some()) && !scan {
+            return Err(internal(
+                "an as-of join's casts are checked only out of its sort order".to_owned(),
+            ));
+        }
+        if scan && (spec.direction != AsOfMergeDirection::Backward || spec.distance_on_every_pair) {
+            return Err(internal(
+                "an as-of join out of its sort order other than a SQL backward one".to_owned(),
+            ));
+        }
+        let sort_columns = spec
+            .sort
+            .map_or((spec.left_column, spec.right_column), |s| (s.left, s.right));
+        if sort_columns.0 >= left.fields().len() || sort_columns.1 >= right.fields().len() {
+            return Err(internal(
+                "an as-of join's sort columns are missing".to_owned(),
+            ));
+        }
+        let descent = match &spec.local_zone {
+            None => None,
+            Some(zone) => {
+                let micros = matches!(
+                    right.fields().get(spec.right_column).map(|f| f.data_type()),
+                    Some(DataType::Timestamp(TimeUnit::Microsecond, Some(_)))
+                );
+                if spec.direction != AsOfMergeDirection::Forward
+                    || spec.distance_on_every_pair
+                    || scan
+                    || !micros
+                {
+                    return Err(internal(
+                        "an as-of join's local-time descent is only for a SQL forward one on TIMESTAMP values"
+                            .to_owned(),
+                    ));
+                }
+                Some(resolve_zone(zone)?)
+            }
+        };
         Ok(Self {
             left_column: spec.left_column,
             right_column: spec.right_column,
+            sort_columns,
+            scan,
             left: KeyEncoder::new(left, &[SortKey::asc(spec.left_column)])?,
             right: KeyEncoder::new(right, &[SortKey::asc(spec.right_column)])?,
             backward: spec.direction == AsOfMergeDirection::Backward,
@@ -164,7 +289,27 @@ impl AsOfMerge {
                 .then_some(distance)
                 .flatten(),
             every_pair: spec.distance_on_every_pair,
+            left_cast,
+            right_cast,
+            descent,
         })
+    }
+
+    /// Right row `row`'s local date-time in the descent's zone, as microseconds (Spark's
+    /// `subtractTimestamps` reads both operands this way). `None` for a NULL value.
+    fn local_micros(&self, zone: &ZoneRef, batch: &Batch, row: usize) -> Result<Option<i64>> {
+        let column = batch.data().column(self.right_column);
+        let Some(values) = column.as_any().downcast_ref::<TimestampMicrosecondArray>() else {
+            return Err(internal(
+                "an as-of join's local-time descent over a column that is not TIMESTAMP".to_owned(),
+            ));
+        };
+        if values.is_null(row) {
+            return Ok(None);
+        }
+        let utc = values.value(row);
+        let offset = i64::from(zone.offset_at_utc(utc.div_euclid(1_000_000)));
+        Ok(Some(utc.saturating_add(offset.saturating_mul(1_000_000))))
     }
 
     /// Whether right value `r` may match left value `l`.
@@ -209,6 +354,32 @@ pub(crate) struct AsOfCursor {
     /// Its right row: backward the first right row that passed a left row, forward the group's
     /// last right row with a value (read to the group's end at the key's end).
     extreme_right: Option<Pick>,
+    /// Comparisons (and weighted residual pairs) of the out-of-order scan since this driver last
+    /// yielded: a slice is decided only at its end, so its steps make no output that would end the
+    /// driver's turn ([`SCAN_STEP_COMPARISONS`]).
+    work: usize,
+    /// Forward with a local-time descent, without a residual ([`AsOfMergeSpec::local_zone`]):
+    /// the run of right rows from the last left row's first passing row.
+    descent: Option<Descent>,
+}
+
+/// A forward descent ([`AsOfMergeSpec::local_zone`]): from the right row a left row first passed,
+/// the right rows whose local times strictly descend. Every left row whose first passing row is
+/// in the run takes its last row (the run from there is the same), so a left row takes it when it
+/// passes that row's value; the run is decided at the first right row whose local time is not
+/// smaller, or at the group's end.
+struct Descent {
+    /// The run's last row so far.
+    best: Pick,
+    /// Its local date-time.
+    best_local: i64,
+    /// Its as-of value, encoded.
+    best_value: Vec<u8>,
+    /// The run is decided.
+    resolved: bool,
+    /// With a distance: the left row that started the run (its `R - L` is the largest of the
+    /// left rows the run serves), checked on every row the scan reads for it.
+    first: Option<(Arc<Keyed>, usize)>,
 }
 
 /// A left row matched at a right row, waiting for the next right row with a value.
@@ -242,8 +413,12 @@ pub(crate) struct AsOfSlice {
     next: usize,
     /// The left rows' as-of values, from `start`.
     values: Rows,
-    /// Backward with a residual: per left row from `start`, its best match so far.
+    /// Backward with a residual (and forward with one and a descent): per left row from `start`,
+    /// its best match so far.
     best: Vec<Option<Pick>>,
+    /// Forward with a residual and a descent: per left row from `start`, its best match's local
+    /// date-time.
+    best_local: Vec<i64>,
     /// Forward with a residual: the left rows still without a match, ascending.
     open: Vec<usize>,
     /// Forward with a residual: the left rows before it have a value the right rows read reach.
@@ -253,7 +428,21 @@ pub(crate) struct AsOfSlice {
     awaiting: Vec<usize>,
     /// The bytes reserved for the copied best rows (backward with a residual).
     held: usize,
+    /// Out of sort order ([`Merge::as_of_scan`]): the left rows not yet decided, from `start`, in no
+    /// order (a decided row is swapped out).
+    undecided: Vec<usize>,
+    /// Out of sort order: a left row from `start` whose value's cast failed (try mode) and whose
+    /// sort value is not NULL: Spark's comparison raises at its first right row.
+    failed: Option<usize>,
 }
+
+/// Left-right comparisons one step of an out-of-order scan makes before it yields
+/// ([`Merge::as_of_scan`]): a chunk of thousands of right rows against thousands of open left
+/// rows is millions of comparisons, longer than a driver may run without yielding.
+const SCAN_STEP_COMPARISONS: usize = 1 << 18;
+
+/// A residual pair's weight against [`SCAN_STEP_COMPARISONS`]: it is gathered and evaluated.
+const PAIR_WORK: usize = 64;
 
 impl Merge {
     /// The slice of left rows `start..end` of the current batch, its as-of values encoded. Its
@@ -271,15 +460,43 @@ impl Merge {
             .ok_or_else(|| internal("an as-of slice without a left batch".to_owned()))?;
         let values = a.left.encode(&l.batch.data().slice(start, end - start))?;
         let nulls = l.batch.data().column(a.left_column).logical_nulls();
+        let null = |i: usize| nulls.as_ref().is_some_and(|n| n.is_null(i));
         let mut next = start;
-        while next < end && nulls.as_ref().is_some_and(|n| n.is_null(next)) {
-            self.as_of_emit(next, None);
-            next += 1;
-        }
+        // Out of sort order a NULL value may be anywhere: it is decided (unmatched) at once and
+        // emitted in its place with the others. A NULL that a failed cast left (its sort value is
+        // not NULL) stays open: it raises when it meets a right row.
+        let mut failed = None;
+        let undecided: Vec<usize> = if a.scan {
+            let sort_nulls = a
+                .left_cast
+                .as_ref()
+                .map(|_| l.batch.data().column(a.sort_columns.0).logical_nulls());
+            let cast_failed = |i: usize| {
+                sort_nulls
+                    .as_ref()
+                    .is_some_and(|n| !n.as_ref().is_some_and(|n| n.is_null(i)))
+            };
+            let mut open = Vec::with_capacity(end - start);
+            for i in start..end {
+                if !null(i) {
+                    open.push(i - start);
+                } else if failed.is_none() && cast_failed(i) {
+                    failed = Some(i - start);
+                }
+            }
+            open
+        } else {
+            while next < end && null(next) {
+                self.as_of_emit(next, None);
+                next += 1;
+            }
+            Vec::new()
+        };
         let filtered = self.shared.filter.is_some();
-        if filtered {
-            // With a residual each slice reads the group from its first row, as the plain
-            // merge's residual pairs do: a slice's rows may need right rows the last one passed.
+        if filtered || a.scan {
+            // With a residual (or out of sort order) each slice reads the group from its first
+            // row, as the plain merge's residual pairs do: a slice's rows may need right rows the
+            // last one passed.
             self.end_chunks();
             self.as_of_cursor.exhausted = false;
         }
@@ -288,12 +505,17 @@ impl Merge {
             end,
             next,
             values,
-            best: if filtered && a.backward {
+            best: if (filtered && (a.backward || a.descent.is_some())) || a.scan {
                 vec![None; end - start]
             } else {
                 Vec::new()
             },
-            open: if filtered && !a.backward {
+            best_local: if filtered && a.descent.is_some() {
+                vec![i64::MAX; end - start]
+            } else {
+                Vec::new()
+            },
+            open: if filtered && !a.backward && !a.scan {
                 (next..end).collect()
             } else {
                 Vec::new()
@@ -301,6 +523,8 @@ impl Merge {
             reached: next,
             awaiting: Vec::new(),
             held: 0,
+            undecided,
+            failed,
         })
     }
 
@@ -311,7 +535,9 @@ impl Merge {
             return Err(internal("an as-of step without its match".to_owned()));
         };
         let filtered = self.shared.filter.is_some();
-        let decided = if filtered && !a.backward {
+        let decided = if a.scan {
+            slice.undecided.is_empty() && slice.failed.is_none()
+        } else if filtered && !a.backward {
             slice.open.is_empty() && slice.awaiting.is_empty()
         } else {
             slice.next >= slice.end
@@ -335,8 +561,17 @@ impl Merge {
                 .right
                 .encode(&c.batch.data().slice(c.start, c.end - c.start))?,
         };
-        let visited = if filtered {
+        let mut work = 0;
+        let visited = if a.scan {
+            self.as_of_scan(&a, &mut slice, &c, &values)
+                .map(|(visited, done)| {
+                    work = done;
+                    visited
+                })
+        } else if filtered {
             self.as_of_filtered(&a, &mut slice, &c, &values)
+        } else if let Some(zone) = &a.descent {
+            self.as_of_descend(&a, zone, &mut slice, &c, &values)
         } else {
             Ok(self.as_of_walk(&a, &mut slice, &c, &values))
         };
@@ -346,7 +581,8 @@ impl Merge {
         self.counters
             .as_of_right_rows
             .fetch_add(visited, Ordering::Relaxed);
-        if filtered && a.backward && self.chunks.row >= c.end {
+        if ((filtered && (a.backward || a.descent.is_some())) || a.scan) && self.chunks.row >= c.end
+        {
             self.as_of_compact(&mut slice, c.serial).await?;
             let mut held: Vec<u64> = slice.best[slice.next - slice.start..]
                 .iter()
@@ -360,6 +596,11 @@ impl Merge {
                 .fetch_max(held.len() as u64, Ordering::Relaxed);
         }
         self.phase = Phase::AsOf(slice);
+        self.as_of_cursor.work = self.as_of_cursor.work.saturating_add(work);
+        if self.as_of_cursor.work >= SCAN_STEP_COMPARISONS {
+            self.as_of_cursor.work = 0;
+            tokio::task::yield_now().await;
+        }
         Ok(())
     }
 
@@ -450,6 +691,99 @@ impl Merge {
             }
         }
         visited
+    }
+
+    /// Forward with a local-time descent, without a residual ([`AsOfMergeSpec::local_zone`]):
+    /// as [`Merge::as_of_walk`], but a left row's first passing right row starts a [`Descent`],
+    /// read on while the next row's local time is strictly smaller; the left rows wait until it
+    /// is decided, then each takes its last row if it passes that row's value. With a distance,
+    /// the run's first left row checks every row the run reads, and the row that ends it, as
+    /// Spark's scan evaluates `R - L` on each. The right rows it moved past, as a count.
+    fn as_of_descend(
+        &mut self,
+        a: &AsOfMerge,
+        zone: &ZoneRef,
+        slice: &mut AsOfSlice,
+        c: &Chunk,
+        values: &Rows,
+    ) -> Result<u64> {
+        let right_nulls = c.batch.data().column(a.right_column).logical_nulls();
+        let mut visited = 0;
+        while slice.next < slice.end {
+            let left = slice.values.row(slice.next - slice.start);
+            // A decided run serves the next left rows that pass its last row.
+            if let Some(d) = &self.as_of_cursor.descent
+                && d.resolved
+            {
+                if a.passes(&d.best_value, left.data()) {
+                    let best = d.best.clone();
+                    self.as_of_emit(slice.next, Some(best));
+                    slice.next += 1;
+                    continue;
+                }
+                self.as_of_cursor.descent = None;
+            }
+            if self.chunks.row >= c.end {
+                break;
+            }
+            let r = self.chunks.row;
+            if right_nulls.as_ref().is_some_and(|n| n.is_null(r)) {
+                self.chunks.row += 1;
+                visited += 1;
+                continue;
+            }
+            let pick = Pick {
+                batch: Arc::clone(&c.batch),
+                serial: c.serial,
+                row: r,
+            };
+            let value = values.row(r - c.start);
+            match &mut self.as_of_cursor.descent {
+                // The run goes on while the next row is strictly nearer.
+                Some(d) => {
+                    let local = a.local_micros(zone, &c.batch, r)?.unwrap_or(i64::MAX);
+                    if let Some((l, i)) = &d.first {
+                        self.as_of_cursor
+                            .checks
+                            .push((Arc::clone(l), *i, pick.clone()));
+                    }
+                    if local < d.best_local {
+                        d.best = pick;
+                        d.best_local = local;
+                        d.best_value = value.data().to_vec();
+                        self.chunks.row += 1;
+                        visited += 1;
+                    } else {
+                        d.resolved = true;
+                    }
+                }
+                None if a.passes(value.data(), left.data()) => {
+                    let first = match (&a.distance, &self.left.current) {
+                        (Some(_), Some(l)) => Some((Arc::clone(l), slice.next)),
+                        _ => None,
+                    };
+                    if let Some((l, i)) = &first {
+                        self.as_of_cursor
+                            .checks
+                            .push((Arc::clone(l), *i, pick.clone()));
+                    }
+                    self.as_of_cursor.descent = Some(Descent {
+                        best_local: a.local_micros(zone, &c.batch, r)?.unwrap_or(i64::MAX),
+                        best_value: value.data().to_vec(),
+                        best: pick,
+                        resolved: false,
+                        first,
+                    });
+                    self.chunks.row += 1;
+                    visited += 1;
+                }
+                None => {
+                    self.chunks.row += 1;
+                    visited += 1;
+                }
+            }
+        }
+        Ok(visited)
     }
 
     /// With a residual: the pairs of the current chunk's rows that the comparison allows, up to
@@ -568,8 +902,11 @@ impl Merge {
         } else {
             // A row's first passing pair is its match. With a distance its next passing pair is
             // checked too, then the row is done; on the Connect form every later passing pair
-            // is, so the row waits to the group's end. One state per slice row (pairs come only
-            // from open and waiting rows).
+            // is, so the row waits to the group's end. With a descent the first passing pair
+            // starts it: the row waits, takes each next passing pair whose local time is
+            // strictly smaller (checking each with a distance) and is emitted at the first that
+            // is not, or at the group's end. One state per slice row (pairs come only from open
+            // and waiting rows).
             const OPEN: u8 = 0;
             const WAITING: u8 = 1;
             const DONE: u8 = 2;
@@ -578,17 +915,52 @@ impl Merge {
                 state[w - slice.start] = WAITING;
             }
             let mut matched: Vec<usize> = Vec::new();
+            // With a descent, each pair's right local date-time.
+            let descent = a.descent.as_ref();
+            let locals: Vec<i64> = match descent {
+                Some(zone) => pairs
+                    .iter()
+                    .map(|&(_, r)| {
+                        a.local_micros(zone, &c.batch, r)
+                            .map(|v| v.unwrap_or(i64::MAX))
+                    })
+                    .collect::<Result<_>>()?,
+                None => Vec::new(),
+            };
             for (j, &(i, r)) in pairs.iter().enumerate() {
                 if !(mask.is_valid(j) && mask.value(j)) {
                     continue;
                 }
                 let at = i - slice.start;
                 match state[at] {
+                    WAITING if descent.is_some() => {
+                        if a.distance.is_some() {
+                            self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
+                        }
+                        let local = locals[j];
+                        if local < slice.best_local[at] {
+                            slice.best[at] = Some(pick(r));
+                            slice.best_local[at] = local;
+                        } else {
+                            let best = slice.best[at].take();
+                            self.as_of_emit(i, best);
+                            state[at] = DONE;
+                        }
+                    }
                     WAITING => {
                         self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
                         if !every {
                             state[at] = DONE;
                         }
+                    }
+                    OPEN if descent.is_some() => {
+                        if a.distance.is_some() {
+                            self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
+                        }
+                        slice.best[at] = Some(pick(r));
+                        slice.best_local[at] = locals[j];
+                        matched.push(i);
+                        state[at] = WAITING;
                     }
                     OPEN => {
                         self.as_of_emit(i, Some(pick(r)));
@@ -610,6 +982,139 @@ impl Merge {
             slice.open.retain(|i| matched.binary_search(i).is_err());
         }
         Ok(visited)
+    }
+
+    /// Out of sort order (backward, Spark's `findBestBackward` per left row): each undecided left
+    /// row against the current chunk's rows in group order. A right row it passes (and the residual
+    /// keeps) is its best so far; the first right row it does not pass once it has a best decides
+    /// it; a pass the residual drops neither sets a best nor decides. A NULL right value passes
+    /// nothing. The residual is evaluated only on pairs Spark evaluates it on: the rows' passing
+    /// pairs before their deciding row, about [`PAIR_BATCH`] at a time; a row whose decision waits
+    /// on pairs not yet evaluated stops the chunk until they are. Each right row costs the open
+    /// rows only. A value whose cast failed raises where Spark's comparison would: a left one at
+    /// its first right row, a right one when the scan reaches it with a row open. The right rows
+    /// it moved past and the work it did (comparisons, and [`PAIR_WORK`] per residual pair), as
+    /// counts.
+    fn as_of_scan(
+        &mut self,
+        a: &AsOfMerge,
+        slice: &mut AsOfSlice,
+        c: &Chunk,
+        values: &Rows,
+    ) -> Result<(u64, usize)> {
+        let Some(l) = self.left.current.clone() else {
+            return Ok((0, 0));
+        };
+        if self.chunks.row < c.end
+            && let Some(k) = slice.failed.take()
+        {
+            // Spark evaluates the left operand first: its cast raises at the first right row.
+            if let Some(check) = &a.left_cast {
+                self.as_of_cast(check, l.batch.data(), slice.start + k, true)?;
+            }
+        }
+        let filter = self.shared.filter.clone();
+        let right_nulls = c.batch.data().column(a.right_column).logical_nulls();
+        let right_sort_nulls = a
+            .right_cast
+            .as_ref()
+            .map(|_| c.batch.data().column(a.sort_columns.1).logical_nulls());
+        let pick = |r: usize| Pick {
+            batch: Arc::clone(&c.batch),
+            serial: c.serial,
+            row: r,
+        };
+        let mut visited = 0;
+        // (left row, chunk row), in right-row order; the rows with a pair among them (`pending`
+        // marks them, `waiting` lists them). A row with a pending pair is never decided before
+        // its pairs are evaluated (the `waits` break), so `waiting` rows stay open.
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        let mut pending = vec![false; slice.end - slice.start];
+        let mut waiting: Vec<usize> = Vec::new();
+        // Comparisons this step made: each right row costs the open rows, so a step stops past
+        // [`SCAN_STEP_COMPARISONS`] (after one row at least) and the next goes on from that row.
+        let mut compared = 0;
+        while self.chunks.row < c.end && !slice.undecided.is_empty() {
+            if compared >= SCAN_STEP_COMPARISONS {
+                break;
+            }
+            compared += slice.undecided.len();
+            let r = self.chunks.row;
+            let null = right_nulls.as_ref().is_some_and(|n| n.is_null(r));
+            let cast_failed = null
+                && right_sort_nulls
+                    .as_ref()
+                    .is_some_and(|n| !n.as_ref().is_some_and(|n| n.is_null(r)));
+            let rv = (!null).then(|| values.row(r - c.start));
+            let passes =
+                |k: usize| rv.is_some_and(|v| a.passes(v.data(), slice.values.row(k).data()));
+            if !pairs.is_empty() {
+                // A row this right row would decide waits on its pairs' residual (and a right
+                // value that raises waits for the rows it may not reach); the batch stays
+                // bounded.
+                let waits = cast_failed || waiting.iter().any(|&k| !passes(k));
+                if waits || pairs.len() >= PAIR_BATCH {
+                    break;
+                }
+            }
+            if cast_failed && let Some(check) = &a.right_cast {
+                // An open left row compares with this right row: Spark casts it there.
+                self.as_of_cast(check, c.batch.data(), r, false)?;
+            }
+            let mut j = 0;
+            while let Some(&k) = slice.undecided.get(j) {
+                if passes(k) {
+                    if filter.is_some() {
+                        pairs.push((slice.start + k, r));
+                        if !pending[k] {
+                            pending[k] = true;
+                            waiting.push(k);
+                        }
+                    } else {
+                        slice.best[k] = Some(pick(r));
+                    }
+                    j += 1;
+                } else if slice.best[k].is_some() {
+                    slice.undecided.swap_remove(j);
+                } else {
+                    j += 1;
+                }
+            }
+            self.chunks.row += 1;
+            visited += 1;
+        }
+        let Some(filter) = filter.filter(|_| !pairs.is_empty()) else {
+            return Ok((visited, compared));
+        };
+        let left_idx: Vec<(usize, usize)> = pairs.iter().map(|&(i, _)| (0, i)).collect();
+        let right_idx: Vec<(usize, usize)> = pairs.iter().map(|&(_, r)| (0, r)).collect();
+        let mut columns = gather(
+            std::slice::from_ref(l.batch.data()),
+            &left_idx,
+            self.left_columns,
+        )?;
+        columns.extend(gather(
+            std::slice::from_ref(c.batch.data()),
+            &right_idx,
+            self.right_columns,
+        )?);
+        let candidates = super::record(&self.shared.filter_schema, columns, pairs.len())?;
+        let mask = filter.evaluate_in(&candidates, self.partition)?;
+        if mask.len() != pairs.len() {
+            return Err(internal(
+                "a join filter returned the wrong row count".to_owned(),
+            ));
+        }
+        // In right-row order: a row's last kept pair is its best.
+        for (j, &(i, r)) in pairs.iter().enumerate() {
+            if mask.is_valid(j) && mask.value(j) {
+                slice.best[i - slice.start] = Some(pick(r));
+            }
+        }
+        Ok((
+            visited,
+            compared.saturating_add(pairs.len().saturating_mul(PAIR_WORK)),
+        ))
     }
 
     /// The key's left rows are done: the rows still waiting for their next passing right row
@@ -719,6 +1224,28 @@ impl Merge {
         Ok(())
     }
 
+    /// Raises the error of an as-of value's ANSI cast on `row` of `batch` (the left input's when
+    /// `left`), which its try-mode value showed failed. A cast that does not raise leaves the
+    /// value NULL, which matches nothing.
+    fn as_of_cast(
+        &self,
+        check: &AsOfDistance,
+        batch: &RecordBatch,
+        row: usize,
+        left: bool,
+    ) -> Result<()> {
+        let one = batch.slice(row, 1);
+        let columns = if left {
+            &check.left_columns
+        } else {
+            &check.right_columns
+        };
+        let columns = columns.iter().map(|&c| Arc::clone(one.column(c))).collect();
+        let pair = super::record(&check.schema, columns, 1)?;
+        check.check.evaluate_in(&pair, self.partition)?;
+        Ok(())
+    }
+
     /// Backward with a residual, once a chunk is read: the open rows' best rows are copied into one
     /// compact batch, its bytes reserved, so the slice keeps no read chunk alive (a spilled group
     /// would otherwise come back into memory, unreserved, a chunk per open row).
@@ -781,16 +1308,35 @@ impl Merge {
     /// (backward) or none, and on to the next left rows.
     fn as_of_end(&mut self, a: &AsOfMerge, mut slice: AsOfSlice) -> Result<()> {
         let filtered = self.shared.filter.is_some();
-        if filtered && !a.backward {
+        if filtered && !a.backward && !a.scan {
             for i in std::mem::take(&mut slice.open) {
                 self.as_of_emit(i, None);
             }
+            // A descent's rows still waiting: the group ended, their runs are decided.
+            if a.descent.is_some() {
+                for i in std::mem::take(&mut slice.awaiting) {
+                    let best = slice.best[i - slice.start].take();
+                    self.as_of_emit(i, best);
+                }
+            }
         } else {
+            // A descent the group's end decided serves the left rows that pass its last row.
+            let descent = if a.backward || filtered || a.scan {
+                None
+            } else {
+                self.as_of_cursor
+                    .descent
+                    .as_ref()
+                    .map(|d| (d.best.clone(), d.best_value.clone()))
+            };
             for i in slice.next..slice.end {
-                let pick = match (filtered, a.backward) {
+                let pick = match (filtered || a.scan, a.backward) {
                     (true, _) => slice.best[i - slice.start].take(),
                     (false, true) => self.as_of_cursor.candidate.clone(),
-                    (false, false) => None,
+                    (false, false) => descent.as_ref().and_then(|(best, value)| {
+                        a.passes(value, slice.values.row(i - slice.start).data())
+                            .then(|| best.clone())
+                    }),
                 };
                 self.as_of_emit(i, pick);
             }
@@ -799,7 +1345,7 @@ impl Merge {
             self.memory.shrink(slice.held);
         }
         self.left.pos = slice.end;
-        if filtered {
+        if filtered || a.scan {
             self.end_chunks();
         }
         self.phase = Phase::NextSlice;

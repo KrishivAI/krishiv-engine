@@ -690,11 +690,7 @@ impl SessionManager {
                 match Self::check_create_locked(&mut inner, &key, &self.limits) {
                     Err(e) => Err(e),
                     Ok(()) => {
-                        inner.live.insert(key.clone(), Arc::clone(&entry));
-                        inner
-                            .owners
-                            .insert(key.session_id.clone(), key.owner.clone());
-                        *inner.per_principal.entry(key.owner.cap_key()).or_insert(0) += 1;
+                        Self::add_locked(&mut inner, &key, &entry);
                         Ok(None)
                     }
                 }
@@ -1231,6 +1227,16 @@ impl SessionManager {
             .into());
         }
         Ok(())
+    }
+
+    /// Publishes `entry` under `key` and counts it against its principal's cap; the
+    /// reverse of [`Self::remove_locked`].
+    fn add_locked(inner: &mut Inner, key: &Key, entry: &Arc<SessionEntry>) {
+        inner.live.insert(key.clone(), Arc::clone(entry));
+        inner
+            .owners
+            .insert(key.session_id.clone(), key.owner.clone());
+        *inner.per_principal.entry(key.owner.cap_key()).or_insert(0) += 1;
     }
 
     fn remove_locked(inner: &mut Inner, key: &Key) -> Option<Arc<SessionEntry>> {

@@ -1,7 +1,7 @@
 {
   "cases": {
-    "other-version": [
-      22
+    "sql-commands": [
+      21
     ]
   },
   "file": "timestamp-ntz",

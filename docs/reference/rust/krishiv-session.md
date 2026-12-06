@@ -8271,6 +8271,12 @@ pub use profile_history::StoredProfile;
 pub use profile_history::read_history as read_profile_history;
 ```
 
+### Re-export `AnalysisStage`
+
+```rust
+pub use access::AnalysisStage;
+```
+
 ### Re-export `IntersectionPolicy`
 
 ```rust
@@ -8293,6 +8299,12 @@ pub use access::READ_ONLY_PRIVILEGES;
 
 ```rust
 pub use access::ReadOnlyPolicy;
+```
+
+### Re-export `StageWatch`
+
+```rust
+pub use access::StageWatch;
 ```
 
 ### Re-export `StatementContext`
@@ -8431,6 +8443,12 @@ pub use column::Column;
 
 ```rust
 pub use conf::RuntimeConf;
+```
+
+### Re-export `SparkConfValue`
+
+```rust
+pub use conf::SparkConfValue;
 ```
 
 ### Re-export `DataFrame`

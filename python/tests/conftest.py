@@ -27,3 +27,22 @@ def _collect_sessions_after_each_test():
     """
     yield
     gc.collect()
+
+
+#: UDF pool threads for every in-process test. The pool is process-wide and sized by the session that starts it, so
+#: without this its size would be that of whichever test ran a UDF first: a test running several relation UDFs in one
+#: operator (the window goldens run 3) would pass or fail by test order. Tests of a given pool size run it in a
+#: child process (``test_python_relation_udfs._run_isolated``).
+UDF_POOL_THREADS = "4"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _start_the_udf_pool() -> None:
+    """Start the process's UDF pool with :data:`UDF_POOL_THREADS` threads before any test runs a UDF."""
+    from krishiv import _native
+    from krishiv.sql.functions import udf
+    from krishiv.sql.session import SparkSession
+
+    config = [("krishiv.python.udf.threads", UDF_POOL_THREADS)]
+    spark = SparkSession(_native.Session(config), config)
+    spark.range(1).select(udf(lambda v: v, "long")("id")).collect()

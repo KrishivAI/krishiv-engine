@@ -75,19 +75,6 @@ fn refuses_the_written_type_and_the_time_functions_with_the_key_off() {
     }
 }
 
-/// A field of a TIME a SQL function returns is gated as one of a column (review of #1133 at f209d15d9;
-/// the `EvalMode` arm itself is covered by the analyzer's unit test).
-#[test]
-fn refuses_a_field_of_a_time_sql_function_result_with_the_key_off() {
-    let s = Session::new().unwrap();
-    block_on(s.sql("CREATE TEMPORARY FUNCTION krishiv_t() RETURNS TIME RETURN TIME'12:34:56'"))
-        .unwrap();
-    assert_eq!(
-        run(&s, "SELECT minute(krishiv_t())").unwrap_err(),
-        "UNSUPPORTED_TIME_TYPE"
-    );
-}
-
 /// The first column of the first row of each query: the Spark 4.2.0 and 4.3.0 answers with the key off
 /// (QA3-16 run). `TIME` values print as Arrow prints them.
 #[test]
@@ -253,6 +240,119 @@ fn builds_a_timestamp_from_a_date_and_a_time_with_the_key_off() {
             // As a string, the way Spark shows a `TIMESTAMP` in the session time zone.
             let q = format!("SELECT string({f}(DATE'2014-12-28', TIME'6:30:45'{zone}))");
             assert_eq!(run(&s, &q), Ok(want.to_owned()), "{q}");
+            let q = format!("SELECT typeof({f}(DATE'2014-12-28', TIME'6:30:45'{zone}))");
+            assert_eq!(run(&s, &q), Ok("timestamp".to_owned()), "{q}");
+        }
+    }
+}
+
+/// A field a `TIME` does not hold is `INVALID_EXTRACT_FIELD` whatever the key, and a `NULL` field is
+/// `NULL` (Spark 4.2.0 and 4.3.0 runs).
+#[test]
+fn a_field_a_time_does_not_hold_is_invalid_with_the_key_off_and_on() {
+    let s = Session::new().unwrap();
+    for key in ["false", "true"] {
+        run(&s, &format!("SET spark.sql.timeType.enabled={key}")).unwrap();
+        for f in ["DAY", "YEAR", "EPOCH", "MILLISECOND", "abc"] {
+            for q in [
+                format!("SELECT extract({f} FROM TIME'6:30:45')"),
+                format!("SELECT date_part('{f}', TIME'6:30:45')"),
+            ] {
+                assert_eq!(
+                    run(&s, &q).unwrap_err(),
+                    "INVALID_EXTRACT_FIELD",
+                    "{key} {q}"
+                );
+            }
+        }
+        for q in [
+            "SELECT date_part(NULL, TIME'6:30:45')",
+            "SELECT date_part(CAST(NULL AS STRING), TIME'6:30:45')",
+        ] {
+            assert_eq!(run(&s, q), Ok("NULL".to_owned()), "{key} {q}");
+        }
+    }
+    for (f, want) in [("HRS", "6"), ("MINS", "30"), ("SECS", "45.000000")] {
+        let q = format!("SELECT date_part('{f}', TIME'6:30:45')");
+        assert_eq!(run(&s, &q), Ok(want.to_owned()), "{q}");
+    }
+}
+
+/// With the key off Spark 4.2.0 and 4.3.0 refuse to create a SQL function that returns the written
+/// type, and to call one that returns a `TIME`.
+#[test]
+fn refuses_a_sql_function_that_returns_a_time_with_the_key_off() {
+    let s = Session::new().unwrap();
+    for q in [
+        "CREATE TEMPORARY FUNCTION krishiv_r() RETURNS TIME RETURN TIME'12:34:56'",
+        "CREATE TEMPORARY FUNCTION krishiv_a() RETURNS ARRAY<TIME> RETURN array(TIME'12:34:56')",
+    ] {
+        assert_eq!(
+            block_on(s.sql(q))
+                .map(|_| ())
+                .map_err(|e| e.error_class().name().to_owned()),
+            Err("UNSUPPORTED_TIME_TYPE".to_owned()),
+            "{q}"
+        );
+    }
+    block_on(s.sql("CREATE TEMPORARY FUNCTION krishiv_n() RETURN TIME'12:34:56'")).unwrap();
+    // Known difference (docs/concepts/known-differences.md): Spark 4.3.0 creates these with the key
+    // off and refuses only the call; Krishiv refuses the creation, with the same class.
+    for q in [
+        "CREATE TEMPORARY FUNCTION krishiv_p_off(x TIME) RETURNS INT RETURN 1",
+        "CREATE TEMPORARY FUNCTION krishiv_tab_off() RETURNS TABLE(x TIME) RETURN SELECT TIME'01:00:00'",
+    ] {
+        assert_eq!(
+            block_on(s.sql(q))
+                .map(|_| ())
+                .map_err(|e| e.error_class().name().to_owned()),
+            Err("UNSUPPORTED_TIME_TYPE".to_owned()),
+            "{q}"
+        );
+    }
+    // What follows from the refused creation (same known difference): no function exists, so a call
+    // is unresolved and a DROP without IF EXISTS fails, where Spark's call is UNSUPPORTED_TIME_TYPE
+    // and its DROP succeeds.
+    for (q, class) in [
+        ("SELECT krishiv_p_off(1)", "UNRESOLVED_ROUTINE"),
+        (
+            "SELECT * FROM krishiv_tab_off()",
+            "UNRESOLVABLE_TABLE_VALUED_FUNCTION",
+        ),
+        ("DROP TEMPORARY FUNCTION krishiv_p_off", "ROUTINE_NOT_FOUND"),
+    ] {
+        assert_eq!(run(&s, q).unwrap_err(), class, "{q}");
+    }
+    block_on(s.sql("DROP TEMPORARY FUNCTION IF EXISTS krishiv_p_off")).unwrap();
+    run(&s, "SET spark.sql.timeType.enabled=true").unwrap();
+    block_on(s.sql("CREATE TEMPORARY FUNCTION krishiv_on() RETURNS TIME RETURN TIME'12:34:56'"))
+        .unwrap();
+    for q in [
+        "CREATE TEMPORARY FUNCTION krishiv_p(x TIME) RETURNS INT RETURN 1",
+        "CREATE TEMPORARY FUNCTION krishiv_tab() RETURNS TABLE(x TIME) RETURN SELECT TIME'01:00:00'",
+    ] {
+        block_on(s.sql(q)).unwrap();
+    }
+    run(&s, "SET spark.sql.timeType.enabled=false").unwrap();
+    for q in [
+        "SELECT krishiv_p(TIME'01:00:00')",
+        "SELECT krishiv_p('01:00:00')",
+        "SELECT * FROM krishiv_tab()",
+    ] {
+        assert_eq!(run(&s, q).unwrap_err(), "UNSUPPORTED_TIME_TYPE", "{q}");
+    }
+    for ansi in ["true", "false"] {
+        run(&s, &format!("SET spark.sql.ansi.enabled={ansi}")).unwrap();
+        for q in [
+            "SELECT krishiv_on()",
+            "SELECT minute(krishiv_on())",
+            "SELECT krishiv_n()",
+        ] {
+            assert_eq!(
+                run(&s, q).unwrap_err(),
+                "UNSUPPORTED_TIME_TYPE",
+                "{ansi} {q}"
+            );
         }
     }
 }

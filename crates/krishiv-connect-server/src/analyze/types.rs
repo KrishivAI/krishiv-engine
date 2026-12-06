@@ -6,6 +6,7 @@
 //! `SparkConnectPlanner.scala:1511-1528`).
 
 use krishiv_common::error::{InvalidSchemaNonStructType, KrishivError};
+use krishiv_common::names::NameRule;
 use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 
 /// `StructType.treeString(maxDepth)` (`StructType.scala:384-393`): `root`,
@@ -98,21 +99,6 @@ fn escape_meta_characters(name: &str) -> String {
     out
 }
 
-/// `QuotingUtils.quoteIfNeeded` (`QuotingUtils.scala:46-54`): a name that is
-/// not `[a-zA-Z_][a-zA-Z0-9_]*` is backquoted, backquotes doubled.
-fn quote_if_needed(name: &str) -> String {
-    let mut chars = name.chars();
-    let plain = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if plain {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
-    }
-}
-
 /// `QuotingUtils.escapeSingleQuotedString` (`QuotingUtils.scala:80-90`).
 fn escape_single_quoted(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -129,7 +115,7 @@ fn escape_single_quoted(text: &str) -> String {
 /// `StructType.toDDL` (`StructType.scala:458`): each field's
 /// `StructField.toDDL` (`StructField.scala:295-323`), joined by `,`.
 #[must_use]
-pub fn to_ddl(schema: &StructType) -> String {
+pub fn to_ddl(schema: &StructType, names: NameRule) -> String {
     // A `default` or `comment` value that is not a string is left out;
     // Spark's `metadata.getString` throws on one (an edge case: Krishiv
     // builds such metadata only from strings).
@@ -143,7 +129,11 @@ pub fn to_ddl(schema: &StructType) -> String {
         .fields()
         .iter()
         .map(|f| {
-            let mut out = format!("{} {}", quote_if_needed(f.name()), f.data_type().sql());
+            let mut out = format!(
+                "{} {}",
+                krishiv_common::names::quote_if_needed(f.name(), names),
+                f.data_type().sql_with(names)
+            );
             if !f.nullable() {
                 out.push_str(" NOT NULL");
             }
@@ -172,9 +162,9 @@ pub fn to_ddl(schema: &StructType) -> String {
 /// for a type that is not a struct (Spark fails with a `ClassCastException`,
 /// which reaches the client as a classless `INTERNAL`: a recorded
 /// difference).
-pub fn json_to_ddl(json: &str) -> Result<String, KrishivError> {
+pub fn json_to_ddl(json: &str, names: NameRule) -> Result<String, KrishivError> {
     match DataType::from_json(json)? {
-        DataType::Struct(s) => Ok(to_ddl(&s)),
+        DataType::Struct(s) => Ok(to_ddl(&s, names)),
         other => Err(InvalidSchemaNonStructType {
             input_schema: format!("\"{json}\""),
             data_type: format!("\"{}\"", other.sql()),

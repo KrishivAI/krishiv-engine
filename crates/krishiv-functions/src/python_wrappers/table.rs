@@ -94,6 +94,10 @@ pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
         "internal: `window_time(w)`, which the analyzer renames the calls to",
     ),
     (
+        "__session_time",
+        "internal: the time of `session_window(ts, gap)`, built by the analyzer",
+    ),
+    (
         "__time_windows",
         "internal: the windows of a row, built by the analyzer for `window(ts, ...)`",
     ),

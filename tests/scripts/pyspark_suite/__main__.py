@@ -11,7 +11,7 @@ from . import manifest as mf
 from .causes import report as causes_report
 from .denominator import compute
 from .junit import oracle_skips
-from .report import dashboard, ratchet_regressions, summarize, write_summary
+from .report import dashboard, load_held, ratchet_regressions, summarize, write_summary
 from .runner import check_pytest_timeout, run_file, stage_tests
 from .static_count import census
 
@@ -63,7 +63,8 @@ def cmd_run(a: argparse.Namespace) -> None:
         records += run_file(a.version, tests_dir, rel, out_dir, a.server_cmd, a.port)
     # A partial (`--only`) run or one with `--out` must not replace the committed full summary.
     target = a.out or (DATA / "results" if a.only else DATA / "summary")
-    summary = summarize(den, remaining, records, source="run")
+    held = load_held(DATA / "held.toml", a.version)
+    summary = summarize(den, remaining, records, source="run", held=held)
     path = write_summary(summary, target)
     print(f"wrote {path}")
     if set(summary["file_failures"]) >= set(files):

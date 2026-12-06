@@ -1460,8 +1460,11 @@ fn cte_precedence_policy_set_validates_values() {
     // An invalid value fails through the session configuration and leaves
     // the previous value in place.
     let e = block_on(s.sql("SET spark.sql.legacy.ctePrecedencePolicy=sometimes")).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
-    assert_eq!(e.sql_state(), Some("22023"));
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InvalidConfValueOutOfRangeOfOptions
+    );
+    assert_eq!(e.sql_state(), Some("22022"));
     assert!(e.message().contains("sometimes"), "{e}");
     assert!(e.message().contains("EXCEPTION, LEGACY, CORRECTED"), "{e}");
     assert_eq!(

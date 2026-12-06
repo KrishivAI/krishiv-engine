@@ -475,3 +475,73 @@ fn a_check_names_the_statement_it_is_asked_for() {
         "{checks:?}"
     );
 }
+
+/// ADR 0049 §3: a SQL script's statements are listed in `system.queries` under their own class
+/// and minted ids (the operation id names the script), so each one's checks name its own class,
+/// not the script's, and never the script's operation id.
+#[test]
+fn a_scripts_statements_are_checked_as_themselves() {
+    let w = World::new();
+    let (ana, _, seen) = w.ana_seen(Mode::Rule, Role::Operator, false);
+    let op = "3e7a1c5b-9d2f-4b8e-a6c4-5f1e2d3c4b5a";
+    let options = krishiv_session::QueryOptions::new().operation_id(op);
+    let script = "BEGIN DECLARE n INT; SET n = (SELECT count(*) FROM t); \
+                  IF (SELECT count(*) FROM t) > 0 THEN INSERT INTO t VALUES (7, 8); END IF; \
+                  SELECT a FROM t; END";
+    let rows = w
+        .tokio
+        .block_on(async { ana.sql_with(script, options).await?.collect().await })
+        .unwrap_or_else(|e| panic!("{script}: {e}"));
+    assert_eq!(
+        rows.iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        2
+    );
+    let checks = std::mem::take(&mut *seen.lock().unwrap());
+    // Each statement's checks are its own: the SET (`SESSION`), the condition and
+    // the SELECT (`READ`), the INSERT (`WRITE`); before, every check named the script (`WRITE`).
+    // A statement's checks carry its own id, never the script's operation id.
+    // A constituent's id is its own `system.queries` row's once that row exists, and empty before
+    // (`StatementContext::query_id`: a statement without an operation id is checked at analysis,
+    // before its row); never the script's id and never an id that is no query's row.
+    let rows: Vec<String> = {
+        use arrow_array::Array as _;
+        use arrow_array::cast::AsArray as _;
+        let sql = "SELECT query_id FROM system.queries";
+        w.tokio
+            .block_on(async { ana.sql(sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+            .iter()
+            .flat_map(|b| {
+                let ids = b.column(0).as_string::<i32>();
+                (0..ids.len())
+                    .map(|i| ids.value(i).to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    assert!(
+        checks
+            .iter()
+            .all(|(_, id)| id.is_empty() || rows.contains(id)),
+        "{checks:?} {rows:?}"
+    );
+    let own = |class: &str| checks.iter().any(|(c, id)| c == class && id != op);
+    assert!(own("SESSION") && own("READ") && own("WRITE"), "{checks:?}");
+    assert!(
+        checks
+            .iter()
+            .filter(|(c, _)| c == "SESSION" || c == "READ")
+            .all(|(_, id)| id != op),
+        "{checks:?}"
+    );
+    // What the script itself is asked carries its class and operation id.
+    assert!(
+        checks
+            .iter()
+            .filter(|(_, id)| id == op)
+            .all(|(c, _)| c == "WRITE"),
+        "{checks:?}"
+    );
+}

@@ -156,6 +156,10 @@ impl Session {
         env: &QueryEnv,
         out: &mut Vec<DirQuestion>,
     ) -> Result<(), KrishivError> {
+        if self.temp_entry_of(&self.table_name(&a.table, env)?, env) {
+            // A temporary view has no directory.
+            return Ok(());
+        }
         let (_, table) = self.altered_table(a, env)?;
         let to = self.table_name(to, env)?;
         let to = self.rename_target(&table, &to)?;

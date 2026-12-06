@@ -40,6 +40,11 @@ krishiv-catalogs = { path = "../krishiv-catalogs", version = "=0.3.0", optional 
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"], optional = true }
 serde_json = { workspace = true }
+# `krishiv health` and the container entrypoint (feature `server`).
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"], optional = true }
+rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"], optional = true }
+getrandom = { workspace = true, optional = true }
+jiff = { workspace = true, features = ["std"], optional = true }
 mimalloc = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -85,6 +90,10 @@ server = [
     "dep:krishiv-connect-server",
     # The Connect server hosts the Python UDF worker pool; the binary runs its sandbox trampoline.
     "dep:krishiv-udf-pool",
+    "dep:rustls",
+    "dep:rcgen",
+    "dep:getrandom",
+    "dep:jiff",
     "dep:axum",
     "dep:tokio",
     "tokio/net",

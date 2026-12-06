@@ -173,6 +173,21 @@ def test_branch_alignment_is_recorded_when_the_runner_reports_it(tmp_path: Path)
     assert eng.runner_build_info() == {"build_profile": "dist", "target_cpu": "x86-64-v3", "branch_align": "32B"}
 
 
+def test_the_allocator_the_runner_reports_is_recorded_but_not_compared(tmp_path: Path):
+    info = {"profile": "dist", "target-cpu": "x86-64-v3", "allocator": "mimalloc+remap-8MiB"}
+    eng = KrishivEngine(binary=make_runner(tmp_path, "remap", info))
+    assert eng.build_info()["allocator"] == "mimalloc+remap-8MiB"
+    # An A/B may compare allocators: the allocator is not a build flag the two sides must share.
+    assert eng.runner_build_info() == {"build_profile": "dist", "target_cpu": "x86-64-v3"}
+    # A runner too old to say ran plain mimalloc.
+    old = {"profile": "dist", "target-cpu": "x86-64-v3"}
+    assert KrishivEngine(binary=make_runner(tmp_path, "old", old)).build_info()["allocator"] == "mimalloc"
+    # A runner that cannot answer (missing, or started on a CPU below its build level) may be any build.
+    assert KrishivEngine(binary=tmp_path / "missing").build_info()["allocator"] == "unknown"
+    # Nor can one that exits 0 but prints no build fields.
+    assert KrishivEngine(binary=make_runner(tmp_path, "silent", {})).build_info()["allocator"] == "unknown"
+
+
 def test_kernel_target_is_recorded_when_the_runner_reports_it(tmp_path: Path):
     info = {"profile": "dist", "target-cpu": "x86-64-v3", "branch-align": "32B", "kernel-target": "x86_64v3"}
     eng = KrishivEngine(binary=make_runner(tmp_path, "capped", info))

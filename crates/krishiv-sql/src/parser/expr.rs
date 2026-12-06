@@ -14,7 +14,7 @@ use crate::ast::{
     Truth, UnaryOp, VariantPath, VariantPathPart, VariantPathPartKind, WindowFrame, WindowRef,
     WindowSpec,
 };
-use crate::keywords::{NOT_FUNCTION_WORD, PRIMARY_WORD, RESERVED_WORD};
+use crate::keywords::{PRIMARY_WORD, RESERVED_WORD};
 use crate::lexer::{Sym, TokenKind, unescape_string};
 
 /// Binding powers, loosest first; prefix `NOT` and unary operators bind as
@@ -1054,20 +1054,18 @@ impl Parser<'_> {
             return Ok(e);
         }
         let mut parts = vec![];
-        // `functionName`: any word but structural ones, or only `LEFT`,
-        // `RIGHT` and `FILTER` among the reserved words when keywords are
-        // enforced (`any(x)` is then an error, as in Spark).
+        // `functionName`: any word (`and(a, b)`, `in(x, 1)`, `when(c, v)`;
+        // Spark 4.3.0 run), or only `LEFT`, `RIGHT` and `FILTER` among the
+        // reserved words when keywords are enforced (`any(x)` is then an
+        // error, as in Spark).
         // An identifier needs none of the keyword checks below (they cost a
         // look-ahead per primary).
         let identifier = self.is_ident_at(0, false);
         let reserved_call = !identifier
             && self.kind(0) == Some(TokenKind::Word)
             && self.sym_at(1, Sym::LParen)
-            && if self.opts.enforce_reserved_keywords {
-                self.any_kw_at(0, &["LEFT", "RIGHT", "FILTER"])
-            } else {
-                self.class(0) & NOT_FUNCTION_WORD == 0
-            };
+            && (!self.opts.enforce_reserved_keywords
+                || self.any_kw_at(0, &["LEFT", "RIGHT", "FILTER"]));
         // `NOT` here, where no boolean expression may start, and a lone
         // `CASE` are columns, as ANTLR reads them (`1 + NOT a`).
         // A word that starts no primary of its own right after an operator

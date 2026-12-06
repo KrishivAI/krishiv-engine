@@ -74,6 +74,33 @@ def test_native_errors_map_by_class_and_sqlstate(error_class: str, sql_state: st
     assert e.getQueryContext() == []
 
 
+@pytest.mark.parametrize(
+    ("error_class", "sql_state", "parameters", "expected"),
+    [
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"INT"'}, errors.NumberFormatException),
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"DECIMAL(10,2)"'}, errors.NumberFormatException),
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"BOOLEAN"'}, errors.SparkRuntimeException),
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"DATE"'}, errors.DateTimeException),
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"TIMESTAMP_NTZ"'}, errors.DateTimeException),
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"TIME(6)"'}, errors.DateTimeException),
+        ("INVALID_PARAMETER_VALUE.REGEX_GROUP_INDEX", "22023", {}, errors.SparkRuntimeException),
+        ("INVALID_INTERVAL_FORMAT.UNMATCHED_FORMAT_STRING", "22006", {}, errors.IllegalArgumentException),
+        ("INVALID_TIMEZONE", "22009", {}, errors.DateTimeException),
+        ("INVALID_CONF_VALUE.TYPE_MISMATCH", "22022", {}, errors.IllegalArgumentException),
+        ("INVALID_CONF_VALUE.OUT_OF_RANGE_OF_OPTIONS", "22022", {}, errors.IllegalArgumentException),
+        ("INVALID_CONF_VALUE.REQUIREMENT", "22022", {}, errors.IllegalArgumentException),
+        ("STAR_GROUP_BY_POS", "0A000", {}, errors.AnalysisException),
+        ("UNSUPPORTED_TIME_TYPE", "0A000", {}, errors.AnalysisException),
+        ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", "42601", {}, errors.AnalysisException),
+    ],
+)
+def test_native_errors_with_their_own_spark_exception(
+    error_class: str, sql_state: str, parameters: dict[str, str], expected: type
+) -> None:
+    e = errors._from_native(error_class, sql_state, f"[{error_class}] m", parameters)
+    assert type(e) is expected
+
+
 def test_rendered_text_is_only_the_str() -> None:
     rendered = "[X] m\n== SQL (line 1, position 1) ==\nx\n^"
     e = errors._from_native("X", "42703", "[X] m", {}, None, rendered)

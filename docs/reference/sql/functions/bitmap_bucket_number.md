@@ -8,7 +8,7 @@ description: "Returns the bucket number for the given input child expression."
 
 Returns the bucket number for the given input child expression.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -45,7 +45,7 @@ bitmap_bucket_number(child)
 ## Version history
 
 - Added in Spark 3.5.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

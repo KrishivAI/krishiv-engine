@@ -103,10 +103,12 @@ pub fn infer_json_with(
             continue;
         }
         let text = json.value(i);
-        let mut lexer = Lexer::new(text, opts.lexer());
-        match infer_top(&mut lexer, &cx) {
+        match super::parse::per_row(text, || infer_top(&mut Lexer::new(text, opts.lexer()), &cx)) {
             Ok(ty) => out.push(Some(ty)),
             Err(WalkError::Parse(ParseError::TooDeep)) => out.push(None),
+            Err(WalkError::Parse(ParseError::NoThread)) => {
+                return Err(super::parse::no_thread_error());
+            }
             Err(WalkError::Parse(ParseError::Malformed)) => {
                 return Err(KrishivMalformedJson {
                     json: text.to_owned(),
@@ -306,6 +308,15 @@ fn infer_number(raw: &str, floating: bool, opts: &JsonOptions) -> Result<Inferre
 
 /// One JSON value's inferred type, nested `depth` deep.
 fn infer_value(lexer: &mut Lexer<'_>, depth: usize, cx: &Cx<'_>) -> Result<Inferred, WalkError> {
+    super::parse::on_own_stack(depth, || infer_value_here(lexer, depth, cx))
+}
+
+/// [`infer_value`] on the current stack.
+fn infer_value_here(
+    lexer: &mut Lexer<'_>,
+    depth: usize,
+    cx: &Cx<'_>,
+) -> Result<Inferred, WalkError> {
     if depth > super::parse::MAX_JSON_DEPTH {
         return Err(ParseError::TooDeep.into());
     }

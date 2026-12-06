@@ -792,3 +792,22 @@ fn the_default_session_zone_is_the_machines() {
     assert!(text.contains("2024-01-01 10:00:00,+01:00"), "{text}");
     assert!(text.ends_with("z\nAsia/Kolkata\n"), "{text}");
 }
+
+#[test]
+fn a_reader_that_goes_away_ends_the_output_quietly() {
+    // Far more than a pipe holds, and a second statement after it, whose
+    // failure (on stderr, which stays open) shows that it ran.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_krishiv"))
+        .args(["sql", "-o", "csv", "-e"])
+        .arg("select id from range(200000); select raise_error('the second statement ran')")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn krishiv");
+    drop(child.stdout.take().expect("stdout"));
+    let o = child.wait_with_output().expect("wait");
+    assert!(!err(&o).contains("Broken pipe"), "{}", err(&o));
+    assert!(err(&o).contains("the second statement ran"), "{}", err(&o));
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+}

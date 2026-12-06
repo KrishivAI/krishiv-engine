@@ -9,7 +9,7 @@ description: "Returns the ThetaSketch's Compact binary representation by interse
 Returns the ThetaSketch's Compact binary representation
 by intersecting all the Theta sketches in the input column.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -40,7 +40,7 @@ theta_intersection_agg(expr)
 ## Version history
 
 - Added in Spark 4.1.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

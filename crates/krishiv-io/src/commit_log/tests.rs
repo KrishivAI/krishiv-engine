@@ -533,3 +533,4 @@ async fn snapshot_if_exists_replays_from_a_checkpoint() {
 }
 
 mod keyed;
+mod prune;

@@ -16,8 +16,15 @@
 //! too late to be raised ([`drain`]), so an interrupt never reaches the
 //! thread's next call. A call inside an import or inside `Thread.start` is
 //! interrupted only once it is out of it ([`must_wait`]): raised there, the
-//! interrupt can leave the process's import lock held, or reach the thread
-//! being started.
+//! interrupt can leave the process's import lock held, or leave
+//! `threading`'s own lock held (every later `Thread.start` of the process
+//! then waits for it), or reach the thread being started.
+//!
+//! The check of the frames and the raise are two steps. A build with a GIL
+//! holds it across both; a free-threaded build does not, so there
+//! `Thread.start` is also wrapped ([`shield_thread_start`]): the wrapper
+//! counts itself into the call under the lock the interrupter holds while it
+//! raises, so no interrupt is set while the thread is inside `start`.
 //!
 //! The exit hook sets `SHUT` and then waits ([`quiesce`]) until the
 //! interrupter is between calls, so the interrupter never attaches once
@@ -25,6 +32,7 @@
 //! a UDF stuck in C while holding it keeps the interrupter waiting to attach,
 //! so later interrupts are delayed behind it, not lost.
 
+use std::cell::RefCell;
 use std::ffi::{c_long, c_ulong};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -35,6 +43,7 @@ use pyo3::ffi;
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyCFunction, PyDict};
 
 /// Where one call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,26 +61,107 @@ enum State {
 /// One call's state, shared by the pool thread running it and the future
 /// awaiting it.
 #[derive(Debug)]
-pub(crate) struct Call(Mutex<State>);
+pub(crate) struct Call {
+    state: Mutex<State>,
+    /// How deep the pool thread is in `Thread.start` (nested only if a
+    /// start calls another). Read and written with `state` locked.
+    starting: AtomicU32,
+}
+
+thread_local! {
+    /// The call whose Python code runs on this thread.
+    static CURRENT: RefCell<Option<Arc<Call>>> = const { RefCell::new(None) };
+}
+
+/// Adds `by` to the `starting` depth of the call running on this thread; a
+/// thread that runs no call (a user's own thread) does nothing.
+fn count_start(py: Python<'_>, by: i32) {
+    let current = CURRENT.with(|c| c.borrow().clone());
+    if let Some(call) = current {
+        let _s = call.state_attached(py);
+        let depth = call.starting.load(Ordering::Relaxed);
+        call.starting
+            .store(depth.saturating_add_signed(by), Ordering::Relaxed);
+    }
+}
+
+/// Replaces `threading.Thread.start`, once per process, by a function that
+/// calls it between the two [`count_start`]s. An interrupt set before the
+/// first one took the lock is raised when it returns, before `start` runs;
+/// none is set while the depth is above zero. One raised there leaves the
+/// depth counted, which is harmless: the call has had its interrupt.
+fn shield_thread_start(py: Python<'_>) -> PyResult<()> {
+    static SHIELDED: PyOnceLock<()> = PyOnceLock::new();
+    SHIELDED.get_or_try_init(py, || {
+        let enter = PyCFunction::new_closure(py, None, None, |args, _| count_start(args.py(), 1))?;
+        let leave = PyCFunction::new_closure(py, None, None, |args, _| count_start(args.py(), -1))?;
+        let scope = PyDict::new(py);
+        py.run(
+            c"
+import functools, threading
+
+def shield(enter, leave, original):
+    @functools.wraps(original)
+    def start(self):
+        enter()
+        try:
+            original(self)
+        finally:
+            leave()
+    return start
+",
+            Some(&scope),
+            None,
+        )?;
+        let thread = py.import("threading")?.getattr("Thread")?;
+        let original = thread.getattr("start")?;
+        let shield = scope.as_any().get_item("shield")?;
+        thread.setattr("start", shield.call1((enter, leave, original))?)
+    })?;
+    Ok(())
+}
 
 impl Call {
     pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(State::Waiting)))
+        Arc::new(Self {
+            state: Mutex::new(State::Waiting),
+            starting: AtomicU32::new(0),
+        })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The state's lock for the pool thread, which is attached. It never
+    /// blocks on the lock while attached, and never attaches while it holds
+    /// it: the interrupter blocks on it attached ([`Call::interrupt`]), so
+    /// with a GIL either would hang the two threads, and on a free-threaded
+    /// build a blocked attached thread holds up a stop-the-world. A contended
+    /// try yields detached; the holders keep the lock only briefly.
+    fn state_attached(&self, py: Python<'_>) -> std::sync::MutexGuard<'_, State> {
+        loop {
+            match self.state.try_lock() {
+                Ok(s) => return s,
+                Err(TryLockError::Poisoned(e)) => return e.into_inner(),
+                Err(TryLockError::WouldBlock) => py.detach(std::thread::yield_now),
+            }
+        }
     }
 
     /// On the pool thread, attached, just before the UDF's Python code runs:
     /// `false` when the call was dropped meanwhile (skip it).
-    pub(crate) fn start(&self, _py: Python<'_>) -> bool {
-        let mut s = self.state();
+    pub(crate) fn start(self: &Arc<Self>, py: Python<'_>) -> bool {
+        // On failure (no `threading`) a start is still found by its frames
+        // ([`must_wait`]), and the next call tries again.
+        let _ = shield_thread_start(py);
+        let mut s = self.state_attached(py);
         if *s == State::Done {
             return false;
         }
         // SAFETY: no precondition; the identifier of the calling thread.
         *s = State::Running(unsafe { ffi::PyThread_get_thread_ident() });
+        CURRENT.with(|c| *c.borrow_mut() = Some(Arc::clone(self)));
         true
     }
 
@@ -79,8 +169,9 @@ impl Call {
     /// returned: an interrupt set too late to be raised is taken here
     /// ([`drain`]), so it cannot reach the thread's next call.
     pub(crate) fn finish(&self, py: Python<'_>) {
+        CURRENT.with(|c| c.borrow_mut().take());
         let interrupted = {
-            let mut s = self.state();
+            let mut s = self.state_attached(py);
             let was = matches!(*s, State::Interrupted(_));
             // `Done` first: no interrupt is set from here on.
             *s = State::Done;
@@ -128,6 +219,9 @@ impl Call {
         }
         let mut s = self.state();
         if *s == State::Running(id) {
+            if self.starting.load(Ordering::Relaxed) > 0 {
+                return true;
+            }
             // SAFETY: attached (`py`); `PyExc_KeyboardInterrupt` is a
             // built-in exception type, valid while the interpreter runs.
             // The state is `Running(id)` under the lock that `finish` takes,
@@ -184,7 +278,8 @@ fn drain(py: Python<'_>) {
 /// after this check fails at its first frame, before it takes a lock. On a
 /// free-threaded build the thread runs meanwhile, which leaves a window from
 /// the frames' snapshot to the raise (microseconds: the walk and the state's
-/// lock).
+/// lock). [`shield_thread_start`] closes it for `Thread.start`; for an import,
+/// and for a call of a reference to the replaced `start`, it remains.
 ///
 /// `Thread.start` creates the new thread's state from the calling thread, and
 /// until the new thread runs, that state carries the caller's identifier. On
@@ -199,27 +294,33 @@ fn drain(py: Python<'_>) {
 /// (frozen too): a call inside those waits as well, at most until it leaves
 /// them. A frame whose file name cannot be read counts as not importlib; a
 /// stack that cannot be read at all counts as neither (the interrupt is raised
-/// as before). So does `Thread.start` if its code object cannot be read. A thread started with
-/// `_thread.start_new_thread` directly has no `Thread.start` frame and is not covered.
+/// as before). `Thread.start` is found as a function named `start` in `threading`'s file, not by its
+/// code object: a reference to it saved before it was replaced (by
+/// [`shield_thread_start`], or by user code before that) runs it too. The file
+/// is the one another function of `threading` was compiled with, not the
+/// module's `__file__`, which a sourceless or zip loader does not copy into
+/// the code objects. It is not found if that name cannot be read. A thread
+/// started with `_thread.start_new_thread` directly has no such frame and is
+/// not covered.
 fn must_wait(py: Python<'_>, id: c_ulong) -> bool {
     /// Frames walked at most: deeper stacks are taken as not importing.
     const MAX_DEPTH: usize = 2048;
     // `sys._current_frames`, looked up once (each import goes through `__import__` once; a user hook
     // that replaces it with Python code is not consulted again).
     static CURRENT_FRAMES: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-    static THREAD_START: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    static THREADING_FILE: PyOnceLock<String> = PyOnceLock::new();
     let frames = || -> PyResult<bool> {
         // Only a `threading` already imported: importing it here would run import machinery on the
         // interrupter path. Without it no `Thread.start` can be running.
-        let thread_start = THREAD_START
+        let threading_file = THREADING_FILE
             .get_or_try_init(py, || {
                 py.import(intern!(py, "sys"))?
                     .getattr(intern!(py, "modules"))?
                     .get_item(intern!(py, "threading"))?
-                    .getattr(intern!(py, "Thread"))?
-                    .getattr(intern!(py, "start"))?
-                    .getattr(intern!(py, "__code__"))
-                    .map(Bound::unbind)
+                    .getattr(intern!(py, "current_thread"))?
+                    .getattr(intern!(py, "__code__"))?
+                    .getattr(intern!(py, "co_filename"))?
+                    .extract::<String>()
             })
             .ok();
         let current = CURRENT_FRAMES.get_or_try_init(py, || {
@@ -236,14 +337,17 @@ fn must_wait(py: Python<'_>, id: c_ulong) -> bool {
                 break;
             }
             let code = frame.getattr(intern!(py, "f_code"))?;
-            if thread_start.is_some_and(|start| code.is(start.bind(py))) {
-                return Ok(true);
-            }
-            let in_importlib = code
+            let Ok(file) = code
                 .getattr(intern!(py, "co_filename"))
                 .and_then(|file| file.extract::<String>())
-                .is_ok_and(|file| file.starts_with("<frozen importlib"));
-            if in_importlib {
+            else {
+                frame = frame.getattr(intern!(py, "f_back"))?;
+                continue;
+            };
+            if file.starts_with("<frozen importlib")
+                || (threading_file == Some(&file)
+                    && code.getattr(intern!(py, "co_name"))?.extract::<String>()? == "start")
+            {
                 return Ok(true);
             }
             frame = frame.getattr(intern!(py, "f_back"))?;

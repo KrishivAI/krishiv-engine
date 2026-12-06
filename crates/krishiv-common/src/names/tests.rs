@@ -136,3 +136,24 @@ fn an_auto_generated_subquery_alias_is_left_out() {
         "`a`.`__auto_generated_subquery_name`.`x`"
     );
 }
+
+/// Which names Spark leaves bare, from `SHOW CREATE TABLE` runs on 3.5.7 and 4.3.0.
+#[test]
+fn quote_if_needed_follows_each_release_line() {
+    // (name, 3.5.7, 4.3.0)
+    for (name, old, new) in [
+        ("a1", "a1", "a1"),
+        ("_x", "_x", "_x"),
+        ("ab", "ab", "ab"),
+        ("1a", "1a", "`1a`"),
+        ("1_", "1_", "`1_`"),
+        ("12", "`12`", "`12`"),
+        ("a$", "`a$`", "`a$`"),
+        ("a`b", "`a``b`", "`a``b`"),
+        ("", "``", "``"),
+        ("é", "`é`", "`é`"),
+    ] {
+        assert_eq!(quote_if_needed(name, NameRule::Spark35), old, "{name}");
+        assert_eq!(quote_if_needed(name, NameRule::Spark4), new, "{name}");
+    }
+}

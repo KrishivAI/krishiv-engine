@@ -127,7 +127,8 @@ def rows_of(table: Any) -> list[Row]:
     names = list(table.schema.names)
     columns = [_column_values(table.column(i)) for i in range(table.num_columns)]
     if not names:
-        return [Row() for _ in range(table.num_rows)]  # no columns: one empty Row per row, as PySpark
+        # No columns: one empty named Row per row, which prints as `Row()`, as PySpark's.
+        return [_create_row([], []) for _ in range(table.num_rows)]
     # One field list for every row (as PySpark does) and `tuple.__new__` directly: this loop runs once per
     # result row, so a per-row copy and a call to `_create_row` were most of a `collect()`'s time (PY-071).
     new = tuple.__new__

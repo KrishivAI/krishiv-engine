@@ -16,6 +16,9 @@ cd "$tmp/work"
 mkdir -p "$tmp/hooks" .github/scripts
 cp "$hooks/commit-msg" "$tmp/hooks/commit-msg"
 cp "$repo/.github/scripts/check-ai-attribution.sh" .github/scripts/
+cp "$hooks/check-identity.sh" "$tmp/hooks/"
+printf "t@example.com\nse@example.com\nother@example.com\n" > "$tmp/allow.txt"
+export KRISHIV_ALLOWED_EMAILS_FILE="$tmp/allow.txt"
 git config core.hooksPath "$tmp/hooks"
 git config commit.gpgsign false
 

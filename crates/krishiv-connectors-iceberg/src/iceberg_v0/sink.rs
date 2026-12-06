@@ -616,6 +616,18 @@ impl Written {
         }
     }
 
+    /// An armed guard over nothing yet, deleting through `file_io` on the runtime it is dropped
+    /// on (maintenance procedures, which run on the caller's runtime).
+    pub(crate) fn on_current_runtime(file_io: FileIO) -> Self {
+        Self {
+            file_io,
+            runtime: None,
+            data: Vec::new(),
+            manifests: Vec::new(),
+            armed: true,
+        }
+    }
+
     /// Cancellation-safe: a path leaves the lists only once its delete is
     /// done, so a dropped delete leaves the rest to `Drop`.
     pub(crate) async fn delete(&mut self) {

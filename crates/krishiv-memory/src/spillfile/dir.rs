@@ -275,6 +275,7 @@ impl SpillManager {
                 cancelled: AtomicBool::new(false),
                 next_file: AtomicU64::new(0),
                 writer_hook: std::sync::OnceLock::new(),
+                finish_hook: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -308,9 +309,11 @@ pub(crate) struct ScopeInner {
     next_file: AtomicU64,
     /// Runs before each writer starts ([`SpillScope::set_test_writer_hook`]).
     writer_hook: std::sync::OnceLock<WriterHook>,
+    /// Runs before each writer finishes ([`SpillScope::set_test_finish_hook`]).
+    finish_hook: std::sync::OnceLock<WriterHook>,
 }
 
-/// A test's code run on the writing thread before a writer starts.
+/// A test's code run on the writing thread before a writer starts, or before it finishes.
 struct WriterHook(Arc<dyn Fn() + Send + Sync>);
 
 impl std::fmt::Debug for WriterHook {
@@ -322,6 +325,13 @@ impl std::fmt::Debug for WriterHook {
 impl ScopeInner {
     pub(crate) fn manager(&self) -> &ManagerInner {
         &self.manager
+    }
+
+    /// Runs the test finish hook, if one is set.
+    pub(crate) fn run_finish_hook(&self) {
+        if let Some(WriterHook(hook)) = self.finish_hook.get() {
+            hook();
+        }
     }
 
     pub(crate) fn check_cancelled(&self) -> Result<(), SpillError> {
@@ -357,6 +367,16 @@ impl SpillScope {
     #[doc(hidden)]
     pub fn set_test_writer_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
         let _ = self.inner.writer_hook.set(WriterHook(hook));
+    }
+
+    /// For tests only: runs `hook` on the finishing thread at the start of
+    /// every later [`SpillWriter::finish`](super::SpillWriter::finish) of a
+    /// writer of this scope and its clones (the footer, `fdatasync` and
+    /// rename follow it), to make a finish slow. The first hook set stays
+    /// for the scope's life.
+    #[doc(hidden)]
+    pub fn set_test_finish_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.inner.finish_hook.set(WriterHook(hook));
     }
 
     /// The drop-behind window of this scope's writers in bytes
@@ -553,10 +573,41 @@ fn create_private_dir(path: &Path, recursive: bool) -> io::Result<()> {
 /// this order: the user's cache directory
 /// (`$XDG_CACHE_HOME`, else `~/.cache`) `/krishiv/spill`, then
 /// `/var/tmp/krishiv-spill-<uid>` (disk-backed by convention), then
-/// `krishiv-spill-<uid>` under the temporary directory. An explicitly
-/// configured directory is used as given.
+/// `krishiv-spill-<uid>` under the temporary directory. A candidate this
+/// process cannot create or write (a read-only root file system, a missing or
+/// read-only home: a container run with `--read-only --tmpfs /tmp`) is passed
+/// over, so a temporary directory on a RAM file system is taken before an
+/// unwritable disk (QA3-1; Spark's default `spark.local.dir` is the temporary
+/// directory). An explicitly configured directory is used as given.
 fn default_dir() -> PathBuf {
-    choose_default(&default_candidates(), |p| unsuitable_fs(p).is_some())
+    choose_default(
+        &default_candidates(),
+        |p| unsuitable_fs(p).is_some(),
+        writable,
+    )
+}
+
+/// Whether this process could create `path` or write into it: the nearest
+/// existing ancestor is a directory it may write and search (`access(2)`,
+/// which also answers `EROFS` on a read-only file system). Linux only; elsewhere
+/// every candidate counts as writable, as before.
+pub(crate) fn writable(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{Access, access};
+        // `candidates_for` drops relative values; a relative path that reaches here anyway ends in
+        // the empty path, which does not exist, so it is skipped unless an ancestor such as `.`
+        // exists.
+        let Some(existing) = path.ancestors().find(|p| p.exists()) else {
+            return false;
+        };
+        existing.is_dir() && access(existing, Access::WRITE_OK | Access::EXEC_OK).is_ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 /// The default-directory candidates, in order of preference.
@@ -577,19 +628,18 @@ fn default_candidates() -> Vec<PathBuf> {
     )
 }
 
-/// The candidates for `user` given the `XDG_CACHE_HOME` and `HOME` values (an empty value counts as unset).
+/// The candidates for `user` given the `XDG_CACHE_HOME` and `HOME` values. An empty or relative
+/// value counts as unset (the XDG spec says to ignore a relative `XDG_CACHE_HOME`), so a spill
+/// directory is never resolved against the working directory.
 pub(crate) fn candidates_for(
     user: &str,
     xdg_cache_home: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
 ) -> Vec<PathBuf> {
+    let absolute = |p: std::ffi::OsString| Some(PathBuf::from(p)).filter(|p| p.is_absolute());
     let cache = xdg_cache_home
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            home.filter(|p| !p.is_empty())
-                .map(|h| PathBuf::from(h).join(".cache"))
-        });
+        .and_then(absolute)
+        .or_else(|| home.and_then(absolute).map(|h| h.join(".cache")));
     let mut out = Vec::new();
     if let Some(cache) = cache {
         out.push(cache.join("krishiv").join("spill"));
@@ -600,11 +650,18 @@ pub(crate) fn candidates_for(
     out
 }
 
-/// The first candidate that is not on a RAM file system, else the first.
-pub(crate) fn choose_default(candidates: &[PathBuf], on_ram: impl Fn(&Path) -> bool) -> PathBuf {
+/// The first writable candidate that is not on a RAM file system, else the
+/// first writable one, else the first (whose creation then fails with the
+/// error naming it).
+pub(crate) fn choose_default(
+    candidates: &[PathBuf],
+    on_ram: impl Fn(&Path) -> bool,
+    writable: impl Fn(&Path) -> bool,
+) -> PathBuf {
     candidates
         .iter()
-        .find(|c| !on_ram(c))
+        .find(|c| writable(c) && !on_ram(c))
+        .or_else(|| candidates.iter().find(|c| writable(c)))
         .or_else(|| candidates.first())
         .cloned()
         .unwrap_or_else(std::env::temp_dir)
@@ -705,11 +762,20 @@ pub(crate) fn validate_owner_and_mode(meta: &fs::Metadata, uid: u32) -> io::Resu
             "directory is owned by another user",
         ));
     }
-    if meta.permissions().mode() & 0o022 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "directory is writable by group or others",
-        ));
+    let mode = meta.permissions().mode();
+    if mode & 0o022 != 0 {
+        // A sticky directory (`/tmp`, `/var/tmp`, mode 1777) is shared on purpose: removing its
+        // write bits would break every other user of it, so the advice is a private
+        // subdirectory, never `chmod` (review of #1136).
+        let advice = if mode & 0o1000 != 0 {
+            "directory is shared (sticky and writable by group or others, like `/tmp`); spilled \
+             query data must be private: set `krishiv.spill.dir` to a private subdirectory of it \
+             (`mkdir -m 700 /tmp/krishiv-spill`) and leave this directory's mode as it is"
+        } else {
+            "directory is writable by group or others (as `mkdir` makes it under umask 002); \
+             spilled query data must be private: run `chmod go-w` on it"
+        };
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, advice));
     }
     Ok(())
 }

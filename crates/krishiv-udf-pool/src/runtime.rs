@@ -52,6 +52,8 @@ pub struct SessionUdfs {
 #[derive(Clone)]
 pub(crate) struct Registered {
     pub(crate) id: u64,
+    /// The name as registered: a table function's messages spell it so, as Spark's do.
+    pub(crate) name: String,
     pub(crate) payload: PythonPayload,
 }
 
@@ -107,13 +109,18 @@ impl SessionUdfs {
     }
 
     /// Registers `payload` as `(name, version)`; plans name UDFs by both, so an older version stays callable
-    /// by the plans that name it.
+    /// by the plans that name it. Names match in any case; `name`'s own spelling is the one a table function's
+    /// messages use.
     pub fn register(&self, name: impl Into<String>, version: u32, payload: PythonPayload) {
         let id = NEXT_PAYLOAD.fetch_add(1, Ordering::Relaxed);
+        let name: String = name.into();
         self.payloads
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert((name.into(), version), Registered { id, payload });
+            .insert(
+                (name.to_lowercase(), version),
+                Registered { id, name, payload },
+            );
     }
 
     /// Reads the runner conf from `source` each time a call is prepared (one query's calls share the conf
@@ -141,7 +148,7 @@ impl SessionUdfs {
         self.payloads
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&(name.to_owned(), version))
+            .get(&(name.to_lowercase(), version))
             .cloned()
             .ok_or_else(|| {
                 KrishivError::from(KrishivUdfNotAvailable {

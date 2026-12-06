@@ -390,6 +390,15 @@ fn quantile_error_parameters_follow_spark() -> R {
         param(&err, "funcName").as_deref(),
         Some("`approx_count_distinct`")
     );
+    // A negative `relativeSD` fails the same way, grouped or over a window.
+    for sql in [
+        "SELECT approx_count_distinct(v, -1.0) FROM VALUES (1) t(v)",
+        "SELECT approx_count_distinct(v, -0.0001) OVER () FROM VALUES (1) t(v)",
+        "SELECT approx_count_distinct(v, -0D) FROM VALUES (1) t(v)",
+    ] {
+        let err = block_on(s.sql(sql)).expect_err(sql);
+        assert_eq!(err.error_class().name(), "FAILED_FUNCTION_CALL", "{sql}");
+    }
     Ok(())
 }
 

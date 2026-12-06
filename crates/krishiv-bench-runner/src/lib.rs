@@ -95,9 +95,9 @@ pub enum RunnerError {
 }
 
 /// How this runner was built, as
-/// `profile=<cargo profile> target-cpu=<cpu> branch-align=<32B|off> pgo=<use|generate|off>`. `--build-info` prints it
-/// followed by ` kernel-target=<name>`, the kernel target this run uses (`Target::best`: the
-/// CPU's, lowered by `KRISHIV_KERNEL_TARGET`).
+/// `profile=<cargo profile> target-cpu=<cpu> branch-align=<32B|off> pgo=<use|generate|off>`. `--build-info`
+/// prints it followed by ` allocator=<`[`ALLOCATOR`]`> kernel-target=<name>`, the kernel target this run uses
+/// (`Target::best`: the CPU's, lowered by `KRISHIV_KERNEL_TARGET`).
 pub const BUILD_INFO: &str = concat!(
     "profile=",
     env!("KRISHIV_BUILD_PROFILE"),
@@ -108,6 +108,23 @@ pub const BUILD_INFO: &str = concat!(
     " pgo=",
     env!("KRISHIV_BUILD_PGO")
 );
+
+/// The binary's global allocator, as `--build-info` reports it after
+/// [`BUILD_INFO`] (`allocator=<name>`): mimalloc, with blocks of
+/// `krishiv_alloc::remap::THRESHOLD` bytes and more as mappings on Linux (the
+/// threshold is part of the name), or mimalloc counted under `heap-stats`.
+/// Must match the `#[global_allocator]` cfgs in `main.rs`.
+#[cfg(all(not(feature = "heap-stats"), target_os = "linux", target_env = "gnu"))]
+pub const ALLOCATOR: &str = "mimalloc+remap-8MiB";
+/// See the Linux variant.
+#[cfg(all(
+    not(feature = "heap-stats"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
+pub const ALLOCATOR: &str = "mimalloc";
+/// See the Linux variant.
+#[cfg(feature = "heap-stats")]
+pub const ALLOCATOR: &str = "mimalloc+heap-stats";
 
 /// Name of the temporary view a `DUMP` writes from.
 const DUMP_VIEW: &str = "__krishiv_bench_dump";

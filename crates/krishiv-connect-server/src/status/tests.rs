@@ -102,7 +102,7 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
     use krishiv_common::error::ErrorClass;
 
     use super::exception_classes;
-    let first = |c: ErrorClass| exception_classes(c)[0];
+    let first = |c: ErrorClass| exception_classes(c, &[])[0];
     assert_eq!(
         first(ErrorClass::InvalidCursorDisconnected),
         "org.apache.spark.SparkSQLException"
@@ -120,10 +120,30 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
         "org.apache.spark.SparkException"
     );
     // A null config value is Spark's `require`: PySpark raises `IllegalArgumentException`.
+    let null_value = [(
+        "confRequirement",
+        "value cannot be null for key: spark.sql.ansi.enabled".to_owned(),
+    )];
     assert_eq!(
-        first(ErrorClass::InvalidConfValueRequirement),
+        exception_classes(ErrorClass::InvalidConfValueRequirement, &null_value)[0],
         "java.lang.IllegalArgumentException"
     );
+    // A typed requirement (`spark.sql.shuffle.partitions = 0`) is `configRequirementError`.
+    let typed = [(
+        "confRequirement",
+        "The shuffle partition number must be positive.".to_owned(),
+    )];
+    assert_eq!(
+        exception_classes(ErrorClass::InvalidConfValueRequirement, &typed)[0],
+        "org.apache.spark.SparkIllegalArgumentException"
+    );
+    // A rejected value of a Spark key: `SparkIllegalArgumentException`.
+    for c in [
+        ErrorClass::InvalidConfValueTypeMismatch,
+        ErrorClass::InvalidConfValueOutOfRangeOfOptions,
+    ] {
+        assert_eq!(first(c), "org.apache.spark.SparkIllegalArgumentException");
+    }
     assert_eq!(
         first(ErrorClass::OperationCanceled),
         "org.apache.spark.SparkSQLException"
@@ -140,20 +160,79 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
         first(ErrorClass::KrishivArtifactLimit),
         "org.apache.spark.SparkException"
     );
+    // `CAST_INVALID_INPUT` by its target type, as Spark 4.3.0 picks it.
+    for (target, expected) in [
+        ("\"INT\"", "org.apache.spark.SparkNumberFormatException"),
+        (
+            "\"DECIMAL(10,2)\"",
+            "org.apache.spark.SparkNumberFormatException",
+        ),
+        ("\"BOOLEAN\"", "org.apache.spark.SparkRuntimeException"),
+        ("\"DATE\"", "org.apache.spark.SparkDateTimeException"),
+        (
+            "\"TIMESTAMP_NTZ\"",
+            "org.apache.spark.SparkDateTimeException",
+        ),
+        ("\"TIME(6)\"", "org.apache.spark.SparkDateTimeException"),
+    ] {
+        let parameters = [("targetType", target.to_owned())];
+        assert_eq!(
+            exception_classes(ErrorClass::CastInvalidInput, &parameters)[0],
+            expected,
+            "{target}"
+        );
+    }
+    // Classes whose SQLSTATE does not say what Spark throws.
+    for (class, expected) in [
+        (
+            ErrorClass::InvalidParameterValueRegexGroupIndex,
+            "org.apache.spark.SparkRuntimeException",
+        ),
+        (
+            ErrorClass::InvalidTimezone,
+            "org.apache.spark.SparkDateTimeException",
+        ),
+        (
+            ErrorClass::MalformedRecordInParsingWithoutSuggestion,
+            "org.apache.spark.SparkException",
+        ),
+        (
+            ErrorClass::FailedReadFileNoHint,
+            "org.apache.spark.SparkException",
+        ),
+        (
+            ErrorClass::KrishivObjectStoreRequestFailed,
+            "org.apache.spark.SparkException",
+        ),
+        (
+            ErrorClass::ScalarSubqueryTooManyRows,
+            "org.apache.spark.SparkException",
+        ),
+        (
+            ErrorClass::StarGroupByPos,
+            "org.apache.spark.sql.AnalysisException",
+        ),
+        (
+            ErrorClass::UnsupportedTimeType,
+            "org.apache.spark.sql.AnalysisException",
+        ),
+        (
+            ErrorClass::WindowFunctionFrameNotOrdered,
+            "org.apache.spark.sql.AnalysisException",
+        ),
+    ] {
+        assert_eq!(first(class), expected, "{}", class.name());
+    }
     assert_eq!(
-        exception_classes(ErrorClass::CastInvalidInput)[1],
-        "java.lang.NumberFormatException"
-    );
-    assert_eq!(
-        exception_classes(ErrorClass::DivideByZero)[1],
+        exception_classes(ErrorClass::DivideByZero, &[])[1],
         "java.lang.ArithmeticException"
     );
     assert_eq!(
-        exception_classes(ErrorClass::KrishivInvalidOperationTag)[1],
+        exception_classes(ErrorClass::KrishivInvalidOperationTag, &[])[1],
         "java.lang.IllegalArgumentException"
     );
     assert_eq!(
-        exception_classes(ErrorClass::KrishivUnsupportedFeature)[1],
+        exception_classes(ErrorClass::KrishivUnsupportedFeature, &[])[1],
         "java.lang.UnsupportedOperationException"
     );
     assert_eq!(
@@ -175,7 +254,7 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
     );
     // Every list ends as ErrorUtils.allClasses ends it.
     for c in [ErrorClass::DivideByZero, ErrorClass::InvalidHandleFormat] {
-        let list = exception_classes(c);
+        let list = exception_classes(c, &[]);
         assert_eq!(
             &list[list.len() - 3..],
             &[

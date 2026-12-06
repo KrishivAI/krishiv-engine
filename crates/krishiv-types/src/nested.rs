@@ -410,6 +410,37 @@ impl DataType {
         }
     }
 
+    /// This type with every plain `STRING`, at any depth, typed `collation` (Spark's
+    /// `replaceDefaultStringCharAndVarcharTypes`: a view's or table's `DEFAULT COLLATION` reaches the
+    /// types a statement writes). A string that names a collation already keeps it.
+    #[must_use]
+    pub fn with_default_collation(&self, collation: crate::Collation) -> Self {
+        match self {
+            Self::String => Self::collated_string(collation),
+            Self::Array(a) => ArrayType::new(
+                a.element_type().with_default_collation(collation),
+                a.contains_null(),
+            )
+            .into(),
+            Self::Map(m) => MapType::new(
+                m.key_type().with_default_collation(collation),
+                m.value_type().with_default_collation(collation),
+                m.value_contains_null(),
+            )
+            .into(),
+            Self::Struct(s) => StructType::new(s.fields().iter().map(|f| {
+                StructField::new(
+                    f.name(),
+                    f.data_type().with_default_collation(collation),
+                    f.nullable(),
+                )
+                .with_metadata(f.metadata().clone())
+            }))
+            .into(),
+            other => other.clone(),
+        }
+    }
+
     /// This type with every user-defined type, at any depth, replaced by its storage type: what the engine
     /// computes with (a cast to a UDT is a cast to its storage type).
     #[must_use]

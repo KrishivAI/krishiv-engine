@@ -260,8 +260,9 @@ impl CsvDecoder {
                         }
                         match reader.take() {
                             Some(bytes) => {
-                                let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-                                *text = Some(self.o.charset.decode(bytes).into_owned());
+                                let decoded = self.o.charset.decode_csv_file(&bytes);
+                                self.tok = self.tok.for_text(&decoded);
+                                *text = Some(decoded);
                                 *pos = 0;
                             }
                             None => return Ok(Next::End),

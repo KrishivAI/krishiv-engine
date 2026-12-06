@@ -2056,3 +2056,48 @@ fn a_registered_native_udf_is_listed_and_found_by_the_catalog_api() {
     assert!(listed[0].is_temporary);
     assert_eq!(block_on(c.get_function("add_one")).unwrap().name, "add_one");
 }
+
+/// `add_one` under the name of the built-in `spark_partition_id`.
+#[derive(Debug)]
+struct PartitionIdUdf;
+
+impl ScalarUdf for PartitionIdUdf {
+    fn name(&self) -> &str {
+        "spark_partition_id"
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn signature(&self) -> &Signature {
+        AddOne.signature()
+    }
+
+    fn return_field(&self, f: &[ArgField]) -> Result<ReturnField, UdfError> {
+        AddOne.return_field(f)
+    }
+
+    fn invoke(
+        &self,
+        args: &[UdfArg<'_>],
+        rows: usize,
+        cx: &InvokeContext,
+    ) -> Result<ArrayRef, UdfError> {
+        AddOne.invoke(args, rows, cx)
+    }
+}
+
+#[test]
+fn a_session_udf_named_like_spark_partition_id_keeps_its_name() {
+    // Only the built-in prints as Spark's `SPARK_PARTITION_ID`; a session
+    // UDF of that name keeps the lower-case call name every UDF gets.
+    let s = Session::new().unwrap();
+    s.register_udf(PartitionIdUdf).unwrap();
+    let udf = block_on(s.sql("SELECT session.spark_partition_id(1)")).unwrap();
+    let udf = block_on(udf.schema()).unwrap();
+    assert_eq!(udf.field(0).name(), "spark_partition_id(1)");
+    let builtin = block_on(s.sql("SELECT spark_partition_id()")).unwrap();
+    let builtin = block_on(builtin.schema()).unwrap();
+    assert_eq!(builtin.field(0).name(), "SPARK_PARTITION_ID()");
+}

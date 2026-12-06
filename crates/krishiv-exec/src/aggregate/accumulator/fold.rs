@@ -45,7 +45,9 @@ impl Accumulator {
                 Kind::MinMax { .. }
                     | Kind::MinMaxStruct { .. }
                     | Kind::Pick { .. }
+                    | Kind::PickNested { .. }
                     | Kind::By { .. }
+                    | Kind::ByNested { .. }
                     | Kind::Moments(_)
                     | Kind::TrySumInt { .. }
                     | Kind::SumInterval { .. }
@@ -103,9 +105,7 @@ impl Accumulator {
                 Kind::SumDec { .. }
                     | Kind::AvgDec { .. }
                     | Kind::Exact(_)
-                    | Kind::Approx(_)
                     | Kind::Hist(_)
-                    | Kind::Hll(_)
                     | Kind::Bitmap(_)
                     | Kind::CountMin(_)
                     | Kind::HllSketch(_)
@@ -128,11 +128,18 @@ impl Accumulator {
             )));
         }
         if run.is_some()
-            && matches!(
+            && (matches!(
                 &self.kind,
                 Kind::By { values, keys, .. }
-                    if matches!(values, Values::Bytes(_)) || matches!(keys, Values::Bytes(_))
-            )
+                    if matches!(values, Values::Bytes(_) | Values::Nested(_))
+                        || matches!(keys, Values::Bytes(_) | Values::Nested(_))
+            ) || matches!(
+                &self.kind,
+                Kind::ByNested {
+                    keys: Values::Bytes(_) | Values::Nested(_),
+                    ..
+                }
+            ))
         {
             return Err(unsupported(format!(
                 "{:?} over strings or binaries in a running window frame",
@@ -508,6 +515,9 @@ impl Accumulator {
                             snapshot!(i, vals, set);
                         }
                     }
+                    Values::Nested(_) => {
+                        return Err(internal("a nested value in a scalar extremum".to_owned()));
+                    }
                     Values::Bytes(vals) => {
                         let v = byte_values(a)?;
                         for (i, &g) in groups.iter().enumerate() {
@@ -662,6 +672,9 @@ impl Accumulator {
                             snapshot!(i, vals, set, null);
                         }
                     }
+                    Values::Nested(_) => {
+                        return Err(internal("a nested value in a scalar extremum".to_owned()));
+                    }
                     Values::Bytes(vals) => {
                         let v = byte_values(a)?;
                         for (i, &g) in groups.iter().enumerate() {
@@ -677,6 +690,151 @@ impl Accumulator {
                                     vals[g] = Box::default();
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            (
+                Kind::PickNested {
+                    last,
+                    ignore_nulls,
+                    values,
+                    bytes,
+                    set,
+                    null,
+                    heap,
+                },
+                _,
+            ) => {
+                let a = args[0];
+                let (last, ignore_nulls) = (*last, *ignore_nulls);
+                let taken = if state {
+                    Some(booleans_of(args[1])?)
+                } else {
+                    None
+                };
+                if run.is_none() {
+                    // The winner of each group in this batch is found first and
+                    // taken once, not copied for every row that replaces it.
+                    let mut winners: std::collections::HashMap<usize, usize> =
+                        std::collections::HashMap::new();
+                    for (i, &g) in groups.iter().enumerate() {
+                        let g = g as usize;
+                        let present = taken.map_or(valid(i) || !ignore_nulls, |t| t.value(i));
+                        if active(i) && present {
+                            if last {
+                                winners.insert(g, i);
+                            } else if !set[g] {
+                                winners.entry(g).or_insert(i);
+                            }
+                        }
+                    }
+                    for (g, i) in winners {
+                        store_nested_pick(a, i, g, valid(i), (set, null, heap, bytes, values))?;
+                    }
+                    return Ok(());
+                }
+                for (i, &g) in groups.iter().enumerate() {
+                    let g = g as usize;
+                    let present = taken.map_or(valid(i) || !ignore_nulls, |t| t.value(i));
+                    if active(i) && present && (last || !set[g]) {
+                        store_nested_pick(a, i, g, valid(i), (set, null, heap, bytes, values))?;
+                    }
+                    if let Some(r) = run {
+                        let to = r.snapshots[i];
+                        if to != Running::NONE {
+                            let (to, from) = (to as usize, r.parts[i] as usize);
+                            *heap = heap.saturating_sub(bytes[to]) + bytes[from];
+                            bytes[to] = bytes[from];
+                            values[to] = values[from].clone();
+                            set[to] = set[from];
+                            null[to] = null[from];
+                        }
+                    }
+                }
+            }
+            (
+                Kind::ByNested {
+                    max,
+                    first_wins,
+                    values,
+                    bytes,
+                    keys,
+                    set,
+                    null,
+                    heap,
+                },
+                _,
+            ) => {
+                let &[xa, ya] = args else {
+                    return Err(internal("max_by without a value and a key".to_owned()));
+                };
+                if xa.len() != groups.len() || ya.len() != groups.len() {
+                    return Err(internal(
+                        "max_by columns of other lengths than the group ids".to_owned(),
+                    ));
+                }
+                let y = Col::of(ya)?;
+                let key_valid = |i: usize| nulls[1].as_ref().is_none_or(|n| n.is_valid(i));
+                if run.is_none() {
+                    // No snapshots read the winners between rows: the keys
+                    // decide each group's winner first, and only that row's
+                    // value is copied.
+                    let mut winners: std::collections::HashMap<usize, usize> =
+                        std::collections::HashMap::new();
+                    for (i, &g) in groups.iter().enumerate() {
+                        let g = g as usize;
+                        if active(i)
+                            && key_valid(i)
+                            && (!set[g] || keys.beats(g, &y, i, *max, *first_wins)?)
+                        {
+                            keys.put(g, &y, i, heap)?;
+                            set[g] = true;
+                            winners.insert(g, i);
+                        }
+                    }
+                    for (g, i) in winners {
+                        store_nested_pick(xa, i, g, valid(i), (set, null, heap, bytes, values))?;
+                    }
+                    return Ok(());
+                }
+                for (i, &g) in groups.iter().enumerate() {
+                    let g = g as usize;
+                    if active(i)
+                        && key_valid(i)
+                        && (!set[g] || keys.beats(g, &y, i, *max, *first_wins)?)
+                    {
+                        keys.put(g, &y, i, heap)?;
+                        let owned = if valid(i) {
+                            let index = u32::try_from(i).map_err(|_| {
+                                internal("a nested max_by past row u32::MAX".to_owned())
+                            })?;
+                            Some(compact_views(
+                                arrow_select::take::take(xa, &UInt32Array::from(vec![index]), None)
+                                    .map_err(|e| internal(e.to_string()))?,
+                            ))
+                        } else {
+                            None
+                        };
+                        let size = owned
+                            .as_ref()
+                            .map_or(0, arrow_array::Array::get_array_memory_size);
+                        *heap = heap.saturating_sub(bytes[g]) + size;
+                        bytes[g] = size;
+                        values[g] = owned;
+                        set[g] = true;
+                        null[g] = !valid(i);
+                    }
+                    if let Some(r) = run {
+                        let to = r.snapshots[i];
+                        if to != Running::NONE {
+                            let (to, from) = (to as usize, r.parts[i] as usize);
+                            *heap = heap.saturating_sub(bytes[to]) + bytes[from];
+                            bytes[to] = bytes[from];
+                            values[to] = values[from].clone();
+                            keys.copy_slot(from, to)?;
+                            set[to] = set[from];
+                            null[to] = null[from];
                         }
                     }
                 }
@@ -857,11 +1015,30 @@ impl Accumulator {
                         "a quantile value column of another length than the group ids".to_owned(),
                     ));
                 }
+                let percentages = match &self.expr.function {
+                    AggregateFunction::PercentileApprox { percentages, .. } => {
+                        percentages.as_slice()
+                    }
+                    _ => &[],
+                };
                 for (i, &g) in groups.iter().enumerate() {
                     if let Some(v) = quantile::double_of(a, i)?
                         && valid(i)
                     {
                         gk.insert(g as usize, v, relative_error);
+                    }
+                    // A running window evaluates its partition's summary
+                    // here, compressing it in place as Spark's does.
+                    if let Some(r) = run {
+                        let to = r.snapshots[i];
+                        if to != Running::NONE {
+                            gk.freeze(
+                                r.parts[i] as usize,
+                                to as usize,
+                                percentages,
+                                relative_error,
+                            );
+                        }
                     }
                 }
             }
@@ -895,11 +1072,16 @@ impl Accumulator {
                 }
                 for (i, &g) in groups.iter().enumerate() {
                     // A row the `FILTER` mask drops is skipped like a NULL.
-                    if !valid(i) {
-                        continue;
-                    }
-                    if let Some(x) = hll::hash_of(a, i)? {
+                    if valid(i)
+                        && let Some(x) = hll::hash_of(a, i)?
+                    {
                         h.add(g as usize, x);
+                    }
+                    if let Some(r) = run {
+                        let to = r.snapshots[i];
+                        if to != Running::NONE {
+                            h.freeze(r.parts[i] as usize, to as usize);
+                        }
                     }
                 }
             }
@@ -1084,4 +1266,43 @@ impl Accumulator {
         }
         Ok(())
     }
+}
+
+/// The columns of a nested pick: `set`, `null`, the heap total, bytes and values.
+type PickState<'a> = (
+    &'a mut [bool],
+    &'a mut [bool],
+    &'a mut usize,
+    &'a mut [usize],
+    &'a mut [Option<ArrayRef>],
+);
+
+/// Makes row `i` of `a` the pick of group `g`: one row copied out of the
+/// batch, its views compacted, and the group's byte count updated.
+fn store_nested_pick(
+    a: &ArrayRef,
+    i: usize,
+    g: usize,
+    is_valid: bool,
+    (set, null, heap, bytes, values): PickState<'_>,
+) -> Result<()> {
+    set[g] = true;
+    null[g] = !is_valid;
+    let owned = if is_valid {
+        let index =
+            u32::try_from(i).map_err(|_| internal("a nested pick past row u32::MAX".to_owned()))?;
+        Some(compact_views(
+            arrow_select::take::take(a, &UInt32Array::from(vec![index]), None)
+                .map_err(|e| internal(e.to_string()))?,
+        ))
+    } else {
+        None
+    };
+    let size = owned
+        .as_ref()
+        .map_or(0, arrow_array::Array::get_array_memory_size);
+    *heap = heap.saturating_sub(bytes[g]) + size;
+    bytes[g] = size;
+    values[g] = owned;
+    Ok(())
 }

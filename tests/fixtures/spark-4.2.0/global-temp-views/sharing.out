@@ -1,0 +1,14 @@
+s2 read g1 (local relation) -> [Row(id=1, v='a'), Row(id=2, v='b')]
+s2 read g2 -> [Row(x=42)]
+s2 show views -> [Row(namespace='global_temp', viewName='g1', isTemporary=True), Row(namespace='global_temp', viewName='g2', isTemporary=True)]
+s2 listTables -> [('g1', 'global_temp', True), ('g2', 'global_temp', True)]
+s2 show views w/ s1 local -> [Row(namespace='global_temp', viewName='g1', isTemporary=True), Row(namespace='global_temp', viewName='g2', isTemporary=True)]
+s2 dup create -> ERR AnalysisException [TEMP_TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create the temporary view `g2` because it already exists.
+s2 replace -> []
+s1 read replaced -> [Row(y=7)]
+s2 drop g1 -> True
+s1 read dropped -> ERR AnalysisException [TABLE_OR_VIEW_NOT_FOUND] The table or view `global_temp`.`g1` cannot be found. Verify the spelling and correctness of the schema and catalog.
+s1 read view over s2 udf -> ERR AnalysisException [UNRESOLVED_ROUTINE] Cannot resolve routine `plus1` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 7
+s1 drop missing -> False
+s1 SQL drop -> []
+s2 exists -> False

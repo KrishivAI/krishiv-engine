@@ -9,7 +9,17 @@ use std::process::ExitCode;
 
 use krishiv_bench_runner::{Runner, RunnerConfig, serve};
 
-#[cfg(not(feature = "heap-stats"))]
+/// mimalloc, with blocks of `krishiv_alloc::remap::THRESHOLD` bytes and more
+/// as their own mappings, grown by `mremap` (Linux; perf gate L5 C3).
+#[cfg(all(not(feature = "heap-stats"), target_os = "linux", target_env = "gnu"))]
+#[global_allocator]
+static GLOBAL: krishiv_alloc::remap::Binary<mimalloc::MiMalloc> =
+    krishiv_alloc::remap::Remap(mimalloc::MiMalloc);
+
+#[cfg(all(
+    not(feature = "heap-stats"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -47,8 +57,9 @@ fn run() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--build-info") {
         return match writeln!(
             std::io::stdout(),
-            "{} kernel-target={}",
+            "{} allocator={} kernel-target={}",
             krishiv_bench_runner::BUILD_INFO,
+            krishiv_bench_runner::ALLOCATOR,
             krishiv_kernels::Target::best().name()
         ) {
             Ok(()) => ExitCode::SUCCESS,

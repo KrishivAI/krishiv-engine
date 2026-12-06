@@ -58,4 +58,7 @@ installed in `node_modules`). To load a local build instead of the package, set 
 the `.node` file (`cargo build -p krishiv-node`, then copy `libkrishiv_node.so` on Linux, or
 `libkrishiv_node.dylib` on macOS, to `krishiv.node`).
 
+Guide: [`docs/get-started/javascript.md`](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/get-started/javascript.md);
+API reference: [`docs/reference/javascript`](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/reference/javascript/index.md).
+
 Node 22 or newer. Apache-2.0.

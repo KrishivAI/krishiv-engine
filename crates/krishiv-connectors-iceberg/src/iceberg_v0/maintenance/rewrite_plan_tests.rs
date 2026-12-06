@@ -13,7 +13,7 @@ fn opts(pairs: &[(&str, &str)]) -> RewriteOptions {
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
-    RewriteOptions::parse(&map, Some(100 * MIB)).unwrap()
+    RewriteOptions::parse(&map, Some(&(100 * MIB).to_string()), &|_| true).unwrap()
 }
 
 fn file(path: &str, part: &str, length: i64) -> CandidateFile {

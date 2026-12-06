@@ -41,8 +41,8 @@ release may change its public API.
 
 ## Python
 
-- **`pyarrow>=16` is installed with the package.** `pip install "krishiv[pyarrow]"` still works. `toPandas` needs the
-  `pandas` extra: `pip install "krishiv[pandas]"`.
+- **`pyarrow` is installed with the package** (18 or newer from 0.3.1, 16 or newer before).
+  `pip install "krishiv[pyarrow]"` still works. `toPandas` needs the `pandas` extra: `pip install "krishiv[pandas]"`.
 - **JVM-only APIs raise a named error.** `spark.sparkContext`, `df.rdd`, `krishiv.SparkConf`, `krishiv.pandas`,
   `krishiv.ml`, `SparkSession.builder.enableHiveSupport()` and the JDBC reader and writer raise
   `KRISHIV_UNSUPPORTED_FEATURE` and name the DataFrame way. Cluster settings (`master("yarn")`, `spark.executor.*`,

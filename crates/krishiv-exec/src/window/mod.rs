@@ -196,15 +196,15 @@ pub enum FrameBound {
     RangeInt(i128),
     /// `RANGE` only: as `RangeInt`, for a float key (the bits of the `f64`).
     RangeFloat(u64),
-    /// `RANGE` only: a year-month interval bound over a date or timestamp
-    /// key: the key moved by this many calendar months (negative: before it;
-    /// a descending order moves the other way), in the session zone for a
-    /// `TIMESTAMP`.
+    /// `RANGE` only: a year-month interval bound over a date, timestamp or
+    /// year-month interval key: the key moved by this many months (negative:
+    /// before it; a descending order moves the other way), by the calendar of
+    /// the session zone for a `TIMESTAMP`.
     RangeMonths(i32),
     /// `RANGE` only: a day-time interval bound over a `TIMESTAMP` or `TIMESTAMP_NTZ` key, in microseconds
     /// (negative: before it; a descending order moves the other way): whole days on the session zone's clock for a
     /// `TIMESTAMP`, the remainder below a day as elapsed time. (A `DATE` key takes the interval as whole days in a
-    /// `RangeInt`.)
+    /// `RangeInt`.) Over a day-time interval key the microseconds are added.
     RangeDayTime(i64),
 }
 
@@ -388,6 +388,8 @@ impl WindowFunctionPlan {
                 | DataType::Int64
                 | DataType::Date32
                 | DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                | DataType::Duration(arrow_schema::TimeUnit::Microsecond)
+                | DataType::Interval(arrow_schema::IntervalUnit::YearMonth)
                 | DataType::Decimal64(..)
                 | DataType::Decimal128(..)
         );
@@ -397,11 +399,14 @@ impl WindowFunctionPlan {
                 FrameBound::RangeFloat(_) => float,
                 FrameBound::RangeMonths(_) => matches!(
                     input.field(key.column).data_type(),
-                    DataType::Date32 | DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                    DataType::Date32
+                        | DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                        | DataType::Interval(arrow_schema::IntervalUnit::YearMonth)
                 ),
                 FrameBound::RangeDayTime(_) => matches!(
                     input.field(key.column).data_type(),
                     DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                        | DataType::Duration(arrow_schema::TimeUnit::Microsecond)
                 ),
                 _ => true,
             };

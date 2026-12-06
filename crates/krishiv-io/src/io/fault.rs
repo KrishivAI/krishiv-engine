@@ -54,6 +54,8 @@ pub struct FaultStats {
     pub tail_gets: u64,
     /// PUTs (single-part).
     pub puts: u64,
+    /// Recursive listings (`list`), failed ones included.
+    pub lists: u64,
     /// Multipart uploads started, completed and aborted.
     pub uploads_started: u64,
     /// Multipart uploads completed.
@@ -277,6 +279,7 @@ impl ObjectStore for FaultStore {
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, StoreResult<ObjectMeta>> {
         let (fail, latency) = {
             let mut st = lock(&self.state);
+            st.stats.lists += 1;
             let fail = st.fail_lists > 0;
             st.fail_lists = st.fail_lists.saturating_sub(1);
             (fail, st.list_latency)

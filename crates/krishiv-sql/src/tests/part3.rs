@@ -379,6 +379,48 @@ fn create_table_builder_checks() {
         assert_eq!(span, 0..sql.len());
     }
 
+    // `ADD COLUMNS` with a second position descriptor: its own class, at the column (Spark 4.2.0 run).
+    let sql = "ALTER TABLE t ADD COLUMNS (z INT FIRST AFTER a)";
+    let (class, message, span) = fail(sql);
+    assert_eq!(
+        class,
+        ErrorClass::AlterTableColumnDescriptorDuplicate,
+        "{sql}"
+    );
+    assert!(
+        message.contains("ALTER TABLE ADD column z specifies descriptor \"FIRST|AFTER\""),
+        "{message}"
+    );
+    assert_eq!(&sql[span], "z INT FIRST AFTER a");
+
+    // The position is a descriptor like the others, in any order; a repeat of any descriptor is the duplicate
+    // (Spark's `colDefinitionDescriptorWithPosition`).
+    for sql in [
+        "ALTER TABLE t ADD COLUMNS (z1 INT FIRST COMMENT 'c')",
+        "ALTER TABLE t ADD COLUMNS (z2 INT AFTER a NOT NULL)",
+        "ALTER TABLE t ADD COLUMNS (z3 INT COMMENT 'c' FIRST)",
+    ] {
+        assert!(parse_statement(sql, &d).is_ok(), "{sql}");
+    }
+    let sql = "ALTER TABLE t ADD COLUMNS (z3 INT COMMENT 'c' FIRST COMMENT 'd')";
+    let (class, message, _) = fail(sql);
+    assert_eq!(
+        class,
+        ErrorClass::AlterTableColumnDescriptorDuplicate,
+        "{sql}"
+    );
+    assert!(message.contains("descriptor \"COMMENT\""), "{message}");
+
+    // A valueless key of `TRUNCATE .. PARTITION` is reported at the spec, as `DROP PARTITION`'s is.
+    let sql = "TRUNCATE TABLE t PARTITION (a)";
+    let (class, _, span) = fail(sql);
+    assert_eq!(
+        class,
+        ErrorClass::InvalidSqlSyntaxEmptyPartitionValue,
+        "{sql}"
+    );
+    assert_eq!(&sql[span], "PARTITION (a)");
+
     // Identity options: negative counts parse; a repeated option and a
     // zero step fail, after the column's descriptors.
     let sql =

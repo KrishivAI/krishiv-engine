@@ -177,6 +177,29 @@ impl PySession {
         Ok(session)
     }
 
+    /// A new session on this session's engine (`SparkSession.newSession`): its own configuration
+    /// (the options this session was built with), temporary views and UDFs; the engine's
+    /// catalog, warehouse and the principal's global temporary views are shared, as in Spark.
+    fn new_session(&self, py: Python<'_>) -> Self {
+        let inner = self.inner.new_session();
+        inner.set_client_info(
+            krishiv_session::Transport::Embedded,
+            Some("krishiv-python"),
+            None,
+            None,
+        );
+        let live = std::sync::Arc::new(inner.clone());
+        crate::errors::register_session(&live);
+        let session = Self {
+            inner,
+            live,
+            udfs: std::sync::Arc::default(),
+        };
+        // As `new`: every session holds its UDF runtime from the start.
+        let _ = session.udf_runtime(py);
+        session
+    }
+
     /// A handle of this session whose frames carry the request tags `tags`
     /// (`SparkSession.addTag`): it shares the session's state and UDF runtime.
     fn tagged(&self, py: Python<'_>, tags: Vec<String>) -> PyResult<Self> {

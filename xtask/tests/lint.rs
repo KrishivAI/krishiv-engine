@@ -58,6 +58,28 @@ fn privileged_outsider_triggers_are_banned() {
 }
 
 #[test]
+fn only_the_claude_review_workflow_may_use_issue_comment_and_only_for_trusted_authors() {
+    let gated = "on:\n  issue_comment:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    if: contains(fromJSON('[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]'), github.event.comment.author_association)\n";
+    assert!(workflow_violations("claude-review.yml", gated).is_empty());
+    assert!(workflow_violations(".github/workflows/claude-review.yml", gated).is_empty());
+    // Another file name, a missing association check or an untrusted association stays banned.
+    assert_eq!(workflow_violations("other.yml", gated).len(), 1);
+    let ungated = "on:\n  issue_comment:\njobs:\n  a:\n    runs-on: ubuntu-latest\n";
+    assert_eq!(workflow_violations("claude-review.yml", ungated).len(), 1);
+    let wide = gated.replace("\"COLLABORATOR\"", "\"COLLABORATOR\",\"CONTRIBUTOR\"");
+    assert_eq!(workflow_violations("claude-review.yml", &wide).len(), 1);
+    // A check that exists only in a comment is no check.
+    let commented = format!("{ungated}# author_association OWNER MEMBER COLLABORATOR\n");
+    assert_eq!(
+        workflow_violations("claude-review.yml", &commented).len(),
+        1
+    );
+    // `pull_request_target` and `workflow_run` have no exception.
+    let target = gated.replace("issue_comment", "pull_request_target");
+    assert_eq!(workflow_violations("claude-review.yml", &target).len(), 1);
+}
+
+#[test]
 fn only_github_hosted_runner_labels_pass() {
     for ok in [
         "ubuntu-latest",

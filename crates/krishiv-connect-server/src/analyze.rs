@@ -252,7 +252,7 @@ async fn analyze(
             })
         }
         Some(Analyze::JsonToDdl(j)) => res::Result::JsonToDdl(res::JsonToDdl {
-            ddl_string: types::json_to_ddl(&j.json_string)?,
+            ddl_string: types::json_to_ddl(&j.json_string, session.spark_profile().name_rule())?,
         }),
     })
 }

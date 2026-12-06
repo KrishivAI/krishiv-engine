@@ -4,8 +4,8 @@ name: Coverage
 # adds must run under the test suite (`diff-coverage` is a required check).
 # The workflow runs on every PR so the required check always reports; when a
 # PR changes nothing Rust-relevant it passes without building. Codecov upload
-# stays informational (codecov.yml). The full line+branch run is the nightly
-# `coverage` job in nightly.yml.
+# stays informational (codecov.yml). The full line+branch run is
+# coverage-main.yml.
 #
 # The Rust run tests only the packages the PR touches plus the packages that
 # depend on them (`cargo xtask coverage-scope`, from the changed paths and the

@@ -697,6 +697,12 @@ impl Resolver<'_> {
                 .collect();
             hits = pick(carriers(cx, id), &hidden);
         }
+        if hits.is_empty()
+            && self.ctx.profile < crate::analyzer::SparkProfile::V4_0
+            && let Some(err) = self.missing_on_3_5(id, name, cx, origin)
+        {
+            return Err(err);
+        }
         match hits.len() {
             1 => Ok(hits.remove(0)),
             0 => Err(AnalysisError::new(
@@ -708,6 +714,56 @@ impl Resolver<'_> {
                 origin,
             )),
         }
+    }
+
+    /// Spark 3.5 resolves `df["a"]` to the DataFrame's own attribute even when it does not reach the
+    /// operator (no union leaf rule, no plan id on a widening cast), and `CheckAnalysis` refuses
+    /// the operator: `MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION` when the input has
+    /// a column of that name, else `RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT` (Spark 3.5.7 Connect
+    /// run: `a.union(c).select(a["id"])` with `c`'s `id` a double, and `a.union(b).select(b["id"])`).
+    /// `None` when the DataFrame below has no such column.
+    fn missing_on_3_5(
+        &self,
+        id: crate::PlanId,
+        name: &[String],
+        cx: &Cx<'_>,
+        origin: Origin,
+    ) -> Option<AnalysisError> {
+        let cs = self.ctx.conf.case_sensitive;
+        let [n] = name else { return None };
+        let a = carriers(cx, id)
+            .into_iter()
+            .find(|a| same(&a.col.name, n, cs))?;
+        let quoted = |s: &str| format!("\"{s}\"");
+        let missing = quoted(&a.col.name);
+        let input = cx
+            .scope
+            .iter()
+            .map(|b| quoted(&b.col.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let operator = format!("!{}", cx.op);
+        let same_name = cx.scope.iter().any(|b| same(&b.col.name, n, cs));
+        Some(if same_name {
+            AnalysisError::new(
+                krishiv_common::error::MissingAttributesResolvedAttributeAppearInOperation {
+                    missing_attributes: missing.clone(),
+                    input,
+                    operator,
+                    operation: missing,
+                },
+                origin,
+            )
+        } else {
+            AnalysisError::new(
+                krishiv_common::error::MissingAttributesResolvedAttributeMissingFromInput {
+                    missing_attributes: missing,
+                    input,
+                    operator,
+                },
+                origin,
+            )
+        })
     }
 
     /// The attribute `parts` names in `scope` and how many parts it used:

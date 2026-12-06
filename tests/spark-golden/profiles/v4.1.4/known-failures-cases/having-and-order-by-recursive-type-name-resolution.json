@@ -1,15 +1,11 @@
 {
   "cases": {
     "nested-interval-types": [
-      0,
       2,
-      9,
       11,
-      19,
       21
     ],
     "query-features": [
-      30,
       32
     ]
   },

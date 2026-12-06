@@ -260,6 +260,23 @@ impl Reservation {
         }
     }
 
+    /// Moves all of `other`, a reservation of the same consumer, into this
+    /// one without touching the pool: for state that joins other state
+    /// (pending runs moved into a hash table that a spill then writes).
+    ///
+    /// # Errors
+    /// [`MemoryError::UnknownConsumer`] if `other` belongs to another
+    /// consumer; this reservation is unchanged and `other` is dropped
+    /// (its bytes released).
+    pub fn absorb(&mut self, mut other: Reservation) -> Result<(), MemoryError> {
+        if other.id != self.id {
+            return Err(MemoryError::UnknownConsumer { id: other.id });
+        }
+        self.bytes += other.bytes;
+        other.bytes = 0;
+        Ok(())
+    }
+
     /// Re-charges this reservation to `to` (a consumer of the same pool),
     /// for state handed over to another operator instance (a breaker's
     /// combined tables): the pool's total is unchanged, and `to`'s spill

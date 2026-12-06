@@ -70,6 +70,12 @@
 //! or its `finalize` to move them (operators of one query run as separate
 //! pipelines, each with drivers of its own; no trace found where neither
 //! comes).
+//! Below an operator with a flush phase (a Python window's frame counts, a
+//! hash probe) a driver holding slots waits at that operator's barrier for
+//! every other driver before it combines, so there a driver waiting for
+//! slots is never `Blocked`: it takes its input into its reserved backlog
+//! (a refusal is `NeedMemory`), reaches the barrier, and `finalize` frames
+//! the backlog once slots free (`TaskContext::flush_below`).
 //!
 //! **Wakers.** No poll here uses a waker nobody listens to (review round
 //! 4). Polls made by `sink` and `combine` (lanes, framing, slot requests)
@@ -478,6 +484,10 @@ struct RelGlobal {
     /// The lanes of the drivers that combined, polled by a driver waiting
     /// for slots (their tasks hold them until they end).
     combined: Arc<Mutex<Combined>>,
+    /// An operator below has a flush phase ([`TaskContext::flush_below`]):
+    /// a driver holding slots may wait at its barrier for a driver waiting
+    /// for those slots, so a driver waiting for slots keeps taking input.
+    flush_below: bool,
 }
 
 /// The drivers that combined, as the drivers waiting for slots see them.
@@ -1561,6 +1571,7 @@ impl Sink for RelationSink {
             store: self.store.global_state(ctx)?,
             leftover: Mutex::new(Vec::new()),
             combined: Arc::new(Mutex::new(Combined::default())),
+            flush_below: ctx.flush_below(),
         }))
     }
 
@@ -1655,6 +1666,19 @@ impl Sink for RelationSink {
         // Blocked while cuts wait or a window is full: the future frames
         // the backlog, so no more input is taken before it drained.
         let d = &mut l.driver;
+        if g.flush_below && !d.lanes.iter().all(Lane::opened) {
+            // Waiting for slots below a flushing operator: a driver holding
+            // them may be waiting at that operator's barrier for this one,
+            // its open group ended only by its `combine` after the barrier
+            // (a Python window's frame counts, `planner/window.rs`). So this
+            // driver takes its input into the backlog, reserved (a refusal
+            // is the next call's `NeedMemory`), reaches the barrier and
+            // combines; `finalize` frames the backlog once slots free. It
+            // keeps no place in the slot queue while it is not polled
+            // (review R4-1): the next call asks again.
+            lock(&d.feed).tickets.clear();
+            return Ok(SinkStatus::NeedMoreInput);
+        }
         if !lock(&d.feed).backlog.is_empty()
             || d.lanes
                 .iter()

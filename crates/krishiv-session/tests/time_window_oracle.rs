@@ -48,7 +48,6 @@ fn utc() -> R<Session> {
 }
 
 #[test]
-#[ignore = "known gap (docs/concepts/known-differences.md): Krishiv leaves a string time column a string"]
 fn a_session_window_over_a_string_column_has_timestamp_fields() -> R {
     // Spark: timestamp, timestamp, 2024-01-01 00:00:00, 2024-01-01 00:05:00 and the same at 00:02.
     let s = utc()?;
@@ -64,6 +63,51 @@ fn a_session_window_over_a_string_column_has_timestamp_fields() -> R {
             "timestamp\ttimestamp\t2024-01-01 00:00:00\t2024-01-01 00:05:00",
             "timestamp\ttimestamp\t2024-01-01 00:02:00\t2024-01-01 00:07:00",
         ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_grouped_session_window_casts_its_time_column_to_a_timestamp() -> R {
+    // Spark 4.3.0: a string and a date are cast to TIMESTAMP, TIMESTAMP_NTZ stays; with ANSI off a
+    // malformed string is NULL and its row is dropped.
+    let s = utc()?;
+    let grouped = |values: &str| {
+        format!(
+            "SELECT typeof(session_window.start), CAST(session_window.start AS STRING), \
+                    CAST(session_window.end AS STRING), CAST(count(*) AS STRING) \
+             FROM VALUES {values} AS t(b) GROUP BY session_window(b, '5 minutes')"
+        )
+    };
+    assert_eq!(
+        rows(
+            &s,
+            &grouped("('2024-01-01 00:00:00'), ('2024-01-01 00:02:00')")
+        )?,
+        ["timestamp\t2024-01-01 00:00:00\t2024-01-01 00:07:00\t2"]
+    );
+    assert_eq!(
+        rows(&s, &grouped("(DATE'2024-01-01')"))?,
+        ["timestamp\t2024-01-01 00:00:00\t2024-01-01 00:05:00\t1"]
+    );
+    assert_eq!(
+        rows(&s, &grouped("(TIMESTAMP_NTZ'2024-01-01 00:00:00')"))?,
+        ["timestamp_ntz\t2024-01-01 00:00:00\t2024-01-01 00:05:00\t1"]
+    );
+    let bad = grouped("('2024-01-01 00:00:00'), ('nope')");
+    let Err(error) = rows(&s, &bad) else {
+        return Err("a malformed time string must fail under ANSI".into());
+    };
+    assert!(error.to_string().contains("CAST_INVALID_INPUT"), "{error}");
+    block_on(async {
+        s.sql("SET spark.sql.ansi.enabled=false")
+            .await?
+            .collect()
+            .await
+    })?;
+    assert_eq!(
+        rows(&s, &bad)?,
+        ["timestamp\t2024-01-01 00:00:00\t2024-01-01 00:05:00\t1"]
     );
     Ok(())
 }

@@ -12,16 +12,7 @@ use crate::scalar::args::{internal, to_utf8};
 /// a NULL zone), a column at each invocation.
 pub(super) enum ZoneArg {
     Literal(Option<ZoneRef>),
-    /// A literal the zone database rejects: the error is raised on the first row.
-    Unknown(String),
     Column,
-}
-
-/// The error a zone name the database rejects raises.
-pub(super) fn unknown_zone(name: &str) -> KrishivError {
-    resolve_zone(name)
-        .err()
-        .unwrap_or_else(|| internal(format!("zone {name} resolved after it was refused")))
 }
 
 pub(super) fn zone_arg(args: &[BindArg], i: usize) -> Result<ZoneArg, KrishivError> {

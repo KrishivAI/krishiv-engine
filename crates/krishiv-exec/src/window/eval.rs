@@ -957,7 +957,7 @@ pub(super) fn cost(
                 super::udaf::cost(f, rows, parts, &out)?
             }
             WindowFunction::Aggregate(a) if f.shape()? == Shape::Frame => {
-                super::frames::cost(a, f, rows)?
+                super::frames::cost(a, f, rows, parts)?
             }
             WindowFunction::Aggregate(a) => {
                 let shape = f.shape()?;
@@ -990,11 +990,15 @@ pub(super) fn cost(
                         mask: None,
                         ..a.clone()
                     };
-                    let state = Accumulator::new(&local, true)?.group_bytes();
+                    let acc = Accumulator::new(&local, true)?;
+                    let state = acc.group_bytes();
                     let groups = match shape {
                         Shape::Whole => parts,
                         _ => parts + segments,
                     };
+                    // A sketch's slots (the dropped rows' group too), the
+                    // partitions' registers or summaries.
+                    let sketch = acc.window_sketch_bytes(groups + 1, parts + 1, rows);
                     // Group ids (a whole frame's, or a filtered running
                     // frame's: an unfiltered one folds into the partition
                     // groups as they are), snapshot slots (running frames),
@@ -1015,6 +1019,7 @@ pub(super) fn cost(
                         + kept
                         + snapshot_heap(a, shape, held)
                         + groups * state
+                        + sketch
                         + width(&out, segments)
                         + if shape == Shape::RunningRows {
                             0

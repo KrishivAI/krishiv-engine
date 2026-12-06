@@ -23,10 +23,10 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 
 | Option | Type | Default | Session setting used when the option is not given | Meaning |
 |---|---|---|---|---|
-| `charset` | string | unset | — | Alias of `encoding`. |
+| `charset` | string | unset | — | Accepted and ignored, as by Spark's text source: set `encoding`. |
 | `codec` | string | unset | — | Alias of `compression`. |
 | `compression` | string | unset | — | Write codec: none, uncompressed, bzip2, deflate, gzip, lz4 or snappy. |
-| `encoding` | string | unset | — | The charset: UTF-8, ISO-8859-1 or US-ASCII. |
+| `encoding` | string | unset | — | The charset that encodes `lineSep` (UTF-8, ISO-8859-1 or US-ASCII). Files are read and written as UTF-8, as in Spark. |
 | `krishiv.io.text.compressionSuffixes` | `exact`, `anyCase`, `extended` | `extended` | `krishiv.io.text.compressionSuffixes` | The session's `krishiv.io.text.compressionSuffixes` (from its Spark profile): which file suffixes name a compression codec. |
 | `lineSep` | string | unset | — | The line separator (read: \r, \r\n, \n; write: \n). |
 | `wholetext` | boolean | `false` | — | Each file is a single row holding its whole content. |

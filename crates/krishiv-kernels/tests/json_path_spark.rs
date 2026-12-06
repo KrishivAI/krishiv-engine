@@ -33,7 +33,8 @@ fn get(doc: &str, path: &str) -> Option<String> {
     let out = get_json_object(
         &StringArray::from(vec![doc]),
         &StringArray::from(vec![path]),
-    );
+    )
+    .unwrap();
     let out = out.as_string::<i32>();
     out.is_valid(0).then(|| out.value(0).to_owned())
 }
@@ -44,7 +45,7 @@ fn get_json_object_matches_spark() {
     assert!(cases.len() > 200, "{} cases", cases.len());
     let mut wrong = Vec::new();
     for case in cases {
-        let out = get_json_object(&one(&case[0]), &one(&case[1]));
+        let out = get_json_object(&one(&case[0]), &one(&case[1])).unwrap();
         let out = out.as_string::<i32>();
         let got = out.is_valid(0).then(|| out.value(0));
         if got != case[2].as_str() {
@@ -61,7 +62,7 @@ fn get_json_object_matches_spark() {
 fn json_array_length_matches_spark() {
     let mut wrong = Vec::new();
     for case in cases("json_array_length") {
-        let out = json_array_length(&one(&case[0]));
+        let out = json_array_length(&one(&case[0])).unwrap();
         let out = out.as_primitive::<Int32Type>();
         let got = json!(out.is_valid(0).then(|| out.value(0)));
         if got != case[1] {
@@ -124,4 +125,37 @@ fn documents_nest_to_jacksons_limit_and_no_further() {
     assert_eq!(get(&past, &format!("${}", "[0]".repeat(1100))), None);
     let objects = format!("{}1{}", "{\"a\":".repeat(100_000), "}".repeat(100_000));
     assert_eq!(get(&objects, &format!("${}", ".a".repeat(100_000))), None);
+}
+
+/// The walks hop to a stack of their own every 32 levels, so a document as deep as Jackson allows
+/// needs only those levels of the caller's stack: here a 1 MiB thread, which 1000 levels of debug
+/// or sanitizer frames overflowed (nightly `asan-kernels`, 2 MiB test thread, 2026-12-05).
+#[test]
+fn deep_documents_fit_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let deepest = nested(1000);
+            assert_eq!(get(&deepest, "$"), Some(deepest.clone()));
+            assert_eq!(get(&deepest, "$[*][*]"), Some("[1]".to_owned()));
+            assert_eq!(
+                get(&deepest, &format!("${}", "[0]".repeat(1000))),
+                Some("1".to_owned())
+            );
+            assert_eq!(
+                get(&deepest, &format!("${}", "[*]".repeat(1000))),
+                Some(nested(500))
+            );
+            let skipped = format!("{{\"a\":{},\"b\":2}}", nested(999));
+            assert_eq!(get(&skipped, "$.b"), Some("2".to_owned()));
+            let lengths = json_array_length(&StringArray::from(vec![deepest.as_str()])).unwrap();
+            assert_eq!(lengths.as_primitive::<Int32Type>().value(0), 1);
+            let keys = json_object_keys(&StringArray::from(vec![skipped.as_str()])).unwrap();
+            let keys = keys.as_list::<i32>().value(0);
+            let keys: Vec<&str> = keys.as_string_view().iter().flatten().collect();
+            assert_eq!(keys, ["a", "b"]);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

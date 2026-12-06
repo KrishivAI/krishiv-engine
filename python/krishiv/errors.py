@@ -580,10 +580,20 @@ def _render(error_class: str, parameters: dict[str, Any]) -> str:
 
 # Classes (by prefix) with their own Spark exception type, before the SQLSTATE rules.
 _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
-    ("CAST_INVALID_INPUT", NumberFormatException),
     ("INCONSISTENT_BEHAVIOR_CROSS_VERSION", SparkUpgradeException),
     ("INVALID_ARRAY_INDEX", ArrayIndexOutOfBoundsException),
+    # `QueryExecutionErrors.invalidRegexGroupIndexError`.
+    ("INVALID_PARAMETER_VALUE.REGEX_GROUP_INDEX", SparkRuntimeException),
     ("INVALID_PARAMETER_VALUE", IllegalArgumentException),
+    # `ConfigHelpers`: a rejected value of a registered config key (22022) is an
+    # `SparkIllegalArgumentException`, which PySpark raises as `IllegalArgumentException`.
+    ("INVALID_CONF_VALUE.", IllegalArgumentException),
+    # Classes whose SQLSTATE does not say which exception Spark 4.3.0 raises.
+    ("INVALID_INTERVAL_FORMAT", IllegalArgumentException),
+    ("INVALID_TIMEZONE", DateTimeException),
+    ("STAR_GROUP_BY_POS", AnalysisException),
+    ("UNSUPPORTED_TIME_TYPE", AnalysisException),
+    ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", AnalysisException),
     # Spark's legacy analysis errors (`_LEGACY_ERROR_TEMP_1xxx`) are `AnalysisException`s.
     ("_LEGACY_ERROR_TEMP_1", AnalysisException),
     ("PARSE_", ParseException),
@@ -610,7 +620,21 @@ _BY_SQL_STATE: dict[str, type[PySparkException]] = {
 }
 
 
-def _class_for(error_class: str, sql_state: str | None) -> type[PySparkException]:
+def _cast_input_class(target: str) -> type[PySparkException]:
+    """``CAST_INVALID_INPUT``'s exception, which Spark picks by the target type."""
+    target = target.strip('"')
+    if target == "BOOLEAN":
+        return SparkRuntimeException
+    if target.startswith(("DATE", "TIME")):
+        return DateTimeException
+    return NumberFormatException
+
+
+def _class_for(
+    error_class: str, sql_state: str | None, parameters: dict[str, str] | None = None
+) -> type[PySparkException]:
+    if error_class == "CAST_INVALID_INPUT":
+        return _cast_input_class((parameters or {}).get("targetType", ""))
     for prefix, cls in _BY_PREFIX:
         if error_class.startswith(prefix):
             return cls
@@ -631,7 +655,7 @@ def _from_native(
 ) -> PySparkException:
     """The exception for an engine error (called by ``krishiv._native``); ``rendered`` is
     the message followed by the SQL span that raised the error, when the query text is known."""
-    return _class_for(error_class, sql_state)(
+    return _class_for(error_class, sql_state, parameters)(
         message,
         errorClass=error_class,
         messageParameters=parameters,

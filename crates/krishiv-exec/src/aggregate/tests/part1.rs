@@ -1146,13 +1146,23 @@ fn first_and_last_types_and_states() {
             ignore_nulls: false,
         },
         0,
-        DataType::Null,
+        DataType::Float16,
         "f",
     );
     assert_eq!(
         unsupported.result_type().unwrap_err().error_class(),
         ErrorClass::KrishivUnsupportedFeature
     );
+    // The NULL type is picked like a nested value (QA3-22).
+    let null = AggregateExpr::new(
+        First {
+            ignore_nulls: false,
+        },
+        0,
+        DataType::Null,
+        "f",
+    );
+    assert_eq!(null.result_type().unwrap(), DataType::Null);
 }
 
 proptest! {

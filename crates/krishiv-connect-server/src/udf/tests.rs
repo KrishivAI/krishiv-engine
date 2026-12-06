@@ -674,6 +674,43 @@ async fn load_keeps_the_sessions_own_name_retries_after_a_failure_and_skip_stops
     assert!(!skipped.load_pending());
 }
 
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime"
+)]
+async fn dropping_a_stored_function_takes_its_loaded_copy_and_keeps_the_sessions_own() {
+    let host: Arc<dyn UdfHost> = Arc::new(Host::default());
+    let store = Arc::new(MemStore::default());
+    for name in ["f", "g"] {
+        store
+            .put(Some("p:alice"), "alice", &udf(name, b"stored"), false)
+            .unwrap();
+    }
+    let s = session();
+    let python = with_store(&host, &store, None, &s);
+    python.load_persisted(&s).await;
+    // The session registers `g` itself after the load: that registration is its own.
+    python.register(&s, udf("g", b"mine")).unwrap();
+
+    python.persist(&s, "f", true).await.unwrap();
+    python.persist(&s, "g", true).await.unwrap();
+    assert!(store.rows.lock().unwrap().is_empty());
+    let left: Vec<(String, u32)> = python
+        .lock()
+        .payloads
+        .iter()
+        .map(|(n, v, _)| (n.clone(), *v))
+        .collect();
+    // The stored `g`'s payload (version 1) goes with the drop although the session replaced its
+    // registration; the session's own (version 2) stays.
+    assert_eq!(left, [("g".to_owned(), 2)]);
+    // `f`'s loaded copy is gone from the session; `g` is still registered at the session's version.
+    assert!(!s.unregister_python_udf("f", 1));
+    assert!(!s.unregister_python_udf("g", 1));
+    assert!(s.unregister_python_udf("g", 2));
+}
+
 fn role_session(role: krishiv_session::auth::Role) -> Session {
     use krishiv_session::auth::RolePolicy;
     session().new_session_as(

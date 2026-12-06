@@ -54,6 +54,7 @@ use arrow_array::{Array, ArrayRef, ListArray, UInt32Array};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit};
 use arrow_select::concat::concat;
+use arrow_select::interleave::interleave;
 use arrow_select::take::take;
 
 use super::collect::{kept_bytes, normalize};
@@ -205,6 +206,67 @@ struct Group {
     chunks: Vec<ArrayRef>,
     /// `(chunk, row)` of each key's first sample.
     loc: Vec<(usize, usize)>,
+}
+
+impl Group {
+    /// The first samples of the group's keys, in key order, as one piece
+    /// per chunk they lie in (pushed onto `out`): a slice where the rows
+    /// are consecutive, else one `take` of them. `loc` runs over the
+    /// chunks in order (a fold appends its chunk last), so a group has no
+    /// more pieces than chunks, each no larger than its chunk: no one-row
+    /// slice object per key stays alive until the state's concatenation.
+    fn pieces(&self, out: &mut Vec<ArrayRef>) -> Result<()> {
+        let mut rest = self.loc.as_slice();
+        while let Some(&(c, first)) = rest.first() {
+            let run = rest.iter().take_while(|&&(k, _)| k == c).count();
+            let (now, next) = rest.split_at(run);
+            rest = next;
+            let chunk = self
+                .chunks
+                .get(c)
+                .ok_or_else(|| internal(format!("a mode sample in chunk {c} out of range")))?;
+            let consecutive = now
+                .iter()
+                .enumerate()
+                .all(|(i, &(_, r))| first.checked_add(i) == Some(r));
+            if now.iter().any(|&(_, r)| r >= chunk.len()) {
+                return Err(internal("a mode sample row out of range".to_owned()));
+            }
+            if consecutive {
+                out.push(chunk.slice(first, run));
+            } else {
+                let rows = now
+                    .iter()
+                    .map(|&(_, r)| u32::try_from(r))
+                    .collect::<std::result::Result<Vec<u32>, _>>()
+                    .map_err(|_| internal("a mode chunk past 2^32 rows".to_owned()))?;
+                let piece = take(chunk.as_ref(), &UInt32Array::from(rows), None)
+                    .map_err(|e| internal(e.to_string()))?;
+                out.push(piece);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Group {
+    /// The group's chunks appended to `sources` and its keys' first samples
+    /// to `picks` as `(source, row)`, in key order, for one `interleave`.
+    fn picks<'a>(
+        &'a self,
+        sources: &mut Vec<&'a dyn Array>,
+        picks: &mut Vec<(usize, usize)>,
+    ) -> Result<()> {
+        let base = sources.len();
+        sources.extend(self.chunks.iter().map(AsRef::as_ref));
+        for &(c, r) in &self.loc {
+            if self.chunks.get(c).is_none_or(|chunk| r >= chunk.len()) {
+                return Err(internal("a mode sample out of range".to_owned()));
+            }
+            picks.push((base + c, r));
+        }
+        Ok(())
+    }
 }
 
 /// The per-group state of one `mode` aggregate.
@@ -436,12 +498,21 @@ impl ModeAcc {
         let mut count_offsets = Vec::with_capacity(ids.len() + 1);
         key_offsets.push(0);
         count_offsets.push(0);
+        // Without a view inside, the keys are copied once, straight into the
+        // state's child: one `interleave` of every group's first samples, no
+        // per-chunk piece alive beside the result. A view type's pieces copy
+        // only views (its data buffers are shared), so it keeps the pieces.
+        let direct = !super::chunks::has_view(&self.arg_type);
+        let mut sources: Vec<&dyn Array> = Vec::new();
+        let mut picks: Vec<(usize, usize)> = Vec::new();
         for &g in ids {
             let group = &self.groups[g as usize];
-            // Every group's one-row slices go into one concatenation, so a
-            // buffer list the groups share is added to the state once.
-            for &(c, r) in &group.loc {
-                children.push(group.chunks[c].slice(r, 1));
+            if direct {
+                group.picks(&mut sources, &mut picks)?;
+            } else {
+                // Every group's pieces go into one concatenation, so a buffer
+                // list the groups share is added to the state once.
+                group.pieces(&mut children)?;
             }
             key_total = key_total
                 .checked_add(
@@ -465,7 +536,13 @@ impl ModeAcc {
                     + i32::try_from(group.counts.len()).unwrap_or(i32::MAX),
             );
         }
-        let key_values = super::chunks::concat_chunks(&children, &self.arg_type)?;
+        let key_values = if !direct {
+            super::chunks::concat_chunks(&children, &self.arg_type)?
+        } else if picks.is_empty() {
+            arrow_array::new_empty_array(&self.arg_type)
+        } else {
+            interleave(&sources, &picks).map_err(|e| internal(e.to_string()))?
+        };
         let count_values = if counts.is_empty() {
             Arc::new(arrow_array::Int64Array::new_null(0)) as ArrayRef
         } else {
@@ -813,6 +890,53 @@ mod tests {
                 "round {round}"
             );
         }
+    }
+
+    /// A group's state pieces: one per chunk its keys came from, a slice
+    /// for consecutive rows and a `take` for rows with repeats between
+    /// them, in first-seen order.
+    #[test]
+    fn a_groups_state_is_one_piece_per_chunk() {
+        let mut a = acc();
+        a.resize(1);
+        a.reserve(1);
+        a.fold(&[0, 0, 0], &ints(vec![1, 2, 3]), &|_| true).unwrap();
+        // 2 repeats between the new keys 4 and 5, 1 after them.
+        a.fold(&[0; 5], &ints(vec![4, 2, 5, 1, 6]), &|_| true)
+            .unwrap();
+        let group = &a.groups[0];
+        let mut pieces = Vec::new();
+        group.pieces(&mut pieces).unwrap();
+        assert_eq!(pieces.len(), group.chunks.len());
+        assert_eq!(pieces.iter().map(Array::len).collect::<Vec<_>>(), [3, 3]);
+        let states = a.state(&[0]).unwrap();
+        let keys = states[0].as_list::<i32>().value(0);
+        let keys: Vec<i64> = keys.as_primitive::<Int64Type>().values().to_vec();
+        assert_eq!(keys, [1, 2, 3, 4, 5, 6]);
+        let counts = states[1].as_list::<i32>().value(0);
+        let counts: Vec<i64> = counts.as_primitive::<Int64Type>().values().to_vec();
+        assert_eq!(counts, [2, 2, 1, 1, 1, 1]);
+    }
+
+    /// Groups whose samples interleave across shared chunks: each group's
+    /// keys, in its first-seen order, from one copy into the state.
+    #[test]
+    fn interleaved_groups_state_their_own_keys() {
+        let mut a = acc();
+        a.resize(2);
+        a.reserve(2);
+        a.fold(&[0, 1, 0, 1], &ints(vec![1, 2, 3, 4]), &|_| true)
+            .unwrap();
+        a.fold(&[1, 0, 1, 0], &ints(vec![5, 1, 2, 6]), &|_| true)
+            .unwrap();
+        let states = a.state(&[1, 0]).unwrap();
+        let keys = |g: usize| -> Vec<i64> {
+            let k = states[0].as_list::<i32>().value(g);
+            k.as_primitive::<Int64Type>().values().to_vec()
+        };
+        assert_eq!(keys(0), [2, 4, 5]);
+        assert_eq!(keys(1), [1, 3, 6]);
+        assert!(a.state(&[]).unwrap()[0].is_empty());
     }
 
     fn texts(a: &ArrayRef) -> Vec<Option<String>> {

@@ -23,16 +23,18 @@ use krishiv_common::error::{
 };
 use krishiv_kernels::datetime_pattern::Purpose;
 
-use super::convert::JsonConverter;
+use super::convert::{JsonConverter, NonString};
 use super::nested::{Fail, NVal, Shape, build, size_of};
 use super::options::{JsonOptions, Mode, Syntax};
-use crate::csv::convert::{Column, Val};
+use super::replay;
+use super::utf8::Mark;
+use crate::csv::convert::{Column, Kind, Val};
 use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
 use crate::text::reader::{LineReader, ReadChunk, WholeReader};
-use crate::text::{BATCH_ROWS, Datetimes, TextMetadata};
+use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata};
 
 /// Why a record is not a flat object: always the record's defect, never a
 /// bug, so every arm maps to malformed-record handling.
@@ -55,6 +57,63 @@ pub(crate) enum JVal {
     Object(Vec<(String, JVal)>, Span),
     /// An array: its elements and where its text is in the record.
     Array(Vec<JVal>, Span),
+    /// A string Jackson cannot decode.
+    Broken(Broken),
+}
+
+/// How a string cannot be decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Broken {
+    /// It fails at a character, and Jackson reads on after it.
+    Failed,
+    /// As `Failed`, and the string's closing quote follows: the parser fails
+    /// there a second time and reads on after the quote.
+    Quote,
+    /// As `Quote`, for an array's element. Whether a record holding one is
+    /// kept or lost, and which columns it keeps, comes from replaying
+    /// Spark's converters over it (`replay.rs`).
+    ItemQuote,
+    /// An encoded surrogate, which only reading the string finds.
+    Surrogate,
+}
+
+impl JVal {
+    /// Whether the value holds a string that cannot be decoded, the ones
+    /// with surrogates only when `surrogates`.
+    fn broken(&self, surrogates: bool) -> bool {
+        match self {
+            Self::Broken(how) => surrogates || *how != Broken::Surrogate,
+            Self::Object(fields, _) => fields.iter().any(|(_, v)| v.broken(surrogates)),
+            Self::Array(items, _) => items.iter().any(|v| v.broken(surrogates)),
+            _ => false,
+        }
+    }
+
+    /// Whether the value holds a [`Broken::Quote`] string.
+    fn stray_quote(&self) -> bool {
+        match self {
+            Self::Broken(how) => *how == Broken::Quote,
+            Self::Object(fields, _) => fields.iter().any(|(_, v)| v.stray_quote()),
+            Self::Array(items, _) => items.iter().any(Self::stray_quote),
+            _ => false,
+        }
+    }
+
+    /// Whether the value holds a [`Broken::ItemQuote`] string.
+    fn item_quote(&self) -> bool {
+        match self {
+            Self::Broken(how) => *how == Broken::ItemQuote,
+            Self::Object(fields, _) => fields.iter().any(|(_, v)| v.item_quote()),
+            Self::Array(items, _) => items.iter().any(Self::item_quote),
+            _ => false,
+        }
+    }
+
+    /// Whether the value holds a string whose closing quote the parser
+    /// fails at a second time ([`Broken::Quote`] or [`Broken::ItemQuote`]).
+    fn quoted(&self) -> bool {
+        self.stray_quote() || self.item_quote()
+    }
 }
 
 /// Byte offsets of a nested value's text within its record's text.
@@ -95,6 +154,120 @@ pub(crate) enum Top {
     Other(JVal),
 }
 
+impl Top {
+    /// The value for inference, where one string that cannot be decoded
+    /// makes the record corrupt.
+    pub(crate) fn whole(self) -> Result<Self, Reason> {
+        let broken = match &self {
+            Self::Object(o) => o.fields.iter().any(|(_, v)| v.broken(true)),
+            Self::Array(items) => items.iter().any(|v| v.broken(true)),
+            Self::Other(v) => v.broken(true),
+        };
+        if broken {
+            return Err("a string that cannot be decoded");
+        }
+        Ok(self)
+    }
+}
+
+/// The text of a line, or of a file read whole (`multiLine`).
+pub(crate) struct WholeText {
+    text: String,
+    /// A line its named charset does not decode, which Spark then does not
+    /// parse (a file read whole has U+FFFD there).
+    malformed: bool,
+    /// The places Jackson's decoder differs at (`utf8.rs`).
+    marks: Vec<(usize, Mark)>,
+    /// The value read last holds a string that cannot be decoded.
+    failed: bool,
+}
+
+impl WholeText {
+    /// `body` decoded from `charset`: without an `encoding`, UTF-8 as
+    /// Jackson's byte parser reads it.
+    pub(crate) fn of(o: &JsonOptions, charset: Charset, body: &[u8]) -> Self {
+        let (text, marks) = if charset == Charset::Utf8 && !o.charset_named {
+            match std::str::from_utf8(body) {
+                Ok(s) => (s.to_owned(), Vec::new()),
+                Err(_) => super::utf8::decode(body),
+            }
+        } else {
+            (charset.decode(body).into_owned(), Vec::new())
+        };
+        Self {
+            text,
+            malformed: false,
+            marks,
+            failed: false,
+        }
+    }
+
+    /// The bytes [`Self::of`] builds beside `body` when it is malformed
+    /// UTF-8 read without an `encoding`: the text and its marks.
+    pub(crate) fn malformed_size(o: &JsonOptions, charset: Charset, body: &[u8]) -> Option<usize> {
+        let marked =
+            charset == Charset::Utf8 && !o.charset_named && std::str::from_utf8(body).is_err();
+        marked.then(|| {
+            let (text, marks) = super::utf8::sizes(body);
+            text.saturating_add(marks.saturating_mul(std::mem::size_of::<(usize, Mark)>()))
+        })
+    }
+
+    /// A line's `bytes`.
+    pub(crate) fn line(o: &JsonOptions, bytes: &[u8]) -> Self {
+        let malformed = o.charset_named
+            && match o.charset {
+                Charset::Utf8 => std::str::from_utf8(bytes).is_err(),
+                Charset::Ascii => !bytes.is_ascii(),
+                _ => false,
+            };
+        if malformed {
+            return Self {
+                text: Charset::Utf8.decode(bytes).into_owned(),
+                malformed,
+                marks: Vec::new(),
+                failed: false,
+            };
+        }
+        Self::of(o, o.charset, bytes)
+    }
+
+    /// The text.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The first value of a line.
+    pub(crate) fn parse_line(&mut self, syntax: Syntax) -> Result<Top, Reason> {
+        if self.malformed {
+            return Err("malformed input");
+        }
+        let mut c = Cur {
+            marks: &self.marks,
+            ..Cur::new(&self.text, 0, syntax)
+        };
+        let top = parse_top(&mut c, &self.text);
+        self.failed = c.failed;
+        top
+    }
+
+    /// The bytes it holds.
+    pub(crate) fn size(&self) -> usize {
+        self.text.capacity() + self.marks.capacity() * std::mem::size_of::<(usize, Mark)>()
+    }
+
+    /// Its first value, `None` in a file of white space.
+    pub(crate) fn record(&mut self, syntax: Syntax) -> Result<Option<Top>, Reason> {
+        let mut c = Cur {
+            marks: &self.marks,
+            ..Cur::new(&self.text, 0, syntax)
+        };
+        let next = next_value(&mut c, &self.text);
+        self.failed = c.failed;
+        next
+    }
+}
+
 /// The scanner's settings live in `super::options` ([`Syntax`]): the
 /// tokenizer, decoder and options share the one struct.
 /// The bytes of a record, with a cursor.
@@ -104,9 +277,74 @@ struct Cur<'t> {
     /// Where the record starts in `b`: spans are relative to it.
     base: usize,
     syntax: Syntax,
+    marks: &'t [(usize, Mark)],
+    /// The high surrogate read last and where it ends: a low one there makes
+    /// a pair with it.
+    high: Option<(usize, u32)>,
+    /// The string just parsed cannot be decoded (see [`JVal::Broken`]).
+    broken: Option<Broken>,
+    /// A string before the cursor cannot be decoded.
+    failed: bool,
+}
+
+impl<'t> Cur<'t> {
+    fn new(text: &'t str, pos: usize, syntax: Syntax) -> Self {
+        Self {
+            b: text.as_bytes(),
+            pos,
+            base: pos,
+            syntax,
+            marks: &[],
+            high: None,
+            broken: None,
+            failed: false,
+        }
+    }
 }
 
 impl Cur<'_> {
+    /// A string Jackson fails in, up to the cursor: a double-quoted value is
+    /// read when it is asked for, so its record may read on; a name and a
+    /// single-quoted string fail the record. So does a second failure:
+    /// reading the string already failed at a surrogate.
+    fn fail_string(
+        &mut self,
+        quote: u8,
+        in_name: bool,
+        read: String,
+        reason: Reason,
+    ) -> Result<String, Reason> {
+        if in_name || quote != b'"' || self.broken.is_some() {
+            return Err(reason);
+        }
+        self.broken = Some(Broken::Failed);
+        Ok(read)
+    }
+
+    /// Appends the surrogate `unit` read from `start` to the cursor: a pair
+    /// with the one before it, else `?`, as Java writes it.
+    fn push_surrogate(&mut self, start: usize, unit: u32, out: &mut String) {
+        if let Some((end, high)) = self.high.take()
+            && end == start
+            && unit >= 0xDC00
+            && let Some(ch) = char::from_u32(0x1_0000 + ((high - 0xD800) << 10) + (unit - 0xDC00))
+        {
+            out.pop();
+            out.push(ch);
+            return;
+        }
+        if unit < 0xDC00 {
+            self.high = Some((self.pos, unit));
+        }
+        out.push('?');
+    }
+
+    /// The mark at the cursor.
+    fn mark(&self) -> Option<Mark> {
+        let i = self.marks.binary_search_by_key(&self.pos, |m| m.0).ok()?;
+        self.marks.get(i).map(|m| m.1)
+    }
+
     fn at(&self) -> Option<u8> {
         self.b.get(self.pos).copied()
     }
@@ -119,7 +357,7 @@ impl Cur<'_> {
                 Some(b'/') if self.syntax.comments => match self.b.get(self.pos + 1).copied() {
                     Some(b'/') => {
                         self.pos += 2;
-                        while !matches!(self.at(), None | Some(b'\n')) {
+                        while !matches!(self.at(), None | Some(b'\n' | b'\r')) {
                             self.pos += 1;
                         }
                     }
@@ -171,40 +409,69 @@ fn hex4(b: &[u8]) -> Option<u32> {
     Some(v)
 }
 
-/// Appends the `\uXXXX` escape at `c.pos` (c is on the `u`).
-fn push_unicode(c: &mut Cur<'_>, out: &mut String) -> Result<(), Reason> {
+/// Appends the `\uXXXX` escape at `c.pos` (c is on the `u`). A lone surrogate reads as `?` in a
+/// value, as Spark's strings keep it; in a field name it leaves the record malformed (Spark 4.2 and
+/// later) unless an `encoding` is named. `false` for an escape that is not one, read up to and with the
+/// character that is no hex digit.
+fn push_unicode(
+    c: &mut Cur<'_>,
+    text: &str,
+    out: &mut String,
+    in_name: bool,
+) -> Result<bool, Reason> {
     let Some(v) = c.b.get(c.pos + 1..c.pos + 5).and_then(hex4) else {
-        return Err("bad unicode escape");
-    };
-    c.pos += 5;
-    let v = if (0xD800..0xDC00).contains(&v) {
-        // A high surrogate needs its low half.
-        if c.b.get(c.pos).copied() != Some(b'\\') || c.b.get(c.pos + 1).copied() != Some(b'u') {
-            return Err("lone surrogate");
+        c.pos += 1;
+        while c.at().is_some_and(|b| b.is_ascii_hexdigit()) {
+            c.pos += 1;
         }
-        let Some(lo) = c.b.get(c.pos + 2..c.pos + 6).and_then(hex4) else {
+        // The character that is no digit is read; of one that is not ASCII
+        // Jackson reads the first byte only, when it parses bytes.
+        if c.at().is_some_and(|b| b >= 0x80) && !c.syntax.named {
             return Err("bad unicode escape");
-        };
-        if !(0xDC00..0xE000).contains(&lo) {
+        }
+        c.pos += char_len(c, text)?;
+        return Ok(false);
+    };
+    let start = c.pos - 1;
+    c.pos += 5;
+    let low = || {
+        let escape = c.b.get(c.pos..c.pos + 6)?.strip_prefix(b"\\u")?;
+        hex4(escape).filter(|lo| (0xDC00..0xE000).contains(lo))
+    };
+    let v = match v {
+        0xD800..0xDC00 if let Some(lo) = low() => {
+            c.pos += 6;
+            0x1_0000 + ((v - 0xD800) << 10) + (lo - 0xDC00)
+        }
+        0xD800..0xE000 if in_name && !c.syntax.named && !c.syntax.surrogates => {
             return Err("lone surrogate");
         }
-        c.pos += 6;
-        0x1_0000 + ((v - 0xD800) << 10) + (lo - 0xDC00)
-    } else if (0xDC00..0xE000).contains(&v) {
-        return Err("lone surrogate");
-    } else {
-        v
+        0xD800..0xE000 => {
+            c.push_surrogate(start, v, out);
+            return Ok(true);
+        }
+        _ => v,
     };
     let Some(ch) = char::from_u32(v) else {
         return Err("bad unicode escape");
     };
     out.push(ch);
-    Ok(())
+    Ok(true)
+}
+
+/// The length of the character at the cursor.
+fn char_len(c: &Cur<'_>, text: &str) -> Result<usize, Reason> {
+    text.get(c.pos..)
+        .and_then(|rest| rest.chars().next())
+        .map(char::len_utf8)
+        .ok_or("truncated string")
 }
 
 /// A quoted string starting at `c.pos` (on the quote); ends after the
-/// closing quote.
-fn parse_quoted(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
+/// closing quote. A double-quoted value Jackson fails in (a control
+/// character, an escape that is none, a malformed byte) is `c.broken` and
+/// ends after the character it fails at, where Jackson reads on.
+fn parse_quoted(c: &mut Cur<'_>, text: &str, in_name: bool) -> Result<String, Reason> {
     let quote = c.at().ok_or("truncated string")?;
     if quote != b'"' && !(quote == b'\'' && c.syntax.single_quotes) {
         return Err("expected a string");
@@ -256,7 +523,11 @@ fn parse_quoted(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
                     out.push('\t');
                     c.pos += 1;
                 }
-                b'u' => push_unicode(c, &mut out)?,
+                b'u' => {
+                    if !push_unicode(c, text, &mut out, in_name)? {
+                        return c.fail_string(quote, in_name, out, "bad unicode escape");
+                    }
+                }
                 other => {
                     if c.syntax.backslash_any {
                         if other < 0x80 {
@@ -272,14 +543,16 @@ fn parse_quoted(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
                             c.pos += ch.len_utf8();
                         }
                     } else {
-                        return Err("bad escape");
+                        c.pos += char_len(c, text)?;
+                        return c.fail_string(quote, in_name, out, "bad escape");
                     }
                 }
             }
             continue;
         }
         if b < 0x20 && !c.syntax.unquoted_controls {
-            return Err("unescaped control character");
+            c.pos += 1;
+            return c.fail_string(quote, in_name, out, "unescaped control character");
         }
         if b < 0x80 {
             out.push(char::from(b));
@@ -290,22 +563,50 @@ fn parse_quoted(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
             let Some(ch) = chars.next() else {
                 return Err("truncated string");
             };
-            out.push(ch);
+            let mark = c.mark();
+            let start = c.pos;
             c.pos += ch.len_utf8();
+            match mark {
+                None => out.push(ch),
+                Some(Mark::Char(ch)) => out.push(ch),
+                Some(Mark::Surrogate(unit)) if c.syntax.surrogates => {
+                    c.push_surrogate(start, unit, &mut out);
+                }
+                Some(Mark::Surrogate(_)) if !in_name && quote == b'"' => {
+                    c.broken = Some(Broken::Surrogate);
+                }
+                Some(_) => return c.fail_string(quote, in_name, out, "malformed UTF-8"),
+            }
         }
     }
 }
 
+/// A string value starting at `c.pos`.
+fn parse_string(c: &mut Cur<'_>, text: &str) -> Result<JVal, Reason> {
+    let s = parse_quoted(c, text, false)?;
+    Ok(match c.broken.take() {
+        Some(how) => {
+            c.failed = true;
+            JVal::Broken(how)
+        }
+        None => JVal::Str(s),
+    })
+}
+
 /// A number starting at `c.pos`: its end and whether it is fractional.
-/// `NaN` and `Infinity` (Spark's default non-numeric tokens) count as
-/// fractional.
+/// Jackson's non-numeric tokens (`allowNonNumericNumbers`, Spark's default)
+/// count as fractional.
 fn parse_number(c: &mut Cur<'_>) -> Result<(usize, bool), Reason> {
     let start = c.pos;
-    if c.at() == Some(b'-') {
+    let sign = c.at().filter(|b| matches!(b, b'-' | b'+'));
+    if sign.is_some() {
         c.pos += 1;
     }
-    // Non-numeric tokens (`allowNonNumericNumbers`).
-    for word in ["NaN", "Infinity"] {
+    let words = match sign {
+        Some(_) => ["INF", "Infinity"],
+        None => ["NaN", "Infinity"],
+    };
+    for word in words {
         if !c.syntax.non_numeric {
             break;
         }
@@ -316,6 +617,9 @@ fn parse_number(c: &mut Cur<'_>) -> Result<(usize, bool), Reason> {
             c.pos += word.len();
             return Ok((c.pos, true));
         }
+    }
+    if sign == Some(b'+') {
+        return Err("bad number");
     }
     match c.at() {
         Some(b'0') => {
@@ -396,14 +700,14 @@ fn scalar_end(c: &Cur<'_>) -> bool {
 fn parse_scalar(c: &mut Cur<'_>, text: &str) -> Result<JVal, Reason> {
     match c.at() {
         None => Err("truncated value"),
-        Some(b'"') => Ok(JVal::Str(parse_quoted(c, text)?)),
+        Some(b'"') => parse_string(c, text),
         Some(b'\'') => {
             if !c.syntax.single_quotes {
                 return Err("unexpected character");
             }
-            Ok(JVal::Str(parse_quoted(c, text)?))
+            parse_string(c, text)
         }
-        Some(b'-' | b'0'..=b'9' | b'N' | b'I') => {
+        Some(b'-' | b'+' | b'0'..=b'9' | b'N' | b'I') => {
             let start = c.pos;
             let (end, float) = parse_number(c)?;
             if !scalar_end(c) {
@@ -507,6 +811,21 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
                 Frame::Array { items, .. } => items.push(value),
             }
             c.skip_gap();
+            // The closing quote of a member that failed at its last
+            // character: Jackson fails there and reads on after it.
+            if c.at() == Some(b'"') {
+                let last = match &mut *top {
+                    Frame::Object { fields, .. } => {
+                        fields.last_mut().map(|(_, v)| (v, Broken::Quote))
+                    }
+                    Frame::Array { items, .. } => items.last_mut().map(|v| (v, Broken::ItemQuote)),
+                };
+                if let Some((JVal::Broken(how @ Broken::Failed), stray)) = last {
+                    *how = stray;
+                    c.pos += 1;
+                    c.skip_gap();
+                }
+            }
             match (c.at(), &mut *top) {
                 (Some(b','), Frame::Object { name, .. }) => {
                     c.pos += 1;
@@ -541,12 +860,12 @@ fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason
 fn parse_name(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
     c.skip_gap();
     match c.at() {
-        Some(b'"') => parse_quoted(c, text),
+        Some(b'"') => parse_quoted(c, text, true),
         Some(b'\'') => {
             if !c.syntax.single_quotes {
                 return Err("expected a field name");
             }
-            parse_quoted(c, text)
+            parse_quoted(c, text, true)
         }
         Some(b) if c.syntax.unquoted_names && name_start(b) => {
             let start = c.pos;
@@ -574,9 +893,19 @@ fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
     }
     loop {
         let name = member_name(c, text)?;
-        let value = parse_value(c, text, 1)?;
-        fields.push((name, value));
+        let mut value = parse_value(c, text, 1)?;
         c.skip_gap();
+        // The closing quote of a member that failed at its last character:
+        // Jackson fails there and reads on after it, so the replay decides
+        // whether the record's converter ever reaches the member.
+        if c.at() == Some(b'"')
+            && let JVal::Broken(how @ Broken::Failed) = &mut value
+        {
+            *how = Broken::Quote;
+            c.pos += 1;
+            c.skip_gap();
+        }
+        fields.push((name, value));
         match c.at() {
             Some(b',') => c.pos += 1,
             Some(b'}') => {
@@ -602,57 +931,74 @@ fn parse_top(c: &mut Cur<'_>, text: &str) -> Result<Top, Reason> {
     }
 }
 
+/// Whether a line holds nothing but white space and, when allowed, closed comments: Spark's parser
+/// reads no token from it, so it gives no record. A block comment left open is a malformed record.
+pub(crate) fn no_record(line: &str, syntax: Syntax) -> bool {
+    let mut rest = line;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+        if rest.is_empty() {
+            return true;
+        }
+        if !syntax.comments {
+            return false;
+        }
+        rest = if let Some(body) = rest.strip_prefix("//") {
+            body.find(['\n', '\r']).map_or("", |i| &body[i..])
+        } else if let Some((_, after)) = rest.strip_prefix("/*").and_then(|b| b.split_once("*/")) {
+            after
+        } else {
+            return false;
+        };
+    }
+}
+
 /// One line of JSON-lines text: its first top-level value. Anything after
 /// it is never read, as Spark's parser stops after the record's value (so
 /// `{"a":1},` in a pretty-printed array is a record).
+#[cfg(test)]
 pub(crate) fn parse_line(text: &str, syntax: Syntax) -> Result<Top, Reason> {
-    let mut c = Cur {
-        b: text.as_bytes(),
-        pos: 0,
-        base: 0,
-        syntax,
-    };
+    let mut c = Cur::new(text, 0, syntax);
     parse_top(&mut c, text)
 }
 
 /// The next top-level value of multi-line text from `pos`: the value and
 /// the position after it, or `None` at the end of the text.
+#[cfg(test)]
 pub(crate) fn parse_next(
     text: &str,
     pos: usize,
     syntax: Syntax,
 ) -> Result<Option<(Top, usize)>, Reason> {
-    let mut c = Cur {
-        b: text.as_bytes(),
-        pos,
-        base: pos,
-        syntax,
-    };
+    let mut c = Cur::new(text, pos, syntax);
+    Ok(next_value(&mut c, text)?.map(|top| (top, c.pos)))
+}
+
+/// The next top-level value at the cursor.
+fn next_value(c: &mut Cur<'_>, text: &str) -> Result<Option<Top>, Reason> {
     c.skip_gap();
     if c.pos >= c.b.len() {
         return Ok(None);
     }
-    let top = parse_top(&mut c, text)?;
-    Ok(Some((top, c.pos)))
+    parse_top(c, text).map(Some)
 }
 
 /// The rows a record of a line before the split counts, as the main loop
 /// counts them: one per element of a top-level array of objects (none for
 /// `[]`), else one (a record, malformed or not). The first value byte is
 /// found past comments too, when `allowComments` is on.
-fn prefix_rows(line: &str, syntax: Syntax) -> i64 {
-    let mut c = Cur {
-        b: line.as_bytes(),
-        pos: 0,
-        base: 0,
-        syntax,
-    };
+fn prefix_rows(line: &mut WholeText, syntax: Syntax) -> i64 {
+    let mut c = Cur::new(&line.text, 0, syntax);
     c.skip_gap();
     if c.at() != Some(b'[') {
         return 1;
     }
-    match parse_line(line, syntax) {
-        Ok(Top::Array(items)) if items.iter().all(|v| matches!(v, JVal::Object(..))) => {
+    match line.parse_line(syntax) {
+        Ok(Top::Array(items))
+            if items
+                .iter()
+                .all(|v| matches!(v, JVal::Object(..)) && !v.quoted()) =>
+        {
             i64::try_from(items.len()).unwrap_or(i64::MAX)
         }
         _ => 1,
@@ -701,17 +1047,33 @@ enum Source {
     Lines(LineReader),
     Whole {
         reader: WholeReader,
-        text: Option<String>,
+        text: Option<WholeText>,
+        planned: Plan,
         /// The file's one record has gone out.
         done: bool,
     },
 }
 
+/// What decoding a malformed file will hold beside its bytes.
+#[derive(Clone, Copy)]
+enum Plan {
+    /// Not looked at, or nothing.
+    Unknown,
+    /// Its size, which the framework is asked to reserve.
+    Asked(usize),
+    /// Its size, reserved.
+    Reserved(usize),
+}
+
 /// The next record of a source: its top-level value (or why it has none)
 /// with the raw text of the record.
 enum Next {
-    Record(Result<Top, Reason>, String),
+    /// The value, the text it was parsed from and, when that is not the
+    /// record's text, the record's text.
+    Record(Result<Top, Reason>, String, Option<String>),
     NeedData(Range<u64>),
+    /// Memory is to be reserved before the next step.
+    Reserve,
     End,
 }
 
@@ -727,6 +1089,10 @@ pub(crate) struct JsonDecoder {
     data_names: Vec<String>,
     /// Field name to data-column index.
     index: HashMap<String, usize>,
+    /// How a string column reads what is not a string.
+    text: NonString,
+    /// The record being read holds a string that cannot be decoded.
+    undecoded: bool,
     /// Reads the lines before a split that starts after byte 0, to count
     /// the rows `_metadata.row_index` continues from (line mode only).
     prefix: Option<LineReader>,
@@ -801,6 +1167,7 @@ impl JsonDecoder {
             Source::Whole {
                 reader: WholeReader::new(m.size, split).compressed(m.codec),
                 text: None,
+                planned: Plan::Unknown,
                 done: false,
             }
         } else {
@@ -821,6 +1188,7 @@ impl JsonDecoder {
                     opts.line_sep.clone(),
                 )
             });
+        let compact = opts.charset_named || !opts.exact_strings;
         Ok(Self {
             syntax: Syntax::from(&opts),
             o: opts,
@@ -833,6 +1201,12 @@ impl JsonDecoder {
             source,
             prefix,
             row_no: 0,
+            undecoded: false,
+            text: if compact {
+                NonString::Compact
+            } else {
+                NonString::Exact
+            },
             pending: VecDeque::new(),
             pending_raw: String::new(),
             pending_held: 0,
@@ -858,17 +1232,17 @@ impl JsonDecoder {
                     }
                     ReadChunk::Line(bytes, offset) => {
                         // Prefix rows are counted exactly as the main loop
-                        // counts them: blank lines carry no record.
+                        // counts them: blank and comment lines carry no record.
                         let bytes = if offset == 0 {
                             bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)
                         } else {
                             &bytes[..]
                         };
-                        let line = self.o.charset.decode(bytes).into_owned();
-                        if line.trim_matches(|c: char| c <= ' ').is_empty() {
+                        let mut line = WholeText::line(&self.o, bytes);
+                        if no_record(line.text(), self.syntax) {
                             continue;
                         }
-                        self.row_no += prefix_rows(&line, self.syntax);
+                        self.row_no += prefix_rows(&mut line, self.syntax);
                         continue;
                     }
                 }
@@ -883,43 +1257,92 @@ impl JsonDecoder {
                         } else {
                             &bytes[..]
                         };
-                        let line = self.o.charset.decode(bytes).into_owned();
-                        if line.trim_matches(|c: char| c <= ' ').is_empty() {
+                        let mut line = WholeText::line(&self.o, bytes);
+                        if no_record(line.text(), self.syntax) {
                             continue;
                         }
-                        let parsed = parse_line(&line, self.syntax);
-                        return Ok(Next::Record(parsed, line));
+                        let parsed = line.parse_line(self.syntax);
+                        self.undecoded = line.failed;
+                        // The marks stand for other bytes than the text's.
+                        let raw = (!line.marks.is_empty())
+                            .then(|| Charset::Utf8.decode(bytes).into_owned());
+                        return Ok(Next::Record(parsed, line.text, raw));
                     }
                 },
-                Source::Whole { reader, text, done } => {
+                Source::Whole {
+                    reader,
+                    text,
+                    planned,
+                    done,
+                } => {
                     // The file is one record: its first value, as Spark's
                     // `JacksonParser` reads one root from the whole stream;
                     // whatever follows it is not read. The record's text
-                    // (the corrupt column) is the whole file, as Spark's:
-                    // the text moves into the record, never copied.
+                    // (the corrupt column) is the whole file's bytes as
+                    // UTF-8, as Spark's: the decoded text when that is the
+                    // same, else its own text, made only when it can be shown.
                     if *done {
                         return Ok(Next::End);
                     }
+                    let mut raw = None;
                     if text.is_none() {
                         if let Some(r) = reader.need() {
                             return Ok(Next::NeedData(r));
                         }
+                        let shown = self.o.mode == Mode::FailFast
+                            || self.outs.iter().any(|o| matches!(o, Out::Corrupt));
+                        // The text and the marks of a malformed file are
+                        // reserved before they are built: a step without
+                        // ranges has the framework ask for them.
+                        match planned {
+                            Plan::Unknown => {
+                                let size = reader.whole().and_then(|bytes| {
+                                    let (charset, body) = self.o.whole_file(bytes);
+                                    let size = WholeText::malformed_size(&self.o, charset, body)?;
+                                    let raw = if shown {
+                                        Charset::Utf8.decoded_len(bytes)
+                                    } else {
+                                        0
+                                    };
+                                    Some(size.saturating_add(raw))
+                                });
+                                if let Some(size) = size {
+                                    *planned = Plan::Asked(size);
+                                    return Ok(Next::Reserve);
+                                }
+                            }
+                            Plan::Asked(_) => return Ok(Next::Reserve),
+                            Plan::Reserved(_) => {}
+                        }
                         match reader.take() {
                             Some(bytes) => {
-                                let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-                                *text = Some(self.o.charset.decode(bytes).into_owned());
+                                *planned = Plan::Unknown;
+                                let (charset, body) = self.o.whole_file(&bytes);
+                                let whole = WholeText::of(&self.o, charset, body);
+                                if self.text == NonString::Exact && charset != Charset::Utf8 {
+                                    self.text = NonString::Malformed;
+                                }
+                                let same = charset == Charset::Utf8
+                                    && body.len() == bytes.len()
+                                    && whole.marks.is_empty();
+                                if shown && !same {
+                                    raw = Some(Charset::Utf8.decode(&bytes).into_owned());
+                                }
+                                *text = Some(whole);
                             }
                             None => return Ok(Next::End),
                         }
                     }
-                    let Some(t) = text.take() else {
+                    let Some(mut t) = text.take() else {
                         return Ok(Next::End);
                     };
                     *done = true;
-                    return Ok(match parse_next(&t, 0, self.syntax) {
+                    let record = t.record(self.syntax);
+                    self.undecoded = t.failed;
+                    return Ok(match record {
                         Ok(None) => Next::End,
-                        Ok(Some((top, _))) => Next::Record(Ok(top), t),
-                        Err(reason) => Next::Record(Err(reason), t),
+                        Ok(Some(top)) => Next::Record(Ok(top), t.text, raw),
+                        Err(reason) => Next::Record(Err(reason), t.text, raw),
                     });
                 }
             }
@@ -928,13 +1351,16 @@ impl JsonDecoder {
 
     /// One record into the builders: an object is a row, a top-level
     /// array a row per element (Spark reads arrays of objects as rows).
-    fn add(&mut self, raw: &str, parsed: &Result<Top, Reason>) -> FormatResult<()> {
+    /// `text` is what `parsed` was parsed from, `raw` the record's text.
+    fn add(&mut self, text: &str, raw: &str, parsed: &Result<Top, Reason>) -> FormatResult<()> {
         let Ok(top) = parsed else {
             return self.malformed(raw, None);
         };
         match top {
             Top::Object(o) => {
-                let (vals, bad) = self.row(&o.fields, raw)?;
+                let Some((vals, bad)) = self.row(&o.fields, text)? else {
+                    return self.malformed(raw, None);
+                };
                 match bad {
                     Some(cause) => self.malformed_with(raw, cause, vals),
                     None => {
@@ -944,6 +1370,10 @@ impl JsonDecoder {
                 }
             }
             Top::Array(items) => {
+                // The rows of an array are lost with the string.
+                if self.undecoded && items.iter().any(JVal::quoted) {
+                    return self.malformed(raw, None);
+                }
                 let mut rows = Vec::with_capacity(items.len());
                 let mut bad: Option<Option<KrishivError>> = None;
                 for item in items {
@@ -954,7 +1384,9 @@ impl JsonDecoder {
                     let JVal::Object(fields, _) = item else {
                         return self.malformed(raw, root_cause(item));
                     };
-                    let (vals, b) = self.row(fields, raw)?;
+                    let Some((vals, b)) = self.row(fields, text)? else {
+                        return self.malformed(raw, None);
+                    };
                     if let Some(cause) = b
                         && bad.is_none()
                     {
@@ -1012,26 +1444,64 @@ impl JsonDecoder {
     }
 
     /// The output values of one object, and the first cause when a value
-    /// did not convert (`Some(None)`: malformed without a cause).
+    /// did not convert (`Some(None)`: malformed without a cause). `None` when
+    /// a string that cannot be decoded leaves the whole record null.
+    #[expect(clippy::type_complexity, reason = "one private caller pair")]
     fn row(
         &self,
         fields: &[(String, JVal)],
         raw: &str,
-    ) -> FormatResult<(Vec<NVal>, Option<Option<KrishivError>>)> {
+    ) -> FormatResult<Option<(Vec<NVal>, Option<Option<KrishivError>>)>> {
         let conv = JsonConverter {
             dt: &self.dt,
             non_numeric: self.o.syntax.non_numeric,
+            text: self.text,
         };
         // Each record field to its data-column slot (later duplicates
         // already won in the parser).
         let mut slots: Vec<Option<&JVal>> = vec![None; self.data_names.len()];
-        for (name, v) in fields {
-            if let Some(i) = self.index.get(name) {
-                slots[*i] = Some(v);
+        let mut bad: Option<Option<KrishivError>> = None;
+        // Spark keeps a duplicate member's earlier failure: the record is
+        // malformed even when a later one converts.
+        let shape_of = |slot: Option<usize>| {
+            self.outs.iter().find_map(|o| match o {
+                Out::Data { slot: s, shape } if Some(*s) == slot => Some(shape),
+                _ => None,
+            })
+        };
+        // A record with a string that cannot be decoded is kept or lost as
+        // Spark's converters keep or lose it (`replay`).
+        let replay = if self.undecoded && fields.iter().any(|(_, v)| v.broken(true)) {
+            let column = |name: &str| shape_of(self.index.get(name).copied());
+            let converts = |kind: &Kind, target: &str, v: &JVal| {
+                conv.convert(kind, "", target, Some(v), raw).is_ok()
+            };
+            let Some(r) = replay::record(fields, column, &converts) else {
+                return Ok(None);
+            };
+            Some(r)
+        } else {
+            None
+        };
+        for (n, (name, v)) in fields.iter().enumerate() {
+            let slot = self.index.get(name).copied();
+            if let Some(r) = &replay {
+                match r.members.get(n) {
+                    Some(replay::Member::Read) => {}
+                    Some(replay::Member::Null) => {
+                        if let Some(i) = slot {
+                            slots[i] = None;
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                }
+            }
+            if let Some(i) = slot {
+                slots[i] = Some(v);
             }
         }
         let mut vals: Vec<NVal> = Vec::with_capacity(self.outs.len());
-        let mut bad: Option<Option<KrishivError>> = None;
         for out in &self.outs {
             vals.push(match out {
                 // The corrupt text and the row index are set later.
@@ -1059,7 +1529,12 @@ impl JsonDecoder {
                 }
             });
         }
-        Ok((vals, bad))
+        // A partial replay makes the record malformed; a column's own cause,
+        // when one gave it, comes first (Spark's `badRecordException.orElse`).
+        if bad.is_none() && replay.as_ref().is_some_and(|r| r.partial) {
+            bad = Some(None);
+        }
+        Ok(Some((vals, bad)))
     }
 
     /// Accepted rows: counted and appended (rows before the split are
@@ -1186,8 +1661,9 @@ impl Decoder for JsonDecoder {
             };
             match next {
                 Next::NeedData(r) => return Ok(Step::NeedData(vec![r])),
-                Next::Record(parsed, raw) => {
-                    self.add(&raw, &parsed)?;
+                Next::Reserve => return Ok(Step::NeedData(Vec::new())),
+                Next::Record(parsed, text, raw) => {
+                    self.add(&text, raw.as_deref().unwrap_or(&text), &parsed)?;
                     self.drain_pending()?;
                     if self.rows >= BATCH_ROWS {
                         return Ok(Step::Batch(self.batch()?));
@@ -1206,6 +1682,11 @@ impl Decoder for JsonDecoder {
     }
 
     fn push(&mut self, data: Vec<(Range<u64>, Bytes)>) -> FormatResult<()> {
+        if let Source::Whole { planned, .. } = &mut self.source
+            && let Plan::Asked(size) = *planned
+        {
+            *planned = Plan::Reserved(size);
+        }
         for (range, bytes) in data {
             self.metrics.bytes_pushed += bytes.len() as u64;
             match (&mut self.prefix, &mut self.source) {
@@ -1228,8 +1709,17 @@ impl Decoder for JsonDecoder {
     fn buffered_bytes(&self) -> usize {
         let source = match &self.source {
             Source::Lines(r) => r.buffered_bytes(),
-            Source::Whole { reader, text, .. } => {
-                reader.buffered_bytes() + text.as_ref().map_or(0, String::capacity)
+            Source::Whole {
+                reader,
+                text,
+                planned,
+                ..
+            } => {
+                let planned = match planned {
+                    Plan::Unknown => 0,
+                    Plan::Asked(size) | Plan::Reserved(size) => *size,
+                };
+                reader.buffered_bytes() + planned + text.as_ref().map_or(0, WholeText::size)
             }
         };
         source

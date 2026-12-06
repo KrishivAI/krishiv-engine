@@ -1,0 +1,2 @@
+s2 read df-udf view -> [Row(y=1), Row(y=2), Row(y=3)]
+s2 read sql-udf view -> ERR [UNRESOLVED_ROUTINE] Cannot resolve routine `plus2` on search path [`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]. SQLSTATE: 42883; line 1 pos 7

@@ -25,6 +25,10 @@ pub struct DataFrameWriter {
     /// Whether [`Self::format`] was called: a table writer without one uses
     /// `spark.sql.sources.default`.
     pub(super) format_set: bool,
+    /// [`WriteTarget::replace_under`](crate::session::WriteTarget).
+    pub(crate) replace_under: Option<String>,
+    /// [`WriteTarget::overwrite_dynamic`](crate::session::WriteTarget).
+    pub(crate) overwrite_dynamic: Option<bool>,
 }
 
 impl DataFrameWriter {
@@ -213,6 +217,8 @@ impl DataFrameWriter {
             options: self.options,
             table_options: self.table_options,
             partition_by: self.partition_by,
+            replace_under: self.replace_under,
+            overwrite_dynamic: self.overwrite_dynamic,
         };
         let df = match &target.bucket {
             Some(b) => b.with_bucket_id(&self.df).await?,

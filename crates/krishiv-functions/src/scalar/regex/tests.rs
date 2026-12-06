@@ -865,33 +865,28 @@ fn golden_substr() {
     );
 }
 
-/// `regexp_instr` over the `regexp-functions.sql` goldens.
+/// `regexp_instr` over the `regexp-functions.sql` goldens, and the cases of
+/// Spark 4.0.5, 4.2.1 and 4.3.0 runs: `idx` is never read, and the position
+/// counts code points.
 #[test]
 fn golden_instr() {
     let at = |s: &str, re: &str, idx: Option<i32>| try_idx_int("regexp_instr", s, re, idx);
-    // The 2-argument form reads group 0.
     assert_eq!(try_instr2("abc", "b"), Ok(Some(2)));
     assert_eq!(try_instr2("abc", "x"), Ok(Some(0)));
     assert_eq!(try_instr2("ABC", "(?-i)b"), Ok(Some(0)));
     assert_eq!(try_instr2("1a 2b 14m", r"\d{2}(a|b|m)"), Ok(Some(7)));
     assert_eq!(at("1a 2b 14m", r"\d+(a|b|m)", Some(0)), Ok(Some(1)));
-    // The position is the whole match's, whatever the validated group.
     assert_eq!(at("1a 2b 14m", r"\d+(a|b|m)", Some(1)), Ok(Some(1)));
     assert_eq!(at("foo123bar", r"(\d+)", Some(1)), Ok(Some(4)));
     assert_eq!(at("1a 2b 14m", r"x(\d+)", Some(1)), Ok(Some(0)));
-    // Out-of-range and negative indices, checked once the pattern matched.
-    let err = at("1a 2b 14m", r"(\d+)", Some(2)).unwrap_err();
-    assert_eq!(
-        err.error_class(),
-        ErrorClass::InvalidParameterValueRegexGroupIndex
-    );
-    assert_eq!(
-        err.message(),
-        "The value of parameter(s) `idx` in `regexp_instr` is invalid: \
-         Expects group index between 0 and 1, but got 2."
-    );
-    // A non-matching input is 0, even with a bad index.
+    // An index that names no group raises nothing.
+    for idx in [-1, 2, 3, i32::MAX] {
+        assert_eq!(at("abc", "(b)", Some(idx)), Ok(Some(2)), "{idx}");
+    }
     assert_eq!(at("abc", r"\d+", Some(7)), Ok(Some(0)));
+    // A NULL index is a NULL row.
+    assert_eq!(at("abc", "b", None), Ok(None));
+    assert_eq!(try_instr2("\u{1f600}\u{1f600}b", "b"), Ok(Some(3)));
     // NULL in any argument gives NULL.
     let (s, re) = (strs(&[Some("abc"), None]), strs(&[None, Some("b")]));
     assert_eq!(ints_of(&run("regexp_instr", &[&s, &re])), [None, None]);

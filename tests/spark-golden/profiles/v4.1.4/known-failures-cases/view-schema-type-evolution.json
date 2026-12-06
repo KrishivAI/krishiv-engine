@@ -1,0 +1,20 @@
+{
+  "cases": {
+    "sql-commands": [
+      5,
+      10,
+      15,
+      21,
+      25,
+      29,
+      33,
+      37,
+      39,
+      43,
+      52,
+      55
+    ]
+  },
+  "file": "view-schema-type-evolution",
+  "format_version": 1
+}

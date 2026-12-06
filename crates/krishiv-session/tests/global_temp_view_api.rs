@@ -42,7 +42,22 @@ async fn creating_an_existing_global_view_fails_and_replace_replaces() {
         err.error_class().name(),
         "TEMP_TABLE_OR_VIEW_ALREADY_EXISTS"
     );
-    assert!(err.to_string().contains("`global_temp`.`gv`"), "{err}");
+    // Spark 4.2.0 names the view bare, folded: `GV` over `gv` is `` `gv` ``.
+    assert!(
+        err.to_string()
+            .contains("Cannot create the temporary view `gv` because it already exists"),
+        "{err}"
+    );
+    let upper = five
+        .create_global_temp_view("GV")
+        .await
+        .expect_err("exists");
+    assert!(
+        upper
+            .to_string()
+            .contains("Cannot create the temporary view `gv` because it already exists"),
+        "{upper}"
+    );
     five.create_or_replace_global_temp_view("gv")
         .await
         .expect("replace");

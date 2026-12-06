@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_io::split::FilePartition;
 use krishiv_io::{
@@ -137,6 +137,11 @@ pub struct ScanPushdowns {
     /// in row order, however many drivers run. File scans honour it; an
     /// in-memory scan's morsels are already read so.
     pub partition_order: bool,
+    /// The key column of a sorted-runs aggregate above, and the cell the
+    /// scan fills with its row groups' key bounds when it starts (design
+    /// `P3-sortagg-morsel-runs.md` §2). Scans that cannot prove bounds
+    /// leave the cell unfilled, which reads as no proof.
+    pub sorted_bounds: Option<super::SortedBoundsTarget>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.
@@ -514,6 +519,32 @@ impl MemoryScan {
     }
 }
 
+/// The projection a scan is asked for: `projection`, unless `table` repeats a column name and the
+/// projection is every column in table order, which names none (a projection by name cannot tell
+/// two columns of one name apart: a Connect `createDataFrame` with a repeated name). A subset stays
+/// by name: Spark refuses a reference to a repeated name as ambiguous at analysis.
+pub(crate) fn named_projection(
+    table: &Schema,
+    projection: &[ColumnPath],
+) -> Option<Vec<ColumnPath>> {
+    let fields = table.fields();
+    let repeated = fields
+        .iter()
+        .enumerate()
+        .any(|(i, f)| fields[..i].iter().any(|g| g.name() == f.name()));
+    let whole = repeated
+        && projection.len() == fields.len()
+        && projection
+            .iter()
+            .zip(fields.iter())
+            .all(|(p, f)| p.0.len() == 1 && p.root() == f.name().as_str());
+    if whole {
+        None
+    } else {
+        Some(projection.to_vec())
+    }
+}
+
 impl ScanPushdown for MemoryScan {
     fn table_schema(&self) -> SchemaRef {
         Arc::clone(&self.table)
@@ -668,4 +699,47 @@ pub(crate) fn scan_metadata(scan: &krishiv_plan::Scan) -> MetadataCols {
         }
     }
     cols
+}
+
+#[cfg(test)]
+mod tests {
+    use arrow_schema::{DataType, Field, Schema};
+    use krishiv_io::ColumnPath;
+
+    use super::named_projection;
+
+    fn table(names: &[&str]) -> Schema {
+        Schema::new(
+            names
+                .iter()
+                .map(|n| Field::new(*n, DataType::Int32, true))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn paths(paths: &[&[&str]]) -> Vec<ColumnPath> {
+        paths
+            .iter()
+            .map(|p| ColumnPath(p.iter().map(|s| (*s).to_owned()).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn only_a_whole_read_of_a_table_with_a_repeated_name_drops_the_names() {
+        let repeated = table(&["s", "s"]);
+        assert!(named_projection(&repeated, &paths(&[&["s"], &["s"]])).is_none());
+        for kept in [
+            paths(&[&["s", "x"], &["s"]]),
+            paths(&[&["s"]]),
+            paths(&[&["s"], &["t"]]),
+        ] {
+            assert_eq!(named_projection(&repeated, &kept), Some(kept.clone()));
+        }
+        let reordered = table(&["a", "b", "a"]);
+        let kept = paths(&[&["b"], &["a"], &["a"]]);
+        assert_eq!(named_projection(&reordered, &kept), Some(kept.clone()));
+        let unique = table(&["a", "b"]);
+        let kept = paths(&[&["a"], &["b"]]);
+        assert_eq!(named_projection(&unique, &kept), Some(kept.clone()));
+    }
 }

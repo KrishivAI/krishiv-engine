@@ -994,6 +994,14 @@ impl<'k, 'a> Encoder<'k, 'a> {
                             }
                         }
                     }
+                    match &as_of.sort {
+                        None => self.u8(0),
+                        Some((l, r)) => {
+                            self.u8(1);
+                            self.expr(l);
+                            self.expr(r);
+                        }
+                    }
                 }
             }
             PlanNode::Sort { order, global, .. } => {

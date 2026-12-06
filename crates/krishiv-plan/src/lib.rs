@@ -161,6 +161,12 @@ mod walk;
 /// join's ranking window by it.
 pub const NEAREST_BY_ID_COLUMN: &str = "__nearest_qid__";
 
+/// The first part of a two-part table name `[this, name]`: the session's temporary table `name`, read
+/// where a `WITH` definition of that name would capture a bare read (`session.name` in a query's own
+/// text). The analyzer binds it as the bare name and asks the catalog for temporary entries only. The
+/// session writes it during view expansion and refuses a read that already holds it.
+pub const TEMPORARY_TABLE_PART: &str = "\u{1}krishiv_temporary";
+
 /// The option key under which a table reference's time-travel clause (`VERSION AS OF`, `@v1`, ...)
 /// rides on its read: no table reads an older version yet, so the session refuses it when the
 /// relation resolves.

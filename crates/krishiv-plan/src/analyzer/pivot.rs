@@ -43,7 +43,7 @@ use krishiv_types::DataType;
 
 use super::bind::{addr, unsupported};
 use super::coerce::{can_cast, orderable};
-use super::exprs::{Bound, Cx, WindowUse, pretty};
+use super::exprs::{Bound, Cx, WindowUse, pretty, pretty_with};
 use super::fold;
 use super::ops::column_bound;
 use super::resolve::{Attr, Env, Rel, Resolver};
@@ -135,7 +135,12 @@ impl Resolver<'_> {
                 if folded.is_none() && !self.foldable(&t.expr) {
                     return Err(AnalysisError::new(
                         NonLiteralPivotValues {
-                            expression: value_sql(&b.expr, &v.alias, self.ctx.conf.session_zone),
+                            expression: value_sql(
+                                &b.expr,
+                                &v.alias,
+                                self.ctx.conf.session_zone,
+                                self.ctx.profile.name_rule(),
+                            ),
                         },
                         b.expr.origin,
                     ));
@@ -1032,30 +1037,26 @@ fn column_refs(e: &Arc<Expr>, refs: &mut HashSet<AttrId>) {
 /// The `expression` parameter of `NON_LITERAL_PIVOT_VALUES`: the value as
 /// Spark's `toSQLExpr` prints it (double-quoted), keeping an alias as
 /// Spark's `Alias.sql` does (the alias field, or an `Alias` node).
-fn value_sql(e: &Arc<Expr>, alias: &Option<String>, zone: Option<SessionZone>) -> String {
+fn value_sql(
+    e: &Arc<Expr>,
+    alias: &Option<String>,
+    zone: Option<SessionZone>,
+    rule: krishiv_common::names::NameRule,
+) -> String {
     // A resolved alias prints its own `AS name`.
     let name = match &e.node {
         ExprNode::Resolved(ResolvedExpr::Alias { .. }) => None,
         _ => alias.clone(),
     };
     let inner = match name {
-        Some(name) => format!("{} AS {}", pretty(e, zone), quote_if_needed(&name)),
-        None => pretty(e, zone),
+        Some(name) => format!(
+            "{} AS {}",
+            pretty_with(e, zone, rule),
+            krishiv_common::names::quote_if_needed(&name, rule)
+        ),
+        None => pretty_with(e, zone, rule),
     };
     format!("\"{inner}\"")
-}
-
-/// Spark's `quoteIfNeeded`: a name of letters, digits and `_` (not all
-/// digits) stays bare.
-pub(super) fn quote_if_needed(name: &str) -> String {
-    let bare = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !name.chars().all(|c| c.is_ascii_digit());
-    if bare {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
-    }
 }
 
 /// The output name of one pivot value: the alias field, an `Alias` node

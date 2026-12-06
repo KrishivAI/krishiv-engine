@@ -436,9 +436,9 @@ jobs:
           assert s == "2024-07-01 12:00:00", s
           print("session zone", zone, t, s)
           PY
-          # The pinned pyarrow and the floor of python/pyproject.toml (pyarrow>=16): both must find the IANA zones
+          # The pinned pyarrow and the floor of python/pyproject.toml (pyarrow>=18): both must find the IANA zones
           # of the tzdata package on Windows by themselves.
-          for arrow in pinned 16; do
+          for arrow in pinned 18; do
             venv="$RUNNER_TEMP/zone-$arrow"
             "$(uv python find 3.11)" -m venv "$venv"
             py="$venv/Scripts/python.exe"
@@ -448,7 +448,7 @@ jobs:
             if [ "$arrow" = pinned ]; then
               "$py" -m pip install --quiet --only-binary :all: --constraint python/ci-interop-constraints.txt pyarrow tzdata
             else
-              "$py" -m pip install --quiet --only-binary :all: "pyarrow==16.*" "numpy<2" tzdata
+              "$py" -m pip install --quiet --only-binary :all: "pyarrow==18.*" "numpy<2" tzdata
             fi
             # Java on Windows never reads TZ (TimeZone_md.c): a TZ that differs from the system zone is ignored.
             (cd "$RUNNER_TEMP" && TZ=America/New_York "$py" zone.py)

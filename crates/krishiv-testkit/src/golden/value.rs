@@ -9,9 +9,10 @@
 //! arrays are lists, maps lists of `[key, value]` pairs in storage order, structs lists in field
 //! order, calendar intervals `{months, days, microseconds}` objects. `null` is NULL at any type.
 
+use krishiv_types::{DayTimeField, YearMonthField};
 use serde_json::Value;
 
-use super::cell::Cell;
+use super::cell::{Cell, day_time_to_field, year_month_to_field};
 
 /// A fixture value or type that cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -47,10 +48,10 @@ pub enum SparkType {
     Timestamp,
     /// `timestamp_ntz`.
     TimestampNtz,
-    /// `interval year`, `interval month` or `interval year to month`.
-    YearMonth,
-    /// Any `interval day ... second` type.
-    DayTime,
+    /// `interval year`, `interval month` or `interval year to month`: its end field.
+    YearMonth(YearMonthField),
+    /// Any `interval day ... second` type: its end field.
+    DayTime(DayTimeField),
     /// `interval`: months, days and microseconds.
     Calendar,
     /// `array<T>`.
@@ -130,12 +131,15 @@ impl SparkType {
         }
         if let Some(fields) = lower.strip_prefix("interval") {
             let fields = fields.trim();
-            return Ok(if fields.is_empty() {
-                Self::Calendar
-            } else if matches!(fields, "year" | "month" | "year to month") {
-                Self::YearMonth
-            } else {
-                Self::DayTime
+            return Ok(match fields.rsplit(' ').next().unwrap_or_default() {
+                "" => Self::Calendar,
+                "year" => Self::YearMonth(YearMonthField::Year),
+                "month" => Self::YearMonth(YearMonthField::Month),
+                "day" => Self::DayTime(DayTimeField::Day),
+                "hour" => Self::DayTime(DayTimeField::Hour),
+                "minute" => Self::DayTime(DayTimeField::Minute),
+                "second" => Self::DayTime(DayTimeField::Second),
+                _ => return fail(format!("bad interval type `{t}`")),
             });
         }
         match lower.as_str() {
@@ -201,8 +205,10 @@ impl Cell {
             SparkType::Date => narrow(num()?).map(Self::Date),
             SparkType::Timestamp => num().map(Self::Timestamp),
             SparkType::TimestampNtz => num().map(Self::TimestampNtz),
-            SparkType::YearMonth => narrow(num()?).map(Self::YearMonth),
-            SparkType::DayTime => num().map(Self::DayTime),
+            SparkType::YearMonth(end) => {
+                narrow(num()?).map(|m| Self::YearMonth(year_month_to_field(m, *end)))
+            }
+            SparkType::DayTime(end) => num().map(|us| Self::DayTime(day_time_to_field(us, *end))),
             SparkType::Calendar => {
                 let field = |k: &str| v.get(k).and_then(Value::as_i64);
                 match (field("months"), field("days"), field("microseconds")) {
@@ -272,10 +278,12 @@ mod tests {
         assert_eq!(ty(" DECIMAL(10, 2) "), SparkType::Decimal(2));
         assert_eq!(ty("varchar(5)"), SparkType::Text);
         assert_eq!(ty("char(5)"), SparkType::Text);
-        assert_eq!(ty("interval day to second"), SparkType::DayTime);
-        assert_eq!(ty("interval hour"), SparkType::DayTime);
-        assert_eq!(ty("interval year to month"), SparkType::YearMonth);
-        assert_eq!(ty("interval month"), SparkType::YearMonth);
+        let (second, hour) = (DayTimeField::Second, DayTimeField::Hour);
+        assert_eq!(ty("interval day to second"), SparkType::DayTime(second));
+        assert_eq!(ty("interval hour"), SparkType::DayTime(hour));
+        let month = SparkType::YearMonth(YearMonthField::Month);
+        assert_eq!(ty("interval year to month"), month);
+        assert_eq!(ty("interval month"), month);
         assert_eq!(ty("interval"), SparkType::Calendar);
         assert_eq!(
             ty("array<array<int>>"),

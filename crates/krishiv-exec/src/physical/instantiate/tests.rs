@@ -167,6 +167,7 @@ fn single() -> super::AggregatePlan {
         distinct: vec![true, false, false],
         output: AggregateOutput::Final,
         unique_keys: false,
+        sorted_key: None,
     }
 }
 
@@ -227,6 +228,7 @@ fn partial() -> super::AggregatePlan {
         distinct: vec![false, false],
         output: AggregateOutput::Partial,
         unique_keys: false,
+        sorted_key: None,
     }
 }
 

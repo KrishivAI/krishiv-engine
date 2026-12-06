@@ -7,6 +7,7 @@
 
 use arrow_array::cast::AsArray;
 use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 
 fn first(session: &Session, sql: &str) -> Result<Vec<u8>, KrishivError> {
@@ -96,5 +97,41 @@ fn the_krishiv_names_set_the_same_switches() {
     run(&s, "set krishiv.sql.legacy.codingErrorAction=true");
     for r in both(&s, "encode", "'\u{20ac}', 'US-ASCII'") {
         assert_eq!(r.unwrap(), b"?");
+    }
+}
+
+/// Spark 3.5.7 has neither switch: `encode` and `decode` take Java's charsets and replace what the
+/// charset cannot code. The switches still turn the 3.5 behaviour off, and 4.0 starts strict.
+#[test]
+fn the_3_5_profile_starts_with_both_switches_on() {
+    let old = Session::builder()
+        .profile(SparkProfile::V3_5)
+        .build()
+        .unwrap();
+    for r in both(&old, "encode", "'abc\u{e9}', 'WINDOWS-1252'") {
+        assert_eq!(r.unwrap(), b"abc\xe9");
+    }
+    for r in both(&old, "encode", "'\u{4e2d}', 'US-ASCII'") {
+        assert_eq!(r.unwrap(), b"?");
+    }
+    for r in both(&old, "decode", "X'E4', 'UTF-8'") {
+        assert_eq!(r.unwrap(), "\u{fffd}".as_bytes());
+    }
+    run(&old, "set spark.sql.legacy.codingErrorAction=false");
+    for r in both(&old, "decode", "X'E4', 'UTF-8'") {
+        assert_eq!(
+            r.unwrap_err().error_class().name(),
+            "MALFORMED_CHARACTER_CODING"
+        );
+    }
+    let new = Session::builder()
+        .profile(SparkProfile::V4_0)
+        .build()
+        .unwrap();
+    for r in both(&new, "encode", "'abc', 'WINDOWS-1252'") {
+        assert_eq!(
+            r.unwrap_err().error_class().name(),
+            "INVALID_PARAMETER_VALUE.CHARSET"
+        );
     }
 }

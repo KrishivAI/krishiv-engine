@@ -1,20 +1,8 @@
 {
   "entries": [
     {
-      "id": "eq/ARRAY<INT>/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS ARRAY<INT>) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark has DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"ARRAY<INT>\\\"\", \"right\": \"\\\"STRING\\\"\", \"sqlExpr\": \"\\\"(NULL = CAST(NULL AS STRING))\\\"\"}"
-    },
-    {
       "id": "eq/BIGINT/BOOLEAN/ansi_off",
       "reason": "SELECT typeof(CAST(NULL AS BIGINT) = CAST(NULL AS BOOLEAN)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"BIGINT\\\"\", \"right\": \"\\\"BOOLEAN\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS BIGINT) = CAST(NULL AS BOOLEAN))\\\"\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/BIGINT/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS BIGINT) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/BINARY/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS BINARY) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
     },
     {
       "id": "eq/BOOLEAN/BIGINT/ansi_off",
@@ -41,48 +29,24 @@
       "reason": "SELECT typeof(CAST(NULL AS BOOLEAN) = CAST(NULL AS SMALLINT)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"BOOLEAN\\\"\", \"right\": \"\\\"SMALLINT\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS BOOLEAN) = CAST(NULL AS SMALLINT))\\\"\"} where Spark resolves to boolean"
     },
     {
-      "id": "eq/BOOLEAN/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS BOOLEAN) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
       "id": "eq/BOOLEAN/TINYINT/ansi_off",
       "reason": "SELECT typeof(CAST(NULL AS BOOLEAN) = CAST(NULL AS TINYINT)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"BOOLEAN\\\"\", \"right\": \"\\\"TINYINT\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS BOOLEAN) = CAST(NULL AS TINYINT))\\\"\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/DATE/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS DATE) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
     },
     {
       "id": "eq/DECIMAL(10,2)/BOOLEAN/ansi_off",
       "reason": "SELECT typeof(CAST(NULL AS DECIMAL(10,2)) = CAST(NULL AS BOOLEAN)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"DECIMAL(10,2)\\\"\", \"right\": \"\\\"BOOLEAN\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS DECIMAL(10,2)) = CAST(NULL AS BOOLEAN))\\\"\"} where Spark resolves to boolean"
     },
     {
-      "id": "eq/DECIMAL(10,2)/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS DECIMAL(10,2)) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
       "id": "eq/DOUBLE/BOOLEAN/ansi_off",
       "reason": "SELECT typeof(CAST(NULL AS DOUBLE) = CAST(NULL AS BOOLEAN)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"DOUBLE\\\"\", \"right\": \"\\\"BOOLEAN\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS DOUBLE) = CAST(NULL AS BOOLEAN))\\\"\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/DOUBLE/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS DOUBLE) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
     },
     {
       "id": "eq/FLOAT/BOOLEAN/ansi_off",
       "reason": "SELECT typeof(CAST(NULL AS FLOAT) = CAST(NULL AS BOOLEAN)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"FLOAT\\\"\", \"right\": \"\\\"BOOLEAN\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS FLOAT) = CAST(NULL AS BOOLEAN))\\\"\"} where Spark resolves to boolean"
     },
     {
-      "id": "eq/FLOAT/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS FLOAT) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
       "id": "eq/INT/BOOLEAN/ansi_off",
       "reason": "SELECT typeof(CAST(NULL AS INT) = CAST(NULL AS BOOLEAN)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"INT\\\"\", \"right\": \"\\\"BOOLEAN\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS INT) = CAST(NULL AS BOOLEAN))\\\"\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/INT/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS INT) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
     },
     {
       "id": "eq/MAP<STRING,INT>/MAP<STRING,INT>/ansi_off",
@@ -91,10 +55,6 @@
     {
       "id": "eq/MAP<STRING,INT>/MAP<STRING,INT>/ansi_on",
       "reason": "SELECT typeof(CAST(NULL AS MAP<STRING,INT>) = CAST(NULL AS MAP<STRING,INT>)) | DATATYPE_MISMATCH.INVALID_ORDERING_TYPE {\"dataType\": \"\\\"MAP<STRING, INT>\\\"\", \"functionName\": \"`==`\", \"sqlExpr\": \"\\\"(NULL = NULL)\\\"\"} where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE {\"dataType\": \"\\\"MAP<STRING, INT>\\\"\", \"functionName\": \"`=`\", \"sqlExpr\": \"\\\"(NULL = NULL)\\\"\"}"
-    },
-    {
-      "id": "eq/MAP<STRING,INT>/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS MAP<STRING,INT>) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark has DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"MAP<STRING, INT>\\\"\", \"right\": \"\\\"STRING\\\"\", \"sqlExpr\": \"\\\"(NULL = CAST(NULL AS STRING))\\\"\"}"
     },
     {
       "id": "eq/MAP<STRING,INT>/VOID/ansi_off",
@@ -109,88 +69,8 @@
       "reason": "SELECT typeof(CAST(NULL AS SMALLINT) = CAST(NULL AS BOOLEAN)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"SMALLINT\\\"\", \"right\": \"\\\"BOOLEAN\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS SMALLINT) = CAST(NULL AS BOOLEAN))\\\"\"} where Spark resolves to boolean"
     },
     {
-      "id": "eq/SMALLINT/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS SMALLINT) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/ARRAY<INT>/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS ARRAY<INT>)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark has DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"STRING\\\"\", \"right\": \"\\\"ARRAY<INT>\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS STRING) = NULL)\\\"\"}"
-    },
-    {
-      "id": "eq/STRING/BIGINT/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS BIGINT)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/BINARY/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS BINARY)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/BOOLEAN/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS BOOLEAN)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/DATE/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS DATE)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/DECIMAL(10,2)/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS DECIMAL(10,2))) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/DOUBLE/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS DOUBLE)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/FLOAT/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS FLOAT)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/INT/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS INT)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/MAP<STRING,INT>/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS MAP<STRING,INT>)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark has DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"STRING\\\"\", \"right\": \"\\\"MAP<STRING, INT>\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS STRING) = NULL)\\\"\"}"
-    },
-    {
-      "id": "eq/STRING/SMALLINT/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS SMALLINT)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/STRUCT<a INT>/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS STRUCT<a INT>)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark has DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"STRING\\\"\", \"right\": \"\\\"STRUCT<a: INT>\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS STRING) = NULL)\\\"\"}"
-    },
-    {
-      "id": "eq/STRING/TIMESTAMP/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS TIMESTAMP)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/TIMESTAMP_NTZ/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS TIMESTAMP_NTZ)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRING/TINYINT/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRING) = CAST(NULL AS TINYINT)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/STRUCT<a INT>/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS STRUCT<a INT>) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark has DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"STRUCT<a: INT>\\\"\", \"right\": \"\\\"STRING\\\"\", \"sqlExpr\": \"\\\"(NULL = CAST(NULL AS STRING))\\\"\"}"
-    },
-    {
-      "id": "eq/TIMESTAMP/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS TIMESTAMP) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/TIMESTAMP_NTZ/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS TIMESTAMP_NTZ) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
-    },
-    {
       "id": "eq/TINYINT/BOOLEAN/ansi_off",
       "reason": "SELECT typeof(CAST(NULL AS TINYINT) = CAST(NULL AS BOOLEAN)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"TINYINT\\\"\", \"right\": \"\\\"BOOLEAN\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS TINYINT) = CAST(NULL AS BOOLEAN))\\\"\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eq/TINYINT/STRING/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS TINYINT) = CAST(NULL AS STRING)) | KRISHIV_UNSUPPORTED_FEATURE {\"feature\": \"implicit string casts with spark.sql.ansi.enabled off\"} where Spark resolves to boolean"
     },
     {
       "id": "eq/VOID/MAP<STRING,INT>/ansi_off",

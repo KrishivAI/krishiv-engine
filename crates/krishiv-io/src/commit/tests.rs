@@ -19,6 +19,7 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 
 mod escaped;
+mod hidden_files;
 mod logged_writes;
 mod pressure;
 
@@ -439,6 +440,100 @@ fn a_failed_overwrite_keeps_the_old_data() {
     );
     drop(w);
     assert_eq!(env.names("t"), before);
+}
+
+/// Writes `rows` rows through `w`'s task 0 without committing.
+fn task_files(env: &Env, w: &DirectoryWrite, rows: i32) -> Vec<WrittenFileInfo> {
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    env.rt.block_on(async {
+        let pool: Arc<dyn krishiv_memory::MemoryPool> =
+            krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+        let id = pool.register("write", None);
+        let mut writer = FileWriter::new(
+            &env.io,
+            Arc::new(ParquetFormat),
+            &schema(),
+            o,
+            w.write_options(0),
+            krishiv_memory::Reservation::new(pool, id),
+        )
+        .unwrap();
+        writer.write(&batch(rows)).await.unwrap();
+        writer.finish().await.unwrap()
+    })
+}
+
+/// A partition overwrite whose listing of the replaced partition fails removes its own new files and
+/// keeps the old ones: nothing was published, so a reader sees the old output only.
+#[test]
+fn a_partition_overwrite_whose_listing_fails_removes_its_new_files() {
+    let inner = Arc::new(InMemory::new());
+    let fault = crate::io::FaultStore::new(Arc::clone(&inner) as Arc<dyn ObjectStore>);
+    let env = Env::new(Arc::clone(&fault) as Arc<dyn ObjectStore>, STORE);
+    env.write("t", SaveMode::Append, "old", 4).unwrap();
+    let before = env.names("t");
+    let w = env
+        .begin_dynamic("t", SaveMode::Overwrite, "new", true)
+        .unwrap()
+        .unwrap()
+        .replacing_under("p=1")
+        .unwrap();
+    let files = task_files(&env, &w, 3);
+    assert_eq!(files.len(), 1);
+    assert!(env.names("t").contains(&files[0].path.to_string()));
+    fault.fail_next_lists(1000);
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    let e = env
+        .rt
+        .block_on(w.commit(&env.io, &ParquetFormat, schema(), &o, files))
+        .unwrap_err();
+    fault.fail_next_lists(0);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivObjectStoreRequestFailed,
+        "{e}"
+    );
+    assert_eq!(env.names("t"), before);
+}
+
+/// A logged static partition overwrite empties its partition as Spark does, hidden files included
+/// (CodeRabbit on #1128), and leaves the other partitions' files and hidden files alone.
+#[test]
+fn a_logged_partition_overwrite_removes_the_partitions_hidden_files() {
+    let env = Env::memory();
+    for f in [
+        "t/p=1/a.parquet",
+        "t/p=1/.a.parquet.crc",
+        "t/p=2/b.parquet",
+        "t/p=2/.b.parquet.crc",
+    ] {
+        env.put(f);
+    }
+    let w = env
+        .begin_dynamic("t", SaveMode::Overwrite, "new", true)
+        .unwrap()
+        .unwrap()
+        .replacing_under("p=1")
+        .unwrap();
+    let w = env.rt.block_on(w.logged(&env.io)).unwrap();
+    let files = task_files(&env, &w, 3);
+    let o = FormatOptions::defaults(ParquetFormat.options());
+    env.rt
+        .block_on(w.commit(&env.io, &ParquetFormat, schema(), &o, files))
+        .unwrap();
+    let names = env.names("t");
+    for gone in ["t/p=1/a.parquet", "t/p=1/.a.parquet.crc"] {
+        assert!(!names.iter().any(|n| n == gone), "{gone} in {names:?}");
+    }
+    for kept in ["t/p=2/b.parquet", "t/p=2/.b.parquet.crc"] {
+        assert!(names.iter().any(|n| n == kept), "{kept} not in {names:?}");
+    }
+    let visible = env.visible("t");
+    assert!(visible.contains(&"p=2/b.parquet".to_owned()), "{visible:?}");
+    assert!(
+        !visible.iter().any(|v| v.starts_with("p=1/")),
+        "{visible:?}"
+    );
 }
 
 #[test]

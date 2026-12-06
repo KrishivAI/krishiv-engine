@@ -8,7 +8,7 @@ description: "Returns the number of set bits in the child bitmap."
 
 Returns the number of set bits in the child bitmap.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -51,7 +51,7 @@ bitmap_count(child)
 ## Version history
 
 - Added in Spark 3.5.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

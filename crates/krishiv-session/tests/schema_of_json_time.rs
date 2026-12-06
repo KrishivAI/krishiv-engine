@@ -96,3 +96,38 @@ fn schema_of_json_reads_the_options_time_zone() {
     let got = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
     assert_eq!(first_text(&got).as_deref(), Some("STRUCT<a: TIMESTAMP>"));
 }
+
+/// A field name that starts with a digit is written bare on the 3.5 profile and in backticks from 4.0
+/// (`QuotingUtils.quoteIfNeeded`).
+#[test]
+fn schema_of_json_quotes_names_by_profile() {
+    for (profile, want) in [
+        (SparkProfile::V3_5, "STRUCT<1a: BIGINT>"),
+        (SparkProfile::V4_2, "STRUCT<`1a`: BIGINT>"),
+    ] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        let got = block_on(async {
+            s.sql("SELECT schema_of_json('{\"1a\":1}')")
+                .await?
+                .collect()
+                .await
+        })
+        .unwrap();
+        assert_eq!(first_text(&got).as_deref(), Some(want));
+    }
+}
+
+/// A derived column name shows an inner alias with the profile's rule (`Alias.sql` calls `quoteIfNeeded`):
+/// bare on 3.5, in backticks from 4.0.
+#[test]
+fn a_derived_name_quotes_an_inner_alias_by_profile() {
+    for (profile, want) in [
+        (SparkProfile::V3_5, "struct(1 AS 1a)"),
+        (SparkProfile::V4_2, "struct(1 AS `1a`)"),
+    ] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        let got =
+            block_on(async { s.sql("SELECT struct(1 AS `1a`)").await?.collect().await }).unwrap();
+        assert_eq!(got[0].schema().field(0).name(), want, "{profile:?}");
+    }
+}

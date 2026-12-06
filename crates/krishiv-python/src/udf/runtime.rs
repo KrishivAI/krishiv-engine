@@ -381,7 +381,7 @@ fn invoke(
     registered: &Registered,
     args: &RecordBatch,
     declared: &DataType,
-    call: &Call,
+    call: &Arc<Call>,
 ) -> Result<ArrayRef, KrishivError> {
     // Imported once per process (design P2-T059 §6.3 profile): an import per
     // call takes the `sys.modules` lock, which pool threads contend on. A

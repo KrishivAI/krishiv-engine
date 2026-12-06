@@ -231,6 +231,19 @@ fn a_nondeterministic_lateral_needs_a_single_outer_row() -> R {
         )?,
         ["0"]
     );
+    // A range of one value is an outer side of one row, whatever its step's sign.
+    for outer in ["range(1)", "range(0, 2, 2)", "range(1, -1, -2)"] {
+        let q = format!("select id from {outer} join lateral (select rand(0) as r)");
+        assert_eq!(run(&s, &q)?.len(), 1, "{q}");
+    }
+    for outer in ["range(2)", "range(0, 3, 2)", "range(1, -3, -2)"] {
+        let q = format!("select id from {outer} join lateral (select rand(0) as r)");
+        let err = error_of(&s, &q);
+        assert!(
+            err.contains("NON_DETERMINISTIC_LATERAL_SUBQUERIES"),
+            "{q}: {err}"
+        );
+    }
     let err = error_of(
         &s,
         "select * from t1 join lateral (select * from t2) s on t1.c1 + rand(0) = s.c1",

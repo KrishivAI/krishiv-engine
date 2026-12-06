@@ -20,72 +20,17 @@
 //! the text Spark prints. They never fail and never allocate more than a
 //! short string.
 
-/// Java's `Double.toString` for a finite `v`.
+/// Java's `Double.toString` for a finite `v`, as the kernels cast it (of two
+/// equally close shortest decimals, the even one).
 #[must_use]
 pub(crate) fn double(v: f64) -> String {
-    java_float(v, false)
+    krishiv_kernels::text::java_double_string(v)
 }
 
 /// Java's `Float.toString` for a finite `v`.
 #[must_use]
 pub(crate) fn float(v: f32) -> String {
-    java_float(f64::from(v), true)
-}
-
-/// Java's `Double.toString` / `Float.toString`.
-///
-/// `is_float` only decides how the shortest digits are obtained: Rust's
-/// `{:e}` for `f64` / `f32` already gives each type's shortest round-trip
-/// digits in scientific form, which is what Java formats. The layout rules
-/// (plain in `[1e-3, 1e7)`, scientific outside, `E`, a decimal point) are
-/// the same for both.
-fn java_float(v: f64, is_float: bool) -> String {
-    debug_assert!(v.is_finite());
-    // Preserve negative zero: `{:e}` keeps the sign (`-0e0`).
-    if v == 0.0 {
-        return if v.is_sign_negative() {
-            "-0.0".to_owned()
-        } else {
-            "0.0".to_owned()
-        };
-    }
-    // `v` holds an `f32` value exactly when `is_float`; format the `f32` so
-    // the digits are the float's shortest, not the double's.
-    #[expect(clippy::cast_possible_truncation, reason = "v holds an f32 value")]
-    let as_f32 = v as f32;
-    let shortest = if is_float {
-        format!("{as_f32:e}")
-    } else {
-        format!("{v:e}")
-    };
-    // Java never prints a single digit: when the shortest round-trip
-    // decimal has one digit, it picks the two-digit decimal closest to the
-    // value (`Float.MIN_VALUE` is `1.4E-45`, not `1.0E-45`; `4.9E-324` for
-    // `Double.MIN_VALUE`). That decimal is Rust's correctly rounded
-    // `{:.1e}`; it only differs from `d.0` for values far from a
-    // one-digit decimal, which in practice means subnormals.
-    let text = if split_scientific(&shortest).0.contains('.') {
-        shortest
-    } else {
-        let two = if is_float {
-            format!("{as_f32:.1e}")
-        } else {
-            format!("{v:.1e}")
-        };
-        if split_scientific(&two).0.ends_with(".0") {
-            shortest
-        } else {
-            two
-        }
-    };
-    let negative = text.starts_with('-');
-    let (mant, exp) = split_scientific(&text);
-    let exp: i32 = exp.parse().unwrap_or(0);
-    if (-3..7).contains(&exp) {
-        plain_with_sign(&mant, exp, negative)
-    } else {
-        scientific_with_sign(&mant, exp, negative)
-    }
+    krishiv_kernels::text::java_float_string32(v)
 }
 
 /// Java's `BigDecimal.toString` for `unscaled * 10^-scale`.
@@ -234,107 +179,6 @@ pub(crate) const fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
     (y, m, d)
-}
-
-/// Splits Rust's `{:e}` output (`-d[.ddd]e[+-]exp`) into mantissa digits
-/// (`d[.]ddd`, sign removed) and exponent text.
-fn split_scientific(text: &str) -> (String, &str) {
-    let text = text.strip_prefix('-').unwrap_or(text);
-    let (mant, exp) = text.split_once('e').unwrap_or((text, "0"));
-    (mant.to_owned(), exp)
-}
-
-/// The sign of Rust's `{:e}` output (`-` kept).
-#[cfg(test)]
-fn is_negative(text: &str) -> bool {
-    text.starts_with('-')
-}
-
-/// Plain notation for scientific mantissa `mant` (`d[.]ddd`) with exponent
-/// `exp` (one digit before the point): `exp + 1` integer digits.
-#[cfg(test)]
-fn plain(mant: &str, exp: i32) -> String {
-    plain_with_sign(mant, exp, false)
-}
-
-/// [`plain`] keeping a `-` from `{:e}` output.
-#[cfg(test)]
-fn plain_neg(mant: &str, exp: i32) -> String {
-    plain_with_sign(mant, exp, true)
-}
-
-fn plain_with_sign(mant: &str, exp: i32, negative: bool) -> String {
-    let sign = if negative { "-" } else { "" };
-    let digits: String = mant.chars().filter(|c| *c != '.').collect();
-    let ints = i64::from(exp) + 1;
-    let len = i64::try_from(digits.len()).unwrap_or(0);
-    if ints <= 0 {
-        let zeros = usize::try_from(-ints).unwrap_or(0);
-        let mut out = String::with_capacity(digits.len() + 2 + zeros);
-        out.push_str(sign);
-        out.push_str("0.");
-        for _ in 0..zeros {
-            out.push('0');
-        }
-        out.push_str(&digits);
-        out
-    } else if ints >= len {
-        let ints_usize = usize::try_from(ints).unwrap_or(0);
-        let mut out = String::with_capacity(ints_usize + 2);
-        out.push_str(sign);
-        out.push_str(&digits);
-        for _ in 0..ints_usize.saturating_sub(digits.len()) {
-            out.push('0');
-        }
-        out.push_str(".0");
-        out
-    } else {
-        let at = usize::try_from(ints).unwrap_or(0);
-        let (int, frac) = digits.split_at(at);
-        format!("{sign}{int}.{frac}")
-    }
-}
-
-/// Scientific notation for mantissa `mant` with exponent `exp`.
-#[cfg(test)]
-fn scientific(mant: &str, exp: i32) -> String {
-    scientific_with_sign(mant, exp, false)
-}
-
-#[cfg(test)]
-fn scientific_neg(mant: &str, exp: i32) -> String {
-    scientific_with_sign(mant, exp, true)
-}
-
-fn scientific_with_sign(mant: &str, exp: i32, negative: bool) -> String {
-    let sign = if negative { "-" } else { "" };
-    let digits: String = mant.chars().filter(|c| *c != '.').collect();
-    let (first, rest) = digits.split_at(1);
-    let mant = if rest.is_empty() {
-        format!("{first}.0")
-    } else {
-        format!("{first}.{rest}")
-    };
-    format!("{sign}{mant}E{exp}")
-}
-
-/// Java formatting from a full `{:e}` string (keeps its sign).
-#[cfg(test)]
-fn from_scientific(text: &str) -> String {
-    let negative = is_negative(text);
-    let (mant, exp) = split_scientific(text);
-    let exp: i32 = exp.parse().unwrap_or(0);
-    if (-3..7).contains(&exp) {
-        if negative {
-            plain_neg(&mant, exp)
-        } else {
-            plain(&mant, exp)
-        }
-    } else if negative {
-        scientific_neg(&mant, exp)
-    } else {
-        scientific(&mant, exp)
-    }
 }
 
 #[cfg(test)]
@@ -505,7 +349,7 @@ mod tests {
             ("-1e-3", "-0.001"),
             ("-1e7", "-1.0E7"),
         ] {
-            assert_eq!(from_scientific(e), want, "{e}");
+            assert_eq!(double(e.parse().unwrap()), want, "{e}");
         }
     }
 }
