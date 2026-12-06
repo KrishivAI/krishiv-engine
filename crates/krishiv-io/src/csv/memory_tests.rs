@@ -310,3 +310,69 @@ fn a_comment_line_reserves_no_token_slots() {
     assert_eq!(schema.fields().len(), 2);
     assert_eq!(query.reserved(), 0, "everything is released");
 }
+
+/// What tokenizing `line` holds beside its bytes: the decoded copy (none
+/// for valid UTF-8), the token vector and each token's buffer.
+fn held(copy: usize, tokens: &[super::tokenizer::Token], slots: usize) -> usize {
+    let text: usize = tokens.iter().flatten().map(String::capacity).sum();
+    copy + text + slots * size_of::<super::tokenizer::Token>()
+}
+
+/// A line's reservation covers what its tokens hold: a quoted value built a
+/// character at a time sits in a buffer grown by doubling, and malformed
+/// UTF-8 is decoded as Java does (an encoded surrogate is one U+FFFD).
+#[test]
+fn a_line_reserves_the_buffers_its_tokens_grow() {
+    let field = (1 << 20) + 1;
+    let lines: Vec<Vec<u8>> = vec![
+        format!("\"{}\",1", "x".repeat(field)).into_bytes(),
+        format!("\"{}\",1", "a\"\"".repeat(field / 3)).into_bytes(),
+        [
+            &b"\""[..],
+            &b"\xed\xa0\x80".repeat(field / 3),
+            b"\",",
+            &b"\xed\xa0\x80".repeat(field / 3),
+        ]
+        .concat(),
+    ];
+    let o =
+        super::options::CsvOptions::new(&options(&serde_json::json!({})), false).expect("options");
+    let tok = super::tokenizer::Tokenizer::new(o.syntax.clone());
+    for bytes in lines {
+        let copied = std::str::from_utf8(&bytes).is_err();
+        let line = o.charset.decode(&bytes).into_owned();
+        let mut tokens = Vec::with_capacity(2);
+        tok.record(&line, 0, &mut tokens).expect("record");
+        let held = held(
+            if copied { line.capacity() } else { 0 },
+            &tokens,
+            tokens.capacity(),
+        );
+        let reserved = super::decode::line_built(&o, &bytes, 2);
+        assert!(held <= reserved, "{held} held, {reserved} reserved");
+    }
+}
+
+/// Inference keeps its token vector from line to line: a long line after a
+/// wide one is reserved with the slots the vector kept.
+#[test]
+fn a_sampled_line_reserves_the_slots_kept_from_earlier_lines() {
+    let wide = ",".repeat(1 << 16).into_bytes();
+    let long = format!("\"{}\"", "x".repeat(1 << 20)).into_bytes();
+    let o = super::options::CsvOptions::new(
+        &options(&serde_json::json!({"maxColumns": "100000"})),
+        false,
+    )
+    .expect("options");
+    let tok = super::tokenizer::Tokenizer::new(o.syntax.clone());
+    let mut tokens = Vec::new();
+    let mut room = 0;
+    for bytes in [wide, long] {
+        room = room.max(bytes.len() + super::infer::sampled_built(&o, &bytes, tokens.capacity()));
+        let line = o.charset.decode(&bytes).into_owned();
+        tokens.clear();
+        tok.record(&line, 0, &mut tokens).expect("record");
+        let held = bytes.len() + held(line.capacity(), &tokens, tokens.capacity());
+        assert!(held <= room, "{held} held, {room} reserved");
+    }
+}

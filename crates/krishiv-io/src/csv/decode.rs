@@ -477,27 +477,40 @@ fn bare_built(o: &CsvOptions, bytes: &[u8]) -> usize {
 }
 
 /// What a line's bytes are built into: its text (none when [`line_text`]
-/// takes UTF-8 bytes without a copy) and its tokens (at most the text,
-/// beside their slots: `columns` of them, or twice [`token_slots`] when the
-/// line has more fields and the vector grows).
-fn line_built(o: &CsvOptions, bytes: &[u8], columns: usize) -> usize {
+/// takes UTF-8 bytes without a copy) and its tokens: their text (see
+/// [`token_text`]) beside their slots, `columns` of them, or twice
+/// [`token_slots`] when the line has more fields and the vector grows. A
+/// comment or blank line is not tokenized.
+pub(super) fn line_built(o: &CsvOptions, bytes: &[u8], columns: usize) -> usize {
     // A valid UTF-8 line is checked once here and is its own text.
-    let text = if o.charset == Charset::Utf8 && std::str::from_utf8(bytes).is_ok() {
-        bytes.len()
+    let (copy, text) = if o.charset == Charset::Utf8 && std::str::from_utf8(bytes).is_ok() {
+        (0, bytes.len())
     } else {
-        o.charset.decoded_len(bytes).saturating_mul(2)
+        let text = o.charset.decoded_len(bytes);
+        (text, text)
     };
-    let slots = if comment_or_blank(o, bytes) {
-        0
+    let (text, tokens) = if comment_or_blank(o, bytes) {
+        (0, 0)
     } else {
-        token_slots(o, bytes)
+        (text, token_slots(o, bytes))
     };
-    let slots = if slots > columns {
-        slots.saturating_mul(2)
+    let slots = if tokens > columns {
+        tokens.saturating_mul(2)
     } else {
         columns
     };
-    text.saturating_add(slots.saturating_mul(size_of::<Token>()))
+    copy.saturating_add(token_text(text, tokens))
+        .saturating_add(slots.saturating_mul(size_of::<Token>()))
+}
+
+/// The most the text of a line's tokens holds, for a line of `text` bytes
+/// split into at most `tokens` of them: a value built one character at a
+/// time (a quoted value, or a walked one) is in a buffer that grows by
+/// doubling, so under twice its length, and at least `String`'s smallest
+/// buffer of 8 bytes.
+pub(super) fn token_text(text: usize, tokens: usize) -> usize {
+    text.saturating_mul(2)
+        .saturating_add(tokens.saturating_mul(8))
 }
 
 /// The most tokens the tokenizer pushes for a line: one more than its
@@ -523,9 +536,11 @@ fn line_text(charset: Charset, bytes: Vec<u8>, first: bool) -> String {
         return charset.decode(&bytes[BOM.len()..]).into_owned();
     }
     if charset == Charset::Utf8 {
+        // Malformed bytes are replaced as Java's decoder does (an encoded
+        // surrogate is one U+FFFD, not one per byte).
         return match String::from_utf8(bytes) {
             Ok(s) => s,
-            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            Err(e) => charset.decode(e.as_bytes()).into_owned(),
         };
     }
     charset.decode(&bytes).into_owned()
