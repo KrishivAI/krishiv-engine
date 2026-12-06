@@ -790,19 +790,130 @@ fn a_wide_entry_is_charged_what_it_holds() {
     );
 }
 
-/// A call dropped after a manifest is written deletes it; nothing is committed.
-#[test]
-fn a_dropped_call_deletes_the_manifests_it_wrote() {
-    use std::future::Future;
-    use std::task::{Context, Poll, Wake, Waker};
-    use std::time::Duration;
-    struct Flag(AtomicBool);
-    impl Wake for Flag {
-        fn wake(self: Arc<Self>) {
-            self.0.store(true, Ordering::SeqCst);
+/// The local file system whose `.avro` puts, once armed, wait for a permit of the gate; the
+/// path of each put left waiting is recorded.
+#[derive(Debug)]
+struct GatedManifests {
+    inner: object_store::local::LocalFileSystem,
+    armed: AtomicBool,
+    gate: tokio::sync::Semaphore,
+    waiting: Mutex<Vec<String>>,
+    blocked: tokio::sync::Notify,
+}
+
+impl GatedManifests {
+    async fn pass(&self, location: &object_store::path::Path) {
+        if !self.armed.load(Ordering::SeqCst) || location.extension() != Some("avro") {
+            return;
+        }
+        if let Ok(p) = self.gate.try_acquire() {
+            p.forget();
+            return;
+        }
+        self.waiting.lock().unwrap().push(location.to_string());
+        self.blocked.notify_one();
+        if let Ok(p) = self.gate.acquire().await {
+            p.forget();
         }
     }
-    let env = env();
+}
+
+impl std::fmt::Display for GatedManifests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GatedManifests")
+    }
+}
+
+#[async_trait]
+impl object_store::ObjectStore for GatedManifests {
+    async fn put_opts(
+        &self,
+        location: &object_store::path::Path,
+        payload: object_store::PutPayload,
+        opts: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        self.pass(location).await;
+        self.inner.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &object_store::path::Path,
+        opts: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        self.pass(location).await;
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(
+        &self,
+        location: &object_store::path::Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        self.inner.get_opts(location, options).await
+    }
+
+    async fn get_ranges(
+        &self,
+        location: &object_store::path::Path,
+        ranges: &[std::ops::Range<u64>],
+    ) -> object_store::Result<Vec<bytes::Bytes>> {
+        self.inner.get_ranges(location, ranges).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: futures::stream::BoxStream<
+            'static,
+            object_store::Result<object_store::path::Path>,
+        >,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::path::Path>> {
+        self.inner.delete_stream(locations)
+    }
+
+    fn list(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> object_store::Result<object_store::ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &object_store::path::Path,
+        to: &object_store::path::Path,
+        options: object_store::CopyOptions,
+    ) -> object_store::Result<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
+/// A call dropped after a manifest is written deletes it; nothing is committed.
+///
+/// The store lets the rewrite's first manifest through and holds every later `.avro` put, so
+/// the call is dropped while it waits on its second manifest: before the commit loop, whatever
+/// the scheduling (polling until a manifest appeared let one poll run on into the commit, whose
+/// files the loop then owns: flake on #1128, #1135, #1167, #1168 and nightly 47669781974).
+#[test]
+fn a_dropped_call_deletes_the_manifests_it_wrote() {
+    let store = Arc::new(GatedManifests {
+        inner: object_store::local::LocalFileSystem::new(),
+        armed: AtomicBool::new(false),
+        gate: tokio::sync::Semaphore::new(1),
+        waiting: Mutex::new(Vec::new()),
+        blocked: tokio::sync::Notify::new(),
+    });
+    let env = super::provider_tests::env_on(
+        Arc::clone(&store) as Arc<dyn object_store::ObjectStore>,
+        krishiv_io::IoConfig::default(),
+    );
     let catalog = appended(
         &env,
         2,
@@ -815,43 +926,25 @@ fn a_dropped_call_deletes_the_manifests_it_wrote() {
     let io = env.reg.file_io();
     let clock = clock();
     let args = RewriteManifestsArgs::default();
+    store.armed.store(true, Ordering::SeqCst);
     env.rt.block_on(async {
-        let mut call = Box::pin(rewrite_manifests(&*catalog, &io, &clock, MAX, &args, None));
-        // One poll, then a wait for the wake-up of the I/O it started, then a look at the store
-        // before the next poll: the call advances one request at a time, so the first manifest is
-        // seen settled before the next write or the commit starts. (Polling on a timer instead
-        // lets an I/O finish between the look and the poll, and that poll runs on to the commit.)
-        let woken = Arc::new(Flag(AtomicBool::new(false)));
-        let waker = Waker::from(Arc::clone(&woken));
-        loop {
-            woken.0.store(false, Ordering::SeqCst);
-            let mut cx = Context::from_waker(&waker);
-            assert!(
-                matches!(call.as_mut().poll(&mut cx), Poll::Pending),
-                "the rewrite finished before it was dropped"
-            );
-            for _ in 0..12_000 {
-                if woken.0.load(Ordering::SeqCst) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            assert!(
-                woken.0.load(Ordering::SeqCst),
-                "the rewrite was never woken"
-            );
-            if avro_files(&catalog.metadata()) > before {
-                break;
-            }
+        let call = rewrite_manifests(&*catalog, &io, &clock, MAX, &args, None);
+        tokio::select! {
+            r = call => panic!("the rewrite finished before it was dropped: {r:?}"),
+            () = store.blocked.notified() => {}
         }
-        drop(call);
+        // `call` is dropped here, waiting on its second manifest.
         for _ in 0..500 {
             if avro_files(&catalog.metadata()) == before {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     });
+    let waiting = store.waiting.lock().unwrap().clone();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert!(waiting[0].ends_with("-m1.avro"), "{waiting:?}");
+    store.armed.store(false, Ordering::SeqCst);
     assert_eq!(avro_files(&catalog.metadata()), before);
     assert_eq!(catalog.metadata().snapshots().count(), snapshots);
     assert_eq!(read_back(&env, &catalog), expected(0..80));
