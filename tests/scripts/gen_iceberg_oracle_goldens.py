@@ -234,9 +234,10 @@ def metadata_tables(spark, out: str) -> None:
 
 
 def write(out: str, name: str, obj: object) -> None:
+    # Metadata tables hold absolute file paths; make the goldens machine-independent.
+    text = json.dumps(obj, indent=2, sort_keys=True).replace(os.path.join(out, "wh"), "<warehouse>")
     with open(os.path.join(out, name), "w") as f:
-        json.dump(obj, f, indent=2, sort_keys=True)
-        f.write("\n")
+        f.write(text + "\n")
 
 
 def main() -> None:
@@ -246,7 +247,7 @@ def main() -> None:
         .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
         .config("spark.sql.catalog.o", "org.apache.iceberg.spark.SparkCatalog")
         .config("spark.sql.catalog.o.type", "hadoop")
-        .config("spark.sql.catalog.o.warehouse", os.path.join(out, "wh"))
+        .config("spark.sql.catalog.o.warehouse", "file:" + os.path.join(out, "wh"))  # v4 needs a scheme-qualified location
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate()
     )
