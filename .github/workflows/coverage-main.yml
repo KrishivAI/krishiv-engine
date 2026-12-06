@@ -5,7 +5,7 @@ name: Coverage (main)
 # requests are compared against. It is its own workflow, not a nightly.yml job, because the
 # nightly's time-of-day guard skipped it whenever GitHub started the scheduled run late, which
 # was nearly every night, so Codecov had no main data. One hosted runner, so it is not guarded.
-# Run it by hand (workflow_dispatch) when main needs a baseline at once.
+# Run it by hand (workflow_dispatch on main) when main needs a baseline at once.
 on:
   schedule:
     - cron: "47 20 * * *"
@@ -28,8 +28,10 @@ jobs:
   # P2-T105: full line + branch coverage (branch needs nightly rustc). P2-T105b: the per-crate
   # floors of `tests/coverage-floors.json` and the fall of the total against the previous
   # run's `summary.json` fail the job; the report itself stays an artifact.
+  # main only: the baseline lookup below takes the newest coverage-report artifact of any branch,
+  # so a dispatch on another branch would replace main's baseline.
   coverage:
-    if: github.repository == 'KrishivAI/krishiv-engine'
+    if: github.repository == 'KrishivAI/krishiv-engine' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:

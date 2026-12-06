@@ -514,15 +514,59 @@ fn is_test_gate(path: &str) -> bool {
         .any(|gate| path == *gate || (gate.ends_with('/') && path.starts_with(gate)))
 }
 
+/// Coverage-neutral directories that Rust tests read as input, with the package whose tests read
+/// them (`None`: tests of many packages, so the whole workspace). Coverage ignores them (they add
+/// no executable line) but a test run must not: a broken TPC-H query fails
+/// `krishiv-exec`'s `yield_discipline` and the planner tests, and `krishiv-cli`'s `check_compat`
+/// scans the bench harness.
+const SHARED_TEST_INPUTS: &[(&str, Option<&str>)] = &[
+    ("bench/queries/", None),
+    ("bench/src/", Some("krishiv-cli")),
+];
+
 /// Decides the *test run* scope of a pull request (`ci.yml` `changes.scope`): [`coverage_scope`],
 /// except that a path that can affect every crate makes it the whole workspace even beside a
 /// crate's own change. Such a path is one `precheck` calls workspace-wide (the root manifest and
 /// lock file, toolchain and lint configuration, `.cargo/`, `proto/`), a gate file, or any path
 /// that is neither coverage-neutral nor inside a package directory (`.config/nextest.toml`,
-/// `tests/` goldens, `fuzz/`, `ui/`). A pull request with only coverage-neutral paths is
+/// `tests/` goldens, `fuzz/`, `ui/`). A [`SHARED_TEST_INPUTS`] path adds the package whose tests
+/// read it, or the whole workspace. A pull request with only coverage-neutral paths is
 /// [`CoverageScope::None`].
 #[must_use]
 pub fn test_scope(paths: &[String], pkgs: &[crate::precheck::Pkg]) -> CoverageScope {
+    let mut readers = std::collections::BTreeSet::new();
+    for path in paths.iter().map(|p| p.trim()) {
+        for (dir, reader) in SHARED_TEST_INPUTS {
+            if path.starts_with(dir) {
+                match reader {
+                    None => return CoverageScope::Workspace,
+                    Some(pkg) => {
+                        readers.insert(*pkg);
+                    }
+                }
+            }
+        }
+    }
+    // A reader the workspace does not have (a test fixture's smaller workspace) adds nothing.
+    readers.retain(|name| pkgs.iter().any(|pkg| pkg.name == *name));
+    let scope = test_scope_of_packages(paths, pkgs);
+    if readers.is_empty() {
+        return scope;
+    }
+    match scope {
+        CoverageScope::Workspace => CoverageScope::Workspace,
+        CoverageScope::None => {
+            CoverageScope::Packages(crate::precheck::dependents_closure(&readers, pkgs))
+        }
+        CoverageScope::Packages(names) => {
+            readers.extend(names.iter().map(String::as_str));
+            CoverageScope::Packages(crate::precheck::dependents_closure(&readers, pkgs))
+        }
+    }
+}
+
+/// [`test_scope`] before its shared test inputs: the packages the paths touch, or the workspace.
+fn test_scope_of_packages(paths: &[String], pkgs: &[crate::precheck::Pkg]) -> CoverageScope {
     let owned = |path: &str| {
         pkgs.iter().any(|pkg| {
             !pkg.dir.is_empty()
@@ -1522,6 +1566,49 @@ mod tests {
                 "{p}"
             );
         }
+    }
+
+    #[test]
+    fn shared_test_inputs_stay_in_the_test_scope() {
+        let mut ws = workspace();
+        ws.push(pkg(
+            "krishiv-cli",
+            "crates/krishiv-cli",
+            &["krishiv-session"],
+        ));
+        // A query file is read by the tests of many packages: the whole workspace, even beside a
+        // crate's own change.
+        assert_eq!(
+            super::test_scope(
+                &paths(&["bench/queries/tpch/q01.sql", "crates/krishiv-ui/src/a.rs"]),
+                &ws
+            ),
+            super::CoverageScope::Workspace
+        );
+        // The bench harness is read by krishiv-cli's check_compat.
+        assert_eq!(
+            super::test_scope(&paths(&["bench/src/krishiv_bench/run.py"]), &ws),
+            super::CoverageScope::Packages(vec!["krishiv-cli".to_owned()])
+        );
+        assert_eq!(
+            super::test_scope(
+                &paths(&[
+                    "bench/src/krishiv_bench/run.py",
+                    "crates/krishiv-ui/src/a.rs"
+                ]),
+                &ws
+            ),
+            super::CoverageScope::Packages(vec!["krishiv-cli".to_owned(), "krishiv-ui".to_owned()])
+        );
+        // Other bench paths and coverage itself are unchanged.
+        assert_eq!(
+            super::test_scope(&paths(&["bench/README.md", "bench/baselines/x.json"]), &ws),
+            super::CoverageScope::None
+        );
+        assert_eq!(
+            super::coverage_scope(&paths(&["bench/queries/tpch/q01.sql"]), &ws),
+            super::CoverageScope::None
+        );
     }
 
     #[test]
