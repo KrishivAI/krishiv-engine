@@ -14,7 +14,7 @@ use crate::ast::{
     Truth, UnaryOp, VariantPath, VariantPathPart, VariantPathPartKind, WindowFrame, WindowRef,
     WindowSpec,
 };
-use crate::keywords::{CLAUSE_WORD, PRIMARY_WORD, RESERVED_WORD};
+use crate::keywords::{PRIMARY_WORD, RESERVED_WORD};
 use crate::lexer::{Sym, TokenKind, unescape_string};
 
 /// Binding powers, loosest first; prefix `NOT` and unary operators bind as
@@ -195,6 +195,7 @@ impl Parser<'_> {
                 }
             }
             if !predicated && min_bp <= PREDICATE && self.predicate_follows() {
+                self.alias_candidate_here();
                 self.reduce(&mut operands, &mut ops, VALUE)?;
                 let (e, height) = operands.pop().ok_or(Fail::Syntax)?;
                 operands.push(self.predicate(e, height)?);
@@ -208,6 +209,7 @@ impl Parser<'_> {
                         bp
                     };
                     self.reduce(&mut operands, &mut ops, floor)?;
+                    self.alias_candidate_here();
                     self.bump();
                     ops.push(Op::Binary(op, bp));
                 }
@@ -387,6 +389,9 @@ impl Parser<'_> {
     }
 
     fn predicate_follows(&self) -> bool {
+        if self.forced_alias() {
+            return false;
+        }
         let negated = self.kw_at(0, "NOT") || self.sym_at(0, Sym::Bang);
         self.any_kw_at(
             usize::from(negated),
@@ -624,6 +629,9 @@ impl Parser<'_> {
 
     fn infix_op(&self) -> Option<(BinaryOp, u8)> {
         use BinaryOp as B;
+        if self.forced_alias() {
+            return None;
+        }
         Some(match self.kind(0)? {
             TokenKind::Sym(s) => match s {
                 Sym::Eq => (B::Eq, VALUE),
@@ -775,21 +783,7 @@ impl Parser<'_> {
     /// the clause reading then finishes when an optional alias and the item's end (or a
     /// clause) follow the name. Spark 3.5 has no `collateClause`: there `COLLATE` is a word.
     pub(super) fn collate_clause_at(&self, n: usize) -> bool {
-        const TAIL: &[&str] = &[
-            "FROM",
-            "WHERE",
-            "GROUP",
-            "HAVING",
-            "ORDER",
-            "UNION",
-            "EXCEPT",
-            "INTERSECT",
-        ];
-        let tail_at = |n: usize| {
-            self.item_end_at(n)
-                || self.any_kw_at(n, TAIL)
-                || (self.kind(n) == Some(TokenKind::Word) && self.class(n) & CLAUSE_WORD != 0)
-        };
+        let tail_at = |n: usize| self.clause_tail_at(n);
         if self.opts.spark_3_5_grammar || !self.kw_at(n, "COLLATE") || self.item_end_at(n + 1) {
             return false;
         }

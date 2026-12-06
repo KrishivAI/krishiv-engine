@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Generate the bare-alias keyword fixture (`tests/fixtures/spark-4.2.0/bare-alias-keywords.json`).
+
+Unless keywords are enforced, Spark reads any keyword as an alias without `AS` where its keyword
+reading cannot go on (`SELECT 1 case FROM t` names the column `case`). For every Spark keyword
+(`sql_keywords()`) and every context below, a REAL Spark run records the output column names of the
+query, or `ERR <condition>` when it fails, with `spark.sql.ansi.enabled` on and off. The two modes
+must agree (ANSI mode changes the parser only together with `spark.sql.ansi.enforceReservedKeywords`);
+the generator stops otherwise.
+
+Usage (from repo root, a venv with `pyspark==4.2.0` and Java 17 or 21):
+
+    python3 tests/scripts/gen_bare_alias_keywords.py
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from pyspark.sql import SparkSession
+
+FORMAT_VERSION = 1
+GENERATOR = "tests/scripts/gen_bare_alias_keywords.py"
+OUT = Path("tests/fixtures/spark-4.2.0/bare-alias-keywords.json")
+
+# `{k}` is the keyword under test (lower case). `s_*`: a select item's alias; `r_*`: a relation's.
+CONTEXTS = {
+    "s_end": "SELECT 1 {k}",
+    "s_comma": "SELECT 1 {k}, 2",
+    "s_from": "SELECT 1 {k} FROM VALUES (1) AS t(a)",
+    "s_from_where": "SELECT 1 {k} FROM VALUES (1) AS t(a) WHERE true",
+    "s_where": "SELECT 1 {k} WHERE true",
+    "s_group": "SELECT 1 {k} GROUP BY 1",
+    "s_order": "SELECT 1 {k} ORDER BY 1",
+    "s_limit": "SELECT 1 {k} LIMIT 1",
+    "s_union": "SELECT 1 {k} UNION SELECT 2",
+    "r_end": "SELECT * FROM (SELECT 1 a) {k}",
+    "r_where": "SELECT * FROM (SELECT 1 a) {k} WHERE true",
+    "r_join": "SELECT * FROM (SELECT 1 a) {k} JOIN (SELECT 2 b) ON true",
+    "r_comma": "SELECT * FROM (SELECT 1 a) {k}, (SELECT 2 b)",
+    "r_group": "SELECT count(*) FROM (SELECT 1 a) {k} GROUP BY a",
+    "r_order": "SELECT * FROM (SELECT 1 a) {k} ORDER BY a",
+    "r_limit": "SELECT * FROM (SELECT 1 a) {k} LIMIT 1",
+    "r_union": "SELECT * FROM (SELECT 1 a) {k} UNION SELECT 2",
+    "r_table": "SELECT * FROM range(1) {k}",
+    "r_table_where": "SELECT * FROM range(1) {k} WHERE true",
+}
+
+
+def outcome(spark: SparkSession, sql: str) -> str:
+    """The query's output column names, or `ERR <condition>`."""
+    try:
+        df = spark.sql(sql)
+        df.collect()
+        return "cols=" + ",".join(df.columns)
+    except Exception as e:  # every failure is recorded by its condition
+        cond = getattr(e, "getCondition", lambda: None)()
+        if cond is None:
+            # A Py4J error carries the condition only in its text: `[CONDITION] message`.
+            found = re.search(r"\[([A-Z][A-Z0-9_.]*)\]", str(e))
+            cond = found.group(1) if found else type(e).__name__
+        return "ERR " + cond
+
+
+def main() -> None:
+    spark = SparkSession.builder.master("local[1]").config("spark.ui.enabled", "false").getOrCreate()
+    spark.sparkContext.setLogLevel("OFF")
+    keywords = [r[0] for r in spark.sql("SELECT keyword FROM sql_keywords() ORDER BY keyword").collect()]
+    results: dict[str, dict[str, str]] = {c: {} for c in CONTEXTS}
+    for ansi in ("true", "false"):
+        spark.conf.set("spark.sql.ansi.enabled", ansi)
+        for kw in keywords:
+            for ctx, template in CONTEXTS.items():
+                got = outcome(spark, template.format(k=kw.lower()))
+                seen = results[ctx].setdefault(kw, got)
+                if seen != got:
+                    raise SystemExit(f"ANSI on and off differ: {ctx} {kw}: {seen} vs {got}")
+    doc = {
+        "format_version": FORMAT_VERSION,
+        "generator": GENERATOR,
+        "spark_version": spark.version,
+        "contexts": CONTEXTS,
+        "results": results,
+    }
+    OUT.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    print(f"{OUT}: {len(keywords)} keywords x {len(CONTEXTS)} contexts")
+
+
+if __name__ == "__main__":
+    main()

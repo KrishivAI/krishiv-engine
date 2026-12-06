@@ -197,6 +197,15 @@ pub(crate) struct Parser<'s> {
     cast_types: Vec<usize>,
     /// A complex type keyword after `::` to read as a bare type.
     force_bare: Option<usize>,
+    /// The keywords read as something else where an alias without `AS` could stand (a clause,
+    /// an operator), by token, for [`run`]'s alias retries.
+    alias_candidates: Vec<usize>,
+    /// The keywords of [`Self::alias_candidates`] followed by a clause word (`SELECT 1 from
+    /// WHERE true`): both readings may parse there, and ANTLR then takes the alias, so [`run`]
+    /// retries them as aliases even after a parse that succeeds.
+    alias_first: Vec<usize>,
+    /// A keyword to read as an alias without `AS` (a retry of [`run`]).
+    force_alias: Option<usize>,
     /// Reading the bodies of a multi-table insert: `INSERT INTO|OVERWRITE`
     /// starts the next clause, never an implicit alias.
     insert_bodies: bool,
@@ -586,6 +595,9 @@ fn run<R: TopRule>(src: &str, toks: Vec<Token>, opts: ParserOptions) -> Result<R
     let mut p = Parser::new(src, toks, opts, None);
     let failed = match R::parse(&mut p) {
         Ok(out) => {
+            if let Some(retried) = alias_first_retry::<R>(src, &p, opts) {
+                return retried;
+            }
             let deep = p.peak > INLINE_NESTING;
             return p
                 .finish(out)
@@ -613,7 +625,60 @@ fn run<R: TopRule>(src: &str, toks: Vec<Token>, opts: ParserOptions) -> Result<R
             Err(_) => {}
         }
     }
+    // ANTLR reads a keyword as an alias without `AS` where its other reading (a clause, an
+    // operator) fails later on: `FROM t where LIMIT 1`, `SELECT 1 and FROM t` (Spark 4.2.0 run,
+    // `tests/fixtures/spark-4.2.0/bare-alias-keywords.json`). The first error stays the one
+    // reported.
+    for keyword in alias_retries(&p.alias_candidates, p.far) {
+        let mut retry = Parser::new(src, p.toks.clone(), opts, None);
+        retry.force_alias = Some(keyword);
+        if let Ok(out) = R::parse(&mut retry) {
+            let deep = retry.peak > INLINE_NESTING;
+            return retry
+                .finish(out)
+                .and_then(|out| checked::<R>(out, src, opts, deep));
+        }
+    }
     Err(failed.into())
+}
+
+/// After a parse `p` that succeeded: the first parse with one of its [`Parser::alias_first`]
+/// keywords read as an alias that succeeds too (ANTLR takes the alias when both readings parse:
+/// `SELECT 1 from WHERE true` names the column `from`), finished and checked.
+fn alias_first_retry<R: TopRule>(
+    src: &str,
+    p: &Parser<'_>,
+    opts: ParserOptions,
+) -> Option<Result<R::Out, Failed>> {
+    let mut keywords = p.alias_first.clone();
+    keywords.sort_unstable();
+    keywords.dedup();
+    keywords.truncate(MAX_ALIAS_RETRIES);
+    keywords.into_iter().find_map(|keyword| {
+        let mut retry = Parser::new(src, p.toks.clone(), opts, None);
+        retry.force_alias = Some(keyword);
+        let out = R::parse(&mut retry).ok()?;
+        let deep = retry.peak > INLINE_NESTING;
+        Some(
+            retry
+                .finish(out)
+                .and_then(|out| checked::<R>(out, src, opts, deep)),
+        )
+    })
+}
+
+/// The most keywords [`run`] retries as aliases.
+const MAX_ALIAS_RETRIES: usize = 8;
+
+/// The keywords worth an alias retry after a parse that read up to token `far` failed, nearest
+/// the failure first: forcing one changes the parse only from that token on, so the failure
+/// most likely sits right behind it (or on it). A keyword after `far` cannot have shaped it.
+pub(crate) fn alias_retries(candidates: &[usize], far: usize) -> Vec<usize> {
+    let mut keywords: Vec<usize> = candidates.iter().copied().filter(|&k| k <= far).collect();
+    keywords.sort_unstable_by(|a, b| b.cmp(a));
+    keywords.dedup();
+    keywords.truncate(MAX_ALIAS_RETRIES);
+    keywords
 }
 
 #[cfg(test)]
@@ -836,6 +901,9 @@ impl<'s> Parser<'s> {
             deferred: None,
             cast_types: vec![],
             force_bare,
+            alias_candidates: vec![],
+            alias_first: vec![],
+            force_alias: None,
             insert_bodies: false,
             current_like_alias: None,
             asof_right: false,
@@ -1324,6 +1392,54 @@ impl<'s> Parser<'s> {
     /// ANTLR reads it); `strict` admits the strict-non-reserved words
     /// (`UNION`, `JOIN`, ...), which only a column alias may be.
     fn implicit_alias(&mut self, strict: bool) -> PR<Option<Ident>> {
+        let word = self.kind(0) == Some(TokenKind::Word) && !self.opts.enforce_reserved_keywords;
+        let allowed = strict || self.class(0) & STRICT_WORD == 0;
+        if word && allowed && self.force_alias == Some(self.pos) {
+            return self.ident_with(true).map(Some);
+        }
+        let alias = self.implicit_alias_unforced(strict)?;
+        if alias.is_none() && word && allowed {
+            self.alias_candidates.push(self.pos);
+            if self.clause_tail_at(1) {
+                self.alias_first.push(self.pos);
+            }
+        }
+        Ok(alias)
+    }
+
+    /// Whether [`run`]'s retry reads the keyword here as an alias without `AS`.
+    pub(super) fn forced_alias(&self) -> bool {
+        self.force_alias == Some(self.pos)
+    }
+
+    /// Records the keyword here, read as something else (an operator, `AS`, `TABLESAMPLE`), as
+    /// one an alias retry of [`run`] may read as an alias instead.
+    pub(super) fn alias_candidate_here(&mut self) {
+        if self.kind(0) == Some(TokenKind::Word) {
+            self.alias_candidates.push(self.pos);
+        }
+    }
+
+    /// Whether token `n` may follow a select item or a relation and starts no expression: the
+    /// end of the item, or a word that starts a clause.
+    pub(super) fn clause_tail_at(&self, n: usize) -> bool {
+        const TAIL: &[&str] = &[
+            "FROM",
+            "WHERE",
+            "GROUP",
+            "HAVING",
+            "ORDER",
+            "UNION",
+            "EXCEPT",
+            "INTERSECT",
+        ];
+        self.item_end_at(n)
+            || self.any_kw_at(n, TAIL)
+            || (self.kind(n) == Some(TokenKind::Word) && self.class(n) & CLAUSE_WORD != 0)
+    }
+
+    /// [`Self::implicit_alias`] without a forced keyword.
+    fn implicit_alias_unforced(&mut self, strict: bool) -> PR<Option<Ident>> {
         if let Some(done) = self.script_alias(strict)? {
             return Ok(done);
         }
@@ -1438,12 +1554,19 @@ impl<'s> Parser<'s> {
     /// `[AS] name`.
     fn opt_alias_name(&mut self) -> PR<Option<Ident>> {
         let strict_next = self.kind(1) == Some(TokenKind::Word) && self.class(1) & STRICT_WORD != 0;
-        if self.kw_at(0, "AS") && strict_next && !self.opts.enforce_reserved_keywords {
+        if self.kw_at(0, "AS") && !self.forced_alias() {
+            self.alias_candidate_here();
+        }
+        if self.kw_at(0, "AS")
+            && strict_next
+            && !self.opts.enforce_reserved_keywords
+            && !self.forced_alias()
+        {
             // `t AS union`: a strict-non-reserved word is no table alias
             // (`strictIdentifier`), so ANTLR reads `AS` as the alias.
             return self.ident_with(true).map(Some);
         }
-        if !self.item_end_at(1) && self.eat_kw("AS") {
+        if !self.item_end_at(1) && !self.forced_alias() && self.eat_kw("AS") {
             return self.any_ident().map(Some);
         }
         self.implicit_alias(false)
