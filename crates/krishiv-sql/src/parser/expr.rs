@@ -221,6 +221,27 @@ impl Parser<'_> {
         operands.pop().map(|(e, _)| e).ok_or(Fail::Syntax)
     }
 
+    /// A top-level predicate, `NOT`, `AND`, `OR` or `EXISTS`: a `booleanExpression`, which the
+    /// `valueExpression` of Spark 3.5's `percentile` rule does not take (a parenthesised one is
+    /// a primary expression and is fine).
+    fn boolean_form(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Not(_)
+            | ExprKind::IsNull { .. }
+            | ExprKind::IsTruth { .. }
+            | ExprKind::IsDistinctFrom { .. }
+            | ExprKind::Between { .. }
+            | ExprKind::InList { .. }
+            | ExprKind::InSubquery { .. }
+            | ExprKind::Like { .. }
+            | ExprKind::LikeQuantified { .. }
+            | ExprKind::RLike { .. }
+            | ExprKind::Exists(_) => true,
+            ExprKind::Binary(_, op, _) => matches!(op, BinaryOp::And | BinaryOp::Or),
+            _ => false,
+        }
+    }
+
     /// Whether a `booleanExpression` may start here: in a boolean context
     /// with no value operator pending (`1 + NOT a` is no expression).
     fn boolean_context(min_bp: u8, ops: &[Op]) -> bool {
@@ -1649,7 +1670,7 @@ impl Parser<'_> {
                     .any(|n| name.parts[0].value.eq_ignore_ascii_case(n))
                 && quantifier.is_none()
                 && null_treatment.is_none()
-                && matches!(args.as_slice(), [arg] if arg.name.is_none());
+                && matches!(args.as_slice(), [arg] if arg.name.is_none() && !Self::boolean_form(&arg.expr));
             if self.opts.spark_3_5_grammar && !percentile {
                 return self.fail();
             }

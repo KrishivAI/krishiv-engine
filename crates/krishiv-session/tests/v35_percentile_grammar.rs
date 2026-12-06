@@ -136,6 +136,19 @@ fn the_forms_outside_the_3_5_rule_fail_to_parse() -> R {
             "SELECT percentile_cont(0.5) IGNORE NULLS WITHIN GROUP (ORDER BY id) FROM range(5)",
             "'('",
         ),
+        // A `valueExpression` argument: a predicate or boolean form is no argument.
+        (
+            "SELECT percentile_cont(id IS NULL) WITHIN GROUP (ORDER BY id) FROM range(5)",
+            "'('",
+        ),
+        (
+            "SELECT percentile_cont(id > 1 AND id < 3) WITHIN GROUP (ORDER BY id) FROM range(5)",
+            "'('",
+        ),
+        (
+            "SELECT percentile_cont(NOT id) WITHIN GROUP (ORDER BY id) FROM range(5)",
+            "'('",
+        ),
         // After the clause `IGNORE` is an alias.
         (
             "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY id) IGNORE NULLS FROM range(5)",
