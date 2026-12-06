@@ -128,6 +128,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Several grouped-aggregate pandas UDFs in one `agg`](../concepts/known-differences.md#several-grouped-aggregate-pandas-udfs-in-one-agg) |
 | [Metric views (`CREATE VIEW .. WITH METRICS LANGUAGE YAML`)](../concepts/known-differences.md#metric-views-create-view--with-metrics-language-yaml) |
 | [Pattern matching over collated strings (`LIKE`, `RLIKE`)](../concepts/known-differences.md#pattern-matching-over-collated-strings-like-rlike) |
+| [Comparing arrays and structs of collated strings](../concepts/known-differences.md#comparing-arrays-and-structs-of-collated-strings) |
 | [`NEAREST BY` joins run as a ranked cross join](../concepts/known-differences.md#nearest-by-joins-run-as-a-ranked-cross-join) |
 | [Malformed records in `from_json` and `from_xml`](../concepts/known-differences.md#malformed-records-in-from_json-and-from_xml) |
 | [A killed write leaves finished files that a Spark reader counts](../concepts/known-differences.md#a-killed-write-leaves-finished-files-that-a-spark-reader-counts) |
