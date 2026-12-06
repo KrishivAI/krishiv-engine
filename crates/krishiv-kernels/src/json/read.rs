@@ -202,8 +202,11 @@ enum Fault {
     /// list element and the top level all treat this as a finished `NULL`;
     /// only `FAILFAST` still fails the row.
     Sealed,
-    /// An unreachable state (a kernel called with a type it does not
-    /// read).
+    /// An error that fails the query whatever the parse mode: an unreachable
+    /// state (a kernel called with a type it does not read), or
+    /// `timeParserPolicy=EXCEPTION`'s upgrade error (`JacksonParser` rethrows
+    /// a `SparkUpgradeException`; only a map value swallows it, see
+    /// [`read_map`]).
     Internal(KrishivError),
 }
 
@@ -220,6 +223,11 @@ impl From<Poison> for Fault {
     fn from(_: Poison) -> Self {
         Self::Poison
     }
+}
+
+/// Whether `e` is `timeParserPolicy=EXCEPTION`'s upgrade error.
+fn is_upgrade(e: &KrishivError) -> bool {
+    e.error_class().name() == "INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER"
 }
 
 /// A conversion failure (maps to [`Fault::Poison`]).
@@ -601,6 +609,13 @@ fn read_map(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Result<(
                 break;
             }
             Err(Fault::Poison) => {
+                values.append_null()?;
+                ok = false;
+                break;
+            }
+            // Spark 3.5.7 and 4.2.1: `from_json` of a `MAP<STRING, DATE>` whose value only the
+            // legacy parser reads is `NULL` under `timeParserPolicy=EXCEPTION`, not an error.
+            Err(Fault::Internal(e)) if is_upgrade(&e) => {
                 values.append_null()?;
                 ok = false;
                 break;
@@ -987,7 +1002,12 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
                     b.append_value(v);
                     Ok(())
                 }
-                None => Err(Poison.into()),
+                None => {
+                    if let Some(check) = &ctx.opts.exception_check {
+                        check.date(&text).map_err(Fault::Internal)?;
+                    }
+                    Err(Poison.into())
+                }
             }
         }
         Scalar::Time(b) => {
@@ -1037,7 +1057,17 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
                     builder.append_value(v);
                     Ok(())
                 }
-                None => Err(Poison.into()),
+                None => {
+                    if let Some(check) = &ctx.opts.exception_check {
+                        let checked = if *ntz {
+                            check.ntz(&text, ctx.zone)
+                        } else {
+                            check.timestamp(&text, ctx.zone)
+                        };
+                        checked.map_err(Fault::Internal)?;
+                    }
+                    Err(Poison.into())
+                }
             }
         }
         Scalar::TimestampNanos {

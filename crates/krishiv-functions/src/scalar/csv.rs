@@ -18,7 +18,7 @@ use krishiv_kernels::csv::{
     FieldKind, FromCsvOptions, ParseMode, Syntax, ToCsvOptions, Unescaped,
     from_csv as kernel_from_csv, struct_to_csv,
 };
-use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
+use krishiv_kernels::datetime_pattern::{DateTimePattern, ExceptionCheck, Purpose};
 use krishiv_kernels::text::{
     option_get_bool, option_to_boolean, spark_string_to_timestamp, spark_string_to_timestamp_ntz,
 };
@@ -501,15 +501,17 @@ fn bind_from_csv(args: &[BindArg], opts: &BindOptions) -> Result<Binding, Krishi
         })
         .collect::<Result<_, _>>()?;
     let mut parsed = Parsed::defaults(opts.legacy_time_parser);
+    let mut pairs = Vec::new();
     if args.len() == 3 {
         // Options are a `MAP<STRING, STRING>` literal (analysis checked the
         // types); anything else was refused during analysis.
         if !matches!(args[2].data_type(), DataType::Map(_, _)) {
             return Err(bad_types("from_csv", args));
         }
-        let pairs = map_pairs(&args[2])?;
+        pairs = map_pairs(&args[2])?;
         parsed.apply(&pairs, "from_csv")?;
     }
+    let exception_check = opts.exception_time_parser.then(|| exception_check(&pairs));
     if opts.legacy_time_parser {
         // `CSVOptions` under LEGACY: Spark's default patterns are explicit.
         parsed
@@ -560,6 +562,7 @@ fn bind_from_csv(args: &[BindArg], opts: &BindOptions) -> Result<Binding, Krishi
         ntz_pattern,
         fallback: parsed.fallback,
         date_fallback,
+        exception_check,
         time_micros_only: opts.kernel.spark_version() < krishiv_kernels::SparkVersion::V4_3,
     };
     // A time-only timestamp (`12:30:00`) is today's, in the session zone.
@@ -588,6 +591,23 @@ fn bind_from_csv(args: &[BindArg], opts: &BindOptions) -> Result<Binding, Krishi
         .map_err(|e| e.error().clone())?;
         Ok(Arc::new(out) as ArrayRef)
     }))
+}
+
+/// The `timeParserPolicy=EXCEPTION` check of a reader's options `pairs` (the last of a name,
+/// case ignored, as [`Parsed::apply`] reads them).
+pub(super) fn exception_check(pairs: &[(String, String)]) -> ExceptionCheck {
+    let named = |key: &str| {
+        pairs
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    };
+    ExceptionCheck::new(
+        named("dateFormat"),
+        named("timestampFormat"),
+        named("timestampNTZFormat"),
+    )
 }
 
 /// Binds `to_csv(struct[, options])`.

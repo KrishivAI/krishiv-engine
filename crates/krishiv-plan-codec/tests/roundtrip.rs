@@ -701,6 +701,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "legacy_time_parser"
             | "binary_output_style"
             | "second_offsets"
+            | "exception_time_parser"
+            | "exception_time_parser_unused"
             | "spark_version"
             | "session_zone_name"
             | "aggregate_filter"

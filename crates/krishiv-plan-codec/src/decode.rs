@@ -338,6 +338,7 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         legacy_java_charsets: env.legacy_java_charsets.unwrap_or(false),
         legacy_coding_error_action: env.legacy_coding_error_action.unwrap_or(false),
         legacy_time_parser: env.legacy_time_parser.unwrap_or(false),
+        exception_time_parser: env.exception_time_parser.unwrap_or(false),
         // Absent: a plan written before the field, whose calls dropped an offset's seconds (or a
         // plan without the calls, where the flag changes nothing and false round-trips).
         no_second_offsets: !env.second_offsets.unwrap_or_else(|| {

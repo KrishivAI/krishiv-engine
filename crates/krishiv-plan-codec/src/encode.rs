@@ -179,6 +179,7 @@ fn env(env: &ExprEnv, formats_offsets: bool) -> Result<pb::ExprEnv> {
         legacy_java_charsets: env.legacy_java_charsets.then_some(true),
         legacy_coding_error_action: env.legacy_coding_error_action.then_some(true),
         legacy_time_parser: env.legacy_time_parser.then_some(true),
+        exception_time_parser: env.exception_time_parser.then_some(true),
         // True only where it matters and is listed as a feature; false always, so a 3.5-profile
         // plan decodes as it was written (absent is true for a plan without the calls).
         second_offsets: if env.no_second_offsets {

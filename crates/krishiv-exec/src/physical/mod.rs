@@ -349,6 +349,11 @@ pub struct ExprEnv {
     /// functions use the `SimpleDateFormat` parser. A plan that sets it
     /// needs the `legacy_time_parser` codec feature.
     pub legacy_time_parser: bool,
+    /// `spark.sql.legacy.timeParserPolicy = EXCEPTION`: `from_json`, `from_csv` and `from_xml`
+    /// raise `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` on a datetime
+    /// text only the legacy parser reads. A plan calling one of them under it needs the
+    /// `exception_time_parser` codec feature.
+    pub exception_time_parser: bool,
     /// `spark.sql.files.supportSecondOffsetFormat = false` (`krishiv.io.text.secondOffsets`, off
     /// under the 3.5 profile): the default `timestampFormat` of `to_json`, `to_csv` and `to_xml`
     /// drops the seconds of a zone offset. A plan that leaves it off and calls one of them needs
@@ -1205,6 +1210,7 @@ plan_data!(struct ExprEnv {
     legacy_java_charsets,
     legacy_coding_error_action,
     legacy_time_parser,
+    exception_time_parser,
     no_second_offsets,
     binary_output_style,
     spark_version

@@ -47,6 +47,7 @@ pub(crate) fn env() -> ExprEnv {
         legacy_java_charsets: false,
         legacy_coding_error_action: false,
         legacy_time_parser: false,
+        exception_time_parser: false,
         no_second_offsets: false,
         binary_output_style: None,
         spark_version: None,
@@ -2880,6 +2881,20 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
     out.push(("binary_output_style".to_owned(), binary_output_style()));
     out.push(("no_second_offsets".to_owned(), no_second_offsets()));
     out.push(("second_offsets".to_owned(), plan_of(second_offsets())));
+    out.push((
+        "exception_time_parser".to_owned(),
+        plan_of_env(
+            exception_time_parser(),
+            ExprEnv {
+                exception_time_parser: true,
+                ..env()
+            },
+        ),
+    ));
+    out.push((
+        "exception_time_parser_unused".to_owned(),
+        exception_time_parser_unused(),
+    ));
     out.push(("spark_version".to_owned(), spark_version()));
     out.push(("session_zone_name".to_owned(), session_zone_name()));
     out.push(("shared_subplan".to_owned(), shared_subplan()));
@@ -2952,6 +2967,7 @@ fn legacy_charset_switches() -> PhysicalPlan {
         legacy_java_charsets: true,
         legacy_coding_error_action: true,
         legacy_time_parser: false,
+        exception_time_parser: false,
         no_second_offsets: false,
         binary_output_style: None,
         spark_version: None,
@@ -2965,6 +2981,7 @@ fn legacy_charset_switches() -> PhysicalPlan {
 fn legacy_time_parser() -> PhysicalPlan {
     let env = ExprEnv {
         legacy_time_parser: true,
+        exception_time_parser: false,
         binary_output_style: None,
         spark_version: None,
         ..env()
@@ -3003,6 +3020,48 @@ pub(crate) fn second_offsets() -> PhysNode {
         nullable: None,
         subqueries: Vec::new(),
     }
+}
+
+/// A `from_json` call: under `timeParserPolicy = EXCEPTION` it lists `exception_time_parser`.
+pub(crate) fn exception_time_parser() -> PhysNode {
+    let from_json = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            // The codec passes ids through; this is not the registry's.
+            id: FunctionId::Registry {
+                name: "from_json".to_owned(),
+                id: 0,
+            },
+            kind: FunctionKind::Scalar,
+            args: vec![col(1, "a", DataType::Long)],
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: DataType::Date,
+            nullable: true,
+            deterministic: true,
+        },
+    ))));
+    PhysNode::Project {
+        input: boxed(scan()),
+        layout: vec![AttrId(1), AttrId(2)],
+        items: vec![ProjectItemPlan::Expr {
+            name: "d".to_owned(),
+            expr: from_json,
+        }],
+        nullable: None,
+        subqueries: Vec::new(),
+    }
+}
+
+/// A plan under `timeParserPolicy = EXCEPTION` that calls none of the functions it changes, so it
+/// lists no feature (the flag still round-trips).
+fn exception_time_parser_unused() -> PhysicalPlan {
+    let env = ExprEnv {
+        exception_time_parser: true,
+        ..env()
+    };
+    let explain = ExplainNode::new("Root", "details", vec![]);
+    PhysicalPlan::new(PhysNode::OneRow, schema(), explain, env)
 }
 
 /// A plan whose environment drops an offset's seconds from the default write pattern. It calls

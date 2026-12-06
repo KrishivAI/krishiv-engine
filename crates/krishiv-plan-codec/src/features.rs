@@ -134,6 +134,7 @@ registry! {
     (collated_strings, CollatedStrings, POST_MIGRATION_READER_VERSION, Semantic, "STRING types with a collation other than UTF8_BINARY, by canonical name."),
     (collect_aggregates, CollectAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The collect and vector aggregates (`collect_list`, `collect_set`, `vector_sum`, `vector_avg`)."),
     (count_min_sketch_aggregate, CountMinSketchAggregate, POST_MIGRATION_READER_VERSION, Semantic, "The `count_min_sketch` aggregate with its folded depth, width and seed: a count-min sketch per group."),
+    (exception_time_parser, ExceptionTimeParser, POST_MIGRATION_READER_VERSION, Semantic, "A call of `from_json`, `from_csv` or `from_xml` under `spark.sql.legacy.timeParserPolicy = EXCEPTION` (the 3.5 profile default): a datetime text the new parser refuses and the legacy one reads fails the query with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`. A reader without the feature would read NULL there."),
     (exchange_filters, ExchangeFilters, POST_MIGRATION_READER_VERSION, Optimization, "Runtime filters an exchange collects from the rows it writes, for scans of other stages (`ExchangePlan.filters`, distributed stages); without them the fragmenter drops the filters, which never changes rows."),
     (exchange_source, ExchangeSource, POST_MIGRATION_READER_VERSION, Semantic, "The `ExchangeSource` node: a plan fragment's read of an exchange another stage wrote (distributed stages)."),
     (existence_join, ExistenceJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `Existence` join type (Spark's `ExistenceJoin`: `EXISTS` and `IN` outside a filter conjunct), hash or nested loop."),
@@ -1258,12 +1259,17 @@ fn functions_in<'a>(e: &'a Arc<Expr>, f: &mut impl FnMut(Construct<'a>)) {
 /// Whether a plan under `roots` calls `to_json`, `to_csv` or `to_xml`: the functions whose
 /// default `timestampFormat` the `second_offsets` setting picks.
 pub(crate) fn formats_offsets<'a>(roots: impl IntoIterator<Item = &'a PhysNode>) -> bool {
+    calls_any(roots, &["to_json", "to_csv", "to_xml"])
+}
+
+/// Whether a plan under `roots` calls a registry function named in `names`.
+fn calls_any<'a>(roots: impl IntoIterator<Item = &'a PhysNode>, names: &[&str]) -> bool {
     let mut found = false;
     let mut stack: Vec<&PhysNode> = roots.into_iter().collect();
     while let Some(node) = stack.pop() {
         constructs_of(node, &mut |c| {
             if let Construct::Function(FunctionId::Registry { name, .. }) = c
-                && matches!(name.as_str(), "to_json" | "to_csv" | "to_xml")
+                && names.contains(&name.as_str())
             {
                 found = true;
             }
@@ -1295,6 +1301,11 @@ pub fn plan_features(plan: &PhysicalPlan) -> BTreeSet<Feature> {
     }
     if plan.env().legacy_time_parser {
         out.insert(Feature::LegacyTimeParser);
+    }
+    if plan.env().exception_time_parser
+        && calls_any(plan.roots(), &["from_json", "from_csv", "from_xml"])
+    {
+        out.insert(Feature::ExceptionTimeParser);
     }
     if !plan.env().no_second_offsets && formats_offsets(plan.roots()) {
         out.insert(Feature::SecondOffsets);

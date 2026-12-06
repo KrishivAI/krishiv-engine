@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 
-use crate::datetime_pattern::{DateTimePattern, Purpose};
+use crate::datetime_pattern::{DateTimePattern, ExceptionCheck, Purpose};
 
 /// Fails unless the JSON option `locale` names the US locale.
 ///
@@ -138,6 +138,10 @@ pub struct JsonOptions {
     /// is read as a day count (Spark's fallback, on unless
     /// `enableDateTimeParsingFallback` is `false`).
     pub date_default_fallback: bool,
+    /// `spark.sql.legacy.timeParserPolicy=EXCEPTION` (a `from_json` reader flag, set by
+    /// [`Self::with_exception_check`]): a date or timestamp text nothing read fails the query
+    /// when the legacy formatter reads it.
+    pub exception_check: Option<ExceptionCheck>,
     /// `columnNameOfCorruptRecord` (a `from_json` reader flag): the top-level
     /// struct field of exactly this name is not read from the document; it is
     /// the raw text of a malformed record and `NULL` otherwise. `None` is
@@ -167,6 +171,7 @@ impl JsonOptions {
             allow_non_numeric_numbers: true,
             ignore_null_fields: true,
             date_default_fallback: true,
+            exception_check: None,
             ..Self::default()
         }
     }
@@ -207,6 +212,26 @@ impl JsonOptions {
         legacy: bool,
     ) -> Result<Self, KrishivError> {
         Self::build(options, legacy, true)
+    }
+
+    /// These options under `spark.sql.legacy.timeParserPolicy=EXCEPTION`: the reader checks a
+    /// datetime text it could not read against the legacy formatters of the named patterns
+    /// ([`ExceptionCheck`]). Built with `legacy` off.
+    #[must_use]
+    pub fn with_exception_check(mut self, options: &BTreeMap<String, String>) -> Self {
+        let named = |key: &str| {
+            options
+                .iter()
+                .rev()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.as_str())
+        };
+        self.exception_check = Some(ExceptionCheck::new(
+            named("dateFormat"),
+            named("timestampFormat"),
+            named("timestampNTZFormat"),
+        ));
+        self
     }
 
     fn build(

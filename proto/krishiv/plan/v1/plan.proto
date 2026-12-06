@@ -139,6 +139,12 @@ message ExprEnv {
   // (the seconds are dropped), true for any other plan (where it changes nothing).
   // feature: second_offsets
   optional bool second_offsets = 13;
+  // `spark.sql.legacy.timeParserPolicy = EXCEPTION`: `from_json`, `from_csv` and `from_xml` fail
+  // with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` on a datetime text
+  // the new parser refuses and the legacy one reads. Written whenever set; the feature is listed
+  // only for a plan that calls one of them (a reader without it would give NULL there).
+  // feature: exception_time_parser
+  optional bool exception_time_parser = 14;
 }
 
 message ExplainNode {

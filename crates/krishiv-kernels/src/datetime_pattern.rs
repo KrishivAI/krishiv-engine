@@ -611,6 +611,72 @@ pub fn parse_by_new_parser(text: &str) -> KrishivError {
     .into()
 }
 
+/// The legacy formatters `spark.sql.legacy.timeParserPolicy=EXCEPTION` checks a datetime text
+/// against once the new parser (and the fallback) refused it (Spark's `checkParsedDiff`, with the
+/// options' `FAST_DATE_FORMAT` formatters): when one reads it, the read fails with
+/// [`parse_by_new_parser`]. A `dateFormat` or `timestampFormat` left unnamed is checked against
+/// Spark's default pattern (`yyyy-MM-dd`, `yyyy-MM-dd HH:mm:ss`); an unnamed `timestampNTZFormat`
+/// is not checked (Spark 3.5.7 and 4.2.1 runs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExceptionCheck {
+    date: DateTimePattern,
+    timestamp: DateTimePattern,
+    ntz: Option<DateTimePattern>,
+}
+
+impl ExceptionCheck {
+    /// The check of the named `dateFormat`, `timestampFormat` and `timestampNTZFormat`.
+    #[must_use]
+    pub fn new(date: Option<&str>, timestamp: Option<&str>, ntz: Option<&str>) -> Self {
+        Self {
+            date: DateTimePattern::new_fast(date.unwrap_or("yyyy-MM-dd")),
+            timestamp: DateTimePattern::new_fast(timestamp.unwrap_or("yyyy-MM-dd HH:mm:ss")),
+            ntz: ntz.map(DateTimePattern::new_fast),
+        }
+    }
+
+    /// `Err` ([`parse_by_new_parser`]) when the legacy date formatter reads `s`.
+    ///
+    /// # Errors
+    /// `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`.
+    pub fn date(&self, s: &str) -> Result<(), KrishivError> {
+        match self.date.parse_date(s) {
+            Ok(Some(_)) => Err(parse_by_new_parser(s)),
+            _ => Ok(()),
+        }
+    }
+
+    /// `Err` ([`parse_by_new_parser`]) when the legacy timestamp formatter reads `s`.
+    ///
+    /// # Errors
+    /// `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`.
+    pub fn timestamp(&self, s: &str, session: &dyn TimeZoneRules) -> Result<(), KrishivError> {
+        reads_as_timestamp(&self.timestamp, s, session)
+    }
+
+    /// `Err` ([`parse_by_new_parser`]) when a named `timestampNTZFormat`'s legacy formatter
+    /// reads `s`.
+    ///
+    /// # Errors
+    /// `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`.
+    pub fn ntz(&self, s: &str, session: &dyn TimeZoneRules) -> Result<(), KrishivError> {
+        self.ntz
+            .as_ref()
+            .map_or(Ok(()), |p| reads_as_timestamp(p, s, session))
+    }
+}
+
+fn reads_as_timestamp(
+    p: &DateTimePattern,
+    s: &str,
+    session: &dyn TimeZoneRules,
+) -> Result<(), KrishivError> {
+    match p.parse_timestamp(s, session) {
+        Ok(Some(_)) => Err(parse_by_new_parser(s)),
+        _ => Ok(()),
+    }
+}
+
 /// Spark's `TimestampFormatter.legacyNanosUnsupported`.
 pub fn legacy_nanos_unsupported() -> KrishivError {
     UnsupportedFeatureTimestampNanosWithLegacyTimeParser {

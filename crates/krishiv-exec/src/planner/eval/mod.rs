@@ -224,6 +224,8 @@ pub(crate) struct EvalEnv {
     pub(crate) legacy_coding_error_action: bool,
     /// `spark.sql.legacy.timeParserPolicy = LEGACY`; plan data too.
     pub(crate) legacy_time_parser: bool,
+    /// `spark.sql.legacy.timeParserPolicy = EXCEPTION`; plan data too.
+    pub(crate) exception_time_parser: bool,
     /// `spark.sql.files.supportSecondOffsetFormat`; plan data too (the `second_offsets` codec
     /// feature, only when on and the plan calls `to_json`, `to_csv` or `to_xml`).
     pub(crate) second_offsets: bool,
@@ -282,10 +284,12 @@ impl EvalEnv {
         };
         let legacy_java_charsets = flag(&LEGACY_JAVA_CHARSETS);
         let legacy_coding_error_action = flag(&LEGACY_CODING_ERROR_ACTION);
-        let legacy_time_parser = config
+        let time_parser = config
             .get(&LEGACY_TIME_PARSER_POLICY)
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| s.eq_ignore_ascii_case("LEGACY"));
+            .and_then(|v| v.as_str());
+        let legacy_time_parser = time_parser.is_some_and(|s| s.eq_ignore_ascii_case("LEGACY"));
+        let exception_time_parser =
+            time_parser.is_some_and(|s| s.eq_ignore_ascii_case("EXCEPTION"));
         let second_offsets = config
             .get(&IO_TEXT_SECOND_OFFSETS)
             .and_then(krishiv_common::config::ConfigValue::as_bool)
@@ -313,6 +317,7 @@ impl EvalEnv {
             legacy_java_charsets,
             legacy_coding_error_action,
             legacy_time_parser,
+            exception_time_parser,
             second_offsets,
             binary_style,
             seed_salt: Arc::new(AtomicU64::new(0)),
@@ -349,6 +354,7 @@ impl EvalEnv {
             legacy_java_charsets: env.legacy_java_charsets,
             legacy_coding_error_action: env.legacy_coding_error_action,
             legacy_time_parser: env.legacy_time_parser,
+            exception_time_parser: env.exception_time_parser,
             second_offsets: !env.no_second_offsets,
             binary_style: env
                 .binary_output_style
@@ -373,6 +379,7 @@ impl EvalEnv {
             legacy_java_charsets: self.legacy_java_charsets,
             legacy_coding_error_action: self.legacy_coding_error_action,
             legacy_time_parser: self.legacy_time_parser,
+            exception_time_parser: self.exception_time_parser,
             no_second_offsets: !self.second_offsets,
             // An unset style and an explicit `HEX_DISCRETE` print alike: only a different style
             // is plan data, so older plans encode as before.
@@ -1706,6 +1713,7 @@ mod tests {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            exception_time_parser: false,
             second_offsets: true,
             binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
             seed_salt: Arc::new(std::sync::atomic::AtomicU64::new(0)),

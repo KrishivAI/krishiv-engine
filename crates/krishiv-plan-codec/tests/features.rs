@@ -166,6 +166,19 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("second_offsets").features, ["second_offsets"]);
     // Dropping the seconds is what a reader without the feature does, so it lists none.
     assert!(message("no_second_offsets").features.is_empty());
+    assert_eq!(
+        message("exception_time_parser").features,
+        ["exception_time_parser"]
+    );
+    // The flag without a `from_json`/`from_csv`/`from_xml` call changes nothing.
+    assert!(message("exception_time_parser_unused").features.is_empty());
+    assert_eq!(
+        message("exception_time_parser_unused")
+            .env
+            .unwrap()
+            .exception_time_parser,
+        Some(true)
+    );
     assert_eq!(message("aggregate_moments").features, ["moment_aggregates"]);
     // The exchange's schema alone names the collation.
     assert_eq!(
@@ -782,6 +795,22 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         }
     );
     assert_eq!(ReaderFeatures::default(), ReaderFeatures::all());
+    // A reader without `exception_time_parser` would read NULL where the query must fail.
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "exception_time_parser")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["exception_time_parser".to_owned()]
+        }
+    );
     // A reader without `second_offsets` would drop an offset's seconds.
     let bytes = encode(
         &cases()

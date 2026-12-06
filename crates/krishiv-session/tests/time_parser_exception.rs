@@ -277,3 +277,105 @@ fn inference_is_not_checked() {
         .sum();
     assert_eq!(rows, 2);
 }
+
+/// `from_json`, `from_csv` and `from_xml` raise it too, with and without a pattern, in every mode
+/// (Spark 4.2.1 run of `tests/scripts/probe_time_parser_exception_2.scala`; 3.5.7 agrees on
+/// `from_json` and `from_csv`). XML's default date read is strict (`yyyy-MM-dd`), so a text the
+/// lenient grammar reads a prefix of raises there and reads as a date in JSON and CSV.
+#[test]
+fn the_text_functions_follow_the_policy() {
+    let s = session(SparkProfile::V4_2, Some("EXCEPTION"));
+    let fixture =
+        include_str!("../../../tests/fixtures/time-parser-exception/functions-spark-4.2.1.tsv");
+    let mut failures = Vec::new();
+    for line in fixture.lines().filter(|l| !l.starts_with('#')) {
+        let (call, want) = line.split_once('\t').unwrap();
+        let got = function_value(&s, &format!("SELECT CAST({call}.t AS STRING)"));
+        if got != want {
+            failures.push(format!("{call}: got {got}, want {want}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A nested `DATE` raises it, a map value does not (its map is NULL); a corrupt-record column
+/// does not catch it; schema inference never raises it (Spark 4.2.1 run).
+#[test]
+fn nesting_decides_where_the_text_functions_raise() {
+    let s = session(SparkProfile::V4_2, Some("EXCEPTION"));
+    let dmy = "map('dateFormat', 'dd/MM/yyyy')";
+    let cases = [
+        (
+            format!(r#"SELECT CAST(from_json('{{"t":["32/01/2020"]}}', 't array<date>', {dmy}) AS STRING)"#),
+            "UPGRADE 32/01/2020",
+        ),
+        (
+            format!(r#"SELECT CAST(from_json('["32/01/2020"]', 'array<date>', {dmy}) AS STRING)"#),
+            "UPGRADE 32/01/2020",
+        ),
+        (
+            format!(r#"SELECT CAST(from_json('{{"a":"32/01/2020"}}', 'map<string,date>', {dmy}) AS STRING)"#),
+            "NULL",
+        ),
+        (
+            format!(
+                r#"SELECT CAST(from_json('{{"t":"32/01/2020"}}', 't date, _corrupt_record string', {dmy}) AS STRING)"#
+            ),
+            "UPGRADE 32/01/2020",
+        ),
+        (
+            r#"SELECT schema_of_json('{"t":"32/01/2020"}', map('timestampFormat', 'dd/MM/yyyy', 'inferTimestamp', 'true'))"#
+                .to_owned(),
+            "STRUCT<t: STRING>",
+        ),
+        (
+            "SELECT schema_of_csv('32/01/2020', map('timestampFormat', 'dd/MM/yyyy', 'inferTimestamp', 'true'))"
+                .to_owned(),
+            "STRUCT<_c0: STRING>",
+        ),
+    ];
+    for (sql, want) in cases {
+        assert_eq!(function_value(&s, &sql), want, "{sql}");
+    }
+    // CORRECTED (the 4.x default) reads the same texts as NULL.
+    let corrected = session(SparkProfile::V4_2, None);
+    assert_eq!(
+        function_value(
+            &corrected,
+            &format!(
+                r#"SELECT CAST(from_json('{{"t":"32/01/2020"}}', 't date', {dmy}).t AS STRING)"#
+            )
+        ),
+        "NULL"
+    );
+}
+
+/// The one value of `sql` as text: the string, `NULL`, `UPGRADE <text>` or `MALFORMED`.
+fn function_value(s: &Session, sql: &str) -> String {
+    let result = block_on(async { s.sql(sql).await?.collect().await });
+    match result {
+        Ok(batches) => {
+            let col = batches[0].column(0);
+            if col.is_null(0) {
+                "NULL".to_owned()
+            } else if let Some(v) = col.as_string_view_opt() {
+                v.value(0).to_owned()
+            } else {
+                col.as_string::<i32>().value(0).to_owned()
+            }
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("MALFORMED_RECORD_IN_PARSING") {
+                return "MALFORMED".to_owned();
+            }
+            assert!(
+                msg.contains("INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER"),
+                "{sql}: {msg}"
+            );
+            let start = msg.find("Fail to parse '").map(|i| i + 15).unwrap();
+            let end = start + msg[start..].find("' in the new parser").unwrap();
+            format!("UPGRADE {}", &msg[start..end])
+        }
+    }
+}

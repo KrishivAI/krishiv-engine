@@ -21,7 +21,7 @@ use arrow_array::{Array, ArrayRef, StringArray, StructArray, new_null_array};
 use arrow_schema::{DataType, Fields, IntervalUnit, TimeUnit};
 use krishiv_types::{DayTimeField, YearMonthField};
 
-use crate::datetime_pattern::DateTimePattern;
+use crate::datetime_pattern::{DateTimePattern, ExceptionCheck};
 use crate::error::KernelError;
 use crate::text::{
     java_decimal_string, java_double_string, java_float_string32, java_parse_decimal,
@@ -891,9 +891,20 @@ pub struct Converter<'a> {
     /// Spark 4.2 reads six fraction digits of a `TIME` in the default grammar (a
     /// `timeFormat` keeps every digit); 4.3 (`false`) keeps nine.
     pub time_micros_only: bool,
+    /// `timeParserPolicy=EXCEPTION`: a date text nothing read fails the query when the legacy
+    /// formatter reads it ([`ExceptionCheck`]).
+    pub exception: Option<&'a ExceptionCheck>,
 }
 
 impl Converter<'_> {
+    /// A date text nothing read: malformed, or the upgrade error under `EXCEPTION`.
+    fn unread_date(&self, s: &str) -> ConvError {
+        match self.exception.map(|c| c.date(s)) {
+            Some(Err(e)) => ConvError::Fatal(KernelError::with_row(None, e)),
+            _ => ConvError::Malformed,
+        }
+    }
+
     /// `token` as a value of `kind` (dates via `parse_date`; timestamps are
     /// handled by the caller with its zone).
     ///
@@ -956,10 +967,10 @@ impl Converter<'_> {
                     None if self.date_fallback && self.date.is_some() => {
                         match crate::text::spark_string_to_date(&s.replace("GMT", "")) {
                             Some(d) => Val::I64(i64::from(d)),
-                            None => return Err(bad()),
+                            None => return Err(self.unread_date(s)),
                         }
                     }
-                    None => return Err(bad()),
+                    None => return Err(self.unread_date(s)),
                 }
             }
             FieldKind::Time => {
@@ -1328,6 +1339,9 @@ pub struct FromCsvOptions {
     pub fallback: bool,
     /// Fall back to the lenient grammar when the date pattern fails.
     pub date_fallback: bool,
+    /// `timeParserPolicy=EXCEPTION`: the legacy formatters a datetime text nothing read is
+    /// checked against ([`ExceptionCheck`]).
+    pub exception_check: Option<ExceptionCheck>,
     /// Spark 4.2 reads six fraction digits of a `TIME` in the default grammar (a
     /// `timeFormat` keeps every digit); 4.3 (`false`) keeps nine.
     pub time_micros_only: bool,
@@ -1397,6 +1411,16 @@ pub fn from_csv(
         fallback: o.fallback,
         date_fallback: o.date_fallback,
         time_micros_only: o.time_micros_only,
+        exception: o.exception_check.as_ref(),
+    };
+    // A timestamp text nothing read: malformed (`Ok`), or the upgrade error under `EXCEPTION`.
+    let unread = |s: &str, ntz: bool| -> Result<(), KernelError> {
+        match &o.exception_check {
+            Some(c) if ntz => c.ntz(s, zone),
+            Some(c) => c.timestamp(s, zone),
+            None => Ok(()),
+        }
+        .map_err(|e| KernelError::with_row(None, e))
     };
     let mut cols: Vec<Column> = fields
         .iter()
@@ -1471,12 +1495,14 @@ pub fn from_csv(
                                 match parse_timestamp(&s.replace("GMT", ""))? {
                                     Some(m) => Val::I64(m),
                                     None => {
+                                        unread(s, false)?;
                                         bad = true;
                                         Val::Null
                                     }
                                 }
                             }
                             None => {
+                                unread(s, false)?;
                                 bad = true;
                                 Val::Null
                             }
@@ -1496,6 +1522,7 @@ pub fn from_csv(
                         match parsed {
                             Some(m) => Val::I64(m),
                             None => {
+                                unread(s, true)?;
                                 bad = true;
                                 Val::Null
                             }
