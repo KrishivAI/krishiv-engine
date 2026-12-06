@@ -598,6 +598,8 @@ async fn a_driver_asks_for_joined_batches_once_it_left_the_run_path() {
     );
     assert!(Sink::may_coalesce_later(&*agg));
     assert!(!Sink::coalesce_input_now(&*agg, &l), "on the run path");
+    // A driver reports the first position before any batch.
+    Sink::position(&*agg, &mut l, &g, 0);
     agg.sink(batch(0..8), &mut l, &g).unwrap();
     assert!(!Sink::coalesce_input_now(&*agg, &l), "morsel 0 not ended");
     // Morsel 1's first batch ends morsel 0 with no run: the driver leaves.

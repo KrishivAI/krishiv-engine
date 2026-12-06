@@ -159,6 +159,10 @@ impl ManagerInner {
     pub(crate) fn write_options(&self) -> Result<IpcWriteOptions, ArrowError> {
         self.codec.write_options(self.zstd_level)
     }
+
+    pub(crate) fn codec(&self) -> SpillCodec {
+        self.codec
+    }
 }
 
 impl Drop for ManagerInner {

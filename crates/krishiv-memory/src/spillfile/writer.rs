@@ -14,7 +14,6 @@ use arrow_ipc::writer::{
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use krishiv_types::batch::{Batch, Weights};
 
-use super::SpillError;
 use super::cache;
 use super::compact;
 use super::dir::{ScopeInner, create_new_file};
@@ -23,6 +22,7 @@ use super::format::{
     file_header,
 };
 use super::reader::SpillFile;
+use super::{SpillCodec, SpillError};
 use crate::Reservation;
 
 /// Size of the write buffer in front of the file; part of the scratch.
@@ -287,11 +287,25 @@ impl SpillWriter {
                 (record, KIND_WEIGHTED, 0)
             }
         };
-        let options = self
-            .scope
-            .manager()
+        let manager = self.scope.manager();
+        let options = manager
             .write_options()
             .map_err(|e| encode_error(&self.tmp, &e))?;
+        if manager.codec() == SpillCodec::None {
+            // No codec state to keep, and `StreamWriter` writes the body
+            // buffers straight to the sink, where `write_stream` copies them
+            // into one `Vec` first (the `spill_1m_rows/write_none` bench ran
+            // 2x slower that way).
+            self.frame(kind, constant, decoded, |sink| {
+                let mut stream =
+                    StreamWriter::try_new_with_options(sink, &record.schema(), options)?;
+                stream.write(&record)?;
+                stream.finish()
+            })?;
+            self.batches += 1;
+            self.rows += batch.num_rows() as u64;
+            return self.drop_behind(false);
+        }
         if self.batches == 0 {
             // Arrow's schema check (`StreamWriter` refuses what IPC cannot
             // encode); the weighted schema only adds an `Int64` column.
@@ -437,9 +451,8 @@ impl Drop for SpillWriter {
 /// end-of-stream), the same bytes as a fresh `StreamWriter`, but with the
 /// caller's `ctx`, so the codec state is reused across frames. Unlike
 /// `StreamWriter::write`, `IpcDataGenerator::encode` copies the body into
-/// one `Vec` first: with `krishiv.spill.compression=none` that is one more
-/// copy of each frame, inside the `2 x decoded` scratch already reserved
-/// (the small-frames bench has no `none` case).
+/// one `Vec` first, so `krishiv.spill.compression=none`, which has no codec
+/// state, writes through `StreamWriter` instead.
 fn write_stream<W: Write>(
     mut out: W,
     record: &RecordBatch,
