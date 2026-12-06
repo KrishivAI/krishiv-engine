@@ -140,7 +140,10 @@ pub struct ParserOptions {
     /// follows only the bare, unquoted `percentile_cont` / `percentile_disc` of one positional
     /// argument and takes one sort item (`SqlBaseParser.g4` rule `percentile` at v3.5.x), so a
     /// qualified or quoted name, `DISTINCT`, a named argument, a null treatment or a second
-    /// ordering there is `PARSE_SYNTAX_ERROR`.
+    /// ordering there is `PARSE_SYNTAX_ERROR`. There is also no `collateClause`, so `COLLATE`
+    /// after an expression or a `STRING`/`CHAR`/`VARCHAR` type is an ordinary identifier
+    /// (`SELECT 'a' COLLATE` names the column `COLLATE`; `CAST('a' AS STRING COLLATE x)` is
+    /// `PARSE_SYNTAX_ERROR` at `COLLATE`).
     pub spark_3_5_grammar: bool,
     /// `spark.sql.timestampNanosTypes.enabled` (internal in Spark 4.3, off): Spark builds the
     /// nanosecond timestamp types when on; Krishiv has none yet, so under [`Self::spark_4_3`]
@@ -172,11 +175,6 @@ pub struct ParserOptions {
     /// qualifiers while this is on. Not a Spark config: the session sets it from its
     /// profile.
     pub qualified_temp_functions: bool,
-    /// Spark 3.5's grammar: there is no `collateClause`, so `COLLATE` after an expression or a
-    /// `STRING`/`CHAR`/`VARCHAR` type is an ordinary identifier (`SELECT 'a' COLLATE` names the
-    /// column `COLLATE`; `CAST('a' AS STRING COLLATE x)` is `PARSE_SYNTAX_ERROR` at `COLLATE`).
-    /// Not a Spark config: the session sets it from its profile.
-    pub spark_3_5_grammar: bool,
 }
 
 impl Default for ParserOptions {
@@ -233,7 +231,6 @@ impl ParserOptions {
             cross_join: on("spark.sql.crossJoin.enabled", true),
             spark_4_3_grammar: false,
             qualified_temp_functions: true,
-            spark_3_5_grammar: false,
         }
     }
 }
