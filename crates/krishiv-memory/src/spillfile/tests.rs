@@ -1418,6 +1418,44 @@ fn writer_scratch_is_reserved_in_full_and_returned() {
     assert_eq!(class(&err), ErrorClass::UnableToAcquireMemory);
 }
 
+/// Codec state follows the writes, not the writers: writers that take
+/// turns (a fan-out's partitions) share one kept context, and a context too
+/// large to keep is dropped after its write.
+#[test]
+fn write_contexts_are_shared_by_writers_and_large_ones_dropped() {
+    let (_dir, manager, scope, pool) = env(SpillCodec::Lz4);
+    let mut writers: Vec<_> = (0..8)
+        .map(|_| scope.writer(schema_i64(), pool.reservation()).unwrap())
+        .collect();
+    for round in 0..3 {
+        for w in &mut writers {
+            w.write(&int_batch(round * 10, 10, Weights::Const(1)))
+                .unwrap();
+        }
+    }
+    assert_eq!(manager.kept_contexts(), 1);
+    for w in writers {
+        assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 3);
+    }
+    assert_eq!(pool.root.reserved(), 0);
+    assert_eq!(manager.kept_contexts(), 1, "kept for the next spill");
+
+    // zstd at level 19 after a 2.4 MB frame holds about 52 MB: dropped.
+    let dir = TestDir::new();
+    let manager = SpillManager::open(&SpillConfig {
+        zstd_level: 19,
+        ..dir.config(SpillCodec::Zstd)
+    })
+    .unwrap();
+    let scope = manager.scope().unwrap();
+    let mut w = scope.writer(schema_i64(), pool.reservation()).unwrap();
+    w.write(&int_batch(0, 100, Weights::Const(1))).unwrap();
+    assert_eq!(manager.kept_contexts(), 1);
+    w.write(&int_batch(0, 300_000, Weights::Const(1))).unwrap();
+    assert_eq!(manager.kept_contexts(), 0);
+    assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 2);
+}
+
 #[test]
 fn a_scope_reports_its_drop_behind_window() {
     let dir = TestDir::new();

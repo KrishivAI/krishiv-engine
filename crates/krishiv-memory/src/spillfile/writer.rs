@@ -59,9 +59,10 @@ const BUF_BYTES: usize = 64 << 10;
 /// Hitting the cap in the middle of a file is an error for the whole query: the
 /// file is discarded, not truncated.
 ///
-/// Each writer also keeps its codec scratch (about 0.5 MiB with LZ4, more
-/// with zstd) uncharged until it finishes or drops: a site that opens many
-/// writers at once counts it.
+/// The codec state (the LZ4 encoder, about 0.56 MiB, or the zstd context)
+/// is not the writer's: each compressed write borrows one from the
+/// manager's small set and gives it back, so opening many writers at once
+/// costs no codec memory per writer (see `ManagerInner::contexts`).
 ///
 /// The I/O is blocking: call it from `spawn_blocking`. Each writer holds one
 /// file descriptor until it finishes or drops. That includes waiting for the
@@ -85,15 +86,6 @@ pub struct SpillWriter {
     window: u64,
     /// Bytes whose writeback was started.
     started: u64,
-    /// Scratch kept across frames: the LZ4 frame encoder (its block buffer
-    /// and hash table) and the ZSTD context. A new one per frame zero-fills
-    /// its buffers, which dominated small-frame spills. Kept for the
-    /// writer's life and not charged: at the pinned 256 KiB LZ4 block about
-    /// 0.5 MiB of capacity (256 KiB, the compress bound of 256 KiB and a
-    /// 16 KiB table; resident up to twice the largest buffer compressed), a
-    /// zstd context more. A fan-out of 8 writers per task (grace join
-    /// `scatter`, aggregate disk `split`) holds a few MiB of it.
-    ipc: IpcWriteContext,
     committed: bool,
     failed: bool,
 }
@@ -129,7 +121,6 @@ impl SpillWriter {
             max_read: 0,
             window,
             started: 0,
-            ipc: IpcWriteContext::default(),
             committed: false,
             failed: false,
         };
@@ -312,12 +303,16 @@ impl SpillWriter {
             StreamWriter::try_new_with_options(io::sink(), &self.schema, options.clone())
                 .map_err(|e| encode_error(&self.tmp, &e))?;
         }
-        let mut ipc = std::mem::take(&mut self.ipc);
+        // A context kept from earlier writes: a new one per frame zero-fills
+        // its buffers, which dominated small-frame spills. No buffer of the
+        // frame is larger than its decoded bytes.
+        let (mut ipc, largest) = manager.take_context();
         let result = self.frame(kind, constant, decoded, |sink| {
             write_stream(sink, &record, &options, &mut ipc)
         });
-        self.ipc = ipc;
         result?;
+        let decoded = usize::try_from(decoded).unwrap_or(usize::MAX);
+        self.scope.manager().keep_context(ipc, largest.max(decoded));
         self.batches += 1;
         self.rows += batch.num_rows() as u64;
         self.drop_behind(false)

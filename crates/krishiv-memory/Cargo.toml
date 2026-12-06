@@ -33,6 +33,7 @@ criterion.workspace = true
 proptest = { workspace = true, features = ["std"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
+zstd.workspace = true
 
 [target.'cfg(loom)'.dev-dependencies]
 loom = { workspace = true, features = ["futures"] }

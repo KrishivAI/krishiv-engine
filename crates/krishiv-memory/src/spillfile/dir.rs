@@ -28,11 +28,11 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use arrow_ipc::writer::IpcWriteOptions;
+use arrow_ipc::writer::{IpcWriteContext, IpcWriteOptions};
 use arrow_schema::{ArrowError, SchemaRef};
 use krishiv_common::config::{
     Config, ConfigValue, SPILL_COMPRESSION, SPILL_DIR, SPILL_DROP_BEHIND_BYTES, SPILL_MAX_BYTES,
@@ -51,6 +51,10 @@ const PENDING_PREFIX: &str = ".krishiv-spill-new-";
 /// How long an unpublished lock file may exist before its start is taken for dead.
 const PENDING_STALE_AFTER: Duration = Duration::from_secs(60);
 const ID_ATTEMPTS: u32 = 16;
+/// The largest codec state the manager keeps between writes
+/// ([`SpillCodec::retained_scratch_bytes`]); a larger one (zstd at a high
+/// level after a large buffer) is dropped after its write.
+const KEEP_CONTEXT_MAX: usize = 4 << 20;
 
 /// Where and how to spill.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +123,17 @@ pub(crate) struct ManagerInner {
     pub(crate) drop_behind: u64,
     next_scope: AtomicU64,
     stale_removed: usize,
+    /// Arrow write contexts (the LZ4 encoder or the zstd context, see
+    /// [`codec_scratch`](super::codec_scratch)) free between writes, each
+    /// with the largest buffer it has compressed. A write takes one and gives
+    /// it back, so the codec state outlives a frame without a writer owning
+    /// it: what is kept follows the writes running at once, not the writers
+    /// open (a grace join `scatter` or aggregate disk `split` opens 8 to 64
+    /// per task). At most `keep` of them, each at most [`KEEP_CONTEXT_MAX`]:
+    /// with LZ4 about 0.56 MiB a core, outside the memory pools like a
+    /// thread's stack.
+    contexts: Mutex<Vec<(IpcWriteContext, usize)>>,
+    keep: usize,
     /// Holds the advisory lock; released by the kernel when dropped or when
     /// the process dies.
     _lock: File,
@@ -163,6 +178,29 @@ impl ManagerInner {
     pub(crate) fn codec(&self) -> SpillCodec {
         self.codec
     }
+
+    /// A write context for one write, with the largest buffer it has
+    /// compressed (a fresh one: 0).
+    pub(crate) fn take_context(&self) -> (IpcWriteContext, usize) {
+        self.contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .unwrap_or_default()
+    }
+
+    /// Gives back a context after a write that compressed buffers of at
+    /// most `largest` bytes; it is dropped if the manager keeps enough or
+    /// its codec state is over [`KEEP_CONTEXT_MAX`].
+    pub(crate) fn keep_context(&self, ipc: IpcWriteContext, largest: usize) {
+        if self.codec.retained_scratch_bytes(self.zstd_level, largest) > KEEP_CONTEXT_MAX {
+            return;
+        }
+        let mut kept = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.len() < self.keep {
+            kept.push((ipc, largest));
+        }
+    }
 }
 
 impl Drop for ManagerInner {
@@ -183,6 +221,16 @@ pub struct SpillManager {
 }
 
 impl SpillManager {
+    /// Write contexts kept for the next compressed writes.
+    #[cfg(test)]
+    pub(crate) fn kept_contexts(&self) -> usize {
+        self.inner
+            .contexts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
     /// Opens the spill directory: creates it if needed (mode 0700), removes
     /// the sessions of dead processes, and creates and locks this process's
     /// session directory.
@@ -251,6 +299,8 @@ impl SpillManager {
                     drop_behind: config.drop_behind,
                     next_scope: AtomicU64::new(0),
                     stale_removed,
+                    contexts: Mutex::new(Vec::new()),
+                    keep: std::thread::available_parallelism().map_or(8, usize::from),
                     _lock: lock,
                 }),
             });
