@@ -738,17 +738,23 @@ fn check_function(
         )
     };
     // A builtin-qualified call (`builtin.f`, `system.builtin.f`) reaches
-    // built-ins only: a session UDF of the same name stays unresolved.
-    let unresolved = matches!(&registry, Some(FunctionLookup::NotFound) | None)
-        || (builtin.is_some()
-            && matches!(
-                &registry,
-                Some(FunctionLookup::Found(entry))
-                    if matches!(entry.id, crate::FunctionId::Udf { .. })
-            ));
+    // built-ins only: a session function of the same name (a Rust or Python
+    // UDF, a temporary SQL function) stays unresolved.
+    let session_function = matches!(
+        &registry,
+        Some(FunctionLookup::Found(entry))
+            if matches!(
+                entry.id,
+                crate::FunctionId::Udf { .. } | crate::FunctionId::PythonUdf { .. }
+            )
+    ) || matches!(&registry, Some(FunctionLookup::Sql(_)));
+    let unresolved = matches!(&registry, Some(FunctionLookup::NotFound) | None);
     // Unknown functions fail before any named-argument check (Spark never
     // reaches a builder for them).
-    if !builtin_op && !grouping && unresolved {
+    if !builtin_op && !grouping && (unresolved || (builtin.is_some() && session_function)) {
+        if builtin.is_some() {
+            return Err(builtin_miss(ctx, &parts, &search_path(ctx), origin));
+        }
         return Err(AnalysisError::new(
             UnresolvedRoutine {
                 routine_name: quoted(&parts),
@@ -792,6 +798,39 @@ pub(crate) fn is_builtin_qualifier(qualifier: &[String]) -> bool {
     matches!(qualifier, [q] if q.eq_ignore_ascii_case("builtin"))
         || matches!(qualifier, [s, b]
         if s.eq_ignore_ascii_case("system") && b.eq_ignore_ascii_case("builtin"))
+}
+
+/// The error of a builtin-qualified call (`builtin.f`, `system.builtin.f`)
+/// no built-in answers, a session function of that name included (Spark
+/// 3.5.7, 4.1.0, 4.2.0 and 4.3.0 runs): `builtin.f` is an unresolved routine;
+/// `system.builtin.f` falls to the current catalog (`system` names no function
+/// catalog there) as a two-part namespace, so in the session catalog it is
+/// `REQUIRES_SINGLE_PART_NAMESPACE`.
+pub(super) fn builtin_miss(
+    ctx: &AnalysisContext,
+    parts: &[String],
+    search_path: &str,
+    origin: Origin,
+) -> AnalysisError {
+    if parts.len() == 3
+        && let Some(catalog) = ctx.catalogs.catalog(ctx.catalogs.current_catalog())
+        && catalog.single_part_namespace()
+    {
+        return AnalysisError::new(
+            RequiresSinglePartNamespace {
+                session_catalog: catalog.name().to_owned(),
+                identifier: quoted(parts),
+            },
+            origin,
+        );
+    }
+    AnalysisError::new(
+        UnresolvedRoutine {
+            routine_name: quoted(parts),
+            search_path: search_path.to_owned(),
+        },
+        origin,
+    )
 }
 
 /// Whether `qualifier` names a session UDF catalog (`session` or

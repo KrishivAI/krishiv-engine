@@ -555,15 +555,27 @@ impl Resolver<'_> {
                     ) {
                         // A builtin-qualified call (`builtin.f`,
                         // `system.builtin.f`) reaches built-ins only: a
-                        // session UDF of the same name stays unresolved.
+                        // session UDF of the same name, Rust or Python,
+                        // stays unresolved.
                         FunctionLookup::Found(entry)
-                            if builtin.is_some() && matches!(entry.id, FunctionId::Udf { .. }) =>
+                            if builtin.is_some()
+                                && matches!(
+                                    entry.id,
+                                    FunctionId::Udf { .. } | FunctionId::PythonUdf { .. }
+                                ) =>
                         {
-                            return Err(AnalysisError::new(
-                                UnresolvedRoutine {
-                                    routine_name: quoted(&parts),
-                                    search_path: self.b.search_path.clone(),
-                                },
+                            return Err(super::super::bind::builtin_miss(
+                                self.ctx,
+                                &parts,
+                                &self.b.search_path,
+                                e.origin,
+                            ));
+                        }
+                        FunctionLookup::NotFound | FunctionLookup::Sql(_) if builtin.is_some() => {
+                            return Err(super::super::bind::builtin_miss(
+                                self.ctx,
+                                &parts,
+                                &self.b.search_path,
                                 e.origin,
                             ));
                         }

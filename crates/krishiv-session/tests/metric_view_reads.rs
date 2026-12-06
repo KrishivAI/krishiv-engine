@@ -937,3 +937,35 @@ fn a_session_function_that_takes_a_stored_functions_name_is_refused_at_read() {
         assert!(e.to_string().contains("calling `f`"), "{shadow}: {e}");
     }
 }
+
+/// Spark 4.2.0 and 4.3.0 create a metric view whose measure calls a temporary SQL function, a
+/// Python UDF or a Rust UDF (bare or `session.`-qualified) and read it; a plain view over one is
+/// `INVALID_TEMP_OBJ_REFERENCE`. Krishiv creates it too and refuses the read until session
+/// functions bind at read. A `builtin.`-qualified call of a UDF is unresolved at create.
+#[test]
+fn a_session_function_in_a_measure_is_created_and_refused_at_read() {
+    let (s, _dir) = session();
+    run(
+        &s,
+        "CREATE TEMPORARY FUNCTION t(x INT) RETURNS INT RETURN x + 1",
+    )
+    .unwrap();
+    s.register_udf(PlusOne).unwrap();
+    s.register_python_udf(py_def("py"));
+    for (name, measure) in [
+        ("mt", "sum(t(n))"),
+        ("mst", "sum(session.t(n))"),
+        ("mpy", "sum(py(n))"),
+        ("mspy", "sum(system.session.py(n))"),
+        // `PlusOne` is the Rust UDF `f`.
+        ("mrust", "sum(f(n))"),
+    ] {
+        run(&s, &metric_view(name, measure)).unwrap();
+        let e = run(&s, &format!("SELECT measure(m) FROM {name}")).unwrap_err();
+        assert_eq!(class(&e), "KRISHIV_UNSUPPORTED_FEATURE", "{name}: {e}");
+    }
+    let e = run(&s, "CREATE VIEW plain AS SELECT py(n) FROM src").unwrap_err();
+    assert_eq!(class(&e), "INVALID_TEMP_OBJ_REFERENCE", "{e}");
+    let e = run(&s, &metric_view("mb", "sum(builtin.py(n))")).unwrap_err();
+    assert_eq!(class(&e), "UNRESOLVED_ROUTINE", "{e}");
+}

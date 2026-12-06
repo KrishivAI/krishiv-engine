@@ -571,3 +571,27 @@ async fn a_registered_udf_is_called_and_shown_by_its_registered_name() {
         seen.prepared
     );
 }
+
+/// A builtin-qualified call never reaches a Python UDF (Spark 3.5.7, 4.1.0,
+/// 4.2.0 and 4.3.0 runs): `builtin.py` is `UNRESOLVED_ROUTINE`, and
+/// `system.builtin.py` falls to the session catalog as a two-part namespace.
+/// `system.session.py` reaches it.
+#[tokio::test]
+async fn a_builtin_qualified_call_does_not_reach_a_python_udf() {
+    let (s, _) = session(None);
+    s.register_python_udf(plus_one_def("py_plus"));
+    for sql in ["SELECT builtin.py_plus(1)", "SELECT BUILTIN.py_plus(1)"] {
+        let e = s.sql(sql).await.unwrap_err();
+        assert_eq!(e.error_class().name(), "UNRESOLVED_ROUTINE", "{sql}: {e}");
+    }
+    let e = s.sql("SELECT system.builtin.py_plus(1)").await.unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "REQUIRES_SINGLE_PART_NAMESPACE",
+        "{e}"
+    );
+    assert_eq!(
+        longs(&s, "SELECT system.session.py_plus(id) FROM range(1)").await,
+        [Some(1)]
+    );
+}

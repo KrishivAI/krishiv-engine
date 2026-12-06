@@ -355,7 +355,10 @@ impl Session {
                 "VIEW",
             ));
         }
-        self.refuse_session_objects(&shown, plan.root(), &env)
+        // A temporary function or session UDF is no refusal here: Spark 4.2.0 and 4.3.0 create a
+        // metric view over one and read it (`measure(m)`); the read refuses it until session
+        // functions bind at read. Only a session variable is refused.
+        self.refuse_session_variable_refs(&shown, plan.root(), &env)
             .await?;
 
         let kinds = spec

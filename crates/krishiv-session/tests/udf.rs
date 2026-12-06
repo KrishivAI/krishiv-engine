@@ -251,12 +251,27 @@ fn builtins_win_over_a_same_name_udf() {
     // `system.session` and `session` reach the UDF only.
     assert_eq!(one_string(&s, "SELECT system.session.upper('a')"), "udf:a");
     assert_eq!(one_string(&s, "SELECT session.upper('a')"), "udf:a");
-    // `system.builtin` of a UDF-only name is unknown, even with the UDF
-    // registered (a builtin-qualified call never reaches a session UDF).
+    // A builtin-qualified call never reaches a session UDF, even with the UDF
+    // registered: `builtin.f` is an unresolved routine, and `system.builtin.f`
+    // falls to the session catalog as a two-part namespace (Spark 4.2.0 and
+    // 4.3.0 runs).
     s.register_udf(AddOne).unwrap();
     assert_eq!(ints(&collect(&s, "SELECT add_one(41)")), [Some(42)]);
+    let e = block_on(s.sql("SELECT builtin.add_one(1)")).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine, "{e}");
     let e = block_on(s.sql("SELECT system.builtin.add_one(1)")).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine);
+    assert_eq!(
+        e.error_class().name(),
+        "REQUIRES_SINGLE_PART_NAMESPACE",
+        "{e}"
+    );
+    assert!(
+        e.message_parameters()
+            .iter()
+            .any(|(k, v)| *k == "identifier" && v == "`system`.`builtin`.`add_one`"),
+        "{:?}",
+        e.message_parameters()
+    );
 }
 
 #[test]
@@ -1768,11 +1783,22 @@ fn session_qualified_unknown_is_unresolved_routine() {
         assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine, "{query}");
         assert!(e.to_string().contains("nosuchfn"), "{query}: {e}");
     }
-    // `system.builtin` of a UDF-only name is unknown too (on a session
-    // without the UDF, as in `builtins_win_over_a_same_name_udf`).
+    // `system.builtin` of an unknown name falls to the session catalog as a
+    // two-part namespace (Spark 4.2.0 and 4.3.0 runs; as in
+    // `builtins_win_over_a_same_name_udf`, there with the UDF registered).
     let s2 = Session::new().unwrap();
-    let e = block_on(s2.sql("SELECT system.builtin.add_one(1)")).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine);
+    for query in [
+        "SELECT system.builtin.add_one(1)",
+        "SELECT SYSTEM.BUILTIN.add_one(1)",
+    ] {
+        let e = block_on(s2.sql(query)).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "REQUIRES_SINGLE_PART_NAMESPACE",
+            "{query}: {e}"
+        );
+        assert!(e.to_string().contains("spark_catalog"), "{query}: {e}");
+    }
 }
 
 /// A session UDF named like the multi-argument built-in `mask`.
@@ -2100,4 +2126,21 @@ fn a_session_udf_named_like_spark_partition_id_keeps_its_name() {
     let builtin = block_on(s.sql("SELECT spark_partition_id()")).unwrap();
     let builtin = block_on(builtin.schema()).unwrap();
     assert_eq!(builtin.field(0).name(), "SPARK_PARTITION_ID()");
+}
+
+/// A builtin-qualified call never reaches a temporary SQL function either
+/// (Spark 4.2.0 and 4.3.0 runs): `builtin.t` is `UNRESOLVED_ROUTINE`,
+/// `system.builtin.t` is `REQUIRES_SINGLE_PART_NAMESPACE`.
+#[test]
+fn a_builtin_qualified_call_does_not_reach_a_temporary_sql_function() {
+    let s = Session::new().unwrap();
+    block_on(s.sql("CREATE TEMPORARY FUNCTION t(x INT) RETURNS INT RETURN x + 1")).unwrap();
+    let e = block_on(s.sql("SELECT builtin.t(1)")).unwrap_err();
+    assert_eq!(e.error_class().name(), "UNRESOLVED_ROUTINE", "{e}");
+    let e = block_on(s.sql("SELECT system.builtin.t(1)")).unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "REQUIRES_SINGLE_PART_NAMESPACE",
+        "{e}"
+    );
 }
