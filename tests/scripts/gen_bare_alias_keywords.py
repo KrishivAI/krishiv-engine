@@ -86,7 +86,7 @@ PLAN_PAIR_CONTEXTS = {
 def plan_signature(spark: SparkSession, sql: str) -> str:
     """The relation and the relation alias of the parsed (unresolved) plan, or `ERR <condition>`."""
     try:
-        plan = spark._jsparkSession.sessionState().sqlParser().parsePlan(sql).toString()  # noqa: SLF001
+        plan = spark._jsparkSession.sessionState().sqlParser().parsePlan(sql).toString()
     except Exception as e:  # every failure is recorded by its condition
         cond = getattr(e, "getCondition", lambda: None)()
         if cond is None:
