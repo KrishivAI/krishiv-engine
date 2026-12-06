@@ -259,7 +259,9 @@ def main() -> None:
         .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
         .config("spark.sql.catalog.o", "org.apache.iceberg.spark.SparkCatalog")
         .config("spark.sql.catalog.o.type", "hadoop")
-        .config("spark.sql.catalog.o.warehouse", "file:" + os.path.join(out, "wh"))  # v4 needs a scheme-qualified location
+        .config(
+            "spark.sql.catalog.o.warehouse", "file:" + os.path.join(out, "wh")
+        )  # v4 needs a scheme-qualified location
         .config("spark.sql.session.timeZone", "UTC")
         .getOrCreate()
     )
