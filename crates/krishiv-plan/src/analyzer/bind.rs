@@ -652,7 +652,10 @@ fn check_function(
             return Ok(());
         }
     }
-    if pre_4_0 && system_qualifier {
+    // An unregistered Python UDF call is `session.<NUL-marked name>`, built by the DataFrame
+    // API, not written in SQL: it keeps its session namespace on every profile.
+    let internal_udf = is_session_qualifier(&f.qualifier) && f.name.starts_with('\u{0}');
+    if pre_4_0 && system_qualifier && !internal_udf {
         return Err(unresolved_as_written(ctx, f, origin));
     }
     check_function_namespace(ctx, f, origin)?;
