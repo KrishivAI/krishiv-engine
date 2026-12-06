@@ -12,6 +12,8 @@ extend-exclude = [
     "crates/krishiv-functions/vendored/spark-function-docs.jsonl",
     "crates/krishiv-functions/vendored/spark-function-descriptions.tsv",
     "crates/*/tests/fixtures/**",
+    # symlink to python/krishiv/_udf (vendored PySpark); precheck lints `git ls-files`, which names the link
+    "crates/krishiv-udf-pool/worker/**",
     "crates/krishiv-common/vendored/spark-error-conditions*.json",
     "crates/krishiv-types/vendored/collations.tsv",
     # generated Java zone-name table (PONT, TAHT)
@@ -37,6 +39,8 @@ extend-exclude = [
     "python/tests/pyspark_udf/test_arrow_python_udf.py",
     "python/tests/pyspark_udf/goldenutils.py",
     "python/tests/pyspark_udf/coercion/**",
+    # Spark's test table functions, copied as written (one column name is misspelled on purpose)
+    "python/tests/pyspark_udf/udtf/suite_udtfs.py",
     "crates/krishiv-connect/src/proto/**",
     "tests/sqllogictest/**",
     "crates/krishiv-ui-assets/assets/**",
@@ -48,12 +52,13 @@ extend-exclude = [
 
 [default]
 extend-ignore-re = [
-    '"(ECT|IST)"',         # Java's short time-zone IDs (Europe/Paris, Asia/Kolkata)
-    'spark\.implicits\._', # Spark's implicit-conversions import
-    "'SELEC 1'",           # a deliberately misspelled statement in the classifier tests and analyze goldens
-    '"abd"',               # a probed property key in the krishiv-sql map-order tests (its hash fixes the order)
-    "'abd'",               # a string value of the Delta stats oracle rows (gen_delta_fixtures.py)
-    '"Bash\([^"]*\)"',     # command patterns in agent permission rules (bundled git options like -nam)
+    'git commit -pn\b',          # git's -p -n cluster, a listed gap of the commit deny rules
+    '"(ECT|IST)"',               # Java's short time-zone IDs (Europe/Paris, Asia/Kolkata)
+    'spark\.implicits\._',       # Spark's implicit-conversions import
+    "'SELEC 1'",                 # a deliberately misspelled statement in the classifier tests and analyze goldens
+    '"abd"',                     # a probed property key in the krishiv-sql map-order tests (its hash fixes the order)
+    "'abd'",                     # a string value of the Delta stats oracle rows (gen_delta_fixtures.py)
+    '"Bash\((?:[^"\\]|\\.)*\)"', # command patterns in agent permission rules (bundled git options like -nam, -nam\")
     # the zone name in LEGACY parser docs and tests
     '(`IST`|\d\d:\d\d (IST|ist)")',
     # base64 HTTP Basic credentials in the Flight SQL auth tests

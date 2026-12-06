@@ -13,7 +13,7 @@ Returns the TupleSketch compact binary representation.
 the number buckets or slots for the TupleSketch. Default is 12.
 `mode` is the aggregation mode for numeric summaries (sum, min, max, alwaysone). Default is sum.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 **Note.** Krishiv plans every aggregate as a partial and a final stage, so the final stage always merges the partial sketches and cuts the result to 2^`lgNomEntries` entries. Spark cuts the result only after a merge, so over a single partition (`range(100)` with `lgNomEntries` 5) it keeps every retained entry (51 at theta 0.3564956426418521) where Krishiv keeps fewer (the sketch bytes, `tuple_sketch_estimate_*` and `tuple_sketch_theta_*` differ). Over several partitions the results are the same, `lgNomEntries` 4 included.
 
@@ -46,7 +46,7 @@ tuple_sketch_agg_integer(key, summary, lgNomEntries, mode)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

@@ -847,6 +847,8 @@ impl QueryFunctions {
         let expansion = match &self.views {
             Some(views) => {
                 let stored = StoredViews {
+                    // A temporary function reads the session's temporary views, a stored one never.
+                    session_qualifier: stored_in.is_none() && profile >= SparkProfile::V4_2,
                     parser: views.parser,
                     // A body reads a view as written; schema binding modes
                     // apply to the views a query reads itself.
@@ -924,6 +926,20 @@ impl QueryFunctions {
                     PlanNode::Project { exprs, .. } => exprs.first().cloned(),
                     _ => None,
                 }
+            }
+            // Time travel on a temporary relation is refused where the query's reads are checked:
+            // the body as written would bind to a database table `session`.`v` instead.
+            Err(e) if stored_in.is_none() && is_time_travel_refusal(&e) => {
+                self.bodies
+                    .reads
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(BodyReads {
+                        key: key.clone(),
+                        deferred: Some((e, false)),
+                        ..BodyReads::default()
+                    });
+                None
             }
             Err(_) => None,
         };
@@ -1400,6 +1416,10 @@ impl QueryFunctions {
     }
 }
 
+fn is_time_travel_refusal(e: &KrishivError) -> bool {
+    e.error_class().name() == "UNSUPPORTED_FEATURE.TIME_TRAVEL"
+}
+
 impl FunctionRegistry for QueryFunctions {
     fn lookup(&self, name: &[String], profile: SparkProfile) -> FunctionLookup {
         // A temporary function under a dropped built-in's name answers in the built-in's place.
@@ -1492,11 +1512,13 @@ pub(crate) fn reads_temporary_view(
     catalog: &SessionCatalog,
     body: &Arc<Expr>,
     case_sensitive: bool,
+    session_qualifier: bool,
 ) -> Option<String> {
     crate::catalog::reads_temporary(
         catalog,
         &one_row_project(vec![Arc::clone(body)]),
         case_sensitive,
+        session_qualifier,
     )
 }
 

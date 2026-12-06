@@ -231,6 +231,12 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     fn unit_count(&self) -> Option<u64> {
         None
     }
+    /// The statistics of unit `index` (a row group), when the format keeps
+    /// them per unit; exact values only, as pruning reads them.
+    fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
+        let _ = index;
+        None
+    }
 }
 
 /// Whether files of a format can be read in byte ranges.

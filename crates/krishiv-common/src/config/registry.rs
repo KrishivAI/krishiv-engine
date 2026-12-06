@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use super::{
     ConfigEntry, ConfigValue, Scope, SettableBy, ValueType,
-    agg_output_filter::EXEC_AGG_OUTPUT_FILTER, agg_top_n_bound::EXEC_AGG_TOP_N_BOUND,
-    build_projection::EXEC_JOIN_BUILD_PROJECTION, direct_keys::EXEC_AGG_DIRECT_KEYS,
-    distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE, join_cost::JOIN_COST,
-    partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    agg_output_filter::EXEC_AGG_OUTPUT_FILTER, agg_sorted_runs::EXEC_AGG_SORTED_RUNS,
+    agg_top_n_bound::EXEC_AGG_TOP_N_BOUND, build_projection::EXEC_JOIN_BUILD_PROJECTION,
+    direct_keys::EXEC_AGG_DIRECT_KEYS, distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
+    join_cost::JOIN_COST, partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
     scan_instance::EXEC_SCAN_INSTANCE_PROJECTION,
 };
 
@@ -148,6 +148,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &EXEC_AGG_DIRECT_KEYS,
     &EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
     &EXEC_AGG_OUTPUT_FILTER,
+    &EXEC_AGG_SORTED_RUNS,
     &EXEC_AGG_TOP_N_BOUND,
     &EXEC_DEBUG_PLAN_ROUND_TRIP,
     &EXEC_JOIN_ROW_LAYOUT,
@@ -393,6 +394,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SERVER_ALLOW_CORE_DUMPS,
     &SERVER_METRICS_PUBLIC,
     &SERVER_ALLOWED_HOSTS,
+    &SERVER_ROLE,
     &FLIGHT_SQL_ENABLED,
     &FLIGHT_SQL_HANDLE_TTL,
     &FLIGHT_SQL_MAX_HANDLES_PER_SESSION,
@@ -1682,7 +1684,7 @@ pub static BINARY_OUTPUT_STYLE: ConfigEntry = ConfigEntry {
 /// `spark.sql.legacy.timeParserPolicy`.
 pub static LEGACY_TIME_PARSER_POLICY: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.legacy.timeParserPolicy",
-    value_type: ValueType::Enum(&["EXCEPTION", "CORRECTED", "LEGACY"]),
+    value_type: ValueType::Enum(&["EXCEPTION", "LEGACY", "CORRECTED"]),
     default: Some(ConfigValue::String(Cow::Borrowed("EXCEPTION"))),
     doc: "How the datetime pattern functions (`date_format`, `to_date`, `to_timestamp`, \
           `unix_timestamp`, `from_unixtime`) and the JSON, CSV and XML functions read and print \
@@ -1759,12 +1761,13 @@ pub static METRICS_ENABLED: ConfigEntry = ConfigEntry {
 /// `spark.sql.avro.compression.codec`.
 pub static AVRO_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.avro.compression.codec",
+    // The order Spark prints (a Scala `Set` of six, so hash order), which the error text shows.
     value_type: ValueType::Enum(&[
-        "uncompressed",
-        "deflate",
-        "snappy",
         "bzip2",
+        "deflate",
+        "uncompressed",
         "xz",
+        "snappy",
         "zstandard",
     ]),
     default: Some(ConfigValue::String(Cow::Borrowed("snappy"))),
@@ -1779,7 +1782,7 @@ pub static AVRO_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
 /// `spark.sql.avro.datetimeRebaseModeInRead`.
 pub static AVRO_DATETIME_REBASE_MODE_IN_READ: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.avro.datetimeRebaseModeInRead",
-    value_type: ValueType::Enum(&["EXCEPTION", "CORRECTED", "LEGACY"]),
+    value_type: ValueType::Enum(&["EXCEPTION", "LEGACY", "CORRECTED"]),
     default: Some(ConfigValue::String(Cow::Borrowed("EXCEPTION"))),
     doc: "How an Avro read treats dates and timestamps before 1582-10-15 in files whose writer \
           is unknown (files written by Spark 3.0 or later say how they were written): \
