@@ -510,7 +510,7 @@ pub(super) fn sampled_built(o: &CsvOptions, bytes: &[u8], kept: usize) -> usize 
         (text, token_slots(o, bytes))
     };
     let slots = kept.max(tokens.saturating_mul(2));
-    text.saturating_add(token_text(token_bytes, tokens))
+    text.saturating_add(token_text(o, token_bytes, tokens))
         .saturating_add(slots.saturating_mul(size_of::<Token>()))
 }
 

@@ -499,7 +499,7 @@ pub(super) fn line_built(o: &CsvOptions, bytes: &[u8], columns: usize) -> usize 
     } else {
         columns
     };
-    copy.saturating_add(token_text(text, tokens))
+    copy.saturating_add(token_text(o, text, tokens))
         .saturating_add(slots.saturating_mul(size_of::<Token>()))
 }
 
@@ -507,10 +507,12 @@ pub(super) fn line_built(o: &CsvOptions, bytes: &[u8], columns: usize) -> usize 
 /// split into at most `tokens` of them: a value built one character at a
 /// time (a quoted value, or a walked one) is in a buffer that grows by
 /// doubling, so under twice its length, and at least `String`'s smallest
-/// buffer of 8 bytes.
-pub(super) fn token_text(text: usize, tokens: usize) -> usize {
+/// buffer of 8 bytes; an empty quoted value is a copy of `emptyValue`,
+/// whatever its length.
+pub(super) fn token_text(o: &CsvOptions, text: usize, tokens: usize) -> usize {
+    let each = o.syntax.empty_value.len().max(8);
     text.saturating_mul(2)
-        .saturating_add(tokens.saturating_mul(8))
+        .saturating_add(tokens.saturating_mul(each))
 }
 
 /// The most tokens the tokenizer pushes for a line: one more than its

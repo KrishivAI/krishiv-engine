@@ -324,32 +324,58 @@ fn held(copy: usize, tokens: &[super::tokenizer::Token], slots: usize) -> usize 
 #[test]
 fn a_line_reserves_the_buffers_its_tokens_grow() {
     let field = (1 << 20) + 1;
-    let lines: Vec<Vec<u8>> = vec![
-        format!("\"{}\",1", "x".repeat(field)).into_bytes(),
-        format!("\"{}\",1", "a\"\"".repeat(field / 3)).into_bytes(),
-        [
-            &b"\""[..],
-            &b"\xed\xa0\x80".repeat(field / 3),
-            b"\",",
-            &b"\xed\xa0\x80".repeat(field / 3),
-        ]
-        .concat(),
+    let empties = 100_000;
+    let long_empty = "e".repeat(32);
+    let cases: Vec<(serde_json::Value, Vec<u8>)> = vec![
+        (
+            serde_json::json!({}),
+            format!("\"{}\",1", "x".repeat(field)).into_bytes(),
+        ),
+        (
+            serde_json::json!({}),
+            format!("\"{}\",1", "a\"\"".repeat(field / 3)).into_bytes(),
+        ),
+        (
+            serde_json::json!({}),
+            [
+                &b"\""[..],
+                &b"\xed\xa0\x80".repeat(field / 3),
+                b"\",",
+                &b"\xed\xa0\x80".repeat(field / 3),
+            ]
+            .concat(),
+        ),
+        // Each empty quoted value is a clone of `emptyValue`, longer than
+        // the 3 bytes the value takes in the line.
+        (
+            serde_json::json!({"emptyValue": long_empty, "maxColumns": (2 * empties).to_string()}),
+            vec!["\"\""; empties].join(",").into_bytes(),
+        ),
     ];
-    let o =
-        super::options::CsvOptions::new(&options(&serde_json::json!({})), false).expect("options");
-    let tok = super::tokenizer::Tokenizer::new(o.syntax.clone());
-    for bytes in lines {
+    for (extra, bytes) in cases {
+        let o = super::options::CsvOptions::new(&options(&extra), false).expect("options");
+        let tok = super::tokenizer::Tokenizer::new(o.syntax.clone());
         let copied = std::str::from_utf8(&bytes).is_err();
         let line = o.charset.decode(&bytes).into_owned();
         let mut tokens = Vec::with_capacity(2);
         tok.record(&line, 0, &mut tokens).expect("record");
-        let held = held(
+        // A scan copies only malformed UTF-8; inference always decodes.
+        let held_scan = held(
             if copied { line.capacity() } else { 0 },
             &tokens,
             tokens.capacity(),
         );
         let reserved = super::decode::line_built(&o, &bytes, 2);
-        assert!(held <= reserved, "{held} held, {reserved} reserved");
+        assert!(
+            held_scan <= reserved,
+            "{extra}: {held_scan} held, {reserved} reserved"
+        );
+        let held_infer = held(line.capacity(), &tokens, tokens.capacity());
+        let reserved = super::infer::sampled_built(&o, &bytes, 0);
+        assert!(
+            held_infer <= reserved,
+            "{extra}: {held_infer} held, {reserved} reserved"
+        );
     }
 }
 
