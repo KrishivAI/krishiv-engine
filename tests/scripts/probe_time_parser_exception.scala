@@ -3,6 +3,7 @@
 // Run: docker run --rm -i -e HOME=/tmp apache/spark:<v> /opt/spark/bin/spark-shell --master local[1] < this file
 // (Spark 3.5.7, 4.0.0, 4.2.1, 4.3.0 gave the same results); grep the @@ lines.
 // Part 1: named patterns, the fallback, parse modes, inference and the datetime functions.
+import org.apache.spark.SparkThrowable
 spark.conf.set("spark.sql.legacy.timeParserPolicy","EXCEPTION")
 spark.conf.set("spark.sql.session.timeZone","UTC")
 def run(name: String, f: => org.apache.spark.sql.DataFrame): Unit = {
