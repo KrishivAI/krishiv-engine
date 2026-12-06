@@ -388,6 +388,8 @@ impl Session {
             options,
             table_options,
             partition_by,
+            replace_under,
+            overwrite_dynamic,
         } = target;
         let mode = SaveMode::parse(&mode)?;
         unique_columns(physical.schema(), env.analysis.conf.case_sensitive)?;
@@ -434,8 +436,12 @@ impl Session {
                 Some(krishiv_exec::physical::BucketWrite { column, sort_by })
             }
         };
-        let dynamic =
-            !partitions.is_empty() && partition_overwrite_is_dynamic(&env.config, &options)?;
+        let dynamic = replace_under.is_some()
+            || !partitions.is_empty()
+                && match overwrite_dynamic {
+                    Some(decided) => decided,
+                    None => partition_overwrite_is_dynamic(&env.config, &options)?,
+                };
         let max_records = max_records_per_file(&options, format.name())?;
         self.authorize_write_options(&options, &table_options)
             .await?;
@@ -511,6 +517,10 @@ impl Session {
             .map(|w| w.partitioned(!partitions.is_empty() || bucket.is_some())) else {
                 // `ignore` found the path: nothing is written.
                 return Ok(Vec::new());
+            };
+            let write = match &replace_under {
+                Some(under) => write.replacing_under(under)?,
+                None => write,
             };
             // Boxed: the statement futures are on the recursion of nested
             // scripts, so a larger write future would overflow their stack.

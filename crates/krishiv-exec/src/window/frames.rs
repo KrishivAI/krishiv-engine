@@ -90,9 +90,11 @@ pub(super) struct RangeKeys {
 }
 
 /// How a key moves by a number of calendar months: days of a `DATE`, or microseconds of a timestamp in the
-/// session zone (`None`: `TIMESTAMP_NTZ`). Other keys take no month bound.
+/// session zone (`None`: `TIMESTAMP_NTZ`). An interval key (months, or microseconds) takes an interval bound by
+/// plain addition. Other keys take no interval bound.
 enum Calendar {
     None,
+    Interval,
     Date,
     Timestamp(Option<krishiv_kernels::datetime::ZoneRef>),
 }
@@ -140,6 +142,8 @@ impl RangeKeys {
                     | DataType::Int64
                     | DataType::Date32
                     | DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                    | DataType::Duration(arrow_schema::TimeUnit::Microsecond)
+                    | DataType::Interval(arrow_schema::IntervalUnit::YearMonth)
                     | DataType::Decimal64(..)
                     | DataType::Decimal128(..)
             )
@@ -176,6 +180,12 @@ impl RangeKeys {
                     ints!(arrow_array::types::TimestampNanosecondType);
                 }
                 DataType::Timestamp(..) => ints!(TimestampMicrosecondType),
+                DataType::Duration(arrow_schema::TimeUnit::Microsecond) => {
+                    ints!(arrow_array::types::DurationMicrosecondType);
+                }
+                DataType::Interval(arrow_schema::IntervalUnit::YearMonth) => {
+                    ints!(arrow_array::types::IntervalYearMonthType);
+                }
                 DataType::Decimal64(..) => {
                     let a = col.as_primitive::<Decimal64Type>();
                     ints.extend((0..a.len()).map(|i| i128::from(a.value(i))));
@@ -200,6 +210,7 @@ impl RangeKeys {
             // A `TIMESTAMP` carries a zone marker; its zone is the session's.
             DataType::Timestamp(_, Some(_)) => Calendar::Timestamp(Some(zone.clone())),
             DataType::Timestamp(_, None) => Calendar::Timestamp(None),
+            DataType::Duration(_) | DataType::Interval(_) => Calendar::Interval,
             _ => Calendar::None,
         };
         Ok(Some(Self {
@@ -215,8 +226,10 @@ impl RangeKeys {
             limits: match ty {
                 DataType::Int8 => Some((i8::MIN.into(), i8::MAX.into())),
                 DataType::Int16 => Some((i16::MIN.into(), i16::MAX.into())),
-                DataType::Int32 | DataType::Date32 => Some((i32::MIN.into(), i32::MAX.into())),
-                DataType::Int64 => Some((i64::MIN.into(), i64::MAX.into())),
+                DataType::Int32 | DataType::Date32 | DataType::Interval(_) => {
+                    Some((i32::MIN.into(), i32::MAX.into()))
+                }
+                DataType::Int64 | DataType::Duration(_) => Some((i64::MIN.into(), i64::MAX.into())),
                 _ => None,
             },
             ansi,
@@ -263,6 +276,31 @@ impl RangeKeys {
             }
         };
         Ok(if self.descending { ord.reverse() } else { ord })
+    }
+
+    /// The interval key `key` moved by an interval bound: Spark's exact interval addition, which raises past the
+    /// type's range whatever the ANSI mode. A descending order negates the bound, which raises for `min`, the
+    /// type's most negative value.
+    fn interval_target(&self, key: i128, bound: i128, min: i128) -> Result<Option<Target>> {
+        let bound = match self.descending {
+            true if bound == min => {
+                return Err(
+                    krishiv_common::error::IntervalArithmeticOverflowWithoutSuggestion {}.into(),
+                );
+            }
+            true => -bound,
+            false => bound,
+        };
+        let sum = key.saturating_add(bound);
+        match self.limits {
+            Some((low, high)) if (low..=high).contains(&sum) => Ok(Some(Target::Int(sum))),
+            _ => Err(
+                krishiv_common::error::IntervalArithmeticOverflowWithSuggestion {
+                    function_name: "`try_add`".to_owned(),
+                }
+                .into(),
+            ),
+        }
     }
 
     /// Row `i`'s key moved by the bound (`PRECEDING` is negative; a
@@ -319,6 +357,16 @@ impl RangeKeys {
                 let span = max - min + 1;
                 Ok(Some(Target::Int((sum - min).rem_euclid(span) + min)))
             }
+            (Keys::Int(k), FrameBound::RangeMonths(months))
+                if matches!(self.calendar, Calendar::Interval) =>
+            {
+                self.interval_target(k[i], months.into(), i32::MIN.into())
+            }
+            (Keys::Int(k), FrameBound::RangeDayTime(micros))
+                if matches!(self.calendar, Calendar::Interval) =>
+            {
+                self.interval_target(k[i], micros.into(), i64::MIN.into())
+            }
             (Keys::Int(k), FrameBound::RangeMonths(months)) => {
                 // `PRECEDING` is a negative count; a descending order negates the bound (Spark's
                 // `UnaryMinus`, checked in the interval's own type).
@@ -351,7 +399,7 @@ impl RangeKeys {
                         })
                         .map(i128::from)
                         .ok_or_else(timestamp_overflow),
-                    Calendar::None => Err(internal(
+                    Calendar::None | Calendar::Interval => Err(internal(
                         "a year-month RANGE bound over a key that is not a date or timestamp"
                             .to_owned(),
                     )),

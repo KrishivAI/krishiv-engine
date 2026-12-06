@@ -14,7 +14,7 @@ mode, Integer.MIN_VALUE for 'max' mode, or 1 for 'alwaysone' mode. Users can set
 a value between 4 and 26 (defaults to 12) and mode to 'sum', 'min', 'max', or 'alwaysone'
 (defaults to 'sum').
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -45,7 +45,7 @@ tuple_union_theta_integer(tupleSketch, thetaSketch, lgNomEntries, mode)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 
