@@ -29,6 +29,7 @@ same path).
 
 import json
 import os
+import re
 import sys
 
 from pyspark.sql import SparkSession
@@ -42,6 +43,7 @@ VOLATILE_KEYS = {
     "added-position-deletes-size",  # not a Java key today; kept so a rename does not silently unmask
     "engine-version",
     "app-id",
+    "spark.app.id",
     "iceberg-version",
     "engine-name",
     "snapshot-id",
@@ -226,18 +228,28 @@ def metadata_tables(spark, out: str) -> None:
             ]
             struct = json.loads(spark.table(full).schema.json())  # carries nullability
             rows = [mask_row(jsonable(r.asDict(recursive=True))) for r in spark.table(full).collect()]
-            rows.sort(key=lambda r: json.dumps(r, sort_keys=True))
+            # Sort on the scrubbed text so the order does not depend on run-specific ids and UUIDs.
+            rows.sort(key=lambda r: scrub(json.dumps(r, sort_keys=True), out))
             result[m] = {"describe": desc, "schema": struct, "rows": rows}
         except Exception as e:
             result[m] = {"error": type(e).__name__, "message": str(e).splitlines()[0][:300]}
     write(out, "metadata-tables.json", result)
 
 
+def scrub(text: str, out: str) -> str:
+    """Machine- and run-independent text: warehouse path, UUID file names, snapshot ids, timestamps."""
+    text = text.replace(os.path.join(out, "wh"), "<warehouse>")
+    text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", text)
+    text = re.sub(r"\b\d{15,}\b", "<id>", text)
+    # Position-delete files record bounds/sizes of their data-file path column, which varies with the path length.
+    text = re.sub(r'"(2147483546|2147483545)": \d+', r'"\1": "<varies>"', text)
+    text = re.sub(r'"file_size_in_bytes": \d+', '"file_size_in_bytes": "<varies>"', text)
+    return re.sub(r"20\d\d-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?", "<ts>", text)
+
+
 def write(out: str, name: str, obj: object) -> None:
-    # Metadata tables hold absolute file paths; make the goldens machine-independent.
-    text = json.dumps(obj, indent=2, sort_keys=True).replace(os.path.join(out, "wh"), "<warehouse>")
     with open(os.path.join(out, name), "w") as f:
-        f.write(text + "\n")
+        f.write(scrub(json.dumps(obj, indent=2, sort_keys=True), out) + "\n")
 
 
 def main() -> None:
