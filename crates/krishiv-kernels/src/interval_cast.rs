@@ -273,10 +273,8 @@ fn number_as_carrier(unscaled: i128, scale: i8, unit: i64) -> Option<i64> {
     number_as_carrier_within(unscaled, scale, unit, i64::MIN, i64::MAX)
 }
 
-/// [`number_as_carrier`] for a carrier whose values lie in `min..=max`: the
-/// product is checked against them before an end field above the carrier's
-/// unit drops its remainder (`178956970.7` years is 2147483648 months, past
-/// an `INTERVAL YEAR`'s `i32`, though the truncated 2147483640 would fit).
+/// [`number_as_carrier`] for a carrier whose values lie in `min..=max` (`178956970.7` years is 2147483648 months,
+/// past an `INTERVAL YEAR`'s `i32`).
 fn number_as_carrier_within(
     unscaled: i128,
     scale: i8,
@@ -299,16 +297,10 @@ fn number_as_carrier_within(
     let carrier = i64::try_from(v.to_i128()?)
         .ok()
         .filter(|c| (min..=max).contains(c))?;
-    // The product is checked for overflow with its fraction, then an end
-    // field above the carrier's unit (year, day, hour, minute) drops what is
-    // below it toward zero: Spark 4.2 gives 80 minutes for `80.5BD` as
-    // `INTERVAL MINUTE`, 81 months as `INTERVAL MONTH`, and overflows at
-    // `106751991.5BD` days though 106751991 days fit.
-    if unit == 1 || unit == MICROS_PER_SECOND {
-        Some(carrier)
-    } else {
-        carrier.checked_sub(carrier.checked_rem(unit)?)
-    }
+    // A fraction of an end field above the carrier's unit stays in the value, as in Spark (3.5.10, 4.2.0, 4.3.0:
+    // `1.5` as `INTERVAL DAY` is 1 day 12 hours, printed `INTERVAL '1' DAY`). The overflow check includes it:
+    // `106751991.5BD` days overflow though 106751991 days fit.
+    Some(carrier)
 }
 
 /// SQL text of a number for `CAST_OVERFLOW`.
@@ -422,7 +414,10 @@ mod tests {
             number_as_carrier(-thirty_digits, 30, SECOND),
             Some(-1_123_457)
         );
-        assert_eq!(number_as_carrier(thirty_digits, 30, DAY), Some(DAY));
+        assert_eq!(
+            number_as_carrier(thirty_digits, 30, DAY),
+            Some(97_066_666_571)
+        );
         assert_eq!(number_as_carrier(5, 38, DAY), Some(0));
         assert_eq!(
             number_as_carrier(9_223_372_036_854_775_807, 6, SECOND),
@@ -445,8 +440,8 @@ mod tests {
         assert_eq!(number_as_carrier(-just_under, 37, SECOND), Some(-1_000_001));
         // 5165.2083333333333333333333333333333330
         let months = 51_652_083_333_333_333_333_333_333_333_333_333_330_i128;
-        // A year end field takes the whole years: 5165 of them.
-        assert_eq!(number_as_carrier(months, 34, 12), Some(61_980));
+        // Past 34 digits the months are a half, so 5165 years and 3 months.
+        assert_eq!(number_as_carrier(months, 34, 12), Some(61_983));
         // 9223372036854.7758074999999999999999999
         let top = 92_233_720_368_547_758_074_999_999_999_999_999_999_i128;
         assert_eq!(number_as_carrier(top, 25, SECOND), None);
@@ -485,32 +480,31 @@ mod tests {
     }
 
     #[test]
-    fn a_year_checks_the_month_carrier_before_truncating() {
+    fn a_year_checks_the_month_carrier() {
         // 178956970.7 years is 2147483648.4 months: past i32 (Spark: CAST_OVERFLOW).
         let a = Decimal128Array::from(vec![1_789_569_707_i128, 1_789_569_705])
             .with_precision_and_scale(10, 1)
             .unwrap();
         let years = number_to_year_month(&a, 12, true, names()).unwrap();
         assert!(years.is_null(0));
-        // 178956970.5 years is 2147483646 months, kept to 178956970 years.
-        assert_eq!(years.value(1), 178_956_970 * 12);
+        // 178956970.5 years is 2147483646 months.
+        assert_eq!(years.value(1), 178_956_970 * 12 + 6);
         assert!(number_to_year_month(&a, 12, false, names()).is_err());
     }
 
     #[test]
-    fn a_decimal_end_field_above_the_carrier_unit_truncates() {
-        // (Spark 4.2: 80.5 as minute 80, as month 81, as year 80.)
-        // 80.5 and -80.5 as minutes: 80 and -80; as months: 81 and -81.
+    fn a_decimal_keeps_the_fraction_of_its_end_field() {
+        // Spark 4.2.0: 80.5 minutes keep their 30 seconds, 80.5 years their 6 months; 80.5 months round to 81.
         let a = Decimal128Array::from(vec![805_i128, -805])
             .with_precision_and_scale(10, 1)
             .unwrap();
         let min = number_to_day_time(&a, 60 * MICROS_PER_SECOND, false, names()).unwrap();
-        assert_eq!(min.value(0), 80 * 60 * MICROS_PER_SECOND);
-        assert_eq!(min.value(1), -80 * 60 * MICROS_PER_SECOND);
+        assert_eq!(min.value(0), 4_830 * MICROS_PER_SECOND);
+        assert_eq!(min.value(1), -4_830 * MICROS_PER_SECOND);
         let months = number_to_year_month(&a, 1, false, names()).unwrap();
         assert_eq!((months.value(0), months.value(1)), (81, -81));
         let years = number_to_year_month(&a, 12, false, names()).unwrap();
-        assert_eq!(years.value(0), 80 * 12);
+        assert_eq!(years.value(0), 80 * 12 + 6);
     }
 
     #[test]

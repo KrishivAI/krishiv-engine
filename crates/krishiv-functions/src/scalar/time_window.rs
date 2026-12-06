@@ -6,6 +6,8 @@
 //! `i` in `0 until ceil(window / slide)`, `lastStart - i * slide` with
 //! `lastStart = ts - (ts - start) mod slide` (a positive remainder) and keeps the windows
 //! `[s, s + window)` that contain `ts`. The durations are microseconds, literals at bind time.
+//!
+//! `__session_time(ts)` is the time column of `session_window(ts, gap)`, there for its signature's casts.
 
 use std::sync::Arc;
 
@@ -19,7 +21,7 @@ use super::args::{Inputs, internal};
 use super::{BindArg, BindOptions, Binding, FamilyResult, bad_types, listed};
 
 /// Every name this family binds.
-pub(super) const NAMES: &[&str] = &["__time_windows", "__window_time"];
+pub(super) const NAMES: &[&str] = &["__time_windows", "__window_time", "__session_time"];
 
 /// The long literal at argument `i`, if there is one.
 fn literal(args: &[BindArg], i: usize) -> Option<i64> {
@@ -35,6 +37,9 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
     let listed = listed(NAMES, name)?;
     if listed == "__window_time" {
         return Some((listed, bind_window_time(args)));
+    }
+    if listed == "__session_time" {
+        return Some((listed, bind_session_time(args)));
     }
     let ty = args.first().map(BindArg::data_type);
     let (Some(ty @ DataType::Timestamp(TimeUnit::Microsecond, _)), Some(w), Some(s), Some(t)) =
@@ -61,6 +66,16 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
             windows(x, &ty, &element, &fields, (w, s, t))
         })),
     ))
+}
+
+/// `__session_time(ts)`: the time of `session_window(ts, gap)` as it is, once the signature has cast it.
+fn bind_session_time(args: &[BindArg]) -> Result<Binding, KrishivError> {
+    match args.first().map(BindArg::data_type) {
+        Some(ty @ DataType::Timestamp(TimeUnit::Microsecond, _)) => {
+            Ok(Binding::new(ty, |x: &Inputs<'_>| x.column(0)))
+        }
+        _ => Err(bad_types("session_window", args)),
+    }
 }
 
 /// `window_time(window)`: the window's `end - 1` microsecond, NULL for a NULL window or end.
