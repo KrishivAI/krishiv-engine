@@ -479,7 +479,8 @@ fn bare_built(o: &CsvOptions, bytes: &[u8]) -> usize {
 /// What a line's bytes are built into: its text (none when [`line_text`]
 /// takes UTF-8 bytes without a copy) and its tokens: their text (see
 /// [`token_text`]) beside their slots, `columns` of them, or twice
-/// [`token_slots`] when the line has more fields and the vector grows. A
+/// its [`token_fields`] (never past `maxColumns`) when the line has more
+/// fields and the vector grows. A
 /// comment or blank line is not tokenized.
 pub(super) fn line_built(o: &CsvOptions, bytes: &[u8], columns: usize) -> usize {
     // A valid UTF-8 line is checked once here and is its own text.
@@ -489,17 +490,18 @@ pub(super) fn line_built(o: &CsvOptions, bytes: &[u8], columns: usize) -> usize 
         let text = o.charset.decoded_len(bytes);
         (text, text)
     };
-    let (text, tokens) = if comment_or_blank(o, bytes) {
+    let (text, fields) = if comment_or_blank(o, bytes) {
         (0, 0)
     } else {
-        (text, token_slots(o, bytes))
+        (text, token_fields(o, bytes))
     };
+    let tokens = fields.min(o.syntax.max_columns);
     let slots = if tokens > columns {
         tokens.saturating_mul(2)
     } else {
         columns
     };
-    copy.saturating_add(token_text(o, text, tokens))
+    copy.saturating_add(token_text(o, text, fields))
         .saturating_add(slots.saturating_mul(size_of::<Token>()))
 }
 
@@ -515,27 +517,33 @@ pub(super) fn token_text(o: &CsvOptions, text: usize, tokens: usize) -> usize {
         .saturating_add(tokens.saturating_mul(each))
 }
 
-/// The most tokens the tokenizer pushes for a line: one more than its
+/// The most field values the tokenizer builds for a line: one more than its
 /// separators (counted by the separator's first character, a single byte in
 /// the ASCII-compatible charsets lines are read in; else one per decoded
-/// byte), and never past `maxColumns`.
-pub(super) fn token_slots(o: &CsvOptions, bytes: &[u8]) -> usize {
+/// byte), and at most one past `maxColumns`: the value that finds the token
+/// vector full is built before it is refused, beside the pushed ones.
+pub(super) fn token_fields(o: &CsvOptions, bytes: &[u8]) -> usize {
     let seps = match o.syntax.sep.chars().next() {
         Some(c) if c.is_ascii() && o.charset.ascii_compatible() => {
             memchr::memchr_iter(c as u8, bytes).count()
         }
         _ => o.charset.decoded_len(bytes),
     };
-    seps.saturating_add(1).min(o.syntax.max_columns)
+    seps.saturating_add(1)
+        .min(o.syntax.max_columns.saturating_add(1))
 }
 
 /// A line's text: the bytes themselves when they are UTF-8 in a UTF-8 file
 /// (no copy), else decoded by `charset`; the first line of a file drops a
-/// UTF-8 byte order mark.
-fn line_text(charset: Charset, bytes: Vec<u8>, first: bool) -> String {
+/// UTF-8 byte order mark (in a UTF-8 file in place: [`line_built`] reserves
+/// no copy of a valid line).
+pub(super) fn line_text(charset: Charset, mut bytes: Vec<u8>, first: bool) -> String {
     const BOM: &[u8] = b"\xEF\xBB\xBF";
     if first && bytes.starts_with(BOM) {
-        return charset.decode(&bytes[BOM.len()..]).into_owned();
+        if charset != Charset::Utf8 {
+            return charset.decode(&bytes[BOM.len()..]).into_owned();
+        }
+        bytes.drain(..BOM.len());
     }
     if charset == Charset::Utf8 {
         // Malformed bytes are replaced as Java's decoder does (an encoded

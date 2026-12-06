@@ -13,7 +13,7 @@ use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
 use krishiv_kernels::text::{java_parse_double, java_parse_long};
 use krishiv_memory::Reservation;
 
-use super::decode::{comment_or_blank, skip_line, token_slots, token_text};
+use super::decode::{comment_or_blank, skip_line, token_fields, token_text};
 use super::options::CsvOptions;
 use super::sampling::Sampler;
 use super::tokenizer::{Eol, Token, TokenizeError, Tokenizer};
@@ -504,13 +504,14 @@ impl InferPartition for Part {
 /// (none for a comment or blank line, never tokenized).
 pub(super) fn sampled_built(o: &CsvOptions, bytes: &[u8], kept: usize) -> usize {
     let text = o.charset.decoded_len(bytes);
-    let (token_bytes, tokens) = if comment_or_blank(o, bytes) {
+    let (token_bytes, fields) = if comment_or_blank(o, bytes) {
         (0, 0)
     } else {
-        (text, token_slots(o, bytes))
+        (text, token_fields(o, bytes))
     };
+    let tokens = fields.min(o.syntax.max_columns);
     let slots = kept.max(tokens.saturating_mul(2));
-    text.saturating_add(token_text(o, token_bytes, tokens))
+    text.saturating_add(token_text(o, token_bytes, fields))
         .saturating_add(slots.saturating_mul(size_of::<Token>()))
 }
 

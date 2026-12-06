@@ -318,6 +318,38 @@ fn held(copy: usize, tokens: &[super::tokenizer::Token], slots: usize) -> usize 
     copy + text + slots * size_of::<super::tokenizer::Token>()
 }
 
+/// A first UTF-8 line's byte order mark is dropped in place: the line's
+/// text is its own buffer, as [`super::decode::line_built`] reserves it (no
+/// decoded copy), however long a comment follows the mark.
+#[test]
+fn a_byte_order_mark_is_dropped_in_place() {
+    let line = [&b"\xEF\xBB\xBF#"[..], &b"c".repeat(1 << 20)].concat();
+    let at = line.as_ptr();
+    let text = super::decode::line_text(crate::text::Charset::Utf8, line, true);
+    assert_eq!(text.as_ptr(), at, "no copy");
+    assert_eq!(text.len(), 1 + (1 << 20));
+    assert!(text.starts_with('#'));
+}
+
+/// A value past `maxColumns` is built before the full token vector refuses
+/// it: with one column and a 1 MiB `emptyValue`, `"",""` holds two copies of
+/// it at once, and a scan and inference reserve both.
+#[test]
+fn a_value_past_max_columns_is_reserved() {
+    let empty = "e".repeat(1 << 20);
+    let extra = serde_json::json!({"emptyValue": empty, "maxColumns": "1"});
+    let o = super::options::CsvOptions::new(&options(&extra), false).expect("options");
+    let bytes = b"\"\",\"\"";
+    let tok = super::tokenizer::Tokenizer::new(o.syntax.clone());
+    let mut tokens = Vec::new();
+    assert!(tok.record("\"\",\"\"", 0, &mut tokens).is_err());
+    let both = 2 * empty.len();
+    let scan = super::decode::line_built(&o, bytes, 1);
+    assert!(scan >= both, "{scan} reserved");
+    let infer = super::infer::sampled_built(&o, bytes, 0);
+    assert!(infer >= both, "{infer} reserved");
+}
+
 /// A line's reservation covers what its tokens hold: a quoted value built a
 /// character at a time sits in a buffer grown by doubling, and malformed
 /// UTF-8 is decoded as Java does (an encoded surrogate is one U+FFFD).
