@@ -773,7 +773,9 @@ impl HashAggregate {
         runs.reservation.shrink(runs.reservation.size());
         // The morsel's later rows of these keys must follow them.
         runs.fell_back = true;
-        runs.chance = true;
+        // A spill's move (`ask` false) is chance; a decrease's (`ask` true,
+        // from `finish_stage`) is the layout, and counts towards leaving.
+        runs.chance |= !ask;
         Ok(None)
     }
 
@@ -1110,6 +1112,7 @@ impl HashAggregate {
     reason = "test-only runtime plumbing via #[tokio::test] and test assertions; never runs on a compute worker"
 )]
 mod held_tests {
+    use std::future::Future as _;
     use std::sync::Arc;
 
     use krishiv_memory::{MemoryConfig, MemoryPool as _, SpillOwner, TreePool};
@@ -1153,11 +1156,16 @@ mod held_tests {
         assert_eq!(sorted.waited(), 0);
         lock(&f.state).writing = true;
         assert_eq!(Arc::clone(&f).write_held().await.unwrap(), None);
-        let first = tokio::spawn(Arc::clone(&f).spill_first());
-        tokio::task::yield_now().await;
-        assert!(!first.is_finished(), "waits while the write runs");
+        // Polled once by hand, so it has entered its wait before the write
+        // ends (a spawned task may not have been polled yet).
+        let mut first = Box::pin(Arc::clone(&f).spill_first());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            first.as_mut().poll(&mut cx).is_pending(),
+            "waits while the write runs"
+        );
         drop(Writing(&f));
-        assert_eq!(first.await.unwrap().unwrap(), None);
+        assert_eq!(first.await.unwrap(), None);
         assert_eq!(sorted.waited(), 1);
     }
 }

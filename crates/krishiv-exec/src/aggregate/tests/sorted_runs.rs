@@ -262,6 +262,28 @@ async fn a_decrease_moves_pending_runs_to_hash() {
 }
 
 #[tokio::test]
+async fn a_layout_decrease_that_moves_pending_runs_counts_towards_leaving() {
+    // One driver, the rows of `a_decrease_moves_pending_runs_to_hash`: the
+    // first morsel's decrease moves the pending runs of 2 and 3 and commits
+    // none. That is the layout, not chance (no weight, no spill), so the
+    // driver leaves after it and the second morsel commits no run.
+    let rows: Vec<_> = [1, 2, 2, 3, 2, 3, 5, 8, 10, 11, 12, 13, 14, 15, 16, 20]
+        .into_iter()
+        .zip(1..)
+        .map(|(k, v)| (Some(k), v))
+        .collect();
+    let ranges = [(1, 8), (10, 20)];
+    let (hash, _) = sorted_plan(&rows, None, None);
+    let want = run_sorted(hash, 1, 1 << 30).await.unwrap();
+    let (plan, agg) = sorted_plan(&rows, Some(cell(&ranges)), None);
+    let got = run_sorted(plan, 1, 1 << 30).await.unwrap();
+    assert_eq!(got, want);
+    assert_eq!(sink_metric(&agg, "sorted_fallback_morsels"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_drivers_left"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
+}
+
+#[tokio::test]
 async fn a_row_past_the_range_commits_mid_morsel() {
     // One morsel holds two row groups' keys ([1, 3] and [5, 8]): 2 commits
     // when 5 arrives, the rest at the morsel's end.
@@ -555,11 +577,20 @@ async fn a_driver_whose_morsels_fall_back_with_no_run_leaves_the_run_path() {
     assert_eq!(sink_metric(&agg, "sorted_fallback_morsels"), 1);
     assert_eq!(sink_metric(&agg, "sorted_drivers_left"), 1);
     assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
-    // Three drivers: each leaves after its first morsel.
+    // Three drivers: each leaves after its first morsel, whatever morsels
+    // the scheduler gives it. So a driver falls back at most once (at most
+    // 3 fallbacks; a driver that never left would fall back on each of its
+    // morsels), a driver given a second morsel leaves (6 morsels over at
+    // most 3 drivers: at least one), and only a driver that fell back
+    // leaves.
     let agg = same_as_hash(&rows, &ranges).await;
     let left = sink_metric(&agg, "sorted_drivers_left");
-    assert!(left <= 3, "{left}");
-    assert!(sink_metric(&agg, "sorted_fallback_morsels") >= left);
+    let fallbacks = sink_metric(&agg, "sorted_fallback_morsels");
+    assert!(fallbacks <= 3, "{fallbacks} fallbacks");
+    assert!(
+        (1..=fallbacks).contains(&left),
+        "{left} left, {fallbacks} fallbacks"
+    );
     assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
 }
 
