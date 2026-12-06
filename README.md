@@ -65,11 +65,13 @@ the prebuilt binaries on the [0.3.1 release page](https://github.com/KrishivAI/k
 x86_64 and aarch64, macOS arm64, Windows x86_64) and the Docker image `ghcr.io/krishivai/krishiv:0.3.1` include all of these.
 
 A one-line script installs a prebuilt binary (Linux x86-64 and aarch64, macOS arm64; the checksum is verified before
-anything is installed). On Windows use `irm https://krishiv.ai/install.ps1 | iex`:
+anything is installed):
 
 ```bash
 curl -fsSL https://krishiv.ai/install.sh | sh
 ```
+
+On Windows use `irm https://krishiv.ai/install.ps1 | iex`.
 
 Install with the `pyarrow` extra: `collect()` returns a list of `Row` objects, `toArrow()` a PyArrow `Table`, and `show()` prints and returns `None`. Wheels cover Linux x86_64
 and aarch64 (manylinux and musllinux x86_64), macOS arm64 and Windows x86_64. For an x86-64 CPU without AVX2 use
