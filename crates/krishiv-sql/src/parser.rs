@@ -20,6 +20,7 @@ mod case;
 mod ddl;
 mod expr;
 mod function;
+mod interval;
 pub(crate) mod jvm_udf;
 mod metric_view;
 mod names;
