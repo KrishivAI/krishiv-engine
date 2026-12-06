@@ -360,13 +360,15 @@ fn a_lone_surrogate_name_infers_its_own_field() {
     assert_eq!(keys, "a?");
 }
 
-/// Under the 4.x profiles no member name is keyed, so a genuine U+F0000
-/// (the stand-in of a lone U+D800 under 3.5) is a plain character: a map
+/// From the 4.2 profile no member name is keyed unless the read names an
+/// `encoding` (`krishiv.io.json.surrogates` is on before 4.2), so a genuine
+/// U+F0000 (the stand-in of a lone U+D800 on a keyed read) is a plain
+/// character: a map
 /// key keeps it, the compact text of a string column writes its UTF-16 pair,
 /// and inference sorts it by that pair (`String.compareTo`: U+10000, units
 /// D800 DC00, before U+F0000, units DB80 DC00, before U+E000).
 #[test]
-fn a_private_use_name_is_a_plain_character_under_4x() {
+fn a_private_use_name_is_a_plain_character_from_4_2() {
     let o = options(&serde_json::json!({}));
     let map = Arc::new(Schema::new(vec![Field::new_map(
         "m",
@@ -410,4 +412,42 @@ fn a_private_use_name_is_a_plain_character_under_4x() {
     .expect("infer");
     let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
     assert_eq!(names, ["\u{10000}", "\u{f0000}", "\u{e000}"]);
+}
+
+/// From the 4.2 profile a read that names an `encoding` still keeps an
+/// escaped lone surrogate in a member name, as Spark 4.x does: the name is
+/// keyed by its stand-in, so a map key shows `?`, the compact text writes the
+/// escape and inference sorts it by its UTF-16 unit (after `?`, before
+/// U+E000).
+#[test]
+fn an_encoding_keys_a_lone_surrogate_name_from_4_2() {
+    let o = options(&serde_json::json!({"encoding": "UTF-8"}));
+    let map = Arc::new(Schema::new(vec![Field::new_map(
+        "m",
+        "entries",
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Int64, true),
+        false,
+        true,
+    )]));
+    let got = read(b"{\"m\":{\"a\\ud800\":8}}\n", &o, &ScanRequest::all(map)).expect("read");
+    let key = got[0]
+        .column(0)
+        .as_map()
+        .keys()
+        .as_string::<i32>()
+        .value(0)
+        .to_owned();
+    assert_eq!(key, "a?");
+    let compact = options(&serde_json::json!({"encoding": "UTF-8", EXACT_STRINGS_CONF: "false"}));
+    let got = read(
+        b"{\"s\":{\"\\ud800\":1}}\n",
+        &compact,
+        &ScanRequest::all(ddl("s string")),
+    )
+    .expect("read");
+    assert_eq!(rows_of(&got), [vec![Some("{\"\\uD800\":1}".to_owned())]]);
+    let schema = infer(b"{\"\\ue000\":3,\"\\ud800\":1,\"?\":2}\n", &o).expect("infer");
+    let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+    assert_eq!(names, ["?", "\u{f0000}", "\u{e000}"]);
 }
