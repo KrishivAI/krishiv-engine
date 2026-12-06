@@ -34,6 +34,8 @@ impl Session {
         let first = privileges.first().copied().unwrap_or(Privilege::Modify);
         let checked = crate::access::canonical_dir(self, path, first, class)?;
         crate::access::authorize_checked(self, &checked, privileges, class).await?;
+        // A link put at the path while the policy answered fails here, not at the write.
+        crate::access::still_physical(self, &checked)?;
         Ok(CheckedDir {
             path: local_of(&checked.at.display),
             shown: checked.shown,

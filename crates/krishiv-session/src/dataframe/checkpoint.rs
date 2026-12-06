@@ -128,10 +128,17 @@ impl DataFrame {
             return Err(LegacyErrorTemp3016 {}.into());
         };
         // The files are written there: the policy is asked as for any write by path, and the
-        // canonical directory it was asked about is the one written to.
-        let dir = self.session.absolute_dir(dir);
-        let checked = self.session.authorize_checkpoint_dir(&dir).await?;
-        self.checkpoint_to(eager, Some(checked)).await
+        // canonical directory it was asked about is the one written to. The ask runs on the
+        // session's executor: a policy may need its runtime, not the caller's.
+        let written = self.session.absolute_dir(dir);
+        let session = self.session.clone();
+        let ask = written.clone();
+        let checked = self
+            .session
+            .on_executor(async move { session.authorize_checkpoint_dir(&ask).await })
+            .await?;
+        self.checkpoint_to(eager, Some(checked), Some(written))
+            .await
     }
 
     /// A local checkpoint (Spark's `localCheckpoint`): the rows are held by the session, no
@@ -146,13 +153,14 @@ impl DataFrame {
         level: Option<StorageLevel>,
     ) -> Result<DataFrame, KrishivError> {
         let _ = level;
-        self.checkpoint_to(eager, None).await
+        self.checkpoint_to(eager, None, None).await
     }
 
     async fn checkpoint_to(
         &self,
         eager: bool,
         dir: Option<PathBuf>,
+        written: Option<PathBuf>,
     ) -> Result<DataFrame, KrishivError> {
         if let Some(error) = &self.invalid {
             return Err(error.clone());
@@ -185,7 +193,9 @@ impl DataFrame {
         out.keep.clear();
         out.keep.push(Arc::new(LazyCheckpoint {
             source: Mutex::new(Some(self.clone())),
-            dir,
+            // As configured, before links resolve: the ask at the first action names it, not
+            // the directory a link led to.
+            dir: written,
             marker,
             taken: futures::lock::Mutex::new(None),
             materializing: std::sync::atomic::AtomicBool::new(false),
@@ -219,7 +229,12 @@ impl DataFrame {
         let state = &self.session.state;
         let memory_bytes: usize = batches.iter().map(batch_bytes).sum();
         let file = match dir {
-            Some(dir) => Some(write_file(&self.session, dir, &schema, &batches).await?),
+            Some(dir) => {
+                // Once more right before the write: the directory still resolves to the one the
+                // policy allowed.
+                self.session.recheck_checkpoint_dir(&dir)?;
+                Some(write_file(&self.session, dir, &schema, &batches).await?)
+            }
             None => None,
         };
         let disk_bytes = file.as_ref().map_or(0, |(f, _)| f.bytes());
@@ -271,6 +286,23 @@ impl DataFrame {
 }
 
 impl Session {
+    /// Refuses (42501, as a policy denial) a checkpoint directory that no longer resolves to
+    /// `allowed`, the canonical path the policy was asked about.
+    fn recheck_checkpoint_dir(&self, allowed: &Path) -> Result<(), KrishivError> {
+        let now =
+            crate::access::canonical_dir(self, allowed, Privilege::Modify, StatementClass::Write)?;
+        if krishiv_exec::files::native_path(&now.at.display) == allowed {
+            Ok(())
+        } else {
+            Err(crate::access::unresolved(
+                self,
+                StatementClass::Write,
+                &now.shown,
+                Privilege::Modify,
+            ))
+        }
+    }
+
     /// Asks the policy about writing checkpoint files under `dir`: the canonical directory it was
     /// asked about, the one to write to.
     async fn authorize_checkpoint_dir(&self, dir: &Path) -> Result<PathBuf, KrishivError> {

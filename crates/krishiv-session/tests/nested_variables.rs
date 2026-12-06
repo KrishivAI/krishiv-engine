@@ -234,3 +234,16 @@ fn nested_variables_never_drop_their_collation() {
     run(&s, "SET VAR (x, n) = (SELECT 'Q', 2)");
     assert_eq!(text(&s, "x = 'q'"), "true");
 }
+
+#[test]
+fn a_nested_null_child_next_to_a_collated_one_is_stored_and_read() {
+    let s = Session::new().unwrap();
+    run(&s, "DECLARE v ARRAY<STRUCT<f:STRING COLLATE UTF8_LCASE>>");
+    run(
+        &s,
+        "SET VAR (v) = (SELECT array(named_struct('f', 'A'), NULL))",
+    );
+    assert_eq!(text(&s, "v[0].f"), "A");
+    assert_eq!(text(&s, "v[0].f = 'a'"), "true");
+    assert_eq!(text(&s, "v[1]"), "NULL");
+}

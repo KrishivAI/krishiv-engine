@@ -613,7 +613,14 @@ impl Resolver<'_> {
             return self.expr_node_inner(e, kids, in_agg, window_fn, cx);
         }
         // Spark rewrites these two before it types them, and reports the rewritten comparison.
-        if matches!(name.as_str(), "nullif" | "between") {
+        if name == "nullif" {
+            self.check_contextless(e, kids, n, &kids[..n], &name)?;
+        } else if name == "between" && n == 3 {
+            // `v BETWEEN lo AND hi` is `v >= lo AND v <= hi`: each comparison resolves its own
+            // collation, so the check runs per pair, not over all three operands.
+            self.check_contextless(e, kids, n, &[kids[0].clone(), kids[1].clone()], &name)?;
+            self.check_contextless(e, kids, n, &[kids[0].clone(), kids[2].clone()], &name)?;
+        } else if name == "between" {
             self.check_contextless(e, kids, n, &kids[..n], &name)?;
         }
         if let Some(bound) = self.collated_call(e, kids, n, &name, in_agg, window_fn, cx)? {

@@ -155,6 +155,14 @@ fn holds_string(e: &Expr) -> Option<bool> {
             | Literal::Struct { .. },
         ) => None,
         ExprNode::Literal(_) => Some(false),
+        // A scalar subquery has the type of the one column its bound plan outputs.
+        ExprNode::Subquery {
+            kind: SubqueryKind::Scalar,
+            plan,
+        } => match plan.resolved_output().as_deref() {
+            Some([only]) => Some(has(&only.data_type)),
+            _ => None,
+        },
         _ => crate::raises::type_of(e).as_ref().map(has),
     }
 }
@@ -249,7 +257,12 @@ fn maps_read(e: &Arc<Expr>) -> Vec<Arc<Expr>> {
         return vec![Arc::clone(e)];
     };
     let mut values = Vec::new();
+    // A shared constructor is read once per step, however many paths reach it.
+    let mut seen = std::collections::HashSet::new();
     for map in maps_read(container) {
+        if !seen.insert(Arc::as_ptr(&map) as usize) {
+            continue;
+        }
         let map = unaliased(&map);
         if first_arg(map).is_some_and(|(n, _)| n.eq_ignore_ascii_case("map")) {
             let mut index = 0;
@@ -286,15 +299,24 @@ fn is_contextless_map(e: &Expr) -> bool {
 /// Whether an array or struct constructor, itself or read by fields and elements, holds a map
 /// with no collation context.
 fn holds_contextless_map(e: &Expr) -> bool {
+    holds_contextless_map_in(e, &mut std::collections::HashSet::new())
+}
+
+/// [`holds_contextless_map`] over a DAG: a shared constructor is visited once (`seen` holds the
+/// addresses of the nodes already visited, all alive for the walk).
+fn holds_contextless_map_in(e: &Expr, seen: &mut std::collections::HashSet<usize>) -> bool {
     let e = unaliased(e);
+    if !seen.insert(std::ptr::from_ref(e) as usize) {
+        return false;
+    }
     if let ExprNode::Resolved(ResolvedExpr::Field { base, .. }) = &e.node {
-        return holds_contextless_map(base);
+        return holds_contextless_map_in(base, seen);
     }
     let Some((name, first)) = first_arg(e) else {
         return false;
     };
     if is_lookup(name) {
-        return holds_contextless_map(first);
+        return holds_contextless_map_in(first, seen);
     }
     if !["array", "struct", "named_struct"]
         .iter()
@@ -303,7 +325,9 @@ fn holds_contextless_map(e: &Expr) -> bool {
         return false;
     }
     let mut found = false;
-    e.for_each_child(&mut |k| found |= is_contextless_map(k) || holds_contextless_map(k));
+    e.for_each_child(&mut |k| {
+        found = found || is_contextless_map(k) || holds_contextless_map_in(k, seen);
+    });
     found
 }
 

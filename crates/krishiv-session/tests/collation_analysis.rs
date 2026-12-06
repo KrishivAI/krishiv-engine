@@ -2601,3 +2601,23 @@ fn a_void_value_meets_any_type() {
         assert_eq!(one(sql), expected, "{sql}");
     }
 }
+
+#[test]
+fn between_checks_each_comparison_on_its_own() {
+    // The lower bound has no context; the upper bound's collation is explicit and wins its own
+    // comparison, so only a pair that itself mixes a contextless value with another collation fails.
+    let sql = "SELECT v BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND ('c' COLLATE UTF8_BINARY) \
+               FROM (SELECT 'B' COLLATE UTF8_LCASE AS v) t";
+    assert!(run(sql).is_ok(), "{:?}", run(sql).err());
+}
+
+#[test]
+fn a_written_cast_of_a_scalar_subquery_without_a_string_is_default_strength() {
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST((SELECT 1) AS STRING COLLATE UTF8_LCASE), \
+             CAST('x' AS STRING COLLATE UNICODE)))"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+}

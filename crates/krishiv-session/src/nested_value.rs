@@ -71,6 +71,28 @@ fn contains_ansi_interval(t: &DataType) -> bool {
     }
 }
 
+/// `t` with every collated string plain.
+fn without_collation(t: &DataType) -> DataType {
+    use krishiv_types::{ArrayType, MapType, StructField, StructType};
+    match t {
+        DataType::CollatedString(_) => DataType::String,
+        DataType::Array(a) => DataType::Array(Arc::new(ArrayType::new(
+            without_collation(a.element_type()),
+            a.contains_null(),
+        ))),
+        DataType::Map(m) => DataType::Map(Arc::new(MapType::new(
+            without_collation(m.key_type()),
+            without_collation(m.value_type()),
+            m.value_contains_null(),
+        ))),
+        DataType::Struct(s) => DataType::Struct(StructType::new(s.fields().iter().map(|f| {
+            StructField::new(f.name(), without_collation(f.data_type()), f.nullable())
+                .with_metadata(f.metadata().clone())
+        }))),
+        other => other.clone(),
+    }
+}
+
 /// The nested value of `array` at `row` as the constructor cast to `data_type`.
 fn nested_variable_value(
     array: &ArrayRef,
@@ -99,8 +121,10 @@ fn element(
         return constructor(array, row, declared);
     }
     if is_nested(array.data_type()) {
+        // As a non-NULL child is built: strings plain (the outer cast restores a collation), an
+        // interval's fields kept.
         let t = match declared {
-            Some(t) => t.clone(),
+            Some(t) => without_collation(t),
             None => DataType::from_arrow(array.data_type())?,
         };
         return Ok(Expr::new(ExprNode::Literal(Literal::Null(Some(t)))));
