@@ -560,6 +560,70 @@ async fn a_driver_whose_morsels_fall_back_with_no_run_leaves_the_run_path() {
     let left = sink_metric(&agg, "sorted_drivers_left");
     assert!(left <= 3, "{left}");
     assert!(sink_metric(&agg, "sorted_fallback_morsels") >= left);
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
+}
+
+/// The two answers the driver reads to join a sink's input again
+/// (`Sink::may_coalesce_later`, `Sink::coalesce_input_now`): a driver on
+/// the run path refuses joined batches until the batch that leaves it, and
+/// a driver with no run table (a non-final aggregate over a proved scan)
+/// takes them from the start.
+#[tokio::test]
+async fn a_driver_asks_for_joined_batches_once_it_left_the_run_path() {
+    let s = input_schema();
+    let bounds = || cell(&[(0, 7), (8, 15), (16, 23)]);
+    let root = byte_pool(1 << 30);
+    let q = QueryContext::new(
+        QueryId(13),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("q", Some(1 << 30)),
+    );
+    let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+    let ctx = TaskContext::new(q, executor, SpillOwner::new(), OperatorId(0), "agg");
+    // Descending keys: no row group is sorted inside, every morsel falls back.
+    let batch = |keys: std::ops::Range<i64>| {
+        let k: Vec<_> = keys.rev().map(Some).collect();
+        Batch::new(RecordBatch::try_new(Arc::clone(&s), vec![i64s(&k), i64s(&k)]).unwrap())
+    };
+    let agg = HashAggregate::with_sorted(
+        HashAggregate::new(sorted_spec(None)).unwrap(),
+        SortedRuns::new(bounds(), 0),
+    );
+    let g = Sink::global_state(&*agg, &ctx).unwrap();
+    let mut l = Sink::local_state(&*agg, &ctx, &g).unwrap();
+    assert!(
+        !Sink::coalesce_input(&*agg),
+        "the run path needs morsel batches"
+    );
+    assert!(Sink::may_coalesce_later(&*agg));
+    assert!(!Sink::coalesce_input_now(&*agg, &l), "on the run path");
+    agg.sink(batch(0..8), &mut l, &g).unwrap();
+    assert!(!Sink::coalesce_input_now(&*agg, &l), "morsel 0 not ended");
+    // Morsel 1's first batch ends morsel 0 with no run: the driver leaves.
+    Sink::position(&*agg, &mut l, &g, 1);
+    agg.sink(batch(8..16), &mut l, &g).unwrap();
+    assert!(Sink::coalesce_input_now(&*agg, &l), "left the run path");
+    assert_eq!(sink_metric(&agg, "sorted_drivers_left"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
+    agg.combine(l, &g).unwrap();
+    agg.finalize(&g, &ctx).await.unwrap();
+
+    // A non-final aggregate over the same proved scan keeps no run table.
+    let partial = HashAggregate::with_sorted(
+        HashAggregate::new(AggregateSpec {
+            output: AggregateOutput::Partial,
+            ..sorted_spec(None)
+        })
+        .unwrap(),
+        SortedRuns::new(bounds(), 0),
+    );
+    let g = Sink::global_state(&*partial, &ctx).unwrap();
+    let l = Sink::local_state(&*partial, &ctx, &g).unwrap();
+    assert!(Sink::may_coalesce_later(&*partial));
+    assert!(Sink::coalesce_input_now(&*partial, &l), "no run table");
+    partial.combine(l, &g).unwrap();
+    partial.finalize(&g, &ctx).await.unwrap();
 }
 
 #[tokio::test]

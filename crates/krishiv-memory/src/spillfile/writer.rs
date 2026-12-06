@@ -59,6 +59,10 @@ const BUF_BYTES: usize = 64 << 10;
 /// Hitting the cap in the middle of a file is an error for the whole query: the
 /// file is discarded, not truncated.
 ///
+/// Each writer also keeps its codec scratch (about 0.5 MiB with LZ4, more
+/// with zstd) uncharged until it finishes or drops: a site that opens many
+/// writers at once counts it.
+///
 /// The I/O is blocking: call it from `spawn_blocking`. Each writer holds one
 /// file descriptor until it finishes or drops. That includes waiting for the
 /// disk: the drop-behind (`krishiv.spill.dropBehindBytes`, see the module
@@ -83,7 +87,12 @@ pub struct SpillWriter {
     started: u64,
     /// Scratch kept across frames: the LZ4 frame encoder (its block buffer
     /// and hash table) and the ZSTD context. A new one per frame zero-fills
-    /// about 0.3 MB, which dominated small-frame spills.
+    /// its buffers, which dominated small-frame spills. Kept for the
+    /// writer's life and not charged: at the pinned 256 KiB LZ4 block about
+    /// 0.5 MiB of capacity (256 KiB, the compress bound of 256 KiB and a
+    /// 16 KiB table; resident up to twice the largest buffer compressed), a
+    /// zstd context more. A fan-out of 8 writers per task (grace join
+    /// `scatter`, aggregate disk `split`) holds a few MiB of it.
     ipc: IpcWriteContext,
     committed: bool,
     failed: bool,
@@ -426,7 +435,11 @@ impl Drop for SpillWriter {
 
 /// Writes `record` as one Arrow IPC stream (schema, dictionaries, the batch,
 /// end-of-stream), the same bytes as a fresh `StreamWriter`, but with the
-/// caller's `ctx`, so the codec state is reused across frames.
+/// caller's `ctx`, so the codec state is reused across frames. Unlike
+/// `StreamWriter::write`, `IpcDataGenerator::encode` copies the body into
+/// one `Vec` first: with `krishiv.spill.compression=none` that is one more
+/// copy of each frame, inside the `2 x decoded` scratch already reserved
+/// (the small-frames bench has no `none` case).
 fn write_stream<W: Write>(
     mut out: W,
     record: &RecordBatch,
