@@ -2612,6 +2612,20 @@ fn between_checks_each_comparison_on_its_own() {
 }
 
 #[test]
+fn between_with_one_contextless_bound_and_a_plain_other_bound_runs() {
+    // Neither comparison pairs the contextless bound with another collation, so both run, as
+    // `v >= lo AND v <= hi` does.
+    for sql in [
+        "SELECT v BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND 'c' \
+         FROM (SELECT 'B' COLLATE UTF8_LCASE AS v) t",
+        "SELECT ('B' COLLATE UTF8_LCASE) BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND h \
+         FROM (SELECT 'c' AS h) t",
+    ] {
+        assert!(run(sql).is_ok(), "{sql}: {:?}", run(sql).err());
+    }
+}
+
+#[test]
 fn a_written_cast_of_a_scalar_subquery_without_a_string_is_default_strength() {
     assert_eq!(
         one(

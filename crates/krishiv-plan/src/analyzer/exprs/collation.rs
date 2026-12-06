@@ -620,8 +620,6 @@ impl Resolver<'_> {
             // collation, so the check runs per pair, not over all three operands.
             self.check_contextless(e, kids, n, &[kids[0].clone(), kids[1].clone()], &name)?;
             self.check_contextless(e, kids, n, &[kids[0].clone(), kids[2].clone()], &name)?;
-        } else if name == "between" {
-            self.check_contextless(e, kids, n, &kids[..n], &name)?;
         }
         if let Some(bound) = self.collated_call(e, kids, n, &name, in_agg, window_fn, cx)? {
             return Ok(bound);
@@ -1809,7 +1807,11 @@ impl Resolver<'_> {
         let mut memo = Memo::with_default(self.default_collation);
         let operands = &kids
             [selector_args(name).min(n)..collation_args(name, n).max(selector_args(name).min(n))];
-        self.check_contextless(e, kids, n, operands, name)?;
+        // `BETWEEN` over three operands is two comparisons, and `expr_node` checked each pair;
+        // checking all three together would refuse a bound that no single comparison refuses.
+        if !(name == "between" && n == 3) {
+            self.check_contextless(e, kids, n, operands, name)?;
+        }
         let items: Vec<(Collation, Strength)> = operands
             .iter()
             .filter(|k| is_string(k.ty.data_type.as_ref()))
