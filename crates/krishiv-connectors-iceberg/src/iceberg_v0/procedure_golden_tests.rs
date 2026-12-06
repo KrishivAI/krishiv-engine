@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64};
 use std::sync::{Arc, Mutex};
 
 use arrow_array::{Array, RecordBatch};
@@ -17,7 +18,8 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::procedure::{Procedure, ProcedureContext, ProcedureType, ProcedureValue as V};
 use serde_json::{Value, json};
 
-use super::commit::{CommitOutcome, CommitTable};
+use super::commit::{CommitClock, CommitOutcome, CommitTable};
+use super::commit_tests::TestClock;
 use super::provider_tests::{Env, env_in};
 use super::scan::read_manifest_files;
 use super::sink_tests::local_path;
@@ -119,6 +121,8 @@ impl CommitTable for Hadoop {
 struct Tables {
     env: Arc<Env>,
     catalog: Arc<Hadoop>,
+    /// The recorded run's clock ([`run_time_ms`]).
+    clock: Arc<TestClock>,
 }
 
 impl std::fmt::Debug for Tables {
@@ -141,7 +145,10 @@ impl super::maintenance::ProcedureTables for Tables {
                 "t",
             )
             .await?;
-            Ok(t.with_committer(Arc::clone(&self.catalog) as Arc<dyn CommitTable>))
+            Ok(
+                t.with_committer(Arc::clone(&self.catalog) as Arc<dyn CommitTable>)
+                    .with_clock(Arc::clone(&self.clock) as Arc<dyn CommitClock>),
+            )
         })
     }
 
@@ -169,7 +176,25 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-fn set_age(path: &Path, days: f64) {
+/// The time of the recorded run: just after the last change to its tables (the newest
+/// `last-updated-ms` of their metadata files). The replay runs at this time, not the wall clock:
+/// a default cutoff such as `expire_snapshots`' five days counts from it, as it did in Java.
+fn run_time_ms(dir: &Path) -> i64 {
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files);
+    let newest = files
+        .iter()
+        .filter(|f| f.ends_with(".metadata.json"))
+        .map(|f| {
+            let meta: Value = serde_json::from_slice(&std::fs::read(dir.join(f)).unwrap()).unwrap();
+            meta["last-updated-ms"].as_i64().unwrap()
+        })
+        .max()
+        .unwrap();
+    newest + 1_000
+}
+
+fn set_age(path: &Path, now_ms: i64, days: f64) {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -180,7 +205,11 @@ fn set_age(path: &Path, days: f64) {
         .write(true)
         .open(path)
         .unwrap()
-        .set_modified(std::time::SystemTime::now() - ago)
+        .set_modified(
+            std::time::UNIX_EPOCH
+                + std::time::Duration::from_millis(u64::try_from(now_ms).unwrap())
+                - ago,
+        )
         .unwrap();
 }
 
@@ -590,14 +619,16 @@ fn replay(scenario: &str, report: &mut Vec<String>) {
     let mut all = Vec::new();
     let base = real(&root, &table_dir);
     walk(&base, &base, &mut all);
+    let now_ms = run_time_ms(&base);
     let planted = doc["planted"].as_array().unwrap();
     if !planted.is_empty() {
         for f in &all {
-            set_age(&base.join(f), 4.0);
+            set_age(&base.join(f), now_ms, 4.0);
         }
         for p in planted {
             set_age(
                 &base.join(p["path"].as_str().unwrap()),
+                now_ms,
                 p["age_days"].as_f64().unwrap(),
             );
         }
@@ -636,15 +667,13 @@ fn replay(scenario: &str, report: &mut Vec<String>) {
     let tables = Arc::new(Tables {
         env: Arc::clone(&env),
         catalog: Arc::clone(&catalog),
+        clock: Arc::new(TestClock {
+            now: AtomicI64::new(now_ms),
+            waits: Mutex::new(Vec::new()),
+            max_jitter: AtomicBool::new(false),
+        }),
     });
     let ctx = ProcedureContext::new("cat".to_owned(), None);
-    let now_ms = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis(),
-    )
-    .unwrap();
     for (n, step) in doc["steps"].as_array().unwrap().iter().enumerate() {
         let sql = step["sql"].as_str().unwrap();
         let name = sql
