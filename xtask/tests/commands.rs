@@ -144,6 +144,29 @@ fn spdx_fails_on_a_file_without_header() {
 }
 
 #[test]
+fn spdx_skips_every_virtualenv_directory() {
+    let dir = tmp("spdx-venv");
+    write(
+        &dir,
+        "python/krishiv/__init__.py",
+        "# SPDX-License-Identifier: Apache-2.0\n",
+    );
+    for venv in [".venv", ".venv312", ".venv-3.13"] {
+        write(&dir, &format!("python/{venv}/lib/site.py"), "import os\n");
+    }
+    let out = xtask(&["spdx", dir.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    write(&dir, "python/venvtools/bad.py", "import os\n");
+    let out = xtask(&["spdx", dir.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("python/venvtools/bad.py"));
+}
+
+#[test]
 fn spdx_fails_when_the_tag_is_only_in_a_string_literal() {
     let dir = tmp("spdx-literal");
     write(

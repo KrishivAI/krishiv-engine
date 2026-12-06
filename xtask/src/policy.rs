@@ -291,7 +291,9 @@ fn collect(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         let name = entry.file_name();
         if path.is_dir() {
-            if name != "target" && name != ".venv" && name != "node_modules" {
+            // Virtualenvs (`.venv`, `.venv312`, ...) hold third-party code and are git-ignored.
+            let venv = name.to_str().is_some_and(|n| n.starts_with(".venv"));
+            if name != "target" && name != "node_modules" && !venv {
                 collect(&path, ext, out);
             }
         } else if path.extension().is_some_and(|e| e == ext) {
