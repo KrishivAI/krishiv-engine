@@ -207,8 +207,8 @@ pub(crate) struct Parser<'s> {
     /// WHERE true`): both readings may parse there, and ANTLR then takes the alias, so [`run`]
     /// retries them as aliases even after a parse that succeeds.
     alias_first: Vec<usize>,
-    /// A keyword to read as an alias without `AS` (a retry of [`run`]).
-    force_alias: Option<usize>,
+    /// The keywords to read as aliases without `AS` (a retry of [`run`]).
+    force_alias: Vec<usize>,
     /// Reading the bodies of a multi-table insert: `INSERT INTO|OVERWRITE`
     /// starts the next clause, never an implicit alias.
     insert_bodies: bool,
@@ -598,9 +598,8 @@ fn run<R: TopRule>(src: &str, toks: Vec<Token>, opts: ParserOptions) -> Result<R
     let mut p = Parser::new(src, toks, opts, None);
     let failed = match R::parse(&mut p) {
         Ok(out) => {
-            if let Some(retried) = alias_first_retry::<R>(src, &p, opts) {
-                return retried;
-            }
+            let mut budget = MAX_ALIAS_RETRIES;
+            let (p, out) = alias_refine::<R>(src, p, out, opts, &mut budget);
             let deep = p.peak > INLINE_NESTING;
             return p
                 .finish(out)
@@ -622,7 +621,7 @@ fn run<R: TopRule>(src: &str, toks: Vec<Token>, opts: ParserOptions) -> Result<R
                     .finish(out)
                     .and_then(|out| checked::<R>(out, src, opts, deep));
             }
-            Err(Fail::Syntax) if retry.far > p.far => {
+            Err(Fail::Syntax) if retry.far >= p.far => {
                 return Err(retry.error_with_recovery::<R>(opts).into());
             }
             Err(_) => {}
@@ -632,46 +631,127 @@ fn run<R: TopRule>(src: &str, toks: Vec<Token>, opts: ParserOptions) -> Result<R
     // operator) fails later on: `FROM t where LIMIT 1`, `SELECT 1 and FROM t` (Spark 4.2.0 run,
     // `tests/fixtures/spark-4.2.0/bare-alias-keywords.json`). The first error stays the one
     // reported.
-    for keyword in alias_retries(&p.alias_candidates, p.far) {
-        let mut retry = Parser::new(src, p.toks.clone(), opts, None);
-        retry.force_alias = Some(keyword);
-        if let Ok(out) = R::parse(&mut retry) {
-            let deep = retry.peak > INLINE_NESTING;
-            return retry
-                .finish(out)
-                .and_then(|out| checked::<R>(out, src, opts, deep));
-        }
+    let mut budget = MAX_ALIAS_RETRIES;
+    if let Some(done) = alias_failure_retry::<R>(src, &p, opts, &mut budget) {
+        return done;
     }
     Err(failed.into())
 }
 
-/// After a parse `p` that succeeded: the first parse with one of its [`Parser::alias_first`]
-/// keywords read as an alias that succeeds too (ANTLR takes the alias when both readings parse:
-/// `SELECT 1 from WHERE true` names the column `from`), finished and checked.
-fn alias_first_retry<R: TopRule>(
+/// Parses with `forced` read as aliases.
+fn alias_attempt<'a, R: TopRule>(
+    src: &'a str,
+    toks: &[Token],
+    opts: ParserOptions,
+    forced: Vec<usize>,
+) -> (Parser<'a>, Result<R::Out, Fail>) {
+    let mut retry = Parser::new(src, toks.to_vec(), opts, None);
+    retry.force_alias = forced;
+    let out = R::parse(&mut retry);
+    (retry, out)
+}
+
+/// After a parse `p` that failed: adds one keyword to the forced aliases and parses again.
+/// ANTLR takes the alias at the earliest decision where both readings go on, so the keywords
+/// that `p` could read either way come first, earliest first; the others follow, nearest the
+/// failure first (forcing one changes the parse only from there on). A parse that succeeds is
+/// refined by [`alias_refine`]; one that fails further on is retried the same way. `budget`
+/// caps the parses of the whole search.
+fn alias_failure_retry<R: TopRule>(
     src: &str,
     p: &Parser<'_>,
     opts: ParserOptions,
+    budget: &mut usize,
 ) -> Option<Result<R::Out, Failed>> {
-    let mut keywords = p.alias_first.clone();
-    keywords.sort_unstable();
-    keywords.dedup();
-    keywords.truncate(MAX_ALIAS_RETRIES);
-    keywords.into_iter().find_map(|keyword| {
-        let mut retry = Parser::new(src, p.toks.clone(), opts, None);
-        retry.force_alias = Some(keyword);
-        let out = R::parse(&mut retry).ok()?;
-        let deep = retry.peak > INLINE_NESTING;
-        Some(
-            retry
-                .finish(out)
-                .and_then(|out| checked::<R>(out, src, opts, deep)),
-        )
-    })
+    let mut first: Vec<usize> = p
+        .alias_first
+        .iter()
+        .copied()
+        .filter(|&k| k <= p.far)
+        .collect();
+    first.sort_unstable();
+    first.dedup();
+    let mut keywords = first.clone();
+    keywords.extend(
+        alias_retries(&p.alias_candidates, p.far)
+            .into_iter()
+            .filter(|k| !first.contains(k)),
+    );
+    for keyword in keywords {
+        if p.force_alias.contains(&keyword) {
+            continue;
+        }
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let mut forced = p.force_alias.clone();
+        forced.push(keyword);
+        let (retry, out) = alias_attempt::<R>(src, &p.toks, opts, forced);
+        match out {
+            Ok(out) => {
+                let (retry, out) = alias_refine::<R>(src, retry, out, opts, budget);
+                let deep = retry.peak > INLINE_NESTING;
+                return Some(
+                    retry
+                        .finish(out)
+                        .and_then(|out| checked::<R>(out, src, opts, deep)),
+                );
+            }
+            Err(Fail::Syntax) if retry.far >= p.far => {
+                if let Some(done) = alias_failure_retry::<R>(src, &retry, opts, budget) {
+                    return Some(done);
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    None
 }
 
-/// The most keywords [`run`] retries as aliases.
-const MAX_ALIAS_RETRIES: usize = 8;
+/// After a parse `p` that succeeded: the first parse with one more of its
+/// [`Parser::alias_first`] keywords (earliest first) read as an alias that succeeds too, and so
+/// on from that parse (ANTLR takes the alias when both readings parse: `SELECT 1 from WHERE
+/// true` names the column `from`).
+fn alias_refine<'a, R: TopRule>(
+    src: &'a str,
+    mut p: Parser<'a>,
+    mut out: R::Out,
+    opts: ParserOptions,
+    budget: &mut usize,
+) -> (Parser<'a>, R::Out) {
+    loop {
+        let mut keywords: Vec<usize> = p
+            .alias_first
+            .iter()
+            .copied()
+            .filter(|k| !p.force_alias.contains(k))
+            .collect();
+        keywords.sort_unstable();
+        keywords.dedup();
+        let mut next = None;
+        for keyword in keywords {
+            if *budget == 0 {
+                break;
+            }
+            *budget -= 1;
+            let mut forced = p.force_alias.clone();
+            forced.push(keyword);
+            let (retry, res) = alias_attempt::<R>(src, &p.toks, opts, forced);
+            if let Ok(o) = res {
+                next = Some((retry, o));
+                break;
+            }
+        }
+        match next {
+            Some((retry, o)) => (p, out) = (retry, o),
+            None => return (p, out),
+        }
+    }
+}
+
+/// The most parses [`run`] spends on alias retries.
+const MAX_ALIAS_RETRIES: usize = 16;
 
 /// The keywords worth an alias retry after a parse that read up to token `far` failed, nearest
 /// the failure first: forcing one changes the parse only from that token on, so the failure
@@ -907,7 +987,7 @@ impl<'s> Parser<'s> {
             no_recovery: None,
             alias_candidates: vec![],
             alias_first: vec![],
-            force_alias: None,
+            force_alias: vec![],
             insert_bodies: false,
             current_like_alias: None,
             asof_right: false,
@@ -1398,7 +1478,7 @@ impl<'s> Parser<'s> {
     fn implicit_alias(&mut self, strict: bool) -> PR<Option<Ident>> {
         let word = self.kind(0) == Some(TokenKind::Word) && !self.opts.enforce_reserved_keywords;
         let allowed = strict || self.class(0) & STRICT_WORD == 0;
-        if word && allowed && self.force_alias == Some(self.pos) {
+        if word && allowed && self.force_alias.contains(&self.pos) {
             return self.ident_with(true).map(Some);
         }
         let alias = self.implicit_alias_unforced(strict)?;
@@ -1413,7 +1493,7 @@ impl<'s> Parser<'s> {
 
     /// Whether [`run`]'s retry reads the keyword here as an alias without `AS`.
     pub(super) fn forced_alias(&self) -> bool {
-        self.force_alias == Some(self.pos)
+        self.force_alias.contains(&self.pos)
     }
 
     /// Records the keyword here, read as something else (an operator, `AS`, `TABLESAMPLE`), as

@@ -141,3 +141,61 @@ fn an_alias_wins_where_both_readings_parse() {
         assert_eq!(ours("r_", sql), format!("alias={relation}"), "{sql}");
     }
 }
+
+/// Statements Spark parses by reading `FROM` as a column of an expression (`1 AND FROM`) or as
+/// an alias, after another keyword read the same way: not yet read so here (the statement is
+/// rejected). The test fails when one of them starts to agree, so the list only shrinks.
+const KNOWN_DIFFERENT: &[&str] = &[
+    "SELECT 1 and FROM having range(1)",
+    "SELECT 1 and FROM limit range(1)",
+    "SELECT 1 and FROM offset range(1)",
+    "SELECT 1 and FROM where range(1)",
+    "SELECT 1 having FROM limit range(1)",
+    "SELECT 1 having FROM offset range(1)",
+    "SELECT 1 like FROM having range(1)",
+    "SELECT 1 like FROM limit range(1)",
+    "SELECT 1 like FROM offset range(1)",
+    "SELECT 1 like FROM where range(1)",
+    "SELECT 1 limit FROM offset range(1)",
+    "SELECT 1 or FROM having range(1)",
+    "SELECT 1 or FROM limit range(1)",
+    "SELECT 1 or FROM offset range(1)",
+    "SELECT 1 or FROM where range(1)",
+    "SELECT 1 where FROM having range(1)",
+    "SELECT 1 where FROM limit range(1)",
+    "SELECT 1 where FROM offset range(1)",
+];
+
+/// Two keywords in one statement (`pair_results`): each reads as an alias or as a clause as ANTLR
+/// resolves it, so the output columns, or a parse failure, agree with Spark's.
+#[test]
+fn two_keywords_in_one_statement_agree_with_spark() {
+    let doc = fixture();
+    let contexts = doc["pair_contexts"].as_object().unwrap();
+    let mut diffs = vec![];
+    let mut checked = 0;
+    for (ctx, by_pair) in doc["pair_results"].as_object().unwrap() {
+        let template = contexts[ctx].as_str().unwrap();
+        for (pair, spark) in by_pair.as_object().unwrap() {
+            let spark = spark.as_str().unwrap();
+            let (a, b) = pair.split_once(' ').unwrap();
+            let sql = template.replace("{a}", a).replace("{b}", b);
+            let got = ours("s_", &sql);
+            checked += 1;
+            let agrees = match spark.strip_prefix("ERR ") {
+                Some(class) if PARSER_CLASSES.contains(&class) => got == "ERR",
+                _ if spark.starts_with("ERR ") => got != "ERR",
+                _ => got == spark,
+            };
+            if agrees == KNOWN_DIFFERENT.contains(&sql.as_str()) {
+                diffs.push(format!("{sql}: spark {spark}, ours {got}"));
+            }
+        }
+    }
+    assert!(
+        diffs.is_empty(),
+        "{} of {checked} differ from the known list:\n{}",
+        diffs.len(),
+        diffs.join("\n")
+    );
+}

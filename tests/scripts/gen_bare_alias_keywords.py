@@ -49,6 +49,24 @@ CONTEXTS = {
     "r_table_where": "SELECT * FROM range(1) {k} WHERE true",
 }
 
+# Two keywords in one statement, `{a}` before `{b}`: both read as aliases or one as an alias and
+# the other as a clause, as ANTLR resolves it (review of 28b87f741: `SELECT 1 union FROM range(1)
+# where LIMIT 1` is one column `union`, not a set operation). Names only: the output columns
+# (a set operation shows its left side) say which reading Spark took.
+PAIR_CONTEXTS = {
+    "p_item_item": "SELECT 1 {a}, 2 {b} FROM range(1)",
+    "p_item_rel_limit": "SELECT 1 {a} FROM range(1) {b} LIMIT 1",
+    "p_item_rel_where": "SELECT 1 {a} FROM range(1) {b} WHERE true",
+    "p_item_rel_order": "SELECT 1 {a} FROM range(1) {b} ORDER BY 1",
+    "p_item_rel_end": "SELECT 1 {a} FROM range(1) {b}",
+    "p_item_from_rel": "SELECT 1 {a} FROM {b} range(1)",
+}
+PAIR_KEYWORDS = [
+    "and", "as", "between", "case", "end", "from", "group", "having", "in", "is", "join", "like",
+    "limit", "not", "offset", "on", "or", "order", "select", "tablesample", "union", "when",
+    "where", "window",
+]  # fmt: skip
+
 
 def outcome(spark: SparkSession, sql: str) -> str:
     """The query's output column names, or `ERR <condition>`."""
@@ -78,12 +96,24 @@ def main() -> None:
                 seen = results[ctx].setdefault(kw, got)
                 if seen != got:
                     raise SystemExit(f"ANSI on and off differ: {ctx} {kw}: {seen} vs {got}")
+    pairs: dict[str, dict[str, str]] = {c: {} for c in PAIR_CONTEXTS}
+    for ansi in ("true", "false"):
+        spark.conf.set("spark.sql.ansi.enabled", ansi)
+        for a in PAIR_KEYWORDS:
+            for b in PAIR_KEYWORDS:
+                for ctx, template in PAIR_CONTEXTS.items():
+                    got = outcome(spark, template.format(a=a, b=b))
+                    seen = pairs[ctx].setdefault(f"{a} {b}", got)
+                    if seen != got:
+                        raise SystemExit(f"ANSI on and off differ: {ctx} {a} {b}: {seen} vs {got}")
     doc = {
         "format_version": FORMAT_VERSION,
         "generator": GENERATOR,
         "spark_version": spark.version,
         "contexts": CONTEXTS,
         "results": results,
+        "pair_contexts": PAIR_CONTEXTS,
+        "pair_results": pairs,
     }
     OUT.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
     print(f"{OUT}: {len(keywords)} keywords x {len(CONTEXTS)} contexts")
