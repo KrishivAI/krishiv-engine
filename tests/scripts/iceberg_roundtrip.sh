@@ -11,13 +11,12 @@ OUT="$(cd "$OUT" && pwd -P)"
 IMAGE="${SPARK_IMAGE:-apache/spark:4.1.0}"
 export KRISHIV_ICEBERG_RT_OUT="$OUT"
 rm -rf "$OUT/wh" "$OUT"/SPARK-*.json "$OUT/KRISHIV-RT.json"
+# shellcheck source=tests/scripts/iceberg_spark_packages.sh
+. "$PWD/tests/scripts/iceberg_spark_packages.sh"
 spark() {
-    # <out> is mounted at the same path: Iceberg metadata holds absolute paths.
-    docker run --rm --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -v "$OUT:$OUT" -v /etc/passwd:/etc/passwd:ro \
-        -v "$PWD/tests/scripts:/scripts:ro" --entrypoint /opt/spark/bin/spark-submit "$IMAGE" \
-        --packages org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0 --conf spark.jars.ivy=/tmp/ivy \
-        /scripts/gen_iceberg_roundtrip.py "$1" "$OUT"
+    spark_submit "$OUT" "$IMAGE" /scripts/gen_iceberg_roundtrip.py "$1" "$OUT"
 }
+resolve_iceberg_packages "$OUT" "$IMAGE"
 spark create
 cargo nextest run -p krishiv-connectors-iceberg --run-ignored only -E 'test(krishiv_meets_spark_tables)'
 spark readback
