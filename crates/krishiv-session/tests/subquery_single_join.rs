@@ -121,3 +121,36 @@ fn the_legacy_flag_runs_a_loose_grouping_as_an_outer_join() -> R {
     assert_eq!(run(&s, q), ok(&["1|1", "1|2", "2|1"]), "{q}");
     Ok(())
 }
+
+/// Spark 3.5 has no single join: a correlated scalar subquery that is no
+/// aggregate runs when its plan has at most one row (`maxRows <= 1`), as a
+/// `range` of one value or a `WITH` of one row has. The three statements
+/// and answers are Spark 3.5.9's `scalar-subquery-predicate.sql` (case 40)
+/// and `scalar-subquery-select.sql` (cases 24 and 42) goldens; the others
+/// are a Spark 3.5.7 run.
+#[test]
+fn spark_3_5_runs_a_subquery_of_at_most_one_row() -> R {
+    let s = Session::builder()
+        .profile(krishiv_plan::analyzer::SparkProfile::V3_5)
+        .build()?;
+    run(&s, "create temporary view t1(c1) as values (0), (1)")?;
+    let q = "select * from range(1, 3) t1 \
+             where (select t2.id c from range (1, 2) t2 where t1.id = t2.id) is not null";
+    assert_eq!(run(&s, q), ok(&["1"]), "{q}");
+    let q = "WITH t AS (SELECT 1 AS a) SELECT c1, (SELECT a FROM t WHERE a = c1) FROM t1";
+    assert_eq!(run(&s, q), ok(&["0|NULL", "1|1"]), "{q}");
+    let q = "select * from (select t1.id c1, (select t2.id c from range (1, 2) t2 \
+             where t1.id = t2.id) c2 from range (1, 3) t1) t where t.c2 is not null";
+    assert_eq!(run(&s, q), ok(&["1|1"]), "{q}");
+    let q = "select id, (select t2.id from range(1, 1) t2 where t2.id = t1.id) from range(1, 3) t1";
+    assert_eq!(run(&s, q), ok(&["1|NULL", "2|NULL"]), "{q}");
+    let q = "select c1, (select a from values (1) as v(a) where a = c1) from t1";
+    assert_eq!(run(&s, q), ok(&["0|NULL", "1|1"]), "{q}");
+    // Two rows may match: still refused.
+    let q =
+        "select id, (select t2.id from range(1, 3) t2 where t2.id >= t1.id) from range(1, 3) t1";
+    assert_eq!(run(&s, q), err(MUST), "{q}");
+    let q = "WITH t AS (SELECT 1 AS a UNION ALL SELECT 1) SELECT c1, (SELECT a FROM t WHERE a = c1) FROM t1";
+    assert_eq!(run(&s, q), err(MUST), "{q}");
+    Ok(())
+}
