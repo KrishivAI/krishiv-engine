@@ -54,11 +54,15 @@ fn has_read(plan: &LogicalPlan) -> bool {
 
 #[test]
 fn a_read_outputs_the_stored_columns_and_prints() {
-    assert_eq!(
-        read().to_string(),
-        "MetricViewRead spark_catalog.default.mv [brand = p_brand, total = sum(p_size)], []\n+- Read part\n"
-    );
+    insta::assert_snapshot!(read().to_string(), @"
+    MetricViewRead spark_catalog.default.mv [brand = p_brand, total = sum(p_size)], []
+    +- Read part
+    ");
     let analyzed = run(read(), &ctx()).unwrap();
+    insta::assert_snapshot!(analyzed.plan.root().to_string(), @"
+    MetricViewRead spark_catalog.default.mv [brand = p_brand, total = sum(p_size)], [brand#9, total#10]
+    +- Scan spark_catalog.default.part [p_partkey#0, p_name#1, p_mfgr#2, p_brand#3, p_type#4, p_size#5, p_container#6, p_retailprice#7, p_comment#8]
+    ");
     let names: Vec<&str> = analyzed.output.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["brand", "total"]);
     assert!(has_read(analyzed.plan.root()));
@@ -91,6 +95,11 @@ fn an_aggregate_over_a_read_computes_the_measure_over_the_source() {
         top(&analyzed),
         "Aggregate [brand#13], [brand#13, sum(p_size#5) AS measure(total)#14]"
     );
+    insta::assert_snapshot!(analyzed.plan.root().to_string(), @"
+    Aggregate [brand#13], [brand#13, sum(p_size#5) AS measure(total)#14]
+    +- Project [p_partkey#0, p_name#1, p_mfgr#2, p_brand#3, p_type#4, p_size#5, p_container#6, p_retailprice#7, p_comment#8, CAST(p_brand#3 AS STRING) AS brand#13]
+       +- Scan spark_catalog.default.part [p_partkey#0, p_name#1, p_mfgr#2, p_brand#3, p_type#4, p_size#5, p_container#6, p_retailprice#7, p_comment#8]
+    ");
     // A global aggregate (`SELECT measure(total) FROM mv`, a projection) too.
     let analyzed = run(read().project(vec![measure("total")]), &ctx()).unwrap();
     assert!(!has_read(analyzed.plan.root()));
@@ -232,4 +241,34 @@ fn reads_whose_column_types_differ_in_nested_nullability_are_different_plans() {
     };
     assert!(with(true).structurally_eq(&with(true)));
     assert!(!with(true).structurally_eq(&with(false)));
+}
+
+/// The analysis prefix cache over a metric-view read (review of the read, finding 5): pass 2
+/// creates nodes outside the prefix root, so a warm start from the read, and from an aggregate
+/// over it, must give the cold analysis exactly (ids included).
+#[test]
+fn a_warm_analysis_over_a_read_equals_the_cold_one() {
+    use crate::analyzer::CachingAnalyzer;
+    use crate::{Origin, PlanId};
+
+    let cx = ctx();
+    let cache = CachingAnalyzer::new();
+    let base = || read().with_origin(Origin::plan(PlanId(0)));
+    let grouped = || {
+        base()
+            .aggregate(vec![c("brand")], vec![c("brand"), measure("total")])
+            .with_origin(Origin::plan(PlanId(1)))
+    };
+    assert!(!super::prefix_cache::same(&cache, base(), &cx), "cold");
+    assert!(
+        super::prefix_cache::same(&cache, grouped(), &cx),
+        "the aggregate starts from the read"
+    );
+    let filtered = grouped()
+        .filter(super::dsl::gt(c("brand"), super::dsl::s("x")))
+        .with_origin(Origin::plan(PlanId(2)));
+    assert!(
+        super::prefix_cache::same(&cache, filtered, &cx),
+        "a filter starts from the aggregate"
+    );
 }
