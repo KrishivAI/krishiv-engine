@@ -1119,7 +1119,26 @@ mod tests {
         TaskContext,
         tempfile::TempDir,
     ) {
-        let pool = TreePool::new(&MemoryConfig::default());
+        finalized_in(
+            &TreePool::new(&MemoryConfig::default()),
+            batches,
+            spill_first,
+        )
+        .await
+    }
+
+    /// [`finalized`] in the query `q` of `pool`.
+    async fn finalized_in(
+        pool: &Arc<TreePool>,
+        batches: Vec<Batch>,
+        spill_first: bool,
+    ) -> (
+        Arc<SharedSink>,
+        GlobalState,
+        Arc<QueryContext>,
+        TaskContext,
+        tempfile::TempDir,
+    ) {
         let query = QueryContext::new(
             QueryId(1),
             WorkloadClass::Batch,
@@ -1354,6 +1373,77 @@ mod tests {
             read.extend(values(&b));
         }
         assert_eq!(read, (0..6).collect::<Vec<i64>>());
+    }
+
+    /// A competitor that gives up what it holds when asked.
+    struct Yielding {
+        held: Mutex<Option<krishiv_memory::Reservation>>,
+        asked: AtomicUsize,
+    }
+
+    impl krishiv_memory::Spillable for Yielding {
+        fn spillable_bytes(&self) -> usize {
+            lock(&self.held)
+                .as_ref()
+                .map_or(0, krishiv_memory::Reservation::size)
+        }
+
+        fn request_spill(&self, target: usize) -> krishiv_memory::SpillTicket {
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            let mut held = lock(&self.held);
+            let freed = held.as_ref().map_or(0, |r| target.min(r.size()));
+            if let Some(r) = held.as_mut() {
+                r.shrink(freed);
+            }
+            krishiv_memory::SpillTicket::ready(freed)
+        }
+
+        fn spill_requested(&self) -> Option<usize> {
+            None
+        }
+    }
+
+    /// A frame wider than 1 MiB is read when a competitor holds the pool's
+    /// free bytes: the refused read waits for what the file can need (the
+    /// competitor spills), instead of failing with a 1 MiB wait too small
+    /// for the frame.
+    #[tokio::test]
+    async fn a_spilled_frame_wider_than_1_mib_is_read_when_a_competitor_must_spill() {
+        // 3 batches of 1.5 MiB each.
+        let rows = 200_000;
+        let pool = TreePool::new(&MemoryConfig {
+            limit: Some(24 << 20),
+            spill_scratch_reserve: 0,
+            ..MemoryConfig::default()
+        });
+        let batches = (0..3).map(|i| batch(i * rows, rows)).collect::<Vec<_>>();
+        let (_sink, global, query, _ctx, _dir) = finalized_in(&pool, batches, true).await;
+        let sink_g = global_ref::<SinkGlobal>(&global, "test").unwrap();
+        let output = Arc::clone(sink_g.done.get().unwrap());
+        assert!(output.spill_unread(usize::MAX).await.unwrap() > 0);
+        // The competitor takes all that is free but half a frame.
+        let competitor = Arc::new(Yielding {
+            held: Mutex::new(None),
+            asked: AtomicUsize::new(0),
+        });
+        let id = pool.register(
+            "competitor",
+            Some(Arc::clone(&competitor) as Arc<dyn krishiv_memory::Spillable>),
+        );
+        let mut r = krishiv_memory::Reservation::new(
+            Arc::clone(&pool) as Arc<dyn krishiv_memory::MemoryPool>,
+            id,
+        );
+        let mut step = 1 << 20;
+        while step >= 1 << 10 {
+            while r.try_grow(step).is_ok() {}
+            step >>= 1;
+        }
+        *lock(&competitor.held) = Some(r);
+        let source = SharedSource::new(schema());
+        let read = read_all(&source, &query, &global).await;
+        assert_eq!(read, (0..3 * rows).collect::<Vec<i64>>());
+        assert!(competitor.asked.load(Ordering::Relaxed) > 0);
     }
 
     /// The drivers of one reader, each with its local state.
