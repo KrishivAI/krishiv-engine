@@ -705,7 +705,8 @@ impl Resolver<'_> {
         let mut r = self.column_names(p, input, op, env)?;
         if let Some(id) = p.origin.plan_id {
             let out = Arc::clone(&r.out);
-            Arc::make_mut(&mut r.carriers).insert(id, vec![out]);
+            Arc::make_mut(&mut r.carriers)
+                .insert(id, vec![super::super::resolve::Carrier::own(out)]);
         }
         Ok(r)
     }

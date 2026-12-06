@@ -24,16 +24,30 @@ use krishiv_common::error::{
     InternalError, KrishivError, MalformedRecordInParsingWithoutSuggestion,
 };
 
-use super::parse::{Lexer, LexerFlags};
+use super::parse::{Error as ParseError, Lexer, LexerFlags, no_thread_error, per_row};
 use super::path::{Owned, Step, capture, parse_path};
 use super::write::push_quoted;
 
-/// The document text as a value: one JSON value and nothing after it.
-fn parse_document(text: &str) -> Option<Owned> {
-    let mut lexer = Lexer::new(text, LexerFlags::path_functions());
-    let value = capture(&mut lexer, 0).ok()?;
-    lexer.skip_trivia().ok()?;
-    lexer.peek().ok()?.is_none().then_some(value)
+/// The document text as a value: one JSON value and nothing after it (`None` when it is not one).
+///
+/// # Errors
+/// `INTERNAL_ERROR` when a deeply nested text cannot start the thread it is read on.
+fn parse_document(text: &str) -> Result<Option<Owned>, KrishivError> {
+    let doc = per_row(text, || {
+        let mut lexer = Lexer::new(text, LexerFlags::path_functions());
+        let value = capture(&mut lexer, 0)?;
+        lexer.skip_trivia()?;
+        lexer
+            .peek()?
+            .is_none()
+            .then_some(value)
+            .ok_or(ParseError::Malformed)
+    });
+    match doc {
+        Ok(doc) => Ok(Some(doc)),
+        Err(ParseError::NoThread) => Err(no_thread_error()),
+        Err(ParseError::Malformed | ParseError::TooDeep) => Ok(None),
+    }
 }
 
 /// The value `steps` (fields and indexes only) reach in `v`; the first of duplicate keys.
@@ -183,7 +197,7 @@ pub fn json_table_rows(
             }
         } else {
             let text = json.value(i);
-            match parse_document(text) {
+            match parse_document(text)? {
                 None if error_on_error => return Err(malformed(text)),
                 None => {}
                 Some(doc) => match (navigate(&doc, &steps), wildcard) {
@@ -220,41 +234,50 @@ pub fn json_table_rows(
 }
 
 /// The value at `path` in each row text: NULL for a missing path, a JSON `null` or a NULL row.
-#[must_use]
-pub fn json_table_value(row: &StringArray, path: &StringArray) -> ArrayRef {
+///
+/// # Errors
+/// `INTERNAL_ERROR` when a deeply nested row cannot start the thread it is read on.
+pub fn json_table_value(row: &StringArray, path: &StringArray) -> Result<ArrayRef, KrishivError> {
     let mut out = Vec::with_capacity(row.len());
     for i in 0..row.len() {
-        let value = (row.is_valid(i) && path.is_valid(i))
-            .then(|| {
-                let steps = parse_path(path.value(i))?;
-                let doc = parse_document(row.value(i))?;
-                match navigate(&doc, &steps)? {
+        let steps = (row.is_valid(i) && path.is_valid(i))
+            .then(|| parse_path(path.value(i)))
+            .flatten();
+        let value = match steps {
+            None => None,
+            Some(steps) => {
+                parse_document(row.value(i))?.and_then(|doc| match navigate(&doc, &steps)? {
                     Owned::Null => None,
                     Owned::Str(s) => Some(s.clone()),
                     other => Some(render_string(other)),
-                }
-            })
-            .flatten();
+                })
+            }
+        };
         out.push(value);
     }
-    Arc::new(StringArray::from(out))
+    Ok(Arc::new(StringArray::from(out)))
 }
 
 /// Whether `path` exists in each row text (a JSON `null` exists); NULL for a NULL row or path.
-#[must_use]
-pub fn json_table_exists(row: &StringArray, path: &StringArray) -> ArrayRef {
+///
+/// # Errors
+/// `INTERNAL_ERROR` when a deeply nested row cannot start the thread it is read on.
+pub fn json_table_exists(row: &StringArray, path: &StringArray) -> Result<ArrayRef, KrishivError> {
     let mut out = BooleanBuilder::with_capacity(row.len());
     for i in 0..row.len() {
         if row.is_null(i) || path.is_null(i) {
             out.append_null();
             continue;
         }
-        let found = parse_path(path.value(i))
-            .zip(parse_document(row.value(i)))
-            .is_some_and(|(steps, doc)| navigate(&doc, &steps).is_some());
+        let found = match parse_path(path.value(i)) {
+            None => false,
+            Some(steps) => {
+                parse_document(row.value(i))?.is_some_and(|doc| navigate(&doc, &steps).is_some())
+            }
+        };
         out.append_value(found);
     }
-    Arc::new(out.finish())
+    Ok(Arc::new(out.finish()))
 }
 
 #[cfg(test)]
@@ -360,7 +383,8 @@ mod tests {
         let out = json_table_value(
             &StringArray::from(vec![row]),
             &StringArray::from(vec![path]),
-        );
+        )
+        .unwrap();
         arrow_array::cast::AsArray::as_string::<i32>(&out)
             .iter()
             .next()
@@ -382,7 +406,8 @@ mod tests {
             let exists = json_table_exists(
                 &StringArray::from(vec![doc.as_str()]),
                 &StringArray::from(vec![path]),
-            );
+            )
+            .unwrap();
             assert!(
                 arrow_array::cast::AsArray::as_boolean(&exists).value(0),
                 "{path}"
@@ -434,7 +459,8 @@ mod tests {
             let out = json_table_exists(
                 &StringArray::from(vec![row]),
                 &StringArray::from(vec![path]),
-            );
+            )
+            .unwrap();
             out.as_any()
                 .downcast_ref::<arrow_array::BooleanArray>()
                 .unwrap()
@@ -447,7 +473,8 @@ mod tests {
         let nulls = json_table_exists(
             &StringArray::from(vec![None, Some("{}")]),
             &StringArray::from(vec![Some("$"), None]),
-        );
+        )
+        .unwrap();
         assert_eq!(nulls.null_count(), 2);
     }
 }
