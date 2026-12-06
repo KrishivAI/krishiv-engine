@@ -6,7 +6,9 @@
 //! [`SharedSink`] ends the shared plan's pipeline. Each driver collects its
 //! batches in memory (charged to its own consumer, spillable: a spill writes
 //! them to a file of the driver's) and `combine` hands the pieces to the
-//! global state in the order the drivers finish. When the body is ordered
+//! global state in the order the drivers finish (a sink that keeps source
+//! order, `Sink::combine_unordered`, is sorted by driver partition at
+//! `finalize` instead). When the body is ordered
 //! (it ends in a sort), the pipeline runs with one driver, so the list keeps
 //! the producer's order.
 //!

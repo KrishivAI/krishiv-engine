@@ -64,8 +64,11 @@ pub trait Source: Send + Sync {
     /// default, so a scan cannot run serially by omission.
     fn max_parallelism(&self, global: &GlobalState) -> usize;
     /// How many logical partitions (T094 G1) this source can be split into
-    /// under `krishiv.deterministicOrder`: with `Some(n)` the pipeline may run
-    /// `n` drivers, each reading only the morsels dealt to its lane
+    /// under `krishiv.deterministicOrder`, or for a sink that keeps the source's
+    /// order (Python map and eval nodes, `first`/`last`/`collect_list`
+    /// aggregates): with `Some(n)` the pipeline may run
+    /// `n` drivers, each reading only the morsels (or, for an order-keeping sink, the
+    /// block of consecutive morsels) dealt to its lane
     /// ([`TaskContext::lane`], [`MorselCursor::claim_for`](crate::MorselCursor::claim_for)),
     /// so which rows a driver reads never depends on thread timing. `None`
     /// (the default): one driver, as today.
