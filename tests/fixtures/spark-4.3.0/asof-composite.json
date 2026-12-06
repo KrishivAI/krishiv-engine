@@ -54,205 +54,568 @@
    "ansi": true,
    "note": "forward tuple, NULL leaf on the left: the distance picks (2, 1)",
    "query": "SELECT CAST(t.a AS STRING), CAST(t.b AS STRING), CAST(q.a AS STRING), CAST(q.b AS STRING) FROM t_a t ASOF JOIN q_a q MATCH_CONDITION ((t.a, t.b) <= (q.a, q.b))",
+   "schema": [
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "NULL|0|2|1"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "A2",
    "ansi": true,
    "note": "forward tuple without NULLs: the nearest value",
    "query": "SELECT CAST(t.a AS STRING), CAST(t.b AS STRING), CAST(q.a AS STRING), CAST(q.b AS STRING) FROM t_a2 t ASOF JOIN q_a2 q MATCH_CONDITION ((t.a, t.b) <= (q.a, q.b))",
+   "schema": [
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "0|0|1|9"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "B",
    "ansi": true,
    "note": "forward tuple, a leaf distance overflows",
    "query": "SELECT CAST(t.a AS STRING), CAST(t.b AS STRING), CAST(q.a AS STRING), CAST(q.b AS STRING) FROM t_b t ASOF JOIN q_b q MATCH_CONDITION ((t.a, t.b) <= (q.a, q.b))",
+   "schema": null,
    "rows": null,
-   "error": "ARITHMETIC_OVERFLOW"
+   "error": "ARITHMETIC_OVERFLOW",
+   "sql_state": "22003",
+   "parameters": {
+    "alternative": " Use 'try_subtract' to tolerate overflow and return NULL instead.",
+    "config": "\"spark.sql.ansi.enabled\"",
+    "message": "overflow"
+   }
   },
   {
    "name": "B_noansi",
    "ansi": false,
    "note": "forward tuple without ANSI: the leaf wraps (Java int arithmetic)",
    "query": "SELECT CAST(t.a AS STRING), CAST(t.b AS STRING), CAST(q.a AS STRING), CAST(q.b AS STRING) FROM t_b_noansi t ASOF JOIN q_b_noansi q MATCH_CONDITION ((t.a, t.b) <= (q.a, q.b))",
+   "schema": [
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "0|-2147483647|0|2147483647"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "C",
    "ansi": true,
    "note": "forward array, an element distance overflows",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_c t ASOF JOIN q_c q MATCH_CONDITION (t.v <= q.w)",
+   "schema": null,
    "rows": null,
-   "error": "ARITHMETIC_OVERFLOW"
+   "error": "ARITHMETIC_OVERFLOW",
+   "sql_state": "22003",
+   "parameters": {
+    "alternative": " Use 'try_subtract' to tolerate overflow and return NULL instead.",
+    "config": "\"spark.sql.ansi.enabled\"",
+    "message": "overflow"
+   }
   },
   {
    "name": "D",
    "ansi": true,
    "note": "forward array, NULL element on the left",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_d t ASOF JOIN q_d q MATCH_CONDITION (t.v <= q.w)",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "[null, 0]|[2, 1]"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "E",
    "ansi": true,
    "note": "forward struct column, NULL field on the left",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_e t ASOF JOIN q_e q MATCH_CONDITION (t.v <= q.w)",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "{null, 0}|{2, 1}"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "F",
    "ansi": true,
    "note": "forward arrays of different lengths",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_f t ASOF JOIN q_f q MATCH_CONDITION (t.v <= q.w)",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "[1, 2, 3, 4]|[1, 2, 4]"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "G",
    "ansi": true,
    "note": "forward tuple, a STRING leaf then an INT leaf that overflows",
    "query": "SELECT CAST(t.s AS STRING), CAST(t.b AS STRING), CAST(q.s AS STRING), CAST(q.b AS STRING) FROM t_g t ASOF JOIN q_g q MATCH_CONDITION ((t.s, t.b) <= (q.s, q.b))",
+   "schema": null,
    "rows": null,
-   "error": "ARITHMETIC_OVERFLOW"
+   "error": "ARITHMETIC_OVERFLOW",
+   "sql_state": "22003",
+   "parameters": {
+    "alternative": " Use 'try_subtract' to tolerate overflow and return NULL instead.",
+    "config": "\"spark.sql.ansi.enabled\"",
+    "message": "overflow"
+   }
   },
   {
    "name": "H",
    "ansi": true,
    "note": "backward tuple: no distance is evaluated, so nothing overflows",
    "query": "SELECT CAST(t.a AS STRING), CAST(t.b AS STRING), CAST(q.a AS STRING), CAST(q.b AS STRING) FROM t_h t ASOF JOIN q_h q MATCH_CONDITION ((t.a, t.b) >= (q.a, q.b))",
+   "schema": [
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "0|2147483647|0|-2147483647"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "I",
    "ansi": true,
    "note": "forward STRING scalar: the signed comparison ties, the first row wins",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_i t ASOF JOIN q_i q MATCH_CONDITION (t.v <= q.w)",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "b|c"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "stop_before_overflow",
    "ansi": true,
    "note": "forward tuple: the overflowing pair is past the stop",
    "query": "SELECT CAST(t.a AS STRING), CAST(t.b AS STRING), CAST(q.a AS STRING), CAST(q.b AS STRING) FROM t_stop_before_overflow t ASOF JOIN q_stop_before_overflow q MATCH_CONDITION ((t.a, t.b) <= (q.a, q.b))",
+   "schema": [
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "0|1|1|5"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "nan_leaf",
    "ansi": true,
    "note": "forward DOUBLE array: -inf - -inf is NaN, which ranks above inf",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_nan_leaf t ASOF JOIN q_nan_leaf q MATCH_CONDITION (t.v <= q.w)",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "[-Infinity]|[0.0]"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "inf_leaf",
    "ansi": true,
    "note": "forward DOUBLE array: NaN and inf leaves",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_inf_leaf t ASOF JOIN q_inf_leaf q MATCH_CONDITION (t.v <= q.w)",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "[0.0, -Infinity]|[0.0, Infinity]"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "negative_zero_leaf",
    "ansi": true,
    "note": "forward DOUBLE array: -0.0 - 0.0 against 0.0 - 0.0",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_negative_zero_leaf t ASOF JOIN q_negative_zero_leaf q MATCH_CONDITION (t.v <= q.w)",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "[0.0, 1.0]|[0.0, 1.5]"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "string_leaf_null",
    "ansi": true,
    "note": "forward tuple, NULL STRING leaf: the signed comparison gives l, not NULL",
    "query": "SELECT CAST(t.s AS STRING), CAST(t.b AS STRING), CAST(q.s AS STRING), CAST(q.b AS STRING) FROM t_string_leaf_null t ASOF JOIN q_string_leaf_null q MATCH_CONDITION ((t.s, t.b) <= (q.s, q.b))",
+   "schema": [
+    {
+     "name": "s",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "s",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "NULL|0|b|1"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "string_array_lengths",
    "ansi": true,
    "note": "forward STRING arrays of different lengths: padding compares as l",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_string_array_lengths t ASOF JOIN q_string_array_lengths q MATCH_CONDITION (t.v <= q.w)",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "[a, b]|[a, b, c]"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "backward_tuple_null_leaf",
    "ansi": true,
    "note": "backward tuple with NULL leaves",
    "query": "SELECT CAST(t.a AS STRING), CAST(t.b AS STRING), CAST(q.a AS STRING), CAST(q.b AS STRING) FROM t_backward_tuple_null_leaf t ASOF JOIN q_backward_tuple_null_leaf q MATCH_CONDITION ((t.a, t.b) >= (q.a, q.b))",
+   "schema": [
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "5|NULL|5|NULL"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "backward_array_null_element",
    "ansi": true,
    "note": "backward array with NULL elements",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_backward_array_null_element t ASOF JOIN q_backward_array_null_element q MATCH_CONDITION (t.v >= q.w)",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "[2, null]|[2, null]"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "backward_struct_null_field",
    "ansi": true,
    "note": "backward struct column with NULL fields",
    "query": "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM t_backward_struct_null_field t ASOF JOIN q_backward_struct_null_field q MATCH_CONDITION (t.v >= q.w)",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "{2, null}|{2, null}"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   },
   {
    "name": "keyed_forward_tuple",
    "ansi": true,
    "note": "forward tuple per key",
    "query": "SELECT CAST(t.k AS STRING), CAST(t.a AS STRING), CAST(t.b AS STRING), CAST(q.k AS STRING), CAST(q.a AS STRING), CAST(q.b AS STRING) FROM t_keyed_forward_tuple t ASOF JOIN q_keyed_forward_tuple q MATCH_CONDITION ((t.a, t.b) <= (q.a, q.b)) ON t.k = q.k",
+   "schema": [
+    {
+     "name": "k",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "k",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "a",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "b",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "1|NULL|0|1|2|1",
     "2|0|0|2|1|9"
    ],
-   "error": null
+   "error": null,
+   "sql_state": null,
+   "parameters": null
   }
  ]
 }

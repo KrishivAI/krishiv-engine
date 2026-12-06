@@ -17,12 +17,12 @@ which a table does not. Each case's `query` is stored as run, over views named a
 Run from the repository root with a Spark 4.3.0 distribution (the `apache/spark:4.3.0` image works
 the same way, mounting the repository read-only and an output directory):
 
-    SPARK_HOME=.../spark-4.3.0-bin-hadoop3 "$SPARK_HOME/bin/spark-submit" --master 'local[1]' \\
+    export SPARK_HOME=.../spark-4.3.0-bin-hadoop3
+    "$SPARK_HOME/bin/spark-submit" --master 'local[1]' \\
         tests/scripts/gen_asof_composite_goldens.py tests/fixtures/spark-4.3.0/asof-composite.json
 """
 
 import json
-import re
 import sys
 import tempfile
 
@@ -209,13 +209,34 @@ def cell(v):
     return "NULL" if v is None else str(v)
 
 
-def condition(e):
-    """Spark's error condition. AQE wraps a failed stage's error in
-    `STAGE_MATERIALIZATION_MULTIPLE_FAILURES`, whose causes are the query's own error."""
-    found = [c for c in re.findall(r"\[([A-Z_]+(?:\.[A-Z_]+)?)\]", str(e)) if not c.startswith("STAGE_MATERIALIZATION")]
-    if not found:
+def spark_error(e):
+    """Spark's error: condition (with its subclass), SQLSTATE and message parameters. AQE wraps a
+    failed stage's error in `STAGE_MATERIALIZATION_MULTIPLE_FAILURES`, whose causes are the
+    query's own error, so the Java cause chain is walked past it."""
+    java = getattr(e, "_origin", None)
+    while java is not None:
+        cond = java.getCondition() if hasattr(java, "getCondition") else None
+        if cond and not cond.startswith("STAGE_MATERIALIZATION"):
+            params = java.getMessageParameters()
+            return {
+                "error": cond,
+                "sql_state": java.getSqlState(),
+                "parameters": dict(sorted((k, params[k]) for k in params.keySet())),
+            }
+        java = java.getCause()
+    cond = e.getCondition() if hasattr(e, "getCondition") else None
+    if not cond or cond.startswith("STAGE_MATERIALIZATION"):
         raise e
-    return found[0]
+    return {
+        "error": cond,
+        "sql_state": e.getSqlState(),
+        "parameters": dict(sorted((e.getMessageParameters() or {}).items())),
+    }
+
+
+def schema(df):
+    """The output columns as Spark names them: name, `simpleString` type, nullability."""
+    return [{"name": f.name, "type": f.dataType.simpleString(), "nullable": f.nullable} for f in df.schema.fields]
 
 
 def main(out):
@@ -246,11 +267,14 @@ def main(out):
         )
         case = {"name": name, "ansi": ansi, "note": note, "query": query}
         try:
-            case["rows"] = sorted("|".join(cell(v) for v in r) for r in spark.sql(query).collect())
-            case["error"] = None
+            df = spark.sql(query)
+            case["schema"] = schema(df)
+            case["rows"] = sorted("|".join(cell(v) for v in r) for r in df.collect())
+            case.update({"error": None, "sql_state": None, "parameters": None})
         except Exception as e:  # Spark's error is the answer
+            case["schema"] = None
             case["rows"] = None
-            case["error"] = condition(e)
+            case.update(spark_error(e))
         cases.append(case)
 
     doc = {

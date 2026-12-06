@@ -126,6 +126,52 @@ fn error_class(status: &tonic::Status) -> String {
         .unwrap_or_default()
 }
 
+/// The `ErrorInfo` of a failed RPC: class, SQLSTATE and message parameters, as the goldens
+/// record them.
+fn error_info(status: &tonic::Status) -> serde_json::Value {
+    let rpc = RpcStatus::decode(status.details()).expect("google.rpc.Status");
+    let meta = ErrorInfo::decode(rpc.details[0].value.as_slice())
+        .expect("ErrorInfo")
+        .metadata;
+    let parameters: serde_json::Value = meta.get("messageParameters").map_or_else(
+        || serde_json::json!({}),
+        |p| serde_json::from_str(p).expect("parameters"),
+    );
+    serde_json::json!({
+        "error": meta.get("errorClass"),
+        "sql_state": meta.get("sqlState"),
+        "parameters": parameters,
+    })
+}
+
+/// The columns of a result's first Arrow batch as the goldens record them: name, `simpleString`
+/// type, nullability.
+fn columns(responses: &[pb::ExecutePlanResponse]) -> serde_json::Value {
+    let Some(b) = responses.iter().find_map(|r| match &r.response_type {
+        Some(ResponseType::ArrowBatch(b)) => Some(b),
+        _ => None,
+    }) else {
+        return serde_json::Value::Null;
+    };
+    let reader =
+        arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(b.data.to_vec()), None)
+            .expect("ipc");
+    reader
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| {
+            serde_json::json!({
+                "name": f.name(),
+                "type": krishiv_types::DataType::from_arrow(f.data_type())
+                    .map(|t| t.simple_string())
+                    .unwrap_or_default(),
+                "nullable": f.is_nullable(),
+            })
+        })
+        .collect()
+}
+
 fn cell(c: &dyn Array, row: usize) -> String {
     if c.is_null(row) {
         return "NULL".to_owned();
@@ -841,11 +887,29 @@ async fn as_of_values_of_different_types_are_sparks() {
     let doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json");
     assert_eq!(doc["spark"], "4.3.0");
+    // Spark's generator read each table from Parquet, so its columns are nullable: so do these.
+    let dir = tempfile::tempdir().expect("dir");
+    let writer = Session::new().expect("session");
+    for (name, t) in doc["tables"].as_object().expect("tables") {
+        let path = dir.path().join(name);
+        writer
+            .sql(t["sql"].as_str().expect("sql"))
+            .await
+            .expect("table")
+            .write()
+            .parquet(path.to_str().expect("path"))
+            .await
+            .expect("parquet");
+    }
     let s = start().await;
     let table = |name: &str| {
-        relation(RelType::Sql(pb::Sql {
-            query: doc["tables"][name]["sql"].as_str().expect("sql").to_owned(),
-            ..Default::default()
+        relation(RelType::Read(pb::Read {
+            is_streaming: false,
+            read_type: Some(pb::read::ReadType::DataSource(pb::read::DataSource {
+                format: Some("parquet".to_owned()),
+                paths: vec![dir.path().join(name).to_string_lossy().into_owned()],
+                ..Default::default()
+            })),
         }))
     };
     let text = |name: &str| {
@@ -892,14 +956,14 @@ async fn as_of_values_of_different_types_are_sparks() {
             direction: direction.to_owned(),
         })));
         let shown = relation(RelType::Project(Box::new(pb::Project {
-            input: Some(Box::new(join)),
+            input: Some(Box::new(join.clone())),
             expressions: vec![text("v"), text("w")],
         })));
         let got = execute(&s.channel, shown).await;
         checked += 1;
         let outcome = match &got {
             Ok(r) => format!("rows {:?}", rows(r)),
-            Err(e) => format!("error {}: {}", error_class(e), e.message()),
+            Err(e) => format!("error {}: {}", error_info(e), e.message()),
         };
         let want_error = case["error"].as_str();
         let ok = match (want_error, &got) {
@@ -909,12 +973,26 @@ async fn as_of_values_of_different_types_are_sparks() {
             (_, Err(e))
                 if error_class(e) == "KRISHIV_UNSUPPORTED_FEATURE"
                     && ((direction == "nearest" && case["expression"].is_null())
-                        || (!ansi && (left.contains("str") || right.contains("str")))) =>
+                        || (!ansi
+                            && [left, right]
+                                .iter()
+                                .any(|t| t.split('_').any(|p| p == "str")))) =>
             {
                 true
             }
-            (Some(class), Err(e)) => {
-                error_class(e) == class
+            (Some(_), Err(e)) => {
+                let info = error_info(e);
+                // Known gap (queue row "CAST_INVALID_INPUT ansiConfig", opus-1 2026-12-06): Spark
+                // 4.3.0 sends `ansiConfig` with `CAST_INVALID_INPUT` though its message has no
+                // such placeholder; Krishiv's generated error carries only the template's
+                // parameters. Only that one parameter of that one class is left out here.
+                let mut want = case["parameters"].clone();
+                if case["error"] == "CAST_INVALID_INPUT" {
+                    want.as_object_mut().map(|p| p.remove("ansiConfig"));
+                }
+                info["error"] == case["error"]
+                    && info["sql_state"] == case["sql_state"]
+                    && info["parameters"] == want
                     && case["expression"]
                         .as_str()
                         .is_none_or(|x| e.message().contains(&format!("\"{x}\"")))
@@ -926,7 +1004,8 @@ async fn as_of_values_of_different_types_are_sparks() {
                     .iter()
                     .map(|r| r.as_str().expect("row").to_owned())
                     .collect();
-                rows(r) == want
+                let all = execute(&s.channel, join).await;
+                rows(r) == want && all.as_deref().map(columns).ok() == Some(case["schema"].clone())
             }
             _ => false,
         };
@@ -935,7 +1014,12 @@ async fn as_of_values_of_different_types_are_sparks() {
                 "{name}: Spark {}, Krishiv {outcome}",
                 want_error.map_or_else(
                     || format!("rows {}", case["rows"]),
-                    |c| format!("error {c} {}", case["expression"])
+                    |c| {
+                        format!(
+                            "error {c} {} {} {}",
+                            case["sql_state"], case["parameters"], case["expression"]
+                        )
+                    }
                 )
             ));
         }

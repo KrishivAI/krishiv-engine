@@ -64,6 +64,61 @@ fn rows(s: &Session, sql: &str) -> Vec<String> {
     out
 }
 
+/// A golden's tables as Spark's generator read them: each written to Parquet and read back as a
+/// temporary view, so their columns are nullable as Spark's are.
+fn parquet_views<'a>(
+    s: &Session,
+    dir: &std::path::Path,
+    tables: impl Iterator<Item = (&'a String, &'a str)>,
+) {
+    for (name, sql) in tables {
+        let path = dir.join(name);
+        let path = path.to_str().unwrap();
+        block_on(async { s.sql(sql).await?.write().parquet(path).await })
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        block_on(async {
+            s.sql(&format!(
+                "CREATE TEMPORARY VIEW {name} USING parquet OPTIONS (path '{path}')"
+            ))
+            .await?
+            .collect()
+            .await
+        })
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// A result's columns as the goldens record them: name, `simpleString` type, nullability.
+fn columns(s: &Session, sql: &str) -> serde_json::Value {
+    let schema = block_on(async { s.sql(sql).await?.schema().await })
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    schema
+        .fields()
+        .iter()
+        .map(|f| {
+            serde_json::json!({
+                "name": f.name(),
+                "type": krishiv_types::DataType::from_arrow(f.data_type())
+                    .map(|t| t.simple_string())
+                    .unwrap_or_default(),
+                "nullable": f.is_nullable(),
+            })
+        })
+        .collect()
+}
+
+/// Whether an error is the golden case's: class, SQLSTATE and message parameters.
+fn same_error(case: &serde_json::Value, e: &krishiv_common::error::KrishivError) -> bool {
+    let params: serde_json::Map<String, serde_json::Value> = e
+        .message_parameters()
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), serde_json::Value::from(v.as_str())))
+        .collect();
+    case["error"] == e.error_class().name()
+        && case["sql_state"] == e.sql_state().unwrap_or_default()
+        && case["parameters"] == serde_json::Value::Object(params)
+}
+
 fn error(s: &Session, sql: &str) -> String {
     match block_on(async { s.sql(sql).await?.collect().await }) {
         Ok(_) => panic!("{sql} ran"),
@@ -1648,12 +1703,16 @@ fn as_of_values_of_different_types_are_sparks() {
     };
     run("SET spark.sql.join.asofJoin.enabled=true");
     run("SET spark.sql.session.timeZone=UTC");
-    for (name, t) in doc["tables"].as_object().unwrap() {
-        run(&format!(
-            "CREATE TEMPORARY VIEW {name} AS {}",
-            t["sql"].as_str().unwrap()
-        ));
-    }
+    let dir = tempfile::tempdir().unwrap();
+    parquet_views(
+        &s,
+        dir.path(),
+        doc["tables"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, t)| (name, t["sql"].as_str().unwrap())),
+    );
     let mut failures = Vec::new();
     let mut checked = 0;
     for case in doc["cases"].as_array().unwrap() {
@@ -1692,7 +1751,7 @@ fn as_of_values_of_different_types_are_sparks() {
             {
                 true
             }
-            (Some(class), Err(e)) => e.error_class().name() == class,
+            (Some(_), Err(e)) => same_error(case, e),
             (None, Ok(_)) => {
                 let want: Vec<String> = case["rows"]
                     .as_array()
@@ -1700,14 +1759,17 @@ fn as_of_values_of_different_types_are_sparks() {
                     .iter()
                     .map(|r| r.as_str().unwrap().to_owned())
                     .collect();
-                rows(&s, &sql) == want
+                let all = format!(
+                    "SELECT * FROM {left} t LEFT ASOF JOIN {right} q MATCH_CONDITION (t.v {op} q.w)"
+                );
+                rows(&s, &sql) == want && columns(&s, &all) == case["schema"]
             }
             _ => false,
         };
         if !ok {
             failures.push(format!(
-                "ansi {ansi} {op} {left} {right}: Spark {} {}, Krishiv {outcome}",
-                case["error"], case["rows"]
+                "ansi {ansi} {op} {left} {right}: Spark {} {} {} {} {}, Krishiv {outcome}",
+                case["error"], case["sql_state"], case["parameters"], case["schema"], case["rows"]
             ));
         }
     }
@@ -1735,12 +1797,16 @@ fn composite_as_of_values_are_sparks() {
     };
     run("SET spark.sql.join.asofJoin.enabled=true");
     run("SET spark.sql.session.timeZone=UTC");
-    for (name, sql) in doc["tables"].as_object().unwrap() {
-        run(&format!(
-            "CREATE TEMPORARY VIEW {name} AS {}",
-            sql.as_str().unwrap()
-        ));
-    }
+    let dir = tempfile::tempdir().unwrap();
+    parquet_views(
+        &s,
+        dir.path(),
+        doc["tables"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, sql)| (name, sql.as_str().unwrap())),
+    );
     let mut failures = Vec::new();
     let mut refused = 0;
     let cases = doc["cases"].as_array().unwrap();
@@ -1766,7 +1832,7 @@ fn composite_as_of_values_are_sparks() {
                 refused += 1;
                 true
             }
-            (Some(class), Err(e)) => e.error_class().name() == class,
+            (Some(_), Err(e)) => same_error(case, e),
             (None, Ok(_)) => {
                 let want: Vec<String> = case["rows"]
                     .as_array()
@@ -1774,14 +1840,19 @@ fn composite_as_of_values_are_sparks() {
                     .iter()
                     .map(|r| r.as_str().unwrap().to_owned())
                     .collect();
-                rows(&s, sql) == want
+                rows(&s, sql) == want && columns(&s, sql) == case["schema"]
             }
             _ => false,
         };
         if !ok {
             failures.push(format!(
-                "{name} ({}): Spark {} {}, Krishiv {outcome}",
-                case["note"], case["error"], case["rows"]
+                "{name} ({}): Spark {} {} {} {} {}, Krishiv {outcome}",
+                case["note"],
+                case["error"],
+                case["sql_state"],
+                case["parameters"],
+                case["schema"],
+                case["rows"]
             ));
         }
     }

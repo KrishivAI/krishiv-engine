@@ -75,8 +75,15 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_struct",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"STRUCT<a: INT>\"",
+    "sqlExpr": "\"(v >= w)\""
+   },
    "expression": "(v >= w)"
   },
   {
@@ -85,8 +92,15 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_struct",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"STRUCT<a: INT>\"",
+    "sqlExpr": "\"(v <= w)\""
+   },
    "expression": "(v <= w)"
   },
   {
@@ -95,8 +109,15 @@
    "direction": "nearest",
    "left": "l_int",
    "right": "r_struct",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"STRUCT<a: INT>\"",
+    "sqlExpr": "\"(v > w)\""
+   },
    "expression": "(v > w)"
   },
   {
@@ -105,8 +126,14 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_struct",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"INT\"",
+    "type2": "\"STRUCT<a: INT>\""
+   },
    "expression": null
   },
   {
@@ -115,8 +142,14 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_struct",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"INT\"",
+    "type2": "\"STRUCT<a: INT>\""
+   },
    "expression": null
   },
   {
@@ -125,8 +158,15 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_array",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"ARRAY<INT>\"",
+    "sqlExpr": "\"(v >= w)\""
+   },
    "expression": "(v >= w)"
   },
   {
@@ -135,8 +175,15 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_array",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"ARRAY<INT>\"",
+    "sqlExpr": "\"(v <= w)\""
+   },
    "expression": "(v <= w)"
   },
   {
@@ -145,8 +192,15 @@
    "direction": "nearest",
    "left": "l_int",
    "right": "r_array",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"ARRAY<INT>\"",
+    "sqlExpr": "\"(v > w)\""
+   },
    "expression": "(v > w)"
   },
   {
@@ -155,8 +209,14 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_array",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"INT\"",
+    "type2": "\"ARRAY<INT>\""
+   },
    "expression": null
   },
   {
@@ -165,8 +225,14 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_array",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"INT\"",
+    "type2": "\"ARRAY<INT>\""
+   },
    "expression": null
   },
   {
@@ -175,10 +241,24 @@
    "direction": "backward",
    "left": "l_date",
    "right": "r_str_date",
+   "schema": [
+    {
+     "name": "v",
+     "type": "date",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "2024-01-04|2024-01-03"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -187,10 +267,24 @@
    "direction": "forward",
    "left": "l_date",
    "right": "r_str_date",
+   "schema": [
+    {
+     "name": "v",
+     "type": "date",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "2024-01-04|2024-01-05"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -199,10 +293,24 @@
    "direction": "nearest",
    "left": "l_date",
    "right": "r_str_date",
+   "schema": [
+    {
+     "name": "v",
+     "type": "date",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "2024-01-04|2024-01-05"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -211,8 +319,14 @@
    "direction": "backward",
    "left": "l_date",
    "right": "r_str_date",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"DATE\"",
+    "type2": "\"STRING\""
+   },
    "expression": null
   },
   {
@@ -221,8 +335,14 @@
    "direction": "forward",
    "left": "l_date",
    "right": "r_str_date",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"DATE\"",
+    "type2": "\"STRING\""
+   },
    "expression": null
   },
   {
@@ -231,8 +351,16 @@
    "direction": "backward",
    "left": "l_date",
    "right": "r_str_date_bad",
+   "schema": null,
    "rows": null,
    "error": "CAST_INVALID_INPUT",
+   "sql_state": "22018",
+   "parameters": {
+    "ansiConfig": "\"spark.sql.ansi.enabled\"",
+    "expression": "'x'",
+    "sourceType": "\"STRING\"",
+    "targetType": "\"DATE\""
+   },
    "expression": null
   },
   {
@@ -241,8 +369,16 @@
    "direction": "forward",
    "left": "l_date",
    "right": "r_str_date_bad",
+   "schema": null,
    "rows": null,
    "error": "CAST_INVALID_INPUT",
+   "sql_state": "22018",
+   "parameters": {
+    "ansiConfig": "\"spark.sql.ansi.enabled\"",
+    "expression": "'x'",
+    "sourceType": "\"STRING\"",
+    "targetType": "\"DATE\""
+   },
    "expression": null
   },
   {
@@ -251,8 +387,16 @@
    "direction": "nearest",
    "left": "l_date",
    "right": "r_str_date_bad",
+   "schema": null,
    "rows": null,
    "error": "CAST_INVALID_INPUT",
+   "sql_state": "22018",
+   "parameters": {
+    "ansiConfig": "\"spark.sql.ansi.enabled\"",
+    "expression": "'x'",
+    "sourceType": "\"STRING\"",
+    "targetType": "\"DATE\""
+   },
    "expression": null
   },
   {
@@ -261,8 +405,14 @@
    "direction": "backward",
    "left": "l_date",
    "right": "r_str_date_bad",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"DATE\"",
+    "type2": "\"STRING\""
+   },
    "expression": null
   },
   {
@@ -271,8 +421,14 @@
    "direction": "forward",
    "left": "l_date",
    "right": "r_str_date_bad",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"DATE\"",
+    "type2": "\"STRING\""
+   },
    "expression": null
   },
   {
@@ -281,10 +437,24 @@
    "direction": "backward",
    "left": "l_str_date",
    "right": "r_date",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "date",
+     "nullable": true
+    }
+   ],
    "rows": [
     "2024-01-04|2024-01-03"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -293,10 +463,24 @@
    "direction": "forward",
    "left": "l_str_date",
    "right": "r_date",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "date",
+     "nullable": true
+    }
+   ],
    "rows": [
     "2024-01-04|2024-01-05"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -305,10 +489,24 @@
    "direction": "nearest",
    "left": "l_str_date",
    "right": "r_date",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "date",
+     "nullable": true
+    }
+   ],
    "rows": [
     "2024-01-04|2024-01-05"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -317,8 +515,14 @@
    "direction": "backward",
    "left": "l_str_date",
    "right": "r_date",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"STRING\"",
+    "type2": "\"DATE\""
+   },
    "expression": null
   },
   {
@@ -327,8 +531,14 @@
    "direction": "forward",
    "left": "l_str_date",
    "right": "r_date",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"STRING\"",
+    "type2": "\"DATE\""
+   },
    "expression": null
   },
   {
@@ -337,8 +547,16 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_str_int",
+   "schema": null,
    "rows": null,
    "error": "CAST_INVALID_INPUT",
+   "sql_state": "22018",
+   "parameters": {
+    "ansiConfig": "\"spark.sql.ansi.enabled\"",
+    "expression": "'abc'",
+    "sourceType": "\"STRING\"",
+    "targetType": "\"BIGINT\""
+   },
    "expression": null
   },
   {
@@ -347,8 +565,16 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_str_int",
+   "schema": null,
    "rows": null,
    "error": "CAST_INVALID_INPUT",
+   "sql_state": "22018",
+   "parameters": {
+    "ansiConfig": "\"spark.sql.ansi.enabled\"",
+    "expression": "'abc'",
+    "sourceType": "\"STRING\"",
+    "targetType": "\"BIGINT\""
+   },
    "expression": null
   },
   {
@@ -357,8 +583,16 @@
    "direction": "nearest",
    "left": "l_int",
    "right": "r_str_int",
+   "schema": null,
    "rows": null,
    "error": "CAST_INVALID_INPUT",
+   "sql_state": "22018",
+   "parameters": {
+    "ansiConfig": "\"spark.sql.ansi.enabled\"",
+    "expression": "'abc'",
+    "sourceType": "\"STRING\"",
+    "targetType": "\"BIGINT\""
+   },
    "expression": null
   },
   {
@@ -367,10 +601,24 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_str_int",
+   "schema": [
+    {
+     "name": "v",
+     "type": "int",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "5|1"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -379,8 +627,16 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_str_int",
+   "schema": null,
    "rows": null,
    "error": "CAST_INVALID_INPUT",
+   "sql_state": "22018",
+   "parameters": {
+    "ansiConfig": "\"spark.sql.ansi.enabled\"",
+    "expression": "'abc'",
+    "sourceType": "\"STRING\"",
+    "targetType": "\"BIGINT\""
+   },
    "expression": null
   },
   {
@@ -389,8 +645,15 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_struct",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"STRUCT<a: INT>\"",
+    "sqlExpr": "\"(v >= w)\""
+   },
    "expression": "(v >= w)"
   },
   {
@@ -399,8 +662,15 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_struct",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"STRUCT<a: INT>\"",
+    "sqlExpr": "\"(v <= w)\""
+   },
    "expression": "(v <= w)"
   },
   {
@@ -409,8 +679,15 @@
    "direction": "nearest",
    "left": "l_int",
    "right": "r_struct",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"STRUCT<a: INT>\"",
+    "sqlExpr": "\"(v > w)\""
+   },
    "expression": "(v > w)"
   },
   {
@@ -419,8 +696,14 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_struct",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"INT\"",
+    "type2": "\"STRUCT<a: INT>\""
+   },
    "expression": null
   },
   {
@@ -429,8 +712,14 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_struct",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"INT\"",
+    "type2": "\"STRUCT<a: INT>\""
+   },
    "expression": null
   },
   {
@@ -439,8 +728,15 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_array",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"ARRAY<INT>\"",
+    "sqlExpr": "\"(v >= w)\""
+   },
    "expression": "(v >= w)"
   },
   {
@@ -449,8 +745,15 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_array",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"ARRAY<INT>\"",
+    "sqlExpr": "\"(v <= w)\""
+   },
    "expression": "(v <= w)"
   },
   {
@@ -459,8 +762,15 @@
    "direction": "nearest",
    "left": "l_int",
    "right": "r_array",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "parameters": {
+    "left": "\"INT\"",
+    "right": "\"ARRAY<INT>\"",
+    "sqlExpr": "\"(v > w)\""
+   },
    "expression": "(v > w)"
   },
   {
@@ -469,8 +779,14 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_array",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"INT\"",
+    "type2": "\"ARRAY<INT>\""
+   },
    "expression": null
   },
   {
@@ -479,8 +795,14 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_array",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"INT\"",
+    "type2": "\"ARRAY<INT>\""
+   },
    "expression": null
   },
   {
@@ -489,8 +811,17 @@
    "direction": "backward",
    "left": "l_date",
    "right": "r_str_date",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "inputSql": "\"w\"",
+    "inputType": "\"DOUBLE\"",
+    "paramIndex": "second",
+    "requiredType": "(\"INT\" or \"SMALLINT\" or \"TINYINT\")",
+    "sqlExpr": "\"date_sub(v, w)\""
+   },
    "expression": "date_sub(v, w)"
   },
   {
@@ -499,10 +830,24 @@
    "direction": "forward",
    "left": "l_date",
    "right": "r_str_date",
+   "schema": [
+    {
+     "name": "v",
+     "type": "date",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "2024-01-04|2024-01-05"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -511,8 +856,17 @@
    "direction": "nearest",
    "left": "l_date",
    "right": "r_str_date",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "inputSql": "\"w\"",
+    "inputType": "\"DOUBLE\"",
+    "paramIndex": "second",
+    "requiredType": "(\"INT\" or \"SMALLINT\" or \"TINYINT\")",
+    "sqlExpr": "\"date_sub(v, w)\""
+   },
    "expression": "date_sub(v, w)"
   },
   {
@@ -521,8 +875,14 @@
    "direction": "backward",
    "left": "l_date",
    "right": "r_str_date",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"DATE\"",
+    "type2": "\"STRING\""
+   },
    "expression": null
   },
   {
@@ -531,8 +891,14 @@
    "direction": "forward",
    "left": "l_date",
    "right": "r_str_date",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"DATE\"",
+    "type2": "\"STRING\""
+   },
    "expression": null
   },
   {
@@ -541,8 +907,17 @@
    "direction": "backward",
    "left": "l_date",
    "right": "r_str_date_bad",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "inputSql": "\"w\"",
+    "inputType": "\"DOUBLE\"",
+    "paramIndex": "second",
+    "requiredType": "(\"INT\" or \"SMALLINT\" or \"TINYINT\")",
+    "sqlExpr": "\"date_sub(v, w)\""
+   },
    "expression": "date_sub(v, w)"
   },
   {
@@ -551,10 +926,24 @@
    "direction": "forward",
    "left": "l_date",
    "right": "r_str_date_bad",
+   "schema": [
+    {
+     "name": "v",
+     "type": "date",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "2024-01-04|2024-01-05"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -563,8 +952,17 @@
    "direction": "nearest",
    "left": "l_date",
    "right": "r_str_date_bad",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "inputSql": "\"w\"",
+    "inputType": "\"DOUBLE\"",
+    "paramIndex": "second",
+    "requiredType": "(\"INT\" or \"SMALLINT\" or \"TINYINT\")",
+    "sqlExpr": "\"date_sub(v, w)\""
+   },
    "expression": "date_sub(v, w)"
   },
   {
@@ -573,8 +971,14 @@
    "direction": "backward",
    "left": "l_date",
    "right": "r_str_date_bad",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"DATE\"",
+    "type2": "\"STRING\""
+   },
    "expression": null
   },
   {
@@ -583,8 +987,14 @@
    "direction": "forward",
    "left": "l_date",
    "right": "r_str_date_bad",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"DATE\"",
+    "type2": "\"STRING\""
+   },
    "expression": null
   },
   {
@@ -593,10 +1003,24 @@
    "direction": "backward",
    "left": "l_str_date",
    "right": "r_date",
+   "schema": [
+    {
+     "name": "v",
+     "type": "string",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "date",
+     "nullable": true
+    }
+   ],
    "rows": [
     "2024-01-04|2024-01-03"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -605,8 +1029,17 @@
    "direction": "forward",
    "left": "l_str_date",
    "right": "r_date",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "inputSql": "\"v\"",
+    "inputType": "\"DOUBLE\"",
+    "paramIndex": "second",
+    "requiredType": "(\"INT\" or \"SMALLINT\" or \"TINYINT\")",
+    "sqlExpr": "\"date_sub(w, v)\""
+   },
    "expression": "date_sub(w, v)"
   },
   {
@@ -615,8 +1048,17 @@
    "direction": "nearest",
    "left": "l_str_date",
    "right": "r_date",
+   "schema": null,
    "rows": null,
    "error": "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "inputSql": "\"v\"",
+    "inputType": "\"DOUBLE\"",
+    "paramIndex": "second",
+    "requiredType": "(\"INT\" or \"SMALLINT\" or \"TINYINT\")",
+    "sqlExpr": "\"date_sub(w, v)\""
+   },
    "expression": "date_sub(w, v)"
   },
   {
@@ -625,8 +1067,14 @@
    "direction": "backward",
    "left": "l_str_date",
    "right": "r_date",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"STRING\"",
+    "type2": "\"DATE\""
+   },
    "expression": null
   },
   {
@@ -635,8 +1083,14 @@
    "direction": "forward",
    "left": "l_str_date",
    "right": "r_date",
+   "schema": null,
    "rows": null,
    "error": "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+   "sql_state": "42K09",
+   "parameters": {
+    "type1": "\"STRING\"",
+    "type2": "\"DATE\""
+   },
    "expression": null
   },
   {
@@ -645,10 +1099,24 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_str_int",
+   "schema": [
+    {
+     "name": "v",
+     "type": "int",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "5|1"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -657,10 +1125,24 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_str_int",
+   "schema": [
+    {
+     "name": "v",
+     "type": "int",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "5|7"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -669,10 +1151,24 @@
    "direction": "nearest",
    "left": "l_int",
    "right": "r_str_int",
+   "schema": [
+    {
+     "name": "v",
+     "type": "int",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "5|7"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -681,10 +1177,24 @@
    "direction": "backward",
    "left": "l_int",
    "right": "r_str_int",
+   "schema": [
+    {
+     "name": "v",
+     "type": "int",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "5|1"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   },
   {
@@ -693,10 +1203,24 @@
    "direction": "forward",
    "left": "l_int",
    "right": "r_str_int",
+   "schema": [
+    {
+     "name": "v",
+     "type": "int",
+     "nullable": true
+    },
+    {
+     "name": "w",
+     "type": "string",
+     "nullable": true
+    }
+   ],
    "rows": [
     "5|7"
    ],
    "error": null,
+   "sql_state": null,
+   "parameters": null,
    "expression": null
   }
  ]
