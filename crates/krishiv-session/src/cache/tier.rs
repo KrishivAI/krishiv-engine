@@ -141,8 +141,9 @@ impl CacheDisk {
                 })();
                 // The manager (and its session directory) goes before the descriptor that names it.
                 drop(spill);
-                drop(held);
+                // An undelivered result (the caller cancelled) is removed through that descriptor too.
                 drop(tx.send(written));
+                drop(held);
             }))
             .await?;
         rx.await.map_err(|_| {

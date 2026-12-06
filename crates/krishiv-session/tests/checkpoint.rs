@@ -588,6 +588,7 @@ impl krishiv_session::AccessPolicy for SwapOnPath {
 }
 
 /// `real` moved aside and a link to `elsewhere` put in its place.
+#[cfg(unix)]
 fn swap_for_link(real: &std::path::Path, elsewhere: &std::path::Path) {
     std::fs::rename(real, real.with_extension("moved")).unwrap();
     std::os::unix::fs::symlink(elsewhere, real).unwrap();

@@ -117,7 +117,15 @@ fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strengt
                 if index >= skip && index < end && is_result_arg(name, index, count) {
                     // A function over a value with no context gives a default binary string.
                     if context(k) == Context::Carried {
-                        kids.extend(strength_of(k, memo));
+                        let implicit = match crate::raises::type_of(k) {
+                            Some(DataType::CollatedString(c)) => Some((c, Strength::Implicit)),
+                            // A field, element or subquery not yet typed: Spark counts it implicit too.
+                            Some(DataType::String) | None => {
+                                Some((Collation::UTF8_BINARY, Strength::Implicit))
+                            }
+                            _ => None,
+                        };
+                        kids.extend(strength_of(k, memo).or(implicit));
                     } else {
                         kids.push(DROPPED);
                     }

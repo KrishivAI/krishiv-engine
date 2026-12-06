@@ -2635,3 +2635,14 @@ fn a_written_cast_of_a_scalar_subquery_without_a_string_is_default_strength() {
         "SYSTEM.BUILTIN.UNICODE"
     );
 }
+
+/// A string field of a struct counts as implicit binary inside a nested `concat` as it does at the top
+/// level (review of #1170): both spellings give the same answer.
+#[test]
+fn a_nested_concat_keeps_a_string_fields_implicit_collation() {
+    let from = "from (select named_struct('f', 'a') s, cast('x' as string collate utf8_lcase) v)";
+    let flat = run(&format!("select typeof(concat(s.f, v)) {from}"));
+    let nested = run(&format!("select typeof(concat(concat(s.f, ''), v)) {from}"));
+    assert_eq!(format!("{flat:?}"), format!("{nested:?}"));
+    assert_eq!(flat.unwrap(), ["string collate null"]);
+}
