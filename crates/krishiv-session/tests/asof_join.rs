@@ -1884,7 +1884,9 @@ fn composite_as_of_values_are_sparks() {
         };
         // Until Spark's ranked forward distance lands (4.3-C unit 2) a forward join on composite
         // values (a tuple, an array or a struct) is refused; every backward case and every
-        // scalar case must already match Spark.
+        // scalar case must already match Spark. A composite case is told by its SQL text: a tuple
+        // condition, or a `t_` table built with `array(` or `named_struct(`; a new composite case
+        // built any other way falls to the strict scalar path (and fails there).
         let condition = sql.split("MATCH_CONDITION").nth(1).unwrap_or_default();
         let left = doc["tables"][format!("t_{}", name.to_lowercase())]
             .as_str()
