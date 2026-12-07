@@ -28,6 +28,12 @@ The parameters inside an error message follow Spark 4.x, also for a Spark
 (`` `spark_catalog`.`dummy` ``) where Spark 3.5 names it without
 (`` `dummy` ``).
 
+The same holds for the Spark 4.0 and 4.1 profiles where the registry has only the
+newer shape: `REQUIRES_SINGLE_PART_NAMESPACE` for a function such as
+`system.builtin.abs` (a two-part namespace before Spark 4.2) carries the
+parameter `identifier` (`` `system`.`builtin`.`abs` ``), where Spark 3.5, 4.0
+and 4.1 carry `namespace` (`` `system`.`builtin` ``).
+
 ## Python UDF errors with an older PySpark client
 
 In server mode a Python UDF worker runs the result checks of Spark 4.2.0 with every client version. Where the

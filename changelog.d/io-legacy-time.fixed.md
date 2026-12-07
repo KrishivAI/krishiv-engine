@@ -11,7 +11,7 @@ Spark 4.2's, and they resolved to the built-in on every profile.
 
 From the Spark 4.2 profile on, `builtin.` and `system.builtin.` name the built-in generators and table functions too:
 `SELECT builtin.explode(..)`, `selectExpr` / `withColumn` of one, `FROM builtin.range(..)`, `FROM builtin.explode(..)`
-and `LATERAL builtin.explode(..)` run as Spark runs them (they were `KRISHIV_UNSUPPORTED_FEATURE` or
+and `LATERAL builtin.explode(..)` (not yet `LATERAL VIEW builtin.explode`) run as Spark runs them (they were `KRISHIV_UNSUPPORTED_FEATURE` or
 `UNRESOLVABLE_TABLE_VALUED_FUNCTION`), and `FROM a.b.range(1)` is `REQUIRES_SINGLE_PART_NAMESPACE`. Before 4.2 a
 qualified table-function name is the parse error `INVALID_SQL_SYNTAX.INVALID_TABLE_VALUED_FUNC_NAME`, and on every
 profile a `LATERAL VIEW` generator of three parts is `INVALID_SQL_SYNTAX.UNSUPPORTED_FUNC_NAME`.

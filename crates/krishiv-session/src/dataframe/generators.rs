@@ -15,9 +15,10 @@ impl DataFrame {
         Origin::plan(self.session.next_plan_id())
     }
 
-    /// Whether `builtin.f` names the built-in `f` (Spark 4.2's grammar, as the session parses).
+    /// Whether `builtin.f` names the built-in `f`: the session parser's rule
+    /// (`ParserOptions::qualified_temp_functions`, Spark 4.2 on), the one Spark Connect reads too.
     fn builtin_qualifiers(&self) -> bool {
-        self.session.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_2
+        self.session.parser_options().qualified_temp_functions
     }
 
     /// `SELECT items`, the generator calls among them lifted into `Generate` nodes.

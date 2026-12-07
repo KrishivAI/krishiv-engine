@@ -2172,6 +2172,9 @@ fn outcome_on(profile: krishiv_plan::analyzer::SparkProfile, sql: &str) -> Strin
 /// `builtin.` and `system.builtin.` are Spark 4.2's qualifiers (Spark 3.5.7, 4.0.0, 4.1.0 and 4.2.0
 /// runs): before it `builtin` is a namespace like any other, so every such call is an unresolved
 /// routine named as written, and `system.builtin.f` a two-part namespace of the session catalog.
+/// The `REQUIRES_SINGLE_PART_NAMESPACE` parameters are the 4.2 shape on every profile by design:
+/// Spark 3.5.7, 4.0.0 and 4.1.0 send `namespace` = `` `system`.`builtin` `` instead of
+/// `identifier` (known-differences "Spark 3.5 error-message parameters follow 4.x").
 #[test]
 fn builtin_qualifiers_are_spark_4_2_forms() {
     use krishiv_plan::analyzer::SparkProfile;
@@ -2241,6 +2244,36 @@ fn builtin_qualifiers_are_spark_4_2_forms() {
 /// 4.1.0 and 4.2.0 runs): from 4.2 on they are the built-ins, in a select list, in `FROM` and
 /// after `LATERAL`; before it a qualified table-function name is a parse error, whatever the
 /// qualifier. A `LATERAL VIEW` generator of three parts is a parse error on every profile.
+/// A qualified generator names its output columns as the unqualified one does (Spark 4.2.0 run:
+/// `col`, `pos`/`col`, `c0`, `key`/`value`, and a table alias's column list).
+#[test]
+fn builtin_qualified_generators_keep_spark_column_names() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let s = Session::builder()
+        .profile(SparkProfile::V4_2)
+        .build()
+        .unwrap();
+    for (sql, names) in [
+        ("SELECT builtin.explode(array(1, 2))", vec!["col"]),
+        (
+            "SELECT system.builtin.posexplode(array(1, 2))",
+            vec!["pos", "col"],
+        ),
+        ("SELECT builtin.json_tuple('{\"a\":1}', 'a')", vec!["c0"]),
+        ("SELECT builtin.explode(map(1, 2))", vec!["key", "value"]),
+        ("SELECT * FROM builtin.range(2) AS r(id2)", vec!["id2"]),
+        (
+            "SELECT * FROM builtin.posexplode(array(1, 2))",
+            vec!["pos", "col"],
+        ),
+    ] {
+        let batches = block_on(async { s.sql(sql).await.unwrap().collect().await.unwrap() });
+        let schema = batches[0].schema();
+        let got: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(got, names, "{sql}");
+    }
+}
+
 #[test]
 fn builtin_qualified_generators_and_table_functions() {
     use krishiv_plan::analyzer::SparkProfile;

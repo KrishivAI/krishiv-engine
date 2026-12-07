@@ -243,7 +243,7 @@ pub(super) fn lateral_view_name(view: &crate::ast::LateralView) -> R {
             krishiv_common::error::InvalidSqlSyntaxUnsupportedFuncName {
                 func_name: quoted_name(&view.function),
             },
-            view.span,
+            view.function.span,
         ));
     }
     Ok(())

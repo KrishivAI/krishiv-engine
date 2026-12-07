@@ -765,11 +765,10 @@ fn builtin_qualifiers_follow_the_grammar() {
         );
     }
     for o in [&before_4_2, &from_4_2] {
-        let e = parse_statement(
-            "SELECT * FROM t LATERAL VIEW system.builtin.explode(a) x AS c",
-            o,
-        )
-        .unwrap_err();
+        let sql = "SELECT * FROM t LATERAL VIEW system.builtin.explode(a) x AS c";
+        let e = parse_statement(sql, o).unwrap_err();
+        // Spark raises it from the function name's parse context, not the whole clause.
+        assert_eq!(e.span.text(sql), "system.builtin.explode");
         assert_eq!(
             e.error.error_class().name(),
             "INVALID_SQL_SYNTAX.UNSUPPORTED_FUNC_NAME"
