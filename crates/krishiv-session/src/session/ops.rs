@@ -142,6 +142,15 @@ impl Session {
         crate::access::physical(self, at, Privilege::Modify, StatementClass::Write)
     }
 
+    /// `dir` against the session's working directory when it is relative.
+    pub(crate) fn absolute_dir(&self, dir: std::path::PathBuf) -> std::path::PathBuf {
+        if dir.is_relative() {
+            std::path::PathBuf::from(&self.state.cwd).join(dir)
+        } else {
+            dir
+        }
+    }
+
     /// The path a write of `text` goes to as the caller wrote it (qualified, `.` and `..` folded in the
     /// text, no link resolved): what [`Self::locate_write_path`] resolves, and the text its denial names.
     pub(crate) fn locate_write_text(
@@ -488,7 +497,7 @@ impl Session {
         // A link swapped into the checked path since fails the write
         // before anything is replaced, and again before the commit deletes
         // what an overwrite replaces.
-        crate::access::still_physical(self, &checked)?;
+        crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
         // Checked only (`dry`): nothing is admitted or replaced.
         if dry {
             return Ok(Vec::new());
@@ -601,7 +610,12 @@ impl Session {
             // The query's stream has ended and its `system.queries` row says `finished`: a failure
             // of the steps that follow is the write's outcome, so the row is corrected.
             let after_run = async {
-                if let Err(denied) = crate::access::still_physical(self, &checked) {
+                if let Err(denied) = crate::access::still_physical(
+                    self,
+                    &checked,
+                    Privilege::Modify,
+                    StatementClass::Write,
+                ) {
                     // The files the query wrote are under the anchor: remove
                     // them (best effort) before refusing.
                     for f in &files {
@@ -662,7 +676,15 @@ impl Session {
         let denied = written
             .as_ref()
             .is_err_and(|e| e.error_class().name() != "KRISHIV_INSUFFICIENT_PERMISSIONS")
-            .then(|| crate::access::still_physical(self, &checked).err())
+            .then(|| {
+                crate::access::still_physical(
+                    self,
+                    &checked,
+                    Privilege::Modify,
+                    StatementClass::Write,
+                )
+                .err()
+            })
             .flatten()
             .filter(|d| d.error_class().name() == "KRISHIV_INSUFFICIENT_PERMISSIONS");
         hold_guard.settle(denied.as_ref().or(written.as_ref().err()));
@@ -702,7 +724,12 @@ impl Session {
                 Err(krishiv_io::AnchorError::Swapped(_)) => {
                     // A link or file where a directory was checked: the
                     // audited denial if the path now resolves elsewhere.
-                    crate::access::still_physical(self, checked)?;
+                    crate::access::still_physical(
+                        self,
+                        checked,
+                        Privilege::Modify,
+                        StatementClass::Write,
+                    )?;
                     return Err(anchor_failed(
                         at,
                         "a component of the path is not a directory",
