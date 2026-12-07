@@ -19,14 +19,20 @@ use std::collections::hash_map::Entry;
 
 use object_store::path::Path;
 
+mod delete;
 mod listing;
 mod valid;
 
+#[cfg(unix)]
+pub use delete::remove_local;
+pub use delete::{remove_object, run_deletes, under};
 #[cfg(unix)]
 pub use listing::{LocalListing, from_tree, list_local};
 pub use listing::{below, from_objects, list_objects};
 pub use valid::{ValidSet, relative_path, valid_set};
 
+#[cfg(test)]
+mod delete_tests;
 #[cfg(test)]
 mod listing_tests;
 #[cfg(test)]

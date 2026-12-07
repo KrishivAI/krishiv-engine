@@ -84,7 +84,7 @@ pub async fn list_objects(
 pub use local::{LocalListing, from_tree, list_local};
 
 #[cfg(unix)]
-mod local {
+pub(super) mod local {
     use std::path::Path as FsPath;
 
     use krishiv_io::{AnchorError, BeneathStore, TreeEntry};
@@ -159,7 +159,7 @@ mod local {
         })
     }
 
-    pub(super) fn failed(path: &str, reason: &str) -> KrishivError {
+    pub(crate) fn failed(path: &str, reason: &str) -> KrishivError {
         let reason = krishiv_common::redact::redact(reason);
         tracing::warn!(path, reason = &*reason, "VACUUM listing failed");
         KrishivObjectStoreRequestFailed {
