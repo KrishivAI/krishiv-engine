@@ -695,8 +695,6 @@ fn same_shape(args: &[Arg<'_>]) -> bool {
     first.is_nested() && typed.all(|t| t.equals_structurally(first, true))
 }
 
-/// Spark's `TypeUtils.isOrderable`: a map orders nowhere, and neither does an array or struct holding one; a
-/// geometry, geography or variant neither orders nor compares.
 /// The first operand type of a comparison that has no ordering. An untyped `NULL` takes the
 /// other operands' type, as Spark casts it before its ordering check, so `NULL < map(..)` is
 /// refused like `map(..) < NULL`.
@@ -704,6 +702,8 @@ fn unorderable<'a>(args: &[Arg<'a>]) -> Option<&'a DataType> {
     args.iter().filter_map(|a| a.ty).find(|t| !orderable(t))
 }
 
+/// Spark's `TypeUtils.isOrderable`: a map orders nowhere, and neither does an array or struct holding one; a
+/// geometry, geography or variant neither orders nor compares.
 pub(super) fn orderable(t: &DataType) -> bool {
     match t {
         DataType::Map(_)
