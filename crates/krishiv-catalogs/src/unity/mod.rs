@@ -2,7 +2,8 @@
 //! The Unity Catalog read-only client (feature `unity`; PR-16, design P3-lakehouse §3 and §5.6): Krishiv's own small
 //! client for the open-source UC REST read endpoints (v0.7.0), over `reqwest` and `serde_json`, no UC SDK crate.
 //!
-//! [`config`] the declaration (server URI, one UC catalog, static bearer token, limits), [`client`] the four read calls,
+//! [`config`] the declaration (server URI, one UC catalog, [`RestAuth`] (none, static token, client-credentials,
+//! delegated: the token source the Iceberg REST client uses too), limits), [`client`] the four read calls,
 //! [`error`] the failures and their Krishiv errors, [`catalog`] `UnityCatalog`, a read-only `Catalog` (no write half:
 //! writes and DDL are refused by the capability check with `UNSUPPORTED_FEATURE.CATALOG_OPERATION`). Requests go
 //! through the crate's shared `http` client (design `0.4-unity.md` §3.1), so either feature still builds without the other.
@@ -12,6 +13,8 @@
 //! `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Whether the OSS server in the test image serves that endpoint is unverified
 //! until `tests/scripts/unity_catalog_fixture.sh` (the acceptance in `fixture_tests`) has run.
 
+#[cfg(test)]
+mod auth_tests;
 pub mod catalog;
 pub mod client;
 pub mod config;
@@ -21,7 +24,8 @@ mod fixture_tests;
 #[cfg(test)]
 mod tests;
 
+pub use crate::auth::delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use catalog::{UnityCatalog, UnityFormat, UnityTable};
 pub use client::UnityClient;
-pub use config::{UnityConfig, UnityLimits};
+pub use config::{DEFAULT_SCOPE, RestAuth, UnityConfig, UnityLimits};
 pub use error::{UnityError, UnityLimit};

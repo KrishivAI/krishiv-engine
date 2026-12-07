@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The declaration of one Unity Catalog: the server, the UC catalog it serves, a static bearer token and the limits
-//! (design P3-lakehouse §3, §5.6). Per-user tokens and vended credentials are T067, not here.
+//! The declaration of one Unity Catalog: the server, the UC catalog it serves, how requests authenticate and the
+//! limits (design P3-lakehouse §3, §5.6; `0.4-unity.md` §2, UC-5). Vended credentials are UC-3, not here.
 
 use std::time::Duration;
 
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue, KrishivUnsupportedFeature};
-use krishiv_common::secret::SecretString;
 use url::Url;
+
+pub use crate::auth::tokens::RestAuth;
+
+/// The scope of a client-credentials grant that names none: `all-apis`, as the UC Spark connector's
+/// `auth.oauth.scope` default.
+pub const DEFAULT_SCOPE: &str = "all-apis";
+
+/// The path of the OSS server's own token endpoint under `uri`, where `auth = delegated` exchanges a token when the
+/// declaration names no `tokenEndpoint`.
+pub(crate) const TOKEN_EXCHANGE_PATH: [&str; 5] = ["api", "2.1", "unity-catalog", "auth", "tokens"];
 
 /// The limits of one call, checked before or while a response is parsed. `max_response_bytes` is
 /// `krishiv.catalog.maxMetadataBytes`, `request_timeout` is `krishiv.catalog.requestTimeout`.
@@ -80,8 +89,10 @@ pub struct UnityConfig {
     pub uri: Url,
     /// The UC catalog this Krishiv catalog serves (one Krishiv catalog per UC catalog).
     pub catalog: String,
-    /// A static bearer token, if the server wants one.
-    pub token: Option<SecretString>,
+    /// How requests authenticate: none, a static token, the OAuth2 client-credentials grant (its `token_endpoint`
+    /// is required: Unity Catalog has no default one; the scope defaults to [`DEFAULT_SCOPE`]) or the end user's
+    /// identity (an exchange with no `token_endpoint` goes to the server's own `/api/2.1/unity-catalog/auth/tokens`).
+    pub auth: RestAuth,
     /// Allow `http://`. Off by default: a token over plain HTTP is a token anyone on the path can read. Local test
     /// servers turn it on.
     pub allow_http: bool,
@@ -112,7 +123,7 @@ impl UnityConfig {
         })
     }
 
-    /// A declaration for the UC catalog `catalog` at `uri`, no token, default limits.
+    /// A declaration for the UC catalog `catalog` at `uri`, no authentication, default limits.
     ///
     /// # Errors
     /// `uri` is not a URL, or `catalog` is not a usable name.
@@ -124,45 +135,85 @@ impl UnityConfig {
         Ok(Self {
             uri,
             catalog: catalog.to_owned(),
-            token: None,
+            auth: RestAuth::None,
             allow_http: false,
             limits: UnityLimits::default(),
             egress: None,
         })
     }
 
-    /// Checks the declaration before anything connects: scheme, credentials in the URL, limits.
+    /// Checks the declaration before anything connects: scheme, credentials in the URL, token endpoints, limits.
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for `http://` without `allow_http`; `KRISHIV_INVALID_CONFIG_VALUE` for a
-    /// malformed URI or limit.
+    /// malformed URI, token endpoint or limit, or a client-credentials grant without a token endpoint.
     pub fn validate(&self) -> Result<(), KrishivError> {
-        match self.uri.scheme() {
-            "https" => {}
-            "http" if self.allow_http => {}
-            "http" => {
-                return Err(KrishivUnsupportedFeature {
-                    feature: "a plain `http://` Unity Catalog `uri` (the token would cross the network in clear)"
-                        .to_owned(),
-                }
-                .into());
-            }
-            _ => return Err(invalid("uri", "it is not an http(s) URL")),
-        }
-        if self.uri.host_str().is_none_or(str::is_empty) {
-            return Err(invalid("uri", "it has no host"));
-        }
-        if !self.uri.username().is_empty() || self.uri.password().is_some() {
-            return Err(invalid("uri", "it carries credentials"));
-        }
-        if self.uri.query().is_some() || self.uri.fragment().is_some() {
-            return Err(invalid("uri", "it carries a query or fragment"));
-        }
+        check_url(&self.uri, self.allow_http, "uri")?;
         if !is_name(&self.catalog) {
             return Err(invalid("catalog", "it is not a usable catalog name"));
         }
+        match &self.auth {
+            RestAuth::ClientCredentials {
+                token_endpoint: Some(endpoint),
+                ..
+            }
+            | RestAuth::Delegated {
+                token_endpoint: Some(endpoint),
+                ..
+            } => check_url(endpoint, self.allow_http, "tokenEndpoint")?,
+            RestAuth::ClientCredentials {
+                token_endpoint: None,
+                ..
+            } => return Err(no_token_endpoint()),
+            _ => {}
+        }
         self.limits.validate()
     }
+
+    /// The token endpoint of a delegated exchange that names none: the server's own.
+    pub(crate) fn exchange_endpoint(&self) -> Result<Url, KrishivError> {
+        let mut url = self.uri.clone();
+        url.path_segments_mut()
+            .map_err(|()| invalid("uri", "it cannot be a base URL"))?
+            .pop_if_empty()
+            .extend(TOKEN_EXCHANGE_PATH);
+        Ok(url)
+    }
+}
+
+/// A client-credentials grant with no token endpoint: Unity Catalog's Spark connector has none to fall back on
+/// either (`auth.oauth.uri` is required with `auth.type = oauth`).
+pub(crate) fn no_token_endpoint() -> KrishivError {
+    invalid(
+        "tokenEndpoint",
+        "client-credentials needs the token endpoint (Spark option auth.oauth.uri); Unity Catalog has no default",
+    )
+}
+
+fn check_url(url: &Url, allow_http: bool, what: &str) -> Result<(), KrishivError> {
+    match url.scheme() {
+        "https" => {}
+        "http" if allow_http => {}
+        "http" => {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "a plain `http://` Unity Catalog `{what}` (the token would cross the network in clear)"
+                ),
+            }
+            .into());
+        }
+        _ => return Err(invalid(what, "it is not an http(s) URL")),
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(invalid(what, "it has no host"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid(what, "it carries credentials"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(invalid(what, "it carries a query or fragment"));
+    }
+    Ok(())
 }
 
 /// Whether `name` is one UC name part Krishiv will put in a URL: not empty, not `.` or `..`, no `.` (it would make the
@@ -220,7 +271,7 @@ mod tests {
     #[test]
     fn the_token_is_not_printed() {
         let mut c = UnityConfig::new("https://h", "unity").unwrap();
-        c.token = Some(SecretString::new("hunter2"));
+        c.auth = RestAuth::Token(krishiv_common::secret::SecretString::new("hunter2"));
         assert!(!format!("{c:?}").contains("hunter2"));
     }
 }

@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "iceberg-rest")]
+#[cfg(any(feature = "iceberg-rest", feature = "unity"))]
 mod auth;
 #[cfg(feature = "session")]
 pub mod declared;

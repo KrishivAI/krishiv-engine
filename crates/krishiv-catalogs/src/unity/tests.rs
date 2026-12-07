@@ -11,7 +11,7 @@ use krishiv_common::secret::SecretString;
 use krishiv_plan::analyzer::{Catalog, NameForm, TableIdent};
 use krishiv_types::DataType;
 
-use super::{UnityCatalog, UnityConfig, UnityFormat};
+use super::{RestAuth, UnityCatalog, UnityConfig, UnityFormat};
 use crate::http_test_server::{Reply, Seen, Server, serve};
 use crate::location::RemoteLocationPolicy;
 
@@ -65,7 +65,7 @@ fn a_delta_table_has_ordered_columns_partitions_location_properties_and_a_bearer
         _ => Reply::Json(404, "{}".into()),
     });
     let mut config = config_for(&server);
-    config.token = Some(SecretString::new("tok-1"));
+    config.auth = RestAuth::Token(SecretString::new("tok-1"));
     let t = load(&catalog_with(config)).unwrap().unwrap();
     assert_eq!(t.format, UnityFormat::Delta);
     assert_eq!(t.location, "s3://bucket/warehouse/marksheet");
@@ -239,7 +239,7 @@ fn an_error_status_names_the_catalog_and_table_and_not_the_servers_words_or_the_
         )
     });
     let mut config = config_for(&server);
-    config.token = Some(SecretString::new("tok-secret"));
+    config.auth = RestAuth::Token(SecretString::new("tok-secret"));
     let e = load(&catalog_with(config)).unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure);
     let text = e.to_string();
@@ -314,7 +314,7 @@ fn a_redirect_is_not_followed() {
         )
     });
     let mut config = config_for(&server);
-    config.token = Some(SecretString::new("tok"));
+    config.auth = RestAuth::Token(SecretString::new("tok"));
     let e = load(&catalog_with(config)).unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure);
     assert!(

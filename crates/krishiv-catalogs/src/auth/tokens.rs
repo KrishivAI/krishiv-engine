@@ -252,6 +252,13 @@ impl Tokens {
     }
 
     /// Whether the catalog sees end users (no identity of its own at the catalog).
+    #[cfg_attr(
+        not(feature = "iceberg-rest"),
+        expect(
+            dead_code,
+            reason = "the Iceberg REST client keys its config cache by it"
+        )
+    )]
     pub(crate) fn is_delegated(&self) -> bool {
         matches!(self, Self::Delegated(_))
     }

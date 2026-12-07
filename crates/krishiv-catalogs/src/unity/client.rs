@@ -6,7 +6,8 @@
 //! One deadline covers a call, a paged listing included. A response is read within `max_response_bytes`, its nesting
 //! depth is pre-scanned before it is parsed, and a listing is bounded in pages and entries; a page token that repeats
 //! or is over 4 KiB ends it. Names that would change the URL (empty, `.`, `..`, with a `/`, `\`, `.` or control
-//! character) never reach a request. A 404 on a table is "absent" only for the exact codes `TABLE_NOT_FOUND` and
+//! character) never reach a request. Each request asks the catalog's token source (`crate::auth`) for its bearer; a 401
+//! to a renewable token (client-credentials, a delegated exchange) drops that token and is sent once more. A 404 on a table is "absent" only for the exact codes `TABLE_NOT_FOUND` and
 //! `SCHEMA_NOT_FOUND`, so a wrong base URL answering 404 everywhere is a failure, not an empty catalog. Nothing a server
 //! says in free text reaches a Krishiv error.
 
@@ -14,12 +15,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use krishiv_common::error::KrishivError;
-use krishiv_common::secret::SecretString;
+use krishiv_common::secret::wipe_bytes;
 use serde_json::Value;
 use url::Url;
 
-use super::config::{UnityConfig, UnityLimits, is_name};
+use super::config::{DEFAULT_SCOPE, UnityConfig, UnityLimits, is_name, no_token_endpoint};
 use super::error::{UnityError, UnityLimit, quoted};
+use crate::auth::delegated::RestCaller;
+use crate::auth::tokens::{RestAuth, Tokens};
 use crate::http::body::{json_depth_within, parse_limited};
 use crate::http::transport::{Request, Response, Transport};
 
@@ -70,6 +73,7 @@ pub struct UnityClient {
     name: String,
     config: UnityConfig,
     transport: Transport,
+    tokens: Tokens,
 }
 
 fn protocol(what: &str) -> UnityError {
@@ -85,6 +89,23 @@ impl UnityClient {
     pub fn new(name: impl Into<String>, config: UnityConfig) -> Result<Self, KrishivError> {
         let name = name.into();
         config.validate()?;
+        let mut auth = config.auth.clone();
+        if let RestAuth::Delegated {
+            forward: false,
+            token_endpoint: endpoint @ None,
+            ..
+        } = &mut auth
+        {
+            *endpoint = Some(config.exchange_endpoint()?);
+        }
+        let mut tokens = Tokens::new(
+            &name,
+            &auth,
+            &|| Err(no_token_endpoint()),
+            DEFAULT_SCOPE,
+            config.limits.max_depth,
+        )?;
+        tokens.set_actor_timeout(config.limits.request_timeout);
         let transport = Transport::start(
             "krishiv-unity",
             &config.connector(),
@@ -99,6 +120,7 @@ impl UnityClient {
             name,
             config,
             transport,
+            tokens,
         })
     }
 
@@ -127,16 +149,31 @@ impl UnityClient {
         Ok(url)
     }
 
-    /// One GET, its body parsed as JSON when the status is 200; any other status is the `Err` it deserves, with
-    /// the body's `error_code` kept for the caller's 404 rule.
-    fn get_json(&self, url: Url, deadline: Instant) -> Result<Value, UnityError> {
-        let mut request = Request::get(url);
-        request.bearer = self
-            .config
-            .token
-            .as_ref()
-            .map(|t| SecretString::new(t.expose_secret()));
-        let Response { status, body, .. } = self.transport.call(request, deadline)?;
+    /// One GET for `caller`, its body parsed as JSON when the status is 200; any other status is the `Err` it
+    /// deserves, with the body's `error_code` kept for the caller's 404 rule. A 401 to a renewable token drops it
+    /// and sends the request once more with a new one.
+    fn get_json(
+        &self,
+        caller: &RestCaller,
+        url: &Url,
+        deadline: Instant,
+    ) -> Result<Value, UnityError> {
+        let mut retried = false;
+        let Response { status, body, .. } = loop {
+            let bearer = self.tokens.token(caller, &self.transport, deadline)?;
+            let mut request = Request::get(url.clone());
+            request.bearer.clone_from(&bearer);
+            let mut response = self.transport.call(request, deadline)?;
+            if response.status == 401 && !retried && self.tokens.refreshable() {
+                if let Some(refused) = &bearer {
+                    self.tokens.invalidate(refused);
+                }
+                wipe_bytes(&mut response.body);
+                retried = true;
+                continue;
+            }
+            break response;
+        };
         let limits = &self.config.limits;
         if status != 200 {
             // An error body is small and best-effort; a body nested too deeply is simply not read.
@@ -164,6 +201,7 @@ impl UnityClient {
     /// A listing: `key` names the array in each page; every entry's `name` is returned.
     fn list(
         &self,
+        caller: &RestCaller,
         segments: &[&str],
         query: &[(&str, &str)],
         key: &str,
@@ -178,7 +216,7 @@ impl UnityClient {
             if let Some(t) = token.as_deref() {
                 q.push(("page_token", t));
             }
-            let page = self.get_json(self.url(segments, &q)?, deadline)?;
+            let page = self.get_json(caller, &self.url(segments, &q)?, deadline)?;
             let entries = match page.get(key) {
                 // UC leaves the array out of an empty listing.
                 None | Some(Value::Null) => &[][..],
@@ -222,7 +260,7 @@ impl UnityClient {
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE` or `KRISHIV_CATALOG_LIMIT_EXCEEDED`.
     pub fn list_catalogs(&self) -> Result<Vec<String>, KrishivError> {
-        self.list(&["catalogs"], &[], "catalogs")
+        self.list(&RestCaller::server(), &["catalogs"], &[], "catalogs")
             .map_err(|e| self.fail(e, "(catalogs)"))
     }
 
@@ -231,7 +269,16 @@ impl UnityClient {
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE` or `KRISHIV_CATALOG_LIMIT_EXCEEDED`.
     pub fn list_schemas(&self) -> Result<Vec<String>, KrishivError> {
+        self.list_schemas_as(&RestCaller::server())
+    }
+
+    /// The schemas of the UC catalog, as `caller` sees them (a delegated catalog authenticates as the caller).
+    ///
+    /// # Errors
+    /// `KRISHIV_CATALOG_FAILURE`, `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
+    pub fn list_schemas_as(&self, caller: &RestCaller) -> Result<Vec<String>, KrishivError> {
         self.list(
+            caller,
             &["schemas"],
             &[("catalog_name", &self.config.catalog)],
             "schemas",
@@ -244,11 +291,24 @@ impl UnityClient {
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE` or `KRISHIV_CATALOG_LIMIT_EXCEEDED`.
     pub fn list_tables(&self, schema: &str) -> Result<Vec<String>, KrishivError> {
+        self.list_tables_as(&RestCaller::server(), schema)
+    }
+
+    /// The tables of `schema`, as `caller` sees them.
+    ///
+    /// # Errors
+    /// `KRISHIV_CATALOG_FAILURE`, `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
+    pub fn list_tables_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+    ) -> Result<Vec<String>, KrishivError> {
         let relation = format!("{}.{}", quoted(&self.config.catalog), quoted(schema));
         if !is_name(schema) {
             return Err(self.fail(protocol("an unusable schema name"), &relation));
         }
         self.list(
+            caller,
             &["tables"],
             &[
                 ("catalog_name", &self.config.catalog),
@@ -264,6 +324,19 @@ impl UnityClient {
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE` or `KRISHIV_CATALOG_LIMIT_EXCEEDED`.
     pub fn get_table(&self, schema: &str, table: &str) -> Result<Option<UcTable>, KrishivError> {
+        self.get_table_as(&RestCaller::server(), schema, table)
+    }
+
+    /// `schema.table` of the UC catalog as `caller` sees it; `None` when the server says it does not exist.
+    ///
+    /// # Errors
+    /// `KRISHIV_CATALOG_FAILURE`, `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
+    pub fn get_table_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<UcTable>, KrishivError> {
         if !is_name(schema) || !is_name(table) {
             // No such table can exist, and the name must not shape a URL.
             return Ok(None);
@@ -278,7 +351,7 @@ impl UnityClient {
             let full = format!("{}.{schema}.{table}", self.config.catalog);
             let url = self.url(&["tables", &full], &[])?;
             let deadline = Instant::now() + self.config.limits.request_timeout;
-            match self.get_json(url, deadline) {
+            match self.get_json(caller, &url, deadline) {
                 Ok(v) => parse_table(&v, self.config.limits.max_columns).map(Some),
                 Err(UnityError::Status {
                     status: 404, code, ..
