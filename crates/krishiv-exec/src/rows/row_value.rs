@@ -141,13 +141,13 @@ fn put_bytes(bytes: &[u8], out: &mut Vec<u8>) -> Result<(), RowValueError> {
 fn encode_value(array: &dyn Array, row: usize, out: &mut Vec<u8>) -> Result<(), RowValueError> {
     let data_type = array.data_type();
     if let Some(width) = fixed_width(data_type) {
-        let data = array.to_data();
-        let buffer = data.buffers().first().ok_or(RowValueError::Truncated)?;
-        let at = (data.offset() + row) * width;
-        let bytes = buffer
-            .as_slice()
-            .get(at..at + width)
-            .ok_or(RowValueError::Truncated)?;
+        // The typed values buffer, already sliced to the array's offset: no `ArrayData` per cell.
+        let values = arrow_array::downcast_primitive_array!(
+            array => array.values().inner().as_slice(),
+            other => return Err(RowValueError::Unsupported(other.clone()))
+        );
+        let at = row * width;
+        let bytes = values.get(at..at + width).ok_or(RowValueError::Truncated)?;
         // Arrow buffers are native-endian; Krishiv's targets are little-endian.
         out.extend_from_slice(bytes);
         return Ok(());
@@ -468,9 +468,15 @@ impl Column {
                 child,
                 offsets,
                 valid,
-                ..
+                fixed,
             } => {
                 let count = reader.len()?;
+                // Two corrupt counts that cancel out would pass the array's length check and shift values.
+                if fixed.is_some_and(|size| size != count) {
+                    return Err(RowValueError::Corrupt(
+                        "a fixed-size list with another element count",
+                    ));
+                }
                 decode_elements(child, count, reader)?;
                 let last = offsets.last().copied().unwrap_or(0);
                 offsets.push(last + count);
@@ -502,6 +508,8 @@ impl Column {
                     .len(valid.len())
                     .add_buffer(Buffer::from_vec(bytes))
                     .nulls(nulls(&valid))
+                    // A `Vec<u8>` allocation is 1-byte aligned; decimal128 and others need more.
+                    .align_buffers(true)
                     .build()?;
                 make_array(data)
             }

@@ -432,6 +432,17 @@ pub enum ReasonsDecodeError {
     Trailing(usize),
 }
 
+/// A reason list too large for the `u16` counts of the v1 form (never written truncated).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReasonsEncodeError {
+    /// More reasons than a `u16` counts.
+    #[error("a refresh records at most 65535 reasons, got {0}")]
+    TooMany(usize),
+    /// A reason name longer than a `u16` length.
+    #[error("a refresh reason name is at most 65535 bytes, got {0}")]
+    NameTooLong(usize),
+}
+
 /// One refresh's reasons, primary first (ADR 0018 update item 3); the mode action is the primary's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RefreshReasons(Vec<RefreshReason>);
@@ -500,19 +511,23 @@ impl RefreshReasons {
 
     /// The persisted form: version byte, `u16` LE count, then per reason a `u16` LE length and its
     /// [`RefreshReason::as_str`] in UTF-8, in list order.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    ///
+    /// # Errors
+    /// [`ReasonsEncodeError`] when the list has more than 65,535 reasons or a name is longer than 65,535 bytes; the
+    /// form is never truncated (a cut name could split a UTF-8 character that `decode` then refuses).
+    pub fn encode(&self) -> Result<Vec<u8>, ReasonsEncodeError> {
         let mut out = vec![REASONS_CODEC_VERSION];
-        let count = u16::try_from(self.0.len()).unwrap_or(u16::MAX);
+        let count =
+            u16::try_from(self.0.len()).map_err(|_| ReasonsEncodeError::TooMany(self.0.len()))?;
         out.extend_from_slice(&count.to_le_bytes());
-        for reason in self.0.iter().take(usize::from(count)) {
+        for reason in &self.0 {
             let name = reason.as_str();
-            let bytes = &name.as_bytes()[..name.len().min(usize::from(u16::MAX))];
-            let len = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
+            let len = u16::try_from(name.len())
+                .map_err(|_| ReasonsEncodeError::NameTooLong(name.len()))?;
             out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(bytes);
+            out.extend_from_slice(name.as_bytes());
         }
-        out
+        Ok(out)
     }
 
     /// Reads [`RefreshReasons::encode`]'s form, keeping the stored order (a newer build's order is kept as written).

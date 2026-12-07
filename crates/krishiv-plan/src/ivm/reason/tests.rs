@@ -266,7 +266,11 @@ fn unhex(text: &str) -> Vec<u8> {
 #[test]
 fn codec_golden_v1() {
     let all = RefreshReasons::new(every_initial_value());
-    assert_eq!(hex(&all.encode()), GOLDEN_V1.trim(), "v1 bytes changed");
+    assert_eq!(
+        hex(&all.encode().expect("encode")),
+        GOLDEN_V1.trim(),
+        "v1 bytes changed"
+    );
     assert_eq!(RefreshReasons::decode(&unhex(GOLDEN_V1)), Ok(all));
 }
 
@@ -277,16 +281,21 @@ fn codec_keeps_unknown_values_and_order() {
         RefreshReason::NonIncrementalOperator(NonIncrementalOp::Other("pivot".into())),
         RefreshReason::CostModelFull,
     ]);
-    assert_eq!(RefreshReasons::decode(&written.encode()), Ok(written));
     assert_eq!(
-        RefreshReasons::decode(&RefreshReasons::default().encode()),
+        RefreshReasons::decode(&written.encode().expect("encode")),
+        Ok(written)
+    );
+    assert_eq!(
+        RefreshReasons::decode(&RefreshReasons::default().encode().expect("encode")),
         Ok(RefreshReasons::default())
     );
 }
 
 #[test]
 fn codec_refuses_bad_bytes() {
-    let good = RefreshReasons::new([RefreshReason::FullRequested]).encode();
+    let good = RefreshReasons::new([RefreshReason::FullRequested])
+        .encode()
+        .expect("encode");
     assert_eq!(
         RefreshReasons::decode(&[]),
         Err(ReasonsDecodeError::Truncated(0))
@@ -317,5 +326,21 @@ fn codec_refuses_bad_bytes() {
     assert_eq!(
         RefreshReasons::decode(&[1, 1, 0, 1, 0, 0xff]),
         Err(ReasonsDecodeError::NotUtf8(0))
+    );
+}
+
+#[test]
+fn encode_refuses_what_the_u16_counts_cannot_hold() {
+    let long = RefreshReason::NonIncrementalOperator(NonIncrementalOp::Other("é".repeat(40_000)));
+    assert_eq!(
+        RefreshReasons::new([long]).encode(),
+        Err(ReasonsEncodeError::NameTooLong(80_026))
+    );
+    let names = (0..=u32::from(u16::MAX)).map(|i| RefreshReason::Unrecognized(i.to_string()));
+    // Built directly: `new`'s de-duplication is quadratic.
+    let many = RefreshReasons(names.collect());
+    assert_eq!(
+        many.encode(),
+        Err(ReasonsEncodeError::TooMany(many.as_slice().len()))
     );
 }

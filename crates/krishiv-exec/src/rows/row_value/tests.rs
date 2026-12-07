@@ -351,3 +351,16 @@ fn bad_values_are_errors_not_panics() {
         Err(RowValueError::Unsupported(_))
     ));
 }
+
+#[test]
+fn fixed_size_list_counts_that_cancel_out_are_corrupt() {
+    let item = Arc::new(Field::new("item", DataType::Int32, true));
+    let fields: Fields = vec![Field::new("l", DataType::FixedSizeList(item, 2), true)].into();
+    // Two rows of `[1 ..]` and `[3 ..]` elements: 4 in all, as two rows of 2 would have.
+    let one: &[u8] = &[0x01, 0, 1, 0, 0, 0, 0, 7, 0, 0, 0];
+    let three: &[u8] = &[0x01, 0, 3, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0];
+    assert!(matches!(
+        decode_rows(&fields, &[one, three]),
+        Err(RowValueError::Corrupt(_))
+    ));
+}
