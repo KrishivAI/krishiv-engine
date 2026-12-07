@@ -5,10 +5,11 @@
 //! and fails its arity check, and `IN` expands a star in its list only.
 //!
 //! Expected outcomes: a Spark 4.2.0 run (`apache/spark:4.2.0` spark-shell, table `t(a BIGINT, b BIGINT)`, each
-//! statement through `queryExecution.assertAnalyzed()`), every form in a `WHERE` and in the select list. Known
-//! divergences, left out: a star value of `IN` in the select list (Spark names `unresolvedalias`, Krishiv the
-//! operator) and `SELECT NOT * NULL FROM t` (Spark: the alias `NULL`; Krishiv's parser takes no reserved bare alias
-//! before `FROM`, a gap of every select item, #1200).
+//! statement through `queryExecution.assertAnalyzed()`), every form in a `WHERE` and in the select list. Spark
+//! expands stars only in a select list and a `WHERE`: in `ORDER BY`, `GROUP BY`, `JOIN ... ON`, `HAVING` and
+//! `QUALIFY` a star (a call's too, but `count(*)`) names the operator, at the star ([`OPERATOR_CASES`]). Known
+//! divergence, left out: `SELECT NOT * NULL FROM t` (Spark: the alias `NULL`; Krishiv's parser takes no reserved
+//! bare alias before `FROM`, a gap of every select item, #1200).
 
 use krishiv_common::error::ErrorClass;
 use krishiv_plan::analyzer::testing::{block_on, context};
@@ -564,7 +565,124 @@ const CASES: &[(&str, Want)] = &[
         r#"SELECT * FROM t WHERE *['k'] = 1"#,
         Star("expression `unresolvedextractvalue`"),
     ),
+    // Two misuses: the leftmost innermost one (`transformUp` maps children left to right).
+    (
+        r#"SELECT * FROM t WHERE (* > 1) AND (* < 1)"#,
+        Star("expression `greaterthan`"),
+    ),
+    (
+        r#"SELECT (* > 1) AND (* < 1) FROM t"#,
+        Star("expression `greaterthan`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE (* < 1) OR (* LIKE 'a')"#,
+        Star("expression `lessthan`"),
+    ),
+    (
+        r#"SELECT (* < 1) OR (* LIKE 'a') FROM t"#,
+        Star("expression `lessthan`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE CASE WHEN * > 1 THEN 1 ELSE - * END = 1"#,
+        Star("expression `greaterthan`"),
+    ),
+    (
+        r#"SELECT CASE WHEN * > 1 THEN 1 ELSE - * END FROM t"#,
+        Star("expression `greaterthan`"),
+    ),
+    // A star left at the top of a select item: the item's alias names it.
+    (
+        r#"SELECT * IN (1) FROM t"#,
+        Star("expression `unresolvedalias`"),
+    ),
+    (
+        r#"SELECT * IN (1, 2) FROM t"#,
+        Star("expression `unresolvedalias`"),
+    ),
+    (r#"SELECT * IN (1) AS x FROM t"#, Star("expression `alias`")),
+    (
+        r#"SELECT abs(* IN (1)) FROM t"#,
+        Star("expression `unresolvedalias`"),
+    ),
+    (
+        r#"SELECT transform(array(1), x -> *) FROM t"#,
+        Star("expression `lambdafunction`"),
+    ),
+    (
+        r#"SELECT a, row_number() OVER (PARTITION BY * > 1 ORDER BY a) FROM t"#,
+        Star("expression `greaterthan`"),
+    ),
+    (
+        r#"SELECT a, row_number() OVER (ORDER BY * > 1) FROM t"#,
+        Star("expression `greaterthan`"),
+    ),
 ];
+
+/// Clauses Spark does not expand stars in (the same Spark 4.2.0 run): the operator, and the star's byte offset.
+const OPERATOR_CASES: &[(&str, &str, u32)] = &[
+    ("SELECT * FROM t ORDER BY * > 1", "Sort", 25),
+    ("SELECT a FROM t GROUP BY * > 1", "Aggregate", 25),
+    ("SELECT * FROM t t1 JOIN t t2 ON * > 1", "Join", 32),
+    (
+        "SELECT a FROM t GROUP BY a HAVING * > 1",
+        "UnresolvedHaving",
+        34,
+    ),
+    ("SELECT * FROM t ORDER BY abs(*)", "Sort", 29),
+    ("SELECT a FROM t GROUP BY abs(*)", "Aggregate", 29),
+    ("SELECT * FROM t t1 JOIN t t2 ON abs(*) > 1", "Join", 36),
+    (
+        "SELECT a FROM t GROUP BY a HAVING abs(*) > 1",
+        "UnresolvedHaving",
+        38,
+    ),
+    ("SELECT a FROM t QUALIFY * > 1", "UnresolvedQualify", 24),
+    ("SELECT a FROM t ORDER BY t.* > 1", "Sort", 25),
+    ("SELECT a FROM t ORDER BY struct(*)", "Sort", 32),
+    (
+        "SELECT a FROM t GROUP BY a HAVING count(t.*) > 1",
+        "UnresolvedHaving",
+        40,
+    ),
+];
+
+/// `count(*)` counts rows in those clauses too (the same run).
+const COUNT_STAR_ANALYZES: &[&str] = &[
+    "SELECT a FROM t GROUP BY a HAVING count(*) > 1",
+    "SELECT a FROM t GROUP BY a ORDER BY count(*)",
+];
+
+#[test]
+fn stars_outside_expanding_clauses_name_the_operator() {
+    let catalog = catalog();
+    for (sql, op, at) in OPERATOR_CASES {
+        let plan = parse_and_lower(sql, &ParserOptions::default(), SourceId(0))
+            .unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let e = block_on(
+            DefaultAnalyzer.analyze(&plan, &context(catalog.clone(), ResolutionConf::default())),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{sql}: analyzed"));
+        assert_eq!(
+            e.error.error_class(),
+            ErrorClass::InvalidUsageOfStarOrRegex,
+            "{sql}: {}",
+            e.error
+        );
+        let text = e.error.to_string();
+        assert!(text.contains(&format!("'*' in {op}.")), "{sql}: {text}");
+        assert_eq!(e.origin.sql.map(|(_, s)| s.start), Some(*at), "{sql}");
+    }
+    for sql in COUNT_STAR_ANALYZES {
+        let plan = parse_and_lower(sql, &ParserOptions::default(), SourceId(0))
+            .unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        if let Err(e) = block_on(
+            DefaultAnalyzer.analyze(&plan, &context(catalog.clone(), ResolutionConf::default())),
+        ) {
+            panic!("{sql}: {}", e.error);
+        }
+    }
+}
 
 fn catalog() -> MemoryCatalog {
     let col = |name: &str| TableColumn {

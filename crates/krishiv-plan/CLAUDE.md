@@ -62,8 +62,12 @@ Paths are relative to this crate.
 - Stars under operators (#1196): SQL lowering marks the calls operator syntax builds with Spark's pretty name
   (`FunctionCall::sql_operator`, encoded); `analyzer/exprs/star.rs` `misused_star` runs Spark's bottom-up
   `expandStarExpression` once per expression root (calls take a star argument's columns, `IN` only its list's,
-  a marked call, cast, `COLLATE` or field access over a star is `INVALID_USAGE_OF_STAR_OR_REGEX`). An unmarked call is a
-  function (Connect's `>`): it expands and fails its arity check. Goldens: `krishiv-sql/tests/star_in_operators.rs`.
+  a marked call, cast, `COLLATE`, field access or lambda over a star is `INVALID_USAGE_OF_STAR_OR_REGEX`; children
+  left to right; a star left at the top of a select item names its alias, `unresolvedalias` or `alias`). An unmarked
+  call is a function (Connect's `>`): it expands and fails its arity check. Only a select list and a `WHERE` expand
+  (`Cx::stars`, `StarUse`): in `ORDER BY`, `GROUP BY` keys, `JOIN ... ON`, `HAVING` and `QUALIFY` a star, a call's
+  too but `count(*)` (`star::is_count_star`), names the operator (`Sort`, `Aggregate`, `Join`, `UnresolvedHaving`,
+  `UnresolvedQualify`) at the star. Goldens: `krishiv-sql/tests/star_in_operators.rs`.
 - Analyzer: Bind (async) loads each table once, pins one version per table and calls `AccessPolicy` per
   securable before Resolve sees metadata; every denial or policy error fails closed. Resolve is sync and reads
   only `AnalysisContext` (its config is `ResolutionConf`); resolved plans are deterministic and a fixed point.

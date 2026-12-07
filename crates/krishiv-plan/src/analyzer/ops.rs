@@ -823,6 +823,7 @@ impl Resolver<'_> {
                 cx.extra = extra;
                 cx.grouping = extra.is_some();
                 cx.windows = WindowUse::Allowed;
+                cx.stars = super::exprs::StarUse::SelectItem;
                 self.bind(e, &cx)?
             };
             let written_identifier = matches!(&e.node, ExprNode::Column(c) if c.by_identifier);
@@ -1181,6 +1182,8 @@ impl Resolver<'_> {
         cx.lenient = lenient;
         if op == "Filter" {
             cx.windows = WindowUse::Where;
+        } else if op == "Sort" {
+            cx.stars = super::exprs::StarUse::Operator("Sort");
         }
         // Without the enclosing queries when there is something below.
         let below = Self::below(c);

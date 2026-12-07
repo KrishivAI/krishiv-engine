@@ -47,6 +47,11 @@ impl Resolver<'_> {
         cx.lenient = true;
         cx.agg_scope = Some(&info.input.out);
         cx.grouping = info.analytics.is_some();
+        cx.stars = super::super::exprs::StarUse::Operator(match op {
+            "Filter" => "UnresolvedHaving",
+            "Qualify" => "UnresolvedQualify",
+            other => other,
+        });
         if op == "Filter" {
             cx.windows = WindowUse::Having;
         } else if op == "Qualify" {
@@ -526,6 +531,7 @@ impl Resolver<'_> {
             if slot.is_none() {
                 let mut cx = Self::cx(&c.out, &rels, env, "Aggregate");
                 cx.aliases = &aliases;
+                cx.stars = super::super::exprs::StarUse::Operator("Aggregate");
                 *slot = Some(self.bind(k, &cx)?);
             }
         }

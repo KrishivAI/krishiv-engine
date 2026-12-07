@@ -160,7 +160,9 @@ impl Resolver<'_> {
             }
             JoinCondition::On(e) => {
                 let scope: Vec<Attr> = l.out.iter().chain(r.out.iter()).cloned().collect();
-                let b = self.bind(e, &Self::cx(&scope, &rels, env, "Join"))?;
+                let mut cx = Self::cx(&scope, &rels, env, "Join");
+                cx.stars = super::super::exprs::StarUse::Operator("Join");
+                let b = self.bind(e, &cx)?;
                 if b.ty.data_type != Some(krishiv_types::DataType::Boolean) {
                     return Err(AnalysisError::new(
                         JoinConditionIsNotBooleanType {

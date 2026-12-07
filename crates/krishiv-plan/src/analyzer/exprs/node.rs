@@ -187,7 +187,11 @@ impl Resolver<'_> {
                 return Err(AnalysisError::new(
                     InvalidUsageOfStarOrRegex {
                         elem: "'*'".to_owned(),
-                        pretty_name: cx.op.to_owned(),
+                        pretty_name: match cx.stars {
+                            StarUse::Operator(op) => op,
+                            _ => cx.op,
+                        }
+                        .to_owned(),
                     },
                     e.origin,
                 ));

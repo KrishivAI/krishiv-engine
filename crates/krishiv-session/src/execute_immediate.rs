@@ -22,7 +22,8 @@ use krishiv_common::redact::RedactedSql;
 use krishiv_plan::analyzer::{AnalysisError, SqlFrontend, VariableValue};
 use krishiv_plan::{Expr as IrExpr, ExprNode, Literal, Plan, SourceId, SqlArgs};
 use krishiv_sql::ast::{
-    ExecuteImmediate, Expr, ExprKind, Literal as AstLiteral, ObjectName, SetQuantifier, Statement,
+    BinaryOp, ExecuteImmediate, Expr, ExprKind, Literal as AstLiteral, ObjectName, SetQuantifier,
+    Statement, UnaryOp,
 };
 use krishiv_sql::{Frontend, ParserOptions};
 use krishiv_types::DataType;
@@ -388,9 +389,19 @@ fn unresolved_alone(expr: &Expr) -> bool {
     found
 }
 
-/// An unresolved argument as Spark 4.0's `toSQLExpr` shows it: a function by the name as written,
-/// a name and a string literal bare; anything else as written.
+/// An unresolved argument as Spark 4.0's `toSQLExpr` (`usePrettyExpression(e).sql`) shows it: a name and a
+/// string literal bare, a number without its suffix, a function by the name as written, operators in their
+/// `sql` form (`(a + 1)`, `(- a)`, `(NOT (a = 1))` for `<>`, `concat(a, b)` for `||`); a form not listed as
+/// written. Every form is from a Spark 4.0.1 run.
 fn spark_4_0_sql(expr: &Expr, original: &str) -> String {
+    let go = |e: &Expr| spark_4_0_sql(e, original);
+    let written = || {
+        original
+            .get(expr.span.start..expr.span.end)
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
     match &expr.kind {
         ExprKind::Column(parts) => parts
             .iter()
@@ -398,6 +409,87 @@ fn spark_4_0_sql(expr: &Expr, original: &str) -> String {
             .collect::<Vec<_>>()
             .join("."),
         ExprKind::Literal(AstLiteral::String(s)) => s.clone(),
+        ExprKind::Literal(AstLiteral::Number { text, .. }) => text.clone(),
+        ExprKind::Nested(inner) => go(inner),
+        ExprKind::Unary(op, x) => match op {
+            UnaryOp::Minus => format!("(- {})", go(x)),
+            UnaryOp::Plus => format!("(+ {})", go(x)),
+            UnaryOp::BitNot => format!("~{}", go(x)),
+            _ => written(),
+        },
+        ExprKind::Not(x) => format!("(NOT {})", go(x)),
+        ExprKind::Binary(l, op, r) => {
+            let symbol = match op {
+                BinaryOp::NotEq => return format!("(NOT ({} = {}))", go(l), go(r)),
+                BinaryOp::Concat => return format!("concat({}, {})", go(l), go(r)),
+                BinaryOp::Or => "OR",
+                BinaryOp::And => "AND",
+                BinaryOp::Eq => "=",
+                BinaryOp::Lt => "<",
+                BinaryOp::LtEq => "<=",
+                BinaryOp::Gt => ">",
+                BinaryOp::GtEq => ">=",
+                BinaryOp::NullSafeEq => "<=>",
+                BinaryOp::Plus => "+",
+                BinaryOp::Minus => "-",
+                BinaryOp::Multiply => "*",
+                BinaryOp::Divide => "/",
+                BinaryOp::Modulo => "%",
+                BinaryOp::IntegerDivide => "div",
+                BinaryOp::BitAnd => "&",
+                BinaryOp::BitOr => "|",
+                BinaryOp::BitXor => "^",
+                _ => return written(),
+            };
+            format!("({} {symbol} {})", go(l), go(r))
+        }
+        ExprKind::IsNull {
+            expr: x,
+            negated: false,
+        } => format!("({} IS NULL)", go(x)),
+        ExprKind::InList {
+            expr: x,
+            list,
+            negated: false,
+            ..
+        } => format!(
+            "({} IN ({}))",
+            go(x),
+            list.iter().map(go).collect::<Vec<_>>().join(", ")
+        ),
+        ExprKind::Like {
+            expr: x,
+            pattern,
+            escape: None,
+            negated: false,
+            case_insensitive: false,
+        } => format!("{} LIKE {}", go(x), go(pattern)),
+        ExprKind::Between {
+            expr: x,
+            low,
+            high,
+            negated: false,
+            ..
+        } => format!("between({}, {}, {})", go(x), go(low), go(high)),
+        ExprKind::Case {
+            operand: None,
+            branches,
+            else_result,
+        } => {
+            let mut out = "CASE".to_owned();
+            for b in branches {
+                out.push_str(&format!(
+                    " WHEN {} THEN {}",
+                    go(&b.condition),
+                    go(&b.result)
+                ));
+            }
+            if let Some(e) = else_result {
+                out.push_str(&format!(" ELSE {}", go(e)));
+            }
+            out.push_str(" END");
+            out
+        }
         ExprKind::Function(f) if f.filter.is_none() && f.over.is_none() => {
             let name = f
                 .name
@@ -414,16 +506,12 @@ fn spark_4_0_sql(expr: &Expr, original: &str) -> String {
             let args = f
                 .args
                 .iter()
-                .map(|a| spark_4_0_sql(&a.expr, original))
+                .map(|a| go(&a.expr))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{name}({distinct}{args})")
         }
-        _ => original
-            .get(expr.span.start..expr.span.end)
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
+        _ => written(),
     }
 }
 

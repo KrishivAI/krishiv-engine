@@ -79,7 +79,7 @@ mod regr;
 pub(in crate::analyzer) use pretty::outer_names;
 mod semantic;
 mod shortcircuit;
-mod star;
+pub(in crate::analyzer) mod star;
 mod time;
 
 use calls::*;
@@ -126,6 +126,23 @@ pub(super) struct Cx<'s> {
     pub(super) env: &'s Arc<Env>,
     /// The operator, as Spark names it in errors.
     pub(super) op: &'static str,
+    /// What a star inside an expression of this clause does.
+    pub(super) stars: StarUse,
+}
+
+/// What a star inside an expression does, by clause (Spark's `ResolveReferences`, 4.2.0): only a select
+/// list, a `WHERE` and the expressions it rewrites itself run `expandStarExpression`; elsewhere the star
+/// stays, and `CheckAnalysis` names the operator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StarUse {
+    /// Expanded (`WHERE`, and every clause not listed below).
+    Expand,
+    /// Expanded in a select-list item, whose alias (`unresolvedalias`, `alias`) is the top node.
+    SelectItem,
+    /// Not expanded (`ORDER BY`, `GROUP BY` keys, `JOIN ... ON`, `HAVING`, `QUALIFY`): a star is
+    /// `INVALID_USAGE_OF_STAR_OR_REGEX` naming this operator, at the star. Only `count(*)` counts rows:
+    /// Spark's parser makes it `count(1)`.
+    Operator(&'static str),
 }
 
 /// Where an operator's expressions may hold window expressions, and the
@@ -420,7 +437,8 @@ impl Resolver<'_> {
             self.secret.insert(addr(&**e));
         }
         if self.expr_depth == 0
-            && let Some(pretty) = star::misused_star(e)
+            && !matches!(cx.stars, StarUse::Operator(_))
+            && let Some(pretty) = star::misused_star(e, cx.stars == StarUse::SelectItem)
         {
             // Spark raises it without a query context.
             return Err(AnalysisError::new(

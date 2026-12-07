@@ -501,6 +501,41 @@ fn spark_4_0_arguments_are_variables_and_nesting_is_refused() {
         Some(("CONCAT(a , \"me1\")", 69, 85))
     );
 
+    // Operators as Spark 4.0's `toSQLExpr` writes them (a Spark 4.0.1 run).
+    run(&s, "DECLARE n = 1");
+    for (arg, shown) in [
+        ("n + 1", "(n + 1)"),
+        ("-n", "(- n)"),
+        ("+n", "(+ n)"),
+        ("~n", "~n"),
+        ("n  +  'x'", "(n + x)"),
+        ("n DIV 2", "(n div 2)"),
+        ("n <> 1", "(NOT (n = 1))"),
+        ("n > 1 AND n < 3", "((n > 1) AND (n < 3))"),
+        ("NOT n > 1", "(NOT (n > 1))"),
+        ("a || 'y'", "concat(a, y)"),
+        ("-(n + 1)", "(- (n + 1))"),
+        ("n + 1L", "(n + 1)"),
+        ("abs(n) + 1.5", "(abs(n) + 1.5)"),
+        ("n IS NULL", "(n IS NULL)"),
+        ("n IN (1, 2)", "(n IN (1, 2))"),
+        ("a LIKE 'x%'", "a LIKE x%"),
+        ("n BETWEEN 1 AND 2", "between(n, 1, 2)"),
+        (
+            "CASE WHEN n > 1 THEN 1 ELSE 2 END",
+            "CASE WHEN (n > 1) THEN 1 ELSE 2 END",
+        ),
+        ("CAST(n AS STRING)", "CAST(n AS STRING)"),
+    ] {
+        let sql = format!("EXECUTE IMMEDIATE 'SELECT :p' USING {arg} AS p");
+        let e = block_on(async { s.sql(&sql).await?.collect().await }).unwrap_err();
+        assert_eq!(
+            e.message_parameters(),
+            [("invalidExprSql", format!("\"{shown}\""))],
+            "{arg}"
+        );
+    }
+
     let (class, message) = failure(
         &s,
         "EXECUTE IMMEDIATE 'EXECUTE IMMEDIATE \\'SELECT id FROM tbl_view WHERE id = ? USING 10\\''",
