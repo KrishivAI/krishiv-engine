@@ -437,6 +437,57 @@ async fn the_same_session_id_without_the_header_is_another_session() {
     assert_eq!(rows(&out), 1);
 }
 
+/// The session `CloneSession` makes of a read-only session only reads, and it is the read-only
+/// caller's: the writable caller cannot reach it by its id (review of f6f3f692e, nit 2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clone_of_a_read_only_session_only_reads() {
+    const CLONE: &str = "7f8e9d0c-2b3a-4c5d-8e6f-1a2b3c4d5e6f";
+    let run = start().await;
+    let out = execute(&run, sql_root("SELECT 1 AS x"), Some("true"))
+        .await
+        .expect("the read-only session reads");
+    assert_eq!(rows(&out), 1);
+    let body = pb::CloneSessionRequest {
+        session_id: SESSION.to_owned(),
+        new_session_id: Some(CLONE.to_owned()),
+        user_context: Some(pb::UserContext {
+            user_id: "dana".to_owned(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    let cloned = grpc
+        .unary(
+            request(body, Some("true")),
+            path("CloneSession"),
+            tonic_prost::ProstCodec::<pb::CloneSessionRequest, pb::CloneSessionResponse>::default(),
+        )
+        .await
+        .expect("the read-only caller clones its session")
+        .into_inner();
+    assert_eq!(cloned.new_session_id, CLONE);
+    let out = execute_in(&run, CLONE, sql_root("SELECT 1 AS x"), Some("true"))
+        .await
+        .expect("the clone reads");
+    assert_eq!(rows(&out), 1);
+    refused(
+        execute_in(
+            &run,
+            CLONE,
+            sql_command("CREATE TEMPORARY VIEW mine AS SELECT 1 AS x"),
+            Some("true"),
+        )
+        .await,
+        "a write in the clone",
+    );
+    let status = execute_in(&run, CLONE, sql_root("SELECT 1 AS x"), None)
+        .await
+        .expect_err("the writable caller reached the read-only clone");
+    assert_eq!(error_class(&status), "INVALID_HANDLE.SESSION_NOT_FOUND");
+}
+
 /// A side effect (a checkpoint, `Operate` on the cache) is refused in a read-only session before the
 /// policy is asked, though the admin's own session may run it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

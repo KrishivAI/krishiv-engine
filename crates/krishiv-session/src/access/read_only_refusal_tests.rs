@@ -152,3 +152,40 @@ fn a_conf_handle_after_its_read_only_session_still_refuses() {
     );
     assert_eq!(conf.get("a"), None, "nothing was set");
 }
+
+/// Every session derived from a read-only one only reads: a clone, a new session and a new
+/// session for another principal under a writable policy (review of f6f3f692e, nit 1).
+#[test]
+fn a_session_derived_from_a_read_only_one_only_reads() {
+    use krishiv_common::principal::{Principal, PrincipalKind};
+
+    let base = Session::new().unwrap();
+    assert!(!base.is_read_only());
+    let s = base.new_read_only_session_with_profile(base.spark_profile());
+    let as_other = s.new_session_as(
+        Principal::new("grace", PrincipalKind::User),
+        std::sync::Arc::clone(&base.state.policy),
+    );
+    let derived = [
+        ("clone_session", s.clone_session().unwrap()),
+        ("new_session", s.new_session()),
+        ("new_session_as", as_other),
+    ];
+    for (how, d) in derived {
+        assert!(d.is_read_only(), "{how}");
+        let e = futures::executor::block_on(d.sql("CREATE TEMPORARY VIEW v AS SELECT 1 AS x"))
+            .err()
+            .unwrap_or_else(|| panic!("{how}: the write ran"));
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+            "{how}: {e}"
+        );
+    }
+    // A writable base still gives writable sessions.
+    let w = base.new_session_as(
+        Principal::new("grace", PrincipalKind::User),
+        std::sync::Arc::clone(&base.state.policy),
+    );
+    assert!(!w.is_read_only());
+}

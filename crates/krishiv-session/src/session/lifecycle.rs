@@ -333,7 +333,9 @@ impl Session {
     }
 
     /// [`Self::new_session_as`] under another Spark profile (the Connect server's profile choice,
-    /// ADR 0003 update 2026-11-27).
+    /// ADR 0003 update 2026-11-27). From a read-only session (ON-E1) the new session only reads
+    /// too, as [`Self::new_read_only_session_as_with_profile`] builds it: a derived session never
+    /// gains the writes its base was refused.
     #[must_use]
     pub fn new_session_as_with_profile(
         &self,
@@ -341,6 +343,9 @@ impl Session {
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
         profile: krishiv_plan::analyzer::SparkProfile,
     ) -> Self {
+        if self.state.read_only {
+            return self.new_read_only_session_as_with_profile(principal, policy, profile);
+        }
         self.session_as(principal, policy, profile, false)
     }
 
@@ -359,7 +364,8 @@ impl Session {
     }
 
     /// Whether this session only reads (ON-E1): built by [`Self::new_read_only_session_as_with_profile`]
-    /// or [`Self::new_read_only_session_with_profile`], or cloned or derived from such a session.
+    /// or [`Self::new_read_only_session_with_profile`], or derived from such a session by
+    /// [`Self::clone_session`], [`Self::new_session`] or [`Self::new_session_as`] (each keeps it).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.state.read_only
