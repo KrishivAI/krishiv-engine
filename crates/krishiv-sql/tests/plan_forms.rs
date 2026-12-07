@@ -2,7 +2,7 @@
 //! The plan-level functions of `krishiv-plan` over a wide corpus of SQL forms, lowered and analyzed: the normalized
 //! and semantic plan hashes (`cache.rs`), the canonical encoding and structural hash (`encode.rs`), the plan display
 //! (`display.rs`) and column lineage. Each is a pure function of the plan, so for every statement two independent
-//! lowerings (and two analyses) must give the same value, and different statements must not collide.
+//! lowerings (and two analyses) must give the same value.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -301,7 +301,6 @@ const ANALYZED: &[&str] = &[
     "SELECT a FROM t DISTRIBUTE BY arr",
     "SELECT m FROM t GROUP BY m",
     "SELECT * FROM t JOIN u ON (SELECT 1) = 1",
-    "SELECT * FROM t JOIN u ON sum(t.a) > 1",
     "SELECT * FROM t RIGHT JOIN u USING (a)",
     "SELECT * FROM t FULL JOIN u USING (a)",
     "SELECT * FROM t LEFT SEMI JOIN u USING (a)",
@@ -427,7 +426,6 @@ const ANALYZED: &[&str] = &[
     "ASOF:SELECT * FROM t ASOF JOIN q MATCH_CONDITION (q.ts <= t.ts) ON t.a = q.k",
     "ASOF:SELECT * FROM t ASOF JOIN q MATCH_CONDITION (t.ts >= q.ts + INTERVAL 1 DAY) ON t.a = q.k",
     "ASOF:SELECT * FROM t ASOF JOIN q MATCH_CONDITION (t.ts >= q.ts) ON t.a = q.k AND t.b > 1",
-    "ASOF:SELECT * FROM t ASOF JOIN q MATCH_CONDITION (t.ts >= q.ts) ON sum(t.a) = 1",
     "ASOF:SELECT * FROM t ASOF JOIN (SELECT * FROM q) q2 MATCH_CONDITION (t.ts >= q2.ts) ON t.a = q2.k",
     "ASOF:SELECT * FROM t ASOF JOIN q MATCH_CONDITION (t.ts >= q.ts) ON t.a = q.k JOIN u ON u.a = t.a",
     "ASOF:SELECT input_file_name() FROM t ASOF JOIN q MATCH_CONDITION (t.ts >= q.ts) ON t.a = q.k",
@@ -501,6 +499,15 @@ const ANALYZED: &[&str] = &[
 
 /// Statements that lower but fail analysis, with the class they fail with.
 const REJECTED: &[(&str, ErrorClass)] = &[
+    // Spark 4.2.0 / 4.3.0 runs (#1195): no aggregate or window in a join condition.
+    (
+        "SELECT * FROM t JOIN u ON sum(t.a) > 1",
+        ErrorClass::UnsupportedExprForOperator,
+    ),
+    (
+        "ASOF:SELECT * FROM t ASOF JOIN q MATCH_CONDITION (t.ts >= q.ts) ON sum(t.a) = 1",
+        ErrorClass::UnsupportedExprForOperator,
+    ),
     (
         "SELECT * FROM (SELECT a, b FROM t) PIVOT (b FOR a IN (1, 2))",
         ErrorClass::LegacyErrorTemp1006,

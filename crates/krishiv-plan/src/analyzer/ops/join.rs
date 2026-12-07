@@ -204,6 +204,21 @@ impl Resolver<'_> {
                         p.origin,
                     ));
                 }
+                // Spark's `CheckAnalysis`, after the nondeterminism check: a join may hold no
+                // aggregate or window expression (Spark 4.2.0, #1195).
+                let special = super::super::aggregate_text::aggregate_and_window_calls(&b.shown());
+                if !special.is_empty() {
+                    return Err(AnalysisError::new(
+                        UnsupportedExprForOperator {
+                            invalid_expr_sqls: special
+                                .iter()
+                                .map(|c| format!("\"{c}\""))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        },
+                        p.origin,
+                    ));
+                }
                 JoinCondition::On(b.expr)
             }
             JoinCondition::Using(cols) => {

@@ -122,9 +122,15 @@ pub(super) fn misplaced(use_: WindowUse, b: &Bound, origin: Origin) -> AnalysisE
         WindowUse::Where => clause("WHERE"),
         WindowUse::Having => clause("HAVING"),
         WindowUse::Allowed | WindowUse::Other => {
-            let window = first_window(&b.shown()).map_or_else(String::new, |w| pretty(&w, None));
+            // Every aggregate and window expression, pre-order: a window's aggregate function
+            // follows it (Spark 4.2.0, `JOIN u ON sum(t.a) OVER () > 1`, #1195).
+            let calls = super::aggregate_text::aggregate_and_window_calls(&b.shown());
             UnsupportedExprForOperator {
-                invalid_expr_sqls: format!("\"{window}\""),
+                invalid_expr_sqls: calls
+                    .iter()
+                    .map(|c| format!("\"{c}\""))
+                    .collect::<Vec<_>>()
+                    .join(", "),
             }
             .into()
         }
