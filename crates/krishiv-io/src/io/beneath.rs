@@ -537,27 +537,11 @@ impl BeneathStore {
     }
 
     fn list_all(&self, prefix: &Path) -> StoreResult<Vec<ObjectMeta>> {
-        let mut out = Vec::new();
-        // Directories still to read, by path below the anchor: each is
-        // re-resolved when its turn comes (never through a link), so one
-        // directory descriptor is open at a time however wide the tree is.
-        let mut pending = vec![self.rel(prefix)?];
-        while let Some(rel) = pending.pop() {
-            let dir = self.listing_rel(&rel, prefix)?;
-            let Some(dir) = dir else { continue };
-            for (name, st) in entries(&dir)? {
-                if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
-                    let mut sub = rel.clone();
-                    sub.push(name);
-                    pending.push(sub);
-                } else if !is_staging(&name) {
-                    // A link is an object of its own (its lstat size and
-                    // mtime), never descended into.
-                    out.push(meta_of(child_path(&self.inner.base, &rel, &name)?, &st));
-                }
-            }
-        }
-        Ok(out)
+        Ok(self
+            .walk(prefix, false)?
+            .into_iter()
+            .map(|e| e.meta)
+            .collect())
     }
 
     fn list_one_level(&self, prefix: &Path) -> StoreResult<ListResult> {
@@ -931,6 +915,9 @@ impl MultipartUpload for BeneathUpload {
         .await
     }
 }
+
+mod tree;
+pub use tree::{TreeEntry, TreeEntryKind};
 
 #[cfg(test)]
 mod tests;

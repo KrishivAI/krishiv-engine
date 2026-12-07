@@ -68,7 +68,7 @@ pub use format::{
     WrittenFile,
 };
 #[cfg(unix)]
-pub use io::beneath::{AnchorError, BeneathStore};
+pub use io::beneath::{AnchorError, BeneathStore, TreeEntry, TreeEntryKind};
 pub use io::local_dirs::LocalDirsAsMissing;
 #[cfg(unix)]
 pub use io::local_listing::SettledLocalFileSystem;
