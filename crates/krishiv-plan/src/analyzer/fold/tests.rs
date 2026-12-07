@@ -301,6 +301,22 @@ fn the_length_of_an_oversized_repeat_folds_without_building_it() {
     assert_eq!(constant(&repeat, true), None);
 }
 
+#[test]
+fn the_length_of_a_repeat_past_the_byte_offset_limit_is_not_folded() {
+    // 2^30 characters of two bytes each fit an INT as a count, not as bytes: the kernel
+    // refuses that size, so the call stays unfolded and fails there.
+    let repeat = named(
+        "repeat",
+        vec![
+            lit(Literal::String("\u{e9}".to_owned())),
+            lit(Literal::Integer(1_073_741_824)),
+        ],
+        DataType::String,
+    );
+    let length = named("length", vec![repeat], DataType::Integer);
+    assert_eq!(constant(&length, true), None);
+}
+
 fn named(name: &str, args: Vec<Expr>, data_type: DataType) -> Expr {
     call(
         FunctionId::Registry {

@@ -50,7 +50,7 @@ pub(super) fn result_too_large(name: &str, args: &[ArrayRef]) -> bool {
 
 /// `length(repeat(s, n))` of constants, from the lengths alone, so no oversized string is built
 /// (CR-5 review: `round`'s scale and `LIMIT` need the value). `None` when an argument is not a
-/// one-row string and integer, or the length does not fit an `INT` (the call is left to the executor).
+/// one-row string and integer, or the byte or character length does not fit an `INT` (the call is left to the executor).
 pub(super) fn repeated_length(args: &[ArrayRef]) -> Option<ArrayRef> {
     use arrow_array::Int32Array;
     use arrow_array::types::{Int8Type, Int16Type, Int32Type, Int64Type};
@@ -61,12 +61,13 @@ pub(super) fn repeated_length(args: &[ArrayRef]) -> Option<ArrayRef> {
     if s.is_null(0) || n.is_null(0) {
         return Some(std::sync::Arc::new(Int32Array::from(vec![None])));
     }
-    let chars = match s.data_type() {
-        ArrowType::Utf8 => s.as_string::<i32>().value(0).chars().count(),
-        ArrowType::LargeUtf8 => s.as_string::<i64>().value(0).chars().count(),
-        ArrowType::Utf8View => s.as_string_view().value(0).chars().count(),
+    let text = match s.data_type() {
+        ArrowType::Utf8 => s.as_string::<i32>().value(0),
+        ArrowType::LargeUtf8 => s.as_string::<i64>().value(0),
+        ArrowType::Utf8View => s.as_string_view().value(0),
         _ => return None,
     };
+    let chars = text.chars().count();
     let times = match n.data_type() {
         ArrowType::Int8 => i128::from(n.as_primitive::<Int8Type>().value(0)),
         ArrowType::Int16 => i128::from(n.as_primitive::<Int16Type>().value(0)),
@@ -74,7 +75,11 @@ pub(super) fn repeated_length(args: &[ArrayRef]) -> Option<ArrayRef> {
         ArrowType::Int64 => i128::from(n.as_primitive::<Int64Type>().value(0)),
         _ => return None,
     };
-    let total = i32::try_from(i128::try_from(chars).ok()?.checked_mul(times.max(0))?).ok()?;
+    let times = times.max(0);
+    // `repeat` builds `text.len() * times` bytes, which must fit the i32 offset type; past that the
+    // call stays unfolded and fails in the kernel, as it does without this shortcut.
+    i32::try_from(i128::try_from(text.len()).ok()?.checked_mul(times)?).ok()?;
+    let total = i32::try_from(i128::try_from(chars).ok()?.checked_mul(times)?).ok()?;
     Some(std::sync::Arc::new(Int32Array::from(vec![Some(total)])))
 }
 
