@@ -117,6 +117,7 @@ fn a_shared_array_dag_is_walked_once_per_node() {
     let mut e = leaf(Collation::UTF8_LCASE);
     for _ in 0..60 {
         let call = crate::FunctionCall {
+            sql_operator: None,
             name: "array".to_owned(),
             qualifier: Vec::new(),
             args: vec![Arc::clone(&e), Arc::clone(&e)],
