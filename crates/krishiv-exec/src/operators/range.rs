@@ -11,7 +11,7 @@ use krishiv_types::batch::Batch;
 
 use super::global_ref;
 use crate::MorselCursor;
-use crate::context::TaskContext;
+use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, internal};
 use crate::operator::{GlobalState, LocalState};
 
@@ -65,6 +65,9 @@ struct RangeLocal {
     base: u32,
     /// The current slice's split (`base` + the slice index).
     split: u32,
+    /// Checked between slices: a run of empty ones returns no batch, so the
+    /// driver cannot see a cancellation by itself.
+    query: Arc<QueryContext>,
 }
 
 fn range_schema() -> SchemaRef {
@@ -91,7 +94,7 @@ impl crate::operator::Source for Range {
         // and `monotonically_increasing_id()` show. The empty slices only cost
         // the cursor's counter (the cursor is built unseeded). A count past 2^24
         // claims its empty slices one by one (tens of seconds for 2^31, as in
-        // Spark), and split ids past the runner's 2^24 span can overlap a
+        // Spark; a cancellation stops the walk), and split ids past the runner's 2^24 span can overlap a
         // following `UNION ALL` member's.
         let rows =
             krishiv_plan::analyzer::table_functions::range_count(self.start, self.end, self.step);
@@ -138,6 +141,7 @@ impl crate::operator::Source for Range {
             taken: 0,
             base: ctx.partition_base(),
             split: ctx.partition(),
+            query: Arc::clone(ctx.query()),
         }))
     }
 
@@ -171,6 +175,7 @@ impl Range {
         loop {
             match local.current {
                 None => {
+                    local.query.check_cancelled()?;
                     let Some((ordinal, index)) = g.cursor.claim_for(local.lane, &mut local.taken)
                     else {
                         return Ok(None);
@@ -234,7 +239,7 @@ mod tests {
     use krishiv_memory::{MemoryConfig, MemoryPool as _, SpillOwner, TreePool};
     use std::sync::Arc;
 
-    use crate::{ExecConfig, ExecutorConfig, OperatorId, QueryContext, QueryId, WorkloadClass};
+    use crate::{ExecConfig, ExecutorConfig, OperatorId, QueryId, WorkloadClass};
 
     fn ctx_with(config: ExecConfig) -> (Arc<TreePool>, TaskContext) {
         let root = TreePool::new(&MemoryConfig::default());
@@ -338,6 +343,29 @@ mod tests {
             .global_state(&ctx)
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(source.max_parallelism(&g) >= 1);
+    }
+
+    /// `range(0, 1, 1, 2^31 - 1)` walks two billion empty slices before its
+    /// row: a cancellation stops the walk.
+    #[test]
+    fn a_cancelled_query_stops_the_walk_over_empty_slices() {
+        let (_root, ctx) = ctx_with(ExecConfig::default());
+        let source = Range::new(0, 1, 1, Some(2_147_483_647));
+        let g = source
+            .global_state(&ctx)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let mut local = source
+            .local_state(&ctx, &g)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        ctx.query().cancel();
+        let err = source
+            .get_data(&mut local, &g)
+            .now_or_never()
+            .unwrap_or_else(|| unreachable!("range does not wait"))
+            .err()
+            .unwrap_or_else(|| unreachable!("a cancelled range ends with an error"));
+        assert_eq!(err.to_string(), ctx.query().cancellation().to_string());
+        assert_eq!(source.morsels_claimed(&local), 0);
     }
 
     /// Every requested slice is kept, the empty ones too (Spark's partition
