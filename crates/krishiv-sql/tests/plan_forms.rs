@@ -498,7 +498,6 @@ const ANALYZED: &[&str] = &[
     "SELECT * FROM range(1.5)",
 ];
 
-/// Statements that lower but fail analysis, with the class they fail with.
 /// Statements whose analysis depends on the build: `UNICODE` / `UNICODE_CI` comparisons, sorts, groups and keys need the
 /// ICU collation kernels (krishiv-plan feature `collations-icu`, which other workspace crates turn on, so a workspace
 /// build such as the coverage job has them), else they are refused by name.
@@ -516,6 +515,7 @@ const BUILD_DEPENDENT: &[&str] = &[
     "SELECT count(DISTINCT s3) FROM tc",
 ];
 
+/// Statements that lower but fail analysis, with the class they fail with.
 const REJECTED: &[(&str, ErrorClass)] = &[
     // Spark 4.2.0 / 4.3.0 runs (#1195): no aggregate or window in a join condition.
     (
