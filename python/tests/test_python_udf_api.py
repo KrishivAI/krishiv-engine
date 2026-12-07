@@ -339,9 +339,8 @@ def test_arrow_udf_returning_no_pyarrow_array_is_refused(spark: SparkSession) ->
     assert caught.value.getCondition() == "PYTHON_EXCEPTION"
 
 
-@pytest.mark.skipif(not HAVE_PANDAS, reason="needs numpy")
 def test_arrow_udf_returning_an_ndarray_subclass_is_refused(spark: SparkSession) -> None:
-    import numpy as np
+    np = pytest.importorskip("numpy")
 
     class Exporting(np.ndarray):
         def __arrow_array__(self, type: Any = None) -> Any:
