@@ -38,11 +38,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use krishiv_common::secret::{SecretString, wipe_bytes};
 use url::Url;
 
-use super::auth::{MAX_TOKEN_LIFETIME, Tokens, refresh_at};
-use super::encode::form_body;
-use super::error::RestError;
-use super::transport::{Request, Transport};
-use super::types;
+use super::tokens::{MAX_TOKEN_LIFETIME, Tokens, refresh_at};
+use crate::http::transport::{Request, Transport};
+use crate::iceberg_rest::encode::form_body;
+use crate::iceberg_rest::error::RestError;
+use crate::iceberg_rest::types;
 
 /// A user token as the token source sees it (built from the session's inbound credential).
 #[derive(Clone)]

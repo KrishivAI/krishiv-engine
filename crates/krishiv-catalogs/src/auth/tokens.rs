@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 use krishiv_common::secret::SecretString;
 use url::Url;
 
-use super::config::{DEFAULT_SCOPE, RestAuth};
 use super::delegated::{Delegated, RestCaller};
-use super::encode::form_body;
-use super::error::RestError;
-use super::transport::{Request, Transport};
-use super::types;
+use crate::http::transport::{Request, Transport};
+use crate::iceberg_rest::config::{DEFAULT_SCOPE, RestAuth};
+use crate::iceberg_rest::encode::form_body;
+use crate::iceberg_rest::error::RestError;
+use crate::iceberg_rest::types;
 
 #[derive(Debug)]
 pub(crate) struct Cached {
@@ -91,7 +91,7 @@ impl Tokens {
                 client_secret: client_secret.clone(),
                 endpoint: match token_endpoint {
                     Some(e) => e.clone(),
-                    None => super::client::join(base, &["v1", "oauth", "tokens"])?,
+                    None => crate::iceberg_rest::client::join(base, &["v1", "oauth", "tokens"])?,
                 },
                 scope: scope.clone().unwrap_or_else(|| DEFAULT_SCOPE.to_owned()),
                 extra: extra.clone(),

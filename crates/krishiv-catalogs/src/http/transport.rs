@@ -27,7 +27,7 @@ use reqwest::header::{
 };
 use url::Url;
 
-use super::error::{RestError, RestLimit};
+use crate::iceberg_rest::error::{RestError, RestLimit};
 
 /// One request.
 #[derive(Debug)]

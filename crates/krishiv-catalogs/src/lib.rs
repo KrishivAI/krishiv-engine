@@ -5,12 +5,16 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "iceberg-rest")]
+mod auth;
 #[cfg(feature = "session")]
 pub mod declared;
 #[cfg(feature = "glue")]
 pub mod glue;
 #[cfg(feature = "hive")]
 pub mod hive;
+#[cfg(feature = "iceberg-rest")]
+mod http;
 #[cfg(test)]
 #[cfg(any(feature = "iceberg-rest", feature = "unity", feature = "glue"))]
 mod http_test_server;

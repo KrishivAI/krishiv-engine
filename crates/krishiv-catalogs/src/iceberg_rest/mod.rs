@@ -8,15 +8,15 @@
 //! the calls, [`types`] the response bodies, [`error`] the failures and their Krishiv errors; `auth`, `transport`
 //! and `encode` are internal. The `Catalog` over it (metadata mapped through the Iceberg connector) is a later step.
 
-mod auth;
+pub(crate) use crate::auth::tokens as auth;
 pub mod client;
 #[cfg(test)]
 mod commit_tests;
 pub mod config;
-pub mod delegated;
+pub use crate::auth::delegated;
 #[cfg(test)]
 mod delegated_tests;
-mod encode;
+pub(crate) mod encode;
 pub mod error;
 #[cfg(test)]
 mod fixture_tests;
@@ -24,7 +24,7 @@ mod fixture_tests;
 pub(crate) use crate::http_test_server as test_server;
 #[cfg(test)]
 mod tests;
-mod transport;
+pub(crate) use crate::http::transport;
 pub mod types;
 pub(crate) mod vended;
 
