@@ -1086,6 +1086,22 @@ pub fn is_order_sensitive(f: &AggregateFunction) -> bool {
     )
 }
 
+/// Whether `a`'s result shows the order of its input rows in what Spark
+/// returns for rows read partition by partition (a sink then
+/// [keeps source order](crate::Sink::keeps_source_order)). Ties of `max_by`,
+/// zero signs and the like do too ([`observes_order`]), but too rarely to give
+/// up drivers that claim input as they come.
+fn shows_input_order(a: &AggregateExpr) -> bool {
+    matches!(
+        a.function,
+        AggregateFunction::First { .. }
+            | AggregateFunction::Last { .. }
+            | AggregateFunction::AnyValue { .. }
+            | AggregateFunction::CollectList
+            | AggregateFunction::ListAgg { .. }
+    )
+}
+
 /// Whether `a`'s merges must run in partition-index order: an
 /// [order-sensitive](is_order_sensitive) function, or `max`/`min` over a
 /// float (or a struct or array holding one). `0.0` and `-0.0` compare equal

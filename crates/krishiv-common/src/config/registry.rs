@@ -988,7 +988,8 @@ pub static DETERMINISTIC_ORDER: ConfigEntry = ConfigEntry {
           float sum under a window, a sort-merge join or a very large grouping can still differ, \
           because those size their buckets by the thread count). A scan \
           pipeline whose source can be split deterministically runs one driver per logical \
-          partition (up to 16), morsels are dealt to them by ordinal, and their partial states \
+          partition (up to 16), morsels are dealt to them by ordinal (a block of consecutive morsels each for a sink that \
+          keeps the source order), and their partial states \
           are combined in partition order, so partial states (a decimal `sum` or `avg`, whose \
           overflow can depend on the order of the merges) merge the same way and a query \
           without `ORDER BY` returns its rows in the same order on every run, byte for byte, \

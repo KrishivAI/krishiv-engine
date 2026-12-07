@@ -13,6 +13,7 @@ use super::global_ref;
 use crate::MorselCursor;
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
+use crate::morsel::Lane;
 use crate::operator::{GlobalState, LocalState};
 
 /// `range(start, end, step, numSlices)`: the `id BIGINT NOT NULL` values.
@@ -59,7 +60,7 @@ struct RangeLocal {
     claimed: u64,
     /// The claim ordinal of the current slice.
     position: Option<u64>,
-    lane: Option<(usize, usize)>,
+    lane: Option<Lane>,
     taken: usize,
     /// The first partition id of the range's group member.
     base: u32,
