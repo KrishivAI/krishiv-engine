@@ -121,8 +121,10 @@ fn a_statement_deadline_tightens_the_session_limit_and_never_loosens_it() {
     let s = Session::new().unwrap();
     let started = Instant::now();
     s.conf()
-        .set("krishiv.query.maxExecutionTime", "1h")
+        .set("krishiv.query.maxExecutionTime", "30s")
         .unwrap();
+    // 30 s, well above the 200 ms deadline: if the deadline did not tighten the limit, the scan
+    // ends at 30 s and the elapsed check below fails, instead of running to the scan's end.
     // Not `running`: on a loaded machine the 200 ms deadline can pass before the first batch,
     // and the stream then ends at once with the timeout (CI flake on #1162, f6f3f692e).
     assert_eq!(
