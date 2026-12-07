@@ -2115,9 +2115,7 @@ class DataFrame:
         rows = min(max(n, 0), _SHOW_MAX)  # Spark's bounds: MAX_ROUNDED_ARRAY_LENGTH - 1
         shown = self.limit(rows + 1)._shown()
         cells = _convert.table_cells(shown._arrow("show"), self._session_zone(), lambda: shown.schema)
-        print(
-            _convert.show_string(self.columns, cells, rows, truncate, vertical)
-        )
+        print(_convert.show_string(self.columns, cells, rows, truncate, vertical))
 
     def _shown(self) -> DataFrame:
         """This frame with its interval columns as text, cast by the engine, which knows their fields."""
