@@ -6,6 +6,7 @@
 
 use super::expr::{BRANCH_END, boxed};
 use super::{CaseMemo, CasePart, Checkpoint, Fail, PR, Parser};
+use crate::MAX_DEPTH;
 use crate::ast::{Expr, ExprKind, WhenClause};
 use crate::keywords::CLAUSE_WORD;
 use crate::lexer::{Sym, TokenKind};
@@ -133,12 +134,17 @@ impl Parser<'_> {
     /// DELETE`) or nothing leaves it none, and ANTLR reads the column (Spark
     /// 4.2.0 `('case + 1)`).
     pub(super) fn part_closes_next_after(&self, n: usize, part: CasePart) -> bool {
+        self.closes_part_at(self.pos + n, part)
+    }
+
+    /// [`Self::part_closes_next_after`] for the token at position `at`.
+    fn closes_part_at(&self, at: usize, part: CasePart) -> bool {
         let want = part
             .closers()
             .iter()
             .fold(0u8, |bits, word| bits | closer_bit(word));
         self.closer_ahead
-            .get(self.pos + n)
+            .get(at)
             .is_some_and(|ahead| (ahead >> 4) & want != 0)
     }
 
@@ -246,7 +252,7 @@ impl Parser<'_> {
 
     /// Whether the token at offset `n` continues an expression before it: a
     /// field or element access, call arguments, a string (a typed literal),
-    /// `::`, `COLLATE`, `DIV` or a predicate (`IS NULL`, `IN`, `BETWEEN`,
+    /// `::`, `COLLATE` (not under the Spark 3.5 grammar), `DIV` or a predicate (`IS NULL`, `IN`, `BETWEEN`,
     /// `LIKE`, ..., also after `NOT`).
     pub(super) fn expr_continues_at(&self, n: usize) -> bool {
         const PREDICATES: &[&str] = &["IN", "BETWEEN", "LIKE", "ILIKE", "RLIKE", "REGEXP"];
@@ -258,7 +264,8 @@ impl Parser<'_> {
             || self.single_string_at(n)
             || self.sym_at(n, Sym::DoubleColon)
             || self.any_kw_at(n, PREDICATES)
-            || self.any_kw_at(n, &["COLLATE", "DIV"])
+            || self.kw_at(n, "DIV")
+            || self.collate_clause_at(n)
             || (self.kw_at(n, "IS") && self.any_kw_at(n + 1, IS_TAIL))
             || (self.kw_at(n, "NOT") && self.any_kw_at(n + 1, PREDICATES))
     }
@@ -304,12 +311,23 @@ impl Parser<'_> {
         ends(n) || (alias && ends(n + 1))
     }
 
-    /// Whether `CASE` here is a column, as Spark reads `SELECT CASE` and
-    /// `SELECT CASE END` (a column `CASE` aliased `END`) unless keywords are
-    /// enforced: no `WHEN` or operand can follow it.
+    /// Whether `CASE` here is a column, as Spark reads `SELECT CASE`,
+    /// `SELECT CASE END` (a column `CASE` aliased `END`) and `SELECT case x
+    /// FROM t` or `SELECT case AS x FROM t` (Spark 3.5.10 and 4.3.0: one
+    /// column `x`) unless keywords are enforced: no `WHEN` or operand can
+    /// follow it, only an alias and the item's end.
     pub(super) fn case_is_column(&self) -> bool {
+        let ends = |n: usize| {
+            self.item_end_at(n)
+                || self.kw_at(n, "FROM")
+                || (self.kind(n) == Some(TokenKind::Word) && self.class(n) & CLAUSE_WORD != 0)
+        };
+        let alias_at = |n: usize| {
+            matches!(self.kind(n), Some(TokenKind::Word | TokenKind::QuotedIdent))
+                && !self.any_kw_at(n, &["WHEN", "AS"])
+        };
         let alias_then_end =
-            self.kind(1) == Some(TokenKind::Word) && !self.kw_at(1, "WHEN") && self.item_end_at(2);
+            (alias_at(1) && ends(2)) || (self.kw_at(1, "AS") && alias_at(2) && ends(3));
         !self.opts.enforce_reserved_keywords && (self.reserved_as_column() || alias_then_end)
     }
 
@@ -382,6 +400,17 @@ impl Parser<'_> {
             .case_part
             .filter(|(start, _)| self.depth_since(*start) == 0)
             .map(|(_, part)| part);
+        // A reading already parsed here that leaves no word to close the
+        // enclosing part is the column (as below) without copying its tree:
+        // each `case` of a chain `case + 1 > 0 OR ... OR CASE WHEN ...`
+        // meets every later one, and copying each was cubic in the chain.
+        if let (Some(part), Some(&CaseMemo::Parsed(_, end, height))) =
+            (part, self.case_memo.get(&self.pos))
+            && self.depth + height <= MAX_DEPTH
+            && !self.closes_part_at(end, part)
+        {
+            return Ok(None);
+        }
         let at = self.checkpoint();
         match self.case_expr() {
             // The nested reading took every word that could close the
@@ -507,6 +536,7 @@ impl Parser<'_> {
         match self.case_memo.get(&key) {
             Some(CaseMemo::Parsed(kind, end, height)) => {
                 let (kind, end, height) = (kind.clone(), *end, *height);
+                super::work::add(end.saturating_sub(key));
                 self.grow(height)?;
                 self.pos = end;
                 return Ok(kind);

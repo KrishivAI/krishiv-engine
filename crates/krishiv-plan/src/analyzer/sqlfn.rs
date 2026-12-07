@@ -672,6 +672,7 @@ impl Resolver<'_> {
             agg_scope: None,
             grouping: false,
             lenient: false,
+            widens: false,
             outer: true,
             windows: WindowUse::Other,
             env,

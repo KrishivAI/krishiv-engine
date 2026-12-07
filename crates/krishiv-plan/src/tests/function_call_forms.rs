@@ -491,3 +491,36 @@ fn a_literal_factorial_folds_where_a_constant_is_required() {
     let want = DataType::Decimal(krishiv_types::DecimalType::try_new(4, 2).unwrap());
     assert_eq!(r.unwrap().output[0].data_type, want);
 }
+
+/// Spark 3.5 has no `system` catalog: `system.builtin.f` is looked up in the current catalog
+/// under the namespace `system`.`builtin`. Only the session catalog refuses that namespace
+/// (`REQUIRES_SINGLE_PART_NAMESPACE`, a Spark 3.5.9 run); any other current catalog answers for
+/// itself, and one without the function is `UNRESOLVED_ROUTINE`.
+#[test]
+fn system_qualifiers_on_3_5_name_the_session_catalog_only() {
+    for (catalog, expected) in [
+        ("spark_catalog", "REQUIRES_SINGLE_PART_NAMESPACE"),
+        ("lake", "UNRESOLVED_ROUTINE"),
+    ] {
+        let mut ctx = context(
+            MemoryCatalog::new(catalog).with_table(&["default"], "t", Vec::new(), None),
+            ResolutionConf::default(),
+        );
+        ctx.profile = crate::analyzer::SparkProfile::V3_5;
+        let plan = Plan::try_new(LogicalPlan::table(["t"]).project(vec![qualified_call(
+            &["system", "builtin"],
+            "abs",
+            vec![int(-1)],
+        )]))
+        .unwrap();
+        let r = block_on(DefaultAnalyzer.analyze(&plan, &ctx));
+        let (class, params) = class_and_params(&r);
+        assert_eq!(class, expected, "{catalog}: {params:?}");
+        if expected == "REQUIRES_SINGLE_PART_NAMESPACE" {
+            assert!(
+                params.iter().any(|(_, v)| v == "`system`.`builtin`"),
+                "{params:?}"
+            );
+        }
+    }
+}

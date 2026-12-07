@@ -50,6 +50,11 @@ pub(crate) fn declared_value(
         | (
             ArrowType::Duration(arrow_schema::TimeUnit::Microsecond),
             Some(d @ DataType::DayTimeInterval { .. }),
+        )
+        // A collated string is a plain Arrow string; the analyzed type keeps its collation.
+        | (
+            ArrowType::Utf8 | ArrowType::LargeUtf8 | ArrowType::Utf8View,
+            Some(d @ DataType::CollatedString(_)),
         ) => d.clone(),
         (other, _) => arrow_krishiv_type(other)?,
     };

@@ -1193,11 +1193,13 @@ impl Resolver<'_> {
         let lookup = Self::below_of(c, true, false);
         let deep = Self::below_of(c, true, true);
         cx.outer = below.is_empty();
+        cx.widens = !lookup.is_empty();
+        // A DataFrame reference (`df["x"]`) a projection below dropped
+        // widens as a name does (Spark 3.5.7 and 4.0.5 Connect:
+        // `a.select(a["id"]).filter(a["x"] > 10)` is `[(1)]`).
         let unresolved = |e: &AnalysisError| {
-            e.error
-                .error_class()
-                .name()
-                .starts_with("UNRESOLVED_COLUMN")
+            let name = e.error.error_class().name();
+            name.starts_with("UNRESOLVED_COLUMN") || name == "CANNOT_RESOLVE_DATAFRAME_COLUMN"
         };
         // With leniency, duplicates in the output are looked up below it:
         // the first try (without the below) reports them as ambiguous
