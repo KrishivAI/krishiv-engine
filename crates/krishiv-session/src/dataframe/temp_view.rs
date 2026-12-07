@@ -92,6 +92,12 @@ impl DataFrame {
             .await
     }
 
+    /// Whether `analyzed` (this frame's analysis) is registered in the relation cache.
+    async fn persisted(&self, analyzed: &krishiv_plan::analyzer::AnalyzedPlan) -> bool {
+        self.session.register_pending_caches().await;
+        self.session.state.cache.would_substitute(analyzed)
+    }
+
     async fn temp_view_here(
         &self,
         view: &str,
@@ -132,7 +138,7 @@ impl DataFrame {
         let only_new = (!replace).then_some(case_sensitive);
         let taken = || -> KrishivError {
             let shown = if global {
-                format!("`{}`.`{view}`", crate::catalog::GLOBAL_NAMESPACE)
+                crate::catalog::taken_global_name(view, case_sensitive)
             } else {
                 format!("`{view}`")
             };
@@ -153,8 +159,13 @@ impl DataFrame {
         // A view over files keeps listing them: files added or changed
         // later show up in the next query. A global view is no such file table: the readers
         // find a file table by its bare name, and a global view is read as `global_temp.v`,
-        // so it keeps the analyzed plan like any other view (QA2-8).
-        if !global && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node {
+        // so it keeps the analyzed plan like any other view (QA2-8). Nor is a persisted read: its
+        // view keeps the frame's plan, so its reads match the cache entry, as Spark's view over a
+        // persisted frame reads the cached data.
+        if !global
+            && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node
+            && !self.persisted(&analysis.analyzed).await
+        {
             let files = TempTable::Files {
                 source: source.clone(),
                 columns,
@@ -182,6 +193,7 @@ impl DataFrame {
             &self.session.state.catalog,
             analysis.analyzed.plan.root(),
             analysis.env.analysis.conf.case_sensitive,
+            global,
         )?;
         let table = TempTable::View {
             plan: expanded,
@@ -193,6 +205,7 @@ impl DataFrame {
             keeps: crate::catalog::ViewKeeps(
                 self.observation_handles_with(&analysis.env.observers),
             ),
+            collation: krishiv_types::Collation::UTF8_BINARY,
         };
         if !self
             .session

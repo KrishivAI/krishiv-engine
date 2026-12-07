@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `mode`, `encoding` and multi-line record ends of CSV reads (acceptance S4-R-5). Expected values are
-//! from Spark 3.5.9, 4.0.5, 4.1.4, 4.2.0 and 4.3.0 runs (line ends: 3.5.9 and 4.3.0).
+//! `mode`, `encoding`, multi-line record ends (acceptance S4-R-5) and Unicode digits in numbers
+//! of CSV reads. Expected values are from Spark 3.5.9, 4.0.5, 4.1.4, 4.2.0 and 4.3.0 runs (line
+//! ends: 3.5.9 and 4.3.0; Unicode digits: 4.2.0).
 
 use krishiv_common::error::ErrorClass;
 use serde_json::json;
@@ -8,6 +9,7 @@ use serde_json::json;
 use super::options::{CsvOptions, Mode};
 use super::tests::{ddl, infer, options, options_under, read, rows_of};
 use crate::request::ScanRequest;
+use crate::text::Charset;
 
 #[test]
 fn mode_names_are_any_case_and_any_other_text_is_permissive() {
@@ -28,8 +30,15 @@ fn mode_names_are_any_case_and_any_other_text_is_permissive() {
 #[test]
 fn encodings_are_spark_4_names_unless_java_charsets_are_on() {
     for option in ["encoding", "charset"] {
-        for name in ["iso-8859-1", "ISO-8859-1", "us-ascii", "UTF-8", "utf-8"] {
-            CsvOptions::new(&options(&json!({option: name})), false).expect(name);
+        for (name, want) in [
+            ("iso-8859-1", Charset::Latin1),
+            ("ISO-8859-1", Charset::Latin1),
+            ("us-ascii", Charset::Ascii),
+            ("UTF-8", Charset::Utf8),
+            ("utf-8", Charset::Utf8),
+        ] {
+            let parsed = CsvOptions::new(&options(&json!({option: name})), false).expect(name);
+            assert_eq!(parsed.charset, want, "{option} {name:?}");
         }
         for name in ["latin1", "utf8", "ascii", "ISO8859-1", " utf-8", "NOPE", ""] {
             for writing in [false, true] {
@@ -56,7 +65,8 @@ fn encodings_are_spark_4_names_unless_java_charsets_are_on() {
         json!({"spark.sql.legacy.javaCharsets": "true"}),
     ] {
         let o = options_under(&json!({"encoding": "latin1"}), &conf);
-        CsvOptions::new(&o, false).expect("a Java alias");
+        let parsed = CsvOptions::new(&o, false).expect("a Java alias");
+        assert_eq!(parsed.charset, Charset::Latin1, "{conf}");
         let o = options_under(&json!({"encoding": "EBCDIC"}), &conf);
         let e = CsvOptions::new(&o, false).expect_err("a charset Krishiv has no decoder for");
         assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
@@ -131,4 +141,36 @@ fn multi_line_inference_splits_the_header_the_same_way() {
     let schema = infer(b"id,\"na\r\nme\"\n1,a\n2,b\n", &o).expect("infer");
     let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
     assert_eq!(names, ["id", "na\nme"]);
+}
+
+/// Spark 4.2.0 (`spark.read.schema("a int, b bigint, c decimal(5,2)").csv`, ANSI on and off) reads
+/// a number with Java's `Integer.parseInt` / `Long.parseLong` / `BigDecimal(String)`, which walk
+/// UTF-16 units with `Character.digit`: any BMP decimal digit counts (Arabic-Indic `٣`, full-width
+/// `７`), a digit outside the Basic Multilingual Plane (`𝟙`, two surrogates) is none, so the row
+/// is NULL in every column.
+#[test]
+fn numbers_read_bmp_unicode_digits_and_not_supplementary_ones() {
+    let text = "a,b,c\n٣,١٢,٣.٥\n𝟙,𝟙,𝟙\n７,７,７\n";
+    for ansi in ["false", "true"] {
+        let o = options_under(
+            &json!({"header": "true"}),
+            &json!({"spark.sql.ansi.enabled": ansi}),
+        );
+        let got = read(
+            text.as_bytes(),
+            &o,
+            &ScanRequest::all(ddl("a int, b bigint, c decimal(5,2)")),
+        )
+        .expect("read");
+        let want = |r: [Option<&str>; 3]| r.map(|v| v.map(str::to_owned)).to_vec();
+        assert_eq!(
+            rows_of(&got),
+            vec![
+                want([Some("3"), Some("12"), Some("3.50")]),
+                want([None, None, None]),
+                want([Some("7"), Some("7"), Some("7.00")]),
+            ],
+            "ansi {ansi}"
+        );
+    }
 }

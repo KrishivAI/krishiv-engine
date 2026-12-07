@@ -140,7 +140,12 @@ impl Resolver<'_> {
         kids: &[Bound],
     ) -> Result<Bound, AnalysisError> {
         // The execution guard of collations unit 2a: a comparison compares bytes, so it refuses
-        // a collated operand until unit 3a (collation keys) lifts this.
+        // a collated operand until unit 3a (collation keys) lifts this. With at most one
+        // operand that isn't void, no two strings are ever compared.
+        let strings = kids
+            .iter()
+            .filter(|k| k.ty.data_type != Some(DataType::Null))
+            .count();
         if matches!(
             op,
             Builtin::Eq
@@ -151,11 +156,13 @@ impl Resolver<'_> {
                 | Builtin::GtEq
                 | Builtin::In
                 | Builtin::Between
-        ) && kids.iter().any(|k| {
-            k.ty.data_type
-                .as_ref()
-                .is_some_and(DataType::contains_collation)
-        }) {
+        ) && strings > 1
+            && kids.iter().any(|k| {
+                k.ty.data_type
+                    .as_ref()
+                    .is_some_and(DataType::contains_collation)
+            })
+        {
             let icu = kids.iter().any(|k| {
                 k.ty.data_type.as_ref().is_some_and(|t| {
                     t.any_type(&|x| {

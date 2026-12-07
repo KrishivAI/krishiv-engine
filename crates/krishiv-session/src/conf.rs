@@ -4,9 +4,10 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use krishiv_common::config::{
-    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_PARQUET_INFER_EMPTY_FILES,
-    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS,
-    IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE,
+    ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_JSON_EXACT_STRINGS,
+    IO_JSON_SURROGATES, IO_PARQUET_INFER_EMPTY_FILES, IO_TEXT_COMPRESSION_SUFFIXES,
+    IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
+    LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE,
     SPARK_DOC_ROOT, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
@@ -48,7 +49,7 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 8] = [
+static PROFILE_KEYS: [&ConfigEntry; 12] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
@@ -57,6 +58,10 @@ static PROFILE_KEYS: [&ConfigEntry; 8] = [
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_TEXT_COMPRESSION_SUFFIXES,
     &IO_TEXT_JAVA_CHARSETS,
+    &IO_JSON_EXACT_STRINGS,
+    &IO_JSON_SURROGATES,
+    &LEGACY_JAVA_CHARSETS,
+    &LEGACY_CODING_ERROR_ACTION,
 ];
 
 /// The default of `entry` under `profile` where Spark's differs by release from the registry's (Spark 4.2's):
@@ -82,11 +87,21 @@ fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigV
     if entry.key == IO_TEXT_JAVA_CHARSETS.key {
         return (profile < SparkProfile::V4_0).then_some(ConfigValue::Bool(true));
     }
+    // Spark up to 4.1 reads an encoded surrogate in a JSON file (3.5.7, 4.0.0 and 4.1.0 runs; 4.2.1 does not).
+    if entry.key == IO_JSON_SURROGATES.key {
+        return (profile < SparkProfile::V4_2).then_some(ConfigValue::Bool(true));
+    }
+    // Spark 3.5 has neither switch: its `encode` and `decode` take any Java charset and replace what
+    // the charset cannot code (3.5.7 run; 4.0 is strict).
+    if entry.key == LEGACY_JAVA_CHARSETS.key || entry.key == LEGACY_CODING_ERROR_ACTION.key {
+        return (profile < SparkProfile::V4_0).then_some(ConfigValue::Bool(true));
+    }
     // Up to 4.2, Parquet schema inference opens zero-byte files too.
     if entry.key == IO_PARQUET_INFER_EMPTY_FILES.key {
         return (profile < SparkProfile::V4_3).then_some(ConfigValue::Bool(true));
     }
-    let off = if entry.key == ANSI_ENABLED.key {
+    let off = if entry.key == ANSI_ENABLED.key || entry.key == IO_JSON_EXACT_STRINGS.key {
+        // `spark.sql.json.enableExactStringParsing` came in Spark 4.0.
         profile < SparkProfile::V4_0
     } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
         profile < SparkProfile::V4_2
@@ -205,6 +220,11 @@ impl ConfStore {
     pub(crate) fn with_profile(mut self, profile: SparkProfile) -> Self {
         self.profile = profile;
         self
+    }
+
+    /// The session's Spark profile.
+    pub(crate) fn profile(&self) -> SparkProfile {
+        self.profile
     }
 
     /// The zone an unset `spark.sql.session.timeZone` means.
@@ -955,7 +975,9 @@ mod tests {
     use krishiv_common::config::Config;
 
     use super::{ConfStore, get, local_zone_from, zone_env};
-    use krishiv_common::config::{ANSI_ENABLED, PYTHON_UDTF_ARROW_ENABLED};
+    use krishiv_common::config::{
+        ANSI_ENABLED, IO_JSON_EXACT_STRINGS, IO_JSON_SURROGATES, PYTHON_UDTF_ARROW_ENABLED,
+    };
     use krishiv_plan::analyzer::SparkProfile;
 
     /// What a query's configuration holds for a key whose Spark default differs by release is the profile's
@@ -1035,6 +1057,33 @@ mod tests {
                     "{profile:?}"
                 );
             }
+        }
+    }
+
+    /// JSON reads take encoded surrogates up to 4.1, and Jackson's text of a value in a string
+    /// column under 3.5 (`spark.sql.json.enableExactStringParsing`, new in Spark 4.0).
+    #[test]
+    fn json_strings_follow_the_profile() {
+        for (profile, exact, surrogates) in [
+            (SparkProfile::V3_5, "false", "true"),
+            (SparkProfile::V4_0, "true", "true"),
+            (SparkProfile::V4_1, "true", "true"),
+            (SparkProfile::V4_2, "true", "false"),
+            (SparkProfile::V4_3, "true", "false"),
+        ] {
+            let store = ConfStore::new(Config::default()).with_profile(profile);
+            let (config, _) = store.query_snapshot();
+            let got = |entry| config.get(entry).map(ToString::to_string);
+            assert_eq!(
+                got(&IO_JSON_EXACT_STRINGS).as_deref(),
+                Some(exact),
+                "{profile:?}"
+            );
+            assert_eq!(
+                got(&IO_JSON_SURROGATES).as_deref(),
+                Some(surrogates),
+                "{profile:?}"
+            );
         }
     }
 

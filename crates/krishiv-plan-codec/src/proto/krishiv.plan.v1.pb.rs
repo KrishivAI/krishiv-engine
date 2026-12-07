@@ -1004,6 +1004,11 @@ pub struct AggregateNode {
     /// feature: finalize_state
     #[prost(bool, tag = "6")]
     pub unique_keys: bool,
+    /// ignorable: the input column of the one grouping key that may run as
+    /// sorted runs (a hint; the scan proves it at run time, and a reader that
+    /// skips it runs the hash aggregate with the same result).
+    #[prost(uint64, optional, tag = "7")]
+    pub sorted_key: ::core::option::Option<u64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AggregateExpr {

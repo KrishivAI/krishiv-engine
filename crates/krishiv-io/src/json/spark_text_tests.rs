@@ -34,10 +34,14 @@ fn encodings_are_spark_4_names_unless_java_charsets_are_on() {
         let e = JsonOptions::new(&o, writing).expect_err("latin1");
         assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);
         assert!(e.to_string().contains(class), "{e}");
-        JsonOptions::new(&options(&json!({"charset": "Iso-8859-1"})), writing).expect("a name");
+        JsonOptions::new(
+            &options(&json!({"charset": "Iso-8859-1", "lineSep": "\n"})),
+            writing,
+        )
+        .expect("a name");
     }
     let o = options_under(
-        &json!({"encoding": "latin1"}),
+        &json!({"encoding": "latin1", "lineSep": "\n"}),
         &json!({"spark.sql.legacy.javaCharsets": "true"}),
     );
     JsonOptions::new(&o, false).expect("a Java alias");
@@ -81,6 +85,49 @@ fn a_line_comment_ends_at_a_carriage_return_too() {
     );
 }
 
+/// A user's datetime pattern reads a lone surrogate as Spark's Java string holds it, not as the `?`
+/// a string column shows (Spark 4.2.0 and 4.3.0 runs, `local[1]`, PERMISSIVE: `'?'yyyy-MM-dd` reads
+/// `"?2024-01-02"` and leaves `"\ud8002024-01-02"` malformed).
+#[test]
+fn a_datetime_pattern_does_not_match_a_lone_surrogate_as_a_question_mark() {
+    let text = concat!(
+        "{\"d\":\"\\ud8002024-01-02\",\"t\":\"\\ud8002024-01-02 03:04:05\",\"s\":\"\\ud800x\"}\n",
+        "{\"d\":\"?2024-01-02\",\"t\":\"?2024-01-02 03:04:05\",\"s\":\"?x\"}\n",
+        "{\"d\":\"\\udc00\\ud8002024-01-02\",\"t\":\"x\",\"s\":\"a\\ud800\\ud800\"}\n",
+    );
+    let o = options(&json!({
+        "dateFormat": "'?'yyyy-MM-dd",
+        "timestampFormat": "'?'yyyy-MM-dd HH:mm:ss",
+        "timeZone": "UTC",
+    }));
+    let rows = |schema: &str| {
+        let got = read(text.as_bytes(), &o, &ScanRequest::all(ddl(schema))).expect("read");
+        rows_of(&got)
+    };
+    let corrupt = |line: usize| Some(text.lines().nth(line).expect("line").to_owned());
+    let dates = rows("d date, _corrupt_record string");
+    assert_eq!(dates[0], vec![None, corrupt(0)]);
+    assert!(
+        dates[1][0].is_some() && dates[1][1].is_none(),
+        "{:?}",
+        dates[1]
+    );
+    assert_eq!(dates[2], vec![None, corrupt(2)]);
+    let times = rows("t timestamp, _corrupt_record string");
+    assert_eq!(times[0], vec![None, corrupt(0)]);
+    assert!(
+        times[1][0].is_some() && times[1][1].is_none(),
+        "{:?}",
+        times[1]
+    );
+    assert_eq!(times[2], vec![None, corrupt(2)]);
+    let value = |v: &str| vec![Some(v.to_owned()), None];
+    assert_eq!(
+        rows("s string, _corrupt_record string"),
+        [value("?x"), value("?x"), value("a??")]
+    );
+}
+
 #[test]
 fn a_lone_surrogate_in_a_value_reads_as_a_question_mark() {
     let text = concat!(
@@ -90,6 +137,7 @@ fn a_lone_surrogate_in_a_value_reads_as_a_question_mark() {
         "{\"\\ud800\":1}\n",
         "{\"n\":\"\\ud83d\\ude00\"}\n",
         "{\"n\":\"\\ud800\\u0041\\ud800x\\ud800\\ud83d\\ude00\"}\n",
+        "{\"n\":{\"a\\ud800b\":\"x\"}}\n",
     );
     let schema = ddl("n string, _corrupt_record string");
     let got = read(
@@ -109,6 +157,9 @@ fn a_lone_surrogate_in_a_value_reads_as_a_question_mark() {
             vec![None, Some("{\"\\ud800\":1}".to_owned())],
             value("\u{1f600}"),
             value("?A?x?\u{1f600}"),
+            // So does one in a nested name, under exact strings on and off
+            // (Spark 4.2.1 run: `nestkey.py` in perf4-jfu-probe).
+            vec![None, Some("{\"n\":{\"a\\ud800b\":\"x\"}}".to_owned())],
         ]
     );
 }

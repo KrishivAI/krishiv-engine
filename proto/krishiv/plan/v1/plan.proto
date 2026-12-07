@@ -787,6 +787,10 @@ message AggregateNode {
   // F-C2b); only a hash aggregate breaker runs such a plan.
   // feature: finalize_state
   bool unique_keys = 6;
+  // ignorable: the input column of the one grouping key that may run as
+  // sorted runs (a hint; the scan proves it at run time, and a reader that
+  // skips it runs the hash aggregate with the same result).
+  optional uint64 sorted_key = 7;
 }
 
 enum AggregateOutput {

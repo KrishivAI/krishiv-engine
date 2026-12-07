@@ -11,6 +11,8 @@
 //!   NULL time and a time in no window leave no row, as Spark's `IS NOT NULL` / `start <= ts < end` filters
 //!   do. Durations are parsed here, as `TimeWindow.parseExpression` does, and checked as
 //!   `TimeWindow.checkInputDataTypes` does.
+//! * Both forms of `session_window` read the time through `__session_time(ts)`, which casts a string or a date
+//!   to `TIMESTAMP`, as Spark's `SessionWindow` does.
 //! * `session_window(ts, gap)` as a grouping key of a plain `GROUP BY`: Spark merges the rows whose
 //!   `[ts, ts + gap)` ranges touch (`MergingSessionsExec`). Here: the rows with a NULL time or a gap of zero
 //!   or less are filtered; a running maximum of the earlier ranges' ends, per the other grouping keys,
@@ -1601,7 +1603,11 @@ fn session_input(
             origin,
         ));
     }
-    let time = (*f.args[0]).clone();
+    let time = Expr::function(
+        "__session_time",
+        vec![Arc::unwrap_or_clone(Arc::clone(&f.args[0]))],
+    )
+    .with_origin(origin);
     let gap = Expr::new(ExprNode::Cast {
         expr: Arc::clone(&f.args[1]),
         to: DataType::CalendarInterval,

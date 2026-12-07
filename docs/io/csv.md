@@ -35,7 +35,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `delimiter` | string | unset | — | Alias of `sep`. |
 | `emptyValue` | string | unset | — | The text of an empty string (read: empty, write: `""`). |
 | `enableDateTimeParsingFallback` | boolean | unset | — | Parse with the lenient grammar when the pattern fails (default: on under `timeParserPolicy=LEGACY` or with no pattern, else off). |
-| `encoding` | string | unset | — | The charset: UTF-8, ISO-8859-1 or US-ASCII. |
+| `encoding` | string | unset | — | The charset: UTF-8, ISO-8859-1, US-ASCII; reads with multiLine also take UTF-16, UTF-16LE, UTF-16BE, UTF-32 (writes in those are refused). |
 | `enforceSchema` | boolean | `true` | — | Use the given schema by position; the header is not checked. |
 | `escape` | string | unset | — | The escape character in quoted values (default `\`). |
 | `escapeQuotes` | boolean | `true` | — | Write: quote values that hold a quote. |
@@ -51,7 +51,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `inferSchema` | boolean | `false` | — | Infer column types from the data. |
 | `krishiv.io.text.compressionSuffixes` | `exact`, `anyCase`, `extended` | `extended` | `krishiv.io.text.compressionSuffixes` | The session's `krishiv.io.text.compressionSuffixes` (from its Spark profile): which file suffixes name a compression codec. |
 | `krishiv.io.text.inferTime` | boolean | `true` | `krishiv.io.text.inferTime` | The session's `krishiv.io.text.inferTime` (from its Spark profile): inference may give `TIME` (Spark 4.3), never under 4.2. |
-| `krishiv.io.text.javaCharsets` | boolean | `false` | `krishiv.io.text.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |
+| `krishiv.io.text.javaCharsets` | boolean | unset (the session conf only when set) | `krishiv.io.text.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |
 | `krishiv.io.text.secondOffsets` | boolean | `true` | `krishiv.io.text.secondOffsets` | The session's `krishiv.io.text.secondOffsets` (`spark.sql.files.supportSecondOffsetFormat`, from its Spark profile): the default `timestampFormat` of a write keeps the seconds of a zone offset. |
 | `krishiv.io.text.timeNanos` | boolean | `true` | `krishiv.io.text.timeNanos` | The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six. |
 | `lineSep` | string | unset | — | The line separator (read: \r, \r\n, \n; write: \n). |

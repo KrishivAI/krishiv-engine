@@ -121,7 +121,9 @@ pub use node::{AggregateNode, PartialNode, distinct_plan, distinct_plan_with, un
 pub(crate) use observe::{CollectMetrics, Finalizer};
 pub(crate) use output_filter::{OutputBound, OutputFilter};
 pub use partial::{BypassPolicy, PartialAggregate};
+
 pub(crate) use quantile::decimal_to_double;
+pub(crate) use sink::SortedRuns;
 #[cfg(test)]
 use sink::row_merge_running;
 pub use sink::{AggregateMetrics, HashAggregate};
@@ -689,7 +691,7 @@ impl AggregateExpr {
                 t.clone()
             }
             (F::First { .. } | F::Last { .. } | F::AnyValue { .. }, t)
-                if accumulator::min_max_supported(t) =>
+                if accumulator::min_max_supported(t) || accumulator::nested_pick_supported(t) =>
             {
                 t.clone()
             }
@@ -814,7 +816,10 @@ impl AggregateExpr {
             (F::MaxBy | F::MinBy | F::MaxByKeyFirst | F::MinByKeyFirst, _) => match self.by_types()
             {
                 Some((v, k))
-                    if accumulator::min_max_supported(v) && accumulator::min_max_supported(k) =>
+                    if (accumulator::min_max_supported(v)
+                        || accumulator::nested_pick_supported(v))
+                        && (accumulator::min_max_supported(k)
+                            || accumulator::struct_min_max_supported(k)) =>
                 {
                     v.clone()
                 }
@@ -1078,6 +1083,22 @@ pub fn is_order_sensitive(f: &AggregateFunction) -> bool {
             // A session UDAF's merge may keep or concatenate in arrival order
             // (nothing says it commutes): merge its states as the disk does.
             | F::Udf(_)
+    )
+}
+
+/// Whether `a`'s result shows the order of its input rows in what Spark
+/// returns for rows read partition by partition (a sink then
+/// [keeps source order](crate::Sink::keeps_source_order)). Ties of `max_by`,
+/// zero signs and the like do too ([`observes_order`]), but too rarely to give
+/// up drivers that claim input as they come.
+fn shows_input_order(a: &AggregateExpr) -> bool {
+    matches!(
+        a.function,
+        AggregateFunction::First { .. }
+            | AggregateFunction::Last { .. }
+            | AggregateFunction::AnyValue { .. }
+            | AggregateFunction::CollectList
+            | AggregateFunction::ListAgg { .. }
     )
 }
 

@@ -61,7 +61,7 @@ use krishiv_io::{
     ByteRange, ColumnPath, FileConstants, FileFormat, FileMetadata, FileRef, FormatOptions,
     IoContext, MetadataCols, PushdownExpr, ROW_INDEX_COLUMN, RowFile, RowLevel, ScanOptions,
     ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
-    decode_store_path, uri_path,
+    uri_path,
 };
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
@@ -76,6 +76,7 @@ use super::scan::{
 use super::{global_ref, local_mut};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
+use crate::morsel::Lane;
 use crate::morsel::MorselCursor;
 use crate::operator::{GlobalState, LocalState, Source};
 
@@ -620,6 +621,9 @@ pub struct FileScanSource {
     partition_order: bool,
     /// The roots `_metadata.file_path` prints files under.
     roots: PathRoots,
+    /// The key bounds cell a sorted-runs aggregate above reads
+    /// ([`ScanPushdowns::sorted_bounds`]), filled by the global state.
+    sorted_bounds: Option<super::SortedBoundsTarget>,
 }
 
 impl std::fmt::Debug for FileScanSource {
@@ -685,7 +689,7 @@ struct FileScanLocal {
     /// The footer read in flight for a file this driver opens next.
     ahead: Option<(usize, MetadataFuture)>,
     claimed: u64,
-    lane: Option<(usize, usize)>,
+    lane: Option<Lane>,
     taken: usize,
     /// The claim ordinal of the claimed morsel.
     position: Option<u64>,
@@ -974,6 +978,7 @@ impl FileScanSource {
             row_id: p.row_id,
             partition_order: p.partition_order,
             roots: scan.roots.clone(),
+            sorted_bounds: p.sorted_bounds,
         })
     }
 
@@ -1067,10 +1072,12 @@ impl FileScanSource {
     /// file stays one morsel, so the first row in file order that raises
     /// is the one reported.
     ///
-    /// The weights use the table-level predicate, as the planner's
-    /// statistics do; a file whose columns map differently prunes less here
-    /// than in its reader (pruning answers Unknown), so its weight is a
-    /// superset of what it reads. A file a partition filter drops keeps
+    /// Each file's units are weighed with the file-level request its reader
+    /// uses (`SchemaMapper::file_request`): with the table-level one a
+    /// field-id read of a file whose names are swapped weighs another
+    /// column's units (rows are never lost: pruned units stay in the pieces,
+    /// `split::pruned_morsels`). A file that does not map (its reader fails)
+    /// gives up pruning. A file a partition filter drops keeps
     /// nothing. When nothing is kept, each partition is one morsel.
     ///
     /// A `small` scan (its byte morsels are at the floor) needs neither a
@@ -1129,7 +1136,25 @@ impl FileScanSource {
                     &self.format_options,
                 )?;
                 meta.unit_count()?;
-                let plan = self.format.plan_units(meta.as_ref(), &s.range, &req).ok()?;
+                // The file-level request, mapped as the reader maps it
+                // (`ScanStream`): by the table's names, a field-id mapping
+                // could prune by another column of the file.
+                let file_schema = if self
+                    .format
+                    .capabilities(&self.format_options)
+                    .self_describing
+                {
+                    meta.schema()
+                } else {
+                    Arc::clone(&req.table_schema)
+                };
+                let file_req = SchemaMapper::new(&req, file_schema, "")
+                    .ok()?
+                    .file_request(&req);
+                let plan = self
+                    .format
+                    .plan_units(meta.as_ref(), &s.range, &file_req)
+                    .ok()?;
                 let units: Vec<KeptUnit> = plan
                     .units
                     .iter()
@@ -1156,6 +1181,81 @@ impl FileScanSource {
             &kept,
             target,
         ))
+    }
+
+    /// The ranges of `column` in every row group a reader of this scan may
+    /// read (design `P3-sortagg-morsel-runs.md` §2), from the cached footers
+    /// only: this runs where no I/O is possible, so any miss proves nothing.
+    /// No predicate prunes here: the readers prune on their own, and a row
+    /// group left out here but read there would break the proof. A file a
+    /// partition filter drops is read by nobody and adds nothing: a file a
+    /// runtime filter drops now stays dropped for the rest of the query
+    /// (filters only tighten).
+    fn key_bounds(
+        &self,
+        partition_filters: &[(usize, ScanFilter)],
+        column: &ColumnPath,
+    ) -> std::result::Result<krishiv_io::key_bounds::KeyRanges, super::BoundsRefusal> {
+        use super::BoundsRefusal;
+        if !matches!(
+            self.request.mapping,
+            krishiv_io::FieldMapping::ByName { .. }
+        ) {
+            return Err(BoundsRefusal::MappedColumns);
+        }
+        // The data schema: a partition column, whose values come from the
+        // path, is not in it.
+        let table = &self.request.table_schema;
+        let Ok(field) = table.field_with_name(column.root()) else {
+            return Err(BoundsRefusal::TypeDiffers);
+        };
+        let caps = self.format.capabilities(&self.format_options);
+        let files: std::collections::BTreeSet<usize> = self
+            .partitions
+            .iter()
+            .flat_map(|p| &p.splits)
+            .map(|s| s.file)
+            .collect();
+        let mut metas = Vec::with_capacity(files.len());
+        for file in files {
+            let file = self
+                .files
+                .get(file)
+                .ok_or(BoundsRefusal::NoUnitStatistics)?;
+            if self.drops_file(partition_filters, file) {
+                continue;
+            }
+            if !caps.is_splittable(file.path.as_ref()) {
+                return Err(BoundsRefusal::NoUnitStatistics);
+            }
+            let needs = self.scan_options.needs;
+            let meta = self
+                .io
+                .cached_metadata(self.format.as_ref(), file, needs, &self.format_options)
+                .ok_or(BoundsRefusal::FooterNotCached)?;
+            let schema = meta.schema();
+            // Equal types do not cover unsigned columns: a `UINT_32` column
+            // reads as `Int64` and passes; `column_statistics` makes its
+            // bounds inexact, which `key_bounds` refuses.
+            match schema.field_with_name(column.root()) {
+                Ok(f) if f.data_type() == field.data_type() => {}
+                // A file without the column has no statistics for it.
+                Err(_) => {}
+                Ok(_) => return Err(BoundsRefusal::TypeDiffers),
+            }
+            metas.push(meta);
+        }
+        let mut stats = Vec::new();
+        for meta in &metas {
+            let count = meta.unit_count().ok_or(BoundsRefusal::NoUnitStatistics)?;
+            for i in 0..usize::try_from(count).unwrap_or(usize::MAX) {
+                stats.push(
+                    meta.unit_statistics(i)
+                        .ok_or(BoundsRefusal::NoUnitStatistics)?,
+                );
+            }
+        }
+        krishiv_io::key_bounds::key_bounds(stats, column).map_err(BoundsRefusal::Key)
     }
 
     /// Starts reading the footer of the file after piece `next` of
@@ -1624,17 +1724,17 @@ fn spark_file_path(file: &FileRef, roots: &PathRoots) -> String {
         &file.store,
         &file.path,
         roots,
-        &uri_path(&decode_store_path(file.path.as_ref())),
+        &uri_path(file.path.as_ref()),
     )
 }
 
 /// The directory `dir` of `store` as Spark's errors print a Hadoop `Path` (`Path.toString`): as
 /// [`spark_file_path`] prints a file, the path not quoted (`file:/tmp/données x/k=1`).
 pub(crate) fn spark_dir_text(store: &StoreId, dir: &Path, roots: &PathRoots) -> String {
-    spark_location(store, dir, roots, &decode_store_path(dir.as_ref()))
+    spark_location(store, dir, roots, dir.as_ref())
 }
 
-/// `path` (the key `key` of `store`, decoded) under the root Spark prints it with.
+/// `path` (the key `key` of `store`, as the store names it) under the root Spark prints it with.
 fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) -> String {
     let store = roots
         .root(store, key)
@@ -1653,7 +1753,7 @@ fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) ->
 /// `FileFormat`: `filePath.toUri.getRawPath` split on `/`; a run prints `with%20space%25.parquet`
 /// for the key `with space%.parquet`).
 fn spark_file_name(file: &FileRef) -> String {
-    uri_path(&decode_store_path(file.path.filename().unwrap_or("")))
+    uri_path(file.path.filename().unwrap_or(""))
 }
 
 impl Source for FileScanSource {
@@ -1677,6 +1777,11 @@ impl Source for FileScanSource {
             partition_filters = self.partition_filters();
         }
         let morsels = self.morsels(ctx, &request, &partition_filters);
+        if let Some(target) = &self.sorted_bounds {
+            target
+                .cell
+                .fill(self.key_bounds(&partition_filters, &target.column));
+        }
         let morsel_partitions = if self.partition_order {
             // Partitions without splits give no morsel.
             let indexes: Vec<u32> = self
@@ -1786,3 +1891,10 @@ mod tests;
 
 #[cfg(test)]
 mod row_level_tests;
+
+#[cfg(all(test, not(loom)))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test thread blocks on its own runtime to write a file; never a compute worker"
+)]
+mod bounds_tests;

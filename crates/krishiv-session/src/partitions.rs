@@ -26,9 +26,9 @@ use std::sync::Arc;
 use krishiv_common::error::{
     AllPartitionColumnsNotAllowed, ColumnNotDefinedInTable, ForbiddenOperation, InternalError,
     InvalidPartitionColumnDataType, InvalidPartitionOperationPartitionSchemaIsEmpty, KrishivError,
-    KrishivUnsupportedFeature, LegacyErrorTemp1166, LegacyErrorTemp1167, LegacyErrorTemp1169,
-    LegacyErrorTemp1232, LegacyErrorTemp1237, LegacyErrorTemp1251, LegacyErrorTemp1267,
-    LegacyErrorTemp2036, PartitionsAlreadyExist, PartitionsNotFound,
+    KrishivUnsupportedFeature, LegacyErrorTemp1147, LegacyErrorTemp1166, LegacyErrorTemp1167,
+    LegacyErrorTemp1169, LegacyErrorTemp1232, LegacyErrorTemp1237, LegacyErrorTemp1251,
+    LegacyErrorTemp1267, LegacyErrorTemp2036, PartitionsAlreadyExist, PartitionsNotFound,
 };
 use krishiv_common::names::check_column_name_duplication;
 use krishiv_plan::Literal;
@@ -507,7 +507,7 @@ fn location_size(dir: &Path) -> i128 {
 
 /// The spec of the partition directory `dir` (`col=value/...` below the table directory, escaped), when its
 /// segments name the partition `columns` in order.
-fn spec_of_dir(
+pub(crate) fn spec_of_dir(
     dir: &str,
     columns: &[String],
     case_sensitive: bool,
@@ -596,6 +596,16 @@ impl Session {
                     .collect::<Vec<_>>()
                     .join(","),
                 part_col_names: table.layout.partition_columns.join(","),
+            }
+            .into());
+        }
+        // Spark (`convertStaticPartitions`, file sources only): valued columns first, in table order; Delta (v2) by name.
+        let columns = &table.layout.partition_columns;
+        let has_value = |c: &String| normalized.iter().any(|(k, v)| k == c && v.is_some());
+        let file_source = !table.provider.eq_ignore_ascii_case("delta");
+        if file_source && columns.iter().skip_while(|c| has_value(c)).any(has_value) {
+            return Err(LegacyErrorTemp1147 {
+                part_columns: format!("[{}]", columns.join(",")),
             }
             .into());
         }
@@ -1137,7 +1147,7 @@ impl Session {
             .catalog
             .store
             .table(&name.namespace, &name.name)
-            .filter(|t| t.created_ms == table.created_ms && t.location == table.location)
+            .filter(|t| t.is_same_entry(table))
             .ok_or_else(|| crate::table_commands::concurrent_change(name))
     }
 
@@ -1440,6 +1450,8 @@ impl Session {
             self.authorize_dir_for(&p.location, Privilege::Modify)
                 .await?;
         }
+        // The policy was awaited: a table dropped and created again meanwhile keeps its files.
+        self.fresh_entry(table, name)?;
         self.forget_cached(name);
         let moves: Vec<(PathBuf, Option<PathBuf>)> =
             matched.iter().map(|p| (p.location.clone(), None)).collect();

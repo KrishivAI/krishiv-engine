@@ -268,7 +268,18 @@ impl Resolver<'_> {
             return self.resolve_attr(&a, 1, &c.name, origin, None, cx, true);
         }
         if let Some(id) = c.plan_id {
-            let a = self.plan_column(id, &c.name, cx, origin)?;
+            // An aggregate call's argument over an aggregate reads its input,
+            // as Spark resolves it there by name (`resolveColWithAgg`).
+            let a = match cx.agg_scope {
+                Some(input) if in_agg => {
+                    let mut inner = *cx;
+                    inner.scope = input;
+                    inner.extra = None;
+                    inner.agg_scope = None;
+                    self.plan_column(id, &c.name, &inner, origin)?
+                }
+                _ => self.plan_column(id, &c.name, cx, origin)?,
+            };
             self.used(&a);
             let col = renamed(&a, &c.name, c.name.len());
             return Ok(bound(
@@ -676,6 +687,7 @@ impl Resolver<'_> {
             hits
         };
         let sql_name = format!("\"{}\"", name.join("."));
+        let written = origin;
         // The error names the DataFrame the reference belongs to.
         let origin = match origin.plan_id {
             Some(_) => origin,
@@ -697,6 +709,34 @@ impl Resolver<'_> {
                 .collect();
             hits = pick(carriers(cx, id), &hidden);
         }
+        // A filter's or sort's retry: the columns a projection below
+        // dropped, which Spark adds back (`ResolveMissingReferences`).
+        if hits.is_empty()
+            && let Some(extra) = cx.extra
+        {
+            hits = pick(carriers(cx, id), extra);
+        }
+        if hits.is_empty()
+            && !(cx.widens && cx.extra.is_none())
+            && self.ctx.profile < crate::analyzer::SparkProfile::V4_0
+            && let Some(err) = self.missing_on_3_5(id, name, cx, origin)
+        {
+            return Err(err);
+        }
+        // Over an aggregate, from Spark 4.0, a reference whose DataFrame is below but whose column
+        // the aggregate drops resolves by name in the aggregate's input (`resolveColWithAgg`), and
+        // outside an aggregate's inputs it is a name without its DataFrame again
+        // (`RemoveTempResolvedColumn`): `CheckAnalysis` proposes the operator's input (Spark 4.2.1
+        // Connect `a.groupBy(a["id"]).count().filter(a["x"] > 1)`).
+        if hits.is_empty()
+            && self.ctx.profile >= crate::analyzer::SparkProfile::V4_0
+            && let Some(input) = cx.agg_scope
+            && let [n] = name
+            && !carriers(cx, id).is_empty()
+            && input.iter().filter(|a| same(&a.col.name, n, cs)).count() == 1
+        {
+            return Err(unresolved(name, cx.scope, written));
+        }
         match hits.len() {
             1 => Ok(hits.remove(0)),
             0 => Err(AnalysisError::new(
@@ -708,6 +748,56 @@ impl Resolver<'_> {
                 origin,
             )),
         }
+    }
+
+    /// Spark 3.5 resolves `df["a"]` to the DataFrame's own attribute even when it does not reach the
+    /// operator (no union leaf rule, no plan id on a widening cast), and `CheckAnalysis` refuses
+    /// the operator: `MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION` when the input has
+    /// a column of that name, else `RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT` (Spark 3.5.7 Connect
+    /// run: `a.union(c).select(a["id"])` with `c`'s `id` a double, and `a.union(b).select(b["id"])`).
+    /// `None` when the DataFrame below has no such column.
+    fn missing_on_3_5(
+        &self,
+        id: crate::PlanId,
+        name: &[String],
+        cx: &Cx<'_>,
+        origin: Origin,
+    ) -> Option<AnalysisError> {
+        let cs = self.ctx.conf.case_sensitive;
+        let [n] = name else { return None };
+        let a = carriers(cx, id)
+            .into_iter()
+            .find(|a| same(&a.col.name, n, cs))?;
+        let quoted = |s: &str| format!("\"{s}\"");
+        let missing = quoted(&a.col.name);
+        let input = cx
+            .scope
+            .iter()
+            .map(|b| quoted(&b.col.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let operator = format!("!{}", cx.op);
+        let same_name = cx.scope.iter().any(|b| same(&b.col.name, n, cs));
+        Some(if same_name {
+            AnalysisError::new(
+                krishiv_common::error::MissingAttributesResolvedAttributeAppearInOperation {
+                    missing_attributes: missing.clone(),
+                    input,
+                    operator,
+                    operation: missing,
+                },
+                origin,
+            )
+        } else {
+            AnalysisError::new(
+                krishiv_common::error::MissingAttributesResolvedAttributeMissingFromInput {
+                    missing_attributes: missing,
+                    input,
+                    operator,
+                },
+                origin,
+            )
+        })
     }
 
     /// The attribute `parts` names in `scope` and how many parts it used:

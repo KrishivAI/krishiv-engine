@@ -17,7 +17,7 @@ use krishiv_kernels::json::decimal::{
 use krishiv_kernels::text::java_parse_long;
 use krishiv_memory::Reservation;
 
-use super::decode::{JVal, Reason, Top, no_record, parse_line, parse_next};
+use super::decode::{JVal, Lone, Reason, Top, WholeText, no_record};
 use super::options::{JsonOptions, sampling_ratio};
 use super::options::{Mode, Syntax};
 use crate::csv::sampling::Sampler;
@@ -26,8 +26,8 @@ use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::split::{SplitConfig, SplitFile, plan};
 use crate::text::Datetimes;
-use crate::text::drive::{InferPartition, infer_partition};
-use crate::text::reader::{LineReader, ReadChunk, WholeReader};
+use crate::text::drive::{InferPartition, Run, infer_partition};
+use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 use krishiv_common::error::{
     ColumnAlreadyExists, InvalidJsonRecordType, MalformedRecordInParsingWithoutSuggestion,
 };
@@ -53,23 +53,40 @@ enum Ty {
     Array(Box<Ty>),
 }
 
-/// Java's `String.compareTo`: UTF-16 code unit order.
-fn java_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
+/// Java's `String.compareTo`: UTF-16 code unit order (names keyed when
+/// `keyed`).
+fn java_cmp(a: &str, b: &str, keyed: bool) -> std::cmp::Ordering {
+    java_units(a, keyed).cmp(java_units(b, keyed))
+}
+
+/// The UTF-16 units of a Java name: a lone surrogate of a keyed member name
+/// ([`super::decode::lone_unit`], when `keyed`) is its own unit.
+fn java_units(s: &str, keyed: bool) -> impl Iterator<Item = u16> + '_ {
+    s.chars()
+        .flat_map(move |c| {
+            if let Some(u) = super::decode::lone_unit(c, keyed).and_then(|u| u16::try_from(u).ok())
+            {
+                return [Some(u), None];
+            }
+            let mut buf = [0u16; 2];
+            let units = c.encode_utf16(&mut buf);
+            [units.first().copied(), units.get(1).copied()]
+        })
+        .flatten()
 }
 
 /// Spark's `JsonInferSchema.compatibleType` (default `StringType`): the
 /// tightest common type of numbers, structs merged field by field, arrays
-/// by element type, anything else a string.
-fn compatible(a: Ty, b: Ty) -> Ty {
+/// by element type, anything else a string (names keyed when `keyed`).
+fn compatible(a: Ty, b: Ty, keyed: bool) -> Ty {
     use Ty::{Array, Decimal, Double, Long, Ntz, Null, Str, Struct, Timestamp};
     if a == b {
         return a;
     }
     match (a, b) {
         (Null, t) | (t, Null) => t,
-        (Struct(f1), Struct(f2)) => Struct(merge_fields(f1, f2)),
-        (Array(e1), Array(e2)) => Array(Box::new(compatible(*e1, *e2))),
+        (Struct(f1), Struct(f2)) => Struct(merge_fields(f1, f2, keyed)),
+        (Array(e1), Array(e2)) => Array(Box::new(compatible(*e1, *e2, keyed))),
         (Double, Long | Decimal(_, _)) | (Long | Decimal(_, _), Double) => Double,
         (Ntz, Timestamp) | (Timestamp, Ntz) => Timestamp,
         (Decimal(p, s), Decimal(q, r)) => decimal_or_double((p, s), (q, r)),
@@ -87,13 +104,13 @@ fn decimal_or_double(a: (u8, i8), b: (u8, i8)) -> Ty {
 }
 
 /// Two name-sorted field lists merged, as Spark merges sorted structs.
-fn merge_fields(f1: Vec<(String, Ty)>, f2: Vec<(String, Ty)>) -> Vec<(String, Ty)> {
+fn merge_fields(f1: Vec<(String, Ty)>, f2: Vec<(String, Ty)>, keyed: bool) -> Vec<(String, Ty)> {
     let mut out = Vec::with_capacity(f1.len().max(f2.len()));
     let mut i1 = f1.into_iter().peekable();
     let mut i2 = f2.into_iter().peekable();
     loop {
         let order = match (i1.peek(), i2.peek()) {
-            (Some((n1, _)), Some((n2, _))) => java_cmp(n1, n2),
+            (Some((n1, _)), Some((n2, _))) => java_cmp(n1, n2, keyed),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => return out,
@@ -103,7 +120,7 @@ fn merge_fields(f1: Vec<(String, Ty)>, f2: Vec<(String, Ty)>) -> Vec<(String, Ty
             std::cmp::Ordering::Greater => out.extend(i2.next()),
             std::cmp::Ordering::Equal => {
                 if let (Some((n, t1)), Some((_, t2))) = (i1.next(), i2.next()) {
-                    out.push((n, compatible(t1, t2)));
+                    out.push((n, compatible(t1, t2, keyed)));
                 }
             }
         }
@@ -116,6 +133,8 @@ fn merge_fields(f1: Vec<(String, Ty)>, f2: Vec<(String, Ty)>) -> Vec<(String, Ty
 struct Root<'a> {
     mode: Mode,
     corrupt: &'a str,
+    /// Member names are keyed ([`Syntax::keyed_names`]).
+    keyed: bool,
 }
 
 impl Root<'_> {
@@ -126,7 +145,7 @@ impl Root<'_> {
             Mode::Permissive => {
                 if !fields.iter().any(|(n, _)| n == self.corrupt) {
                     fields.push((self.corrupt.to_owned(), Ty::Str));
-                    fields.sort_by(|(a, _), (b, _)| java_cmp(a, b));
+                    fields.sort_by(|(a, _), (b, _)| java_cmp(a, b, self.keyed));
                 }
                 Ok(Ty::Struct(fields))
             }
@@ -134,7 +153,7 @@ impl Root<'_> {
             Mode::FailFast => Err(FormatError::Other(
                 InvalidJsonRecordType {
                     fail_fast_mode: "FAILFAST".to_owned(),
-                    invalid_type: format!("\"{}\"", sql_type(other)),
+                    invalid_type: format!("\"{}\"", sql_type(other, self.keyed)),
                 }
                 .into(),
             )),
@@ -218,7 +237,7 @@ impl Root<'_> {
             (Ty::Struct(f), o) | (o, Ty::Struct(f)) if !matches!(o, Ty::Struct(_)) => {
                 self.with_corrupt(f, &o)
             }
-            (t1, t2) => Ok(compatible(t1, t2)),
+            (t1, t2) => Ok(compatible(t1, t2, self.keyed)),
         }
     }
 }
@@ -235,6 +254,8 @@ struct Infer<'a> {
     /// `spark.sql.legacy.timeParserPolicy = LEGACY`.
     legacy: bool,
     dt: &'a Datetimes,
+    /// Member names are keyed ([`Syntax::keyed_names`]).
+    keyed: bool,
 }
 
 impl Infer<'_> {
@@ -248,14 +269,16 @@ impl Infer<'_> {
             JVal::Null => Ty::Null,
             // Empty strings infer as nulls (Spark treats them alike until
             // the fields are merged).
-            JVal::Str(s) if s.is_empty() => Ty::Null,
-            JVal::Str(s) => {
+            // A record holding one is corrupt before its fields are looked at.
+            JVal::Broken(_) => Ty::Str,
+            JVal::Str(s, _) if s.is_empty() => Ty::Null,
+            JVal::Str(s, pat) => {
                 if self.prefers_decimal
                     && let Some((p, sc)) = string_decimal(s)
                 {
                     Ty::Decimal(p, sc)
                 } else if self.infer_timestamp {
-                    self.timestamp_of_string(s)
+                    self.timestamp_of_string(s, pat)
                 } else {
                     Ty::Str
                 }
@@ -268,7 +291,7 @@ impl Infer<'_> {
                 NumberDecimal::Decimal(p, s) => Ty::Decimal(p, s),
                 NumberDecimal::Double => Ty::Double,
             },
-            JVal::Object(fields, _) => self.object(fields)?,
+            JVal::Object(fields, ..) => self.object(fields)?,
             JVal::Array(items, _) => self.array(items)?,
         })
     }
@@ -277,7 +300,7 @@ impl Infer<'_> {
     fn array(&self, items: &[JVal]) -> FormatResult<Ty> {
         let mut t = Ty::Null;
         for v in items {
-            t = compatible(t, self.field(v)?);
+            t = compatible(t, self.field(v)?, self.keyed);
         }
         Ok(Ty::Array(Box::new(t)))
     }
@@ -288,12 +311,17 @@ impl Infer<'_> {
     /// `timestampFormat` without the fallback, and under LEGACY a
     /// `TIMESTAMP` for any zone-less timestamp text (SPARK-46769). A parse
     /// failure of any kind is no match (`allCatch`, `parseOptional`).
-    fn timestamp_of_string(&self, s: &str) -> Ty {
-        if self.time_type && matches!(self.dt.parse_time(s), Ok(Some(_))) {
+    fn timestamp_of_string(&self, s: &str, lone: &Option<Box<Lone>>) -> Ty {
+        // A user's pattern reads a lone surrogate as Spark's Java string holds it.
+        let p = || crate::text::Parsed {
+            text: s,
+            pattern: lone.as_ref().map_or(s, |l| &l.pattern),
+        };
+        if self.time_type && matches!(self.dt.parse_time(p()), Ok(Some(_))) {
             Ty::Time
-        } else if self.default_ntz && matches!(self.dt.parse_ntz_exact(s), Ok(Some(_))) {
+        } else if self.default_ntz && matches!(self.dt.parse_ntz_exact(p()), Ok(Some(_))) {
             Ty::Ntz
-        } else if matches!(self.dt.parse_timestamp_exact(s), Ok(Some(_)))
+        } else if matches!(self.dt.parse_timestamp_exact(p()), Ok(Some(_)))
             || (self.legacy && krishiv_kernels::text::spark_string_to_timestamp_ntz(s).is_some())
         {
             Ty::Timestamp
@@ -308,7 +336,7 @@ impl Infer<'_> {
         for (n, v) in fields {
             out.push((n.clone(), self.field(v)?));
         }
-        out.sort_by(|(a, _), (b, _)| java_cmp(a, b));
+        out.sort_by(|(a, _), (b, _)| java_cmp(a, b, self.keyed));
         Ok(Ty::Struct(out))
     }
 }
@@ -358,7 +386,7 @@ fn no_duplicates(t: &Ty) -> FormatResult<()> {
 }
 
 /// Spark's `toSQLType` of an inferred type (without the quotes).
-fn sql_type(t: &Ty) -> String {
+fn sql_type(t: &Ty, keyed: bool) -> String {
     match t {
         Ty::Null => "VOID".to_owned(),
         Ty::Boolean => "BOOLEAN".to_owned(),
@@ -373,11 +401,17 @@ fn sql_type(t: &Ty) -> String {
             "STRUCT<{}>",
             fields
                 .iter()
-                .map(|(n, t)| format!("{n}: {}", sql_type(t)))
+                .map(|(n, t)| {
+                    format!(
+                        "{}: {}",
+                        super::decode::shown_name(n, keyed),
+                        sql_type(t, keyed)
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        Ty::Array(e) => format!("ARRAY<{}>", sql_type(e)),
+        Ty::Array(e) => format!("ARRAY<{}>", sql_type(e, keyed)),
     }
 }
 
@@ -429,6 +463,7 @@ impl Shared {
             default_ntz: self.default_ntz,
             legacy: self.legacy,
             dt: &self.dt,
+            keyed: self.syntax.keyed_names(),
         }
     }
 
@@ -436,6 +471,7 @@ impl Shared {
         Root {
             mode: self.opts.mode,
             corrupt: &self.opts.corrupt_column,
+            keyed: self.syntax.keyed_names(),
         }
     }
 }
@@ -447,6 +483,8 @@ struct Part {
     splits: VecDeque<(FileRef, ByteRange)>,
     /// The split being read and its file.
     reading: Option<(FileRef, LineReader)>,
+    /// The split's line with its text, reserved before the text is built.
+    line_room: LineRoom,
     sampler: Option<Sampler>,
     /// No type before the partition's first record ([`Root::absorb`]).
     ty: Option<Ty>,
@@ -467,28 +505,36 @@ fn line_reader(file: &FileRef, range: ByteRange, o: &JsonOptions) -> LineReader 
 impl InferPartition for Part {
     type Shared = Shared;
 
-    fn run(&mut self, sh: &Shared) -> FormatResult<Option<(FileRef, Range<u64>)>> {
+    fn run(&mut self, sh: &Shared) -> FormatResult<Run> {
         let (inf, root) = (sh.infer(), sh.root());
         loop {
             let Some((file, r)) = &mut self.reading else {
                 let Some((file, range)) = self.splits.pop_front() else {
-                    return Ok(None);
+                    return Ok(Run::Done);
                 };
                 let r = line_reader(&file, range, &sh.opts);
                 self.reading = Some((file, r));
                 continue;
             };
-            match r.next_line().map_err(|e| e.at(&file.display_path()))? {
+            let o = &sh.opts;
+            let chunk = self
+                .line_room
+                .next(r, |b| WholeText::line_size(o, b))
+                .map_err(|e| e.at(&file.display_path()))?;
+            let Some(chunk) = chunk else {
+                return Ok(Run::Reserve);
+            };
+            match chunk {
                 ReadChunk::End => self.reading = None,
-                ReadChunk::NeedData(need) => return Ok(Some((file.clone(), need))),
+                ReadChunk::NeedData(need) => return Ok(Run::Read(file.clone(), need)),
                 ReadChunk::Line(line, at) => {
                     let line = if at == 0 {
                         line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line)
                     } else {
                         &line[..]
                     };
-                    let text = sh.opts.charset.decode(line).into_owned();
-                    if no_record(&text, sh.syntax) {
+                    let mut text = WholeText::line(&sh.opts, line);
+                    if no_record(text.text(), sh.syntax) {
                         continue;
                     }
                     if let Some(sm) = &mut self.sampler
@@ -496,7 +542,7 @@ impl InferPartition for Part {
                     {
                         continue;
                     }
-                    let rec = parse_line(&text, sh.syntax);
+                    let rec = text.parse_line(sh.syntax).and_then(Top::whole);
                     self.ty = root.absorb(&inf, self.ty.take(), &rec)?;
                 }
             }
@@ -511,13 +557,13 @@ impl InferPartition for Part {
     }
 
     fn buffered_bytes(&self) -> usize {
-        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes())
+        self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes()) + self.line_room.room()
     }
 }
 
 /// The text of `file`, read whole (`multiLine`), with the reservation of its
 /// bytes from the query's pool, to be held as long as the text is.
-async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)> {
+async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(WholeText, Option<Reservation>)> {
     let codec = crate::text::codec::Codec::of_path(ctx.file.path.as_ref(), ctx.o.suffixes);
     let mut r = WholeReader::new(ctx.file.size, ByteRange::whole(ctx.file.size)).compressed(codec);
     let mut held = ctx.io.reservation();
@@ -539,17 +585,16 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(String, Option<Reservation>)
             continue;
         }
         let bytes = r.take().unwrap_or_default();
-        let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        let (charset, body) = ctx.o.whole_file(&bytes);
         // The bytes and the text made of them are both held while decoding.
-        let decoded = ctx.o.charset.decoded_len(body);
+        let decoded = WholeText::malformed_size(ctx.o, charset, body)
+            .unwrap_or_else(|| charset.decoded_len(body));
         ctx.io
             .resize_reservation(&mut held, bytes.capacity().saturating_add(decoded))
             .await?;
-        let text = ctx.o.charset.decode(body).into_owned();
+        let text = WholeText::of(ctx.o, charset, body);
         drop(bytes);
-        ctx.io
-            .resize_reservation(&mut held, text.capacity())
-            .await?;
+        ctx.io.resize_reservation(&mut held, text.size()).await?;
         return Ok((text, held));
     }
 }
@@ -643,6 +688,7 @@ pub(crate) fn infer<'a>(
         let rm = Root {
             mode: opts.mode,
             corrupt: &opts.corrupt_column,
+            keyed: syntax.keyed_names(),
         };
         let mut root = Ty::Struct(Vec::new());
         if opts.multi_line {
@@ -655,14 +701,14 @@ pub(crate) fn infer<'a>(
             let mut part = None;
             for file in files {
                 let ctx = ctx_of(file);
-                let (text, _held) = whole_text(&ctx)
+                let (mut text, _held) = whole_text(&ctx)
                     .await
                     .map_err(|e| e.at(&ctx.file.display_path()))?;
                 // One record per file, its first value, as the reader
                 // sees it (Spark's `JsonInferSchema` over one root).
-                match parse_next(&text, 0, syntax) {
+                match text.record(syntax) {
                     Ok(None) => {}
-                    Ok(Some((top, _))) => part = rm.absorb(&inf, part, &Ok(top))?,
+                    Ok(Some(top)) => part = rm.absorb(&inf, part, &top.whole())?,
                     Err(reason) => part = rm.absorb(&inf, part, &Err(reason))?,
                 }
             }
@@ -687,6 +733,7 @@ pub(crate) fn infer<'a>(
                         .map(|s| (files[s.file].clone(), s.range))
                         .collect(),
                     reading: None,
+                    line_room: LineRoom::default(),
                     sampler: (ratio <= 0.99).then(|| Sampler::new(ratio, p.index)),
                     ty: None,
                 })

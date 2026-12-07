@@ -36,8 +36,8 @@ use crate::analyzer::AnalysisError;
 use crate::analyzer::exprs::pretty;
 use crate::walk::Node;
 use crate::{
-    BoundColumn, Builtin, Expr, ExprNode, FunctionKind, Grouping, JoinKind, Literal, LogicalPlan,
-    Origin, PlanNode, ResolvedExpr, SubqueryKind,
+    AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionKind, Grouping, JoinKind, Literal,
+    LogicalPlan, Origin, PlanNode, ResolvedExpr, SetOperation, SubqueryKind,
 };
 use krishiv_common::error::{
     UnsupportedSubqueryExpressionCategoryMustAggregateCorrelatedScalarSubquery,
@@ -548,27 +548,154 @@ impl Rewriter {
     }
 }
 
-/// Whether `p` has at most one row whatever its input (Spark's
-/// `maxRows <= 1`): a global aggregate, `LIMIT 0` or `1`, one row of
-/// literals, through the operators that never add rows.
-fn at_most_one_row(p: &LogicalPlan) -> bool {
+/// The most rows `p` can have whatever its input, when bounded (Spark's
+/// `maxRows`, Spark 3.5.7 `basicLogicalOperators.scala`): a global
+/// aggregate one, a grouped aggregate its input's bound, a literal `LIMIT`
+/// its limit (Spark's `GlobalLimit`, whatever the input), an `OFFSET` the
+/// input's bound less the offset, one row of literals, an inline table, a
+/// `range`, a positional `UNION ALL` the sum, an `INTERSECT` the smaller
+/// bound, an `EXCEPT` the left one, a join as Spark bounds it, a `WITH`
+/// reference its definition (from `ctes`), through the operators that never
+/// add rows (`DISTINCT`, a sample without replacement, a window).
+fn max_rows(p: &LogicalPlan, r: &Rewriter) -> Option<u128> {
+    // A literal the resolver folded from another expression is no
+    // `IntegerLiteral` to Spark 3.5 (its analysis folds nothing).
+    let literal = |e: &Arc<Expr>| match &e.node {
+        ExprNode::Literal(Literal::Integer(n))
+            if !r.folded_limits.contains(&(Arc::as_ptr(e) as usize)) =>
+        {
+            Some(*n)
+        }
+        _ => None,
+    };
     match &p.node {
-        PlanNode::OneRowRelation => true,
+        PlanNode::OneRowRelation => Some(1),
+        PlanNode::InlineTable { rows, .. } => u128::try_from(rows.len()).ok(),
+        PlanNode::Range {
+            start, end, step, ..
+        } => Some(range_len(*start, *end, *step)),
         PlanNode::Aggregate {
             grouping: Grouping::GroupBy(keys),
             ..
-        } => keys.is_empty(),
-        PlanNode::Limit { input, limit } => {
-            matches!(limit.node, ExprNode::Literal(Literal::Integer(0 | 1)))
-                || at_most_one_row(input)
+        } if keys.is_empty() => Some(1),
+        PlanNode::Aggregate {
+            grouping, input, ..
+        } => {
+            // Spark plans grouping sets as an aggregate over an `Expand` of
+            // one projection per set (`Expand.maxRows`: the input's bound
+            // times the projections; past `i64::MAX` none).
+            let sets = match grouping {
+                Grouping::GroupBy(_) => Some(1),
+                Grouping::Rollup(keys) => u128::try_from(keys.len()).ok()?.checked_add(1),
+                Grouping::Cube(keys) => 1_u128.checked_shl(u32::try_from(keys.len()).ok()?),
+                Grouping::GroupingSets { sets, .. } => u128::try_from(sets.len()).ok(),
+            };
+            expand_bound(max_rows(input, r)?, sets?)
         }
+        PlanNode::Expand {
+            input, projections, ..
+        } => expand_bound(max_rows(input, r)?, u128::try_from(projections.len()).ok()?),
+        PlanNode::Limit { limit, .. } => u128::try_from(literal(limit)?).ok(),
+        PlanNode::Offset { input, offset } => {
+            let n = literal(offset)?;
+            let below = max_rows(input, r)?;
+            Some(u128::try_from(n).map_or(below, |n| below.saturating_sub(n)))
+        }
+        PlanNode::Union { inputs, .. } => inputs
+            .iter()
+            .try_fold(0_u128, |n, i| n.checked_add(max_rows(i, r)?)),
+        PlanNode::SetOp {
+            left, right, op, ..
+        } => match op {
+            SetOperation::Intersect => Some(max_rows(left, r)?.min(max_rows(right, r)?)),
+            SetOperation::Except => max_rows(left, r),
+        },
+        PlanNode::Join {
+            left, right, kind, ..
+        } => join_max_rows(kind, max_rows(left, r), max_rows(right, r)),
+        PlanNode::CteRef(c) => max_rows(r.ctes.get(&c.source)?, r),
         PlanNode::Project { input, .. }
         | PlanNode::SubqueryAlias { input, .. }
         | PlanNode::Filter { input, .. }
         | PlanNode::Sort { input, .. }
-        | PlanNode::Repartition { input, .. } => at_most_one_row(input),
-        _ => false,
+        | PlanNode::Shift { input, .. }
+        | PlanNode::WithCte { input, .. }
+        | PlanNode::Distinct { input }
+        | PlanNode::Sample { input, .. }
+        | PlanNode::Window { input, .. }
+        | PlanNode::Repartition { input, .. } => max_rows(input, r),
+        _ => None,
     }
+}
+
+/// `rows` times `sets`, when it fits a Spark `Long`.
+fn expand_bound(rows: u128, sets: u128) -> Option<u128> {
+    fits_long(rows.checked_mul(sets)?)
+}
+
+/// `n` when a Spark `Long` holds it (a larger bound is none in Spark).
+fn fits_long(n: u128) -> Option<u128> {
+    (n <= u128::from(i64::MAX.unsigned_abs())).then_some(n)
+}
+
+/// Spark's `Join.maxRows`: an inner, cross or outer join is bounded by the
+/// product of its inputs' bounds (an outer join by at least its preserved
+/// sides' bound), a semi or anti join by its left one; a bound past
+/// `i64::MAX` is none.
+fn join_max_rows(kind: &JoinKind, left: Option<u128>, right: Option<u128>) -> Option<u128> {
+    let floor = |l: u128, r: u128| match kind {
+        JoinKind::LeftOuter => Some(l),
+        JoinKind::RightOuter => Some(r),
+        JoinKind::FullOuter => l.checked_add(r),
+        _ => Some(0),
+    };
+    match kind {
+        JoinKind::Inner
+        | JoinKind::Cross
+        | JoinKind::LeftOuter
+        | JoinKind::RightOuter
+        | JoinKind::FullOuter => {
+            let (l, r) = (left?, right?);
+            let n = l.checked_mul(r)?.max(floor(l, r)?);
+            fits_long(n)
+        }
+        JoinKind::LeftSemi | JoinKind::LeftAnti => left,
+        _ => None,
+    }
+}
+
+/// The number of values `range(start, end, step)` gives (`step` is never
+/// zero).
+fn range_len(start: i64, end: i64, step: i64) -> u128 {
+    let (start, end, step) = (i128::from(start), i128::from(end), i128::from(step));
+    let span = if step > 0 { end - start } else { start - end };
+    if span <= 0 {
+        return 0;
+    }
+    let step = step.unsigned_abs();
+    span.unsigned_abs().div_ceil(step)
+}
+
+/// Every `WITH` definition under `root`, subquery plans included, by the
+/// output ids a [`crate::CteRef`] names it with.
+pub(super) fn cte_definitions(root: &Arc<LogicalPlan>) -> HashMap<Vec<AttrId>, Arc<LogicalPlan>> {
+    let mut out = HashMap::new();
+    let _ = crate::walk::visit_distinct(Node::Plan(root), |n| {
+        if let Node::Plan(p) = n
+            && let PlanNode::WithCte { ctes, .. } = &p.node
+        {
+            for c in ctes {
+                if let Some(cols) = c.plan.resolved_output() {
+                    out.insert(
+                        cols.into_iter().map(|b| b.id).collect(),
+                        Arc::clone(&c.plan),
+                    );
+                }
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    out
 }
 
 impl Rewriter {
@@ -589,7 +716,7 @@ impl Rewriter {
             PlanNode::Filter { input, .. } => matches!(input.node, PlanNode::Aggregate { .. }),
             _ => false,
         };
-        if self.single_join || aggregate || at_most_one_row(plan) {
+        if self.single_join || aggregate || max_rows(plan, self).is_some_and(|n| n <= 1) {
             return Ok(());
         }
         Err(AnalysisError::new(

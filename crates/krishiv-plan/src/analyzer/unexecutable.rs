@@ -41,11 +41,14 @@ fn time_refuses(f: &crate::ResolvedFunction) -> bool {
         | "__time_add_interval"
         | "__subtract_times" => true,
         // `HoursOfTime`, `MinutesOfTime`, `SecondsOfTime[WithFraction]`: a field of a `TIME`.
-        "hour" | "minute" | "second" | "extract" | "date_part" | "datepart" => f
-            .args
-            .iter()
-            .filter_map(|a| arg_type(a))
-            .any(|t| matches!(t, DataType::Time { .. })),
+        // A `NULL` field reads nothing: a `NULL` double, which Spark evaluates.
+        "hour" | "minute" | "second" | "extract" | "date_part" | "datepart" => {
+            f.data_type != DataType::Double
+                && f.args
+                    .iter()
+                    .filter_map(|a| arg_type(a))
+                    .any(|t| matches!(t, DataType::Time { .. }))
+        }
         _ => false,
     }
 }

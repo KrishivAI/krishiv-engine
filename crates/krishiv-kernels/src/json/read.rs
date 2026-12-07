@@ -35,8 +35,9 @@
 //! duplicate object keys the last one that reads wins for structs; map
 //! entries keep document order (duplicates kept).
 
-use std::cell::Cell;
+use std::borrow::Cow;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use arrow_array::builder::ArrayBuilder;
 use arrow_array::builder::{
@@ -61,7 +62,7 @@ use super::options::ParseMode;
 use super::parse::{Error as ParseError, Lexer, RawKey, RawStr, Token, non_numeric_value};
 use crate::cast::TimeZoneRules;
 use crate::text::{
-    java_parse_double, spark_string_to_date, spark_string_to_timestamp,
+    java_double_string, java_parse_double, spark_string_to_date, spark_string_to_timestamp,
     spark_string_to_timestamp_ntz, timestamp_nanos_of, timestamp_string_sub_micros, today_in,
 };
 
@@ -85,7 +86,7 @@ pub fn read_json(
         opts,
         zone,
         today,
-        malformed: Cell::new(false),
+        malformed: AtomicBool::new(false),
     };
     let fail_fast = matches!(opts.mode, ParseMode::FailFast);
     // The corrupt-record column: the last top-level field of that name (a
@@ -103,7 +104,7 @@ pub fn read_json(
     };
     let mut records = corrupt.map(|_| StringViewBuilder::with_capacity(json.len()));
     for i in 0..json.len() {
-        ctx.malformed.set(false);
+        ctx.malformed.store(false, Relaxed);
         if json.is_null(i) {
             out.append_null().map_err(|e| match e {
                 Fault::Internal(e) => e,
@@ -120,8 +121,9 @@ pub fn read_json(
             continue;
         }
         let text = json.value(i);
-        let mut lexer = Lexer::new(text, opts.lexer());
-        match read_top(&mut lexer, &mut out, &ctx) {
+        match super::parse::per_row(text, || {
+            read_top(&mut Lexer::new(text, opts.lexer()), &mut out, &ctx)
+        }) {
             Err(Fault::Poison | Fault::Sealed)
                 if fail_fast
                     && matches!(out, Builder::Struct { .. })
@@ -143,9 +145,9 @@ pub fn read_json(
             // A row that read: complete.
             Ok(()) => {}
             // A row that sealed itself as `NULL`: complete.
-            Err(Fault::Sealed) => ctx.malformed.set(true),
+            Err(Fault::Sealed) => ctx.malformed.store(true, Relaxed),
             Err(Fault::Poison) => {
-                ctx.malformed.set(true);
+                ctx.malformed.store(true, Relaxed);
                 append_malformed(&mut out).map_err(|e| match e {
                     Fault::Internal(e) => e,
                     // A poisoned row appends nothing, so the fallback
@@ -159,7 +161,7 @@ pub fn read_json(
             Err(Fault::Internal(e)) => return Err(e),
         }
         if let Some(records) = records.as_mut() {
-            records.append_option(ctx.malformed.get().then_some(text));
+            records.append_option(ctx.malformed.load(Relaxed).then_some(text));
         }
     }
     // The corrupt-record column replaces the `NULL`s its builder collected.
@@ -207,8 +209,11 @@ enum Fault {
 }
 
 impl From<ParseError> for Fault {
-    fn from(_: ParseError) -> Self {
-        Self::Poison
+    fn from(e: ParseError) -> Self {
+        match e {
+            ParseError::NoThread => Self::Internal(super::parse::no_thread_error()),
+            ParseError::Malformed | ParseError::TooDeep => Self::Poison,
+        }
     }
 }
 
@@ -232,7 +237,7 @@ struct Ctx<'a> {
     zone: &'a dyn TimeZoneRules,
     today: i32,
     /// Whether any value of the current record failed to read.
-    malformed: Cell<bool>,
+    malformed: AtomicBool,
 }
 
 /// One row's value at the top level: empty input is `NULL`; anything else is
@@ -371,9 +376,9 @@ fn read_struct(
                         return Err(Poison.into());
                     }
                     // The field sealed itself as `NULL`: it is complete.
-                    Err(Fault::Sealed) => ctx.malformed.set(true),
+                    Err(Fault::Sealed) => ctx.malformed.store(true, Relaxed),
                     Err(Fault::Poison) => {
-                        ctx.malformed.set(true);
+                        ctx.malformed.store(true, Relaxed);
                         child.append_null()?;
                     }
                     Err(Fault::Internal(e)) => return Err(Fault::Internal(e)),
@@ -406,7 +411,7 @@ fn last_readable(
                 if matches!(ctx.opts.mode, ParseMode::FailFast) {
                     return Err(Poison.into());
                 }
-                ctx.malformed.set(true);
+                ctx.malformed.store(true, Relaxed);
             }
             Err(Fault::Internal(e)) => return Err(Fault::Internal(e)),
         }
@@ -724,11 +729,20 @@ fn append_key(keys: &mut Builder, key: Key) {
 }
 
 /// One JSON value at the cursor as compact JSON text (for a `STRING`
-/// field holding a nested value): numbers and booleans as written,
-/// strings re-quoted, arrays and objects without whitespace, `null` as
+/// field holding a nested value): numbers as [`push_json_number`] writes
+/// them, booleans as written, strings re-quoted, arrays and objects without whitespace, `null` as
 /// `null`. Past [`super::parse::MAX_JSON_DEPTH`] (Jackson's default, 1000)
 /// is a conversion failure.
 fn render_compact_value(
+    lexer: &mut Lexer<'_>,
+    text: &mut String,
+    depth: usize,
+) -> Result<(), Fault> {
+    super::parse::on_own_stack(depth, || render_compact_value_here(lexer, text, depth))
+}
+
+/// [`render_compact_value`] on the current stack.
+fn render_compact_value_here(
     lexer: &mut Lexer<'_>,
     text: &mut String,
     depth: usize,
@@ -741,7 +755,7 @@ fn render_compact_value(
         Some(Token::Null) => text.push_str("null"),
         Some(Token::Bool(true)) => text.push_str("true"),
         Some(Token::Bool(false)) => text.push_str("false"),
-        Some(Token::Num(raw, _)) => text.push_str(raw),
+        Some(Token::Num(raw, is_float)) => push_json_number(raw, is_float, text),
         Some(Token::Str(raw)) => {
             let s = lexer.unescape(raw).ok_or(Poison)?;
             super::write::push_quoted(&s, text);
@@ -751,6 +765,39 @@ fn render_compact_value(
         None | Some(_) => return Err(Poison.into()),
     }
     Ok(())
+}
+
+/// Appends the JSON number `raw` as Jackson's generator writes it back: a
+/// fraction or exponent is a double's Java text (`1e2` is `100.0`), the
+/// infinities and `NaN` are quoted, and an integer keeps its digits without
+/// leading zeros (`-0` is `0`).
+#[inline(never)]
+pub fn push_json_number(raw: &str, is_float: bool, text: &mut String) {
+    text.push_str(&json_number_text(raw, is_float));
+}
+
+/// [`push_json_number`]'s text of `raw`, borrowed when it is `raw` itself (an
+/// integer without leading zeros, a float Java cannot parse): a string column
+/// over numbers builds no text per value.
+fn json_number_text(raw: &str, is_float: bool) -> Cow<'_, str> {
+    if is_float {
+        return match non_numeric_value(raw).or_else(|| java_parse_double(raw)) {
+            Some(v) if v.is_finite() => Cow::Owned(java_double_string(v)),
+            Some(v) => {
+                let mut quoted = String::new();
+                super::write::push_quoted(&java_double_string(v), &mut quoted);
+                Cow::Owned(quoted)
+            }
+            None => Cow::Borrowed(raw),
+        };
+    }
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    match digits.trim_start_matches('0') {
+        "" => Cow::Borrowed("0"),
+        trimmed if trimmed.len() == digits.len() => Cow::Borrowed(raw),
+        trimmed if raw.starts_with('-') => Cow::Owned(format!("-{trimmed}")),
+        trimmed => Cow::Borrowed(trimmed),
+    }
 }
 
 /// The rest of a JSON array after its `[`, rendered compactly into `text`, nested `deeper` deep. Its
@@ -926,6 +973,19 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
     let text = raw
         .unescape_value(ctx.opts.allow_backslash_escaping_any)
         .ok_or(Poison)?;
+    // A user's datetime pattern parses the string with its lone surrogates (Spark 4.2.0 and 4.3.0
+    // runs: `dateFormat '?'yyyy-MM-dd` matches no `"\ud8002024-01-02"`); a string column, the
+    // default grammars and the fallbacks read `?` (`UTF8String.fromString`). Only a pattern arm
+    // builds the second text, and only when a `?` may stand for an escaped surrogate.
+    let pat = || -> Result<Cow<'_, str>, Fault> {
+        if text.contains('?') && raw.may_hold_lone_surrogate() {
+            raw.unescape_for_pattern(ctx.opts.allow_backslash_escaping_any)
+                .map(Cow::Owned)
+                .ok_or_else(|| Poison.into())
+        } else {
+            Ok(Cow::Borrowed(&text))
+        }
+    };
     match out {
         Scalar::Str(b) => {
             b.append_value(&text);
@@ -933,7 +993,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
         }
         Scalar::Date(b) => {
             let parsed = match &ctx.opts.date_format {
-                Some(pattern) => match pattern.parse_date(&text).map_err(|_| Poison)? {
+                Some(pattern) => match pattern.parse_date(&pat()?).map_err(|_| Poison)? {
                     None if ctx.opts.datetime_fallback => legacy_date_fallback(&text),
                     other => other,
                 },
@@ -954,7 +1014,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
             let micros_only = ctx.opts.time_micros_only;
             let parsed = match &ctx.opts.time_format {
                 Some(pattern) => pattern
-                    .parse_time_of_day_nanos(&text)
+                    .parse_time_of_day_nanos(&pat()?)
                     // Every digit the pattern reads, under Spark 4.2 too (4.2.1 run).
                     .map_err(|_| Poison)?,
                 None if micros_only => crate::cast::time::parse_time(&text),
@@ -971,22 +1031,24 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
         Scalar::Timestamp { builder, ntz } => {
             let parsed = if *ntz {
                 match &ctx.opts.timestamp_ntz_format {
-                    Some(pattern) => pattern.parse_local(&text, false).map_err(|_| Poison)?,
+                    Some(pattern) => pattern.parse_local(&pat()?, false).map_err(|_| Poison)?,
                     None => spark_string_to_timestamp_ntz(&text),
                 }
             } else {
                 match &ctx.opts.timestamp_format {
-                    Some(pattern) => match pattern
-                        .parse_timestamp(&text, ctx.zone)
-                        .map_err(|_| Poison)?
-                    {
-                        None if ctx.opts.datetime_fallback => {
-                            let clean = text.replace("GMT", "");
-                            spark_string_to_timestamp(&clean, ctx.zone, ctx.today)
-                                .map_err(|_| Poison)?
+                    Some(pattern) => {
+                        match pattern
+                            .parse_timestamp(&pat()?, ctx.zone)
+                            .map_err(|_| Poison)?
+                        {
+                            None if ctx.opts.datetime_fallback => {
+                                let clean = text.replace("GMT", "");
+                                spark_string_to_timestamp(&clean, ctx.zone, ctx.today)
+                                    .map_err(|_| Poison)?
+                            }
+                            other => other,
                         }
-                        other => other,
-                    },
+                    }
                     None => {
                         spark_string_to_timestamp(&text, ctx.zone, ctx.today).map_err(|_| Poison)?
                     }
@@ -1010,7 +1072,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
             let parsed = if zone.is_none() {
                 match &ctx.opts.timestamp_ntz_format {
                     Some(pattern) => pattern
-                        .parse_local_nanos(&text, false)
+                        .parse_local_nanos(&pat()?, false)
                         .map_err(|_| Poison)?,
                     None => spark_string_to_timestamp_ntz(&text)
                         .map(|m| (m, timestamp_string_sub_micros(&text))),
@@ -1018,7 +1080,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
             } else {
                 match &ctx.opts.timestamp_format {
                     Some(pattern) => pattern
-                        .parse_timestamp_nanos(&text, ctx.zone)
+                        .parse_timestamp_nanos(&pat()?, ctx.zone)
                         .map_err(|_| Poison)?,
                     None => spark_string_to_timestamp(&text, ctx.zone, ctx.today)
                         .map_err(|_| Poison)?
@@ -1124,7 +1186,7 @@ fn f32_from_f64(v: f64) -> f32 {
 }
 
 /// One JSON number into `out`: a `STRING` field accepts any number as
-/// its JSON text (as Spark does); a float into an integral stays `NULL`,
+/// its JSON text ([`push_json_number`], as Spark does); a float into an integral stays `NULL`,
 /// as does a string like `"1"` into an integral.
 fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault> {
     if is_float {
@@ -1132,7 +1194,7 @@ fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault
         // `allowNonNumericNumbers`, so no flag check is needed here.
         return match out {
             Scalar::Str(b) => {
-                b.append_value(text);
+                b.append_value(json_number_text(text, true));
                 Ok(())
             }
             Scalar::F32(b) => match non_numeric_value(text).or_else(|| java_parse_double(text)) {
@@ -1165,7 +1227,7 @@ fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault
     // parse at their own width.
     match out {
         Scalar::Str(b) => {
-            b.append_value(text);
+            b.append_value(json_number_text(text, false));
             Ok(())
         }
         // Jackson's `getByteValue`: -128 to 255, the upper half wrapping.

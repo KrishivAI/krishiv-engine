@@ -53,6 +53,8 @@ mod share_literal;
 mod share_scan;
 mod share_subtree;
 mod shared;
+mod sorted_runs;
+mod split_order;
 mod splits;
 mod string_encoding;
 mod sum_rewrite;
@@ -292,6 +294,8 @@ thread_local! {
     /// `ExecConfig::join_direct_index` for [`run_in`] on this thread (J1/P3;
     /// `krishiv.exec.join.directIndex`).
     static DIRECT_INDEX: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// `krishiv.deterministicOrder` of a run.
+    static DETERMINISTIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `plan` to completion as a query of `root`; also returns the query
@@ -320,6 +324,7 @@ fn run_on(
             join_row_layout: !std::env::var("KRISHIV_JOIN_ROW_LAYOUT").is_ok_and(|v| v == "0"),
             coalesce_input: COALESCE_INPUT.get(),
             join_direct_index: DIRECT_INDEX.get(),
+            deterministic_order: DETERMINISTIC.get(),
             batch_size: BATCH_SIZE.get().unwrap_or(krishiv_exec::DEFAULT_BATCH_SIZE),
             ..ExecConfig::default()
         },
