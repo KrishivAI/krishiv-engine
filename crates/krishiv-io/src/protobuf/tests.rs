@@ -510,20 +510,22 @@ fn a_descriptor_path_that_is_a_fifo_is_refused_not_opened() {
     let fifo = dir.join("pipe.desc");
     let _ = std::fs::remove_file(&fifo);
     let made = std::process::Command::new("mkfifo").arg(&fifo).status();
-    if made.is_ok_and(|s| s.success()) {
-        let path = fifo.to_str().unwrap().to_owned();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(DescriptorSet::read_file("pipe", &path));
-        });
-        let got = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("read_file blocked on a FIFO");
-        assert_eq!(
-            got.unwrap_err().error_class().name(),
-            "CANNOT_PARSE_PROTOBUF_DESCRIPTOR"
-        );
-    }
+    assert!(
+        made.as_ref().is_ok_and(std::process::ExitStatus::success),
+        "mkfifo failed: {made:?}"
+    );
+    let path = fifo.to_str().unwrap().to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(DescriptorSet::read_file("pipe", &path));
+    });
+    let got = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("read_file blocked on a FIFO");
+    assert_eq!(
+        got.unwrap_err().error_class().name(),
+        "CANNOT_PARSE_PROTOBUF_DESCRIPTOR"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

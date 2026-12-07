@@ -915,6 +915,38 @@ fn nested_values_in_scalar_columns_are_malformed() {
 }
 
 #[test]
+fn a_map_with_a_struct_array_or_map_key_is_refused_at_planning() {
+    // Spark writes such a key as its internal `toString` (`{"[1]":..}`), which is not written
+    // here; a refusal beats property names that differ from Spark's.
+    use arrow_schema::Fields;
+    let o = options(&serde_json::json!({}));
+    let int = || Field::new("a", DataType::Int32, true);
+    let keys = [
+        DataType::Struct(Fields::from(vec![int()])),
+        DataType::List(Arc::new(int())),
+    ];
+    for key in keys {
+        let entry = Field::new(
+            "entries",
+            DataType::Struct(Fields::from(vec![
+                Field::new("key", key, false),
+                Field::new("value", DataType::Int32, true),
+            ])),
+            false,
+        );
+        let schema = Schema::new(vec![Field::new(
+            "m",
+            DataType::Map(Arc::new(entry), false),
+            true,
+        )]);
+        let err = JsonFormat
+            .check_write(&Arc::new(schema), &o)
+            .expect_err("a nested key is refused");
+        assert!(format!("{err:?}").contains("JSON"), "{err:?}");
+    }
+}
+
+#[test]
 fn decimal_merges_fall_back_to_double_past_38_digits() {
     let o = options(&serde_json::json!({"prefersDecimal": "true"}));
     let ty = |text: &str| {

@@ -85,9 +85,11 @@ fn check_field(f: &Field) -> FormatResult<()> {
         DataType::Struct(fields) => fields.iter().try_for_each(|c| check_field(c)),
         DataType::Map(entry, _) => match entry.data_type() {
             // A binary key has no text Spark writes (`toString` of a byte array); the text of
-            // a nanosecond timestamp key is not pinned by a Spark run.
+            // a nanosecond timestamp key is not pinned by a Spark run; the key text of an array,
+            // struct or map is Spark's internal `toString` (`[1]`), which is not written here.
             DataType::Struct(kv)
                 if kv.len() == 2
+                    && !is_nested(&kv[0])
                     && !matches!(
                         kv[0].data_type(),
                         DataType::Binary

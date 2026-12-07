@@ -31,6 +31,7 @@
 //! a window (a nested call, or a column a derived table took from an inner `window(..)`), `window_time(..)` over
 //! anything else and the DataFrame form stay unsupported.
 
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -1585,42 +1586,58 @@ fn single_window(
 }
 
 /// The last name part of every column the expressions of `p` (not its
-/// input) mention.
+/// input) mention. Each shared expression node is visited once (expressions are DAGs).
 fn column_names(p: &LogicalPlan) -> Vec<String> {
-    fn visit(e: &Arc<Expr>, out: &mut Vec<String>) {
+    fn visit(e: &Arc<Expr>, seen: &mut HashSet<*const Expr>, out: &mut Vec<String>) {
+        if !seen.insert(Arc::as_ptr(e)) {
+            return;
+        }
         if let ExprNode::Column(c) = &e.node
             && let Some(last) = c.name.last()
         {
             out.push(last.clone());
         }
-        e.for_each_child(&mut |c| visit(c, out));
+        e.for_each_child(&mut |c| visit(c, seen, out));
     }
     let mut out = Vec::new();
-    p.for_each_expr(&mut |e| visit(e, &mut out));
+    let mut seen = HashSet::new();
+    p.for_each_expr(&mut |e| visit(e, &mut seen, &mut out));
     out
 }
 
 /// Every column name the plan below an aggregate spells out: the names of a
 /// derived table (`t(a, b)`), the aliases and the columns its expressions read.
-/// A catalog table's own columns are not known before binding.
+/// A catalog table's own columns are not known before binding. Each shared plan
+/// and expression node is visited once (`df.union(&df)` repeated shares its inputs).
 fn input_names(p: &Arc<LogicalPlan>) -> Vec<String> {
-    fn visit(e: &Arc<Expr>, out: &mut Vec<String>) {
+    fn visit(e: &Arc<Expr>, seen: &mut HashSet<*const Expr>, out: &mut Vec<String>) {
+        if !seen.insert(Arc::as_ptr(e)) {
+            return;
+        }
         match &e.node {
             ExprNode::Column(c) => out.extend(c.name.last().cloned()),
             ExprNode::Alias { name, .. } => out.push(name.clone()),
             _ => {}
         }
-        e.for_each_child(&mut |c| visit(c, out));
+        e.for_each_child(&mut |c| visit(c, seen, out));
     }
-    fn walk(p: &Arc<LogicalPlan>, out: &mut Vec<String>) {
+    fn walk(
+        p: &Arc<LogicalPlan>,
+        plans: &mut HashSet<*const LogicalPlan>,
+        exprs: &mut HashSet<*const Expr>,
+        out: &mut Vec<String>,
+    ) {
+        if !plans.insert(Arc::as_ptr(p)) {
+            return;
+        }
         if let PlanNode::SubqueryAlias { columns, .. } = &p.node {
             out.extend(columns.iter().cloned());
         }
-        p.for_each_expr(&mut |e| visit(e, out));
-        p.for_each_child(&mut |c| walk(c, out));
+        p.for_each_expr(&mut |e| visit(e, exprs, out));
+        p.for_each_child(&mut |c| walk(c, plans, exprs, out));
     }
     let mut out = Vec::new();
-    walk(p, &mut out);
+    walk(p, &mut HashSet::new(), &mut HashSet::new(), &mut out);
     out
 }
 
@@ -1886,4 +1903,25 @@ fn session_input(
         vec![alias(range, SESSION, origin), star(origin)],
         origin,
     ))
+}
+
+#[cfg(test)]
+mod shared_walk_tests {
+    use super::*;
+
+    /// `df = df.union(&df)` repeated shares each child: the walks over the input visit each
+    /// distinct node once, so forty levels cost forty visits, not 2^40 (this test would not end).
+    #[test]
+    fn the_helper_name_walks_visit_a_shared_plan_once() {
+        let mut p = Arc::new(LogicalPlan::table(["t"]));
+        for _ in 0..40 {
+            p = Arc::new(LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::clone(&p), Arc::clone(&p)],
+                by_name: false,
+                allow_missing_columns: false,
+            }));
+        }
+        assert!(input_names(&p).is_empty());
+        assert!(column_names(&p).is_empty());
+    }
 }

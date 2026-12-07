@@ -48,6 +48,36 @@ pub(super) fn result_too_large(name: &str, args: &[ArrayRef]) -> bool {
     bytes.is_some_and(|b| b > FOLD_MAX_BYTES)
 }
 
+/// `length(repeat(s, n))` of constants, from the lengths alone, so no oversized string is built
+/// (CR-5 review: `round`'s scale and `LIMIT` need the value). `None` when an argument is not a
+/// one-row string and integer, or the length does not fit an `INT` (the call is left to the executor).
+pub(super) fn repeated_length(args: &[ArrayRef]) -> Option<ArrayRef> {
+    use arrow_array::Int32Array;
+    use arrow_array::types::{Int8Type, Int16Type, Int32Type, Int64Type};
+    let [s, n] = args else { return None };
+    if s.len() != 1 || n.len() != 1 {
+        return None;
+    }
+    if s.is_null(0) || n.is_null(0) {
+        return Some(std::sync::Arc::new(Int32Array::from(vec![None])));
+    }
+    let chars = match s.data_type() {
+        ArrowType::Utf8 => s.as_string::<i32>().value(0).chars().count(),
+        ArrowType::LargeUtf8 => s.as_string::<i64>().value(0).chars().count(),
+        ArrowType::Utf8View => s.as_string_view().value(0).chars().count(),
+        _ => return None,
+    };
+    let times = match n.data_type() {
+        ArrowType::Int8 => i128::from(n.as_primitive::<Int8Type>().value(0)),
+        ArrowType::Int16 => i128::from(n.as_primitive::<Int16Type>().value(0)),
+        ArrowType::Int32 => i128::from(n.as_primitive::<Int32Type>().value(0)),
+        ArrowType::Int64 => i128::from(n.as_primitive::<Int64Type>().value(0)),
+        _ => return None,
+    };
+    let total = i32::try_from(i128::try_from(chars).ok()?.checked_mul(times.max(0))?).ok()?;
+    Some(std::sync::Arc::new(Int32Array::from(vec![Some(total)])))
+}
+
 /// `Some` when the call may fold; `None` when its result is too large.
 pub(super) fn within_limit(name: &str, args: &[ArrayRef]) -> Option<()> {
     (!result_too_large(name, args)).then_some(())
@@ -74,5 +104,29 @@ mod tests {
         assert!(!result_too_large("repeat", &[text("x"), int(1000)]));
         assert!(!result_too_large("repeat", &[text("x"), int(-5)]));
         assert!(!result_too_large("upper", &[text("x")]));
+    }
+
+    #[test]
+    fn the_length_of_a_repeat_comes_from_the_lengths() {
+        let text = |v: Option<&str>| -> ArrayRef { Arc::new(StringArray::from(vec![v])) };
+        let int = |v: i32| -> ArrayRef { Arc::new(arrow_array::Int32Array::from(vec![v])) };
+        let value = |a: Option<ArrayRef>| {
+            a.map(|a| {
+                let a = a.as_primitive::<arrow_array::types::Int32Type>();
+                (!a.is_null(0)).then(|| a.value(0))
+            })
+        };
+        // Characters, not bytes; a count of zero or below is empty.
+        assert_eq!(
+            value(repeated_length(&[text(Some("é")), int(1_048_577)])),
+            Some(Some(1_048_577))
+        );
+        assert_eq!(
+            value(repeated_length(&[text(Some("x")), int(-3)])),
+            Some(Some(0))
+        );
+        assert_eq!(value(repeated_length(&[text(None), int(2)])), Some(None));
+        // Past `INT`, the call is left alone.
+        assert!(repeated_length(&[text(Some("xx")), int(i32::MAX)]).is_none());
     }
 }

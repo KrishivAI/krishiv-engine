@@ -81,3 +81,48 @@ fn the_shared_plans_explain_count_applies_before_it_is_built() {
     bytes.extend(inner);
     assert_limit_cheaply(&bytes);
 }
+
+fn limited(max_nodes: usize) -> krishiv_plan_codec::Limits {
+    krishiv_plan_codec::Limits {
+        max_nodes,
+        ..krishiv_plan_codec::Limits::default()
+    }
+}
+
+#[test]
+fn the_node_count_is_refused_before_the_rest_is_parsed() {
+    // Three empty nodes with `max_nodes = 2`, then a truncated varint: only a count taken before
+    // the parse returns the count error rather than a corrupt-message one.
+    let bytes = [
+        0x08, 0x05, 0x10, 0x02, 0x1a, 0x00, 0x1a, 0x00, 0x1a, 0x00, 0x80,
+    ];
+    let got = krishiv_plan_codec::decode_with(
+        &bytes,
+        &limited(2),
+        &krishiv_plan_codec::ReaderFeatures::default(),
+    );
+    match got {
+        Err(krishiv_plan_codec::CodecError::Limit(m)) => assert_eq!(m, "3 nodes (at most 2)"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn the_shared_explain_count_is_refused_before_the_rest_is_parsed() {
+    // A `SharedPlan` (field 13) with three empty `explain` entries and `max_nodes = 2`, then a
+    // truncated varint after it.
+    let bytes = [
+        0x08, 0x05, 0x10, 0x02, 0x6a, 0x06, 0x1a, 0x00, 0x1a, 0x00, 0x1a, 0x00, 0x80,
+    ];
+    let got = krishiv_plan_codec::decode_with(
+        &bytes,
+        &limited(2),
+        &krishiv_plan_codec::ReaderFeatures::default(),
+    );
+    match got {
+        Err(krishiv_plan_codec::CodecError::Limit(m)) => {
+            assert_eq!(m, "3 explain nodes (at most 2)");
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}

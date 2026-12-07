@@ -430,6 +430,30 @@ impl Session {
                 Some(krishiv_exec::physical::BucketWrite { column, sort_by })
             }
         };
+        // The format's own refusal of the columns it stores (an array in a CSV file, a bad codec),
+        // before `DirectoryWrite::begin` deletes what an overwrite replaces.
+        {
+            let layout: Vec<usize> = partitions
+                .iter()
+                .map(|(i, _)| *i)
+                .chain(bucket_write.as_ref().map(|b| b.column))
+                .collect();
+            let keep: Vec<usize> = (0..schema.fields().len())
+                .filter(|i| !layout.contains(i))
+                .collect();
+            let stored = if keep.len() == schema.fields().len() {
+                Arc::clone(&schema)
+            } else {
+                Arc::new(
+                    schema
+                        .project(&keep)
+                        .map_err(|e| internal(format!("cannot drop the layout columns: {e}")))?,
+                )
+            };
+            format
+                .check_write(&stored, &parsed)
+                .map_err(|e| e.into_error(text))?;
+        }
         let dynamic = replace_under.is_some()
             || !partitions.is_empty()
                 && match overwrite_dynamic {

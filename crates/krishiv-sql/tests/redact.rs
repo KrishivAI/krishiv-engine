@@ -90,8 +90,10 @@ fn query_text_never_holds_the_canary() {
     let appended =
         "SELECT a FROM t WITH ('password' = secret('s', 'k') || 'Canary7f3a9c', 'x' = 'y')";
     let r = redact_sql(appended);
-    assert!(!r.as_str().contains("Canary7f3a9c"), "{}", r.as_str());
-    assert!(r.as_str().contains("'x' = 'y'"), "{}", r.as_str());
+    assert_eq!(
+        r.as_str(),
+        "SELECT a FROM t WITH ('password' = *********(redacted), 'x' = 'y')"
+    );
     let plain = "SELECT 'Canary7f3a9c' AS s FROM t WITH ('path' = 's3a://b/k', n = -1)";
     assert_eq!(redact_sql(plain).as_str(), plain);
     let reset = "RESET spark.hadoop.fs.s3a.secret.key";

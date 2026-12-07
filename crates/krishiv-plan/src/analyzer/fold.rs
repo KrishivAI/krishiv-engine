@@ -615,6 +615,49 @@ fn kids(
         .collect()
 }
 
+/// `length(repeat(s, n))` over constants folds from the two lengths: the repeated string itself
+/// is never built, so the direct-string size limit stays (see `fold_size`).
+fn length_of_repeat(
+    name: &str,
+    f: &ResolvedFunction,
+    conf: Conf,
+    memo: &mut Memo,
+    functions: &dyn FunctionRegistry,
+) -> Option<ArrayRef> {
+    if !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "length" | "char_length" | "character_length"
+    ) {
+        return None;
+    }
+    let [arg] = f.args.as_slice() else {
+        return None;
+    };
+    let ExprNode::Resolved(ResolvedExpr::Function(inner)) = &arg.node else {
+        return None;
+    };
+    let FunctionId::Registry {
+        name: inner_name, ..
+    } = &inner.id
+    else {
+        return None;
+    };
+    if !inner_name.eq_ignore_ascii_case("repeat")
+        || !inner.deterministic
+        || inner.args.len() != 2
+        || inner.distinct
+        || inner.filter.is_some()
+    {
+        return None;
+    }
+    let args: Vec<ArrayRef> = inner
+        .args
+        .iter()
+        .map(|a| fold(a, conf, memo, functions)?.ok())
+        .collect::<Option<_>>()?;
+    super::fold_size::repeated_length(&args)
+}
+
 fn call(
     f: &ResolvedFunction,
     conf: Conf,
@@ -630,6 +673,9 @@ fn call(
             operator(*b, f, kids, conf)
         }
         FunctionId::Registry { name, .. } => {
+            if let Some(folded) = length_of_repeat(name, f, conf, memo, functions) {
+                return Some(Ok(folded));
+            }
             let kids = kids(f, conf, memo, functions)?;
             registry(name, f, kids, conf)
         }
@@ -1233,6 +1279,22 @@ mod tests {
 
     fn op(b: Builtin, args: Vec<Expr>, data_type: DataType) -> Expr {
         call(FunctionId::Builtin(b), args, data_type)
+    }
+
+    #[test]
+    fn the_length_of_an_oversized_repeat_folds_without_building_it() {
+        let repeat = named(
+            "repeat",
+            vec![
+                lit(Literal::String("x".to_owned())),
+                lit(Literal::Integer(1_048_577)),
+            ],
+            DataType::String,
+        );
+        let length = named("length", vec![repeat.clone()], DataType::Integer);
+        assert_eq!(constant(&length, true), Some(Constant::Integral(1_048_577)));
+        // The string itself stays unfolded (its size limit holds).
+        assert_eq!(constant(&repeat, true), None);
     }
 
     fn named(name: &str, args: Vec<Expr>, data_type: DataType) -> Expr {

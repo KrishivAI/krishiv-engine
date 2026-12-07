@@ -289,13 +289,29 @@ fn format_number_pattern_mode() {
 
 #[test]
 fn format_number_pattern_mode_many_rows() {
-    // The pattern column is read once per batch, not once per row (65536 rows). Correctness
-    // only: the test passes without the CR-17 fix too, it has no bound on time.
+    // The pattern column is converted once per batch, not once per row (65536 rows): the
+    // counter would read 65536 if the conversion ran per row.
     let n = 65_536;
     let x = doubles(&vec![Some(66.421); n]);
     let (f, fmt) = with_format("format_number", &x, Some("###.###"));
+    let before = crate::scalar::args::STRINGS_CALLS.with(std::cell::Cell::get);
     let out = f.invoke(&[col(&x), lit(&fmt)], n).unwrap();
+    let calls = crate::scalar::args::STRINGS_CALLS.with(std::cell::Cell::get) - before;
     assert_eq!(text(&out), super::owned(&vec![Some("66.421"); n]));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn format_number_all_null_batch_converts_no_pattern() {
+    // No non-null numeric row, so the pattern column is never converted.
+    let n = 8;
+    let x = doubles(&vec![None; n]);
+    let (f, fmt) = with_format("format_number", &x, Some("###.###"));
+    let before = crate::scalar::args::STRINGS_CALLS.with(std::cell::Cell::get);
+    let out = f.invoke(&[col(&x), lit(&fmt)], n).unwrap();
+    let calls = crate::scalar::args::STRINGS_CALLS.with(std::cell::Cell::get) - before;
+    assert_eq!(text(&out), super::owned(&vec![None; n]));
+    assert_eq!(calls, 0);
 }
 
 fn doubles(v: &[Option<f64>]) -> ArrayRef {
