@@ -119,6 +119,11 @@ pub(super) struct Cx<'s> {
     /// attributes); when nothing further holds it either, the duplicates
     /// stay ambiguous rather than unresolved.
     pub(super) lenient: bool,
+    /// A filter's or sort's first try, before the retry that searches the
+    /// columns a projection below dropped ([`Self::extra`]): a `df["x"]`
+    /// found nowhere is `CANNOT_RESOLVE_DATAFRAME_COLUMN`, which retries,
+    /// even on Spark 3.5 (where the last try's answer is `MISSING_ATTRIBUTES`).
+    pub(super) widens: bool,
     /// Whether names may resolve in enclosing queries.
     pub(super) outer: bool,
     /// Where window expressions may appear.
