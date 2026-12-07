@@ -126,6 +126,149 @@ fn spark_catalog_alias_maps() {
     assert_eq!(unity.catalogs[0].auth.name(), "token");
 }
 
+fn uc(
+    extra: &[(&'static str, &'static str)],
+    uri: &'static str,
+) -> Vec<(&'static str, &'static str)> {
+    let mut v = vec![
+        (
+            "spark.sql.catalog.uc",
+            "io.unitycatalog.spark.UCSingleCatalog",
+        ),
+        ("spark.sql.catalog.uc.uri", uri),
+    ];
+    v.extend_from_slice(extra);
+    v
+}
+
+const UC_URI: &str = "https://uc.example.com";
+
+/// UC's Spark auth options (design `0.4-unity.md` §2, UC-5; `AuthConfigUtils` at UC v0.7.0).
+#[test]
+fn unity_spark_auth_options_map() {
+    // `auth.token` is `token`'s new spelling; `auth.type = static` is the same.
+    for extra in [
+        &[("spark.sql.catalog.uc.auth.token", "env:UC_TOKEN")][..],
+        &[
+            ("spark.sql.catalog.uc.auth.type", "static"),
+            ("spark.sql.catalog.uc.auth.token", "env:UC_TOKEN"),
+        ][..],
+        &[
+            ("spark.sql.catalog.uc.auth.type", "STATIC"),
+            ("spark.sql.catalog.uc.token", "env:UC_TOKEN"),
+        ][..],
+    ] {
+        let d = parse(&uc(extra, UC_URI), DeclMode::Server).unwrap();
+        assert_eq!(d.catalogs[0].kind, CatalogType::Unity);
+        assert_eq!(d.catalogs[0].auth.name(), "token", "{extra:?}");
+    }
+    // `auth.type = oauth` is client-credentials with the `auth.oauth.*` fields.
+    let d = parse(
+        &uc(
+            &[
+                ("spark.sql.catalog.uc.auth.type", "oauth"),
+                (
+                    "spark.sql.catalog.uc.auth.oauth.uri",
+                    "https://idp.example.com/token",
+                ),
+                ("spark.sql.catalog.uc.auth.oauth.clientId", "krishiv"),
+                (
+                    "spark.sql.catalog.uc.auth.oauth.clientSecret",
+                    "env:UC_SECRET",
+                ),
+                ("spark.sql.catalog.uc.auth.oauth.scope", "sql"),
+            ],
+            UC_URI,
+        ),
+        DeclMode::Server,
+    )
+    .unwrap();
+    match &d.catalogs[0].auth {
+        CatalogAuth::ClientCredentials {
+            client_id,
+            token_endpoint,
+            scope,
+            ..
+        } => {
+            assert_eq!(client_id, "krishiv");
+            assert_eq!(token_endpoint, "https://idp.example.com/token");
+            assert_eq!(scope.as_deref(), Some("sql"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn unity_spark_auth_refusals_name_the_key() {
+    // Both token spellings: an error, as UC's `AuthConfigUtils`.
+    let text = err(
+        &uc(
+            &[
+                ("spark.sql.catalog.uc.token", "env:A"),
+                ("spark.sql.catalog.uc.auth.token", "env:B"),
+            ],
+            UC_URI,
+        ),
+        DeclMode::Embedded,
+    );
+    assert!(text.contains("set twice"), "{text}");
+    assert!(
+        text.contains("spark.sql.catalog.uc.auth.token")
+            && text.contains("spark.sql.catalog.uc.token"),
+        "{text}"
+    );
+    let text = err(
+        &uc(&[("spark.sql.catalog.uc.auth.type", "pat")], UC_URI),
+        DeclMode::Embedded,
+    );
+    assert!(
+        text.contains("auth.type") && text.contains("static or oauth"),
+        "{text}"
+    );
+    let text = err(
+        &uc(
+            &[
+                ("spark.sql.catalog.uc.auth.type", "oauth"),
+                ("spark.sql.catalog.uc.token", "env:A"),
+            ],
+            UC_URI,
+        ),
+        DeclMode::Embedded,
+    );
+    assert!(text.contains("takes no token"), "{text}");
+    // An option of the Iceberg class is no Unity option.
+    let text = err(
+        &uc(&[("spark.sql.catalog.uc.credential", "id:secret")], UC_URI),
+        DeclMode::Embedded,
+    );
+    assert!(text.contains("no option `credential`"), "{text}");
+}
+
+#[test]
+fn unity_empty_token_is_no_auth_only_embedded_on_loopback() {
+    for uri in [
+        "http://localhost:8080",
+        "http://127.0.0.1:8080/",
+        "http://[::1]:8080",
+    ] {
+        let d = parse(
+            &uc(&[("spark.sql.catalog.uc.token", "")], uri),
+            DeclMode::Embedded,
+        )
+        .unwrap();
+        assert_eq!(d.catalogs[0].auth.name(), "none", "{uri}");
+    }
+    for (uri, mode) in [
+        ("http://localhost:8080", DeclMode::Server),
+        ("https://uc.example.com", DeclMode::Embedded),
+        ("http://user@localhost:8080", DeclMode::Embedded),
+        ("http://localhost.example.com", DeclMode::Embedded),
+    ] {
+        let text = err(&uc(&[("spark.sql.catalog.uc.auth.token", " ")], uri), mode);
+        assert!(text.contains("empty token"), "{uri} {mode:?}: {text}");
+    }
+}
+
 #[test]
 fn unknown_catalog_class_fails_startup() {
     let text = err(

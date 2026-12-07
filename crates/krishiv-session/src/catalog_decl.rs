@@ -638,6 +638,11 @@ fn map_spark(
         ));
     };
     let mut auth_set = entry.fields.contains_key("auth");
+    let uri = spark
+        .iter()
+        .find(|(f, _)| f == "spark:uri")
+        .map(|(_, (_, v))| v.clone())
+        .or_else(|| entry.fields.get("uri").map(|(_, v)| v.clone()));
     // A field a `krishiv.catalog.` key also sets is one field under two spellings (review 58a2
     // N4); the alias's own options may set one field together (`token` and `rest.auth.type` both
     // set `auth`).
@@ -668,6 +673,10 @@ fn map_spark(
         put("type", &class_key, "unity");
     }
     let mut credential = None;
+    // Unity's `token` / `auth.token` and `auth.type`, resolved after the loop (UC's `AuthConfigUtils`: both token
+    // spellings set is an error).
+    let mut uc_token: Option<(String, String)> = None;
+    let mut uc_auth_type: Option<(String, String)> = None;
     for (field, (key, value)) in &spark {
         let opt = field.trim_start_matches("spark:");
         if opt == "rest.auth.type" {
@@ -685,14 +694,29 @@ fn map_spark(
             }
             (_, "uri") => put("uri", key, value),
             (false, "warehouse") => put("warehouse", key, value),
-            (_, "token") => {
+            (true, "token" | "auth.token") => {
+                if let Some((earlier, _)) = &uc_token {
+                    return Err(invalid(
+                        key,
+                        krishiv_common::secret::REDACTED,
+                        &format!("set twice: also as {earlier}"),
+                    ));
+                }
+                uc_token = Some((key.clone(), value.clone()));
+            }
+            (true, "auth.type") => uc_auth_type = Some((key.clone(), value.clone())),
+            (true, "auth.oauth.clientId") => put("clientId", key, value),
+            (true, "auth.oauth.clientSecret") => put("clientSecret", key, value),
+            (false, "token") => {
                 auth_set = true;
                 put("auth", key, "token");
                 put("token", key, value);
             }
             (false, "credential") => credential = Some((key.clone(), value.clone())),
-            (false, "oauth2-server-uri") => put("tokenEndpoint", key, value),
-            (false, "scope") => put("scope", key, value),
+            (false, "oauth2-server-uri") | (true, "auth.oauth.uri") => {
+                put("tokenEndpoint", key, value);
+            }
+            (false, "scope") | (true, "auth.oauth.scope") => put("scope", key, value),
             (false, "rest.auth.type") => match value.as_str() {
                 "oauth2" => put("auth", key, "client-credentials"),
                 "none" => put("auth", key, "none"),
@@ -733,6 +757,9 @@ fn map_spark(
             }
         }
     }
+    if unity {
+        map_unity_auth(name, uc_token, uc_auth_type, mode, uri.as_deref(), &mut put)?;
+    }
     if let Some((key, value)) = credential {
         // `client_id:client_secret` in one string: a reference in server mode.
         let secret = match SecretRef::parse(&key, &value, mode == DeclMode::Embedded)? {
@@ -771,6 +798,86 @@ fn map_spark(
     }
     entry.fields.retain(|k, _| !k.starts_with("spark:"));
     Ok(())
+}
+
+/// Unity's Spark auth options (design `0.4-unity.md` §2): `auth.type` `static` is `auth = token`, `oauth` is
+/// `auth = client-credentials` (the `auth.oauth.*` options already set its fields); with no `auth.type`, a token
+/// means `static`. An empty token is UC's static auth with no token (a server with authorization off): `auth = none`,
+/// accepted only in embedded mode and for a loopback `uri`.
+fn map_unity_auth(
+    name: &str,
+    token: Option<(String, String)>,
+    auth_type: Option<(String, String)>,
+    mode: DeclMode,
+    uri: Option<&str>,
+    put: &mut impl FnMut(&str, &str, &str),
+) -> Result<(), KrishivError> {
+    let oauth = match &auth_type {
+        None => false,
+        Some((_, t)) if t.eq_ignore_ascii_case("static") => false,
+        Some((_, t)) if t.eq_ignore_ascii_case("oauth") => true,
+        Some((key, t)) => return Err(invalid(key, t, "expected static or oauth")),
+    };
+    match (oauth, token) {
+        (true, Some((key, _))) => Err(invalid(
+            &key,
+            krishiv_common::secret::REDACTED,
+            &format!("catalog `{name}` sets auth.type = oauth, which takes no token"),
+        )),
+        (true, None) => {
+            let (key, _) = auth_type.unwrap_or_default();
+            put("auth", &key, "client-credentials");
+            Ok(())
+        }
+        (false, Some((key, value))) if value.trim().is_empty() => {
+            let loopback = uri.is_some_and(is_loopback_uri);
+            if mode != DeclMode::Embedded || !loopback {
+                return Err(invalid(
+                    &key,
+                    "",
+                    &format!(
+                        "an empty token (no authentication) for catalog `{name}` is accepted only in \
+                         embedded use against a loopback uri"
+                    ),
+                ));
+            }
+            put("auth", &key, "none");
+            Ok(())
+        }
+        (false, Some((key, value))) => {
+            put("auth", &key, "token");
+            put("token", &key, &value);
+            Ok(())
+        }
+        (false, None) => match auth_type {
+            Some((key, _)) => {
+                put("auth", &key, "token");
+                Ok(())
+            }
+            None => Ok(()),
+        },
+    }
+}
+
+/// Whether `uri` is `http(s)://` to `localhost` or a loopback address, with no credentials.
+fn is_loopback_uri(uri: &str) -> bool {
+    let uri = uri.trim();
+    let Some(rest) = strip_prefix_ci(uri, "http://").or_else(|| strip_prefix_ci(uri, "https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|a| a.is_loopback())
 }
 
 fn decl(
