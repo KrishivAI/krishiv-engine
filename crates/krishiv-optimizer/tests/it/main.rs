@@ -15,6 +15,7 @@ mod derived_keys;
 mod eager_correlated;
 mod eager_null_filter;
 mod group_code;
+mod ivm_classify;
 mod join_cost;
 mod join_enumerator;
 mod join_order;

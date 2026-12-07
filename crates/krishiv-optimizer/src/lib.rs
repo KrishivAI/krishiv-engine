@@ -78,6 +78,7 @@ mod fold;
 mod group_code;
 mod group_limit;
 mod inline_cte;
+pub mod ivm;
 mod join_order;
 mod late_payload;
 mod limit;
