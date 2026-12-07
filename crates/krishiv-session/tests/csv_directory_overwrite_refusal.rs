@@ -31,7 +31,7 @@ fn a_refused_csv_schema_leaves_an_existing_target_file() -> Result<(), Box<dyn s
 #[test]
 fn a_refused_calendar_interval_column_leaves_an_existing_target_file()
 -> Result<(), Box<dyn std::error::Error>> {
-    // The calendar-interval refusal depends on the column's type tag, which the check must see.
+    // A calendar-interval column is refused by the JSON writer; the existing target survives.
     let dir = tempfile::tempdir()?;
     let target = dir.path().join("out");
     std::fs::write(&target, "keep me")?;

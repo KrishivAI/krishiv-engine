@@ -968,6 +968,8 @@ fn a_map_with_a_struct_array_or_map_key_is_refused_at_planning() {
         ),
         // Spark writes a year-month interval key as its month count, not its text.
         DataType::Interval(arrow_schema::IntervalUnit::YearMonth),
+        // The same for a day-time interval key (a microsecond count in Spark).
+        DataType::Duration(TimeUnit::Microsecond),
     ];
     for key in keys {
         let entry = Field::new(
