@@ -611,3 +611,62 @@ fn a_window_in_a_pivot_is_no_aggregate_and_window_time_takes_one_argument() {
     );
     assert_eq!(class(&run(wrong)), "WRONG_NUM_ARGS.WITHOUT_SUGGESTION");
 }
+
+#[test]
+fn window_time_reads_a_renamed_window_column() {
+    // `SELECT window_time(w2) FROM (SELECT w AS w2 FROM (SELECT window(ts, ..) AS w FROM t GROUP BY ..))`.
+    let renamed = |time: &str| {
+        let by = window("ts", &["5 minutes"]);
+        run(LogicalPlan::table(["t"])
+            .aggregate(
+                vec![by.clone()],
+                vec![by.alias("w"), count_star().alias("cnt")],
+            )
+            .project(vec![c("w").alias("w2")])
+            .project(vec![f("window_time", vec![c(time)])]))
+    };
+    let r = renamed("w2");
+    assert_eq!(class(&r), "OK", "{:?}", r.as_ref().err().map(|e| &e.error));
+    assert_eq!(types(&r), vec![DataType::Timestamp]);
+    // Grouped by the window alone, its time is neither a key nor an aggregate; grouped by the time, it is one.
+    let source =
+        || LogicalPlan::table(["t"]).project(vec![window("ts", &["5 minutes"]).alias("w")]);
+    let by_window = source().aggregate(
+        vec![c("w")],
+        vec![f("window_time", vec![c("w")]), count_star()],
+    );
+    assert_eq!(class(&run(by_window)), "MISSING_AGGREGATION");
+    let time = || f("window_time", vec![c("w")]);
+    let by_time = run(source().aggregate(vec![time()], vec![time(), count_star()]));
+    assert_eq!(
+        class(&by_time),
+        "OK",
+        "{:?}",
+        by_time.as_ref().err().map(|e| &e.error)
+    );
+    // Inside an aggregate the column is named after Spark's function.
+    let max = run(source().aggregate(vec![], vec![f("max", vec![time()])]));
+    assert_eq!(
+        max.map(|p| p.output[0].name.clone()).ok(),
+        Some("max(window_time(w))".to_owned())
+    );
+    // A struct of the same shape that no window made is still refused under another name.
+    let made = LogicalPlan::table(["t"])
+        .project(vec![
+            f("named_struct", vec![s("start"), c("ts"), s("end"), c("ts")]).alias("w"),
+        ])
+        .project(vec![f("window_time", vec![c("w")])]);
+    assert_eq!(class(&run(made)), "_LEGACY_ERROR_TEMP_3101");
+}
+
+#[test]
+fn sequence_takes_a_timestamp_and_a_timestamp_ntz_bound() {
+    for (from, to) in [("n", "ts"), ("ts", "n")] {
+        let r = run(LogicalPlan::table(["t"]).project(vec![f("sequence", vec![c(from), c(to)])]));
+        assert_eq!(class(&r), "OK", "{:?}", r.as_ref().err().map(|e| &e.error));
+        let DataType::Array(array) = &types(&r)[0] else {
+            panic!("not an array: {:?}", types(&r));
+        };
+        assert_eq!(*array.element_type(), DataType::Timestamp);
+    }
+}

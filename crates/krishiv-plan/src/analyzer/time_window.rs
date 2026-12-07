@@ -420,25 +420,14 @@ fn rename_window_time(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisE
     if !any {
         return Ok(p);
     }
-    let named = matches!(
-        p.node,
-        PlanNode::Project { .. } | PlanNode::Aggregate { .. }
-    );
-    p.map_expressions(|e| {
-        let item = if named && call_of(&e, WINDOW_TIME).is_some() {
-            let text = match call_of(&e, WINDOW_TIME).and_then(|f| f.args.first()) {
-                Some(a) => match &a.node {
-                    ExprNode::Column(c) => Some(c.name.join(".")),
-                    _ => None,
-                },
-                None => None,
-            };
-            text.map(|t| format!("{WINDOW_TIME}({t})"))
-        } else {
-            None
-        };
-        let origin = e.origin;
-        let renamed = e.transform_up(&mut |x| match &x.node {
+    // Only the select items take a name: a grouping expression with one would no longer be the item's.
+    let items: Vec<Option<String>> = match &p.node {
+        PlanNode::Project { exprs, .. } => exprs.iter().map(window_time_name).collect(),
+        PlanNode::Aggregate { aggregates, .. } => aggregates.iter().map(window_time_name).collect(),
+        _ => Vec::new(),
+    };
+    let renamed = p.map_expressions(|e| {
+        e.transform_up(&mut |x| match &x.node {
             ExprNode::Function(f)
                 if f.qualifier.is_empty() && f.name.eq_ignore_ascii_case(WINDOW_TIME) =>
             {
@@ -449,12 +438,46 @@ fn rename_window_time(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisE
                 ))
             }
             _ => Ok(x),
-        })?;
-        Ok(match item {
-            Some(name) => alias(Arc::unwrap_or_clone(renamed), &name, origin),
-            None => renamed,
         })
-    })
+    })?;
+    if items.iter().all(Option::is_none) {
+        return Ok(renamed);
+    }
+    let name = |exprs: &[Arc<Expr>]| -> Vec<Arc<Expr>> {
+        exprs
+            .iter()
+            .zip(&items)
+            .map(|(e, n)| match n {
+                Some(n) => alias(Expr::clone(e), n, e.origin),
+                None => Arc::clone(e),
+            })
+            .collect()
+    };
+    let node = match &renamed.node {
+        PlanNode::Project { input, exprs } => PlanNode::Project {
+            input: Arc::clone(input),
+            exprs: name(exprs),
+        },
+        PlanNode::Aggregate {
+            input,
+            grouping,
+            aggregates,
+        } => PlanNode::Aggregate {
+            input: Arc::clone(input),
+            grouping: grouping.clone(),
+            aggregates: name(aggregates),
+        },
+        _ => return Ok(renamed),
+    };
+    Ok(Arc::new(LogicalPlan::new(node).with_origin(renamed.origin)))
+}
+
+/// The name Spark gives a select item that is `window_time(column)`.
+fn window_time_name(e: &Arc<Expr>) -> Option<String> {
+    match &call_of(e, WINDOW_TIME)?.args.first()?.node {
+        ExprNode::Column(c) => Some(format!("{WINDOW_TIME}({})", c.name.join("."))),
+        _ => None,
+    }
 }
 
 fn has_window_time(e: &Arc<Expr>, seen: &mut Seen) -> bool {
