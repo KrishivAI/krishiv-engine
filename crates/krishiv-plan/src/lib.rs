@@ -141,6 +141,7 @@ mod display;
 mod encode;
 mod expr;
 pub mod function;
+pub mod ivm;
 mod literal;
 mod local;
 mod origin;

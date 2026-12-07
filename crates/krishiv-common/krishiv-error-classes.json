@@ -368,6 +368,18 @@
     ],
     "sqlState" : "42501"
   },
+  "KRISHIV_MV_INCREMENTAL_REFRESH_FAILED" : {
+    "message" : [
+      "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but this refresh cannot run incrementally: <reason>. Run REFRESH MATERIALIZED VIEW <mvName> FULL to recompute it."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MV_NOT_INCREMENTALIZABLE" : {
+    "message" : [
+      "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
     "message" : [
       "The embedded engine could not be loaded: <reason>."
