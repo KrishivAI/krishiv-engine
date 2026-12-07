@@ -487,3 +487,26 @@ fn a_state_batch_is_cut_by_its_bound_bytes() {
     let count = Accumulator::new(&count, false).unwrap();
     assert_eq!(state_prefix(&[count], &ids, &mut 0, 0), 4);
 }
+
+/// A sliced list reads its own offsets: the rows before the slice are not hashed, and a NULL element is 0.
+#[test]
+fn a_sliced_array_column_hashes_only_its_own_elements() {
+    let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>(vec![
+        Some(vec![Some(9), Some(9), Some(9)]),
+        Some(vec![Some(1), None]),
+        Some(vec![Some(2)]),
+    ]));
+    let mut acc = ThetaSketchAcc::new(ThetaSketchOp::Sketch(12)).unwrap();
+    acc.resize(1);
+    acc.update(&[0; 2], &list.slice(1, 2), |_| true).unwrap();
+
+    let mut expected = theta::new_sketch(12, "theta_sketch_agg").unwrap();
+    theta::update_bytes(&mut expected, &[1, 0, 0, 0, 0, 0, 0, 0]);
+    theta::update_bytes(&mut expected, &[2, 0, 0, 0]);
+    let out = acc.evaluate(&[0]).unwrap();
+    let out = out.as_any().downcast_ref::<BinaryViewArray>().unwrap();
+    assert_eq!(
+        out.value(0),
+        theta::to_bytes(&theta::compact(&mut expected))
+    );
+}

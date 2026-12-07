@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, BinaryArray, BinaryViewArray, Float64Array, Int32Array, Int64Array};
+use arrow_array::{
+    Array, ArrayRef, BinaryArray, BinaryViewArray, Float64Array, Int32Array, Int64Array,
+};
 use krishiv_functions::sketch::tuple::{self, Mode};
 
 use super::*;
@@ -225,4 +227,40 @@ fn spare_vector_capacity_is_not_charged_as_growth() {
     };
     // Room in both vectors: only the new group's own table is charged. A vector at capacity regrows.
     assert!(grow(false) > grow(true));
+}
+
+/// Array keys hash their elements' little-endian words, from a sliced column's own offsets; a NULL element is 0 and
+/// a NULL or empty array adds nothing.
+#[test]
+fn array_keys_hash_their_words_from_a_sliced_column() {
+    use arrow_array::ListArray;
+    use arrow_array::types::{Int32Type, Int64Type};
+
+    let ints: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>(vec![
+        Some(vec![Some(9), Some(9)]),
+        Some(vec![Some(1), None]),
+        Some(vec![]),
+        None,
+    ]));
+    let longs: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
+        Some(vec![Some(9)]),
+        Some(vec![Some(2)]),
+        Some(vec![]),
+        None,
+    ]));
+    for (list, key) in [
+        (ints, vec![1, 0, 0, 0, 0, 0, 0, 0]),
+        (longs, vec![2, 0, 0, 0, 0, 0, 0, 0]),
+    ] {
+        // The estimate and the summary total of the one key, however often the aggregate saw rows.
+        let mut acc = sketch_acc(12);
+        let list = list.slice(1, 3);
+        acc.update(&[0; 3], &[&list, &doubles(&[1.5; 3])], |i| list.is_valid(i))
+            .unwrap();
+        let mut expected = tuple::new_sketch::<f64>(12, Mode::Sum, "t").unwrap();
+        tuple::update_bytes(&mut expected, &key, 1.5);
+        let out = acc.evaluate(&[0]).unwrap();
+        let out = out.as_any().downcast_ref::<BinaryViewArray>().unwrap();
+        assert_eq!(out.value(0), tuple::to_bytes(&tuple::compact(&expected)));
+    }
 }

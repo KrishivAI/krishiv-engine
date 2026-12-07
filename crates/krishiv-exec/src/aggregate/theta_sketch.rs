@@ -566,19 +566,38 @@ impl ThetaSketchAcc {
         } else if let Some(a) = any.downcast_ref::<BinaryViewArray>() {
             each!(a, |s: &mut ThetaSketch, v: &[u8]| theta::update_bytes(s, v));
         } else if let Some(a) = any.downcast_ref::<ListArray>() {
+            // The child is borrowed once: `a.value(i)` would slice it into a new `Arc` per row.
+            let offsets = a.value_offsets();
+            let child = a.values().as_any();
+            let ints = child.downcast_ref::<Int32Array>();
+            let longs = child.downcast_ref::<Int64Array>();
             for (i, &g) in groups.iter().enumerate() {
                 if !valid(i) || a.is_null(i) {
                     continue;
                 }
-                let items = a.value(i);
-                if let Some(v) = items.as_any().downcast_ref::<Int32Array>() {
+                let (lo, hi) = match offsets.get(i..i + 2) {
+                    Some([lo, hi]) => (
+                        usize::try_from(*lo).unwrap_or(0),
+                        usize::try_from(*hi).unwrap_or(0),
+                    ),
+                    _ => return Err(internal("a list key past its offsets".to_owned())),
+                };
+                if let Some(w) = ints {
                     // A NULL element reads as 0, as `ArrayData.toIntArray` does.
                     self.apply(g as usize, |s| {
-                        theta::update_int_words(s, v.len(), v.iter().map(|x| x.unwrap_or(0)));
+                        theta::update_int_words(
+                            s,
+                            hi - lo,
+                            (lo..hi).map(|j| if w.is_valid(j) { w.value(j) } else { 0 }),
+                        );
                     })?;
-                } else if let Some(v) = items.as_any().downcast_ref::<Int64Array>() {
+                } else if let Some(w) = longs {
                     self.apply(g as usize, |s| {
-                        theta::update_long_words(s, v.len(), v.iter().map(|x| x.unwrap_or(0)));
+                        theta::update_long_words(
+                            s,
+                            hi - lo,
+                            (lo..hi).map(|j| if w.is_valid(j) { w.value(j) } else { 0 }),
+                        );
                     })?;
                 } else {
                     return Err(internal(format!(
