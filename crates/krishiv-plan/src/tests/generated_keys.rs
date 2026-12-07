@@ -10,9 +10,10 @@ use crate::cache::{
     normalized_plan_hash, normalized_subtree_hash, semantic_plan_hash, unversioned_subtree_hash,
 };
 
-/// The same byte streams the inventory test uses: together they generate every node kind.
+/// The distinct byte streams of the inventory test's seeds: together they generate every node kind. The bytes
+/// are taken mod 251 (a prime), so seed `n + 251` repeats seed `n`.
 fn seeds() -> impl Iterator<Item = Vec<u8>> {
-    (0..4000_u32).map(|seed| {
+    (0..251_u32).map(|seed| {
         (0..400_u32)
             .map(|j| u8::try_from((seed * 7919 + j * 104_729 + j * j) % 251).unwrap())
             .collect()
