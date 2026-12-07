@@ -98,7 +98,8 @@ fn lower(sql: &str) -> Plan {
     try_lower(sql).unwrap_or_else(|e| panic!("{sql}: {e}"))
 }
 
-/// The unresolved plan's hashes, encoding and display are functions of the plan (raw loop ids aside, #1193).
+/// The unresolved plan's hashes, encoding and display are functions of the plan (the display shows a recursive
+/// loop's raw id, taken from a process-wide counter).
 fn check_unresolved(sql: &str) -> u128 {
     let (one, two) = (lower(sql), lower(sql));
     let h = normalized_plan_hash(&one);
@@ -110,8 +111,8 @@ fn check_unresolved(sql: &str) -> u128 {
         "{sql}"
     );
     assert!(!one.to_string().is_empty(), "{sql}");
+    assert_eq!(one.canonical_encoding(), two.canonical_encoding(), "{sql}");
     if !sql.contains("RECURSIVE") {
-        assert_eq!(one.canonical_encoding(), two.canonical_encoding(), "{sql}");
         assert_eq!(one.to_string(), two.to_string(), "{sql}");
     }
     h
@@ -1387,7 +1388,7 @@ fn every_statement_hashes_encodes_and_displays_deterministically() {
 /// `sql` analyzes, and twice gives the same hashes, cache key, encoding, display and lineage.
 fn check_analyzed(sql: &str, semantic_of: &mut HashMap<u128, u128>) {
     check_unresolved(sql);
-    // A recursive CTE's loop ids come from a process-wide counter and the encoding keeps them raw (#1193).
+    // A recursive CTE's loop ids come from a process-wide counter; the display shows them raw.
     let looped = sql.contains("RECURSIVE");
 
     // Analyzed plans: the same, and the cache key agrees with the plan hash.
@@ -1407,15 +1408,12 @@ fn check_analyzed(sql: &str, semantic_of: &mut HashMap<u128, u128>) {
             .map(|(_, h)| h)
             .collect::<Vec<_>>()
     };
-    if looped {
-        // #1193: drop this branch when the encoding renumbers loop ids.
-        assert!(!a.plan.structurally_eq(&b.plan), "{sql}: #1193 is fixed");
-    } else {
-        assert!(a.plan.structurally_eq_modulo_attr_ids(&b.plan), "{sql}");
-        assert_eq!(a.plan.structural_hash(), b.plan.structural_hash(), "{sql}");
-        assert!(a.plan.structurally_eq(&b.plan), "{sql}");
+    assert!(a.plan.structurally_eq_modulo_attr_ids(&b.plan), "{sql}");
+    assert_eq!(a.plan.structural_hash(), b.plan.structural_hash(), "{sql}");
+    assert!(a.plan.structurally_eq(&b.plan), "{sql}");
+    assert_eq!(subtrees(&a.plan), subtrees(&b.plan), "{sql}");
+    if !looped {
         assert_eq!(a.plan.to_string(), b.plan.to_string(), "{sql}");
-        assert_eq!(subtrees(&a.plan), subtrees(&b.plan), "{sql}");
     }
     assert_eq!(subtrees(&a.plan).len(), subtrees(&b.plan).len(), "{sql}");
     // Lineage succeeds, the same way twice.

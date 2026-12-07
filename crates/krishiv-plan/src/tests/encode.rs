@@ -433,7 +433,7 @@ fn keys_are_stable() {
         .project(vec![Expr::column(["a"]).alias("b")]);
     let (hash, encoding) = key(plan);
     assert_eq!(encoding.len(), 512, "{encoding:?}");
-    assert_eq!(hash.to_string(), "787114b0b370e87a6234aa9fb435ccf9");
+    assert_eq!(hash.to_string(), "ddb1b5cc05ce6adb7760cde61621f8de");
     // Options other than inline secrets, whose keys are per process.
     let options = [
         ("header", OptionValue::Plain("true".to_owned())),
@@ -445,7 +445,7 @@ fn keys_are_stable() {
     }));
     let (hash, encoding) = key(read);
     assert_eq!(encoding.len(), 124, "{encoding:?}");
-    assert_eq!(hash.to_string(), "3602eb6e79c0cf7207018b27ed735650");
+    assert_eq!(hash.to_string(), "3649816f9e818190e20b2799e8b08a9d");
 }
 
 /// A plan whose subtrees are shared (`p = p.join(p)` 30 times) is keyed in
