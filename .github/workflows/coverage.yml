@@ -75,9 +75,23 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
             /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" \
             /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
-            /opt/microsoft /opt/az /usr/lib/google-cloud-sdk /usr/lib/mono /usr/local/julia* /usr/local/graalvm
+            /opt/microsoft /opt/az /usr/lib/google-cloud-sdk /usr/lib/mono /usr/local/julia* /usr/local/graalvm \
+            /opt/hostedtoolcache/Java_* /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy
           if command -v docker > /dev/null; then sudo docker image prune --all --force > /dev/null || true; fi
-          df -h /
+          # 2026-12-06/07 (#1135 job 146281069720, #1170 job 146271822930): a wide PR's whole-workspace run
+          # filled / again (100%, ENOSPC in a test's build and in the runner's own log). As coverage-main.yml
+          # does since #1189: drop the swap file and SDKs no step uses, and put the instrumented build on /mnt
+          # when that is its own, roomier filesystem (xtask reads CARGO_LLVM_COV_TARGET_DIR).
+          sudo swapoff -a || true
+          sudo rm -rf /mnt/swapfile /swapfile /opt/hostedtoolcache/node /usr/local/lib/node_modules /opt/google \
+            /usr/lib/firefox /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/miniconda /opt/pipx \
+            /usr/local/share/vcpkg /usr/local/lib/heroku
+          df -h / /mnt 2> /dev/null || df -h /
+          if [ -d /mnt ] && [ "$(stat -c %d /mnt)" != "$(stat -c %d /)" ] \
+            && [ "$(df --output=avail /mnt | tail -1)" -gt "$(df --output=avail / | tail -1)" ]; then
+            sudo mkdir -p /mnt/llvm-cov-target && sudo chown "$(id -u):$(id -g)" /mnt/llvm-cov-target
+            echo "CARGO_LLVM_COV_TARGET_DIR=/mnt/llvm-cov-target" >> "$GITHUB_ENV"
+          fi
       # Check out the PR head, not the merge commit: the diff's line numbers
       # (base...head) must match the tree that produces the LCOV report.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -208,9 +222,10 @@ jobs:
         if: always() && steps.scope.outputs.rust == 'true'
         run: |
           df -h /
-          du -sh target/llvm-cov-target 2> /dev/null || true
-          du -sh target/llvm-cov-target/debug/deps 2> /dev/null || true
-          find target/llvm-cov-target -maxdepth 1 -name '*.profraw' -printf '%s\n' 2> /dev/null \
+          b="${CARGO_LLVM_COV_TARGET_DIR:-target/llvm-cov-target}"
+          df -h "$b" 2> /dev/null || true
+          du -sh "$b" "$b/debug/deps" 2> /dev/null || true
+          find "$b" -maxdepth 1 -name '*.profraw' -printf '%s\n' 2> /dev/null \
             | awk '{ n++; s += $1 } END { printf "profraw: %d files, %.1f GB\n", n, s / 1e9 }'
       - name: Upload to Codecov (informational)
         # Only a whole-workspace run uploads: a partial run would replace the carried-forward flag.
@@ -226,6 +241,7 @@ jobs:
       - name: Free coverage artifacts
         if: always() && steps.scope.outputs.rust == 'true'
         run: |
-          find target/llvm-cov-target -maxdepth 1 -name '*.profraw' -delete 2> /dev/null || true
-          rm -rf target/llvm-cov-target
+          b="${CARGO_LLVM_COV_TARGET_DIR:-target/llvm-cov-target}"
+          find "$b" -maxdepth 1 -name '*.profraw' -delete 2> /dev/null || true
+          rm -rf "$b"
           df -h /

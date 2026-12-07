@@ -14,9 +14,12 @@ transcribed from docs or memory:
 
 Output: `crates/krishiv-functions/vendored/spark-functions.tsv` (sorted; one row per name).
 
+A name's `since` is the oldest release line whose committed function matrix (`SINCE_MATRICES`, each line's newest
+supported patch) lists it. `--since-only` re-derives just that column of the committed catalog, without Docker.
+
 Usage (from the repo root; needs the images below and Docker):
 
-    python3 tests/scripts/gen_function_registry.py
+    python3 tests/scripts/gen_function_registry.py [--since-only]
 """
 
 from __future__ import annotations
@@ -104,14 +107,71 @@ def matrix_cases() -> str:
 
 
 # Rows of Spark 4.3 functions no probed image has yet (the images end at 4.2): kept verbatim on every run, so a
-# regeneration does not drop them. Remove an entry when an image of 4.3 is probed and lists the function.
+# regeneration does not drop them. Their traits and arity come from a real Spark 4.3.0 run (`localtime`: Spark 4.3.0
+# `typeof(localtime())` is `time(6)`, `localtime(1, 2)` is WRONG_NUM_ARGS "requires [0, 1] parameters"). Remove an
+# entry when an image of 4.3 is probed and lists the function.
 HAND_ADDED = {
+    "collect_union": "collect_union\tfunction\t4.3\ttrue\taggregate\t0100000\t1",
+    "counter_diff": "counter_diff\tfunction\t4.3\ttrue\twindow\t0110000\t[1, 2]",
+    "from_base32": "from_base32\tfunction\t4.3\ttrue\tscalar\t0100000\t1",
+    "hmac": "hmac\tfunction\t4.3\ttrue\tscalar\t0011000\t[2, 3]",
+    "jaro_winkler_similarity": "jaro_winkler_similarity\tfunction\t4.3\ttrue\tscalar\t0010000\t2",
+    "localtime": "localtime\tfunction\t4.3\ttrue\tscalar\t1100000\t[0, 1]",
     "timestamp_nanos": "timestamp_nanos\tfunction\t4.3\ttrue\tscalar\t0100000\t1",
+    "to_base32": "to_base32\tfunction\t4.3\ttrue\tscalar\t0100000\t1",
+    "try_variant_array_append": "try_variant_array_append\tfunction\t4.3\ttrue\tscalar\t0001000\t3",
+    "try_variant_insert": "try_variant_insert\tfunction\t4.3\ttrue\tscalar\t0001000\t3",
+    "try_variant_set": "try_variant_set\tfunction\t4.3\ttrue\tscalar\t0001100\t[3, 4]",
     "unix_nanos": "unix_nanos\tfunction\t4.3\ttrue\tscalar\t0100000\t1",
+    "variant_array_append": "variant_array_append\tfunction\t4.3\ttrue\tscalar\t0001000\t3",
+    "variant_delete": "variant_delete\tfunction\t4.3\ttrue\tscalar\t0011111\t> 1",
+    "variant_insert": "variant_insert\tfunction\t4.3\ttrue\tscalar\t0001000\t3",
+    "variant_set": "variant_set\tfunction\t4.3\ttrue\tscalar\t0001100\t[3, 4]",
+    "variant_strip_nulls": "variant_strip_nulls\tfunction\t4.3\ttrue\tscalar\t0110000\t[1, 2]",
 }
+
+# Each release line's newest supported patch, whose committed function matrix (`gen_function_matrix.py`, a real
+# server's `SHOW FUNCTIONS`) decides a name's `since`: the oldest line whose matrix lists it. The images above are
+# each line's first patch, and a patch can add a function (`kll_merge_agg_bigint` is in 4.1.4, not in 4.1.0).
+SINCE_MATRICES = [
+    ("3.5", "3.5.9"),
+    ("4.0", "4.0.5"),
+    ("4.1", "4.1.4"),
+    ("4.2", "4.2.1"),
+    ("4.3", "4.3.0"),
+]
+
+
+def matrix_since() -> dict[str, str]:
+    """The oldest release line whose committed function matrix lists each name."""
+    since: dict[str, str] = {}
+    for line, version in SINCE_MATRICES:
+        manifest = ROOT / f"tests/fixtures/spark-{version}/function-matrix/manifest.json"
+        for name in json.loads(manifest.read_text(encoding="utf-8"))["show_functions"]:
+            since.setdefault(name, line)
+    return since
+
+
+def with_since(rows: list[str], since: dict[str, str]) -> list[str]:
+    """`rows` (header first) with each row's `since` column taken from `since` where it lists the name, the
+    `HAND_ADDED` rows the run did not probe appended, sorted by name."""
+    out = []
+    for row in rows[1:]:
+        cols = row.split("\t")
+        cols[2] = since.get(cols[0], cols[2])
+        out.append("\t".join(cols))
+    probed = {r.split("\t", 1)[0] for r in out}
+    out += [row for name, row in sorted(HAND_ADDED.items()) if name not in probed]
+    return rows[:1] + sorted(out, key=lambda r: r.split("\t", 1)[0])
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--since-only"]:
+        # No Docker: re-derive only the `since` column (and the hand-added rows) of the committed catalog.
+        rows = OUT.read_text(encoding="utf-8").splitlines()
+        OUT.write_text("\n".join(with_since(rows, matrix_since())) + "\n", encoding="utf-8")
+        print(f"since column of {OUT.relative_to(ROOT)} re-derived from the committed function matrices")
+        return 0
     first: dict[str, str] = {}
     kinds: dict[str, str] = {}
     for line, image in IMAGES:
@@ -141,9 +201,7 @@ def main() -> int:
         counts = "".join("1" if v == "ok" else "0" for v in verdicts)
         expected = next((v for v in verdicts if v not in ("ok", "?")), "")
         rows.append(f"{name}\t{kinds[name]}\t{first[name]}\t{det}\t{kind}\t{counts}\t{expected}")
-    probed = {r.split("\t", 1)[0] for r in rows[1:]}
-    rows += [row for name, row in sorted(HAND_ADDED.items()) if name not in probed]
-    rows = rows[:1] + sorted(rows[1:], key=lambda r: r.split("\t", 1)[0])
+    rows = with_since(rows, matrix_since())
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text("\n".join(rows) + "\n", encoding="utf-8")
     print(f"{len(first)} names written to {OUT.relative_to(ROOT)}")
