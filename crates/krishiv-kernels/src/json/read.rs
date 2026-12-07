@@ -35,6 +35,7 @@
 //! duplicate object keys the last one that reads wins for structs; map
 //! entries keep document order (duplicates kept).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -772,24 +773,30 @@ fn render_compact_value_here(
 /// leading zeros (`-0` is `0`).
 #[inline(never)]
 pub fn push_json_number(raw: &str, is_float: bool, text: &mut String) {
+    text.push_str(&json_number_text(raw, is_float));
+}
+
+/// [`push_json_number`]'s text of `raw`, borrowed when it is `raw` itself (an
+/// integer without leading zeros, a float Java cannot parse): a string column
+/// over numbers builds no text per value.
+fn json_number_text(raw: &str, is_float: bool) -> Cow<'_, str> {
     if is_float {
-        match non_numeric_value(raw).or_else(|| java_parse_double(raw)) {
-            Some(v) if v.is_finite() => text.push_str(&java_double_string(v)),
-            Some(v) => super::write::push_quoted(&java_double_string(v), text),
-            None => text.push_str(raw),
-        }
-        return;
+        return match non_numeric_value(raw).or_else(|| java_parse_double(raw)) {
+            Some(v) if v.is_finite() => Cow::Owned(java_double_string(v)),
+            Some(v) => {
+                let mut quoted = String::new();
+                super::write::push_quoted(&java_double_string(v), &mut quoted);
+                Cow::Owned(quoted)
+            }
+            None => Cow::Borrowed(raw),
+        };
     }
-    let (sign, digits) = match raw.strip_prefix('-') {
-        Some(digits) => ("-", digits),
-        None => ("", raw),
-    };
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
     match digits.trim_start_matches('0') {
-        "" => text.push('0'),
-        digits => {
-            text.push_str(sign);
-            text.push_str(digits);
-        }
+        "" => Cow::Borrowed("0"),
+        trimmed if trimmed.len() == digits.len() => Cow::Borrowed(raw),
+        trimmed if raw.starts_with('-') => Cow::Owned(format!("-{trimmed}")),
+        trimmed => Cow::Borrowed(trimmed),
     }
 }
 
@@ -966,6 +973,19 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
     let text = raw
         .unescape_value(ctx.opts.allow_backslash_escaping_any)
         .ok_or(Poison)?;
+    // A user's datetime pattern parses the string with its lone surrogates (Spark 4.2.0 and 4.3.0
+    // runs: `dateFormat '?'yyyy-MM-dd` matches no `"\ud8002024-01-02"`); a string column, the
+    // default grammars and the fallbacks read `?` (`UTF8String.fromString`). Only a pattern arm
+    // builds the second text, and only when a `?` may stand for an escaped surrogate.
+    let pat = || -> Result<Cow<'_, str>, Fault> {
+        if text.contains('?') && raw.may_hold_lone_surrogate() {
+            raw.unescape_for_pattern(ctx.opts.allow_backslash_escaping_any)
+                .map(Cow::Owned)
+                .ok_or_else(|| Poison.into())
+        } else {
+            Ok(Cow::Borrowed(&text))
+        }
+    };
     match out {
         Scalar::Str(b) => {
             b.append_value(&text);
@@ -973,7 +993,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
         }
         Scalar::Date(b) => {
             let parsed = match &ctx.opts.date_format {
-                Some(pattern) => match pattern.parse_date(&text).map_err(|_| Poison)? {
+                Some(pattern) => match pattern.parse_date(&pat()?).map_err(|_| Poison)? {
                     None if ctx.opts.datetime_fallback => legacy_date_fallback(&text),
                     other => other,
                 },
@@ -994,7 +1014,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
             let micros_only = ctx.opts.time_micros_only;
             let parsed = match &ctx.opts.time_format {
                 Some(pattern) => pattern
-                    .parse_time_of_day_nanos(&text)
+                    .parse_time_of_day_nanos(&pat()?)
                     // Every digit the pattern reads, under Spark 4.2 too (4.2.1 run).
                     .map_err(|_| Poison)?,
                 None if micros_only => crate::cast::time::parse_time(&text),
@@ -1011,22 +1031,24 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
         Scalar::Timestamp { builder, ntz } => {
             let parsed = if *ntz {
                 match &ctx.opts.timestamp_ntz_format {
-                    Some(pattern) => pattern.parse_local(&text, false).map_err(|_| Poison)?,
+                    Some(pattern) => pattern.parse_local(&pat()?, false).map_err(|_| Poison)?,
                     None => spark_string_to_timestamp_ntz(&text),
                 }
             } else {
                 match &ctx.opts.timestamp_format {
-                    Some(pattern) => match pattern
-                        .parse_timestamp(&text, ctx.zone)
-                        .map_err(|_| Poison)?
-                    {
-                        None if ctx.opts.datetime_fallback => {
-                            let clean = text.replace("GMT", "");
-                            spark_string_to_timestamp(&clean, ctx.zone, ctx.today)
-                                .map_err(|_| Poison)?
+                    Some(pattern) => {
+                        match pattern
+                            .parse_timestamp(&pat()?, ctx.zone)
+                            .map_err(|_| Poison)?
+                        {
+                            None if ctx.opts.datetime_fallback => {
+                                let clean = text.replace("GMT", "");
+                                spark_string_to_timestamp(&clean, ctx.zone, ctx.today)
+                                    .map_err(|_| Poison)?
+                            }
+                            other => other,
                         }
-                        other => other,
-                    },
+                    }
                     None => {
                         spark_string_to_timestamp(&text, ctx.zone, ctx.today).map_err(|_| Poison)?
                     }
@@ -1050,7 +1072,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
             let parsed = if zone.is_none() {
                 match &ctx.opts.timestamp_ntz_format {
                     Some(pattern) => pattern
-                        .parse_local_nanos(&text, false)
+                        .parse_local_nanos(&pat()?, false)
                         .map_err(|_| Poison)?,
                     None => spark_string_to_timestamp_ntz(&text)
                         .map(|m| (m, timestamp_string_sub_micros(&text))),
@@ -1058,7 +1080,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
             } else {
                 match &ctx.opts.timestamp_format {
                     Some(pattern) => pattern
-                        .parse_timestamp_nanos(&text, ctx.zone)
+                        .parse_timestamp_nanos(&pat()?, ctx.zone)
                         .map_err(|_| Poison)?,
                     None => spark_string_to_timestamp(&text, ctx.zone, ctx.today)
                         .map_err(|_| Poison)?
@@ -1172,9 +1194,7 @@ fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault
         // `allowNonNumericNumbers`, so no flag check is needed here.
         return match out {
             Scalar::Str(b) => {
-                let mut number = String::new();
-                push_json_number(text, true, &mut number);
-                b.append_value(&number);
+                b.append_value(json_number_text(text, true));
                 Ok(())
             }
             Scalar::F32(b) => match non_numeric_value(text).or_else(|| java_parse_double(text)) {
@@ -1207,9 +1227,7 @@ fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault
     // parse at their own width.
     match out {
         Scalar::Str(b) => {
-            let mut number = String::new();
-            push_json_number(text, false, &mut number);
-            b.append_value(&number);
+            b.append_value(json_number_text(text, false));
             Ok(())
         }
         // Jackson's `getByteValue`: -128 to 255, the upper half wrapping.
