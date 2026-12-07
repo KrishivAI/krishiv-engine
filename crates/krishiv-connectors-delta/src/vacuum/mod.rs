@@ -24,6 +24,7 @@ mod delete;
 pub(crate) mod last_info;
 mod listing;
 pub mod retention;
+mod run;
 mod valid;
 
 pub use commits::{StartInfo, end, logs_vacuum, start};
@@ -34,6 +35,7 @@ pub use last_info::{LAST_VACUUM_INFO, read as read_last_info, write as write_las
 #[cfg(unix)]
 pub use listing::{LocalListing, from_tree, list_local};
 pub use listing::{below, from_objects, list_objects};
+pub use run::{VacuumOutcome, VacuumRequest, vacuum};
 pub use valid::{ValidSet, relative_path, valid_set};
 
 #[cfg(test)]
@@ -46,6 +48,9 @@ mod last_info_tests;
 mod listing_tests;
 #[cfg(test)]
 mod retention_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod run_tests;
 #[cfg(test)]
 mod tests;
 

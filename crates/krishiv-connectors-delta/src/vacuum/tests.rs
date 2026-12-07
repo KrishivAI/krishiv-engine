@@ -286,14 +286,14 @@ fn log_paths_become_decoded_root_relative_paths() {
     assert_eq!(rel("x%20y.parquet").as_deref(), Some("x y.parquet"));
 }
 
-const META: &str = concat!(
+pub(super) const META: &str = concat!(
     r#"{"protocol":{"minReaderVersion":1,"minWriterVersion":2}}"#,
     "\n",
     r#"{"metaData":{"id":"6f3e4f0a-1111-2222-3333-444455556666","format":{"provider":"parquet","options":{}},"schemaString":"{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}","partitionColumns":["p"],"configuration":{},"createdTime":1700000000000}}"#,
     "\n",
 );
 
-fn add(path: &str, dv: Option<&str>) -> String {
+pub(super) fn add(path: &str, dv: Option<&str>) -> String {
     let dv = dv.map_or(String::new(), |d| {
         format!(r#","deletionVector":{{"storageType":"u","pathOrInlineDv":"{d}","offset":1,"sizeInBytes":10,"cardinality":1}}"#)
     });
@@ -302,7 +302,7 @@ fn add(path: &str, dv: Option<&str>) -> String {
     ) + "\n"
 }
 
-fn remove(path: &str, at: Option<i64>) -> String {
+pub(super) fn remove(path: &str, at: Option<i64>) -> String {
     let at = at.map_or(String::new(), |t| format!(r#","deletionTimestamp":{t}"#));
     format!(r#"{{"remove":{{"path":"{path}","dataChange":true{at}}}}}"#) + "\n"
 }

@@ -55,7 +55,7 @@
 
 pub mod dml;
 mod dv;
-mod files;
+pub(crate) mod files;
 pub mod filter;
 pub mod merge;
 pub(crate) mod sink;
