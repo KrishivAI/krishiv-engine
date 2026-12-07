@@ -17,32 +17,6 @@ pub fn scan_path(display: &str) -> Cow<'_, str> {
     }
 }
 
-/// The text of an `object_store` path, whose segments percent-encode the
-/// characters stores reject (`%` among them, so decoding is unambiguous).
-#[must_use]
-pub fn decode_store_path(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = bytes
-            .get(i + 1..i + 3)
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        match (bytes[i], hex) {
-            (b'%', Some(b)) => {
-                out.push(b);
-                i += 3;
-            }
-            (b, _) => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Quotes a path as `java.net.URI` does: unreserved and path punctuation
 /// stay, other non-ASCII characters stay literal, everything else (space,
 /// `%`, controls, `#`, `?`, ...) is percent-encoded as UTF-8.

@@ -81,8 +81,11 @@ Each row links to the full description in [known differences](../concepts/known-
 | [UTF-16 and other character sets in CSV and JSON](../concepts/known-differences.md#utf-16-and-other-character-sets-in-csv-and-json) |
 | [A string that fails inside a nested value of a JSON record](../concepts/known-differences.md#a-string-that-fails-inside-a-nested-value-of-a-json-record) |
 | [JSON values in a string column](../concepts/known-differences.md#json-values-in-a-string-column) |
+| [JSON member names with a lone surrogate before the 4.2 profile](../concepts/known-differences.md#json-member-names-with-a-lone-surrogate-before-the-42-profile) |
 | [`TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory](../concepts/known-differences.md#truncate-table--partition-of-a-partition-outside-the-tables-directory) |
-| [A malformed value of a Spark config key fails at `SET`](../concepts/known-differences.md#a-malformed-value-of-a-spark-config-key-fails-at-set) |
+| [A value of a Spark config key that Spark accepts and Krishiv refuses](../concepts/known-differences.md#a-value-of-a-spark-config-key-that-spark-accepts-and-krishiv-refuses) |
+| [Encryption keys in column names](../concepts/known-differences.md#encryption-keys-in-column-names) |
+| [Errors without Spark's position or class](../concepts/known-differences.md#errors-without-sparks-position-or-class) |
 | [JARs, archives and ORC](../concepts/known-differences.md#jars-archives-and-orc) |
 | [`DISTRIBUTE BY` under a `LIMIT`, and partition numbers](../concepts/known-differences.md#distribute-by-under-a-limit-and-partition-numbers) |
 | [`repartition(n)`, `coalesce(n)` and the files a write makes](../concepts/known-differences.md#repartitionn-coalescen-and-the-files-a-write-makes) |

@@ -66,7 +66,8 @@ impl Column {
             return None;
         };
         let parts = reference.name.iter();
-        let quoted = parts.map(|part| crate::introspection::quote_if_needed(part));
+        let rule = krishiv_common::names::NameRule::Spark4;
+        let quoted = parts.map(|part| krishiv_common::names::quote_if_needed(part, rule));
         self.order
             .is_none()
             .then(|| quoted.collect::<Vec<_>>().join("."))

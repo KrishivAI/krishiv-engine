@@ -42,4 +42,13 @@ With ICU on:
 
 - `decode(expr, search, result, ...)` compares `expr` with each `search` by collation and takes the collation of its
   results.
+- A lookup in a map with a collated key whose lookup key has another collation (`map(collate('k', 'UTF8_LCASE'), v)['K']`,
+  the lookup key a plain string) is refused. A lookup key of the same collation
+  (`map(collate('k', 'UTF8_LCASE'), v)[collate('K', 'UTF8_LCASE')]`) works.
 - A cast to `STRING` ends the collation: the collation is not carried over to the result.
+- A `map` of two or more entries whose keys or values have different collations (a plain string counts as
+  `UTF8_BINARY`), and `map_from_arrays` over a collated string, are refused (`KRISHIV_UNSUPPORTED_FEATURE`) where Spark types the map and fails a later comparison with a string of
+  another collation (`DATATYPE_MISMATCH`). Entries with conflicting explicit collations
+  (`collate('a', 'UTF8_LCASE')` next to `collate('b', 'UNICODE')`) fail as Spark does, `COLLATION_MISMATCH.EXPLICIT`.
+- As in Spark, a cast to a collated string (`CAST(x AS STRING COLLATE c)`) is weaker than `COLLATE`: it has implicit
+  strength, like a column, or default strength when `x` holds no string.

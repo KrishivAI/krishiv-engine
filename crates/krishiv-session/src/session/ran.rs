@@ -157,6 +157,13 @@ pub(crate) enum Substitution {
     Due,
     /// Text the session already substituted and bound arguments into: substitution is not
     /// idempotent (`${a}{b}` with `a` = `$`), and Spark's parser substitutes once.
+    #[cfg_attr(
+        not(feature = "unstable-ir"),
+        expect(
+            dead_code,
+            reason = "only `sql_command_bound` hands over substituted text"
+        )
+    )]
     Done,
 }
 

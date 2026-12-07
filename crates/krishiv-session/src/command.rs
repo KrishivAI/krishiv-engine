@@ -281,7 +281,13 @@ impl Session {
             }
             .into());
         }
-        let env = self.query_env();
+        let mut env = self.query_env();
+        // The view's `DEFAULT COLLATION`: its query analyses under it, and it is kept with the view.
+        let collation = match &v.collation {
+            Some(c) => krishiv_types::Collation::parse(&c.value)?,
+            None => krishiv_types::Collation::UTF8_BINARY,
+        };
+        env.analysis.conf.default_collation = collation;
         if !v.or_replace
             && self
                 .state
@@ -382,6 +388,7 @@ impl Session {
             original
                 .and_then(|o| o.get(v.query.span.start..v.query.span.end))
                 .map(str::to_owned),
+            collation,
         );
         if v.or_replace {
             self.state.catalog.put(&key, table);
@@ -904,7 +911,11 @@ impl Session {
                 for ((key, var), i) in keys.iter().zip(&stored).zip(0..) {
                     let (_, value) = if crate::nested_value::is_nested(batch.column(i).data_type())
                     {
-                        crate::nested_value::arrow_variable_value(batch.column(i), 0)?
+                        crate::nested_value::declared_variable_value(
+                            batch.column(i),
+                            0,
+                            Some(&var.data_type),
+                        )?
                     } else {
                         let (t, l) = arrow_field_value(batch, i, 0)?;
                         (t, l.into())
@@ -1837,11 +1848,7 @@ impl Session {
         let (batch, declared) = self
             .eval_variable_row(sql, text, command_span, expr_span)
             .await?;
-        if crate::nested_value::is_nested(batch.column(0).data_type()) {
-            return crate::nested_value::arrow_variable_value(batch.column(0), 0);
-        }
-        let (t, l) = declared_value(batch.column(0), 0, declared.as_ref())?;
-        Ok((t, l.into()))
+        crate::nested_value::declared_variable_value(batch.column(0), 0, declared.as_ref())
     }
 
     /// The one-row, one-column batch of `sql`.

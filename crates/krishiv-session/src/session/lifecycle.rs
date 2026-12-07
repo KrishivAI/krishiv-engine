@@ -149,6 +149,7 @@ impl Session {
                 executor: Arc::clone(&runtime.executor),
                 spill: Arc::clone(&runtime.spill),
                 config: krishiv_memory::SpillConfig::from_config(&runtime.config),
+                held: None,
             }),
         );
         let io = Arc::clone(&runtime.io);

@@ -17,7 +17,11 @@ use krishiv_types::{Collation, CollationFamily};
 use super::*;
 
 mod names;
-use names::{binary_result, collation_args, is_result_arg, keeps_arg_collation, selector_args};
+mod strength;
+use names::{
+    binary_result, collation_args, is_lookup, is_result_arg, keeps_arg_collation, selector_args,
+};
+use strength::{is_contextless, merge, strength_of};
 
 /// How firmly an operand carries its collation, weakest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -358,13 +362,32 @@ fn is_marker(t: Option<&DataType>) -> bool {
     matches!(t, Some(DataType::CollatedString(c)) if c.is_utf8_binary())
 }
 
+/// An operand with no value to key: untyped, or of the void type.
+fn is_void(k: &Bound) -> bool {
+    matches!(k.ty.data_type, None | Some(DataType::Null))
+}
+
 fn is_string(t: Option<&DataType>) -> bool {
     matches!(t, Some(DataType::String | DataType::CollatedString(_)))
 }
 
 /// Strengths already computed, by expression address: plans are DAGs, and a shared child must
 /// not be walked once per parent (`shared_expressions_stay_linear`).
-type Memo = std::collections::HashMap<usize, Option<(Collation, Strength)>>;
+/// What `strength_of` has settled per node, and the collation a default-strength string takes (the
+/// `DEFAULT COLLATION` of the view being analysed; `UTF8_BINARY` elsewhere).
+struct Memo {
+    done: std::collections::HashMap<usize, Option<(Collation, Strength)>>,
+    default: Collation,
+}
+
+impl Memo {
+    fn with_default(default: Collation) -> Self {
+        Self {
+            done: std::collections::HashMap::new(),
+            default,
+        }
+    }
+}
 
 /// `k`'s display cast to `want` (SQL-41: Spark names a literal of another collation as
 /// `'x' collate C` when the call's collation differs from the literal's).
@@ -401,127 +424,6 @@ fn shown_literal_cast(
     } else {
         k.shown()
     }
-}
-
-/// The collation and strength `e` carries, when it is a string.
-fn strength_of(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strength)> {
-    let key = std::ptr::from_ref(e) as usize;
-    if let Some(done) = memo.get(&key) {
-        return *done;
-    }
-    let out = strength_of_uncached(e, memo);
-    memo.insert(key, out);
-    out
-}
-
-fn strength_of_uncached(e: &Expr, memo: &mut Memo) -> Option<(Collation, Strength)> {
-    match &e.node {
-        ExprNode::Collate { collation, .. } => Some((*collation, Strength::Explicit)),
-        ExprNode::Resolved(ResolvedExpr::Column(c) | ResolvedExpr::OuterColumn(c)) => {
-            match &c.data_type {
-                DataType::String => Some((Collation::UTF8_BINARY, Strength::Implicit)),
-                DataType::CollatedString(c) => Some((*c, Strength::Implicit)),
-                _ => None,
-            }
-        }
-        ExprNode::Literal(Literal::String(_)) => Some((Collation::UTF8_BINARY, Strength::Default)),
-        ExprNode::Alias { expr, .. } => strength_of(expr, memo),
-        // A written `CAST(x AS STRING COLLATE c)` (bound, so never in `Default` mode) is
-        // explicit; the analyzer's own implicit cast, shown in `Default` mode, takes its
-        // child's strength.
-        ExprNode::Cast {
-            to: DataType::CollatedString(c),
-            mode,
-            ..
-        } if *mode != CastMode::Default => Some((*c, Strength::Explicit)),
-        // A written cast to plain `STRING` ends the inherited collation: the result is a binary
-        // string, implicit when the child is a string and default otherwise.
-        ExprNode::Cast {
-            expr,
-            to: DataType::String,
-            mode,
-        } if *mode != CastMode::Default => Some((
-            Collation::UTF8_BINARY,
-            match strength_of(expr, memo) {
-                Some(_) => Strength::Implicit,
-                None => Strength::Default,
-            },
-        )),
-        ExprNode::Cast { expr, to, .. } if is_string(Some(to)) => strength_of(expr, memo),
-        ExprNode::Function(f)
-            if {
-                let lower = f.name.to_ascii_lowercase();
-                INSPECTS.contains(&lower.as_str())
-                    || (binary_result(&lower, f.args.len()) && !keeps_arg_collation(&lower))
-            } =>
-        {
-            // `collation(x)` and `typeof(x)` return an ordinary string, and so do the
-            // binary-result functions (`soundex`, `md5`, ...): the collation of the arguments
-            // stops here.
-            Some((Collation::UTF8_BINARY, Strength::Default))
-        }
-        ExprNode::Resolved(ResolvedExpr::Function(f))
-            if INSPECTS.contains(&f.id.name()) || {
-                let mut count = 0;
-                e.for_each_child(&mut |_| count += 1);
-                binary_result(f.id.name(), count) && !keeps_arg_collation(f.id.name())
-            } =>
-        {
-            Some((Collation::UTF8_BINARY, Strength::Default))
-        }
-        ExprNode::Function(_) | ExprNode::Resolved(ResolvedExpr::Function(_)) => {
-            let name = match &e.node {
-                ExprNode::Function(f) => f.name.as_str(),
-                ExprNode::Resolved(ResolvedExpr::Function(f)) => f.id.name(),
-                _ => "",
-            };
-            let skip = selector_args(name);
-            let mut count = 0;
-            e.for_each_child(&mut |_| count += 1);
-            // The arguments that give the result its collation, as `choose_collation` reads them.
-            let end = collation_args(name, count).max(skip.min(count));
-            let mut kids = Vec::new();
-            let mut index = 0;
-            e.for_each_child(&mut |k| {
-                if index >= skip && index < end && is_result_arg(name, index, count) {
-                    kids.extend(strength_of(k, memo));
-                }
-                index += 1;
-            });
-            merge(&kids).ok().flatten()
-        }
-        _ => None,
-    }
-}
-
-/// The collation of operands with these strengths.
-fn merge(items: &[(Collation, Strength)]) -> Result<Option<(Collation, Strength)>, Conflict> {
-    let distinct = |s: Strength| {
-        let mut out: Vec<Collation> = Vec::new();
-        for (c, x) in items {
-            if *x == s && !out.contains(c) {
-                out.push(*c);
-            }
-        }
-        out
-    };
-    let explicit = distinct(Strength::Explicit);
-    if explicit.len() > 1 {
-        return Err(Conflict::Explicit(explicit));
-    }
-    if let Some(c) = explicit.first() {
-        return Ok(Some((*c, Strength::Explicit)));
-    }
-    let implicit = distinct(Strength::Implicit);
-    if implicit.len() > 1 {
-        return Err(Conflict::Indeterminate);
-    }
-    if let Some(c) = implicit.first() {
-        return Ok(Some((*c, Strength::Implicit)));
-    }
-    Ok(distinct(Strength::Default)
-        .first()
-        .map(|c| (*c, Strength::Default)))
 }
 
 /// Whether `e` is a string literal (under casts and collate) that cannot begin with U+0307 or end
@@ -731,6 +633,15 @@ impl Resolver<'_> {
         if INTERNAL.contains(&name.as_str()) || !builtin_scope {
             return self.expr_node_inner(e, kids, in_agg, window_fn, cx);
         }
+        // Spark rewrites these two before it types them, and reports the rewritten comparison.
+        if name == "nullif" {
+            self.check_contextless(e, kids, n, &kids[..n], &name)?;
+        } else if name == "between" && n == 3 {
+            // `v BETWEEN lo AND hi` is `v >= lo AND v <= hi`: each comparison resolves its own
+            // collation, so the check runs per pair, not over all three operands.
+            self.check_contextless(e, kids, n, &[kids[0].clone(), kids[1].clone()], &name)?;
+            self.check_contextless(e, kids, n, &[kids[0].clone(), kids[2].clone()], &name)?;
+        }
         if let Some(bound) = self.collated_call(e, kids, n, &name, in_agg, window_fn, cx)? {
             return Ok(bound);
         }
@@ -845,7 +756,7 @@ impl Resolver<'_> {
                 e.origin,
             ));
         }
-        let mut memo = Memo::new();
+        let mut memo = Memo::with_default(self.default_collation);
         let (chosen, indeterminate) = self.choose_collation(e, kids, n, &name)?;
         if indeterminate && RUNTIME_INDETERMINATE.contains(&name.as_str()) {
             // Spark raises `INDETERMINATE_COLLATION` while evaluating the call, not at analysis.
@@ -1221,10 +1132,10 @@ impl Resolver<'_> {
                 .compare_keys(e, kids, n, |_| t.clone(), None, in_agg, window_fn, cx)
                 .map(Some);
         }
-        // The keys are for string-to-string comparisons. An untyped NULL is no obstacle.
+        // The keys are for string-to-string comparisons. An untyped or void operand is no obstacle.
         if !kids[..n]
             .iter()
-            .all(|k| k.ty.data_type.is_none() || is_string(k.ty.data_type.as_ref()))
+            .all(|k| is_void(k) || is_string(k.ty.data_type.as_ref()))
         {
             // Against a number, a date or the like Spark casts the string to the other type, and
             // the collation takes no part: the plain string is compared. `in` and `between` over
@@ -1324,7 +1235,7 @@ impl Resolver<'_> {
     ) -> Result<Bound, AnalysisError> {
         let mut keyed = Vec::with_capacity(kids.len());
         for (i, k) in kids.iter().enumerate() {
-            if i >= n || k.ty.data_type.is_none() {
+            if i >= n || is_void(k) {
                 keyed.push(k.clone());
                 continue;
             }
@@ -1334,7 +1245,7 @@ impl Resolver<'_> {
             // A literal of another collation is shown cast to the call's, as in the plain path.
             if let Some(c) = search
                 && matches!(
-                    strength_of(&k.shown(), &mut Memo::new()),
+                    strength_of(&k.shown(), &mut Memo::with_default(self.default_collation)),
                     Some((_, Strength::Default))
                 )
                 && k.ty.data_type != Some(DataType::collated_string(c))
@@ -1693,7 +1604,7 @@ impl Resolver<'_> {
         let mut b = self.expr_node_inner(&Arc::new(call), &plain, in_agg, window_fn, cx)?;
         let (chosen, _) = self.choose_collation(e, kids, 2, name)?;
         let c = chosen.unwrap_or(Collation::UTF8_LCASE);
-        let mut memo = Memo::default();
+        let mut memo = Memo::with_default(self.default_collation);
         let shown = kids
             .iter()
             .enumerate()
@@ -1755,7 +1666,7 @@ impl Resolver<'_> {
         let mut b = self.expr_node_inner(&Arc::new(call), &keyed, in_agg, window_fn, cx)?;
         // A literal of another collation is shown cast to the call's by `shown_cast`
         // (SQL-41: `instr(c COLLATE UTF8_LCASE, 'PL')` is `.., 'PL' collate UTF8_LCASE)`).
-        let mut memo = Memo::default();
+        let mut memo = Memo::with_default(self.default_collation);
         let shown = kids
             .iter()
             .enumerate()
@@ -1925,9 +1836,15 @@ impl Resolver<'_> {
                 _ => {}
             }
         }
-        let mut memo = Memo::new();
-        let items: Vec<(Collation, Strength)> = kids
-            [selector_args(name).min(n)..collation_args(name, n).max(selector_args(name).min(n))]
+        let mut memo = Memo::with_default(self.default_collation);
+        let operands = &kids
+            [selector_args(name).min(n)..collation_args(name, n).max(selector_args(name).min(n))];
+        // `BETWEEN` over three operands is two comparisons, and `expr_node` checked each pair;
+        // checking all three together would refuse a bound that no single comparison refuses.
+        if !(name == "between" && n == 3) {
+            self.check_contextless(e, kids, n, operands, name)?;
+        }
+        let items: Vec<(Collation, Strength)> = operands
             .iter()
             .filter(|k| is_string(k.ty.data_type.as_ref()))
             .filter_map(|k| {
@@ -1972,20 +1889,57 @@ impl Resolver<'_> {
         };
         Ok((chosen, indeterminate))
     }
-}
 
-/// `t` with every plain `STRING` in it (map keys and values included) made `string collate null`.
-fn indeterminate_strings(t: &DataType) -> DataType {
-    match t {
-        DataType::String => DataType::collated_string(Collation::INDETERMINATE),
-        DataType::Map(m) => DataType::Map(Arc::new(krishiv_types::MapType::new(
-            indeterminate_strings(m.key_type()),
-            indeterminate_strings(m.value_type()),
-            m.value_contains_null(),
-        ))),
-        other => other.clone(),
+    /// Spark's type mismatch for a comparison or merge of an element that has no collation
+    /// context ([`is_contextless`]) with a string of another type: nothing is coerced to
+    /// meet it (Spark 4.2.0 runs).
+    fn check_contextless(
+        &self,
+        e: &Arc<Expr>,
+        kids: &[Bound],
+        n: usize,
+        operands: &[Bound],
+        name: &str,
+    ) -> Result<(), AnalysisError> {
+        let strings: Vec<(&Bound, Collation)> = operands
+            .iter()
+            .filter_map(|k| match k.ty.data_type {
+                Some(DataType::String) => Some((k, Collation::UTF8_BINARY)),
+                Some(DataType::CollatedString(c)) => Some((k, c)),
+                _ => None,
+            })
+            .collect();
+        let differ = strings.windows(2).any(|w| w[0].1 != w[1].1);
+        if !differ || !strings.iter().any(|(k, _)| is_contextless(&k.shown())) {
+            return Ok(());
+        }
+        let types: Vec<Option<DataType>> =
+            strings.iter().map(|(_, c)| Some(string_of(*c))).collect();
+        let mismatch = match name {
+            "==" | "<=>" | "<" | "<=" | ">" | ">=" if types.len() == 2 => {
+                Mismatch::DiffTypes(types[0].clone(), types[1].clone())
+            }
+            "concat" | "coalesce" | "nvl" | "ifnull" | "nvl2" => Mismatch::DataDiff(types, false),
+            "in" | "greatest" | "least" | "if" | "when" | "casewhen" | "decode" | "elt"
+            | "array" => Mismatch::DataDiff(types, true),
+            "nullif" | "between" => {
+                let shown = with_children(e, kids[..n].iter().map(Bound::shown).collect());
+                return Err(AnalysisError::new(
+                    IndeterminateCollationInExpression {
+                        expr: format!("\"{}\"", pretty(&shown, self.ctx.conf.session_zone)),
+                    },
+                    e.origin,
+                ));
+            }
+            _ => return Ok(()),
+        };
+        let call = with_children(e, kids[..n].iter().map(Bound::shown).collect());
+        Err(self.mismatch(mismatch, &call, &kids[..n], name, e.origin))
     }
 }
+
+mod indeterminate;
+use indeterminate::indeterminate_strings;
 
 #[cfg(test)]
 mod tests;

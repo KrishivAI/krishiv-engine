@@ -222,6 +222,27 @@ fn a_cancellation_with_a_reason_is_the_error_of_the_query() {
     assert!(q.error().is_none());
 }
 
+/// Block lanes cut the claim ordinals into consecutive runs, in lane order,
+/// with more or fewer morsels than lanes.
+#[test]
+fn block_claims_keep_claim_order_across_lanes() {
+    for (len, lanes) in [(10, 3), (100, 16), (3, 8), (0, 2)] {
+        for seed in [None, Some(7)] {
+            let cursor = MorselCursor::new(len, seed);
+            let got: Vec<_> = (0..lanes)
+                .flat_map(|lane| (0..).map_while(move |j| Some((lane, j))).take(len + 1))
+                .filter_map(|(lane, j)| cursor.claim_block(lane, lanes, j))
+                .collect();
+            let c = MorselCursor::new(len, seed);
+            let shared: Vec<_> = std::iter::from_fn(|| c.claim_ordered()).collect();
+            assert_eq!(got, shared, "{len} morsels, {lanes} lanes");
+        }
+    }
+    let cursor = MorselCursor::new(4, None);
+    assert!(cursor.claim_block(0, 0, 0).is_none() && cursor.claim_block(2, 2, 0).is_none());
+    assert!(cursor.claim_block(0, 2, usize::MAX).is_none());
+}
+
 /// Lanes partition the claim ordinals: each ordinal belongs to exactly one lane, in lane order, and
 /// the seeded permutation maps ordinals to morsels as the shared claim does.
 #[test]

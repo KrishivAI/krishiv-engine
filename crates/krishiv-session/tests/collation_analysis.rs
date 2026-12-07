@@ -492,15 +492,6 @@ fn indeterminate_string_results_carry_the_null_collation() {
     );
 }
 
-/// A written `CAST(.. AS STRING COLLATE c)` is an explicit collation like `COLLATE`.
-#[test]
-fn an_explicit_cast_is_an_explicit_collation() {
-    assert_eq!(
-        class("SELECT concat(CAST('a' AS STRING COLLATE utf8_lcase), 'b' COLLATE unicode_ci)"),
-        ErrorClass::CollationMismatchExplicit
-    );
-}
-
 /// Defaults and switches the engine does not honour yet are refused instead of being ignored
 /// (ADR 0043 Decisions 7 and 9): a silently ignored `DEFAULT COLLATION` would type strings
 /// wrongly.
@@ -513,20 +504,8 @@ fn unsupported_collation_defaults_and_switches_are_refused() {
             ErrorClass::UnsupportedFeatureSchemaLevelCollations,
         ),
         (
-            "CREATE TABLE tt (a STRING) DEFAULT COLLATION UTF8_LCASE",
-            ErrorClass::UnsupportedFeatureObjectLevelCollations,
-        ),
-        (
             "CREATE TABLE tm (m MAP<STRING COLLATE UTF8_LCASE, INT>)",
             ErrorClass::UnsupportedFeatureCollationsInMapKeys,
-        ),
-        (
-            "CREATE VIEW vv DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c",
-            ErrorClass::KrishivUnsupportedFeature,
-        ),
-        (
-            "CREATE TEMPORARY VIEW tv DEFAULT COLLATION UNICODE AS SELECT 'a' AS c",
-            ErrorClass::KrishivUnsupportedFeature,
         ),
         (
             "SET spark.sql.legacy.collationAwareHashFunctions = true",
@@ -552,6 +531,107 @@ fn unsupported_collation_defaults_and_switches_are_refused() {
     assert_eq!(
         class_of(&s, "SET COLLATION UTF8_LCASE"),
         ErrorClass::InvalidSetSyntax
+    );
+}
+
+/// A permanent view's `DEFAULT COLLATION` types the literals of its text, names them as Spark does
+/// (`'a' collate UTF8_LCASE`), is read through the view, stays with `ALTER VIEW .. AS`, and does not
+/// reach the reader's own literals.
+#[test]
+fn a_permanent_view_default_collation_types_its_literals() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let value = |sql: &str| -> String {
+        let b = go(sql);
+        let c = &b[0].columns()[0];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    go("CREATE VIEW vd DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c1");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vd"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // `TRY_CAST` is a written cast too (`USER_SPECIFIED_CAST`).
+    go("CREATE VIEW vt DEFAULT COLLATION UTF8_LCASE AS SELECT TRY_CAST(1 AS STRING) AS c");
+    assert_eq!(
+        value("SELECT collation(c) FROM vt"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // The reader's literal is its own: the view column (implicit) wins the comparison.
+    assert_eq!(value("SELECT CAST(c1 = 'A' AS STRING) FROM vd"), "true");
+    assert_eq!(value("SELECT collation('a')"), "SYSTEM.BUILTIN.UTF8_BINARY");
+    go("ALTER VIEW vd AS SELECT 'b' AS c1");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vd"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // A nested view under another default keeps its own.
+    go("CREATE VIEW vo AS SELECT c1 FROM vd");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vo"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    go("CREATE VIEW vb DEFAULT COLLATION UTF8_BINARY AS SELECT 'x' AS c1 FROM vd");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vb"),
+        "SYSTEM.BUILTIN.UTF8_BINARY"
+    );
+    // A written cast to `STRING` takes the view's default, also inside nested targets.
+    go(
+        "CREATE VIEW vc DEFAULT COLLATION UTF8_LCASE AS SELECT CAST(1 AS STRING) AS c, \
+        CAST(array('x') AS ARRAY<STRING>) AS a",
+    );
+    assert_eq!(
+        value("SELECT collation(c) FROM vc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    assert_eq!(
+        value("SELECT collation(a[0]) FROM vc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // SHOW CREATE TABLE prints it before the schema binding line.
+    let shown = value("SHOW CREATE TABLE vd");
+    assert!(
+        shown.contains("\nDEFAULT COLLATION UTF8_LCASE\n"),
+        "{shown}"
+    );
+    // A temporary view takes its default the same way.
+    go("CREATE TEMPORARY VIEW tv DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c1");
+    assert_eq!(
+        value("SELECT collation(c1) FROM tv"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    assert_eq!(
+        value("SELECT collation('a') FROM tv"),
+        "SYSTEM.BUILTIN.UTF8_BINARY"
+    );
+}
+
+/// Two views with the same text and different default collations, read in one query, keep their
+/// own collations: equal texts are never one resolution across collation scopes.
+#[test]
+fn equal_view_texts_under_different_defaults_stay_apart() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    go("CREATE VIEW eq_lcase DEFAULT COLLATION UTF8_LCASE AS SELECT collation('A') AS c");
+    go("CREATE VIEW eq_unicode DEFAULT COLLATION UNICODE AS SELECT collation('A') AS c");
+    let b = go("SELECT a.c, b.c FROM eq_lcase a CROSS JOIN eq_unicode b");
+    let cell = |i: usize| {
+        let c = &b[0].columns()[i];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    assert_eq!(
+        (cell(0), cell(1)),
+        (
+            "SYSTEM.BUILTIN.UTF8_LCASE".to_owned(),
+            "SYSTEM.BUILTIN.UNICODE".to_owned()
+        )
     );
 }
 
@@ -2056,6 +2136,101 @@ fn like_over_lcase_matches_the_spark_goldens() {
     }
 }
 
+/// A table's `DEFAULT COLLATION` collates its string columns that name none (also nested), keeps
+/// an explicit `COLLATE`, and is printed by `SHOW CREATE TABLE`.
+#[test]
+fn a_table_default_collation_collates_its_undeclared_string_columns() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let value = |sql: &str| -> String {
+        let b = go(sql);
+        let c = &b[0].columns()[0];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    go(
+        "CREATE TABLE tc (c1 STRING, c2 STRING COLLATE UTF8_BINARY, c3 ARRAY<STRING>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+    );
+    go("INSERT INTO tc VALUES ('a', 'b', array('x'))");
+    assert_eq!(
+        value("SELECT collation(c1) FROM tc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    assert_eq!(
+        value("SELECT collation(c2) FROM tc"),
+        "SYSTEM.BUILTIN.UTF8_BINARY"
+    );
+    // The array column's elements take the default too.
+    assert_eq!(
+        value("SELECT typeof(c3) FROM tc"),
+        "array<string collate UTF8_LCASE>"
+    );
+    go("ALTER TABLE tc ADD COLUMNS (c4 STRING)");
+    assert_eq!(
+        value("SELECT collation(c4) FROM tc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    go(
+        "CREATE TABLE td (c1 STRING, c2 STRING COLLATE UTF8_BINARY) USING parquet DEFAULT COLLATION UTF8_LCASE",
+    );
+    let shown = value("SHOW CREATE TABLE td");
+    assert!(
+        shown.contains("  c1 STRING COLLATE UTF8_LCASE,\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  c2 STRING COLLATE UTF8_BINARY)\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("\nDEFAULT COLLATION UTF8_LCASE\n"),
+        "{shown}"
+    );
+    assert!(shown.matches("COLLATE UTF8_BINARY").count() == 1, "{shown}");
+}
+
+/// A table's `DEFAULT COLLATION` reaches `CHAR` and `VARCHAR` columns, refuses a map key it would
+/// collate (in `CREATE TABLE` and `ADD COLUMNS`), and a CTAS under it is refused.
+#[test]
+fn a_table_default_collation_reaches_char_columns_and_map_keys() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    go("CREATE TABLE tc (c CHAR(3), v VARCHAR(3)) USING parquet DEFAULT COLLATION UTF8_LCASE");
+    let shown = {
+        let b = go("SHOW CREATE TABLE tc");
+        let c = &b[0].columns()[0];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    assert!(shown.contains("CHAR(3) COLLATE UTF8_LCASE"), "{shown}");
+    assert!(shown.contains("VARCHAR(3) COLLATE UTF8_LCASE"), "{shown}");
+    for sql in [
+        "CREATE TABLE tm (m MAP<STRING, INT>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "ALTER TABLE tc ADD COLUMNS (m MAP<STRING, INT>)",
+        "ALTER TABLE tc ADD COLUMNS (h MAP<VARCHAR(2), INT>)",
+        "CREATE TABLE m1 (m MAP<CHAR(2), INT>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "CREATE TABLE m4 (s STRUCT<a: ARRAY<MAP<CHAR(1), INT>>>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "CREATE TABLE m3 (m MAP<VARCHAR(2) COLLATE UTF8_LCASE, INT>) USING parquet",
+    ] {
+        assert_eq!(
+            class_of(&s, sql),
+            ErrorClass::UnsupportedFeatureCollationsInMapKeys,
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        class_of(
+            &s,
+            "CREATE TABLE tt USING parquet DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c"
+        ),
+        ErrorClass::UnsupportedFeatureObjectLevelCollations
+    );
+}
+
 #[test]
 fn regexp_count_over_utf8_lcase_ignores_case() {
     // Spark compiles the pattern with CASE_INSENSITIVE | UNICODE_CASE under UTF8_LCASE.
@@ -2109,6 +2284,431 @@ fn listagg_distinct_keeps_the_collation() {
             "{call}"
         );
     }
+}
+
+/// An element looked up in a map or array has its container's collation, never the lookup key's
+/// (Spark 4.2.0 runs of each statement).
+#[test]
+fn a_looked_up_element_keeps_its_containers_collation() {
+    let cast_map = "CAST(map('k','A') AS MAP<STRING, STRING COLLATE UTF8_LCASE>)";
+    for sql in [
+        format!("SELECT {cast_map}['k'] = 'a'"),
+        format!("SELECT element_at({cast_map}, 'k') = 'a'"),
+        format!("SELECT try_element_at({cast_map}, 'k') = 'a'"),
+        "SELECT map('k', collate('A','UTF8_LCASE'))['k'] = 'a'".to_owned(),
+        "SELECT CAST(array('A') AS ARRAY<STRING COLLATE UTF8_LCASE>)[0] = 'a'".to_owned(),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST(({sql}) AS STRING)")),
+            "true",
+            "{sql}"
+        );
+    }
+    // Out of a cast the element is implicit, so a `COLLATE` beats it; out of a constructor the
+    // `COLLATE` inside it stays explicit.
+    let unicode = "SYSTEM.BUILTIN.UNICODE";
+    for sql in [
+        format!("{cast_map}['k']"),
+        "CAST(array('A') AS ARRAY<STRING COLLATE UTF8_LCASE>)[0]".to_owned(),
+        "map('k', 'A')['k']".to_owned(),
+    ] {
+        let call = format!("SELECT collation(concat({sql}, collate('a','UNICODE')))");
+        assert_eq!(one(&call), unicode, "{sql}");
+    }
+    for sql in [
+        "map('k', collate('A','UTF8_LCASE'))['k']",
+        "array(collate('A','UTF8_LCASE'))[0]",
+    ] {
+        let call = format!("SELECT collation(concat({sql}, collate('a','UNICODE')))");
+        assert_eq!(class(&call), ErrorClass::CollationMismatchExplicit, "{sql}");
+    }
+}
+
+/// A written cast to a collated string is implicit, and default when it casts no string
+/// (Spark 4.2.0 runs).
+#[test]
+fn a_cast_to_a_collation_is_implicit() {
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST('x' AS STRING COLLATE UNICODE), collate('a','UTF8_LCASE')))"
+        ),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // Two implicit collations: none (Spark prints `null`).
+    assert_eq!(
+        one(
+            "SELECT typeof(concat(CAST('x' AS STRING COLLATE UNICODE), CAST('y' AS STRING COLLATE UTF8_LCASE)))"
+        ),
+        "string collate null"
+    );
+    assert_eq!(
+        one("SELECT CAST(CAST('A' AS STRING COLLATE UTF8_LCASE) = 'a' AS STRING)"),
+        "true"
+    );
+    // A cast of a number is default: another default makes none, an implicit one wins.
+    assert_eq!(
+        class("SELECT CAST(1 AS STRING COLLATE UTF8_LCASE) = 'a'"),
+        ErrorClass::IndeterminateCollationInExpression
+    );
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST(1 AS STRING COLLATE UTF8_LCASE), CAST('x' AS STRING COLLATE UNICODE)))"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+}
+
+/// Whether a cast is implicit or default follows the type of what it casts, and two different
+/// defaults leave no collation for a later implicit one (Spark 4.2.0 runs).
+#[test]
+fn a_casts_strength_follows_the_child_type() {
+    for sql in [
+        "SELECT CAST(length('x') AS STRING COLLATE UTF8_LCASE) = 'a'",
+        "SELECT CAST(1 + 1 AS STRING COLLATE UTF8_LCASE) = '2'",
+        "SELECT CAST(array(1) AS ARRAY<STRING COLLATE UTF8_LCASE>)[0] = 'a'",
+    ] {
+        assert_eq!(
+            class(sql),
+            ErrorClass::IndeterminateCollationInExpression,
+            "{sql}"
+        );
+    }
+    let default = "CAST(1 AS STRING COLLATE UTF8_LCASE)";
+    let implicit = "CAST('x' AS STRING COLLATE UNICODE)";
+    assert_eq!(
+        one(&format!(
+            "SELECT typeof(concat({default}, 'b', {implicit}))"
+        )),
+        "string collate null"
+    );
+    assert_eq!(
+        one(&format!(
+            "SELECT typeof(concat({implicit}, {default}, 'b'))"
+        )),
+        "string collate UNICODE"
+    );
+}
+
+/// The same over a view's columns and computed non-strings (Spark 4.2.1 runs of each statement).
+#[test]
+fn a_cast_of_a_computed_non_string_is_default() {
+    assert_eq!(
+        class(
+            "SELECT CAST(n + 1 AS STRING COLLATE UTF8_LCASE) = 'a' FROM VALUES ('Ab', 3) AS t(s, n)"
+        ),
+        ErrorClass::IndeterminateCollationInExpression
+    );
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST(length(s) AS STRING COLLATE UTF8_LCASE), CAST(s AS STRING COLLATE UNICODE))) FROM VALUES ('Ab') AS t(s)"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST(CAST(1 AS BIGINT) AS STRING COLLATE UTF8_LCASE), CAST('x' AS STRING COLLATE UNICODE)))"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+    assert_eq!(
+        one("SELECT typeof(concat(CAST(length('xy') AS STRING COLLATE UTF8_LCASE), 'a'))"),
+        "string collate null"
+    );
+    assert_eq!(
+        class("SELECT CAST(map(1, 2) AS MAP<STRING, STRING COLLATE UTF8_LCASE>)['1'] = 'a'"),
+        ErrorClass::IndeterminateCollationInExpression
+    );
+}
+
+/// A field read from a written cast of a struct holding no string is default, however deep
+/// (Spark 4.2.0 runs).
+#[test]
+fn a_field_of_a_cast_struct_follows_the_child_type() {
+    let s = "STRUCT<a: STRING COLLATE UTF8_LCASE>";
+    for sql in [
+        format!("SELECT CAST(named_struct('a', 1) AS {s}).a = 'A'"),
+        format!("SELECT CAST(array(named_struct('a', 1)) AS ARRAY<{s}>)[0].a = 'A'"),
+        format!("SELECT CAST(named_struct('s', named_struct('a', 1)) AS STRUCT<s: {s}>).s.a = 'A'"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::IndeterminateCollationInExpression,
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        one(&format!(
+            "SELECT CAST(CAST(named_struct('a', 'x') AS {s}).a = 'X' AS STRING)"
+        )),
+        "true"
+    );
+    assert_eq!(
+        one(&format!(
+            "SELECT collation(concat(CAST(named_struct('a', 1) AS {s}).a, \
+             CAST('x' AS STRING COLLATE UNICODE)))"
+        )),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+}
+
+/// Nothing is coerced to meet an element of a `map(..)` with a non-string key: a string of
+/// another type is a type mismatch (Spark 4.2.0 runs).
+#[test]
+fn an_element_of_a_map_with_a_number_key_meets_only_its_own_type() {
+    let m = "map(1, collate('A','UTF8_LCASE'))[1]";
+    for sql in [
+        format!("SELECT {m} = 'a'"),
+        "SELECT element_at(map(1, collate('A','UTF8_LCASE')), 1) = 'a'".to_owned(),
+        format!("SELECT {m} <=> 'a'"),
+        format!("SELECT 'a' < {m}"),
+        format!("SELECT {m} = collate('a','UNICODE')"),
+        "SELECT map(1, 'A')[1] = collate('a','UTF8_LCASE')".to_owned(),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchBinaryOpDiffTypes,
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("SELECT concat({m}, 'b')"),
+        format!("SELECT coalesce({m}, 'x')"),
+        format!("SELECT {m} IN ('a', 'b')"),
+        format!("SELECT greatest({m}, 'x')"),
+        format!("SELECT if(true, {m}, 'x')"),
+        format!("SELECT array({m}, 'x')"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchDataDiffTypes,
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("SELECT nullif({m}, 'x')"),
+        format!("SELECT {m} BETWEEN 'a' AND 'b'"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::IndeterminateCollationInExpression,
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("{m} = collate('a','UTF8_LCASE')"),
+        "map(1, 'A')[1] = 'A'".to_owned(),
+        "map('k', collate('A','UTF8_LCASE'))['k'] = 'a'".to_owned(),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST({sql} AS STRING)")),
+            "true",
+            "{sql}"
+        );
+    }
+}
+
+/// The missing context passes through maps and structs read out of such a map, and through
+/// `map_from_arrays` and a NULL key (Spark 4.2.0 runs).
+#[test]
+fn a_missing_context_passes_through_maps_and_structs() {
+    let c = "collate('A','UTF8_LCASE')";
+    for sql in [
+        format!("SELECT map(1, map('a', {c}))[1]['a'] = 'a'"),
+        format!("SELECT element_at(map(1, map('a', {c})), 1)['a'] = 'a'"),
+        format!("SELECT map('k', map(1, {c}))['k'][1] = 'a'"),
+        format!("SELECT map(1, map('a', map('b', {c})))[1]['a']['b'] = 'a'"),
+        format!("SELECT map(1, named_struct('f', {c}))[1].f = 'a'"),
+        format!("SELECT map(1, named_struct('s', named_struct('f', {c})))[1].s.f = 'a'"),
+        format!("SELECT map(NULL, {c})[NULL] = 'a'"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchBinaryOpDiffTypes,
+            "{sql}"
+        );
+    }
+    let m = format!("map(1, {c})[1]");
+    for sql in [
+        format!("SELECT CASE WHEN true THEN {m} ELSE 'b' END = 'a'"),
+        format!("SELECT nvl({m}, 'b')"),
+        format!("SELECT ifnull({m}, 'b')"),
+        format!("SELECT nvl2(1, {m}, 'b')"),
+        format!("SELECT decode(1, 1, {m}, 'b')"),
+        format!("SELECT elt(1, {m}, 'b')"),
+    ] {
+        assert_eq!(
+            class(&sql),
+            ErrorClass::DatatypeMismatchDataDiffTypes,
+            "{sql}"
+        );
+    }
+}
+
+/// An array inside or around such a map, `try_element_at` and a function over such an element
+/// leave a default binary string (Spark 4.2.0 runs).
+#[test]
+fn a_dropped_context_compares_as_binary() {
+    let c = "collate('A','UTF8_LCASE')";
+    let m = format!("map(1, {c})[1]");
+    let t = format!("try_element_at(map(1, {c}), 1)");
+    for sql in [
+        format!("map(1, array({c}))[1][0] = 'a'"),
+        format!("array(map(1, {c}))[0][1] = 'a'"),
+        format!("named_struct('s', map(1, {c})).s[1] = 'a'"),
+        format!("map(1, named_struct('f', array({c})))[1].f[0] = 'a'"),
+        format!("{t} = 'a'"),
+        format!("{t} IN ('a')"),
+        format!("concat({t}, 'x') = 'ax'"),
+        format!("try_element_at(map(1, map('a', {c})), 1)['a'] = 'a'"),
+        format!("upper({m}) = 'a'"),
+        format!("lower({m}) = 'A'"),
+        format!("trim({m}) = 'a'"),
+        format!("substr({m}, 1) = 'a'"),
+        format!("left({m}, 1) = 'a'"),
+        format!("reverse({m}) = 'a'"),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST({sql} AS STRING)")),
+            "false",
+            "{sql}"
+        );
+    }
+    for sql in [
+        format!("{t} = collate('a','UTF8_LCASE')"),
+        format!("{t} = {m}"),
+        "try_element_at(map(1, 'A'), 1) = collate('a','UTF8_LCASE')".to_owned(),
+        format!("upper({m}) = collate('a','UTF8_LCASE')"),
+        format!("{m} = map(2, collate('a','UTF8_LCASE'))[2]"),
+        format!("instr({m}, 'a') = 1"),
+        format!("contains({m}, 'a')"),
+        format!("CASE WHEN true THEN map('k', {c})['k'] ELSE 'b' END = 'a'"),
+        format!("map('k', NULL, 'j', {c})['j'] = 'a'"),
+        format!("map('k', array({c}))['k'][0] = 'a'"),
+        format!("map('k', named_struct('f', {c}))['k'].f = 'a'"),
+        format!("map('k', map('j', {c}))['k']['j'] = 'a'"),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT CAST({sql} AS STRING)")),
+            "true",
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        one(&format!("SELECT typeof(upper({m}))")),
+        "string collate UTF8_LCASE"
+    );
+    assert_eq!(
+        one("SELECT collation(concat(CAST(1 AS STRING COLLATE UTF8_LCASE), 'x'))"),
+        "null"
+    );
+}
+
+/// A key of type `void` is `NULL_MAP_KEY`, with one pair as with more.
+#[test]
+fn a_void_map_key_is_a_null_map_key() {
+    assert_eq!(
+        class("SELECT CAST(map(NULL, 'A') AS STRING)"),
+        ErrorClass::NullMapKey
+    );
+}
+
+#[test]
+fn a_void_operand_compared_with_a_collated_string_is_not_refused() {
+    let collated = "collate('a', 'UTF8_LCASE')";
+    for (sql, want) in [
+        (
+            format!("SELECT CAST(map(1, NULL)[1] = {collated} AS STRING)"),
+            "NULL",
+        ),
+        (
+            format!("SELECT CAST(map(1, NULL)[1] <=> {collated} AS STRING)"),
+            "false",
+        ),
+        (format!("SELECT CAST({collated} > NULL AS STRING)"), "NULL"),
+        (
+            format!("SELECT CAST({collated} IN (NULL) AS STRING)"),
+            "NULL",
+        ),
+        (
+            format!("SELECT CAST({collated} IN (NULL, 'A') AS STRING)"),
+            "true",
+        ),
+        (
+            format!("SELECT CAST(map(1, NULL)[1] IN ({collated}) AS STRING)"),
+            "NULL",
+        ),
+    ] {
+        assert_eq!(one(&sql), want, "{sql}");
+    }
+}
+
+/// A void value meets any type, collated or not (Spark 4.2.1).
+#[test]
+fn a_void_value_meets_any_type() {
+    for (sql, expected) in [
+        ("SELECT CAST(map(1, NULL)[1] = 5 AS STRING)", "NULL"),
+        ("SELECT CAST(map(1, NULL)[1] = 'a' AS STRING)", "NULL"),
+        ("SELECT typeof(coalesce(map(1, NULL)[1], 2))", "int"),
+        (
+            "SELECT typeof(array(map(1, NULL)[1], array(1)))",
+            "array<array<int>>",
+        ),
+    ] {
+        assert_eq!(one(sql), expected, "{sql}");
+    }
+}
+
+#[test]
+fn between_checks_each_comparison_on_its_own() {
+    // The lower bound has no context; the upper bound's collation is explicit and wins its own
+    // comparison, so only a pair that itself mixes a contextless value with another collation fails.
+    let sql = "SELECT CAST(v BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND ('c' COLLATE UTF8_BINARY) \
+               AS STRING) FROM (SELECT 'B' COLLATE UTF8_LCASE AS v) t";
+    assert_eq!(one(sql), "true", "{sql}");
+}
+
+#[test]
+fn between_with_one_contextless_bound_and_a_plain_other_bound_runs() {
+    // Neither comparison pairs the contextless bound with another collation, so both run, as
+    // `v >= lo AND v <= hi` does.
+    for sql in [
+        "SELECT CAST(v BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND 'c' AS STRING) \
+         FROM (SELECT 'B' COLLATE UTF8_LCASE AS v) t",
+        "SELECT CAST(('B' COLLATE UTF8_LCASE) BETWEEN map(1, 'a' COLLATE UTF8_LCASE)[1] AND h AS STRING) \
+         FROM (SELECT 'c' AS h) t",
+    ] {
+        assert_eq!(one(sql), "true", "{sql}");
+    }
+}
+
+#[test]
+fn a_written_cast_of_a_scalar_subquery_without_a_string_is_default_strength() {
+    assert_eq!(
+        one(
+            "SELECT collation(concat(CAST((SELECT 1) AS STRING COLLATE UTF8_LCASE), \
+             CAST('x' AS STRING COLLATE UNICODE)))"
+        ),
+        "SYSTEM.BUILTIN.UNICODE"
+    );
+}
+
+/// A string field of a struct counts as implicit binary inside a nested `concat` as it does at the top
+/// level (review of #1170): both spellings give the same answer.
+#[test]
+fn a_nested_concat_keeps_a_string_fields_implicit_collation() {
+    let from = "from (select named_struct('f', 'a') s, cast('x' as string collate utf8_lcase) v)";
+    let flat = run(&format!("select typeof(concat(s.f, v)) {from}"));
+    let nested = run(&format!("select typeof(concat(concat(s.f, ''), v)) {from}"));
+    assert_eq!(format!("{flat:?}"), format!("{nested:?}"));
+    assert_eq!(flat.unwrap(), ["string collate null"]);
+}
+
+#[test]
+fn a_written_collated_cast_of_exists_is_default_strength() {
+    // A boolean holds no string, so the cast is default strength and UNICODE wins the concat.
+    let sql = "SELECT collation(concat(CAST(EXISTS(SELECT 1) AS STRING COLLATE UTF8_LCASE), \
+               CAST('x' AS STRING COLLATE UNICODE)))";
+    assert_eq!(one(sql), "SYSTEM.BUILTIN.UNICODE", "{sql}");
 }
 
 /// A collated string against a number, a boolean, a date, a timestamp or a binary is cast to that

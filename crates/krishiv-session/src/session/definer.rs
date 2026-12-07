@@ -408,21 +408,29 @@ impl Session {
         let mut renames = Vec::new();
         for read in reads {
             // A view whose query does not analyze alone is left to the outer query.
-            let (query, mut kept) = crate::view_schema::apply_renames_keeping(
-                &read.query,
-                &renames,
-                &[&analysis.definer_texts, &analysis.stored_view_texts],
-            );
+            let mut sets = vec![&analysis.definer_texts, &analysis.stored_view_texts];
+            sets.extend(analysis.view_collations.iter().map(|(_, t)| t));
+            let (query, mut kept) =
+                crate::view_schema::apply_renames_keeping(&read.query, &renames, &sets);
             let Ok(plan) = Plan::try_new(query) else {
                 continue;
             };
             let renamed;
-            let analysis = if renames.is_empty() {
+            // The view's own text analyses under its own default collation.
+            let own = read.collation != analysis.conf.default_collation;
+            let analysis = if renames.is_empty() && !own {
                 analysis
             } else {
                 let mut ctx = analysis.clone();
-                ctx.stored_view_texts = kept.pop().unwrap_or_default();
-                ctx.definer_texts = kept.pop().unwrap_or_default();
+                if !renames.is_empty() {
+                    let mut rest = kept.split_off(2).into_iter();
+                    for (_, texts) in &mut ctx.view_collations {
+                        *texts = rest.next().unwrap_or_default();
+                    }
+                    ctx.stored_view_texts = kept.pop().unwrap_or_default();
+                    ctx.definer_texts = kept.pop().unwrap_or_default();
+                }
+                ctx.conf.default_collation = read.collation;
                 renamed = ctx;
                 &renamed
             };
@@ -513,6 +521,34 @@ impl krishiv_plan::analyzer::CatalogResolver for ViewCatalogs {
     }
 }
 
+/// The texts of views with a default collation, one set per collation: a view's literals take its
+/// own, the innermost view's where texts nest. Empty unless some view has one.
+pub(super) fn collation_texts(
+    stored_reads: &[crate::view_schema::StoredRead],
+    temp_collations: &[(krishiv_types::Collation, Arc<LogicalPlan>)],
+) -> Vec<(
+    krishiv_types::Collation,
+    krishiv_plan::analyzer::views::DefinerTexts,
+)> {
+    let default_texts = stored_reads
+        .iter()
+        .map(|r| (r.collation, &r.query))
+        .chain(temp_collations.iter().map(|(c, q)| (*c, q)));
+    if default_texts.clone().all(|(c, _)| c.is_utf8_binary()) {
+        return Vec::new();
+    }
+    let mut by: Vec<(krishiv_types::Collation, Vec<Arc<LogicalPlan>>)> = Vec::new();
+    for (collation, query) in default_texts {
+        match by.iter_mut().find(|(c, _)| *c == collation) {
+            Some((_, roots)) => roots.push(Arc::clone(query)),
+            None => by.push((collation, vec![Arc::clone(query)])),
+        }
+    }
+    by.into_iter()
+        .map(|(c, roots)| (c, krishiv_plan::analyzer::views::DefinerTexts::new(roots)))
+        .collect()
+}
+
 /// The analysis context that trusts the inlined texts by identity: the definer views' queries
 /// (read as their definers), every permanent view's and every temporary view's text; `None` when
 /// the query inlined none, so the session's own context is used as it is.
@@ -521,11 +557,16 @@ pub(super) fn trusting_context(
     definers: &krishiv_plan::analyzer::views::DefinerTexts,
     stored: &krishiv_plan::analyzer::views::DefinerTexts,
     temp: &krishiv_plan::analyzer::views::DefinerTexts,
+    collations: &[(
+        krishiv_types::Collation,
+        krishiv_plan::analyzer::views::DefinerTexts,
+    )],
 ) -> Option<krishiv_plan::analyzer::AnalysisContext> {
     if definers.is_empty() && stored.is_empty() && temp.is_empty() {
         return None;
     }
     let mut ctx = base.clone();
+    ctx.view_collations = collations.to_vec();
     ctx.definer_texts = definers.clone();
     ctx.stored_view_texts = stored.clone();
     ctx.temp_view_texts = temp.clone();
