@@ -10,12 +10,14 @@
 //! Iceberg tables of UC are not read here: UC serves them through its own Iceberg REST endpoint
 //! (`/api/2.1/unity-catalog/iceberg`), which this client does not build; they are
 //! `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Whether the OSS server in the test image serves that endpoint is unverified
-//! (the Docker check is deferred).
+//! until `tests/scripts/unity_catalog_fixture.sh` (the acceptance in `fixture_tests`) has run.
 
 pub mod catalog;
 pub mod client;
 pub mod config;
 pub mod error;
+#[cfg(test)]
+mod fixture_tests;
 #[cfg(test)]
 mod tests;
 mod transport;

@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Acceptance against a real open-source Unity Catalog server (v0.7.0). Runs only when `KRISHIV_UNITY_URL` names one;
+//! `tests/scripts/unity_catalog_fixture.sh` starts a throw-away container and sets it. The test creates what it reads
+//! with plain HTTP (the client is read-only). Lines starting `probe:` record behaviour later work depends on and
+//! assert nothing.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+
+use krishiv_common::error::ErrorClass;
+use url::Url;
+
+use super::{UnityCatalog, UnityConfig, UnityFormat};
+use crate::location::{LocationPolicy, LocationRule};
+
+/// The seeded tables name the server's own local disk (`file:`), which a remote catalog may never name in
+/// production; this acceptance is about the wire, so it accepts any location.
+struct AnyLocation;
+
+impl LocationPolicy for AnyLocation {
+    fn check(&self, _: &str) -> Result<(), LocationRule> {
+        Ok(())
+    }
+}
+
+/// One request over a fresh connection; returns the status and the body.
+fn call(base: &Url, method: &str, path: &str, body: &str) -> (u16, String) {
+    let host = format!(
+        "{}:{}",
+        base.host_str().unwrap(),
+        base.port_or_known_default().unwrap()
+    );
+    let mut s = TcpStream::connect(&host).unwrap();
+    write!(
+        s,
+        "{method} /api/2.1/unity-catalog{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    let status = answer.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let body = answer.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    (status, body.to_owned())
+}
+
+/// Creates an entity; 409 (it is there from an earlier run) is as good as 200.
+fn create(base: &Url, path: &str, body: &str) {
+    let (status, answer) = call(base, "POST", path, body);
+    assert!(
+        status == 200 || status == 409 || answer.contains("ALREADY_EXISTS"),
+        "{path}: {status} {answer}"
+    );
+}
+
+fn table_body(name: &str, table_type: &str, format: &str) -> String {
+    format!(
+        r#"{{"name": "{name}", "catalog_name": "krishiv_acc", "schema_name": "s", "table_type": "{table_type}",
+        "data_source_format": "{format}", "storage_location": "file:///tmp/krishiv_acc/{name}",
+        "columns": [
+          {{"name": "a", "type_text": "bigint", "type_name": "LONG", "position": 0, "nullable": true,
+            "type_json": "{{\"name\":\"a\",\"type\":\"long\",\"nullable\":true,\"metadata\":{{}}}}"}},
+          {{"name": "p", "type_text": "string", "type_name": "STRING", "position": 1, "nullable": true,
+            "partition_index": 0,
+            "type_json": "{{\"name\":\"p\",\"type\":\"string\",\"nullable\":true,\"metadata\":{{}}}}"}}
+        ]}}"#
+    )
+}
+
+#[test]
+fn fixture_lists_and_loads_what_the_uc_server_holds() {
+    let Ok(base) = std::env::var("KRISHIV_UNITY_URL") else {
+        return;
+    };
+    let base = Url::parse(&base).unwrap();
+    create(&base, "/catalogs", r#"{"name": "krishiv_acc"}"#);
+    create(
+        &base,
+        "/schemas",
+        r#"{"name": "s", "catalog_name": "krishiv_acc"}"#,
+    );
+    create(&base, "/tables", &table_body("d", "EXTERNAL", "DELTA"));
+    create(&base, "/tables", &table_body("q", "EXTERNAL", "PARQUET"));
+    create(&base, "/tables", &table_body("i", "EXTERNAL", "ICEBERG"));
+
+    let mut config = UnityConfig::new(base.as_str(), "krishiv_acc").unwrap();
+    config.allow_http = true;
+    let catalog = UnityCatalog::new("fixture", config, Arc::new(AnyLocation)).unwrap();
+
+    assert!(catalog.list_schemas().unwrap().contains(&"s".to_owned()));
+    let mut tables = catalog.list_tables("s").unwrap();
+    tables.sort();
+    assert_eq!(tables, ["d", "i", "q"]);
+
+    for (name, format) in [("d", UnityFormat::Delta), ("q", UnityFormat::Parquet)] {
+        let t = catalog.load("s", name).unwrap().unwrap();
+        assert_eq!(t.format, format);
+        assert_eq!(t.table_type.as_deref(), Some("EXTERNAL"));
+        assert!(t.location.ends_with(name), "{}", t.location);
+        assert_eq!(t.partition_columns, ["p"]);
+        let columns: Vec<&str> = t.meta.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(columns, ["a", "p"]);
+    }
+    assert_eq!(
+        catalog.load("s", "i").unwrap_err().error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation
+    );
+
+    // The two 404 codes the client reads as absence.
+    assert!(catalog.load("s", "absent").unwrap().is_none());
+    assert!(catalog.load("absent", "d").unwrap().is_none());
+
+    // A UC catalog the server lacks is a failure, never an empty catalog.
+    let mut other = UnityConfig::new(base.as_str(), "krishiv_absent").unwrap();
+    other.allow_http = true;
+    let other = UnityCatalog::new("fixture", other, Arc::new(AnyLocation)).unwrap();
+    assert!(other.load("s", "d").is_err());
+    assert!(other.list_schemas().is_err());
+
+    // The server pages by the names the client follows.
+    let (status, page) = call(
+        &base,
+        "GET",
+        "/tables?catalog_name=krishiv_acc&schema_name=s&max_results=1",
+        "",
+    );
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("\"next_page_token\":\""), "{page}");
+
+    probes(&base);
+}
+
+/// What the server does with calls Krishiv does not make yet; printed for the job log.
+fn probes(base: &Url) {
+    for (label, method, path, body) in [
+        (
+            "iceberg-rest config",
+            "GET",
+            "/iceberg/v1/config?warehouse=krishiv_acc",
+            String::new(),
+        ),
+        (
+            "missing table",
+            "GET",
+            "/tables/krishiv_acc.s.absent",
+            String::new(),
+        ),
+        (
+            "missing catalog",
+            "GET",
+            "/tables/krishiv_absent.s.d",
+            String::new(),
+        ),
+        ("table d", "GET", "/tables/krishiv_acc.s.d", String::new()),
+        (
+            "temporary-table-credentials",
+            "POST",
+            "/temporary-table-credentials",
+            r#"{"table_id": "00000000-0000-0000-0000-000000000000", "operation": "READ"}"#
+                .to_owned(),
+        ),
+        (
+            "staging-tables (managed create)",
+            "POST",
+            "/staging-tables",
+            r#"{"name": "m", "catalog_name": "krishiv_acc", "schema_name": "s"}"#.to_owned(),
+        ),
+        ("view", "POST", "/tables", table_body("v", "VIEW", "DELTA")),
+    ] {
+        let (status, answer) = call(base, method, path, &body);
+        eprintln!("probe: {label}: HTTP {status} {answer}");
+    }
+}
