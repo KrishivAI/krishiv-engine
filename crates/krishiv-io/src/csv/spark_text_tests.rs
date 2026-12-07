@@ -8,6 +8,7 @@ use serde_json::json;
 use super::options::{CsvOptions, Mode};
 use super::tests::{ddl, infer, options, options_under, read, rows_of};
 use crate::request::ScanRequest;
+use crate::text::Charset;
 
 #[test]
 fn mode_names_are_any_case_and_any_other_text_is_permissive() {
@@ -28,8 +29,15 @@ fn mode_names_are_any_case_and_any_other_text_is_permissive() {
 #[test]
 fn encodings_are_spark_4_names_unless_java_charsets_are_on() {
     for option in ["encoding", "charset"] {
-        for name in ["iso-8859-1", "ISO-8859-1", "us-ascii", "UTF-8", "utf-8"] {
-            CsvOptions::new(&options(&json!({option: name})), false).expect(name);
+        for (name, want) in [
+            ("iso-8859-1", Charset::Latin1),
+            ("ISO-8859-1", Charset::Latin1),
+            ("us-ascii", Charset::Ascii),
+            ("UTF-8", Charset::Utf8),
+            ("utf-8", Charset::Utf8),
+        ] {
+            let parsed = CsvOptions::new(&options(&json!({option: name})), false).expect(name);
+            assert_eq!(parsed.charset, want, "{option} {name:?}");
         }
         for name in ["latin1", "utf8", "ascii", "ISO8859-1", " utf-8", "NOPE", ""] {
             for writing in [false, true] {
@@ -56,7 +64,8 @@ fn encodings_are_spark_4_names_unless_java_charsets_are_on() {
         json!({"spark.sql.legacy.javaCharsets": "true"}),
     ] {
         let o = options_under(&json!({"encoding": "latin1"}), &conf);
-        CsvOptions::new(&o, false).expect("a Java alias");
+        let parsed = CsvOptions::new(&o, false).expect("a Java alias");
+        assert_eq!(parsed.charset, Charset::Latin1, "{conf}");
         let o = options_under(&json!({"encoding": "EBCDIC"}), &conf);
         let e = CsvOptions::new(&o, false).expect_err("a charset Krishiv has no decoder for");
         assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);

@@ -20,6 +20,7 @@ mod metric_view;
 mod probe;
 mod sample;
 mod tail;
+mod work;
 
 /// The tree of `sql`, without Spark's post-parse checks (tree shapes).
 fn ok(sql: &str) -> ast::Query {

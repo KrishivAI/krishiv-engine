@@ -307,6 +307,10 @@ pub(super) struct Resolver<'a> {
     /// The ids front ends chose that this analysis kept so far (the Python relations'
     /// declared columns): a later one with the same id gets a fresh one (`built_id`).
     pub(super) built_ids: std::collections::HashSet<AttrId>,
+    /// The literals a `LIMIT` or `OFFSET` that was no literal folded to: Spark 3.5's
+    /// `maxRows` sees no bound in them (`IntegerLiteral` only), so the subquery
+    /// rewrite must not either. Kept alive so their addresses stay theirs.
+    pub(super) folded_limits: Vec<Arc<Expr>>,
     /// The attributes that hold a `CHAR(n)` / `VARCHAR(n)` column, by id, with the catalog string they were
     /// declared with (see `char_varchar`).
     pub(super) declared: HashMap<AttrId, Arc<str>>,
@@ -381,6 +385,7 @@ pub(super) fn resolve(
         inlined_calls: Vec::new(),
         pending_nondeterministic: None,
         built_ids: std::collections::HashSet::new(),
+        folded_limits: Vec::new(),
         declared: HashMap::new(),
         comments: HashMap::new(),
         session_ranges: std::collections::HashSet::new(),
@@ -431,6 +436,7 @@ pub(super) fn resolve(
         &*ctx.functions,
         ctx.profile,
         &ctx.conf,
+        &r.folded_limits,
     )?;
     let output = rel.out.iter().map(|a| a.col.clone()).collect();
     // The output columns that are `CHAR(n)` / `VARCHAR(n)` columns (none under `charVarcharAsString`).
@@ -1064,6 +1070,7 @@ impl Resolver<'_> {
             agg_scope: None,
             grouping: false,
             lenient: false,
+            widens: false,
             outer: true,
             windows: super::exprs::WindowUse::Other,
             env,

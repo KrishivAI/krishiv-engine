@@ -322,7 +322,7 @@ fn camel(class: &str) -> String {
         .collect()
 }
 
-fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
+pub(super) fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
     in_memory_file_on(IoScheduler::new(IoConfig::default()), bytes, name)
 }
 
@@ -1773,4 +1773,38 @@ fn legacy_write_patterns_and_second_offsets() {
     assert!(seconds.ends_with("-07:52:58"), "{seconds}");
     let minutes = written(serde_json::json!({"krishiv.io.text.secondOffsets": "false"}));
     assert!(minutes.ends_with("-07:52"), "{minutes}");
+}
+
+/// The driver's Java-charset decision travels with a plan: with
+/// `krishiv.io.text.javaCharsets` unset on the driver, `spark.sql.legacy.javaCharsets`
+/// decides there, and a worker that sets the Krishiv key to false still reads
+/// `latin1` as the driver does.
+#[test]
+fn a_carried_java_charset_decision_holds_on_a_worker() {
+    let conf = |pairs: &[(&str, &str)]| Config::from_pairs(pairs.iter().copied()).expect("conf").0;
+    let user: BTreeMap<String, OptionValue> = [(
+        "encoding".to_owned(),
+        OptionValue::from_user("encoding", "latin1".to_owned()),
+    )]
+    .into();
+    let schema = CsvFormat.options();
+    let charset = |driver: &Config, worker: &Config| {
+        let (o, _) = schema
+            .parse(&schema.with_conf_fallbacks(&user, driver), worker)
+            .expect("parse");
+        crate::text::file_charset(&o, "csv").is_ok()
+    };
+    let legacy = conf(&[("spark.sql.legacy.javaCharsets", "true")]);
+    let off = conf(&[("krishiv.io.text.javaCharsets", "false")]);
+    let on = conf(&[("krishiv.io.text.javaCharsets", "true")]);
+    assert!(charset(&legacy, &off), "legacy on the driver");
+    assert!(!charset(&Config::new(), &on), "off on the driver");
+    assert!(!charset(
+        &conf(&[
+            ("krishiv.io.text.javaCharsets", "false"),
+            ("spark.sql.legacy.javaCharsets", "true")
+        ]),
+        &on
+    ));
+    assert!(charset(&on, &off), "the Krishiv key set on the driver");
 }

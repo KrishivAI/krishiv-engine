@@ -474,11 +474,9 @@ fn chains_of_case_columns_parse_in_linear_time() {
         format!("SELECT x FROM t WHERE {terms} > 0"),
         format!("SELECT {}1", "CASE WHEN - ".repeat(64)),
     ] {
-        let started = std::time::Instant::now();
+        // The work is bounded in the crate's `tests::work` (a time limit
+        // flakes on a loaded machine); the old doubling would never finish.
         let _ = parse_query(&sql, &ParserOptions::default());
-        // Generous: linear parsing takes milliseconds; the old doubling
-        // would never finish.
-        assert!(started.elapsed().as_secs() < 30, "{}", &sql[..40]);
     }
 }
 
@@ -490,12 +488,10 @@ fn chains_of_case_columns_parse_in_linear_time() {
 fn wide_projections_of_case_columns_parse_in_linear_time() {
     let cols = vec!["case"; 100_000].join(", ");
     let sql = format!("SELECT {cols} FROM t");
-    let started = std::time::Instant::now();
+    // The work is bounded in the crate's `tests::work`; the rescan was
+    // 5 * 10^9 token visits.
     let parsed = parse_query(&sql, &ParserOptions::default());
     assert!(parsed.is_ok(), "{:?}", parsed.err());
-    // Generous: linear parsing takes well under a second; the rescan was
-    // 5 * 10^9 token visits.
-    assert!(started.elapsed().as_secs() < 10);
     for (sql, want) in [
         // A `WHEN` outside the brackets of the `case` does not count.
         ("SELECT f(case), CASE WHEN a THEN 1 END FROM t", true),
@@ -601,11 +597,10 @@ fn case_columns_do_not_count_as_nested_case() {
     // reaches the depth cap falls back to the column.
     let chain = vec!["case + 1 > 0"; 300].join(" OR ");
     let sql = format!("SELECT 1 FROM t WHERE {chain} OR CASE WHEN a THEN true END");
-    let started = std::time::Instant::now();
+    // Its work is bounded in the crate's `tests::work`.
     if let Err(e) = parse_query(&sql, &ParserOptions::default()) {
         panic!("{e}");
     }
-    assert!(started.elapsed().as_secs() < 30);
 }
 
 /// Codex on #761, round 3: a `case` column in arithmetic is not a nested
@@ -695,13 +690,11 @@ fn not_closer_chains_parse_in_linear_time() {
     );
     let chain = vec!["NOT end = 1"; 60_000].join(" OR ");
     let sql = format!("SELECT CASE WHEN true THEN {chain} END FROM t");
-    let started = std::time::Instant::now();
+    // The work is bounded in the crate's `tests::work`; the rescans were
+    // about 10^10 token visits.
     if let Err(e) = parse_query(&sql, &ParserOptions::default()) {
         panic!("{e}");
     }
-    // Generous: linear parsing takes well under a second; the rescans were
-    // about 10^10 token visits.
-    assert!(started.elapsed().as_secs() < 10);
 }
 
 /// A `CASE` that may be a column inside a `CASE` branch is the nested `CASE`

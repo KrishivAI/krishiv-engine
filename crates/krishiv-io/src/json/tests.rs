@@ -230,7 +230,7 @@ pub(super) fn classes_of(e: &KrishivError) -> Vec<ErrorClass> {
         .collect()
 }
 
-fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
+pub(super) fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
     let sched = IoScheduler::new(IoConfig::default());
     let store = Arc::new(object_store::memory::InMemory::new());
     let id = StoreId::new("memory://json");
@@ -323,26 +323,57 @@ fn tokenizer_reads_flat_values() {
         o.fields[5],
         (
             "s".to_owned(),
-            JVal::Str("a\"b\\c/d\u{8}e\u{c}f\ng\rh\ti".to_owned())
+            JVal::Str("a\"b\\c/d\u{8}e\u{c}f\ng\rh\ti".to_owned(), None)
         )
     );
-    assert_eq!(o.fields[6], ("u".to_owned(), JVal::Str("é☃".to_owned())));
+    assert_eq!(
+        o.fields[6],
+        ("u".to_owned(), JVal::Str("é☃".to_owned(), None))
+    );
     // Nested values carry their members and their span in the record.
     let line = r#"{"n":null,"t":true,"f":false,"i":-12,"d":1.5e3,"s":"a\"b\\c\/d\be\ff\ng\rh\ti","u":"é☃","e":{},"a":[1],"z":{} }"#;
     assert!(matches!(&o.fields[7].1, JVal::Object(m, sp) if m.is_empty() && sp.text(line) == "{}"));
     assert!(matches!(&o.fields[8].1, JVal::Array(items, sp)
         if items == &[JVal::Num("1".to_owned(), false)] && sp.text(line) == "[1]"));
-    assert!(matches!(&o.fields[9].1, JVal::Object(m, _) if m.is_empty()));
+    assert!(matches!(&o.fields[9].1, JVal::Object(m, ..) if m.is_empty()));
     // Surrogate pairs and lone surrogates.
     let top = parse_line(r#"{"s":"Aß𝄞"}"#, s).expect("surrogates");
     let Top::Object(o) = top else {
         panic!("object")
     };
-    assert_eq!(o.fields[0].1, JVal::Str("Aß𝄞".to_owned()));
+    assert_eq!(o.fields[0].1, JVal::Str("Aß𝄞".to_owned(), None));
     // A lone surrogate is read as `?` in a value; in a field name the record is malformed.
-    for lone in ["{\"s\":\"\\uD83D\"}", "{\"s\":\"\\uDE00\"}"] {
-        assert!(parse_line(lone, s).is_ok(), "{lone:?}");
+    // A datetime pattern reads U+FFFF there, which no pattern matches (Spark keeps the surrogate).
+    // Each keeps its offset and unit, which a compact string column writes.
+    for (lone, text, pattern, units) in [
+        ("{\"s\":\"\\uD83D\"}", "?", "\u{ffff}", &[(0, 0xD83D)][..]),
+        ("{\"s\":\"\\uDE00\"}", "?", "\u{ffff}", &[(0, 0xDE00)]),
+        (
+            "{\"s\":\"?\\uD800x?\\uD83D\\uDE00\\uD800\"}",
+            "??x?\u{1f600}?",
+            "?\u{ffff}x?\u{1f600}\u{ffff}",
+            &[(1, 0xD800), (8, 0xD800)],
+        ),
+    ] {
+        let Ok(Top::Object(o)) = parse_line(lone, s) else {
+            panic!("{lone:?}")
+        };
+        let want = JVal::Str(
+            text.to_owned(),
+            Some(Box::new(super::decode::Lone {
+                pattern: pattern.into(),
+                units: units.into(),
+            })),
+        );
+        assert_eq!(o.fields[0].1, want, "{lone:?}");
     }
+    assert_eq!(
+        parse_line("{\"s\":\"?\"}", s).ok().and_then(|t| match t {
+            Top::Object(o) => Some(o.fields[0].1.clone()),
+            _ => None,
+        }),
+        Some(JVal::Str("?".to_owned(), None))
+    );
     assert!(parse_line("{\"\\uD83D\":1}", s).is_err());
     // A bad escape fails the string, not the record, when the parser can read on.
     let bad = parse_line("{\"s\":\"\\u12\"}", s).expect("reads on");
@@ -427,7 +458,7 @@ fn tokenizer_options_change_the_syntax() {
     let Top::Object(o) = parse_line("{'a':'b\\'c'}", single).expect("single") else {
         panic!("object")
     };
-    assert_eq!(o.fields[0].1, JVal::Str("b'c".to_owned()));
+    assert_eq!(o.fields[0].1, JVal::Str("b'c".to_owned(), None));
     // Spark's default is on (S4-R-1); an explicit false refuses them.
     let default = syntax_of(&serde_json::json!({}));
     assert!(parse_line("{'a':'b'}", default).is_ok());
@@ -444,7 +475,7 @@ fn tokenizer_options_change_the_syntax() {
     let Top::Object(o) = parse_line("{\"a\":\"\\q\\u0041\"}", any).expect("any") else {
         panic!("object")
     };
-    assert_eq!(o.fields[0].1, JVal::Str("qA".to_owned()));
+    assert_eq!(o.fields[0].1, JVal::Str("qA".to_owned(), None));
     // Without it the string fails at `q`, its last character: a broken
     // member whose closing quote is stray (the record step decides).
     let strict = syntax_of(&serde_json::json!({}));

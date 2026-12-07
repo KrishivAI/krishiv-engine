@@ -361,6 +361,11 @@ pub(crate) fn sort_merge_join(
         distance: compiled(a.and_then(|a| a.distance.as_ref()))?,
         left_cast: compiled(a.and_then(|a| a.left_cast.as_ref()))?,
         right_cast: compiled(a.and_then(|a| a.right_cast.as_ref()))?,
+        residual_raises: j.residual.as_ref().is_some_and(|r| {
+            r.conjuncts
+                .iter()
+                .any(|c| krishiv_plan::may_raise(c, env.ansi))
+        }),
     };
     SortMergeJoin::try_new_with_checks(
         JoinSpec {

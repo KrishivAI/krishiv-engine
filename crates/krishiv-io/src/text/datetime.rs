@@ -67,6 +67,26 @@ fn clean(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// A text to parse as a date or time, as the reader holds it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Parsed<'a> {
+    /// The text the default grammars and the fallbacks read (Spark's `UTF8String`: a JSON lone
+    /// surrogate is `?`).
+    pub text: &'a str,
+    /// The text a user's pattern reads (the Java string: a JSON lone surrogate stays one unit no
+    /// pattern matches); the same text but for a JSON string with a lone surrogate.
+    pub pattern: &'a str,
+}
+
+impl<'a> From<&'a str> for Parsed<'a> {
+    fn from(text: &'a str) -> Self {
+        Self {
+            text,
+            pattern: text,
+        }
+    }
+}
+
 impl Datetimes {
     /// The conversions of `o` for the JSON reader and writer: its `timeZone`
     /// and patterns. For reading ([`Purpose::Parse`]) an unset pattern means
@@ -201,14 +221,18 @@ impl Datetimes {
     ///
     /// # Errors
     /// A region zone id in the text.
-    pub(crate) fn parse_date(&self, s: &str) -> Result<Option<i32>, KrishivError> {
+    pub(crate) fn parse_date<'s>(
+        &self,
+        s: impl Into<Parsed<'s>>,
+    ) -> Result<Option<i32>, KrishivError> {
+        let s = s.into();
         let parsed = match &self.date {
-            Some(p) => p.parse_date(s)?,
-            None => spark_string_to_date(&clean(s)),
+            Some(p) => p.parse_date(s.pattern)?,
+            None => spark_string_to_date(&clean(s.text)),
         };
         match parsed {
             None if self.fallback_date && self.date.is_some() => {
-                Ok(spark_string_to_date(&clean(s)))
+                Ok(spark_string_to_date(&clean(s.text)))
             }
             other => Ok(other),
         }
@@ -218,11 +242,15 @@ impl Datetimes {
     ///
     /// # Errors
     /// A region zone id in the text.
-    pub(crate) fn parse_timestamp(&self, s: &str) -> Result<Option<i64>, KrishivError> {
+    pub(crate) fn parse_timestamp<'s>(
+        &self,
+        s: impl Into<Parsed<'s>>,
+    ) -> Result<Option<i64>, KrishivError> {
+        let s = s.into();
         let rules = self.rules()?;
-        let default = || spark_string_to_timestamp(&clean(s), rules, self.today);
+        let default = || spark_string_to_timestamp(&clean(s.text), rules, self.today);
         let parsed = match &self.timestamp {
-            Some(p) => p.parse_timestamp(s, rules)?,
+            Some(p) => p.parse_timestamp(s.pattern, rules)?,
             None => default()?,
         };
         match parsed {
@@ -237,11 +265,15 @@ impl Datetimes {
     ///
     /// # Errors
     /// A region zone id in the text.
-    pub(crate) fn parse_timestamp_exact(&self, s: &str) -> Result<Option<i64>, KrishivError> {
+    pub(crate) fn parse_timestamp_exact<'s>(
+        &self,
+        s: impl Into<Parsed<'s>>,
+    ) -> Result<Option<i64>, KrishivError> {
+        let s = s.into();
         let rules = self.rules()?;
         match &self.timestamp {
-            Some(p) => p.parse_timestamp(s, rules),
-            None => spark_string_to_timestamp(&clean(s), rules, self.today),
+            Some(p) => p.parse_timestamp(s.pattern, rules),
+            None => spark_string_to_timestamp(&clean(s.text), rules, self.today),
         }
     }
 
@@ -251,10 +283,14 @@ impl Datetimes {
     ///
     /// # Errors
     /// A text the pattern refuses with an error of its own.
-    pub(crate) fn parse_ntz_exact(&self, s: &str) -> Result<Option<i64>, KrishivError> {
+    pub(crate) fn parse_ntz_exact<'s>(
+        &self,
+        s: impl Into<Parsed<'s>>,
+    ) -> Result<Option<i64>, KrishivError> {
+        let s = s.into();
         match &self.ntz {
-            Some(p) => p.parse_local(s, false),
-            None => Ok(spark_string_to_timestamp_ntz(s)),
+            Some(p) => p.parse_local(s.pattern, false),
+            None => Ok(spark_string_to_timestamp_ntz(s.text)),
         }
     }
 
@@ -262,13 +298,19 @@ impl Datetimes {
     ///
     /// # Errors
     /// A region zone id in the text.
-    pub(crate) fn parse_ntz(&self, s: &str) -> Result<Option<i64>, KrishivError> {
+    pub(crate) fn parse_ntz<'s>(
+        &self,
+        s: impl Into<Parsed<'s>>,
+    ) -> Result<Option<i64>, KrishivError> {
+        let s = s.into();
         let parsed = match &self.ntz {
-            Some(p) => p.parse_local(s, false)?,
-            None => spark_string_to_timestamp_ntz(s),
+            Some(p) => p.parse_local(s.pattern, false)?,
+            None => spark_string_to_timestamp_ntz(s.text),
         };
         match parsed {
-            None if self.fallback_ntz && self.ntz.is_some() => Ok(spark_string_to_timestamp_ntz(s)),
+            None if self.fallback_ntz && self.ntz.is_some() => {
+                Ok(spark_string_to_timestamp_ntz(s.text))
+            }
             other => Ok(other),
         }
     }
@@ -282,16 +324,20 @@ impl Datetimes {
     ///
     /// # Errors
     /// A text the pattern refuses with an error of its own.
-    pub(crate) fn parse_time(&self, s: &str) -> Result<Option<i64>, KrishivError> {
+    pub(crate) fn parse_time<'s>(
+        &self,
+        s: impl Into<Parsed<'s>>,
+    ) -> Result<Option<i64>, KrishivError> {
+        let s = s.into();
         match &self.time {
             // Spark's formatter fails to build on this value: not a time.
             Some(Err(_)) => Ok(None),
             // Every digit the pattern reads, under the Spark 4.2 profile too
             // (Spark 4.2.1 run, `tests/fixtures/spark-4.2.1/time-text-profiles.json`:
             // `HH:mm:ss.SSSSSSSSS` reads nine digits into `TIME(6)`).
-            Some(Ok(p)) => p.parse_time_of_day_nanos(s),
-            None if self.time_micros_only => Ok(parse_time(s)),
-            None => Ok(parse_time_nanos(s)),
+            Some(Ok(p)) => p.parse_time_of_day_nanos(s.pattern),
+            None if self.time_micros_only => Ok(parse_time(s.text)),
+            None => Ok(parse_time_nanos(s.text)),
         }
     }
 
@@ -355,18 +401,19 @@ impl Datetimes {
     /// # Errors
     /// A region zone id in the text; `DATETIME_OVERFLOW` for an instant past the nanosecond
     /// carrier (1677-09-21 to 2262-04-11).
-    pub(crate) fn parse_timestamp_nanos(
+    pub(crate) fn parse_timestamp_nanos<'s>(
         &self,
-        s: &str,
+        s: impl Into<Parsed<'s>>,
         precision: u8,
     ) -> Result<Option<i64>, KrishivError> {
+        let s = s.into();
         let rules = self.rules()?;
         let parsed = match &self.timestamp {
-            Some(p) => p.parse_timestamp_nanos(s, rules)?,
+            Some(p) => p.parse_timestamp_nanos(s.pattern, rules)?,
             // As written: Spark's `GMT` clean-up belongs to the microsecond fallback, which the
             // nanosecond types do not have.
-            None => spark_string_to_timestamp(s, rules, self.today)?
-                .map(|m| (m, timestamp_string_sub_micros(s))),
+            None => spark_string_to_timestamp(s.text, rules, self.today)?
+                .map(|m| (m, timestamp_string_sub_micros(s.text))),
         };
         parsed.map(|v| nanos_of(v, precision)).transpose()
     }
@@ -376,14 +423,16 @@ impl Datetimes {
     ///
     /// # Errors
     /// A region zone id in the text; `DATETIME_OVERFLOW` past the nanosecond carrier.
-    pub(crate) fn parse_ntz_nanos(
+    pub(crate) fn parse_ntz_nanos<'s>(
         &self,
-        s: &str,
+        s: impl Into<Parsed<'s>>,
         precision: u8,
     ) -> Result<Option<i64>, KrishivError> {
+        let s = s.into();
         let parsed = match &self.ntz {
-            Some(p) => p.parse_local_nanos(s, false)?,
-            None => spark_string_to_timestamp_ntz(s).map(|m| (m, timestamp_string_sub_micros(s))),
+            Some(p) => p.parse_local_nanos(s.pattern, false)?,
+            None => spark_string_to_timestamp_ntz(s.text)
+                .map(|m| (m, timestamp_string_sub_micros(s.text))),
         };
         parsed.map(|v| nanos_of(v, precision)).transpose()
     }

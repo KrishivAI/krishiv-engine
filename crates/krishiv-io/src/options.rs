@@ -103,6 +103,17 @@ impl OptionKind {
 pub enum OptionDefault {
     /// No default: the option is unset unless given.
     None,
+    /// No default, and the session conf counts only when it is set, never
+    /// its registry default: an option that says whether the user chose
+    /// (`krishiv.io.text.javaCharsets`, which decides over
+    /// `spark.sql.legacy.javaCharsets` only when set). `otherwise` names the
+    /// option that decides when this one is unset: a plan carries that
+    /// option's value under this name, so a worker's own setting of it
+    /// cannot overrule the driver ([`OptionSchema::with_conf_fallbacks`]).
+    WhenSet {
+        /// The option read when this one is unset.
+        otherwise: &'static str,
+    },
     /// A boolean.
     Bool(bool),
     /// An integer.
@@ -310,7 +321,9 @@ impl OptionSchema {
             if values.contains_key(spec.name) {
                 continue;
             }
-            let fallback = spec.conf_fallback.and_then(|k| conf_value(session, k));
+            let fallback = spec
+                .conf_fallback
+                .and_then(|k| conf_value_of(spec, session, k));
             if let Some(raw) = fallback {
                 // A boolean conf is trimmed (`booleanConf`), an option not.
                 let raw = if spec.kind.is_bool() {
@@ -376,7 +389,9 @@ impl OptionSchema {
     /// know every option a newer driver's schema has. A fallback key that
     /// is not in the config registry and is unset on the driver is not
     /// carried: a worker that sets it reads its own value (today all such
-    /// keys are read-side only).
+    /// keys are read-side only). A [`OptionDefault::WhenSet`] option unset
+    /// on the driver is carried with the value of the option it defers to,
+    /// which is the driver's decision.
     #[must_use]
     pub fn with_conf_fallbacks(
         &self,
@@ -393,7 +408,7 @@ impl OptionSchema {
             {
                 continue;
             }
-            if let Some(raw) = conf_value(session, conf) {
+            if let Some(raw) = conf_value_of(spec, session, conf) {
                 // Spark trims a boolean conf (`booleanConf`), but an option
                 // is not trimmed (`toBoolean`): carry the conf as it reads.
                 let raw = if spec.kind.is_bool() {
@@ -402,6 +417,21 @@ impl OptionSchema {
                     raw
                 };
                 out.insert(spec.name.to_owned(), OptionValue::from_user(spec.name, raw));
+            }
+        }
+        for spec in self.options {
+            let OptionDefault::WhenSet { otherwise } = spec.default else {
+                continue;
+            };
+            if out.keys().any(|k| k.eq_ignore_ascii_case(spec.name)) {
+                continue;
+            }
+            let decided = out
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(otherwise))
+                .map(|(_, v)| v.clone());
+            if let Some(v) = decided {
+                out.insert(spec.name.to_owned(), v);
             }
         }
         out
@@ -528,6 +558,18 @@ impl OptionSchema {
     }
 }
 
+/// The session's value of `spec`'s fallback `key`: only a set one for
+/// [`OptionDefault::WhenSet`].
+fn conf_value_of(spec: &OptionSpec, session: &Config, key: &str) -> Option<String> {
+    if matches!(spec.default, OptionDefault::WhenSet { .. })
+        && let Some(entry) = krishiv_common::config::lookup(key)
+        && !session.is_set(entry)
+    {
+        return None;
+    }
+    conf_value(session, key)
+}
+
 /// The session value of `key`: a registered key (or Spark alias) through the
 /// registry, any other key as given.
 fn conf_value(session: &Config, key: &str) -> Option<String> {
@@ -550,7 +592,7 @@ fn push_material(material: &mut String, name: &str, text: &SecretString) {
 
 fn default_value(d: OptionDefault) -> Option<Value> {
     match d {
-        OptionDefault::None => None,
+        OptionDefault::None | OptionDefault::WhenSet { .. } => None,
         OptionDefault::Bool(b) => Some(Value::Bool(b)),
         OptionDefault::Int(i) => Some(Value::Int(i)),
         OptionDefault::Str(s) => Some(Value::Str(s.to_owned())),

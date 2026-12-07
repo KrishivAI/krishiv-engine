@@ -165,6 +165,17 @@ pub(crate) struct Syntax {
     pub surrogates: bool,
 }
 
+impl Syntax {
+    /// A member name may hold a lone surrogate, read as Jackson reads it
+    /// (bytes that encode one under [`SURROGATES_CONF`], an escaped one
+    /// then or with an `encoding` named): its names are keyed
+    /// ([`super::decode::lone_unit`]). Otherwise the stand-in range is
+    /// plain characters.
+    pub(crate) fn keyed_names(&self) -> bool {
+        self.named || self.surrogates
+    }
+}
+
 impl From<&JsonOptions> for Syntax {
     fn from(o: &JsonOptions) -> Self {
         Self {

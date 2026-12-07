@@ -1361,7 +1361,12 @@ fn a_store_failure_keeps_no_presigned_query_of_its_text() {
 fn a_local_file_is_printed_as_spark_prints_it() {
     let file = FileRef {
         store: StoreId::new("file"),
-        path: object_store::path::Path::from("tmp/sp ace/pct%41/h#q?x/a+b=c;d,e@f/ünï.parquet"),
+        path: crate::local_object_path(
+            &"tmp/sp ace/pct%41/h#q?x/a+b=c;d,e@f/ünï.parquet"
+                .split('/')
+                .collect::<Vec<_>>(),
+        )
+        .unwrap(),
         size: 1,
         version: VersionToken::Modified(0),
         modified_micros: None,

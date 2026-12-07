@@ -539,7 +539,12 @@ def test_arrow_nested_dst_times_raise(new_york, wall, array):
 def _null_map_with_hidden_entry():
     """A map column whose null row still owns the entry ("k", SKIPPED) in its child storage."""
     keys, values = pa.array(["k", "ok"]), pa.array([SKIPPED, dt.datetime(2024, 3, 11, 12)])
-    return pa.MapArray.from_arrays(pa.array([0, 1, 2], pa.int32()), keys, values, mask=pa.array([True, False]))
+    kind = pa.map_(pa.string(), values.type)
+    entries = pa.StructArray.from_arrays([keys, values], fields=[kind.key_field, kind.item_field])
+    # Built from buffers: ``MapArray.from_arrays`` takes no ``mask`` before pyarrow 17 (the floor is 16).
+    validity = pa.array([False, True]).buffers()[1]
+    offsets = pa.array([0, 1, 2], pa.int32()).buffers()[1]
+    return pa.Array.from_buffers(kind, 2, [validity, offsets], null_count=1, children=[entries])
 
 
 @pytest.mark.parametrize(

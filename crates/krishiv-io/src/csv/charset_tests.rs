@@ -160,3 +160,23 @@ fn a_lone_high_surrogate_takes_the_delimiter_after_it() {
     let got = read(bytes, &o, &ScanRequest::all(ddl("a string"))).expect("read");
     assert_eq!(rows_of(&got), [[Some("\u{fffd}b".to_owned())]]);
 }
+
+/// An encoded surrogate (`ED A0 80`) in a UTF-8 file is one U+FFFD, as
+/// Java's decoder makes it, in either line mode (Spark 4.2.0:
+/// `a\uFFFDb` and `q\uFFFD`).
+#[test]
+fn an_encoded_surrogate_is_one_replacement_character() {
+    let bytes = b"a\xed\xa0\x80b,1\n\"q\xed\xa0\x80\",2\n";
+    for multi_line in ["false", "true"] {
+        let o = options(&serde_json::json!({"multiLine": multi_line}));
+        let got = read(bytes, &o, &ScanRequest::all(ddl("a string, b string"))).expect("read");
+        assert_eq!(
+            rows_of(&got),
+            [
+                [Some("a\u{fffd}b".to_owned()), Some("1".to_owned())],
+                [Some("q\u{fffd}".to_owned()), Some("2".to_owned())],
+            ],
+            "multiLine {multi_line}"
+        );
+    }
+}
