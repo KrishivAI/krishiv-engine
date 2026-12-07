@@ -982,17 +982,9 @@ async fn as_of_values_of_different_types_are_sparks() {
             }
             (Some(_), Err(e)) => {
                 let info = error_info(e);
-                // Known gap (queue row "CAST_INVALID_INPUT ansiConfig", opus-1 2026-12-06): Spark
-                // 4.3.0 sends `ansiConfig` with `CAST_INVALID_INPUT` though its message has no
-                // such placeholder; Krishiv's generated error carries only the template's
-                // parameters. Only that one parameter of that one class is left out here.
-                let mut want = case["parameters"].clone();
-                if case["error"] == "CAST_INVALID_INPUT" {
-                    want.as_object_mut().map(|p| p.remove("ansiConfig"));
-                }
                 info["error"] == case["error"]
                     && info["sql_state"] == case["sql_state"]
-                    && info["parameters"] == want
+                    && info["parameters"] == case["parameters"]
                     && case["expression"]
                         .as_str()
                         .is_none_or(|x| e.message().contains(&format!("\"{x}\"")))
