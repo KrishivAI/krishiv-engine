@@ -589,8 +589,9 @@ pub static MEMORY_HUGE_PAGES: ConfigEntry = ConfigEntry {
           default: faulting them in can stall on the kernel's memory compaction. The allocator \
           reads it from the program arguments (`--conf krishiv.memory.hugePages=true`) before \
           the process first allocates, so a configuration file or a runtime `SET` has no \
-          effect; a `MIMALLOC_ALLOW_THP` environment variable wins over it. Linux with glibc \
-          only. Embedded libraries (Python, Node.js, Rust) leave the host's setting alone.",
+          effect; a `MIMALLOC_ALLOW_THP` environment variable wins over it. Turning it on can be \
+          faster where free huge pages are plentiful; under a tight memory limit it raises \
+          resident memory and the process may be killed. Linux with glibc only. Embedded libraries (Python, Node.js, Rust) leave the host's setting alone.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.2",

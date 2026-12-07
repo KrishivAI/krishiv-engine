@@ -17,7 +17,14 @@
 //! user cycles equal, kernel cycles -68%). [`HUGE_PAGES_KEY`]`=true` or
 //! `MIMALLOC_ALLOW_THP=1` turns them back on. With them off mimalloc
 //! disables transparent huge pages for the whole process
-//! (`PR_SET_THP_DISABLE`), which child processes inherit.
+//! (`PR_SET_THP_DISABLE`), which child processes (UDF workers) inherit;
+//! turning them on also clears an inherited setting.
+//!
+//! **What off costs.** Where free huge pages are plentiful, first touch in
+//! 4 KiB pages takes more kernel time: some short or allocation-heavy
+//! queries ran 1.15-1.5x slower (ClickBench q24, q34, q35, q37, q40, TPC-H
+//! SF10 q15) and peak resident memory rose up to 1.1x. Such a host should
+//! set the key.
 //!
 //! **What, only under a tight memory limit.** [`LIMITED_OPTIONS`]: purge
 //! after 10 ms (mimalloc 2's default), purge ranges from 64 KiB. They cost speed (TPC-H SF1, 12 threads, ABBA: the 10 ms purge
@@ -85,13 +92,15 @@ pub const HUGE_PAGES_KEY: &str = "krishiv.memory.hugePages";
 
 /// What the program arguments say about [`HUGE_PAGES_KEY`] (`--conf
 /// krishiv.memory.hugePages=true`): `true` only for `true` in any case.
-/// With several, off wins. `None` without the key.
+/// With several, off wins. `None` without the key. Only an argument that is
+/// the setting itself counts (with or without `--conf=`), not one that
+/// mentions it, such as a `SET` statement.
 pub fn huge_pages_in_args<'a>(args: impl IntoIterator<Item = &'a [u8]>) -> Option<bool> {
     let key = HUGE_PAGES_KEY.as_bytes();
     args.into_iter()
         .filter_map(|a| {
-            let at = a.windows(key.len()).position(|w| w == key)?;
-            let value = a[at + key.len()..].strip_prefix(b"=")?;
+            let a = a.strip_prefix(b"--conf=").unwrap_or(a);
+            let value = a.strip_prefix(key)?.strip_prefix(b"=")?;
             Some(value.trim_ascii().eq_ignore_ascii_case(b"true"))
         })
         .reduce(|a, b| a && b)
@@ -250,6 +259,18 @@ mod init {
     unsafe extern "C" {
         fn getenv(name: *const c_char) -> *const c_char;
         fn mallopt(param: c_int, value: c_int) -> c_int;
+        fn prctl(option: c_int, ...) -> c_int;
+    }
+
+    /// Clears the process's `PR_SET_THP_DISABLE`, which a parent (such as a
+    /// `krishiv` process with huge pages off) passes on across `exec`;
+    /// mimalloc only ever sets it. A kernel that refuses leaves it as it is.
+    pub(super) fn allow_huge_pages() {
+        const PR_SET_THP_DISABLE: c_int = 41;
+        let off: std::ffi::c_ulong = 0;
+        // SAFETY: this `prctl` option takes four integer arguments, reads no
+        // memory and only changes a flag of this process.
+        unsafe { prctl(PR_SET_THP_DISABLE, off, off, off, off) };
     }
 
     /// Reads `path` into `buf` with plain system calls through `rustix`
@@ -367,6 +388,9 @@ mod init {
         let huge = user.or_else(|| huge_pages_in_args(args()));
         let huge = huge.unwrap_or(false);
         super::HUGE_MAPPINGS.store(huge, std::sync::atomic::Ordering::Relaxed);
+        if huge {
+            allow_huge_pages();
+        }
         if user.is_none() {
             // SAFETY: only stores the value in mimalloc's option table;
             // no other thread exists yet.
@@ -726,6 +750,20 @@ mod tests {
         env: &[(&str, &str)],
         prefix: &str,
     ) -> String {
+        report_from(false, memory_max, arg, env, prefix)
+    }
+
+    /// [`report_in`]. This test process has huge pages off (its constructor
+    /// ran), which a child inherits: unless `inherit` is set, the child
+    /// starts with them allowed, so its report shows its own constructor's
+    /// choice.
+    fn report_from(
+        inherit: bool,
+        memory_max: Option<&str>,
+        arg: Option<&str>,
+        env: &[(&str, &str)],
+        prefix: &str,
+    ) -> String {
         let exe = std::env::current_exe().unwrap();
         let mut c = match memory_max {
             Some(max) => {
@@ -752,6 +790,18 @@ mod tests {
         // constructor sees it in `argv`.
         c.args(arg);
         c.envs(env.iter().copied());
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if !inherit {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: between `fork` and `exec` the closure only makes one
+            // system call, which is async-signal-safe and does not allocate.
+            unsafe {
+                c.pre_exec(|| {
+                    super::init::allow_huge_pages();
+                    Ok(())
+                });
+            }
+        }
         let out = c.output().unwrap();
         assert!(out.status.success(), "{out:?}");
         let text = String::from_utf8(out.stdout).unwrap();
@@ -830,7 +880,21 @@ mod tests {
         // The startup setting: the option and the mapped blocks follow it.
         let key = Some("krishiv.memory.hugePages=true");
         assert_eq!(hugemap(key, &[]), "true");
-        assert!(child(key, &[]).contains(", 1, "));
+        let on = if std::path::Path::new("/sys/kernel/mm/transparent_hugepage").exists() {
+            "THP 1"
+        } else {
+            "THP 0"
+        };
+        let with_key = child(key, &[]);
+        assert!(with_key.contains(", 1, "), "{with_key}");
+        assert!(with_key.ends_with(on), "{with_key}");
+        assert!(child(None, &[("MIMALLOC_ALLOW_THP", "1")]).ends_with(on));
+        assert!(child(None, &[]).ends_with("THP 0"));
+        // A parent that turned them off does not stop the key.
+        let inherited = report_from(true, None, key, &[], "OPTIONS ");
+        assert!(inherited.ends_with(on), "{inherited}");
+        let inherited = report_from(true, None, None, &[], "OPTIONS ");
+        assert!(inherited.ends_with("THP 0"), "{inherited}");
         assert_eq!(hugemap(key, &[("MIMALLOC_ALLOW_THP", "0")]), "false");
         assert_eq!(hugemap(key, &[("MIMALLOC_ALLOW_THP", "maybe")]), "true");
     }
@@ -847,6 +911,7 @@ mod tests {
         assert_eq!(huge(&["krishiv.memory.hugePages=false"]), Some(false));
         assert_eq!(huge(&["krishiv.memory.hugePages=1"]), Some(false));
         assert_eq!(huge(&["krishiv.memory.hugePagesX=true"]), None);
+        assert_eq!(huge(&["SET krishiv.memory.hugePages=true"]), None);
         assert_eq!(
             huge(&[
                 "krishiv.memory.hugePages=false",
