@@ -4,10 +4,10 @@
 //! schemas, `partial` statements, the `Manage`-on-cluster target of `ADMIN`, denials and redaction. The
 //! securables match what a run asks `authorize()` for, both ways (`securables_equal_what_a_run_authorizes`).
 #![cfg(test)]
-mod literal_path;
-use literal_path::sql_path;
-mod file_url;
+use crate::file_url;
+use crate::literal_path;
 use file_url::file_url;
+use literal_path::sql_path;
 
 mod analyze_support;
 
@@ -101,7 +101,7 @@ fn goldens_validate_against_schema() {
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.starts_with("analyze__") || !name.ends_with(".snap") {
+        if !name.starts_with("it__analyze__") || !name.ends_with(".snap") {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
