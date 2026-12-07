@@ -27,8 +27,8 @@ use super::bind::{BoundTable, same, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{
-    Bound, Cx, WindowUse, arg_type, names, pretty, semantic_key, synth_call, synth_call_of,
-    unresolved,
+    Bound, Cx, WindowUse, arg_type, names, pretty, pretty_with, semantic_key, synth_call,
+    synth_call_of, unresolved,
 };
 use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
@@ -310,7 +310,11 @@ impl Resolver<'_> {
             .map(|(id, outs)| {
                 let outs = outs
                     .iter()
-                    .map(|o| o.iter().map(sh).collect::<Vec<_>>().into())
+                    .map(|o| super::resolve::Carrier {
+                        out: o.out.iter().map(sh).collect::<Vec<_>>().into(),
+                        star_only: o.star_only,
+                        ambiguous: o.ambiguous,
+                    })
                     .collect();
                 (*id, outs)
             })
@@ -890,7 +894,7 @@ impl Resolver<'_> {
             ExprNode::Cast { expr, .. }
                 if matches!(expr.node, ExprNode::Resolved(ResolvedExpr::Column(_))) =>
             {
-                pretty(expr, zone)
+                pretty_with(expr, zone, self.ctx.profile.name_rule())
             }
             // A cast of an alias (`v:a::int`) keeps the alias's name.
             ExprNode::Cast { expr, .. }
@@ -898,7 +902,7 @@ impl Resolver<'_> {
             {
                 match &expr.node {
                     ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => output.name.clone(),
-                    _ => pretty(expr, zone),
+                    _ => pretty_with(expr, zone, self.ctx.profile.name_rule()),
                 }
             }
             // A higher-order call names its output from the bound call:
@@ -910,9 +914,17 @@ impl Resolver<'_> {
                 && !matches!(&shown.node, ExprNode::Function(c) if matches!(c.name.as_str(), "max_by" | "min_by"))
                 && matches!(&b.expr.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if super::hof::Hof::of(f.id.name()).is_some()) =>
             {
-                pretty(&lateral_refs(&b.expr, &b.lateral), zone)
+                pretty_with(
+                    &lateral_refs(&b.expr, &b.lateral),
+                    zone,
+                    self.ctx.profile.name_rule(),
+                )
             }
-            _ => pretty(&lateral_refs(&shown, &b.lateral), zone),
+            _ => pretty_with(
+                &lateral_refs(&shown, &b.lateral),
+                zone,
+                self.ctx.profile.name_rule(),
+            ),
         };
         let output = self.attr(&name, &b.ty);
         let origin = b.expr.origin;
@@ -1178,11 +1190,13 @@ impl Resolver<'_> {
         let lookup = Self::below_of(c, true, false);
         let deep = Self::below_of(c, true, true);
         cx.outer = below.is_empty();
+        cx.widens = !lookup.is_empty();
+        // A DataFrame reference (`df["x"]`) a projection below dropped
+        // widens as a name does (Spark 3.5.7 and 4.0.5 Connect:
+        // `a.select(a["id"]).filter(a["x"] > 10)` is `[(1)]`).
         let unresolved = |e: &AnalysisError| {
-            e.error
-                .error_class()
-                .name()
-                .starts_with("UNRESOLVED_COLUMN")
+            let name = e.error.error_class().name();
+            name.starts_with("UNRESOLVED_COLUMN") || name == "CANNOT_RESOLVE_DATAFRAME_COLUMN"
         };
         // With leniency, duplicates in the output are looked up below it:
         // the first try (without the below) reports them as ambiguous

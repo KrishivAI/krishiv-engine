@@ -471,6 +471,95 @@ fn pow10_table_equals_the_computed_powers() {
     assert_eq!(pow10(u8::MAX), pow10(38));
 }
 
+/// `max_by` over small nested values in many groups: every winner is an owned one-row array, and
+/// the projection bounds what the batch makes the accumulator hold (CodeRabbit on #1128).
+#[test]
+fn max_by_nested_values_stay_within_the_projection() {
+    use arrow_array::types::Int32Type;
+    use arrow_schema::Field;
+    let n = 4096;
+    let values: ArrayRef = Arc::new(
+        arrow_array::ListArray::from_iter_primitive::<Int32Type, _, _>(
+            (0..n).map(|i| Some(vec![Some(i32::try_from(i).unwrap())])),
+        ),
+    );
+    let inner = Arc::new(Field::new("x", DataType::Int64, true));
+    let structs: ArrayRef = Arc::new(arrow_array::StructArray::from(vec![(
+        Arc::clone(&inner),
+        Arc::new(arrow_array::Int64Array::from_iter_values(0..4096_i64)) as ArrayRef,
+    )]));
+    let keys: ArrayRef = Arc::new(arrow_array::Int64Array::from_iter_values(0..4096_i64));
+    let groups: Vec<u32> = (0..u32::try_from(n).unwrap()).collect();
+    for value in [values, structs] {
+        let expr = AggregateExpr::by(
+            AggregateFunction::MaxBy,
+            (0, 1),
+            (value.data_type().clone(), DataType::Int64),
+            "x",
+        );
+        let mut a = Accumulator::new(&expr, true).unwrap();
+        let projected = a.projected(n, Some(&value), Some(&keys), false);
+        a.resize(n);
+        a.update(
+            &groups,
+            &[Arc::clone(&value), Arc::clone(&keys)],
+            &Weights::Const(1),
+        )
+        .unwrap();
+        assert!(
+            a.size() <= projected,
+            "{}: held {} > projected {projected}",
+            value.data_type(),
+            a.size()
+        );
+    }
+}
+
+/// `max_by` over nested values takes only each group's last winner of a batch (CodeRabbit on
+/// #1128): with keys rising in two interleaved groups the result is each group's last row, and a
+/// NULL value of the last winner is NULL.
+#[test]
+fn max_by_nested_takes_the_last_winner_of_each_group() {
+    use arrow_array::types::Int32Type;
+    let values: ArrayRef = Arc::new(
+        arrow_array::ListArray::from_iter_primitive::<Int32Type, _, _>([
+            Some(vec![Some(0)]),
+            Some(vec![Some(1)]),
+            Some(vec![Some(2)]),
+            None,
+            Some(vec![Some(4)]),
+            Some(vec![Some(5)]),
+        ]),
+    );
+    // Group 0 rows 0, 2, 4 (keys 1, 3, 2: row 2 wins); group 1 rows 1, 3, 5 (keys 2, 4, 0: row 3).
+    let keys: ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![1, 2, 3, 4, 2, 0]));
+    let groups = [0_u32, 1, 0, 1, 0, 1];
+    let expr = AggregateExpr::by(
+        AggregateFunction::MaxBy,
+        (0, 1),
+        (values.data_type().clone(), DataType::Int64),
+        "x",
+    );
+    let mut a = Accumulator::new(&expr, true).unwrap();
+    a.resize(2);
+    a.update(&groups, &[values, keys], &Weights::Const(1))
+        .unwrap();
+    let out = a.evaluate(&[0, 1]).unwrap();
+    let out = out
+        .as_any()
+        .downcast_ref::<arrow_array::ListArray>()
+        .unwrap();
+    assert_eq!(
+        out.value(0)
+            .as_any()
+            .downcast_ref::<arrow_array::Int32Array>()
+            .unwrap()
+            .values(),
+        &[2]
+    );
+    assert!(out.is_null(1));
+}
+
 /// `first`, `last` and `any_value` take nested values and keep the whole row (QA3-22): per group
 /// the first (or last) row, NULL rows skipped under `ignore_nulls`, partial states merging.
 #[test]

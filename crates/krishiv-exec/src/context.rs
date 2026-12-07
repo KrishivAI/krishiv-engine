@@ -21,6 +21,7 @@ use crate::cancel::CancellationToken;
 use crate::error::{Result, cancelled};
 use crate::executor::{Executor, WorkloadClass, run_blocking};
 use crate::metrics::{PipelineMetrics, QueryMemory, QueryMetrics};
+use crate::morsel::Lane;
 use crate::operator::GlobalState;
 use crate::sync::{AtomicBool, AtomicUsize, Event, Mutex, Ordering, lock};
 
@@ -882,7 +883,7 @@ pub struct TaskContext {
     /// batches. The first driver of a group reads partition 0.
     partition: u32,
     /// `(lane, lanes)` of a logical-partition driver (T094 G1), else `None`.
-    lane: Option<(usize, usize)>,
+    lane: Option<Lane>,
     /// The first partition id of the driver's pipeline-group member (the
     /// offset of a `UNION ALL` child).
     partition_base: u32,
@@ -939,15 +940,16 @@ impl TaskContext {
 
     /// The same context for the driver of lane `lane` out of `lanes`.
     #[must_use]
-    pub(crate) fn with_lane(mut self, lane: Option<(usize, usize)>) -> Self {
+    pub(crate) fn with_lane(mut self, lane: Option<Lane>) -> Self {
         self.lane = lane;
         self
     }
 
-    /// `(lane, lanes)` when this driver is one of the logical partitions of
-    /// `krishiv.deterministicOrder` (T094 G1): a source then claims only the
-    /// morsels dealt to its lane ([`MorselCursor::claim_strided`](crate::MorselCursor::claim_strided)).
-    pub fn lane(&self) -> Option<(usize, usize)> {
+    /// This driver's [`Lane`](crate::Lane) when it is one of the logical
+    /// partitions of its pipeline (`krishiv.deterministicOrder`, T094 G1, or
+    /// a sink that keeps source order): a source then claims only the morsels
+    /// dealt to it ([`MorselCursor::claim_for`](crate::MorselCursor::claim_for)).
+    pub fn lane(&self) -> Option<Lane> {
         self.lane
     }
 

@@ -818,7 +818,8 @@ impl AggregateExpr {
                 Some((v, k))
                     if (accumulator::min_max_supported(v)
                         || accumulator::nested_pick_supported(v))
-                        && accumulator::min_max_supported(k) =>
+                        && (accumulator::min_max_supported(k)
+                            || accumulator::struct_min_max_supported(k)) =>
                 {
                     v.clone()
                 }
@@ -1082,6 +1083,22 @@ pub fn is_order_sensitive(f: &AggregateFunction) -> bool {
             // A session UDAF's merge may keep or concatenate in arrival order
             // (nothing says it commutes): merge its states as the disk does.
             | F::Udf(_)
+    )
+}
+
+/// Whether `a`'s result shows the order of its input rows in what Spark
+/// returns for rows read partition by partition (a sink then
+/// [keeps source order](crate::Sink::keeps_source_order)). Ties of `max_by`,
+/// zero signs and the like do too ([`observes_order`]), but too rarely to give
+/// up drivers that claim input as they come.
+fn shows_input_order(a: &AggregateExpr) -> bool {
+    matches!(
+        a.function,
+        AggregateFunction::First { .. }
+            | AggregateFunction::Last { .. }
+            | AggregateFunction::AnyValue { .. }
+            | AggregateFunction::CollectList
+            | AggregateFunction::ListAgg { .. }
     )
 }
 

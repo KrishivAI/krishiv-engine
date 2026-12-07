@@ -119,6 +119,11 @@ pub(super) struct Cx<'s> {
     /// attributes); when nothing further holds it either, the duplicates
     /// stay ambiguous rather than unresolved.
     pub(super) lenient: bool,
+    /// A filter's or sort's first try, before the retry that searches the
+    /// columns a projection below dropped ([`Self::extra`]): a `df["x"]`
+    /// found nowhere is `CANNOT_RESOLVE_DATAFRAME_COLUMN`, which retries,
+    /// even on Spark 3.5 (where the last try's answer is `MISSING_ATTRIBUTES`).
+    pub(super) widens: bool,
     /// Whether names may resolve in enclosing queries.
     pub(super) outer: bool,
     /// Where window expressions may appear.
@@ -733,13 +738,15 @@ fn array_elements(e: &Arc<Expr>) -> Option<Vec<Arc<Expr>>> {
     }
 }
 
-/// The attributes carrying `id` below the operator.
+/// The attributes carrying `id` below the operator for a column reference: not those behind a
+/// `Union` ([`Carrier::star_only`](super::resolve::Carrier); a star reads the carriers itself).
 fn carriers(cx: &Cx<'_>, id: crate::PlanId) -> Vec<Attr> {
     cx.rels
         .iter()
         .filter_map(|r| r.carriers.get(&id))
         .flatten()
-        .flat_map(|out| out.iter().cloned())
+        .filter(|c| !c.star_only)
+        .flat_map(|c| c.out.iter().cloned())
         .collect()
 }
 

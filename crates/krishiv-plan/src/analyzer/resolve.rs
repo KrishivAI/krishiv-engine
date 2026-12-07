@@ -115,6 +115,43 @@ pub(super) enum Widen {
     },
 }
 
+/// The output of a relation that carries a `plan_id`, as an operator above it sees it.
+#[derive(Clone)]
+pub(super) struct Carrier {
+    pub(super) out: Arc<[Attr]>,
+    /// Behind a `Union` (Spark 4.0 on): `df["*"]` still expands it, since Spark's star lookup
+    /// descends through every child (`ColumnResolutionHelper`, v4.2.0 l. 712-724), but `df["c"]`
+    /// does not, since its column lookup stops at the `Union` (l. 630-635).
+    pub(super) star_only: bool,
+    /// Two inputs of one operator below each carried the DataFrame with all its columns: Spark's
+    /// star lookup raises `AMBIGUOUS_COLUMN_REFERENCE` at that operator, whatever is above it
+    /// (`resolveDataFrameStarByPlanId`, v4.2.0 l. 698-710; 4.0.5 Connect run:
+    /// `a2.union(a2.select("id", "x")).select("id").select(a2["*"])`).
+    pub(super) ambiguous: bool,
+}
+
+impl Carrier {
+    /// The output of the relation itself.
+    pub(super) fn own(out: Arc<[Attr]>) -> Self {
+        Self {
+            out,
+            star_only: false,
+            ambiguous: false,
+        }
+    }
+}
+
+/// Whether every column of `c` is in `k`'s output or its hidden columns (Spark keeps a star's
+/// result at a node only then: `resolveDataFrameStarRecursively`, v4.2.0 l. 712-724).
+pub(super) fn carried_whole(c: &Carrier, k: &Rel) -> bool {
+    c.out.iter().all(|a| {
+        k.out
+            .iter()
+            .chain(k.hidden.iter())
+            .any(|b| b.col.id == a.col.id)
+    })
+}
+
 /// A resolved relation and its output scope.
 #[derive(Clone)]
 pub(super) struct Rel {
@@ -125,7 +162,7 @@ pub(super) struct Rel {
     /// The outermost query level the subtree references, if any.
     pub(super) outer: Option<usize>,
     /// The outputs of the relations carrying each `plan_id` below.
-    pub(super) carriers: Arc<BTreeMap<PlanId, Vec<Arc<[Attr]>>>>,
+    pub(super) carriers: Arc<BTreeMap<PlanId, Vec<Carrier>>>,
     pub(super) agg: Option<Arc<AggInfo>>,
     /// Where dropped columns come back from, if anywhere.
     pub(super) widen: Option<Arc<Widen>>,
@@ -270,6 +307,10 @@ pub(super) struct Resolver<'a> {
     /// The ids front ends chose that this analysis kept so far (the Python relations'
     /// declared columns): a later one with the same id gets a fresh one (`built_id`).
     pub(super) built_ids: std::collections::HashSet<AttrId>,
+    /// The literals a `LIMIT` or `OFFSET` that was no literal folded to: Spark 3.5's
+    /// `maxRows` sees no bound in them (`IntegerLiteral` only), so the subquery
+    /// rewrite must not either. Kept alive so their addresses stay theirs.
+    pub(super) folded_limits: Vec<Arc<Expr>>,
     /// The attributes that hold a `CHAR(n)` / `VARCHAR(n)` column, by id, with the catalog string they were
     /// declared with (see `char_varchar`).
     pub(super) declared: HashMap<AttrId, Arc<str>>,
@@ -344,6 +385,7 @@ pub(super) fn resolve(
         inlined_calls: Vec::new(),
         pending_nondeterministic: None,
         built_ids: std::collections::HashSet::new(),
+        folded_limits: Vec::new(),
         declared: HashMap::new(),
         comments: HashMap::new(),
         session_ranges: std::collections::HashSet::new(),
@@ -394,6 +436,7 @@ pub(super) fn resolve(
         &*ctx.functions,
         ctx.profile,
         &ctx.conf,
+        &r.folded_limits,
     )?;
     let output = rel.out.iter().map(|a| a.col.clone()).collect();
     // The output columns that are `CHAR(n)` / `VARCHAR(n)` columns (none under `charVarcharAsString`).
@@ -494,7 +537,7 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
 /// `r` also carrying its own output under `id`, when the relation it stands for had a `plan_id`.
 fn carrying(mut r: Rel, id: Option<PlanId>) -> Rel {
     if let Some(id) = id {
-        Arc::make_mut(&mut r.carriers).insert(id, vec![Arc::clone(&r.out)]);
+        Arc::make_mut(&mut r.carriers).insert(id, vec![Carrier::own(Arc::clone(&r.out))]);
     }
     r
 }
@@ -881,17 +924,29 @@ impl Resolver<'_> {
         let mut carriers = match kids {
             [k] => Arc::clone(&k.carriers),
             _ => {
-                let mut m: BTreeMap<PlanId, Vec<Arc<[Attr]>>> = BTreeMap::new();
+                let mut m: BTreeMap<PlanId, Vec<Carrier>> = BTreeMap::new();
+                // How many inputs carry each DataFrame with all its columns in their output.
+                let mut whole: BTreeMap<PlanId, usize> = BTreeMap::new();
                 for k in kids {
                     for (id, v) in k.carriers.iter() {
+                        if v.iter().any(|c| carried_whole(c, k)) {
+                            *whole.entry(*id).or_default() += 1;
+                        }
                         m.entry(*id).or_default().extend(v.iter().cloned());
+                    }
+                }
+                for (id, n) in whole {
+                    if n > 1 {
+                        for c in m.entry(id).or_default() {
+                            c.ambiguous = true;
+                        }
                     }
                 }
                 Arc::new(m)
             }
         };
         if let Some(id) = id {
-            Arc::make_mut(&mut carriers).insert(id, vec![Arc::clone(&out)]);
+            Arc::make_mut(&mut carriers).insert(id, vec![Carrier::own(Arc::clone(&out))]);
         }
         Rel {
             plan,
@@ -1015,6 +1070,7 @@ impl Resolver<'_> {
             agg_scope: None,
             grouping: false,
             lenient: false,
+            widens: false,
             outer: true,
             windows: super::exprs::WindowUse::Other,
             env,

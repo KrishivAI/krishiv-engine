@@ -20,7 +20,7 @@ use crate::error::{FormatError, FormatResult};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
-use crate::text::reader::{LineReader, ReadChunk, WholeReader};
+use crate::text::reader::{LineReader, LineRoom, ReadChunk, WholeReader};
 use crate::text::{BATCH_ROWS, Charset, Datetimes, TextMetadata};
 
 /// What one output column is.
@@ -49,6 +49,8 @@ enum Next {
     /// A record of a read with no columns, not tokenized.
     Bare,
     NeedData(Range<u64>),
+    /// A line is held until memory for its text and tokens is reserved.
+    Reserve,
     End,
 }
 
@@ -75,6 +77,9 @@ pub(crate) struct CsvDecoder {
     /// Reads the lines before a split that starts after byte 0, to count
     /// the rows `_metadata.row_index` continues from (only then).
     prefix: Option<LineReader>,
+    /// A line of the active line reader (the prefix reader while it lasts)
+    /// with its text and tokens, reserved before they are built.
+    line_room: LineRoom,
     /// Rows accepted so far in the file, prefix included.
     row_no: i64,
     rows: usize,
@@ -216,6 +221,7 @@ impl CsvDecoder {
             bare,
             rows: 0,
             held_text: 0,
+            line_room: LineRoom::default(),
             metrics,
         })
     }
@@ -228,31 +234,41 @@ impl CsvDecoder {
         loop {
             let prefix = &mut self.prefix;
             match &mut self.source {
-                Source::Lines(main) => match prefix.as_mut().unwrap_or(main).next_line()? {
-                    ReadChunk::NeedData(range) => return Ok(Next::NeedData(range)),
-                    ReadChunk::End if prefix.is_some() => {
-                        // The rows before the split are counted.
-                        *prefix = None;
-                        self.header_pending = false;
-                        continue;
-                    }
-                    ReadChunk::End => return Ok(Next::End),
-                    ReadChunk::Line(bytes, offset) => {
-                        if self.bare && !self.header_pending {
-                            if skip_bare(&self.o, &bytes, offset == 0) {
-                                continue;
-                            }
-                            return Ok(Next::Bare);
+                Source::Lines(main) => {
+                    let bare = self.bare && !self.header_pending;
+                    match self.line_room.next(prefix.as_mut().unwrap_or(main), |b| {
+                        if bare {
+                            bare_built(&self.o, b)
+                        } else {
+                            line_built(&self.o, b, self.data_names.len())
                         }
-                        let line = line_text(self.o.charset, bytes, offset == 0);
-                        if self.skip_line(&line) {
+                    })? {
+                        None => return Ok(Next::Reserve),
+                        Some(ReadChunk::NeedData(range)) => return Ok(Next::NeedData(range)),
+                        Some(ReadChunk::End) if prefix.is_some() => {
+                            // The rows before the split are counted.
+                            *prefix = None;
+                            self.header_pending = false;
                             continue;
                         }
-                        let mut tokens = Vec::with_capacity(self.data_names.len());
-                        let res = self.tok.record(&line, 0, &mut tokens).map(|_| tokens);
-                        return Ok(Next::Record(line, res));
+                        Some(ReadChunk::End) => return Ok(Next::End),
+                        Some(ReadChunk::Line(bytes, offset)) => {
+                            if self.bare && !self.header_pending {
+                                if skip_bare(&self.o, &bytes, offset == 0) {
+                                    continue;
+                                }
+                                return Ok(Next::Bare);
+                            }
+                            let line = line_text(self.o.charset, bytes, offset == 0);
+                            if self.skip_line(&line) {
+                                continue;
+                            }
+                            let mut tokens = Vec::with_capacity(self.data_names.len());
+                            let res = self.tok.record(&line, 0, &mut tokens).map(|_| tokens);
+                            return Ok(Next::Record(line, res));
+                        }
                     }
-                },
+                }
                 Source::Whole { reader, text, pos } => {
                     if text.is_none() {
                         if let Some(r) = reader.need() {
@@ -443,18 +459,98 @@ fn skip_bare(o: &CsvOptions, bytes: &[u8], first: bool) -> bool {
     }
 }
 
+/// A line Spark's `filterCommentAndEmpty` drops before tokenizing (white
+/// space only, or the comment character first), known from its bytes in an
+/// ASCII-compatible charset: it needs no token slots. Its first line's byte
+/// order mark is not stripped here, so such a line keeps its slots.
+pub(super) fn comment_or_blank(o: &CsvOptions, bytes: &[u8]) -> bool {
+    o.charset.ascii_compatible() && skip_bare(o, bytes, false)
+}
+
+/// What a bare scan builds from a line: nothing, unless [`skip_bare`]
+/// decodes it to look for a non-ASCII comment character.
+fn bare_built(o: &CsvOptions, bytes: &[u8]) -> usize {
+    match o.syntax.comment {
+        Some(c) if !c.is_ascii() => o.charset.decoded_len(bytes).saturating_mul(2),
+        _ => 0,
+    }
+}
+
+/// What a line's bytes are built into: its text (none when [`line_text`]
+/// takes UTF-8 bytes without a copy) and its tokens: their text (see
+/// [`token_text`]) beside their slots, `columns` of them, or twice
+/// its [`token_fields`] (never past `maxColumns`) when the line has more
+/// fields and the vector grows. A
+/// comment or blank line is not tokenized.
+pub(super) fn line_built(o: &CsvOptions, bytes: &[u8], columns: usize) -> usize {
+    // A valid UTF-8 line is checked once here and is its own text.
+    let (copy, text) = if o.charset == Charset::Utf8 && std::str::from_utf8(bytes).is_ok() {
+        (0, bytes.len())
+    } else {
+        let text = o.charset.decoded_len(bytes);
+        (text, text)
+    };
+    let (text, fields) = if comment_or_blank(o, bytes) {
+        (0, 0)
+    } else {
+        (text, token_fields(o, bytes))
+    };
+    let tokens = fields.min(o.syntax.max_columns);
+    let slots = if tokens > columns {
+        tokens.saturating_mul(2)
+    } else {
+        columns
+    };
+    copy.saturating_add(token_text(o, text, fields))
+        .saturating_add(slots.saturating_mul(size_of::<Token>()))
+}
+
+/// The most the text of a line's tokens holds, for a line of `text` bytes
+/// split into at most `tokens` of them: a value built one character at a
+/// time (a quoted value, or a walked one) is in a buffer that grows by
+/// doubling, so under twice its length, and at least `String`'s smallest
+/// buffer of 8 bytes; an empty quoted value is a copy of `emptyValue`,
+/// whatever its length.
+pub(super) fn token_text(o: &CsvOptions, text: usize, tokens: usize) -> usize {
+    let each = o.syntax.empty_value.len().max(8);
+    text.saturating_mul(2)
+        .saturating_add(tokens.saturating_mul(each))
+}
+
+/// The most field values the tokenizer builds for a line: one more than its
+/// separators (counted by the separator's first character, a single byte in
+/// the ASCII-compatible charsets lines are read in; else one per decoded
+/// byte), and at most one past `maxColumns`: the value that finds the token
+/// vector full is built before it is refused, beside the pushed ones.
+pub(super) fn token_fields(o: &CsvOptions, bytes: &[u8]) -> usize {
+    let seps = match o.syntax.sep.chars().next() {
+        Some(c) if c.is_ascii() && o.charset.ascii_compatible() => {
+            memchr::memchr_iter(c as u8, bytes).count()
+        }
+        _ => o.charset.decoded_len(bytes),
+    };
+    seps.saturating_add(1)
+        .min(o.syntax.max_columns.saturating_add(1))
+}
+
 /// A line's text: the bytes themselves when they are UTF-8 in a UTF-8 file
 /// (no copy), else decoded by `charset`; the first line of a file drops a
-/// UTF-8 byte order mark.
-fn line_text(charset: Charset, bytes: Vec<u8>, first: bool) -> String {
+/// UTF-8 byte order mark (in a UTF-8 file in place: [`line_built`] reserves
+/// no copy of a valid line).
+pub(super) fn line_text(charset: Charset, mut bytes: Vec<u8>, first: bool) -> String {
     const BOM: &[u8] = b"\xEF\xBB\xBF";
     if first && bytes.starts_with(BOM) {
-        return charset.decode(&bytes[BOM.len()..]).into_owned();
+        if charset != Charset::Utf8 {
+            return charset.decode(&bytes[BOM.len()..]).into_owned();
+        }
+        bytes.drain(..BOM.len());
     }
     if charset == Charset::Utf8 {
+        // Malformed bytes are replaced as Java's decoder does (an encoded
+        // surrogate is one U+FFFD, not one per byte).
         return match String::from_utf8(bytes) {
             Ok(s) => s,
-            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            Err(e) => charset.decode(e.as_bytes()).into_owned(),
         };
     }
     charset.decode(&bytes).into_owned()
@@ -483,6 +579,9 @@ impl Decoder for CsvDecoder {
             };
             match next {
                 Next::NeedData(r) => return Ok(Step::NeedData(vec![r])),
+                // Nothing to read: the framework reserves the room grown
+                // for the held line, then steps again.
+                Next::Reserve => return Ok(Step::NeedData(Vec::new())),
                 Next::Record(raw, tokens) => {
                     self.add(&raw, &tokens)?;
                     if self.rows >= BATCH_ROWS {
@@ -532,7 +631,9 @@ impl Decoder for CsvDecoder {
 
     fn buffered_bytes(&self) -> usize {
         let source = match &self.source {
-            Source::Lines(r) => r.buffered_bytes(),
+            // The held line is inside its room (the prefix reader's too:
+            // it runs only in line mode).
+            Source::Lines(r) => r.buffered_bytes() + self.line_room.room(),
             Source::Whole { reader, text, .. } => {
                 reader.buffered_bytes() + text.as_ref().map_or(0, String::capacity)
             }

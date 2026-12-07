@@ -546,11 +546,27 @@ fn types_states_and_errors() {
     // A NULL-typed value is kept like a nested one (QA3-22); a NULL-typed key is not.
     assert_eq!(bad(DataType::Null, DataType::Int64), Ok(DataType::Null));
     assert_eq!(bad(DataType::Int64, DataType::Null), Err(unsupported));
-    // A nested value is kept as an owned row (QA3-22); a nested key has no
-    // ordering here yet, so it stays unsupported.
+    // A nested value is kept as an owned row (QA3-22), a map one too; arrays and structs order
+    // field by field as a key, a map has no ordering.
     let array = DataType::List(Arc::new(Field::new("item", DataType::Int32, true)));
     assert_eq!(bad(array.clone(), DataType::Int64), Ok(array.clone()));
-    assert_eq!(bad(DataType::Int64, array), Err(unsupported));
+    assert_eq!(bad(DataType::Int64, array), Ok(DataType::Int64));
+    let map = DataType::Map(
+        Arc::new(Field::new(
+            "entries",
+            DataType::Struct(
+                vec![
+                    Field::new("key", DataType::Int32, false),
+                    Field::new("value", DataType::Int32, true),
+                ]
+                .into(),
+            ),
+            false,
+        )),
+        false,
+    );
+    assert_eq!(bad(map.clone(), DataType::Int64), Ok(map.clone()));
+    assert_eq!(bad(DataType::Int64, map), Err(unsupported));
     // An ANSI interval orders by value, as either argument.
     let interval = DataType::Interval(arrow_schema::IntervalUnit::YearMonth);
     assert_eq!(
