@@ -480,10 +480,10 @@ def scalar_pandas_wrapper(f: Callable[..., Any], return_type: DataType) -> Calla
 
 
 def _pyarrow_built(result: Any) -> Any:
-    """An ``arrow_udf`` result that is not a ``pyarrow.Array``, built by ``pa.array`` from a ``list`` or ``tuple``
+    """An ``arrow_udf`` result that is not a ``pyarrow.Array``, built by ``pa.array`` from a ``list``, a ``tuple``,
     a numpy array or a pandas Series (exact types, so no subclass brings its own Arrow export). Anything else is
-    ``UDF_RETURN_TYPE``. Spark 4.2.1's ``RecordBatch.from_arrays`` takes any sequence or iterable; the narrower
-    set is a documented difference (docs/concepts/known-differences.md)."""
+    ``UDF_RETURN_TYPE``. Spark 4.2.1's ``RecordBatch.from_arrays`` also takes other sized sequences (a generator
+    fails there too); the narrower set is a documented difference (docs/concepts/known-differences.md)."""
     import pyarrow as pa
 
     built: Any = None
