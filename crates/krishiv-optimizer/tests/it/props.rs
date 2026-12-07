@@ -401,6 +401,33 @@ proptest! {
     }
 }
 
+/// Seed 12646887861610961684 of `random_queries_reach_the_lowest_operator`: the projection that
+/// common-subexpression elimination put over a `FULL JOIN` passes every join column through, and
+/// pruning kept them all but asked the join only for the ones read above: the shifted copy of a
+/// shared scan lost the column the projection still named (`unbound BoundColumn`).
+#[test]
+fn a_projection_keeping_a_common_subexpression_keeps_what_it_reads() {
+    let seed = 12_646_887_861_610_961_684u64;
+    let ctx = support::ctx();
+    let plan = support::resolve(&Gen::new(seed).top(), &ctx);
+    let sql = "SELECT * FROM (SELECT x1.c1 AS c0, x1.c1 AS c1 FROM (SELECT x2.c2 AS c0, \
+               x2.c0 AS c1 FROM (SELECT x3.d AS c0, x3.d AS c1, x3.d AS c2 FROM u AS x3 \
+               WHERE x3.a > 1) AS x2 FULL JOIN (SELECT x5.d AS c0, x5.a + 1 AS c1 FROM u AS x5) \
+               AS x4 ON (x2.c0 > 'z' OR x2.c1 IS NOT NULL) AND x2.c2 < x2.c0 \
+               WHERE coalesce(x2.c2, 'y') = 'z') AS x1 WHERE NOT (coalesce(x1.c0, 'y') = 'x')) \
+               ORDER BY c0, c1 LIMIT 4";
+    let written = support::resolve(sql, &ctx);
+    for plan in [plan, written] {
+        let optimized = optimize(&plan).unwrap();
+        assert!(optimize(&optimized).unwrap().structurally_eq(&optimized));
+        let db = data::small(seed);
+        assert_eq!(
+            eval::rows(&db, optimized.root()),
+            eval::rows(&db, plan.root())
+        );
+    }
+}
+
 /// Seed 12016891243311386888 of `random_queries_reach_the_lowest_operator`: `x4`'s `c1` and
 /// `c2` are both `x5.a`, so the equality join ordering derives for them reads `c1 = c2` over
 /// `Shift (Project [a AS c1, a AS c2])`. Estimated as two columns it made `x4` one row
@@ -1108,5 +1135,23 @@ fn a_predicate_enforced_below_an_aggregate_is_not_stacked_above_a_cse_projection
         "{sql}: not a fixed point:\n{}\n{}",
         optimized.root(),
         again.root()
+    );
+}
+
+/// Seed 14612641515193155032 of `random_queries_reach_the_lowest_operator`: join ordering left
+/// `c1 = c2` above a leaf over a computed `c2`; the tidy after it pushed the filter below the
+/// projection (`a = a + 1`), estimated differently there, so a second optimization swapped the
+/// join sides.
+#[test]
+fn a_filter_ordering_leaves_on_a_leaf_is_ordered_where_tidying_puts_it() {
+    let seed = 14_612_641_515_193_155_032_u64;
+    let ctx = support::ctx();
+    let plan = support::resolve(&Gen::new(seed).top(), &ctx);
+    let optimized = optimize(&plan).unwrap();
+    assert!(optimize(&optimized).unwrap().structurally_eq(&optimized));
+    let db = data::small(seed);
+    assert_eq!(
+        eval::rows(&db, optimized.root()),
+        eval::rows(&db, plan.root())
     );
 }

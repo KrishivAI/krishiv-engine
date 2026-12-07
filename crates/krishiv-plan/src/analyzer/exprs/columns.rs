@@ -431,6 +431,7 @@ impl Resolver<'_> {
         {
             let call = Arc::new(
                 Expr::new(ExprNode::Function(FunctionCall {
+                    sql_operator: None,
                     name: function.to_owned(),
                     qualifier: Vec::new(),
                     arg_names: Vec::new(),
@@ -948,6 +949,7 @@ impl Resolver<'_> {
         }
         Some(Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: "named_struct".to_owned(),
                 qualifier: Vec::new(),
                 args,
@@ -1087,6 +1089,7 @@ impl Resolver<'_> {
         }
         let struct_call = Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "named_struct".to_owned(),
                 qualifier: Vec::new(),
