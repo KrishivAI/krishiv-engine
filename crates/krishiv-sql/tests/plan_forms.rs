@@ -1418,26 +1418,52 @@ fn check_analyzed(sql: &str, semantic_of: &mut HashMap<u128, u128>) {
         assert_eq!(subtrees(&a.plan), subtrees(&b.plan), "{sql}");
     }
     assert_eq!(subtrees(&a.plan).len(), subtrees(&b.plan).len(), "{sql}");
-    // Lineage either succeeds the same way twice or fails with the same typed error.
-    match (lineage(&a), lineage(&b)) {
-        (Ok(x), Ok(y)) => assert_eq!(format!("{x:?}"), format!("{y:?}"), "{sql}"),
-        (Err(x), Err(y)) => assert_eq!(x.error_class(), y.error_class(), "{sql}"),
-        (x, y) => panic!("{sql}: lineage differs between analyses: {x:?} vs {y:?}"),
-    }
+    // Lineage succeeds, the same way twice.
+    let x = lineage(&a).unwrap_or_else(|e| panic!("{sql}: lineage: {e}"));
+    let y = lineage(&b).unwrap_or_else(|e| panic!("{sql}: lineage: {e}"));
+    assert_eq!(format!("{x:?}"), format!("{y:?}"), "{sql}");
 }
 
 #[test]
 fn build_dependent_statements_analyze_or_name_the_missing_feature() {
+    // Whether this build has ICU collations comes from one collated comparison of literals: then every
+    // statement analyzes and passes the full checks; without it every one is refused, naming the missing ICU.
+    let icu = match analyze(&lower("SELECT 'a' COLLATE UNICODE = 'b'")) {
+        Ok(_) => true,
+        Err(e) => {
+            assert_eq!(
+                e.error.error_class(),
+                ErrorClass::KrishivUnsupportedFeature,
+                "{}",
+                e.error
+            );
+            assert!(
+                e.error.to_string().contains("no ICU collations"),
+                "{}",
+                e.error
+            );
+            false
+        }
+    };
     let mut semantic_of: HashMap<u128, u128> = HashMap::new();
     for sql in BUILD_DEPENDENT {
         match analyze(&lower(sql)) {
-            Ok(_) => check_analyzed(sql, &mut semantic_of),
-            Err(e) => assert_eq!(
-                e.error.error_class(),
-                ErrorClass::KrishivUnsupportedFeature,
-                "{sql}: {}",
-                e.error
-            ),
+            Ok(_) if icu => check_analyzed(sql, &mut semantic_of),
+            Ok(_) => panic!("{sql}: analyzed in a build without ICU collations"),
+            Err(e) if icu => panic!("{sql}: refused in a build with ICU collations: {}", e.error),
+            Err(e) => {
+                assert_eq!(
+                    e.error.error_class(),
+                    ErrorClass::KrishivUnsupportedFeature,
+                    "{sql}: {}",
+                    e.error
+                );
+                assert!(
+                    e.error.to_string().contains("no ICU collations"),
+                    "{sql}: {}",
+                    e.error
+                );
+            }
         }
     }
 }
