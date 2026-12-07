@@ -114,9 +114,11 @@ pub(super) fn misused_star(root: &Arc<Expr>, select_item: bool) -> Option<String
         left.insert(addr(&**x), star_left);
     }
     // The item's alias is the first node above a star still left (the parser's `UnresolvedAlias`, or the
-    // written `Alias`); a bare star is the select list's own expansion.
+    // written `Alias`); a bare star is the select list's own expansion. A pipe item that is a bare star
+    // (`|> EXTEND *`) is Spark's star under `PipeExpression`, which the resolver reports with its context.
     let at_top = left.get(&addr(&**root)).copied().unwrap_or(false);
-    (select_item && at_top && !matches!(root.node, ExprNode::Star(_))).then(|| {
+    let pipe_star = matches!(&root.node, ExprNode::Pipe { expr, .. } if is_star(expr));
+    (select_item && at_top && !pipe_star && !matches!(root.node, ExprNode::Star(_))).then(|| {
         if matches!(root.node, ExprNode::Alias { .. }) {
             "alias".to_owned()
         } else {
