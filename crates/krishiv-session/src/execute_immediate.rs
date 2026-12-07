@@ -391,8 +391,8 @@ fn unresolved_alone(expr: &Expr) -> bool {
 
 /// An unresolved argument as Spark 4.0's `toSQLExpr` (`usePrettyExpression(e).sql`) shows it: a name and a
 /// string literal bare, a number without its suffix, a function by the name as written, operators in their
-/// `sql` form (`(a + 1)`, `(- a)`, `(NOT (a = 1))` for `<>`, `concat(a, b)` for `||`); a form not listed as
-/// written. Every form is from a Spark 4.0.1 run.
+/// `sql` form (`(a + 1)`, `(a << 1)`, `(- a)`, `(NOT (a = 1))` for `<>`, `concat(a, b)` for `||`); a form
+/// not listed as written. Every form is from a Spark 4.0.1 run.
 fn spark_4_0_sql(expr: &Expr, original: &str) -> String {
     let go = |e: &Expr| spark_4_0_sql(e, original);
     let written = || {
@@ -439,6 +439,9 @@ fn spark_4_0_sql(expr: &Expr, original: &str) -> String {
                 BinaryOp::BitAnd => "&",
                 BinaryOp::BitOr => "|",
                 BinaryOp::BitXor => "^",
+                BinaryOp::ShiftLeft => "<<",
+                BinaryOp::ShiftRight => ">>",
+                BinaryOp::ShiftRightUnsigned => ">>>",
                 _ => return written(),
             };
             format!("({} {symbol} {})", go(l), go(r))

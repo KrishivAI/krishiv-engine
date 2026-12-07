@@ -650,6 +650,8 @@ const OPERATOR_CASES: &[(&str, &str, u32)] = &[
 const COUNT_STAR_ANALYZES: &[&str] = &[
     "SELECT a FROM t GROUP BY a HAVING count(*) > 1",
     "SELECT a FROM t GROUP BY a ORDER BY count(*)",
+    "SELECT a FROM t QUALIFY count(*) OVER () > 1",
+    "SELECT a FROM t QUALIFY count(*) OVER () > 0 AND count(*) OVER (PARTITION BY a) > 0",
 ];
 
 #[test]
