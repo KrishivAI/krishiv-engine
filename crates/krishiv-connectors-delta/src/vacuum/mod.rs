@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `VACUUM`'s core (design `0.4-delta-D1.md` §3.1 items 6-8, §3.2): the valid set from the
+//! snapshot's log ([`valid_set`]), delta-spark's hidden-name rule ([`HiddenNames`]) and the
+//! delete set of a listing of the table root ([`delete_set`]).
+//!
+//! Paths on both sides are decoded object paths relative to the table root (§3.2 "Canonical path
+//! form"). The comparison builds the valid set first and looks every listed entry up in hash
+//! maps, so the delete set does not depend on the order the store lists in.
+//!
+//! The delete set is delta-spark's `gc` aggregation
+//! (`VacuumCommand.includeRespectiveDirectoriesWithFilesAndSafetyCheck` and the grouping after
+//! it): every listed directory gives one row for itself; every listed file older than the cut
+//! gives one row for itself and one for each of its parent directories; rows are grouped by
+//! path, the valid set is removed, and the paths with exactly one row are deleted. So a
+//! directory goes only when no old file lies below it and nothing valid lies below it.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
+use object_store::path::Path;
+
+mod valid;
+
+pub use valid::{ValidSet, relative_path, valid_set};
+
+#[cfg(test)]
+mod tests;
+
+/// One entry of the listing of the table root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedEntry {
+    /// The decoded path relative to the table root.
+    pub path: Path,
+    /// A directory (on an object store: a prefix the listing adapter reports as one).
+    pub is_dir: bool,
+    /// Modification time, milliseconds since the epoch.
+    pub modified_ms: i64,
+    /// Length in bytes (`0` for a directory).
+    pub size: u64,
+}
+
+/// delta-spark's hidden names (`DeltaTableUtils.isHiddenDirectory`), applied to every directory
+/// and file name of the listing: an entry with a hidden name, or below a hidden directory, is
+/// not a candidate.
+#[derive(Debug, Clone, Default)]
+pub struct HiddenNames {
+    /// `<column>=` for each partition column of the table's metadata.
+    partition_prefixes: Vec<String>,
+    /// `metadata` is hidden when UniForm Iceberg is on.
+    iceberg_metadata: bool,
+}
+
+impl HiddenNames {
+    /// The rule for a table with these partition columns (the metadata's names) and, when
+    /// `iceberg` is set, UniForm Iceberg enabled.
+    #[must_use]
+    pub fn new(partition_columns: &[String], iceberg: bool) -> Self {
+        Self {
+            partition_prefixes: partition_columns.iter().map(|c| format!("{c}=")).collect(),
+            iceberg_metadata: iceberg,
+        }
+    }
+
+    /// Whether one name is hidden: `metadata` under UniForm Iceberg, or a name starting with
+    /// `.` or `_` that is not `_delta_index*`, `_change_data*` or `<partitionColumn>=*`.
+    #[must_use]
+    pub fn is_hidden(&self, name: &str) -> bool {
+        (self.iceberg_metadata && name == "metadata")
+            || ((name.starts_with('.') || name.starts_with('_'))
+                && !name.starts_with("_delta_index")
+                && !name.starts_with("_change_data")
+                && !self.partition_prefixes.iter().any(|p| name.starts_with(p)))
+    }
+
+    /// Whether `path` is a candidate: none of its names is hidden (the recursive listing does
+    /// not descend into a hidden directory).
+    #[must_use]
+    pub fn admits(&self, path: &Path) -> bool {
+        path.parts().all(|part| !self.is_hidden(part.as_ref()))
+    }
+}
+
+/// One path of the delete set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doomed {
+    /// The decoded path relative to the table root.
+    pub path: Path,
+    /// A directory (removed only when empty).
+    pub is_dir: bool,
+    /// Its length (`0` for a directory).
+    pub size: u64,
+}
+
+/// What a listing leaves to delete, with the figures delta-spark reports.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeleteSet {
+    /// Files first, then directories deepest first (§3.2 "Order where it matters"); paths in
+    /// order within each.
+    pub entries: Vec<Doomed>,
+    /// `sizeOfDataToDelete`: the sum of the entries' lengths.
+    pub size: u64,
+    /// `numVacuumedDirectories`: the directories listed, plus one for the table root.
+    pub directories: u64,
+    /// Candidates listed, after the hidden filter and with duplicates merged.
+    pub listed: u64,
+}
+
+/// The delete set of `listing` (in any order) against `valid`, keeping files modified at or after
+/// `cut_ms` (delta-spark's `modificationTime < deleteBeforeTimestamp`, strict).
+///
+/// Hidden entries are dropped; a path listed twice keeps its newest entry (§3.1 item 7).
+#[must_use]
+pub fn delete_set(
+    listing: impl IntoIterator<Item = ListedEntry>,
+    hidden: &HiddenNames,
+    cut_ms: i64,
+    valid: &ValidSet,
+) -> DeleteSet {
+    let mut newest: HashMap<Path, ListedEntry> = HashMap::new();
+    for entry in listing {
+        if !hidden.admits(&entry.path) {
+            continue;
+        }
+        match newest.entry(entry.path.clone()) {
+            Entry::Vacant(v) => {
+                v.insert(entry);
+            }
+            Entry::Occupied(mut o) => {
+                if rank(&entry) > rank(o.get()) {
+                    o.insert(entry);
+                }
+            }
+        }
+    }
+
+    let mut rows: HashMap<Path, Row> = HashMap::new();
+    let mut directories = 1u64;
+    for entry in newest.values() {
+        if entry.is_dir {
+            directories += 1;
+            bump(&mut rows, entry.path.clone(), 0, true);
+        } else if entry.modified_ms < cut_ms {
+            for parent in parents(&entry.path) {
+                bump(&mut rows, parent, 0, true);
+            }
+            bump(&mut rows, entry.path.clone(), entry.size, false);
+        }
+    }
+
+    let mut entries: Vec<Doomed> = rows
+        .into_iter()
+        .filter(|(path, row)| row.count == 1 && !valid.contains(path))
+        .map(|(path, row)| Doomed {
+            path,
+            is_dir: row.is_dir,
+            size: row.size,
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        a.is_dir
+            .cmp(&b.is_dir)
+            .then_with(|| {
+                if a.is_dir {
+                    depth(&b.path).cmp(&depth(&a.path))
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| a.path.as_ref().cmp(b.path.as_ref()))
+    });
+    DeleteSet {
+        size: entries.iter().map(|e| e.size).sum(),
+        entries,
+        directories,
+        listed: newest.len() as u64,
+    }
+}
+
+/// Rows of one path in the grouping.
+struct Row {
+    count: u64,
+    size: u64,
+    is_dir: bool,
+}
+
+fn bump(rows: &mut HashMap<Path, Row>, path: Path, size: u64, is_dir: bool) {
+    let row = rows.entry(path).or_insert(Row {
+        count: 0,
+        size: 0,
+        is_dir,
+    });
+    row.count += 1;
+    row.size += size;
+}
+
+/// The order that picks one of two listings of the same path: the newest, then (for a tie, so
+/// the choice never depends on the listing order) a directory, then the longer.
+fn rank(e: &ListedEntry) -> (i64, bool, u64) {
+    (e.modified_ms, e.is_dir, e.size)
+}
+
+fn depth(path: &Path) -> usize {
+    path.parts().count()
+}
+
+/// The parent directories of `path` below the root, outermost first (`a/b/c` gives `a`, `a/b`):
+/// delta-spark's `DeltaFileOperations.getAllSubDirectories`.
+pub(crate) fn parents(path: &Path) -> impl Iterator<Item = Path> + '_ {
+    let parts: Vec<_> = path.parts().collect();
+    let n = parts.len();
+    (1..n).map(move |i| Path::from_iter(parts[..i].iter().cloned()))
+}

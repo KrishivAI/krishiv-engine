@@ -52,14 +52,15 @@ const V1: &str = concat!(
     "\n",
 );
 
-struct Fixture {
+/// A local temporary table root with an engine over it (also used by `vacuum`'s tests).
+pub(crate) struct Fixture {
     _tmp: tempfile::TempDir,
-    dir: PathBuf,
-    root: Url,
+    pub(crate) dir: PathBuf,
+    pub(crate) root: Url,
     rt: tokio::runtime::Runtime,
     pool: &'static LogPool,
     cancel: Arc<CancellationToken>,
-    engine: DeltaEngine,
+    pub(crate) engine: DeltaEngine,
 }
 
 fn pool(threads: usize) -> &'static LogPool {
@@ -67,7 +68,7 @@ fn pool(threads: usize) -> &'static LogPool {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with(DeltaLimits::default(), pool(2), None)
     }
 
@@ -129,7 +130,7 @@ impl Fixture {
         }
     }
 
-    fn write(&self, rel: &str, text: &str) {
+    pub(crate) fn write(&self, rel: &str, text: &str) {
         let path = self.dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
@@ -141,12 +142,15 @@ impl Fixture {
         std::fs::write(path, bytes).unwrap();
     }
 
-    fn url(&self, rel: &str) -> Url {
+    pub(crate) fn url(&self, rel: &str) -> Url {
         self.root.join(rel).unwrap()
     }
 
     /// Runs `f` on the log pool.
-    fn run<T: Send + 'static>(&self, f: impl FnOnce(&DeltaEngine) -> T + Send + 'static) -> T {
+    pub(crate) fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&DeltaEngine) -> T + Send + 'static,
+    ) -> T {
         self.rt.block_on(self.engine.delta_blocking(f)).unwrap()
     }
 

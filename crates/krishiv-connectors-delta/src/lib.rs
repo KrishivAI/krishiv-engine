@@ -61,6 +61,7 @@ pub mod engine;
 pub mod error;
 pub mod features;
 pub mod table;
+pub mod vacuum;
 pub mod write;
 
 /// The local store the tests read through: the settled listing store on Unix, the plain one

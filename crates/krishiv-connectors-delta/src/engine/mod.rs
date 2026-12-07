@@ -430,7 +430,7 @@ impl KernelToken for KernelCancel {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// A log file's key in [`Shared::listed`]: its URL path from the last `_delta_log/` on
 /// (`_delta_log/00000000000000000001.json`); `None` outside the log. Not the whole URL: on
