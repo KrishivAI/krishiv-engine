@@ -5,6 +5,7 @@
 
 mod analyzer;
 mod barrier_widen;
+mod collated_picks;
 mod column_names;
 mod dag;
 mod definer_sources;
@@ -32,6 +33,7 @@ mod prefix_cache;
 mod props;
 mod python_relation_analysis;
 mod python_relations;
+mod quantile_folds;
 mod rewrite;
 mod secrets;
 mod setops;

@@ -1581,3 +1581,85 @@ fn a_consumer_that_cannot_rename_gets_a_krishiv_error_for_a_nul_column_name() {
     assert!(!e.to_string().contains('\u{0}'));
     assert!(ffi::nul_safe_schema(&schema(), false).unwrap().is_none());
 }
+
+/// A NUL in a nested field name is refused whatever type holds it: lists of every
+/// kind, maps, dictionaries, run-end encodings and unions, each reaching the field.
+#[test]
+fn a_nul_in_a_nested_field_name_is_refused_under_every_container() {
+    use arrow_schema::{UnionFields, UnionMode};
+
+    let bad = || Arc::new(Field::new("a\0b", DataType::Int64, true));
+    let ok = || Arc::new(Field::new("a", DataType::Int64, true));
+    let holder = |field: Arc<Field>| -> Vec<(&'static str, DataType)> {
+        vec![
+            ("list", DataType::List(Arc::clone(&field))),
+            ("large list", DataType::LargeList(Arc::clone(&field))),
+            ("list view", DataType::ListView(Arc::clone(&field))),
+            (
+                "large list view",
+                DataType::LargeListView(Arc::clone(&field)),
+            ),
+            (
+                "fixed-size list",
+                DataType::FixedSizeList(Arc::clone(&field), 2),
+            ),
+            ("map", DataType::Map(Arc::clone(&field), false)),
+            (
+                "dictionary",
+                DataType::Dictionary(
+                    Box::new(DataType::Int32),
+                    Box::new(DataType::List(Arc::clone(&field))),
+                ),
+            ),
+            (
+                "run-end encoded",
+                DataType::RunEndEncoded(
+                    Arc::new(Field::new("run_ends", DataType::Int32, false)),
+                    Arc::clone(&field),
+                ),
+            ),
+            (
+                "union",
+                DataType::Union(
+                    UnionFields::try_new([0_i8], [field.as_ref().clone()]).unwrap(),
+                    UnionMode::Sparse,
+                ),
+            ),
+            (
+                "struct",
+                DataType::Struct(vec![field.as_ref().clone()].into()),
+            ),
+        ]
+    };
+    for ((kind, bad_type), (_, ok_type)) in holder(bad()).into_iter().zip(holder(ok())) {
+        let schema = Schema::new(vec![Field::new("col", bad_type, true)]);
+        let err = ffi::nul_safe_schema(&schema, true).unwrap_err().to_string();
+        assert!(err.contains("a\\u0000b"), "{kind}: {err}");
+        let schema = Schema::new(vec![Field::new("col", ok_type, true)]);
+        assert!(
+            ffi::nul_safe_schema(&schema, true).unwrap().is_none(),
+            "{kind}: no NUL, nothing to rename"
+        );
+    }
+}
+
+/// A NUL in a column name is renamed to a placeholder that no other column uses, or
+/// refused for a consumer that cannot rename back.
+#[test]
+fn a_nul_in_a_column_name_gets_a_unique_placeholder_or_is_refused() {
+    let schema = Schema::new(vec![
+        Field::new("x\0y", DataType::Int64, true),
+        Field::new("__krishiv_nul_name_0", DataType::Int64, true),
+        Field::new("plain", DataType::Int64, true),
+    ]);
+    let renamed = ffi::nul_safe_schema(&schema, true).unwrap().unwrap();
+    let names: Vec<&str> = renamed.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(
+        names,
+        ["__krishiv_nul_name_0_", "__krishiv_nul_name_0", "plain"]
+    );
+    let err = ffi::nul_safe_schema(&schema, false)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("x\\u0000y"), "{err}");
+}

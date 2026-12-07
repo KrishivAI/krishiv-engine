@@ -980,3 +980,273 @@ fn barrier_paths_that_differ_only_in_a_credential_hash_apart() {
     assert_ne!(hash(&one), hash(&barrier("s3://u:pw2@host/x")));
     assert_eq!(hash(&one), hash(&barrier("s3://u:pw1@host/x")));
 }
+
+/// The expression and relation forms the table above leaves out: each hashes
+/// alone, stably, and apart from every other form here and from its own
+/// variants (a flag, a name, an option that changes).
+#[test]
+fn the_remaining_forms_hash_stably_and_apart() {
+    use crate::{
+        AsOfMatch, ColumnNamesOp, FunctionCall, GeneratorKind, MetricColumn, PipeClause,
+        SortDirection, SortOrder, SubqueryKind, TableArgSpec,
+    };
+
+    let base = || Arc::new(scan(&[1], &["a"]));
+    let a = || rcol(1, "a");
+    let lit = |v: i32| Arc::new(Expr::literal(Literal::Integer(v)));
+    let ex = |n: ExprNode| Arc::new(Expr::new(n));
+    let proj = |e: Arc<Expr>| {
+        LogicalPlan::new(PlanNode::Project {
+            input: base(),
+            exprs: vec![e],
+        })
+    };
+    let node = |n: PlanNode| LogicalPlan::new(n);
+    let call = |qualifier: Vec<String>, arg_names: Vec<Option<String>>| FunctionCall {
+        within_group: Vec::new(),
+        name: "f".to_owned(),
+        qualifier,
+        args: vec![lit(1)],
+        arg_names,
+        distinct: false,
+        filter: None,
+    };
+    let update = |ops: Vec<FieldOp>| proj(ex(ExprNode::UpdateFields { base: a(), ops }));
+    let table = |t: TableArgSpec| {
+        proj(ex(ExprNode::Subquery {
+            kind: SubqueryKind::Table(t),
+            plan: base(),
+        }))
+    };
+    let key = || SortOrder {
+        expr: a(),
+        direction: SortDirection::Ascending,
+        nulls: crate::NullOrdering::NullsFirst,
+    };
+    let generate = |qualifier: Option<&str>, names: &[&str]| {
+        node(PlanNode::Generate {
+            input: base(),
+            kind: GeneratorKind::Explode,
+            outer: false,
+            arg: a(),
+            output: Vec::new(),
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+            qualifier: qualifier.map(str::to_owned),
+        })
+    };
+    let metric = |ansi: Option<bool>| {
+        node(PlanNode::MetricViewRead {
+            input: base(),
+            name: vec!["v".to_owned()],
+            dimensions: vec![MetricColumn {
+                name: "d".to_owned(),
+                expr: a(),
+                data_type: DataType::Integer,
+                nullable: true,
+            }],
+            measures: Vec::new(),
+            output: Vec::new(),
+            ansi,
+        })
+    };
+    let asof = |condition: JoinCondition| {
+        node(PlanNode::AsOfJoin {
+            left: base(),
+            right: Arc::new(scan(&[2], &["b"])),
+            kind: JoinKind::Inner,
+            condition,
+            as_of: Arc::new(AsOfMatch::sql(a(), ">=", rcol(2, "b")).unwrap()),
+        })
+    };
+    let finalize = |columns: Vec<Arc<Expr>>, raw_type: DataType| {
+        proj(ex(ExprNode::Resolved(ResolvedExpr::FinalizeState {
+            function: Box::new(ResolvedFunction {
+                within_group: Vec::new(),
+                id: FunctionId::Builtin(Builtin::Gt),
+                kind: FunctionKind::Scalar,
+                args: Vec::new(),
+                distinct: false,
+                filter: None,
+                data_type: DataType::Boolean,
+                nullable: false,
+                deterministic: true,
+            }),
+            columns,
+            raw_type,
+        })))
+    };
+    let column_op = |op: ColumnNamesOp| node(PlanNode::ColumnNames { input: base(), op });
+    let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+    let plans: Vec<(&str, LogicalPlan)> = vec![
+        (
+            "call-qualified",
+            proj(ex(ExprNode::Function(call(
+                vec!["s".to_owned(), "f".to_owned()],
+                vec![None],
+            )))),
+        ),
+        (
+            "call-named-arg",
+            proj(ex(ExprNode::Function(call(
+                Vec::new(),
+                vec![Some("n".to_owned())],
+            )))),
+        ),
+        (
+            "update-with",
+            update(vec![FieldOp::With {
+                name: "x".to_owned(),
+                value: lit(1),
+            }]),
+        ),
+        (
+            "update-drop",
+            update(vec![FieldOp::Drop {
+                name: "x".to_owned(),
+            }]),
+        ),
+        (
+            "update-both",
+            update(vec![
+                FieldOp::With {
+                    name: "x".to_owned(),
+                    value: lit(1),
+                },
+                FieldOp::Drop {
+                    name: "y".to_owned(),
+                },
+            ]),
+        ),
+        (
+            "stored-field-comment",
+            proj(ex(ExprNode::StoredField {
+                expr: a(),
+                comment: Some("c".to_owned()),
+            })),
+        ),
+        (
+            "stored-field-none",
+            proj(ex(ExprNode::StoredField {
+                expr: a(),
+                comment: None,
+            })),
+        ),
+        (
+            "collate-lcase",
+            proj(ex(ExprNode::Collate {
+                expr: a(),
+                collation: krishiv_types::Collation::parse("UTF8_LCASE").unwrap(),
+                name: "utf8_lcase".to_owned(),
+            })),
+        ),
+        (
+            "collate-binary",
+            proj(ex(ExprNode::Collate {
+                expr: a(),
+                collation: krishiv_types::Collation::parse("UTF8_BINARY").unwrap(),
+                name: "utf8_binary".to_owned(),
+            })),
+        ),
+        (
+            "pipe-set",
+            proj(ex(ExprNode::Pipe {
+                expr: a(),
+                clause: PipeClause::Set,
+            })),
+        ),
+        (
+            "pipe-aggregate",
+            proj(ex(ExprNode::Pipe {
+                expr: a(),
+                clause: PipeClause::Aggregate,
+            })),
+        ),
+        (
+            "multi-alias",
+            proj(ex(ExprNode::MultiAlias {
+                expr: a(),
+                names: names(&["x", "y"]),
+            })),
+        ),
+        (
+            "multi-alias-other",
+            proj(ex(ExprNode::MultiAlias {
+                expr: a(),
+                names: names(&["x", "z"]),
+            })),
+        ),
+        (
+            "table-arg",
+            table(TableArgSpec {
+                partition_by: vec![a()],
+                order_by: vec![key()],
+                single_partition: false,
+            }),
+        ),
+        (
+            "table-arg-single",
+            table(TableArgSpec {
+                partition_by: Vec::new(),
+                order_by: Vec::new(),
+                single_partition: true,
+            }),
+        ),
+        ("finalize", finalize(vec![a()], DataType::Integer)),
+        ("finalize-type", finalize(vec![a()], DataType::Long)),
+        (
+            "finalize-columns",
+            finalize(vec![a(), lit(1)], DataType::Integer),
+        ),
+        (
+            "tail",
+            node(PlanNode::Tail {
+                input: base(),
+                limit: lit(3),
+            }),
+        ),
+        (
+            "zip",
+            node(PlanNode::Zip {
+                left: base(),
+                right: Arc::new(scan(&[2], &["b"])),
+            }),
+        ),
+        ("generate-plain", generate(None, &[])),
+        ("generate-qualified", generate(Some("t"), &["x"])),
+        ("generate-names", generate(None, &["x", "y"])),
+        ("metric-ansi-unset", metric(None)),
+        ("metric-ansi-off", metric(Some(false))),
+        ("metric-ansi-on", metric(Some(true))),
+        ("asof-using", asof(JoinCondition::Using(names(&["k"])))),
+        (
+            "asof-using-two",
+            asof(JoinCondition::Using(names(&["k", "j"]))),
+        ),
+        ("asof-on", asof(JoinCondition::On(lit(1)))),
+        ("asof-natural", asof(JoinCondition::Natural)),
+        ("asof-none", asof(JoinCondition::None)),
+        (
+            "dedup",
+            column_op(ColumnNamesOp::Deduplicate {
+                subset: names(&["a"]),
+            }),
+        ),
+        (
+            "dedup-two",
+            column_op(ColumnNamesOp::Deduplicate {
+                subset: names(&["a", "b"]),
+            }),
+        ),
+    ];
+
+    let mut seen: BTreeMap<u128, &str> = BTreeMap::new();
+    for (name, plan) in &plans {
+        assert!(!plan.to_string().is_empty(), "{name} prints");
+        let h = normalized_subtree_hash(plan);
+        assert_eq!(h, normalized_subtree_hash(plan), "{name} is stable");
+        if let Some(other) = seen.insert(h, name) {
+            panic!("{name} hashes like {other}");
+        }
+    }
+}
