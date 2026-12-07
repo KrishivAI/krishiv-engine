@@ -232,8 +232,13 @@ impl Resolver<'_> {
             // once by the evaluator); `b` carries the analyzer's own `=`
             // cast, `a` keeps its type.
             Conditional::NullIf => {
-                let other =
-                    self.nullif_other(&call_kids[0], &call_kids[1], kids, "nullif", origin)?;
+                let other = self.nullif_other(
+                    &call_kids[0],
+                    &call_kids[1],
+                    kids,
+                    self.nullif_shares(),
+                    origin,
+                )?;
                 resolved(
                     entry.id.clone(),
                     vec![Arc::clone(&call_kids[0].expr), other],
@@ -252,7 +257,7 @@ impl Resolver<'_> {
                     lateral: Vec::new(),
                     shown: None,
                 };
-                let other = self.nullif_other(&call_kids[0], &zero, kids, "nullifzero", origin)?;
+                let other = self.nullif_other(&call_kids[0], &zero, kids, false, origin)?;
                 resolved(
                     entry.id.clone(),
                     vec![Arc::clone(&call_kids[0].expr), other],
@@ -422,19 +427,25 @@ impl Resolver<'_> {
         ))
     }
 
+    /// Whether `nullif`'s errors show its first argument as a common
+    /// expression reference (Spark 4.0 and later rewrite it with `With`).
+    pub(super) fn nullif_shares(&self) -> bool {
+        self.ctx.profile >= crate::analyzer::SparkProfile::V4_0
+    }
+
     /// The second argument of `nullif(a, b)`: `b` cast to the type `=`
     /// compares at, through the analyzer's own comparison coercion. In
     /// legacy mode `=` leaves two shapes to P2-T071d (a string against
     /// another type, a boolean against a number); there Spark casts the
     /// string to the other side's type and the number to `BOOLEAN`, which
     /// this mirrors so `nullif` keeps Spark's rows. A type mismatch is the
-    /// comparison's ([`nullif_comparison`]).
+    /// comparison's ([`nullif_comparison`]; `shared` as there).
     pub(super) fn nullif_other(
         &mut self,
         a: &Bound,
         b: &Bound,
         kids: &[Bound],
-        name: &str,
+        shared: bool,
         origin: Origin,
     ) -> Result<Arc<Expr>, AnalysisError> {
         let args = [arg_of(a), arg_of(b)];
@@ -455,12 +466,7 @@ impl Resolver<'_> {
                 if !ansi && let Some(to) = legacy_nullif_cast(a, b) {
                     return Ok(self.implicit_cast(b, to).expr);
                 }
-                let eq = nullif_comparison(name, kids, origin).unwrap_or_else(|| {
-                    Arc::new(
-                        Expr::function("==", vec![(*a.shown()).clone(), (*b.shown()).clone()])
-                            .with_origin(origin),
-                    )
-                });
+                let eq = shown_comparison(a, (*b.shown()).clone(), shared, origin);
                 Err(self.mismatch(m, &eq, kids, "==", origin))
             }
         }
@@ -468,22 +474,35 @@ impl Resolver<'_> {
 }
 
 /// The comparison Spark type-checks for `nullif(a, b)` or `nullifzero(a)`,
-/// as its errors show it: `NullIf` is `With(a, if(ref = b, NULL, ref))`, so
-/// `(commonexpressionref() = b)`; `NullIfZero` is `if(a = 0, NULL, a)`, so
-/// `(a = 0)`. `None` for any other function.
-pub(super) fn nullif_comparison(name: &str, kids: &[Bound], origin: Origin) -> Option<Arc<Expr>> {
-    let (left, right) = match name {
-        "nullif" => (
-            Expr::function("commonexpressionref", Vec::new()),
-            (*kids.get(1)?.shown()).clone(),
-        ),
-        "nullifzero" => (
-            (*kids.first()?.shown()).clone(),
+/// as its errors show it. From Spark 4.0 `NullIf` is
+/// `With(a, if(ref = b, NULL, ref))`, so `(commonexpressionref() = b)`
+/// (`shared`); Spark 3.5 shows `(a = b)`. `NullIfZero` is
+/// `if(a = 0, NULL, a)`, so `(a = 0)`. `None` for any other function.
+pub(super) fn nullif_comparison(
+    name: &str,
+    kids: &[Bound],
+    shared: bool,
+    origin: Origin,
+) -> Option<Arc<Expr>> {
+    match (name, kids) {
+        ("nullif", [a, b]) => Some(shown_comparison(a, (*b.shown()).clone(), shared, origin)),
+        ("nullifzero", [a]) => Some(shown_comparison(
+            a,
             Expr::new(ExprNode::Literal(Literal::Integer(0))),
-        ),
-        _ => return None,
+            false,
+            origin,
+        )),
+        _ => None,
+    }
+}
+
+/// `(a = right)`, with `a` shown as Spark's common expression reference
+/// when `shared`.
+fn shown_comparison(a: &Bound, right: Expr, shared: bool, origin: Origin) -> Arc<Expr> {
+    let left = if shared {
+        Expr::function("commonexpressionref", Vec::new())
+    } else {
+        (*a.shown()).clone()
     };
-    Some(Arc::new(
-        Expr::function("==", vec![left, right]).with_origin(origin),
-    ))
+    Arc::new(Expr::function("==", vec![left, right]).with_origin(origin))
 }

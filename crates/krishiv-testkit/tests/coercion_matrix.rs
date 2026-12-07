@@ -199,7 +199,7 @@ fn coercion_matrix_analyzes_as_spark_does() {
         }
     }
     let (total, passed) = (rows.len(), rows.len() - failures.len());
-    // Of 15,038 matrix rows, 12,827 resolve as Spark resolves them (319 more
+    // Of 15,038 matrix rows, 13,163 resolve as Spark resolves them (319 more
     // since interval literals and arithmetic, P2-T001b; 87 more since a
     // string beside a number is a `double` with ANSI off and `sum`/`avg` take
     // a timestamp; 270 more since comparisons, `IN` and `CASE` coerce a

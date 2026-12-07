@@ -465,7 +465,12 @@ impl Resolver<'_> {
         let coerced: Vec<Arg<'_>> = kids.iter().map(arg_of).collect();
         let casts = coerce::inputs(&entry.inputs, &coerced, &call).map_err(|m| {
             // `nullif` and `nullifzero` fail on the comparison Spark rewrites them to.
-            match super::conditionals::nullif_comparison(entry.id.name(), kids, e.origin) {
+            match super::conditionals::nullif_comparison(
+                entry.id.name(),
+                kids,
+                self.nullif_shares(),
+                e.origin,
+            ) {
                 Some(eq) => self.mismatch(m, &eq, kids, "==", e.origin),
                 None => self.mismatch(m, e, kids, entry.id.name(), e.origin),
             }
