@@ -41,7 +41,13 @@ fn a_refused_calendar_interval_column_leaves_an_existing_target_file()
         target.display()
     );
     let got = block_on(async { s.sql(&sql).await?.collect().await });
-    assert!(got.is_err(), "the write must be refused");
+    let err = got.expect_err("the write must be refused");
+    assert_eq!(
+        err.error_class(),
+        krishiv_common::error::ErrorClass::UnsupportedDataTypeForDatasource,
+        "{err}"
+    );
+    assert_eq!(err.sql_state(), Some("0A000"), "{err}");
     assert_eq!(std::fs::read_to_string(&target)?, "keep me");
     Ok(())
 }
