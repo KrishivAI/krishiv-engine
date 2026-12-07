@@ -94,11 +94,22 @@ def test_lit_types_python_values_as_spark_does(spark: SparkSession, value: Any, 
     assert got == collected
 
 
-@pytest.mark.parametrize("text", ["1E+45", "1E+100000000"])
+@pytest.mark.parametrize("text", ["1E+45", "1E+100000000", "9" * 5000, "0." + "9" * 5000, "0E-100"])
 def test_an_oversized_decimal_literal_is_refused_without_being_expanded(text: str) -> None:
     with pytest.raises(PySparkException) as e:
         F.lit(Decimal(text))
     assert e.value.getCondition() == "DECIMAL_PRECISION_EXCEEDS_MAX_PRECISION"
+
+
+def test_a_naive_datetime_literal_goes_through_the_guarded_local_time_conversion(
+    spark: SparkSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows' `astimezone` raises before 1970; `_naive_to_utc` handles it.
+    from krishiv.sql import column
+
+    monkeypatch.setattr(column, "_naive_to_utc", lambda _: datetime.datetime(1970, 1, 1, 0, 0, 7, tzinfo=datetime.UTC))
+    got = spark.range(1).select(F.lit(datetime.datetime(1960, 1, 2)).cast("long")).collect()
+    assert got[0][0] == 7
 
 
 def test_a_date_column_compares_with_a_python_date(spark: SparkSession) -> None:

@@ -832,16 +832,14 @@ fn running_snapshots_count_a_shared_nested_row_once() {
         let empty = acc.size();
         acc.update_running(&parts, &cols, &run).unwrap();
         let held = acc.size() - empty;
-        if replaces {
-            // Every snapshot holds a row of its own: all are counted.
-            // And counted once: charging the retired rows twice would pass the lower bound.
-            assert!(
-                held >= ROWS * row && held < ROWS * row * 3 / 2,
-                "{name}: {held} for {ROWS} rows of {row}"
-            );
-        } else {
-            assert!(held < 2 * row, "{name}: {held} for one shared row of {row}");
-        }
+        // Every snapshot of a replaced winner holds a row of its own, counted once; one winner is one
+        // shared row. The retired list's own allocation comes on top.
+        let rows = if replaces { ROWS } else { 1 };
+        assert_eq!(
+            held,
+            rows * row + acc.retired_bytes(),
+            "{name}: {rows} rows of {row}"
+        );
         // Each snapshot still reads its row.
         let out = acc.evaluate(&snaps).unwrap();
         let firsts: Vec<i32> = (0..ROWS)

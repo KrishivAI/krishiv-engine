@@ -15,6 +15,7 @@ import decimal
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
+from krishiv._udf._localtime import _naive_to_utc
 from krishiv.errors import (
     PySparkAttributeError,
     PySparkTypeError,
@@ -38,12 +39,13 @@ def _decimal_literal(value: decimal.Decimal) -> _native.Column:
         raise PySparkValueError(f"a decimal literal must be finite, got {value}")
     sign, digits, exponent = value.as_tuple()
     assert isinstance(exponent, int)  # finite: never 'n', 'N' or 'F'
+    precision = len(digits) + exponent if exponent > 0 else max(len(digits), -exponent)
+    if precision > 38 and (any(digits) or exponent < 0):
+        # Refused from the digit count: `1E+100000000` is never expanded, and a coefficient past Python's
+        # integer string limit is never converted.
+        return _native.typed_literal("decimal", "0", min(precision, 2**32 - 1), 0)
     unscaled = int("".join(map(str, digits)) or "0")
     if exponent > 0:
-        precision = len(str(unscaled)) + exponent
-        if unscaled and precision > 38:
-            # Refused from the digit count: `1E+100000000` is never expanded.
-            return _native.typed_literal("decimal", "0", min(precision, 2**32 - 1), 0)
         if unscaled:
             unscaled *= 10**exponent
         exponent = 0
@@ -66,7 +68,7 @@ def _literal(value: Any) -> _native.Column:
     # datetime is a date subclass: test it first. A naive datetime is always a TIMESTAMP, as classic PySpark's
     # `lit` types it; PySpark Connect's `lit` gives TIMESTAMP_NTZ when `spark.sql.timestampType` is TIMESTAMP_NTZ.
     if isinstance(value, datetime.datetime):
-        instant = value if value.tzinfo is not None else value.astimezone()
+        instant = value if value.tzinfo is not None else _naive_to_utc(value)
         return _native.typed_literal("timestamp", (instant - _EPOCH) // _MICROSECOND)
     if isinstance(value, datetime.date):
         return _native.typed_literal("date", value.toordinal() - _EPOCH.date().toordinal())
