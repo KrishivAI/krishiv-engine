@@ -21,6 +21,7 @@ use object_store::path::Path;
 
 mod commits;
 mod delete;
+pub(crate) mod last_info;
 mod listing;
 mod valid;
 
@@ -28,6 +29,7 @@ pub use commits::{StartInfo, end, logs_vacuum, start};
 #[cfg(unix)]
 pub use delete::remove_local;
 pub use delete::{remove_object, run_deletes, under};
+pub use last_info::{LAST_VACUUM_INFO, read as read_last_info, write as write_last_info};
 #[cfg(unix)]
 pub use listing::{LocalListing, from_tree, list_local};
 pub use listing::{below, from_objects, list_objects};
@@ -37,6 +39,8 @@ pub use valid::{ValidSet, relative_path, valid_set};
 mod commits_tests;
 #[cfg(test)]
 mod delete_tests;
+#[cfg(test)]
+mod last_info_tests;
 #[cfg(test)]
 mod listing_tests;
 #[cfg(test)]
