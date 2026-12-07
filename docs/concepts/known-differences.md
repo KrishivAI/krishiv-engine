@@ -98,8 +98,9 @@ UTF-16BE and UTF-32 files as Spark does (a JSON file that starts with a byte ord
 U+10FFFF anywhere in such a file makes it a corrupt record, where Spark reads only as far as its buffer). The `encoding` (`charset`) option takes Spark's names: from the 4.0 profile
 those seven, in any case, with `INVALID_PARAMETER_VALUE.CHARSET` for a name Spark does not list (`latin1`, `utf8`).
 Without `multiLine` a UTF-16 or UTF-32 read fails: for JSON with Spark's message, and for CSV with
-`KRISHIV_UNSUPPORTED_FEATURE`, where Spark returns damaged rows. A JSON read in UTF-16LE or UTF-16BE with a `lineSep`,
-which Spark reads line by line, fails too, as do writes in these charsets. Under the 3.5 profile, or with
+`KRISHIV_UNSUPPORTED_FEATURE`, where Spark returns damaged rows. A JSON read in UTF-16LE or UTF-16BE with a `lineSep`
+and without `multiLine`, which Spark reads line by line, fails too (with `multiLine` it reads as in Spark), as do
+writes in these charsets. Under the 3.5 profile, or with
 `spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
 charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
 
@@ -121,8 +122,19 @@ lacks its closing quote, makes the whole record null, where Spark reads on after
 
 A string column over a JSON object, array or number takes its text as written without an `encoding`, and Jackson's
 compact text with one; under the 3.5 profile, or with `spark.sql.json.enableExactStringParsing` off, always the compact
-text, as in Spark. A lone surrogate inside such a value is `?` in the compact text, where Spark writes the escape
-(`\uD83D`).
+text, as in Spark. A lone surrogate inside such a value, in a string or a member name, is written as its escape
+(`\uD83D`) in the compact text, as Spark writes it.
+
+## JSON member names with a lone surrogate before the 4.2 profile
+
+Spark up to 4.1 keeps a lone surrogate (`{"n\ud83dx": 1}`) in a field name as Java holds it; so does Spark 4.2 and later
+for an escaped one when the read names an `encoding`. An Arrow name is UTF-8 and cannot hold one, so on those reads only, a field Krishiv
+infers from such a name holds a private-use character in its place: U+F0000 for U+D800 through U+F07FF for U+DFFF
+(`n\u{F003D}x`), where Spark's name prints as `n?x`. As in Spark, the field is a different field from `n?x`, sorts by
+the surrogate's UTF-16 unit, matches only members with the same surrogate (never a field named `?` in a user's schema),
+and a map key shows it as `?`. On those reads only (the profiles before 4.2, or an `encoding` set), a member name that holds one
+of those private-use characters itself reads as the surrogate it stands for. Every other read keeps such a character
+as it is, and leaves a record with a lone surrogate in a name malformed, as Spark 4.2 and later do.
 
 ## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
 
@@ -592,6 +604,11 @@ Spark. To be revisited with multi-tenant resource groups (P3-T003).
 Storage levels: `_2`/`_3` replication and `OFF_HEAP` are accepted and reported as asked, but one copy is kept, in
 the engine's memory or one local spill file. Spilled and `DISK_ONLY` entries are scratch data in the spill
 directory (`krishiv.spill.*`), deleted with the entry or at the next start after a crash.
+
+A temporary view over a file read (`spark.read.parquet(p).createOrReplaceTempView("x")`) lists its files again
+at every query, so files added later show up. When the frame was persisted before the view was made, the view
+keeps the frame's plan instead and reads the cached rows, as in Spark. A view made before `persist()` is not
+matched to the entry: queries over it read the files (same rows, no cache), where Spark reads the cache.
 
 ## Checkpoint files and where a checkpoint lives
 

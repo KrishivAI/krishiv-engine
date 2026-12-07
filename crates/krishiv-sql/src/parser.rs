@@ -519,15 +519,45 @@ fn parse_tokens<R: TopRule>(
         std::thread::Builder::new()
             .name("krishiv-sql-parse".to_owned())
             .stack_size(stack)
-            .spawn_scoped(scope, || run::<R>(src, toks, opts))
+            .spawn_scoped(scope, || (run::<R>(src, toks, opts), work::take()))
             .map_or_else(
                 |_| Err(error::too_complex(at).into()),
                 |h| {
-                    h.join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    let (out, work) = h
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                    work::add(work);
+                    out
                 },
             )
     })
+}
+
+/// The work of the parses on this thread, in tokens: each look at a token
+/// (`Parser::tok`), and the tokens a remembered `CASE` reading covers when
+/// its tree is copied. Tests bound it, so the cost of backtracking and
+/// look-ahead on an input is pinned by work rather than by wall-clock time;
+/// outside tests it is not kept.
+pub(crate) mod work {
+    #[cfg(test)]
+    thread_local! {
+        static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Counts `n` more tokens of work.
+    #[cfg_attr(not(test), expect(unused_variables, reason = "kept only in tests"))]
+    pub(crate) fn add(n: usize) {
+        #[cfg(test)]
+        COUNT.with(|c| c.set(c.get().saturating_add(n)));
+    }
+
+    /// The count so far, reset to zero.
+    pub(crate) fn take() -> usize {
+        #[cfg(test)]
+        return COUNT.take();
+        #[cfg(not(test))]
+        0
+    }
 }
 
 /// The stack of the threads that parse and check deep statements: it fits
@@ -853,6 +883,7 @@ impl<'s> Parser<'s> {
     // ---- tokens -------------------------------------------------------
 
     fn tok(&self, n: usize) -> Option<Token> {
+        work::add(1);
         self.toks.get(self.pos + n).copied()
     }
 

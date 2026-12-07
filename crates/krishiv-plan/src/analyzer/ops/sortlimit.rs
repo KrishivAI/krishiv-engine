@@ -118,7 +118,9 @@ impl Resolver<'_> {
             Some(v) if !matches!(b.expr.node, ExprNode::Literal(_)) => {
                 let v = i32::try_from(v)
                     .map_err(|_| unsupported("a LIMIT or OFFSET out of range", e.origin))?;
-                Ok(Arc::new(Expr::literal(Literal::Integer(v))))
+                let folded = Arc::new(Expr::literal(Literal::Integer(v)));
+                self.folded_limits.push(Arc::clone(&folded));
+                Ok(folded)
             }
             _ => Ok(b.expr),
         }
