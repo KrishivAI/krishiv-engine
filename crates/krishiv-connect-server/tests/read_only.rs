@@ -970,7 +970,9 @@ async fn a_catalog_drop_of_a_view_is_refused() {
 
 /// The `krishiv::audit` records written in this test process, as `field=value` lines. The
 /// subscriber is global to the process (under `cargo test` the other tests' refusals land here
-/// too), so [`audit_records`] keeps only one principal's.
+/// too), so [`audit_records`] keeps only one principal's. The first `set_global_default` of the
+/// process wins: a test in this binary that installs another global subscriber first would leave
+/// these tests seeing no record (the "no record" assertions would then pass vacuously).
 static AUDIT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 struct AuditCapture;

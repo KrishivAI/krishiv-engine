@@ -54,7 +54,7 @@ impl Instantiation<'_> {
             input.node = Arc::new(OrderedNode { inner: input.node });
         }
         let sink = self.python_eval_sink(&input.schema, layout, calls)?;
-        let source = SharedSource::new(sink.schema());
+        let source = SharedSource::ordered(sink.schema());
         Ok(Built {
             schema: sink.schema(),
             node: Arc::new(BreakerNode {

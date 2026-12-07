@@ -20,6 +20,8 @@
 //! workers decode. Without one they run on the caller's task. Either way,
 //! every future here is drop-safe: dropping it cancels the requests.
 
+#[cfg(target_os = "linux")]
+pub mod anchored_dir;
 #[cfg(unix)]
 pub mod beneath;
 pub mod block_cache;
@@ -164,7 +166,7 @@ impl FileRef {
     pub fn display_path(&self) -> String {
         let store = self.store.to_string();
         if store == "file" {
-            format!("file:/{}", crate::decode_store_path(self.path.as_ref()))
+            format!("file:/{}", self.path)
         } else {
             format!("{store}/{}", self.path)
         }

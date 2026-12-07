@@ -480,3 +480,27 @@ fn a_spill_directory_that_became_unwritable_after_it_opened_is_named() {
     );
     assert!(err.to_string().contains("krishiv.spill.dir"), "{err}");
 }
+
+/// A sort far larger than a 4 MiB pool, on two partitions, spills: neither
+/// partition's reservation is refused while the other holds the pool
+/// (`UNABLE_TO_ACQUIRE_MEMORY` seen once under load, queue row "sort spill").
+#[test]
+fn a_two_partition_sort_under_four_mib_spills_instead_of_failing() {
+    let rounds: usize = std::env::var("KRISHIV_TEST_SORT_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+    for round in 0..rounds {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = session(&root(&tmp), Some("4m"));
+        let batches = block_on(async {
+            s.sql("SELECT id FROM range(0, 1000000, 1, 2) ORDER BY id DESC")
+                .await?
+                .collect()
+                .await
+        })
+        .unwrap_or_else(|e| panic!("round {round}: {e}"));
+        let n: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(n, 1_000_000);
+    }
+}
