@@ -81,7 +81,7 @@ run_failures() {
 }
 
 # exact_run_decides <sha>: the newest completed nightly run on exactly <sha> decides, red or green. Exits 1 when it is red
-# or has no `ci /` jobs; returns 0 when it is green; returns 1... never: returns 3 when there is no run on <sha>.
+# or has no `ci /` jobs; returns 0 when it is green and 3 when there is no run on <sha>.
 exact_run_decides() {
   local sha=$1 exact run_id url event rc bad
   # a failed request is not "no run": exit, so a later green run cannot outvote an unread red one
