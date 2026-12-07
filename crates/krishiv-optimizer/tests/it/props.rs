@@ -425,6 +425,28 @@ fn a_shifted_pair_of_renames_is_one_column_for_the_estimate() {
     );
 }
 
+/// Seed 13055103279002582976 of `random_queries_reach_the_lowest_operator`: the pushed
+/// predicates repeat `coalesce(b, 'z')`, so CSE puts a projection over the scan. Pruning
+/// kept that projection whole but asked its input only for the columns read above, so the
+/// scan lost `c`, which the projection still passed through: an unbound column.
+#[test]
+fn a_cse_projection_kept_whole_keeps_the_columns_it_reads() {
+    let sql = "SELECT x4.c1 AS c0 FROM (SELECT x2.c0 AS c0, x2.c0 + 1 AS c1, x2.c0 AS c2 \
+               FROM (SELECT x3.c AS c0 FROM t AS x3) AS x2) AS x1 CROSS JOIN \
+               (SELECT x5.b AS c0, x5.b AS c1 FROM t AS x5 WHERE coalesce(x5.b, 'z') = 'y') AS x4 \
+               WHERE coalesce(x4.c1, 'z') = 'x'";
+    let plan = support::resolve(sql, &support::ctx());
+    let optimized = optimize(&plan).unwrap();
+    assert!(optimize(&optimized).unwrap().structurally_eq(&optimized));
+    let db = data::small(13_055_103_279_002_582_976);
+    assert_eq!(
+        eval::rows(&db, optimized.root()),
+        eval::rows(&db, plan.root()),
+        "{}",
+        optimized.root()
+    );
+}
+
 /// Seed 3096671712105701144 of `random_queries_reach_the_lowest_operator`:
 /// join ordering regroups `x2 x x3 x x4` so the `WHERE` disjunction sits on
 /// a join with `x3 x x4` as one side, which implies `(x4.a IN (-2, 2) or

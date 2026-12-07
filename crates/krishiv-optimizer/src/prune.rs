@@ -91,6 +91,11 @@ impl Graph {
             PlanNode::Project { input, exprs } if placeholder(input, exprs, req) => {
                 child(input, Some(Attrs::default()));
             }
+            // A projection computing a read `cse_*` column is rebuilt whole
+            // (`has_required_cse`), so its input must keep all it reads.
+            PlanNode::Project { input, exprs } if has_required_cse(exprs, req) => {
+                child(input, Some(refs(exprs)));
+            }
             PlanNode::Project { input, exprs } => child(input, Some(refs(&keep(exprs, req)))),
             PlanNode::Aggregate {
                 input, aggregates, ..
