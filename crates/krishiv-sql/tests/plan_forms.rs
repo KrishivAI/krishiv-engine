@@ -500,6 +500,23 @@ const ANALYZED: &[&str] = &[
 ];
 
 /// Statements that lower but fail analysis, with the class they fail with.
+/// Statements whose analysis depends on the build: `UNICODE` / `UNICODE_CI` comparisons, sorts, groups and keys need the
+/// ICU collation kernels (krishiv-plan feature `collations-icu`, which other workspace crates turn on, so a workspace
+/// build such as the coverage job has them), else they are refused by name.
+const BUILD_DEPENDENT: &[&str] = &[
+    "SELECT least(s3, s3), greatest(s3, s3), nullif(s3, s3) FROM tc",
+    "SELECT s1 = s2 COLLATE UNICODE FROM tc",
+    "SELECT * FROM tc WHERE s1 > 'a' AND s3 < 'Z'",
+    "SELECT DISTINCT s3 FROM tc",
+    "SELECT s3, count(*) FROM tc GROUP BY s3",
+    "SELECT upper(s3), s3 IS NULL FROM tc",
+    "SELECT s3 FROM tc ORDER BY s3",
+    "SELECT DISTINCT s3, s4 FROM tc",
+    "SELECT * FROM tc t1 JOIN tc t2 ON t1.s3 = t2.s3",
+    "SELECT s3 FROM tc UNION SELECT s3 FROM tc",
+    "SELECT count(DISTINCT s3) FROM tc",
+];
+
 const REJECTED: &[(&str, ErrorClass)] = &[
     (
         "SELECT * FROM (SELECT a, b FROM t) PIVOT (b FOR a IN (1, 2))",
@@ -1103,10 +1120,6 @@ const REJECTED: &[(&str, ErrorClass)] = &[
         ErrorClass::DatatypeMismatchDataDiffTypes,
     ),
     (
-        "SELECT least(s3, s3), greatest(s3, s3), nullif(s3, s3) FROM tc",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
         "SELECT least(s1, s4) FROM tc",
         ErrorClass::DatatypeMismatchDataDiffTypes,
     ),
@@ -1136,14 +1149,6 @@ const REJECTED: &[(&str, ErrorClass)] = &[
     ),
     (
         "SELECT s1 RLIKE 'a', regexp_extract(s1, 'a', 0), upper(s1), lower(s1), initcap(s1), trim(s1), lpad(s1, 3, 'x') FROM tc",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
-        "SELECT s1 = s2 COLLATE UNICODE FROM tc",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
-        "SELECT * FROM tc WHERE s1 > 'a' AND s3 < 'Z'",
         ErrorClass::KrishivUnsupportedFeature,
     ),
     (
@@ -1215,39 +1220,7 @@ const REJECTED: &[(&str, ErrorClass)] = &[
         ErrorClass::DatatypeMismatchUnexpectedInputType,
     ),
     (
-        "SELECT DISTINCT s3 FROM tc",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
-        "SELECT s3, count(*) FROM tc GROUP BY s3",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
         "SELECT approx_count_distinct(s3) FROM tc",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
-        "SELECT upper(s3), s3 IS NULL FROM tc",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
-        "SELECT s3 FROM tc ORDER BY s3",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
-        "SELECT DISTINCT s3, s4 FROM tc",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
-        "SELECT * FROM tc t1 JOIN tc t2 ON t1.s3 = t2.s3",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
-        "SELECT s3 FROM tc UNION SELECT s3 FROM tc",
-        ErrorClass::KrishivUnsupportedFeature,
-    ),
-    (
-        "SELECT count(DISTINCT s3) FROM tc",
         ErrorClass::KrishivUnsupportedFeature,
     ),
     (
@@ -1400,43 +1373,64 @@ fn every_statement_hashes_encodes_and_displays_deterministically() {
     // Equal normalized hashes mean equal semantic hashes: the semantic hash only forgets names.
     let mut semantic_of: HashMap<u128, u128> = HashMap::new();
     for sql in ANALYZED {
-        check_unresolved(sql);
-        // A recursive CTE's loop ids come from a process-wide counter and the encoding keeps them raw (#1193).
-        let looped = sql.contains("RECURSIVE");
+        check_analyzed(sql, &mut semantic_of);
+    }
+}
 
-        // Analyzed plans: the same, and the cache key agrees with the plan hash.
-        let a = analyze(&lower(sql)).unwrap_or_else(|e| panic!("{sql}: {e}"));
-        let b = analyze(&lower(sql)).unwrap();
-        let h = normalized_plan_hash(&a.plan);
-        assert_eq!(h, normalized_plan_hash(&b.plan), "{sql}");
-        let semantic = semantic_plan_hash(&a.plan);
-        assert_eq!(semantic, semantic_plan_hash(&b.plan), "{sql}");
-        assert_eq!(*semantic_of.entry(h).or_insert(semantic), semantic, "{sql}");
-        assert_eq!(normalized_subtree_hash(a.plan.root()), h, "{sql}");
-        assert_eq!(CacheKey::of(&a), CacheKey::of(&b), "{sql}");
-        assert_eq!(CacheKey::of(&a).plan, h, "{sql}");
-        let subtrees = |p: &Plan| {
-            p.subtree_hashes()
-                .into_iter()
-                .map(|(_, h)| h)
-                .collect::<Vec<_>>()
-        };
-        if looped {
-            // #1193: drop this branch when the encoding renumbers loop ids.
-            assert!(!a.plan.structurally_eq(&b.plan), "{sql}: #1193 is fixed");
-        } else {
-            assert!(a.plan.structurally_eq_modulo_attr_ids(&b.plan), "{sql}");
-            assert_eq!(a.plan.structural_hash(), b.plan.structural_hash(), "{sql}");
-            assert!(a.plan.structurally_eq(&b.plan), "{sql}");
-            assert_eq!(a.plan.to_string(), b.plan.to_string(), "{sql}");
-            assert_eq!(subtrees(&a.plan), subtrees(&b.plan), "{sql}");
-        }
-        assert_eq!(subtrees(&a.plan).len(), subtrees(&b.plan).len(), "{sql}");
-        // Lineage either succeeds the same way twice or fails with the same typed error.
-        match (lineage(&a), lineage(&b)) {
-            (Ok(x), Ok(y)) => assert_eq!(format!("{x:?}"), format!("{y:?}"), "{sql}"),
-            (Err(x), Err(y)) => assert_eq!(x.error_class(), y.error_class(), "{sql}"),
-            (x, y) => panic!("{sql}: lineage differs between analyses: {x:?} vs {y:?}"),
+/// `sql` analyzes, and twice gives the same hashes, cache key, encoding, display and lineage.
+fn check_analyzed(sql: &str, semantic_of: &mut HashMap<u128, u128>) {
+    check_unresolved(sql);
+    // A recursive CTE's loop ids come from a process-wide counter and the encoding keeps them raw (#1193).
+    let looped = sql.contains("RECURSIVE");
+
+    // Analyzed plans: the same, and the cache key agrees with the plan hash.
+    let a = analyze(&lower(sql)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let b = analyze(&lower(sql)).unwrap();
+    let h = normalized_plan_hash(&a.plan);
+    assert_eq!(h, normalized_plan_hash(&b.plan), "{sql}");
+    let semantic = semantic_plan_hash(&a.plan);
+    assert_eq!(semantic, semantic_plan_hash(&b.plan), "{sql}");
+    assert_eq!(*semantic_of.entry(h).or_insert(semantic), semantic, "{sql}");
+    assert_eq!(normalized_subtree_hash(a.plan.root()), h, "{sql}");
+    assert_eq!(CacheKey::of(&a), CacheKey::of(&b), "{sql}");
+    assert_eq!(CacheKey::of(&a).plan, h, "{sql}");
+    let subtrees = |p: &Plan| {
+        p.subtree_hashes()
+            .into_iter()
+            .map(|(_, h)| h)
+            .collect::<Vec<_>>()
+    };
+    if looped {
+        // #1193: drop this branch when the encoding renumbers loop ids.
+        assert!(!a.plan.structurally_eq(&b.plan), "{sql}: #1193 is fixed");
+    } else {
+        assert!(a.plan.structurally_eq_modulo_attr_ids(&b.plan), "{sql}");
+        assert_eq!(a.plan.structural_hash(), b.plan.structural_hash(), "{sql}");
+        assert!(a.plan.structurally_eq(&b.plan), "{sql}");
+        assert_eq!(a.plan.to_string(), b.plan.to_string(), "{sql}");
+        assert_eq!(subtrees(&a.plan), subtrees(&b.plan), "{sql}");
+    }
+    assert_eq!(subtrees(&a.plan).len(), subtrees(&b.plan).len(), "{sql}");
+    // Lineage either succeeds the same way twice or fails with the same typed error.
+    match (lineage(&a), lineage(&b)) {
+        (Ok(x), Ok(y)) => assert_eq!(format!("{x:?}"), format!("{y:?}"), "{sql}"),
+        (Err(x), Err(y)) => assert_eq!(x.error_class(), y.error_class(), "{sql}"),
+        (x, y) => panic!("{sql}: lineage differs between analyses: {x:?} vs {y:?}"),
+    }
+}
+
+#[test]
+fn build_dependent_statements_analyze_or_name_the_missing_feature() {
+    let mut semantic_of: HashMap<u128, u128> = HashMap::new();
+    for sql in BUILD_DEPENDENT {
+        match analyze(&lower(sql)) {
+            Ok(_) => check_analyzed(sql, &mut semantic_of),
+            Err(e) => assert_eq!(
+                e.error.error_class(),
+                ErrorClass::KrishivUnsupportedFeature,
+                "{sql}: {}",
+                e.error
+            ),
         }
     }
 }
@@ -1445,7 +1439,10 @@ fn every_statement_hashes_encodes_and_displays_deterministically() {
 fn rejected_statements_fail_analysis_with_their_class() {
     for (sql, class) in REJECTED {
         check_unresolved(sql);
-        let error = analyze(&lower(sql)).map(|_| ()).unwrap_err().error;
+        let Err(e) = analyze(&lower(sql)) else {
+            panic!("{sql}: analyzed, expected {class:?}");
+        };
+        let error = e.error;
         assert_eq!(error.error_class(), *class, "{sql}: {error}");
         assert_ne!(error.error_class(), ErrorClass::InternalError, "{sql}");
     }
