@@ -37,7 +37,10 @@ fn a_shared_expression_dag_is_walked_once_per_pass() {
     assert_eq!(kids.len(), 2, "the input, then the subquery plan once");
     assert!(Arc::ptr_eq(&kids[1], &sub));
     let memo = subs.len();
-    assert!(memo <= 2 * 60 + 2, "{memo} expressions memoized");
+    assert!(
+        (60..=2 * 60 + 2).contains(&memo),
+        "{memo} expressions memoized"
+    );
     let mut p = Arc::clone(&kids[0]);
     for _ in 1..200 {
         let next = relation_kids(&p, &mut subs);

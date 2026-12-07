@@ -1827,9 +1827,9 @@ fn scope_signatures(
         return sigs;
     }
     // Explicit post-order: a node is signed once all its children (and subquery plans) are.
-    // The subquery plans under each expression are found once per pass (`subqueries`), so a
-    // shared expression DAG is walked once, not once per relation holding it (open issue 302(d)).
-    let mut subs: HashMap<usize, Arc<[SubqueryRef]>> = HashMap::new();
+    // Which expressions hold a subquery is found once per pass (`holds_subquery`), so a shared
+    // expression DAG without one is walked once, not once per relation holding it (issue 302(d)).
+    let mut subs: HashMap<usize, bool> = HashMap::new();
     let mut kids_memo: HashMap<usize, Vec<Arc<LogicalPlan>>> = HashMap::new();
     let mut stack: Vec<(Arc<LogicalPlan>, bool)> = vec![(Arc::clone(root), false)];
     while let Some((p, expanded)) = stack.pop() {
@@ -1869,69 +1869,60 @@ fn scope_signatures(
 }
 
 /// A subquery expression (by address) and its plan.
-type SubqueryRef = (usize, Arc<LogicalPlan>);
-
 /// The relations `scope_signatures` signs below `p`: its children, then the plans of the distinct
-/// subquery expressions in its expressions (each counted once, as a visited set of expressions would).
-fn relation_kids(
-    p: &Arc<LogicalPlan>,
-    subs: &mut HashMap<usize, Arc<[SubqueryRef]>>,
-) -> Vec<Arc<LogicalPlan>> {
+/// subquery expressions in its expressions, in preorder. `subs` says which expressions hold one, so
+/// only those branches are walked, and it keeps one flag per expression whatever lies below it.
+fn relation_kids(p: &Arc<LogicalPlan>, subs: &mut HashMap<usize, bool>) -> Vec<Arc<LogicalPlan>> {
     let mut kids: Vec<Arc<LogicalPlan>> = Vec::new();
     p.for_each_child(&mut |c| kids.push(Arc::clone(c)));
     let mut seen = std::collections::HashSet::new();
     p.for_each_expr(&mut |e| {
-        for (id, plan) in subqueries(e, subs).iter() {
-            if seen.insert(*id) {
+        if !holds_subquery(e, subs) {
+            return;
+        }
+        let mut stack: Vec<Arc<crate::Expr>> = vec![Arc::clone(e)];
+        while let Some(x) = stack.pop() {
+            if !seen.insert(addr(&*x)) {
+                continue;
+            }
+            if let crate::ExprNode::Subquery { plan, .. } = &x.node {
                 kids.push(Arc::clone(plan));
             }
+            let first = stack.len();
+            x.for_each_child(&mut |c| {
+                if subs.get(&addr(&**c)) == Some(&true) {
+                    stack.push(Arc::clone(c));
+                }
+            });
+            stack[first..].reverse();
         }
     });
     kids
 }
 
-/// The distinct subquery expressions under `e` (itself included), memoized by expression address
-/// for the pass: an explicit post-order, so a deep expression never recurses.
-fn subqueries(
-    e: &Arc<crate::Expr>,
-    subs: &mut HashMap<usize, Arc<[SubqueryRef]>>,
-) -> Arc<[SubqueryRef]> {
+/// Whether `e` is or holds a subquery expression, memoized by expression address for the pass: an
+/// explicit post-order, so a deep expression never recurses.
+fn holds_subquery(e: &Arc<crate::Expr>, subs: &mut HashMap<usize, bool>) -> bool {
     let mut stack: Vec<(Arc<crate::Expr>, bool)> = vec![(Arc::clone(e), false)];
     while let Some((x, expanded)) = stack.pop() {
         let a = addr(&*x);
         if subs.contains_key(&a) {
             continue;
         }
-        let mut children: Vec<Arc<crate::Expr>> = Vec::new();
-        x.for_each_child(&mut |c| children.push(Arc::clone(c)));
         if !expanded {
             stack.push((Arc::clone(&x), true));
-            stack.extend(
-                children
-                    .into_iter()
-                    .filter(|c| !subs.contains_key(&addr(&**c)))
-                    .map(|c| (c, false)),
-            );
+            x.for_each_child(&mut |c| {
+                if !subs.contains_key(&addr(&**c)) {
+                    stack.push((Arc::clone(c), false));
+                }
+            });
             continue;
         }
-        let mut list: Vec<SubqueryRef> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        if let crate::ExprNode::Subquery { plan, .. } = &x.node {
-            seen.insert(a);
-            list.push((a, Arc::clone(plan)));
-        }
-        for c in &children {
-            for item in subs.get(&addr(&**c)).into_iter().flat_map(|l| l.iter()) {
-                if seen.insert(item.0) {
-                    list.push(item.clone());
-                }
-            }
-        }
-        subs.insert(a, list.into());
+        let mut holds = matches!(x.node, crate::ExprNode::Subquery { .. });
+        x.for_each_child(&mut |c| holds |= subs.get(&addr(&**c)) == Some(&true));
+        subs.insert(a, holds);
     }
-    subs.get(&addr(&**e))
-        .cloned()
-        .unwrap_or_else(|| Arc::from(Vec::new()))
+    subs.get(&addr(&**e)) == Some(&true)
 }
 
 #[cfg(test)]

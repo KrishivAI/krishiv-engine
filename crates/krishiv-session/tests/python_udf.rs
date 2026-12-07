@@ -674,6 +674,17 @@ async fn a_registered_udf_is_listed_described_and_dropped() {
             "Extended Usage:\n    No example/argument for py_plus.\n",
         ]
     );
+    // Spark 4.2.0 describes the session-qualified names as the bare one.
+    for name in [
+        "session.py_plus",
+        "system.session.py_plus",
+        "SESSION.PY_PLUS",
+    ] {
+        assert_eq!(
+            strings(&s, &format!("DESCRIBE FUNCTION {name}")).await[0],
+            "Function: spark_catalog.session.py_plus"
+        );
+    }
     s.sql("DROP TEMPORARY FUNCTION py_plus").await.unwrap();
     let call = s.sql("SELECT py_plus(1)").await;
     assert_eq!(

@@ -834,8 +834,9 @@ fn running_snapshots_count_a_shared_nested_row_once() {
         let held = acc.size() - empty;
         if replaces {
             // Every snapshot holds a row of its own: all are counted.
+            // And counted once: charging the retired rows twice would pass the lower bound.
             assert!(
-                held >= ROWS * row,
+                held >= ROWS * row && held < ROWS * row * 3 / 2,
                 "{name}: {held} for {ROWS} rows of {row}"
             );
         } else {

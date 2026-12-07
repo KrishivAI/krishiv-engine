@@ -153,6 +153,18 @@ impl Session {
                 .describe_sql_function(&entry.def.name, &entry, extended)
                 .await;
         }
+        if let Some(f) = session_qualified
+            && let Some(class) = self.python_function_class(f)
+            && self
+                .catalog()
+                .get_function(f)
+                .await
+                .is_ok_and(|found| found.catalog.is_none())
+        {
+            return self
+                .describe_python_function(&f.to_lowercase(), class, extended)
+                .await;
+        }
         // Found: a function of the session or the catalog; not found: `UNRESOLVED_ROUTINE`.
         let found = self.catalog().get_function(&parts.join(".")).await?;
         let entry = match (&found.catalog, &found.namespace) {
