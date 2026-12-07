@@ -107,7 +107,7 @@ impl Interpreter {
         Self::from_record(path, &record)
     }
 
-    fn from_record(path: PathBuf, record: &Value) -> Result<Self, String> {
+    pub(crate) fn from_record(path: PathBuf, record: &Value) -> Result<Self, String> {
         let number = |i: usize| {
             record
                 .get("version")
@@ -167,13 +167,18 @@ impl Interpreter {
         format!("{}.{}", self.version.0, self.version.1)
     }
 
-    /// Why this interpreter cannot run workers, if it cannot.
-    pub fn unusable_reason(&self) -> Option<String> {
-        let missing: Vec<&str> = [("pyspark", &self.pyspark), ("pyarrow", &self.pyarrow)]
+    /// The modules a worker needs that this interpreter does not have.
+    pub(crate) fn missing_modules(&self) -> Vec<&'static str> {
+        [("pyspark", &self.pyspark), ("pyarrow", &self.pyarrow)]
             .into_iter()
             .filter(|(_, v)| v.is_none())
             .map(|(name, _)| name)
-            .collect();
+            .collect()
+    }
+
+    /// Why this interpreter cannot run workers, if it cannot.
+    pub fn unusable_reason(&self) -> Option<String> {
+        let missing = self.missing_modules();
         (!missing.is_empty()).then(|| {
             format!(
                 "{}: missing {} (install pyspark-client of the clients' version and pyarrow)",

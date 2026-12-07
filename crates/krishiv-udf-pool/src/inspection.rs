@@ -8,12 +8,13 @@
 //! watcher), and so does SIGKILL, so an inspection still running then outlives the server until its own
 //! timeout ends it.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{InternalError, KrishivError, KrishivPythonWorkerModuleMissing};
 
 use crate::interpreter::Interpreter;
 
@@ -167,6 +168,7 @@ fn conclude(
 ) -> Inspected {
     let mut interpreters = Vec::new();
     let mut rejected = Vec::new();
+    let mut missing = BTreeSet::new();
     for result in results {
         match result {
             Ok(i) => match i.unusable_reason() {
@@ -176,7 +178,10 @@ fn conclude(
                     }
                     interpreters.push(i);
                 }
-                Some(why) => rejected.push(why),
+                Some(why) => {
+                    missing.extend(i.missing_modules());
+                    rejected.push(why);
+                }
             },
             Err(why) => rejected.push(why),
         }
@@ -186,12 +191,7 @@ fn conclude(
     }
     let refusal = interpreters
         .is_empty()
-        .then(|| {
-            internal(format!(
-                "no usable Python interpreter for UDF workers (\"krishiv.python.worker.executables\"): {}",
-                if rejected.is_empty() { "none listed".to_owned() } else { rejected.join("; ") }
-            ))
-        })
+        .then(|| no_interpreter(&missing, &rejected))
         .or(sandbox_refusal);
     if let Some(refusal) = &refusal {
         tracing::warn!("Python UDFs are refused: {refusal}");
@@ -202,6 +202,26 @@ fn conclude(
     }
 }
 
+/// The refusal when no listed interpreter is usable. A client is told the modules that are missing (never a
+/// path: the log has those); with no interpreter that ran, it is an internal error.
+fn no_interpreter(missing: &BTreeSet<&str>, rejected: &[String]) -> KrishivError {
+    if !missing.is_empty() {
+        let modules: Vec<&str> = missing.iter().copied().collect();
+        return KrishivPythonWorkerModuleMissing {
+            modules: modules.join(" and "),
+        }
+        .into();
+    }
+    let why = if rejected.is_empty() {
+        "none listed".to_owned()
+    } else {
+        rejected.join("; ")
+    };
+    internal(format!(
+        "no usable Python interpreter for UDF workers (\"krishiv.python.worker.executables\"): {why}"
+    ))
+}
+
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
@@ -210,6 +230,8 @@ fn internal(message: String) -> KrishivError {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
+
+    use krishiv_common::error::ErrorClass;
 
     use super::*;
 
@@ -254,6 +276,24 @@ mod tests {
             .expect("start");
         let why = failed.wait().refusal.as_ref().expect("refused").to_string();
         assert!(why.contains("gone") && !why.contains("sandbox"), "{why}");
+    }
+
+    #[test]
+    fn missing_modules_are_named_to_the_client_without_a_path() {
+        let record = serde_json::json!({"version": [3, 12, 1], "pandas": "2.3.0"});
+        let bare = Interpreter::from_record("/srv/secret/python3".into(), &record).expect("record");
+        let found = conclude(
+            vec![Err("/srv/gone: cannot run it".to_owned()), Ok(bare)],
+            None,
+        );
+        let refusal = found.refusal.expect("refused");
+        assert_eq!(
+            refusal.error_class(),
+            ErrorClass::KrishivPythonWorkerModuleMissing
+        );
+        let sent = refusal.for_client_with_id("id").to_string();
+        assert!(sent.contains("has pyarrow and pyspark installed"), "{sent}");
+        assert!(!sent.contains("/srv"), "{sent}");
     }
 
     #[test]

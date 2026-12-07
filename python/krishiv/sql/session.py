@@ -870,8 +870,11 @@ def _session_zone(session: SparkSession) -> str:
 
 
 def _qualified(name: str, db: str | None) -> str:
-    """``db.name`` when a database is given, as PySpark joins ``dbName`` and ``tableName``."""
-    return name if db is None else f"{db}.{name}"
+    """``name``, or ``db`` and ``name`` each quoted as one part: Spark reads neither argument of the
+    two-argument forms as a dotted name."""
+    if db is None:
+        return name
+    return ".".join("`" + part.replace("`", "``") + "`" for part in (db, name))
 
 
 class Catalog:
@@ -981,18 +984,13 @@ class Catalog:
         return [Column(*row) for row in self._n.catalog_list_columns(_qualified(tableName, dbName))]
 
     def listFunctions(self, dbName: str | None = None, pattern: str | None = None) -> list[Function]:
-        """The functions, filtered by ``pattern``.
-
-        .. note:: Functions live in no database here; a ``dbName`` must name an existing database and
-            does not narrow the list.
-        """
-        if dbName is not None:
-            if not isinstance(dbName, str):
-                raise not_expected_type("dbName", "str", dbName)
-            self._n.catalog_get_database(dbName)
+        """The built-in and temporary functions and the stored ones of ``dbName`` (the current
+        database when omitted), filtered by ``pattern``."""
+        if dbName is not None and not isinstance(dbName, str):
+            raise not_expected_type("dbName", "str", dbName)
         if pattern is not None and not isinstance(pattern, str):
             raise not_expected_type("pattern", "str", pattern)
-        return [Function(*row) for row in self._n.catalog_list_functions(pattern)]
+        return [Function(*row) for row in self._n.catalog_list_functions(pattern, dbName)]
 
     def getFunction(self, functionName: str) -> Function:
         """The function ``functionName``; ``UNRESOLVED_ROUTINE`` when there is none."""

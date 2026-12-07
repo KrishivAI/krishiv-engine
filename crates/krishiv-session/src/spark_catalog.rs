@@ -12,7 +12,7 @@ mod ops;
 use crate::catalog::{GLOBAL_NAMESPACE, global_key};
 use crate::session::Session;
 use crate::store::{CatalogStore, CatalogTable};
-use krishiv_plan::analyzer::Privilege;
+use krishiv_plan::analyzer::{Privilege, SparkProfile};
 
 /// Spark's `Database`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -737,11 +737,50 @@ impl Catalog<'_> {
         .into()
     }
 
+    /// Refuses a table or function name whose namespace has more than the session catalog's one
+    /// part (`a.b.t`, `nocat.db.t`, `spark_catalog.a.b.t`), as Spark's Catalog API does from 4.0
+    /// (4.0.0, 4.1.0 and 4.2.0 runs; the 3.5 profile keeps reading such a name as missing). A
+    /// name a declared catalog owns gets that catalog's refusal.
+    fn refuse_nested_object(&self, p: &[String]) -> Result<(), KrishivError> {
+        let nested = match p {
+            [first, rest @ ..] if first.eq_ignore_ascii_case(crate::catalog::CATALOG) => {
+                rest.len() > 2
+            }
+            [first, ..] if p.len() > 2 => {
+                if self.is_declared(first) {
+                    return Err(Self::refuse_declared(first));
+                }
+                if !crate::system::is_system(first) {
+                    self.check_current()?;
+                }
+                true
+            }
+            _ => false,
+        };
+        if nested && self.session.state.profile >= SparkProfile::V4_0 {
+            return Err(crate::table_commands::nested_namespace(p));
+        }
+        Ok(())
+    }
+
     fn lookup_table(&self, name: &str) -> Result<Table, KrishivError> {
         let not_found = || self.table_not_found(name);
         let catalog = &self.session.state.catalog;
         let cs = self.case_sensitive();
         let p = parts(name);
+        // `session.v` and `system.session.v` name the temporary view `v` (4.2 on); the table
+        // keeps the qualifier as written.
+        if let Some(view) = self.session.session_view(&p) {
+            let stored = catalog
+                .names()
+                .into_iter()
+                .find(|n| self.fold(n) == self.fold(view))
+                .unwrap_or_else(|| view.clone());
+            let mut table = Self::temp_table(&stored, false);
+            table.namespace = Some(p[..p.len() - 1].to_vec());
+            return Ok(table);
+        }
+        self.refuse_nested_object(&p)?;
         match p.as_slice() {
             [only] => {
                 if let Some(n) = catalog
@@ -774,7 +813,6 @@ impl Catalog<'_> {
                     .map(|t| Self::table_of(&t))
                     .ok_or_else(not_found)
             }
-            [cat, _, _] if self.is_declared(cat) => Err(Self::refuse_declared(cat)),
             [cat, db, t] if cat.eq_ignore_ascii_case(crate::catalog::CATALOG) => catalog
                 .store
                 .table(&self.fold(db), &self.fold(t))
@@ -1049,6 +1087,11 @@ impl Catalog<'_> {
             .into()
         };
         let p = parts(name);
+        if let Some(found) = self.qualified_session_function(&p)
+            && self.function_listed(&found).await
+        {
+            return Ok(found);
+        }
         // `f` is a built-in, a temporary or a stored function of the current namespace; `db.f` and
         // `spark_catalog.db.f` name a stored function of that namespace only.
         let (database, last) = match p.as_slice() {
@@ -1057,7 +1100,10 @@ impl Catalog<'_> {
             [cat, db, f] if cat.eq_ignore_ascii_case(crate::catalog::CATALOG) => {
                 (Some(db.as_str()), f.to_lowercase())
             }
-            _ => return Err(not_found()),
+            _ => {
+                self.refuse_nested_object(&p)?;
+                return Err(not_found());
+            }
         };
         let found = match database {
             None => self
@@ -1074,6 +1120,32 @@ impl Catalog<'_> {
             Some(f) if self.function_listed(&f).await => Ok(f),
             _ => Err(not_found()),
         }
+    }
+
+    /// The function `p` names as `builtin.f`, `session.f`, `system.builtin.f` or
+    /// `system.session.f` (4.2 on): the built-in or the temporary function `f`. Spark 4.2.0 gives
+    /// it the first part as written for its name.
+    fn qualified_session_function(&self, p: &[String]) -> Option<Function> {
+        if !self.session.session_qualifier() {
+            return None;
+        }
+        let (space, last) = match p {
+            [space, f] => (space, f),
+            [system, space, f] if system.eq_ignore_ascii_case(crate::system::SYSTEM) => (space, f),
+            _ => return None,
+        };
+        let builtin = space.eq_ignore_ascii_case("builtin");
+        if !builtin && !space.eq_ignore_ascii_case("session") {
+            return None;
+        }
+        let last = last.to_lowercase();
+        self.functions_tagged(&self.current_database(), None)
+            .into_iter()
+            .find(|(f, b)| *b == builtin && f.is_temporary && f.name.to_lowercase() == last)
+            .map(|(mut f, _)| {
+                f.name.clone_from(&p[0]);
+                f
+            })
     }
 
     /// The stored function `last` (lower case) of the namespace `db`.

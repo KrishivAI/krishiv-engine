@@ -78,3 +78,38 @@ fn a_later_using_join_still_reaches_the_first_joins_merged_columns() {
         1
     );
 }
+
+/// QA3-27: Spark 4.2.0 expands a glob `path` when the view is created, with and without a column list,
+/// and is `PATH_NOT_FOUND` for a glob that matches nothing.
+#[test]
+fn a_glob_path_is_expanded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().display().to_string();
+    let s = Session::new().unwrap();
+    for (table, rows) in [("t-1", 3), ("t-2", 5)] {
+        block_on(s.sql(&format!(
+            "INSERT OVERWRITE DIRECTORY '{root}/{table}' USING parquet SELECT id FROM range({rows})"
+        )))
+        .unwrap();
+    }
+    for (view, columns, glob) in [
+        ("inferred", "", "t-*"),
+        ("declared", "(id bigint)", "t-{1,2}"),
+    ] {
+        block_on(s.sql(&format!(
+            "CREATE TEMPORARY VIEW {view}{columns} USING parquet OPTIONS (path '{root}/{glob}')"
+        )))
+        .unwrap();
+        assert_eq!(count(&s, &format!("SELECT id FROM {view}")), 8);
+    }
+    for columns in ["", "(id bigint)"] {
+        let e = block_on(s.sql(&format!(
+            "CREATE TEMPORARY VIEW none{columns} USING parquet OPTIONS (path '{root}/zz-*')"
+        )))
+        .unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::PathNotFound
+        );
+    }
+}
