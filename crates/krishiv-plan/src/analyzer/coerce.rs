@@ -480,7 +480,9 @@ fn common_all(args: &[Arg<'_>], rules: Rules) -> Option<Option<DataType>> {
 mod entry;
 mod legacy;
 pub(super) use entry::{common_type, wider_type, wider_type_without_string_promotion};
-use legacy::{comparison_type, legacy_string_beside, legacy_string_type, legacy_strings};
+use legacy::{
+    boolean_equality, comparison_type, legacy_string_beside, legacy_string_type, legacy_strings,
+};
 
 /// Whether `a` and `b` are ANSI intervals of one family with other fields:
 /// `map_contains_key` and the array functions take them as different types,
@@ -587,8 +589,13 @@ fn operator_types(
             let promoted = (!ansi).then(|| comparison_type(a, b)).flatten();
             // Types equal but for field names and nullability compare as
             // they are (Spark's `DataTypeUtils.sameType` check passes).
+            let booleans = (!ansi && matches!(op, B::Eq | B::EqNullSafe))
+                .then(|| boolean_equality(a, b))
+                .flatten();
             let casts = if same_shape(args) {
                 vec![None, None]
+            } else if let Some(casts) = booleans {
+                casts
             } else {
                 let t = match promoted {
                     Some(t) => Some(t),
@@ -597,7 +604,9 @@ fn operator_types(
                 };
                 vec![cast_to(a.ty, t.as_ref()), cast_to(b.ty, t.as_ref())]
             };
-            if let Some(t) = a.ty.filter(|t| !orderable(t)) {
+            // Spark checks the operands' types after coercion: `NULL = map`
+            // compares two maps.
+            if let Some(t) = coerced(args, &casts).filter(|t| !orderable(t)) {
                 return Err(Mismatch::InvalidOrdering(t.clone()));
             }
             Ok(boolean(
@@ -647,7 +656,7 @@ fn operator_types(
             Ok(boolean(casts, any_nullable(args)))
         }
         (B::IsNull | B::IsNotNull, [_]) => Ok(boolean(vec![None], false)),
-        (B::In, [first, ..]) => {
+        (B::In, [_, ..]) => {
             let casts = if same_shape(args) {
                 vec![None; args.len()]
             } else {
@@ -656,7 +665,7 @@ fn operator_types(
                 })?;
                 args.iter().map(|a| cast_to(a.ty, t.as_ref())).collect()
             };
-            if let Some(t) = first.ty.filter(|t| !orderable(t)) {
+            if let Some(t) = coerced(args, &casts).filter(|t| !orderable(t)) {
                 return Err(Mismatch::InvalidOrdering(t.clone()));
             }
             Ok(boolean(casts, comparison_nullable(args)))
@@ -680,6 +689,15 @@ fn operator_types(
         (B::When, _) => when(args, rules),
         _ => Err(Mismatch::Unsupported("this operator's arguments")),
     }
+}
+
+/// The type the arguments of a comparison meet at: the first one's after
+/// its implicit cast, or the first typed one's when it is an untyped `NULL`
+/// (Spark casts the `NULL` to the other side's type before its type check).
+fn coerced<'a>(args: &[Arg<'a>], casts: &'a [Option<DataType>]) -> Option<&'a DataType> {
+    args.iter()
+        .zip(casts)
+        .find_map(|(a, c)| c.as_ref().or(a.ty))
 }
 
 /// `CASE WHEN c THEN v ... ELSE e END`: conditions are booleans, values
