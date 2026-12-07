@@ -1072,15 +1072,15 @@ impl Accumulator {
                 }
                 let nested = hll::nested_hashes(a)?;
                 for (i, &g) in groups.iter().enumerate() {
-                    let x = match &nested {
-                        Some(h) => (!a.is_null(i)).then(|| h.value(i).cast_unsigned()),
-                        None => hll::hash_of(a, i)?,
-                    };
-                    // A row the `FILTER` mask drops is skipped like a NULL.
-                    if valid(i)
-                        && let Some(x) = x
-                    {
-                        h.add(g as usize, x);
+                    // A row the `FILTER` mask drops is skipped like a NULL, before it is hashed.
+                    if valid(i) {
+                        let x = match &nested {
+                            Some(h) => (!a.is_null(i)).then(|| h.value(i).cast_unsigned()),
+                            None => hll::hash_of(a, i)?,
+                        };
+                        if let Some(x) = x {
+                            h.add(g as usize, x);
+                        }
                     }
                     if let Some(r) = run {
                         let to = r.snapshots[i];
