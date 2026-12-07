@@ -124,7 +124,7 @@ pub use runtime_filter::{
 pub use scan::{ReadStats, ScanOptions, ScanStream};
 pub use scan_gate::ScanGate;
 pub use schema_map::{FIELD_ID_KEY, SchemaMapper, has_field_ids};
-pub use shown_path::{decode_store_path, scan_path, uri_path};
+pub use shown_path::{scan_path, uri_path};
 pub use stats::{ColumnStatistics, FileStatistics, Precision, TriState, prune};
 pub use text_format::TextFormat;
 pub use write::{
