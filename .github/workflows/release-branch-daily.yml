@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Release branch (daily)
+
+# cargo-deny on every release branch from its cut to its release tag
+# (.github/scripts/open-release-branches.sh), daily, so a new RustSec advisory against the
+# release's lock file is seen in the freeze week, not first inside the publish runs (0.3.1 retro
+# RR-7: RUSTSEC-2026-0649/-0650 failed cargo-deny in the publish runs). The coverage floors of
+# the same branches run in coverage-main.yml. A scheduled run that fails opens (or comments on)
+# the issue `cargo deny failed on <branch>`; the fix is the security-only lock file refresh PR
+# into that branch (RELEASING.md "Daily gates"). With no open release branch the run does nothing.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  branches:
+    if: github.repository == 'KrishivAI/krishiv-engine' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The release heads and the version tags, as `<sha> <ref>` lines (the form of `git ls-remote`).
+      - name: The open release branches
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Two assignments, so a failed call fails the step (bash -e).
+          heads=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/release/" --jq '.[] | "\(.object.sha) \(.ref)"')
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[] | "\(.object.sha) \(.ref)"')
+          list=$(printf '%s\n%s\n' "$heads" "$tags" | bash .github/scripts/open-release-branches.sh)
+          echo "Open release branches: $list" >> "$GITHUB_STEP_SUMMARY"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  deny:
+    needs: branches
+    if: needs.branches.outputs.list != '[]'
+    name: deny (${{ matrix.branch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.branches.outputs.list) }}
+    permissions:
+      contents: read
+      issues: write # the failure issue of a scheduled run
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.branch }}
+          persist-credentials: false
+      # As ci.yml's deny job: the install action, not the deny action's Docker image.
+      - uses: $/.github/actions/install-tool
+        with:
+          tool: cargo-deny
+      - name: cargo deny check (one retry, it fetches the advisory database)
+        run: |
+          cargo deny check || { echo "::warning::cargo deny failed once; retrying"; sleep 30; cargo deny check; }
+      - name: Open or update the failure issue
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ matrix.branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="cargo deny failed on $BRANCH"
+          body="The scheduled cargo-deny run of $BRANCH failed at $(git rev-parse HEAD): $RUN_URL
+          An advisory: open the security-only lock file refresh PR into $BRANCH (RELEASING.md \"Daily gates\")."
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
