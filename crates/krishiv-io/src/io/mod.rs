@@ -164,7 +164,7 @@ impl FileRef {
     pub fn display_path(&self) -> String {
         let store = self.store.to_string();
         if store == "file" {
-            format!("file:/{}", crate::decode_store_path(self.path.as_ref()))
+            format!("file:/{}", self.path)
         } else {
             format!("{store}/{}", self.path)
         }
