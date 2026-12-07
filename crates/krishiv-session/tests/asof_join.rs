@@ -1882,14 +1882,22 @@ fn composite_as_of_values_are_sparks() {
             Ok(_) => format!("rows {:?}", rows(&s, sql)),
             Err(e) => format!("error {}: {e}", e.error_class().name()),
         };
-        // Until Spark's ranked forward distance lands (4.3-C unit 2) a forward join on these
-        // values is refused; every backward case must already match Spark.
-        let forward = sql
-            .split("MATCH_CONDITION")
-            .nth(1)
-            .is_some_and(|c| c.contains(" <= ") || c.contains(" < "));
+        // Until Spark's ranked forward distance lands (4.3-C unit 2) a forward join on composite
+        // values (a tuple, an array or a struct) is refused; every backward case and every
+        // scalar case must already match Spark.
+        let condition = sql.split("MATCH_CONDITION").nth(1).unwrap_or_default();
+        let left = doc["tables"][format!("t_{}", name.to_lowercase())]
+            .as_str()
+            .unwrap_or_default();
+        let composite =
+            condition.contains("((t.") || left.contains("array(") || left.contains("named_struct(");
+        let forward = condition.contains(" <= ") || condition.contains(" < ");
         let ok = match (case["error"].as_str(), &got) {
-            (_, Err(e)) if forward && e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" => {
+            (_, Err(e))
+                if forward
+                    && composite
+                    && e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" =>
+            {
                 refused += 1;
                 true
             }

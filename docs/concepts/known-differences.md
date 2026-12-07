@@ -1167,12 +1167,18 @@ Two smaller differences in `UTF8_LCASE` `LIKE`: case folding uses Rust's Unicode
 
 ## Comparing arrays and structs of collated strings
 
-A comparison (`=`, `<=>`, `<`, `<=`, `>`, `>=`, `IN`, `BETWEEN`) of an array, map or struct that holds a collated
-string is refused with `KRISHIV_UNSUPPORTED_FEATURE` ("collated comparison"), in a filter, a join condition and an
-`ASOF JOIN` match condition alike: Spark compares the nested strings by their collation, and Krishiv does not yet
-key nested values. A comparison of collated strings themselves is supported, the as-of match condition included
-(both sides of one collation; two collations are `ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE`, as in Spark). Krishiv
-never compares such values by bytes.
+Equality (`=`, `<=>`) of an array or struct that holds a collated string is supported where every operand carries
+one collation (or none, deferring to the other's): the values are compared by their collation keys, as Spark does
+(`array(c COLLATE UTF8_LCASE) = array('A')` is true for `c = 'a'`). Operands that mix collations leaf by leaf are
+refused, since Spark's leaf-by-leaf merge of collations is not built. An ordering (`<`, `<=`, `>`, `>=`, `BETWEEN`)
+or an `IN` of such arrays and structs is refused with `KRISHIV_UNSUPPORTED_FEATURE` ("collated comparison"), in a
+filter, a join condition and an `ASOF JOIN` match condition alike: Spark orders the nested strings by their
+collation, and Krishiv does not yet order nested keys. A comparison of collated strings themselves is supported,
+the as-of match condition included (both sides of one collation; two collations are
+`ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE`, as in Spark). Krishiv never compares such values by bytes.
+
+A map is not comparable in Spark at all, whatever the collation of its strings: `=`, `<=>` and the orderings over a
+map are `DATATYPE_MISMATCH.INVALID_ORDERING_TYPE` (Spark 4.2.0 run), so maps are no part of this difference.
 
 ## `NEAREST BY` joins run as a ranked cross join
 
