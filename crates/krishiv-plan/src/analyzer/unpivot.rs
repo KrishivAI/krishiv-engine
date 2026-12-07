@@ -236,6 +236,7 @@ impl Resolver<'_> {
         let rels = [&expanded];
         let filter_cx = Self::cx(&expanded.out, &rels, env, "Filter");
         let coalesce = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: "coalesce".to_owned(),
             qualifier: Vec::new(),
             args: value_columns
@@ -254,6 +255,7 @@ impl Resolver<'_> {
         }))
         .with_origin(p.origin);
         let predicate = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: Builtin::IsNotNull.name().to_owned(),
             qualifier: Vec::new(),
             args: vec![Arc::new(coalesce)],
