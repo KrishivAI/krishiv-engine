@@ -6,6 +6,7 @@
 
 use super::expr::{BRANCH_END, boxed};
 use super::{CaseMemo, CasePart, Checkpoint, Fail, PR, Parser};
+use crate::MAX_DEPTH;
 use crate::ast::{Expr, ExprKind, WhenClause};
 use crate::keywords::CLAUSE_WORD;
 use crate::lexer::{Sym, TokenKind};
@@ -103,12 +104,17 @@ impl Parser<'_> {
     /// DELETE`) or nothing leaves it none, and ANTLR reads the column (Spark
     /// 4.2.0 `('case + 1)`).
     pub(super) fn part_closes_next_after(&self, n: usize, part: CasePart) -> bool {
+        self.closes_part_at(self.pos + n, part)
+    }
+
+    /// [`Self::part_closes_next_after`] for the token at position `at`.
+    fn closes_part_at(&self, at: usize, part: CasePart) -> bool {
         let want = part
             .closers()
             .iter()
             .fold(0u8, |bits, word| bits | closer_bit(word));
         self.closer_ahead
-            .get(self.pos + n)
+            .get(at)
             .is_some_and(|ahead| (ahead >> 4) & want != 0)
     }
 
@@ -364,6 +370,17 @@ impl Parser<'_> {
             .case_part
             .filter(|(start, _)| self.depth_since(*start) == 0)
             .map(|(_, part)| part);
+        // A reading already parsed here that leaves no word to close the
+        // enclosing part is the column (as below) without copying its tree:
+        // each `case` of a chain `case + 1 > 0 OR ... OR CASE WHEN ...`
+        // meets every later one, and copying each was cubic in the chain.
+        if let (Some(part), Some(&CaseMemo::Parsed(_, end, height))) =
+            (part, self.case_memo.get(&self.pos))
+            && self.depth + height <= MAX_DEPTH
+            && !self.closes_part_at(end, part)
+        {
+            return Ok(None);
+        }
         let at = self.checkpoint();
         match self.case_expr() {
             // The nested reading took every word that could close the
@@ -489,6 +506,7 @@ impl Parser<'_> {
         match self.case_memo.get(&key) {
             Some(CaseMemo::Parsed(kind, end, height)) => {
                 let (kind, end, height) = (kind.clone(), *end, *height);
+                super::work::add(end.saturating_sub(key));
                 self.grow(height)?;
                 self.pos = end;
                 return Ok(kind);
