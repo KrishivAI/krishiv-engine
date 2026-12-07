@@ -338,9 +338,9 @@ the version: under a Spark 3.5 or 4.0 client, which has no such setting, setting
 ## `arrow_udf` results that are not a `pyarrow.Array`
 
 Spark 4.2.1 hands a scalar `arrow_udf`'s result straight to `pyarrow.RecordBatch.from_arrays`, which builds an
-array from any sequence or iterable (a `range`, a `list` subclass, a generator). Krishiv builds one only from an
-exact `list` or `tuple`, a numpy array or a pandas Series, so that no other type's own Arrow export runs in the
-worker; any other result is `UDF_RETURN_TYPE`. Return `list(result)` or a `pyarrow.Array` to keep both engines
+array from a sized sequence (a `range`, a `list` subclass); a generator has no length and fails there too.
+Krishiv builds one only from an exact `list`, `tuple`, numpy array or pandas Series (no subclass of them), so that
+no other type's own Arrow export runs in the worker; any other result is `UDF_RETURN_TYPE`. Return `list(result)` or a `pyarrow.Array` to keep both engines
 alike.
 
 ## Python UDF workers per session (server mode)

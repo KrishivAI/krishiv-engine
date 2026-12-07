@@ -182,6 +182,10 @@ def test_nested_access_builds(df: DataFrame) -> None:
     df.name["key"]
     with pytest.warns(FutureWarning):
         F.col("l").getItem(F.col("k"))
+    arrays = df.sparkSession.createDataFrame([([10, 20], 0), ([30, 40], 1)], ["l", "k"])
+    with pytest.warns(FutureWarning):
+        picked = arrays.select(F.col("l").getItem(F.col("k")).alias("v")).collect()
+    assert [r.v for r in picked] == [10, 40]
     with pytest.raises(AttributeError):
         _ = df.name.__dunder__
     # Field access on a non-struct builds, then fails analysis as the SQL does.

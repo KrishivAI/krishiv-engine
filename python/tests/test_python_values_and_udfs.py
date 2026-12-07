@@ -20,6 +20,7 @@ import pytest
 from krishiv.errors import (
     AnalysisException,
     ArithmeticException,
+    ParseException,
     PySparkException,
     PySparkValueError,
     PythonException,
@@ -93,9 +94,17 @@ def test_lit_types_python_values_as_spark_does(spark: SparkSession, value: Any, 
     assert got == collected
 
 
+@pytest.mark.parametrize("text", ["1E+45", "1E+100000000"])
+def test_an_oversized_decimal_literal_is_refused_without_being_expanded(text: str) -> None:
+    with pytest.raises(PySparkException) as e:
+        F.lit(Decimal(text))
+    assert e.value.getCondition() == "DECIMAL_PRECISION_EXCEEDS_MAX_PRECISION"
+
+
 def test_a_date_column_compares_with_a_python_date(spark: SparkSession) -> None:
     df = spark.sql("SELECT * FROM VALUES (DATE '2024-01-01'), (DATE '2023-01-01') AS t(d)")
-    assert df.where(F.col("d") >= datetime.date(2024, 1, 1)).collect()[0][0] == datetime.date(2024, 1, 1)
+    got = df.where(F.col("d") >= datetime.date(2024, 1, 1)).collect()
+    assert [r.d for r in got] == [datetime.date(2024, 1, 1)]
 
 
 def test_lit_refuses_a_non_finite_decimal_a_column_in_a_list_and_a_too_precise_decimal(spark: SparkSession) -> None:
@@ -227,9 +236,8 @@ def test_java_function_registration_fails_to_load_the_class(spark: SparkSession)
 
 
 def test_java_function_registration_checks_the_return_type_first(spark: SparkSession) -> None:
-    with pytest.raises(PySparkException) as e:
+    with pytest.raises(ParseException):
         spark.udf.registerJavaFunction("jf", "com.example.Missing", "not a type")
-    assert e.value.getCondition() != "_LEGACY_ERROR_TEMP_1329"
 
 
 @pytest.mark.parametrize(

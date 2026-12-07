@@ -339,6 +339,19 @@ def test_arrow_udf_returning_no_pyarrow_array_is_refused(spark: SparkSession) ->
     assert caught.value.getCondition() == "PYTHON_EXCEPTION"
 
 
+@pytest.mark.skipif(not HAVE_PANDAS, reason="needs numpy")
+def test_arrow_udf_returning_an_ndarray_subclass_is_refused(spark: SparkSession) -> None:
+    import numpy as np
+
+    class Exporting(np.ndarray):
+        def __arrow_array__(self, type: Any = None) -> Any:
+            raise AssertionError("a subclass's own Arrow export must not run")
+
+    f = F.arrow_udf(lambda a: np.array(a.to_pylist()).view(Exporting), "bigint")
+    with pytest.raises(PySparkException, match="UDF_RETURN_TYPE"):
+        spark.range(3).select(f("id")).collect()
+
+
 def test_a_udf_inferred_from_arrow_type_hints_is_an_arrow_udf(spark: SparkSession) -> None:
     # `udf` with `pa.Array -> pa.Array` hints is `ArrowUDFType.SCALAR` (`sql/functions/builtin.py:30558-30565`,
     # `sql/pandas/typehints.py:380-403`). Inferring tries pandas first, so it needs pandas.

@@ -40,7 +40,12 @@ def _decimal_literal(value: decimal.Decimal) -> _native.Column:
     assert isinstance(exponent, int)  # finite: never 'n', 'N' or 'F'
     unscaled = int("".join(map(str, digits)) or "0")
     if exponent > 0:
-        unscaled *= 10**exponent
+        precision = len(str(unscaled)) + exponent
+        if unscaled and precision > 38:
+            # Refused from the digit count: `1E+100000000` is never expanded.
+            return _native.typed_literal("decimal", "0", min(precision, 2**32 - 1), 0)
+        if unscaled:
+            unscaled *= 10**exponent
         exponent = 0
     scale = -exponent
     precision = max(len(str(unscaled)), scale, 1)
