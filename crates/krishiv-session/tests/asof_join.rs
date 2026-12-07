@@ -145,12 +145,11 @@ fn a_residual_raising_on_sparks_stopping_row_raises() {
     }
 }
 
-/// Known divergence: forward, a residual that raises only on a right row past the one that ends
-/// Spark's scan. Spark 4.3.0 (`local[1]`, 2026-12-03) never evaluates it there and returns `1|2`
-/// (`l.id`, the match's `r.t`) for all three; Krishiv evaluates the residual a batch of pairs at a
-/// time and raises. When the merge stops at Spark's row, these assertions flip to `["1|2"]`.
+/// Forward, a residual that raises only on a right row past the one that ends Spark's scan:
+/// Spark 4.3.0 (`local[1]`, 2026-12-03 and 2026-12-05) never evaluates it there and returns `1|2`
+/// (`l.id`, the match's `r.t`) for all three; the merge evaluates no pair past that row either.
 #[test]
-fn a_residual_raising_past_sparks_stopping_row_diverges() {
+fn a_residual_raising_past_sparks_stopping_row_does_not_raise() {
     let s = session();
     for (cmp, right) in [
         ("<=", "(2, 1), (3, 1), (4, 0)"),
@@ -162,8 +161,70 @@ fn a_residual_raising_past_sparks_stopping_row_diverges() {
              ASOF JOIN VALUES {right} AS r(t, v) \
              MATCH_CONDITION (l.t {cmp} r.t) ON 10 / (r.v * l.id) > 0"
         );
-        assert_eq!(error(&s, &sql), "DIVIDE_BY_ZERO", "{sql}");
+        assert_eq!(rows(&s, &sql), ["1|2"], "{sql}");
     }
+}
+
+/// The match is the last pair of a batch of residual pairs (1,024: right rows 2 to 1025), so
+/// Spark's stopping row (1026) is in the next batch: a `v = 0` there raises, one row later it
+/// does not. Spark 4.3.0 (`local[1]`, 2026-12-05): `DIVIDE_BY_ZERO` for 1026 (`<=` and `<`),
+/// `1|1025` for 1027 and 2500.
+#[test]
+fn sparks_stopping_row_in_the_next_pair_batch() {
+    let s = session();
+    let sql = |zero: u32, cmp: &str| {
+        format!(
+            "SELECT l.id, r.t FROM VALUES (1, 1) AS l(id, t) ASOF JOIN \
+             (SELECT CAST(id AS INT) AS t, CASE WHEN id = {zero} THEN 0 ELSE 1 END AS v \
+             FROM range(2, 3000)) r \
+             MATCH_CONDITION (l.t {cmp} r.t) ON r.t + l.id >= 1026 AND 10 / (r.v * l.id) > 0"
+        )
+    };
+    for cmp in ["<=", "<"] {
+        assert_eq!(error(&s, &sql(1026, cmp)), "DIVIDE_BY_ZERO", "{cmp}");
+    }
+    for zero in [1027, 2500] {
+        assert_eq!(rows(&s, &sql(zero, "<=")), ["1|1025"], "{zero}");
+    }
+}
+
+/// Several left rows through the rounds that follow a raising batch: each row stops at its own
+/// stopping row, a row done early takes no more pairs, and an error is raised only when a row
+/// still open reaches it. `v = 0` at `t = 5` is past every stop in A, A3 and C, so the first
+/// batch's error is not Spark's. C and D have an equi key, so the slice of key 1 starts at left
+/// row 1, not 0. Spark 4.3.0 (`local[1]`, 2026-12-06): A `1|2, 2|3`; A3 adds `3|2`; B and D
+/// `DIVIDE_BY_ZERO`; C `0|1|2, 1|1|2, 1|2|3`.
+#[test]
+fn rounds_after_a_raising_batch_follow_each_left_row() {
+    let s = session();
+    let one = |left: &str| {
+        format!(
+            "SELECT l.id, r.t FROM VALUES {left} AS l(id, t) ASOF JOIN \
+             VALUES (2, 1), (3, 1), (4, 1), (5, 0) AS r(t, v) \
+             MATCH_CONDITION (l.t <= r.t) ON 10 / (r.v * l.id) > 0"
+        )
+    };
+    assert_eq!(rows(&s, &one("(1, 1), (2, 3)")), ["1|2", "2|3"]);
+    assert_eq!(
+        rows(&s, &one("(1, 1), (2, 3), (3, 2)")),
+        ["1|2", "2|3", "3|2"]
+    );
+    assert_eq!(error(&s, &one("(1, 1), (2, 4)")), "DIVIDE_BY_ZERO");
+    let keyed = |left: &str| {
+        format!(
+            "SELECT l.g, l.id, r.t FROM VALUES {left} AS l(g, id, t) ASOF JOIN \
+             VALUES (0, 2, 1), (1, 2, 1), (1, 3, 1), (1, 4, 1), (1, 5, 0) AS r(g, t, v) \
+             MATCH_CONDITION (l.t <= r.t) ON l.g = r.g AND 10 / (r.v * l.id) > 0"
+        )
+    };
+    assert_eq!(
+        rows(&s, &keyed("(0, 1, 1), (1, 1, 1), (1, 2, 3)")),
+        ["0|1|2", "1|1|2", "1|2|3"]
+    );
+    assert_eq!(
+        error(&s, &keyed("(0, 1, 1), (1, 1, 1), (1, 2, 4)")),
+        "DIVIDE_BY_ZERO"
+    );
 }
 
 /// Two interval types of one family meet at the wider range (`INTERVAL HOUR` against
@@ -702,6 +763,17 @@ fn on_condition_passes_and_errors(s: &Session) {
         // `timestampadd` takes any timestamp: the NTZ stays one in Spark too.
         ("t.k = q.k AND timestampadd(HOUR, 1, t.n) > q.n", written),
         ("t.k = q.k AND convert_timezone('UTC', t.n) > q.n", written),
+        // Two-argument `convert_timezone` casts a TIMESTAMP source to TIMESTAMP_NTZ, a zoned cast
+        // `wall_clock_input` reads as written (`rev-f2-asof-ref4/n.sql`).
+        (
+            "t.k = q.k AND convert_timezone('UTC', t.trade_time) > q.n",
+            rewritten,
+        ),
+        // `to_char` of a DATE or TIMESTAMP_NTZ is shown as `date_format` and delays the pass; of a
+        // TIMESTAMP it does not (Spark 4.3.0 run, review of 0069c89e6 nit 2).
+        ("t.k = q.k AND to_char(t.d, 'yyyy') = q.s", rewritten),
+        ("t.k = q.k AND to_char(t.n, 'yyyy') = q.s", rewritten),
+        ("t.k = q.k AND to_char(t.trade_time, 'yyyy') = q.s", written),
         // A condition that resolves and is not a boolean fails a later check, after the as-of one.
         ("t.k + q.k", written),
     ] {
@@ -718,29 +790,6 @@ fn on_condition_passes_and_errors(s: &Session) {
                 ("refs2".to_owned(), "\"quote_time\"".to_owned()),
             ],
             "{sql}"
-        );
-    }
-    // Known gap (PR open item): two-argument `convert_timezone` casts a TIMESTAMP source to TIMESTAMP_NTZ, a
-    // zoned cast Krishiv's `wall_clock_input` reads as written, so Spark names the rewritten
-    // `refs1` (`rev-f2-asof-ref4/n.sql`); the pass model for a non-zoned call over a delayed
-    // argument is not built yet and Krishiv names it as written. When it is, this fails: move it
-    // back into the table above with `rewritten`.
-    {
-        let on = "t.k = q.k AND convert_timezone('UTC', t.trade_time) > q.n";
-        let sql = format!(
-            "SELECT * FROM trades_d t ASOF JOIN quotes_d q \
-             MATCH_CONDITION (t.trade_time + (q.quote_time - t.trade_time) >= q.quote_time) ON {on}"
-        );
-        let (class, params) = failure(s, &sql);
-        assert_eq!(class, "ASOF_JOIN_MATCH_CONDITION_TABLE_REFERENCE", "{sql}");
-        // Krishiv names the condition as written; Spark names `rewritten`.
-        assert_eq!(
-            params.first().cloned(),
-            Some((
-                "refs1".to_owned(),
-                "\"(trade_time + (quote_time - trade_time))\"".to_owned()
-            )),
-            "{sql}: if it is Spark's `{rewritten}` now, move it back into the table"
         );
     }
     // An `ON` condition that does not resolve is the error, before the as-of checks.
@@ -1334,9 +1383,7 @@ fn each_side_sorts_by_its_operand_as_written() {
 }
 
 /// Without ANSI a STRING that does not cast is a NULL comparison, which ends the scan once a best
-/// row exists (Spark 4.3.0: `u0n.sql` N1-N3, `d3.sql` NULLSTOP). Operators' implicit string casts
-/// with ANSI off are not built yet (open-issues: P2-T071d), so each statement is refused for now;
-/// the rows are Spark's, for the assertion that replaces the refusal when they are.
+/// row exists (Spark 4.3.0: `u0n.sql` N1-N3, `d3.sql` NULLSTOP); the rows are Spark's.
 #[test]
 fn a_null_comparison_ends_the_scan_without_ansi() {
     let s = session();
@@ -1366,11 +1413,7 @@ fn a_null_comparison_ends_the_scan_without_ansi() {
             &["5|1"][..],
         ),
     ] {
-        assert_eq!(
-            error(&s, sql),
-            "KRISHIV_UNSUPPORTED_FEATURE",
-            "{sql} (Spark: {spark:?})"
-        );
+        assert_eq!(rows(&s, sql), spark, "{sql}");
     }
 }
 
@@ -1535,4 +1578,29 @@ fn a_forward_as_of_join_in_a_daylight_saving_zone_matches_spark_4_3_0() {
         ),
         ["1|14", "2|14"]
     );
+}
+
+/// Backward with a residual, 2,000 left rows pick one 64 KiB right row (a list, which a gather
+/// copies; a string view would share its buffer): the compaction of their
+/// best rows copies that row once and reserves the copy before it makes it, so a 16 MB limit
+/// holds (one copy per left row was 125 MiB, allocated before the pool was asked).
+#[test]
+fn open_rows_sharing_one_best_row_copy_it_once() {
+    let s = Session::builder()
+        .config("krishiv.memory.limit", "16MB")
+        .build()
+        .unwrap();
+    let sql = "SELECT count(*), sum(size(r.p)) FROM \
+               (SELECT id, 100 AS t FROM range(0, 2000)) l \
+               ASOF JOIN (SELECT CAST(id AS INT) AS k, 1 AS t, array_repeat(1L, 8192) AS p \
+               FROM range(0, 1)) r \
+               MATCH_CONDITION (l.t >= r.t) ON r.k + l.id >= 0";
+    block_on(async {
+        s.sql("SET spark.sql.join.asofJoin.enabled=true")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap();
+    assert_eq!(rows(&s, sql), ["2000|16384000"]);
 }

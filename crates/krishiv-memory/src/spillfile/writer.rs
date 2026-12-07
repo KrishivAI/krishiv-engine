@@ -203,6 +203,7 @@ impl SpillWriter {
     /// # Errors
     /// As [`write`](Self::write), and [`SpillError::Io`] if the rename fails.
     pub fn finish(mut self) -> Result<SpillFile, SpillError> {
+        self.scope.run_finish_hook();
         self.guarded(Self::finish_inner)?;
         // The file now belongs to the `SpillFile`; our `Drop` must not undo it.
         self.committed = true;

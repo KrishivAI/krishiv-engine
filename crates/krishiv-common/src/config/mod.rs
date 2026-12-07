@@ -25,6 +25,7 @@ use crate::error::{
 };
 
 mod agg_output_filter;
+mod agg_sorted_runs;
 mod agg_top_n_bound;
 mod build_projection;
 mod direct_keys;
@@ -36,12 +37,14 @@ mod registry;
 mod registry_join;
 mod scan_instance;
 mod spark_defaults;
+mod spark_errors;
 #[cfg(test)]
 mod text_charsets_tests;
 #[cfg(test)]
 mod ui_hosts_tests;
 
 pub use agg_output_filter::EXEC_AGG_OUTPUT_FILTER;
+pub use agg_sorted_runs::EXEC_AGG_SORTED_RUNS;
 pub use agg_top_n_bound::EXEC_AGG_TOP_N_BOUND;
 pub use build_projection::EXEC_JOIN_BUILD_PROJECTION;
 pub use direct_keys::EXEC_AGG_DIRECT_KEYS;
@@ -487,15 +490,18 @@ pub struct ConfigEntry {
 
 impl ConfigEntry {
     /// Parses `raw` as this entry's type. `key` is the key as the user
-    /// wrote it, used in the error message.
+    /// wrote it, used in the error message; a Spark key's error is Spark's
+    /// `INVALID_CONF_VALUE`.
     pub fn parse(&self, key: &str, raw: &str) -> Result<ConfigValue, KrishivError> {
         self.value_type.parse(raw).map_err(|reason| {
-            KrishivInvalidConfigValue {
-                value: format!("'{raw}'"),
-                key: format!("\"{key}\""),
-                reason,
-            }
-            .into()
+            spark_errors::spark_error(key, raw, self.value_type).unwrap_or_else(|| {
+                KrishivInvalidConfigValue {
+                    value: format!("'{raw}'"),
+                    key: format!("\"{key}\""),
+                    reason,
+                }
+                .into()
+            })
         })
     }
 }

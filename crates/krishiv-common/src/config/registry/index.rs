@@ -80,6 +80,7 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     ("krishiv.connect.maxSessions", &CONNECT_MAX_SESSIONS),
     ("krishiv.events.textMaxBytes", &EVENTS_TEXT_MAX_BYTES),
     ("krishiv.exec.agg.directKeys", &EXEC_AGG_DIRECT_KEYS),
+    ("krishiv.exec.agg.sortedRuns", &EXEC_AGG_SORTED_RUNS),
     ("krishiv.exec.join.buildSide", &EXEC_JOIN_BUILD_SIDE),
     ("krishiv.exec.join.radixBits", &EXEC_JOIN_RADIX_BITS),
     ("krishiv.exec.join.rowLayout", &EXEC_JOIN_ROW_LAYOUT),

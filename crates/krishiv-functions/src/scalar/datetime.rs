@@ -30,11 +30,10 @@ use krishiv_kernels::cast::{
 };
 use krishiv_kernels::datetime::TimePattern;
 use krishiv_kernels::datetime::{
-    DatePart, ParsePolicy, ZoneRef, Zones, convert_timezone, current_date, date_add,
-    date_add_months, date_diff, date_sub, day_name, extract_date, extract_timestamp,
-    format_timestamps, from_utc_timestamp, last_day, make_date, month_name, months_between,
-    next_day, parse_date_one, parse_dates, parse_ntz, parse_ntz_one, parse_timestamp_one,
-    parse_timestamps, seconds_to_timestamps, timestamp_add, timestamp_diff, to_utc_timestamp,
+    DatePart, ParsePolicy, ZoneRef, Zones, current_date, date_add, date_add_months, date_diff,
+    date_sub, day_name, extract_date, extract_timestamp, format_timestamps, last_day, make_date,
+    month_name, months_between, next_day, parse_date_one, parse_dates, parse_ntz, parse_ntz_one,
+    parse_timestamp_one, parse_timestamps, seconds_to_timestamps, timestamp_add, timestamp_diff,
     trunc_date, trunc_timestamp, unix_date,
 };
 use krishiv_kernels::datetime::{
@@ -52,8 +51,9 @@ use super::{BindArg, BindOptions, Binding, FamilyResult, bad_types, listed};
 
 mod time_format;
 mod zone_arg;
+mod zones;
 
-use self::zone_arg::{ZoneArg, unknown_zone, zone_arg};
+use self::zone_arg::{ZoneArg, zone_arg};
 
 /// Every name this family binds.
 pub(super) const NAMES: &[&str] = &[
@@ -1120,7 +1120,6 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                         Some(ZoneArg::Literal(None)) => {
                             return Ok(Arc::new(null_instants(x.rows())) as ArrayRef);
                         }
-                        Some(ZoneArg::Unknown(n)) => return Err(unknown_zone(n)),
                         Some(ZoneArg::Column) => {
                             names = column_zones(&x.strings(2)?)?;
                             Some(Zones::PerRow(&names))
@@ -1179,7 +1178,6 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                         Some(ZoneArg::Literal(None)) => {
                             return Ok(Arc::new(null_instants(x.rows())) as ArrayRef);
                         }
-                        Some(ZoneArg::Unknown(n)) => return Err(unknown_zone(n)),
                         Some(ZoneArg::Column) => {
                             names = column_zones(&x.strings(6)?)?;
                             Some(Zones::PerRow(&names))
@@ -1259,117 +1257,17 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             })
         }
         ("from_utc_timestamp" | "to_utc_timestamp", [t, z]) if is_timestamp(t) && is_string(z) => {
-            // An unknown literal zone raises when a row is read, so an empty input is not an error (as Spark
-            // 4.2.0 with codegen off; with codegen on it also raises for a stage whose filter keeps no row).
-            let zone = match zone_arg(args, 1) {
-                Ok(z) => z,
-                Err(e) => match args.get(1) {
-                    Some(BindArg::Literal(a)) => {
-                        let name = to_utf8(a.as_ref()).ok().map(|t| t.value(0).to_owned());
-                        match name {
-                            // Only this arm builds `Unknown`: the other zone functions' `Unknown` arms
-                            // are defensive and never reached (they fail at bind on a bad literal).
-                            Some(name) => ZoneArg::Unknown(name),
-                            None => return Some((listed, Err(e))),
-                        }
-                    }
-                    _ => return Some((listed, Err(e))),
-                },
-            };
-            let (ntz, from) = (*t == ntz_type(), listed == "from_utc_timestamp");
-            let ansi = opts.ansi;
-            Binding::new(timestamp(), move |x: &Inputs<'_>| {
-                let utc = instants(x, 0, ntz, &o)?;
-                // A literal zone reads every row with one lookup; a column
-                // resolves each row (runs of equal names once).
-                let out = match &zone {
-                    ZoneArg::Literal(None) => null_instants(x.rows()),
-                    ZoneArg::Unknown(name) => {
-                        if x.rows() > 0 {
-                            return Err(unknown_zone(name));
-                        }
-                        null_instants(x.rows())
-                    }
-                    ZoneArg::Literal(Some(one)) => {
-                        let zones = Zones::One(one);
-                        (if from {
-                            from_utc_timestamp(&utc, &zones, ansi)
-                        } else {
-                            to_utc_timestamp(&utc, &zones, ansi)
-                        })?
-                        .with_timezone("UTC")
-                    }
-                    ZoneArg::Column => {
-                        let names = column_zones(&x.strings(1)?)?;
-                        let zones = Zones::PerRow(&names);
-                        (if from {
-                            from_utc_timestamp(&utc, &zones, ansi)
-                        } else {
-                            to_utc_timestamp(&utc, &zones, ansi)
-                        })?
-                        .with_timezone("UTC")
-                    }
-                };
-                Ok(Arc::new(out) as ArrayRef)
-            })
+            let from = listed == "from_utc_timestamp";
+            match zones::utc_shift(args, from, *t == ntz_type(), opts.ansi, o) {
+                Ok(b) => b,
+                Err(e) => return Some((listed, Err(e))),
+            }
         }
         ("convert_timezone", [.., t]) if is_timestamp(t) && matches!(types.len(), 2 | 3) => {
-            let three = types.len() == 3;
-            let target_index = types.len().saturating_sub(2);
-            let target = match zone_arg(args, target_index) {
-                Ok(z) => z,
+            match zones::convert(args, *t != ntz_type(), opts.ansi, o) {
+                Ok(b) => b,
                 Err(e) => return Some((listed, Err(e))),
-            };
-            let source = if three {
-                match zone_arg(args, 0) {
-                    Ok(z) => Some(z),
-                    Err(e) => return Some((listed, Err(e))),
-                }
-            } else {
-                None
-            };
-            let instant = *t != ntz_type();
-            let ansi = opts.ansi;
-            Binding::new(ntz_type(), move |x: &Inputs<'_>| {
-                let clocks = wall_clocks(x, target_index + 1, instant, &o)?;
-                // Literals read every row with one lookup; a NULL literal
-                // zone is NULL for every row.
-                let target_vec;
-                let target_zones = match &target {
-                    ZoneArg::Literal(Some(one)) => Zones::One(one),
-                    ZoneArg::Literal(None) => {
-                        return Ok(Arc::new(null_wall_clocks(x.rows())) as ArrayRef);
-                    }
-                    ZoneArg::Unknown(n) => return Err(unknown_zone(n)),
-                    ZoneArg::Column => {
-                        target_vec = column_zones(&x.strings(target_index)?)?;
-                        Zones::PerRow(&target_vec)
-                    }
-                };
-                let out = if let Some(arg) = &source {
-                    let source_vec;
-                    let source_zones = match arg {
-                        ZoneArg::Literal(Some(one)) => Zones::One(one),
-                        ZoneArg::Literal(None) => {
-                            return Ok(Arc::new(null_wall_clocks(x.rows())) as ArrayRef);
-                        }
-                        ZoneArg::Unknown(n) => return Err(unknown_zone(n)),
-                        ZoneArg::Column => {
-                            source_vec = column_zones(&x.strings(0)?)?;
-                            Zones::PerRow(&source_vec)
-                        }
-                    };
-                    convert_timezone(&source_zones, &target_zones, &clocks, ansi)?
-                } else {
-                    convert_timezone(
-                        &Zones::One(o.time_zone.as_ref()),
-                        &target_zones,
-                        &clocks,
-                        ansi,
-                    )?
-                };
-                Ok(Arc::new(out) as ArrayRef)
-            })
+            }
         }
         ("make_date", [DataType::Int32, DataType::Int32, DataType::Int32]) => {
             let ansi = opts.ansi;
@@ -1905,9 +1803,16 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
                         PatternArg::Null => TimestampMicrosecondArray::new_null(x.rows()),
                     }
                 } else {
-                    // The instant the session zone gives the value (Spark's
-                    // replacement), with a NULL pattern still NULL.
-                    let out = cast_one_arg(x, &timestamp(), &o, cast_mode(&o, false))?;
+                    // A `timestamp_ntz` is its own microsecond count, read
+                    // with no zone (Spark's `ToTimestamp`: `t / downScaleFactor`);
+                    // a date or timestamp is the instant the session zone
+                    // gives it. A NULL pattern is still NULL.
+                    let target = if first == ntz_type() {
+                        ntz_type()
+                    } else {
+                        timestamp()
+                    };
+                    let out = cast_one_arg(x, &target, &o, cast_mode(&o, false))?;
                     let stamps = out
                         .as_primitive_opt::<TimestampMicrosecondType>()
                         .cloned()

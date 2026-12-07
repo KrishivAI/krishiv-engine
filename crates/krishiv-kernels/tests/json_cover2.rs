@@ -108,7 +108,7 @@ fn lexer_edges_for_skips_escapes_and_keys() {
     let out = json_object_keys(&strs(&[Some("{\"a\": {\"b\" 1}}")])).unwrap();
     assert!(out.as_any().downcast_ref::<ListArray>().unwrap().is_null(0));
     // A bad separator inside a skipped array fails the query.
-    let out = json_array_length(&strs(&[Some("[1 2]")]));
+    let out = json_array_length(&strs(&[Some("[1 2]")])).unwrap();
     assert!(out.as_primitive::<Int32Type>().iter().collect::<Vec<_>>() == [None]);
     // `\/` unescapes to a slash.
     let t = struct_of(vec![Field::new("a", DataType::Utf8View, true)]);
@@ -134,13 +134,14 @@ fn path_edges_render_branchy_values() {
     let null = || None::<String>;
     let one = |s: &str| {
         get_json_object(&strs(&[Some(s)]), &strs(&[Some("$")]))
+            .unwrap()
             .as_string::<i32>()
             .iter()
             .map(|v| v.map(str::to_owned))
             .collect::<Vec<_>>()
     };
     // Booleans render by value.
-    let got = get_json_object(&strs(&[Some("{\"a\":false}")]), &strs(&[Some("$.a")]));
+    let got = get_json_object(&strs(&[Some("{\"a\":false}")]), &strs(&[Some("$.a")])).unwrap();
     assert_eq!(
         got.as_string::<i32>().iter().collect::<Vec<_>>(),
         [Some("false")]
@@ -168,7 +169,7 @@ fn path_edges_render_branchy_values() {
         ("{\"a\":1", "$"),
         ("]", "$"),
     ] {
-        let got = get_json_object(&strs(&[Some(j)]), &strs(&[Some(p)]));
+        let got = get_json_object(&strs(&[Some(j)]), &strs(&[Some(p)])).unwrap();
         assert_eq!(
             got.as_string::<i32>()
                 .iter()
@@ -344,6 +345,8 @@ fn read_string_field_writes_numbers_as_jackson_does() {
         ("-0", "0"),
         ("00", "0"),
         ("-007", "-7"),
+        ("007", "7"),
+        ("-12", "-12"),
         (
             "123456789012345678901234567890",
             "123456789012345678901234567890",

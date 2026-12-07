@@ -156,7 +156,7 @@ pub(crate) fn record<'s>(
 /// Appends a value's tokens.
 fn flatten<'v>(v: &'v JVal, out: &mut Vec<Tok<'v>>) {
     match v {
-        JVal::Object(fields, _) => {
+        JVal::Object(fields, ..) => {
             out.push(Tok::Start(true));
             for (name, v) in fields {
                 out.push(Tok::Name(name));
@@ -300,7 +300,7 @@ impl<'v> Jackson<'v> {
             (Shape::Leaf(Kind::Str, _), _) => self.skip_children(),
             // Another type reads a string's text (its length when it does
             // not take strings) and fails on anything it does not take.
-            (_, Tok::Value(v @ (JVal::Str(_) | JVal::Broken(_)))) => {
+            (_, Tok::Value(v @ (JVal::Str(..) | JVal::Broken(_)))) => {
                 self.read_string()?;
                 match (shape, v) {
                     (Shape::Leaf(kind, target), _) => self.converted(kind, target, v),

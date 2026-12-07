@@ -33,7 +33,8 @@ impl Session {
         env: &QueryEnv,
         access: Access,
     ) -> Result<Arc<CatalogTable>, KrishivError> {
-        if let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name)
+        if !name.session_view
+            && let Some(table) = self.state.catalog.store.table(&name.namespace, &name.name)
             && !self.temp_entry_of(name, env)
         {
             if table.view.is_none() {
@@ -149,7 +150,7 @@ impl Session {
             let env = self.query_env();
             let mut targets = Vec::with_capacity(clauses.len());
             for clause in &clauses {
-                let name = self.table_name(&clause.name, &env)?;
+                let name = self.table_or_session_view(&clause.name, &env)?;
                 if clause.replace_where.is_some()
                     || clause.replace_on.is_some()
                     || clause.replace_using.is_some()
@@ -177,12 +178,13 @@ impl Session {
         name: &TableName,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
-        let permanent_view = self
-            .state
-            .catalog
-            .store
-            .table(&name.namespace, &name.name)
-            .is_some_and(|t| t.view.is_some())
+        let permanent_view = !name.session_view
+            && self
+                .state
+                .catalog
+                .store
+                .table(&name.namespace, &name.name)
+                .is_some_and(|t| t.view.is_some())
             && !self.temp_entry_of(name, env);
         if permanent_view {
             return Err(krishiv_common::error::ViewWriteNotAllowed {
@@ -206,7 +208,7 @@ impl Session {
         let env = self.query_env();
         let replace =
             c.replace_where.is_some() || c.replace_on.is_some() || c.replace_using.is_some();
-        let name = self.table_name(&c.name, &env)?;
+        let name = self.table_or_session_view(&c.name, &env)?;
         if replace {
             self.refuse_replace_into_view(&name, &env)?;
         }
@@ -237,12 +239,9 @@ impl Session {
         let statics = match &c.partition {
             None => Vec::new(),
             Some(spec) => {
-                #[cfg(feature = "delta")]
-                let delta = is_delta_table(&table);
-                #[cfg(not(feature = "delta"))]
-                let delta = false;
-                // A Delta table overwrites a static partition by filter.
-                if (c.overwrite && !delta) || c.if_not_exists {
+                // A Delta table overwrites a static partition by filter; for any other see
+                // `static_overwrite`.
+                if c.if_not_exists {
                     return Err(unsupported("INSERT OVERWRITE ... PARTITION"));
                 }
                 self.insert_partition_values(&table, spec, original).await?
@@ -547,6 +546,11 @@ impl Session {
         if let Some(o) = target.options {
             crate::session::writes::write_idempotency_key(&self.state.runtime.config, o)?;
         }
+        let replacing = if overwrite && table.is_partitioned() {
+            static_overwrite(&env, table, statics, target.options)?
+        } else {
+            None
+        };
         if dry {
             // Every check of the write, without writing.
             return self.check_table_write(table, &df, overwrite, key).await;
@@ -565,8 +569,11 @@ impl Session {
         } else {
             None
         };
+        // The overwrite mode is decided once, above, from the statement's configuration and the merged
+        // options; the write takes that decision.
+        let decided = (overwrite && table.is_partitioned()).then_some(replacing.as_ref());
         let written = self
-            .write_table_rows(table, &df, mode, key, &mut None)
+            .write_table_rows(table, &df, mode, key, decided, &mut None)
             .await;
         // Data may have changed even when the write failed late.
         self.state.catalog.store.bump();
@@ -575,6 +582,14 @@ impl Session {
         let dirs =
             written.map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment))?;
         // The partitions written (`AlterTableAddPartitionCommand` after an insert).
+        let mut dirs = dirs;
+        if let Some(replacing) = replacing {
+            // A spec naming every column keeps (or adds) its partition even with no rows.
+            if statics.len() == table.layout.partition_columns.len() {
+                dirs.extend(replacing.under);
+            }
+            self.forget_replaced_partitions(name, statics, &dirs, table);
+        }
         self.register_partitions(name, &dirs, false);
         Ok(())
     }
@@ -644,11 +659,24 @@ impl Session {
         table: &str,
         env: &QueryEnv,
     ) -> Result<TableName, KrishivError> {
-        let parsed = krishiv_sql::parse_multipart_identifier(table, &self.parser_options())
-            .map_err(|e| e.error)?;
-        let parts: Vec<String> = parsed.parts.iter().map(|p| p.value.clone()).collect();
+        let parts = self.writer_parts(table)?;
         self.refuse_declared_table(&parts)?;
         TableName::resolve(&parts, &self.namespace_for_stored(&parts, env)?, env)
+    }
+
+    /// [`Self::writer_table_name`] for `insertInto`, which meets a temporary view named
+    /// `session.view` as `INSERT INTO` does.
+    fn writer_insert_target(&self, table: &str, env: &QueryEnv) -> Result<TableName, KrishivError> {
+        match self.session_view_target(&self.writer_parts(table)?, env)? {
+            Some(view) => Ok(view),
+            None => self.writer_table_name(table, env),
+        }
+    }
+
+    fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
+        let parsed = krishiv_sql::parse_multipart_identifier(table, &self.parser_options())
+            .map_err(|e| e.error)?;
+        Ok(parsed.parts.iter().map(|p| p.value.clone()).collect())
     }
 
     /// Whether this keyed `saveAsTable` is the retry of a write the managed file table's commit log
@@ -1094,7 +1122,7 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let overwrite = mode == krishiv_io::SaveMode::Overwrite;
         let env = self.query_env();
-        let name = self.writer_table_name(table, &env)?;
+        let name = self.writer_insert_target(table, &env)?;
         self.authorize_equivalent(
             &name,
             if overwrite {
@@ -1220,6 +1248,7 @@ impl Session {
             view: None,
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
+            collation: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -1234,18 +1263,24 @@ impl Session {
 
     /// Writes `df` to the files of `table` with the writer's save `mode`, in partition directories when the
     /// table is partitioned, and returns the partition directories written. A bucketed table's rows go to
-    /// one file per bucket (`table_writer`).
+    /// one file per bucket (`table_writer`). `decided` is the overwrite of a partitioned table as the
+    /// statement decided it: `Some(None)` replaces only the partitions written (`DYNAMIC`), `Some(Some(_))`
+    /// is a static overwrite; `None` leaves the decision to the writer's options.
     pub(super) async fn write_table_rows(
         &self,
         table: &CatalogTable,
         df: &DataFrame,
         mode: &str,
         key: Option<&str>,
+        decided: Option<Option<&StaticOverwrite>>,
         pre: &mut Option<Admitted>,
     ) -> Result<Vec<String>, KrishivError> {
-        table_writer(table, df, mode, key)?
-            .save_reporting(&table.location.display().to_string(), pre.take())
-            .await
+        let mut writer = table_writer(table, df, mode, key)?;
+        writer.replace_under = decided.flatten().and_then(|r| r.under.clone());
+        writer.overwrite_dynamic = decided.map(|r| r.is_none());
+        // Boxed: every statement that writes a table holds this future.
+        let location = table.location.display().to_string();
+        Box::pin(writer.save_reporting(&location, pre.take())).await
     }
 
     /// The checks [`Self::write_table_rows`] makes before it writes, without writing.
@@ -1261,6 +1296,94 @@ impl Session {
             .check_save(&table.location.display().to_string())
             .await
     }
+}
+
+impl Session {
+    /// After a static overwrite: forgets the partitions matching `statics` (all of them when it is
+    /// empty) that the write put no file in (`InsertIntoHadoopFsRelationCommand`, Spark 4.2.0). A
+    /// partition outside the table's directory is kept: its files were not replaced. Only partitions
+    /// `before` (the table as the statement read it) holds are forgotten: one a concurrent append
+    /// registered meanwhile is not this overwrite's to drop.
+    pub(crate) fn forget_replaced_partitions(
+        &self,
+        name: &TableName,
+        statics: &[(String, String)],
+        written: &[String],
+        before: &CatalogTable,
+    ) {
+        let store = &self.state.catalog.store;
+        loop {
+            let Some(table) = store.table(&name.namespace, &name.name) else {
+                return;
+            };
+            let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+            let written: Vec<_> = written
+                .iter()
+                .filter_map(|d| {
+                    crate::partitions::spec_of_dir(
+                        d,
+                        &table.layout.partition_columns,
+                        case_sensitive,
+                    )
+                })
+                .collect();
+            let mut changed = (*table).clone();
+            changed.layout.partitions.retain(|p| {
+                !p.location.starts_with(&table.location)
+                    || !before.layout.partitions.iter().any(|b| b.spec == p.spec)
+                    || !statics.iter().all(|kv| p.spec.contains(kv))
+                    || written
+                        .iter()
+                        .any(|w| w.iter().all(|kv| p.spec.contains(kv)))
+            });
+            if changed == *table || store.replace_table(&table, changed) {
+                return;
+            }
+        }
+    }
+}
+
+/// A static overwrite of a partitioned table.
+pub(super) struct StaticOverwrite {
+    /// The directory below the table's that is replaced; `None`: the whole table.
+    under: Option<String>,
+}
+
+/// How an overwrite of the partitioned `table` with the `statics` of its `PARTITION (...)` replaces
+/// (Spark 4.2.0): `None` when only the partitions written are replaced, which is a `DYNAMIC` overwrite
+/// that leaves some partition column to the query. Else everything matching `statics` is replaced,
+/// even by a query with no rows.
+fn static_overwrite(
+    env: &QueryEnv,
+    table: &CatalogTable,
+    statics: &[(String, String)],
+    options: Option<&BTreeMap<String, OptionValue>>,
+) -> Result<Option<StaticOverwrite>, KrishivError> {
+    let mut merged: BTreeMap<String, OptionValue> = table
+        .options
+        .iter()
+        .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
+        .collect();
+    merged.extend(
+        options
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    let columns = &table.layout.partition_columns;
+    let full_spec = statics.len() == columns.len();
+    if !full_spec && crate::session::partition_overwrite_is_dynamic(&env.config, &merged)? {
+        return Ok(None);
+    }
+    // The static columns lead, in the table's order (`insert_partition_values`).
+    let (names, segments): (Vec<String>, Vec<String>) = columns
+        .iter()
+        .map_while(|c| statics.iter().find(|(k, _)| k == c))
+        .map(|(k, v)| (k.clone(), krishiv_io::partition::partition_segment(Some(v))))
+        .unzip();
+    let under =
+        (!names.is_empty()).then(|| krishiv_io::partition::partition_dir_name(&names, &segments));
+    Ok(Some(StaticOverwrite { under }))
 }
 
 /// What a table command does to the stored table it names.

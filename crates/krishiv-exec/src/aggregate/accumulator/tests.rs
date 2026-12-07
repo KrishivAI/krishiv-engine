@@ -58,6 +58,110 @@ fn compact_views_walks_a_large_list() {
     );
 }
 
+/// `compact_views` reaches the views inside a `FixedSizeList` of strings, keeping its size and
+/// its null rows.
+#[test]
+fn compact_views_walks_a_fixed_size_list() {
+    use arrow_array::{FixedSizeListArray, StringViewArray};
+    use arrow_schema::Field;
+    let values = StringViewArray::from(vec![
+        Some("a string longer than twelve bytes, row one, item one"),
+        Some("a string longer than twelve bytes, row one, item two"),
+        None,
+        None,
+    ]);
+    let field = Arc::new(Field::new("item", DataType::Utf8View, true));
+    let list = FixedSizeListArray::try_new(
+        field,
+        2,
+        Arc::new(values),
+        Some(arrow_buffer::NullBuffer::from(vec![true, false])),
+    )
+    .unwrap();
+    let before: ArrayRef = Arc::new(list);
+    let compacted = compact_views(Arc::clone(&before));
+    assert_eq!(compacted.data_type(), before.data_type());
+    let buffer = |a: &ArrayRef| {
+        a.as_fixed_size_list()
+            .values()
+            .as_string_view()
+            .data_buffers()[0]
+            .as_ptr()
+    };
+    assert_ne!(buffer(&compacted), buffer(&before), "the views were copied");
+    let l = compacted.as_fixed_size_list();
+    assert!(l.is_null(1));
+    assert_eq!(
+        l.value(0).as_string_view().value(1),
+        "a string longer than twelve bytes, row one, item two"
+    );
+}
+
+/// A map of strings taken out of a batch no longer shares the batch's buffers, so a `first` over
+/// many groups is not charged the whole batch once per group.
+#[test]
+fn a_picked_map_does_not_keep_its_batch() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{MapBuilder, StringViewBuilder};
+    let mut b = MapBuilder::new(None, StringViewBuilder::new(), StringViewBuilder::new());
+    let groups: Vec<u32> = (0..500).collect();
+    for i in 0..500 {
+        b.keys()
+            .append_value(format!("a key longer than twelve bytes {i}"));
+        b.values()
+            .append_value(format!("a value longer than twelve bytes {i}"));
+        b.append(true).unwrap();
+    }
+    let col: ArrayRef = Arc::new(b.finish());
+    let input = col.get_array_memory_size();
+    let t = col.data_type().clone();
+    let expr = AggregateExpr::new(
+        F::First {
+            ignore_nulls: false,
+        },
+        0,
+        t,
+        "x",
+    );
+    let mut acc = Accumulator::new(&expr, true).unwrap();
+    acc.resize(500);
+    acc.update(&groups, &[Arc::clone(&col)], &Weights::Const(1))
+        .unwrap();
+    assert!(
+        acc.size() < input * 4,
+        "accounted {} for an input of {input}",
+        acc.size()
+    );
+}
+
+/// `last` over many rows of one group keeps the final row (taken once per batch).
+#[test]
+fn last_nested_takes_the_final_row_of_a_batch() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{Int32Builder, ListBuilder};
+    let mut b = ListBuilder::new(Int32Builder::new());
+    for i in 0..1000 {
+        b.values().append_value(i);
+        b.append(true);
+    }
+    let col: ArrayRef = Arc::new(b.finish());
+    let expr = AggregateExpr::new(
+        F::Last {
+            ignore_nulls: false,
+        },
+        0,
+        col.data_type().clone(),
+        "x",
+    );
+    let mut acc = Accumulator::new(&expr, true).unwrap();
+    acc.resize(1);
+    acc.update(&vec![0_u32; 1000], &[col], &Weights::Const(1))
+        .unwrap();
+    let out = acc.evaluate(&[0]).unwrap();
+    let row = out.as_list::<i32>().value(0);
+    assert_eq!(row.as_primitive::<Int32Type>().values().to_vec(), vec![999]);
+}
+
 #[test]
 fn avg_decimal_rounds_like_spark() {
     // 5 / 3 at decimal(38,22) (Spark: 1.6666666666666666666667).
@@ -365,4 +469,261 @@ fn pow10_table_equals_the_computed_powers() {
     }
     assert_eq!(pow10(39), pow10(38));
     assert_eq!(pow10(u8::MAX), pow10(38));
+}
+
+/// `max_by` over small nested values in many groups: every winner is an owned one-row array, and
+/// the projection bounds what the batch makes the accumulator hold (CodeRabbit on #1128).
+#[test]
+fn max_by_nested_values_stay_within_the_projection() {
+    use arrow_array::types::Int32Type;
+    use arrow_schema::Field;
+    let n = 4096;
+    let values: ArrayRef = Arc::new(
+        arrow_array::ListArray::from_iter_primitive::<Int32Type, _, _>(
+            (0..n).map(|i| Some(vec![Some(i32::try_from(i).unwrap())])),
+        ),
+    );
+    let inner = Arc::new(Field::new("x", DataType::Int64, true));
+    let structs: ArrayRef = Arc::new(arrow_array::StructArray::from(vec![(
+        Arc::clone(&inner),
+        Arc::new(arrow_array::Int64Array::from_iter_values(0..4096_i64)) as ArrayRef,
+    )]));
+    let keys: ArrayRef = Arc::new(arrow_array::Int64Array::from_iter_values(0..4096_i64));
+    let groups: Vec<u32> = (0..u32::try_from(n).unwrap()).collect();
+    for value in [values, structs] {
+        let expr = AggregateExpr::by(
+            AggregateFunction::MaxBy,
+            (0, 1),
+            (value.data_type().clone(), DataType::Int64),
+            "x",
+        );
+        let mut a = Accumulator::new(&expr, true).unwrap();
+        let projected = a.projected(n, Some(&value), Some(&keys), false);
+        a.resize(n);
+        a.update(
+            &groups,
+            &[Arc::clone(&value), Arc::clone(&keys)],
+            &Weights::Const(1),
+        )
+        .unwrap();
+        assert!(
+            a.size() <= projected,
+            "{}: held {} > projected {projected}",
+            value.data_type(),
+            a.size()
+        );
+    }
+}
+
+/// `max_by` over nested values takes only each group's last winner of a batch (CodeRabbit on
+/// #1128): with keys rising in two interleaved groups the result is each group's last row, and a
+/// NULL value of the last winner is NULL.
+#[test]
+fn max_by_nested_takes_the_last_winner_of_each_group() {
+    use arrow_array::types::Int32Type;
+    let values: ArrayRef = Arc::new(
+        arrow_array::ListArray::from_iter_primitive::<Int32Type, _, _>([
+            Some(vec![Some(0)]),
+            Some(vec![Some(1)]),
+            Some(vec![Some(2)]),
+            None,
+            Some(vec![Some(4)]),
+            Some(vec![Some(5)]),
+        ]),
+    );
+    // Group 0 rows 0, 2, 4 (keys 1, 3, 2: row 2 wins); group 1 rows 1, 3, 5 (keys 2, 4, 0: row 3).
+    let keys: ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![1, 2, 3, 4, 2, 0]));
+    let groups = [0_u32, 1, 0, 1, 0, 1];
+    let expr = AggregateExpr::by(
+        AggregateFunction::MaxBy,
+        (0, 1),
+        (values.data_type().clone(), DataType::Int64),
+        "x",
+    );
+    let mut a = Accumulator::new(&expr, true).unwrap();
+    a.resize(2);
+    a.update(&groups, &[values, keys], &Weights::Const(1))
+        .unwrap();
+    let out = a.evaluate(&[0, 1]).unwrap();
+    let out = out
+        .as_any()
+        .downcast_ref::<arrow_array::ListArray>()
+        .unwrap();
+    assert_eq!(
+        out.value(0)
+            .as_any()
+            .downcast_ref::<arrow_array::Int32Array>()
+            .unwrap()
+            .values(),
+        &[2]
+    );
+    assert!(out.is_null(1));
+}
+
+/// `first`, `last` and `any_value` take nested values and keep the whole row (QA3-22): per group
+/// the first (or last) row, NULL rows skipped under `ignore_nulls`, partial states merging.
+#[test]
+fn first_and_last_take_nested_values() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{Int32Builder, ListBuilder};
+    let mut b = ListBuilder::new(Int32Builder::new());
+    for row in [Some(vec![1, 2]), None, Some(vec![3]), Some(vec![4, 5, 6])] {
+        match row {
+            Some(items) => {
+                b.values().append_slice(&items);
+                b.append(true);
+            }
+            None => b.append(false),
+        }
+    }
+    let col: ArrayRef = Arc::new(b.finish());
+    let t = col.data_type().clone();
+    // Group 0: row 0; group 1: row 3; and a NULL-first group 2: rows 1, 2.
+    let groups = [0_u32, 2, 2, 1];
+    let run = |f: F| {
+        let expr = AggregateExpr::new(f, 0, t.clone(), "x");
+        let mut acc = Accumulator::new(&expr, true).unwrap();
+        acc.resize(3);
+        acc.update(&groups, &[Arc::clone(&col)], &Weights::Const(1))
+            .unwrap();
+        // Through the partial state, as the final phase reads it.
+        let state = acc.state(&[0, 1, 2]).unwrap();
+        let mut merged = Accumulator::new(&expr, true).unwrap();
+        merged.resize(3);
+        merged.merge(&[0, 1, 2], &state).unwrap();
+        let direct = acc.evaluate(&[0, 1, 2]).unwrap();
+        let via = merged.evaluate(&[0, 1, 2]).unwrap();
+        assert_eq!(direct.to_data(), via.to_data());
+        direct
+    };
+    let lists = |a: &ArrayRef| -> Vec<Option<Vec<i32>>> {
+        a.as_list::<i32>()
+            .iter()
+            .map(|v| v.map(|v| v.as_primitive::<Int32Type>().values().to_vec()))
+            .collect()
+    };
+    let first = run(F::First {
+        ignore_nulls: false,
+    });
+    assert_eq!(
+        lists(&first),
+        vec![Some(vec![1, 2]), Some(vec![4, 5, 6]), None]
+    );
+    let first_skip = run(F::First { ignore_nulls: true });
+    assert_eq!(
+        lists(&first_skip),
+        vec![Some(vec![1, 2]), Some(vec![4, 5, 6]), Some(vec![3])]
+    );
+    let last = run(F::Last {
+        ignore_nulls: false,
+    });
+    assert_eq!(
+        lists(&last),
+        vec![Some(vec![1, 2]), Some(vec![4, 5, 6]), Some(vec![3])]
+    );
+    let any = run(F::AnyValue { ignore_nulls: true });
+    assert_eq!(lists(&any)[0], Some(vec![1, 2]));
+}
+
+/// `compact_views` keeps the length of a width-0 `FixedSizeList` with no null
+/// buffer (`try_new` would rebuild it with no rows).
+#[test]
+fn compact_views_keeps_a_width_zero_fixed_size_list() {
+    use arrow_array::{FixedSizeListArray, StringViewArray};
+    use arrow_schema::Field;
+    let field = Arc::new(Field::new("item", DataType::Utf8View, true));
+    let list = FixedSizeListArray::try_new_with_length(
+        field,
+        0,
+        Arc::new(StringViewArray::from(Vec::<Option<&str>>::new())),
+        None,
+        3,
+    )
+    .unwrap();
+    let compacted = compact_views(Arc::new(list));
+    assert_eq!(compacted.len(), 3);
+    assert_eq!(compacted.null_count(), 0);
+}
+
+/// The per-row object overhead of a nested value does not grow with the
+/// payload the rows share: 1,024 lists (or maps) of 1,024 values each count
+/// the same as 1,024 lists of one value.
+#[test]
+fn nested_overhead_does_not_count_shared_buffers() {
+    use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder};
+    let lists = |per: i64| -> ArrayRef {
+        let mut b = ListBuilder::new(Int64Builder::new());
+        for _ in 0..1024 {
+            for v in 0..per {
+                b.values().append_value(v);
+            }
+            b.append(true);
+        }
+        Arc::new(b.finish())
+    };
+    let maps = |per: i64| -> ArrayRef {
+        let mut b = MapBuilder::new(None, Int64Builder::new(), Int64Builder::new());
+        for _ in 0..1024 {
+            for v in 0..per {
+                b.keys().append_value(v);
+                b.values().append_value(v);
+            }
+            b.append(true).unwrap();
+        }
+        Arc::new(b.finish())
+    };
+    for (small, big) in [(lists(1), lists(1024)), (maps(1), maps(1024))] {
+        assert_eq!(nested_overhead(&big), nested_overhead(&small));
+        // Far below the 8 MiB (16 MiB for maps) of values the rows share.
+        assert!(
+            nested_overhead(&big) < big.get_array_memory_size(),
+            "{}",
+            nested_overhead(&big)
+        );
+    }
+}
+
+/// A nested `first`/`last` that keeps one row per group holds a one-row
+/// array per group whose buffers each take at least Arrow's 64-byte
+/// allocation: `projected` covers that retained size.
+#[test]
+fn projected_covers_nested_values_kept_one_row_per_group() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder};
+    let rows = 1024_usize;
+    let mut lists = ListBuilder::new(Int64Builder::new());
+    let mut maps = MapBuilder::new(None, Int64Builder::new(), Int64Builder::new());
+    for v in 0..i64::try_from(rows).unwrap() {
+        lists.values().append_value(v);
+        lists.append(true);
+        maps.keys().append_value(v);
+        maps.values().append_value(v);
+        maps.append(true).unwrap();
+    }
+    let lists: ArrayRef = Arc::new(lists.finish());
+    let maps: ArrayRef = Arc::new(maps.finish());
+    let groups: Vec<u32> = (0..u32::try_from(rows).unwrap()).collect();
+    for col in [lists, maps] {
+        for f in [
+            F::First {
+                ignore_nulls: false,
+            },
+            F::Last {
+                ignore_nulls: false,
+            },
+        ] {
+            let expr = AggregateExpr::new(f, 0, col.data_type().clone(), "x");
+            let mut acc = Accumulator::new(&expr, true).unwrap();
+            let projected = acc.projected(rows, Some(&col), None, false);
+            acc.resize(rows);
+            acc.update(&groups, std::slice::from_ref(&col), &Weights::Const(1))
+                .unwrap();
+            assert!(
+                projected >= acc.size(),
+                "{}: projected {projected} < retained {}",
+                col.data_type(),
+                acc.size()
+            );
+        }
+    }
 }
