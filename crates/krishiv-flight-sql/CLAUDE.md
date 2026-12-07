@@ -86,8 +86,10 @@ Paths are relative to this crate.
 - Read-only sessions (ON-E1): Connect's `AuthLayer` reads `x-krishiv-read-only: true` for Flight SQL too, and the
   flag is part of `SessionOwner`, so a cookie or prepared handle made with it is unknown to the same caller without it
   (and the reverse); read statements and prepared reads run; every statement that is not a `READ` (as a statement, an
-  update or a prepared statement or update), reads by path and `SetSessionOptions` are refused with
-  `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` (`tests/service/read_only.rs`); each refusal leaves one `krishiv::audit` record
+  update or a prepared statement or update) and reads by path are refused with
+  `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`; `SetSessionOptions` succeeds as the protocol says and names every option
+  in `errors` as `ERROR` (`catalog`/`schema` too, `use_error`), which carries no class: the class is in the audit
+  record and the log (`tests/service/read_only.rs`); each refusal leaves one `krishiv::audit` record
   (the session's and Connect's shared refusal, `Session::refuse_read_only`: krishiv-session `tests/access_audit.rs`,
   krishiv-connect-server `tests/read_only.rs` `each_connect_read_only_refusal_leaves_one_audit_record`)
 - `tests/service.rs` end to end over a Connect listener with token auth (round trip, cookie and cookie-less sessions,

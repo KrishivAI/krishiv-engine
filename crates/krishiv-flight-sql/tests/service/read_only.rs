@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! ON-E1 over Flight SQL: the read-only header `x-krishiv-read-only: true` reaches Flight SQL
 //! through Connect's shared auth layer, so a Flight session opened with it only reads. Statements
-//! (`GetFlightInfo`), updates (`DoPut`), prepared statements and `SetSessionOptions` are refused with
-//! `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, and a session cookie keeps the read-only and the writable
+//! (`GetFlightInfo`), updates (`DoPut`) and prepared statements are refused with
+//! `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, each `SetSessionOptions` option with a classless `ERROR`, and a session cookie keeps the read-only and the writable
 //! session apart in both directions (review of 1b89271d7, finding 1).
 
 use arrow_flight::sql::{
@@ -11,7 +11,7 @@ use arrow_flight::sql::{
 };
 
 use krishiv_flight_sql::session_options::{
-    GET_SESSION_OPTIONS, GetSessionOptionsResult, OptionValue, SET_SESSION_OPTIONS,
+    ErrorValue, GET_SESSION_OPTIONS, GetSessionOptionsResult, OptionValue, SET_SESSION_OPTIONS,
     SetSessionOptionsRequest, SetSessionOptionsResult,
 };
 
@@ -240,18 +240,25 @@ async fn set_session_options_changes_nothing() {
     );
     let before = session_options(&mut h, &cookie).await;
     let action = Action::new(SET_SESSION_OPTIONS, request.encode_to_vec());
-    let answer = match h.client.do_action(asked(action, Some(&cookie), true)).await {
-        Ok(response) => response.into_inner().try_collect::<Vec<_>>().await,
-        Err(status) => Err(status),
-    };
-    match answer {
-        Err(status) => assert_eq!(class_of(&status), REFUSED, "{status:?}"),
-        Ok(results) => {
-            let result = SetSessionOptionsResult::decode(results[0].body.as_ref()).expect("result");
-            for name in names {
-                assert!(result.errors.contains_key(name), "{name} was set");
-            }
-        }
+    // The call succeeds, as the protocol says; each option is refused with a classless `ERROR`
+    // (the class is in the audit record), not `INVALID_VALUE`: the values are valid.
+    let results: Vec<_> = h
+        .client
+        .do_action(asked(action, Some(&cookie), true))
+        .await
+        .expect("the call succeeds")
+        .into_inner()
+        .try_collect()
+        .await
+        .expect("results");
+    let result = SetSessionOptionsResult::decode(results[0].body.as_ref()).expect("result");
+    for name in names {
+        assert_eq!(
+            result.errors.get(name).map(|e| e.value),
+            Some(ErrorValue::Error as i32),
+            "{name}: {:?}",
+            result.errors
+        );
     }
     let after = session_options(&mut h, &cookie).await;
     for name in names {

@@ -81,17 +81,21 @@ fn a_read_needing_more_than_select_says_which() {
     assert!(write.contains("is of class WRITE."), "{write}");
 }
 
-/// The refusals made around the policy: a target the statement check refuses itself (`check_targets`),
-/// a directory that cannot be placed (`canonical_dir`) and a path that cannot be resolved
-/// (`unresolved`); in a read-only session a path is refused by the read-only rule.
+/// A target the statement check refuses itself (`check_targets`) keeps its own class.
 #[test]
-fn refusals_around_the_policy() {
+fn a_reserved_target_is_refused_before_the_policy() {
     let base = Session::new().unwrap();
     let e = futures::executor::block_on(base.sql("DROP TABLE system.queries"))
         .err()
         .unwrap();
     assert_eq!(e.error_class().name(), "KRISHIV_RESERVED_NAME", "{e}");
+}
 
+/// A directory that cannot be placed (`canonical_dir` of a relative path) keeps its own class in a
+/// read-only session: it is no refusal of the read-only rule.
+#[test]
+fn a_relative_directory_keeps_its_class() {
+    let base = Session::new().unwrap();
     let s = base.new_read_only_session_with_profile(base.spark_profile());
     let relative = super::canonical_dir(
         &s,
@@ -101,11 +105,23 @@ fn refusals_around_the_policy() {
     )
     .err()
     .unwrap();
+    assert_eq!(
+        relative.error_class().name(),
+        "KRISHIV_UNSUPPORTED_FEATURE",
+        "{relative}"
+    );
     assert!(
         relative.to_string().contains("relative paths"),
         "{relative}"
     );
+}
 
+/// A path that cannot be resolved (`unresolved`) in a read-only session is the read-only rule's
+/// refusal: every path is.
+#[test]
+fn an_unresolved_path_is_a_read_only_refusal() {
+    let base = Session::new().unwrap();
+    let s = base.new_read_only_session_with_profile(base.spark_profile());
     let unresolved = super::unresolved(&s, StatementClass::Read, "file:/gone/p", Privilege::Select);
     assert_eq!(
         unresolved.error_class().name(),
@@ -116,14 +132,23 @@ fn refusals_around_the_policy() {
         unresolved.to_string().contains("but it reads by path."),
         "{unresolved}"
     );
+}
 
-    // A configuration handle that outlived its read-only session still refuses a change.
+/// A configuration handle that outlived its read-only session still refuses a change (the branch
+/// with no session left to audit in).
+#[test]
+fn a_conf_handle_after_its_read_only_session_still_refuses() {
+    let base = Session::new().unwrap();
+    let s = base.new_read_only_session_with_profile(base.spark_profile());
     let conf = s.conf();
+    assert!(conf.read_only_session_alive());
     drop(s);
+    assert!(!conf.read_only_session_alive(), "the session is gone");
     let after = conf.set("a", "b").err().unwrap();
     assert_eq!(
         after.error_class().name(),
         "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
         "{after}"
     );
+    assert_eq!(conf.get("a"), None, "nothing was set");
 }

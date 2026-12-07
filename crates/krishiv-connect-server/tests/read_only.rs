@@ -55,16 +55,21 @@ fn secret(dir: &Path, token: &str) -> String {
 /// A server with one admin token (`dana`), sessions from `role_sessions`, local paths confined
 /// to `<dir>/data`.
 async fn start() -> Running {
-    start_with(None).await
+    start_as("dana", None).await
 }
 
-/// [`start`] with the persisted-function catalog `store`, if any.
-async fn start_with(store: Option<Arc<dyn krishiv_connect_server::FunctionStore>>) -> Running {
+/// [`start`] with the admin token's principal `principal` and the persisted-function catalog
+/// `store`, if any. The audit tests take a principal no other test uses, so the records they read
+/// are their own whatever runs beside them in the process.
+async fn start_as(
+    principal: &str,
+    store: Option<Arc<dyn krishiv_connect_server::FunctionStore>>,
+) -> Running {
     let dir = tempfile::tempdir().expect("tempdir");
     let a = secret(dir.path(), ADMIN);
     let auth = AuthConfig::from_settings([
         ("krishiv.auth.tokens.a.secret", a.as_str()),
-        ("krishiv.auth.tokens.a.principal", "dana"),
+        ("krishiv.auth.tokens.a.principal", principal),
         ("krishiv.auth.tokens.a.role", "admin"),
     ])
     .expect("auth config");
@@ -912,8 +917,9 @@ async fn a_catalog_drop_of_a_view_is_refused() {
     }
 }
 
-/// The `krishiv::audit` records written in this test process, as `field=value` lines. nextest runs
-/// each test in a process of its own, so the global subscriber sees only its test's records.
+/// The `krishiv::audit` records written in this test process, as `field=value` lines. The
+/// subscriber is global to the process (under `cargo test` the other tests' refusals land here
+/// too), so [`audit_records`] keeps only one principal's.
 static AUDIT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 struct AuditCapture;
@@ -952,16 +958,28 @@ impl tracing::Subscriber for AuditCapture {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// The audit records written since the last call.
-fn audit_records() -> Vec<String> {
-    std::mem::take(&mut *AUDIT.lock().expect("records"))
+/// The audit records of `principal` written since the last call; those of other principals are
+/// left in place.
+fn audit_records(principal: &str) -> Vec<String> {
+    let own = format!("principal={principal} ");
+    let mut all = AUDIT.lock().expect("records");
+    let (mine, others) = std::mem::take(&mut *all)
+        .into_iter()
+        .partition(|r: &String| r.contains(&own));
+    *all = others;
+    mine
 }
+
+/// The principal of [`each_connect_read_only_refusal_leaves_one_audit_record`]; no other test uses it.
+const AUDITED: &str = "erin";
+
+/// The principal of [`a_read_only_session_loads_no_persisted_functions_and_audits_no_probe`].
+const LOADER: &str = "frank";
 
 /// Asserts `records` is one read-only refusal of `class` (provider `read_only`).
 fn one_read_only_record(records: &[String], class: &str, what: &str) {
     assert_eq!(records.len(), 1, "{what}: {records:?}");
     let r = &records[0];
-    assert!(r.contains("principal=dana "), "{what}: {r}");
     assert!(
         r.contains(&format!("statement_class={class} ")),
         "{what}: {r}"
@@ -979,17 +997,17 @@ fn one_read_only_record(records: &[String], class: &str, what: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_connect_read_only_refusal_leaves_one_audit_record() {
     let _ = tracing::subscriber::set_global_default(AuditCapture);
-    let run = start().await;
+    let run = start_as(AUDITED, None).await;
     execute(&run, sql_command("SELECT 1"), Some("true"))
         .await
         .expect("a read");
-    assert_eq!(audit_records(), Vec::<String>::new(), "a read");
+    assert_eq!(audit_records(AUDITED), Vec::<String>::new(), "a read");
 
     refused(
         execute(&run, sql_command("CREATE TABLE t (x INT)"), Some("true")).await,
         "CREATE TABLE",
     );
-    one_read_only_record(&audit_records(), "DDL", "CREATE TABLE");
+    one_read_only_record(&audit_records(AUDITED), "DDL", "CREATE TABLE");
 
     let cache = pb::catalog::CatType::CacheTable(pb::CacheTable {
         table_name: "t".to_owned(),
@@ -999,7 +1017,7 @@ async fn each_connect_read_only_refusal_leaves_one_audit_record() {
         execute(&run, catalog(cache), Some("true")).await,
         "cacheTable",
     );
-    one_read_only_record(&audit_records(), "SESSION", "cacheTable");
+    one_read_only_record(&audit_records(AUDITED), "SESSION", "cacheTable");
 
     let register = CommandType::RegisterFunction(Box::new(pb::CommonInlineUserDefinedFunction {
         function_name: "f".to_owned(),
@@ -1009,13 +1027,13 @@ async fn each_connect_read_only_refusal_leaves_one_audit_record() {
         execute(&run, command(register), Some("true")).await,
         "register_function",
     );
-    one_read_only_record(&audit_records(), "SESSION", "register_function");
+    one_read_only_record(&audit_records(AUDITED), "SESSION", "register_function");
 
     let status = config(&run, set_key(), Some("true"))
         .await
         .expect_err("a config set");
     assert_eq!(error_class(&status), REFUSED);
-    one_read_only_record(&audit_records(), "SESSION", "Config set");
+    one_read_only_record(&audit_records(AUDITED), "SESSION", "Config set");
 
     let drop = pb::catalog::CatType::DropTempView(pb::DropTempView {
         view_name: "v".to_owned(),
@@ -1024,7 +1042,7 @@ async fn each_connect_read_only_refusal_leaves_one_audit_record() {
         execute(&run, catalog(drop), Some("true")).await,
         "dropTempView",
     );
-    one_read_only_record(&audit_records(), "DDL", "dropTempView");
+    one_read_only_record(&audit_records(AUDITED), "DDL", "dropTempView");
 }
 
 /// A persisted-function catalog that lists nothing and counts its listings.
@@ -1076,13 +1094,30 @@ impl krishiv_connect_server::FunctionStore for CountingStore {
 async fn a_read_only_session_loads_no_persisted_functions_and_audits_no_probe() {
     let _ = tracing::subscriber::set_global_default(AuditCapture);
     let store = Arc::new(CountingStore::default());
-    let run = start_with(Some(Arc::<CountingStore>::clone(&store))).await;
-    execute(&run, sql_root("SELECT 1"), Some("true"))
+    let run = start_as(LOADER, Some(Arc::<CountingStore>::clone(&store))).await;
+    // The first request is an `AnalyzePlan` (its own entry to the load), then an `ExecutePlan`.
+    let body = pb::AnalyzePlanRequest {
+        session_id: SESSION.to_owned(),
+        analyze: Some(pb::analyze_plan_request::Analyze::Schema(Box::new(
+            pb::analyze_plan_request::Schema {
+                plan: Some(sql_root("SELECT 1")),
+            },
+        ))),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(run.channel.clone());
+    grpc.ready().await.expect("ready");
+    grpc.unary(
+        request(body, Some("true")),
+        path("AnalyzePlan"),
+        tonic_prost::ProstCodec::<pb::AnalyzePlanRequest, pb::AnalyzePlanResponse>::default(),
+    )
+    .await
+    .expect("a read-only analysis");
+    execute(&run, sql_root("SELECT 2"), Some("true"))
         .await
         .expect("a read");
-    let analyzed = execute(&run, sql_root("SELECT 2"), Some("true")).await;
-    assert!(analyzed.is_ok(), "{analyzed:?}");
-    assert_eq!(audit_records(), Vec::<String>::new());
+    assert_eq!(audit_records(LOADER), Vec::<String>::new());
     assert_eq!(store.lists.load(std::sync::atomic::Ordering::SeqCst), 0);
     execute_in(&run, WRITABLE, sql_root("SELECT 1"), None)
         .await

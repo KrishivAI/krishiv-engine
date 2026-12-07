@@ -764,6 +764,15 @@ impl RuntimeConf {
         })
     }
 
+    /// Whether the read-only session this handle came from is still alive (tests: a refusal after it
+    /// ended writes no audit record).
+    #[cfg(test)]
+    pub(crate) fn read_only_session_alive(&self) -> bool {
+        self.read_only
+            .as_ref()
+            .is_some_and(|w| w.strong_count() > 0)
+    }
+
     /// The value of `key`: a set value or a registered entry's default;
     /// `None` for an unset key without a default.
     ///
