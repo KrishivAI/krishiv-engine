@@ -823,6 +823,7 @@ impl Resolver<'_> {
                 cx.extra = extra;
                 cx.grouping = extra.is_some();
                 cx.windows = WindowUse::Allowed;
+                cx.stars = super::exprs::StarUse::SelectItem;
                 self.bind(e, &cx)?
             };
             let written_identifier = matches!(&e.node, ExprNode::Column(c) if c.by_identifier);
@@ -1096,8 +1097,14 @@ impl Resolver<'_> {
             return Ok(r);
         }
         if c.agg.as_ref().is_some_and(|i| !i.has_windows()) {
+            // Only a SQL `HAVING` keeps a star (`UnresolvedHaving`); a DataFrame filter expands it.
+            let clause = if p.origin.sql.is_some() {
+                "Having"
+            } else {
+                "Filter"
+            };
             let (bounds, agg, extended) =
-                self.over_agg(&c, std::slice::from_ref(predicate), env, "Filter")?;
+                self.over_agg(&c, std::slice::from_ref(predicate), env, clause)?;
             boolean_filter(&bounds[0], p.origin)?;
             let node = PlanNode::Filter {
                 input: Arc::clone(&agg.plan),
@@ -1181,6 +1188,8 @@ impl Resolver<'_> {
         cx.lenient = lenient;
         if op == "Filter" {
             cx.windows = WindowUse::Where;
+        } else if op == "Sort" {
+            cx.stars = super::exprs::StarUse::Operator("Sort");
         }
         // Without the enclosing queries when there is something below.
         let below = Self::below(c);
