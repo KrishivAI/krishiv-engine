@@ -48,6 +48,13 @@ impl TableRoot {
         &self.root
     }
 
+    /// The canonical directory of a local (`file:`) root, symlinks resolved; `None` on an object
+    /// store.
+    #[must_use]
+    pub fn local_dir(&self) -> Option<&FsPath> {
+        self.local.as_deref()
+    }
+
     /// The object path of `url`, which must lie under the root.
     ///
     /// # Errors

@@ -19,10 +19,16 @@ use std::collections::hash_map::Entry;
 
 use object_store::path::Path;
 
+mod listing;
 mod valid;
 
+#[cfg(unix)]
+pub use listing::{LocalListing, from_tree, list_local};
+pub use listing::{below, from_objects, list_objects};
 pub use valid::{ValidSet, relative_path, valid_set};
 
+#[cfg(test)]
+mod listing_tests;
 #[cfg(test)]
 mod tests;
 
