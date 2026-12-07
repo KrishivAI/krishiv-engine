@@ -49,7 +49,7 @@ pub(super) fn is_prefix(a: &[String], b: &[String]) -> bool {
 
 /// Spark's `expandStarExpression` over `root`, bottom-up (`transformUp`): a function call takes the columns of
 /// a star argument, `IN` those of a star in its list (a star value stays), and any other expression SQL syntax
-/// builds (`FunctionCall::sql_operator`, a cast, a `COLLATE`) with a star left below it is
+/// builds (`FunctionCall::sql_operator`, a cast, a `COLLATE`, a field access) with a star left below it is
 /// `INVALID_USAGE_OF_STAR_OR_REGEX` naming that expression: the pretty name of the first one in post-order.
 /// A star left at the top is the operator's error ([`Resolver::expr`]). Subquery plans are their own scope.
 /// Linear in the distinct nodes, without recursion.
@@ -79,6 +79,8 @@ pub(super) fn misused_star(root: &Arc<Expr>) -> Option<String> {
                 "cast"
             }),
             ExprNode::Collate { .. } => Some("collate"),
+            // `x.f` over an expression (Spark's `UnresolvedExtractValue`; `x[i]` is a marked `__subscript`).
+            ExprNode::Field { .. } => Some("unresolvedextractvalue"),
             _ => None,
         };
         let star_left = match (&x.node, pretty) {

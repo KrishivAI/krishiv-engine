@@ -6,8 +6,9 @@
 //!
 //! Expected outcomes: a Spark 4.2.0 run (`apache/spark:4.2.0` spark-shell, table `t(a BIGINT, b BIGINT)`, each
 //! statement through `queryExecution.assertAnalyzed()`), every form in a `WHERE` and in the select list. Known
-//! divergences, left out: `NOT *` (Krishiv's parser refuses it; Spark's analyzer names `not`) and a star value
-//! of `IN` in the select list (Spark names `unresolvedalias`, Krishiv the operator).
+//! divergences, left out: a star value of `IN` in the select list (Spark names `unresolvedalias`, Krishiv the
+//! operator) and `SELECT NOT * NULL FROM t` (Spark: the alias `NULL`; Krishiv's parser takes no reserved bare alias
+//! before `FROM`, a gap of every select item, #1200).
 
 use krishiv_common::error::ErrorClass;
 use krishiv_plan::analyzer::testing::{block_on, context};
@@ -454,6 +455,115 @@ const CASES: &[(&str, Want)] = &[
         Star("expression `add`"),
     ),
     (r#"SELECT - (* + 1) FROM t"#, Star("expression `add`")),
+    // `NOT *`: the operator over a star where ANTLR predicts it (see `NOT_STAR_COLUMN` for the column `not`).
+    (r#"SELECT * FROM t WHERE NOT *"#, Star("expression `not`")),
+    (r#"SELECT NOT * FROM t"#, Star("expression `not`")),
+    (r#"SELECT NOT *, a FROM t"#, Star("expression `not`")),
+    (r#"SELECT (NOT *) FROM t"#, Star("expression `not`")),
+    (r#"SELECT NOT * x FROM t"#, Star("expression `not`")),
+    (r#"SELECT NOT * AS x FROM t"#, Star("expression `not`")),
+    (
+        r#"SELECT NOT * EXCEPT (a) FROM t"#,
+        Star("expression `not`"),
+    ),
+    (r#"SELECT ! * FROM t"#, Star("expression `not`")),
+    (r#"SELECT * FROM t WHERE ! *"#, Star("expression `not`")),
+    (r#"SELECT * FROM t WHERE NOT (*)"#, Star("expression `not`")),
+    (
+        r#"SELECT * FROM t WHERE NOT NOT *"#,
+        Star("expression `not`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE NOT * IN (1)"#,
+        Star("expression `not`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE NOT * AND true"#,
+        Star("expression `not`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE NOT * OR true"#,
+        Star("expression `not`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE NOT * NOT IN (1)"#,
+        Star("expression `not`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE NOT * EXCEPT (a)"#,
+        Star("expression `not`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE NOT * = 1"#,
+        Star("expression `equalto`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE NOT * > 1"#,
+        Star("expression `greaterthan`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE NOT * IS NULL"#,
+        Star("expression `isnull`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE NOT * LIKE 'a'"#,
+        Star("expression `like`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE NOT *.a"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (r#"SELECT NOT * (a) FROM t"#, Star("expression `not`")),
+    (r#"SELECT NOT * -a FROM t"#, Star("expression `subtract`")),
+    (
+        r#"SELECT * FROM t WHERE NOT * BETWEEN 1 AND 2"#,
+        Arity("between", 3, 4),
+    ),
+    // A field access or subscript over a star (Spark's `UnresolvedExtractValue`).
+    (
+        r#"SELECT * FROM t WHERE *.a"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (
+        r#"SELECT *.a FROM t"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE *.a > 1"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (
+        r#"SELECT *.a > 1 FROM t"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE *.a.b"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE (*).a"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (
+        r#"SELECT abs(*.a) FROM t"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE *[0]"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (
+        r#"SELECT *[0] FROM t"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE *[0] > 1"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE *['k'] = 1"#,
+        Star("expression `unresolvedextractvalue`"),
+    ),
 ];
 
 fn catalog() -> MemoryCatalog {
@@ -511,6 +621,41 @@ fn stars_in_operators_fail_as_spark_does() {
             }
             (_, Ok(_)) => panic!("{sql}: analyzed"),
             (Analyzes, Err(e)) => panic!("{sql}: {}", e.error),
+        }
+    }
+}
+
+/// `NOT *` before an operand: the column `not` times it, which analyzes (Spark 4.2.0, table `tn(not BIGINT, a BIGINT)`).
+const NOT_STAR_COLUMN: &[&str] = &[
+    "SELECT NOT * 2 FROM tn",
+    "SELECT NOT * 'x' FROM tn",
+    "SELECT NOT * ~a FROM tn",
+    "SELECT NOT * a + 1 FROM tn",
+    "SELECT NOT * CASE WHEN true THEN 1 END FROM tn",
+    "SELECT * FROM tn WHERE NOT * a > 1",
+];
+
+#[test]
+fn not_before_a_star_and_an_operand_is_the_column_not() {
+    let col = |name: &str| TableColumn {
+        name: name.to_owned(),
+        data_type: krishiv_types::DataType::Long,
+        nullable: true,
+        char_varchar: None,
+    };
+    let catalog = MemoryCatalog::new("spark_catalog").with_table(
+        &["default"],
+        "tn",
+        vec![col("not"), col("a")],
+        None,
+    );
+    for sql in NOT_STAR_COLUMN {
+        let plan = parse_and_lower(sql, &ParserOptions::default(), SourceId(0))
+            .unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        if let Err(e) = block_on(
+            DefaultAnalyzer.analyze(&plan, &context(catalog.clone(), ResolutionConf::default())),
+        ) {
+            panic!("{sql}: {}", e.error);
         }
     }
 }

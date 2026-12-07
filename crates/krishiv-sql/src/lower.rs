@@ -1705,7 +1705,7 @@ impl Lowerer {
             }
             ExprKind::Subscript(base, index) => {
                 let args = vec![self.arg(base)?, self.arg(index)?];
-                self.call("__subscript", args, sp)
+                self.operator("__subscript", "unresolvedextractvalue", args, sp)
             }
             ExprKind::Collate(inner, name) => {
                 let text = name

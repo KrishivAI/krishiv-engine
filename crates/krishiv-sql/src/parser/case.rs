@@ -19,6 +19,9 @@ impl Parser<'_> {
     /// `CASE` branch (`NOT IS NULL`, `WHEN y < not THEN`),
     /// and before `->` it is a lambda parameter.
     pub(super) fn not_is_column(&self) -> bool {
+        if self.sym_at(1, Sym::Star) && self.not_star_is_operator() {
+            return false;
+        }
         let operand_sign = self.sym_at(1, Sym::Plus) || self.sym_at(1, Sym::Minus);
         !operand_sign
             && (self.reserved_as_column()
@@ -29,6 +32,33 @@ impl Parser<'_> {
                 || (!self.opts.enforce_reserved_keywords
                     && self.any_kw_at(1, BRANCH_END)
                     && !self.not_takes_operand(1)))
+    }
+
+    /// Whether `NOT *` here is the operator over a star, as ANTLR predicts
+    /// it (Spark 4.2.0 runs, #1196): the token after `*` ends or continues
+    /// the expression (`WHERE NOT *`, `NOT * = 1` is `NOT (* = 1)`,
+    /// `NOT * - a`, `NOT * IN (1)`, `NOT *.a`, `NOT * EXCEPT (a)`), or a
+    /// bare alias or alias list ends the select item there (`SELECT NOT * x
+    /// FROM t`, `SELECT NOT * (a)`). Before an operand the `*` multiplies the
+    /// column `not` (`NOT * 2`, `NOT * 'x'`, `NOT * ~a`, `WHERE NOT * a`,
+    /// `SELECT NOT * a + 1`).
+    fn not_star_is_operator(&self) -> bool {
+        let in_item = self
+            .item_start
+            .is_some_and(|start| self.depth_since(start) == 0);
+        if self.single_string_at(2)
+            || matches!(self.kind(2), Some(TokenKind::Number(_)))
+            || self.sym_at(2, Sym::Tilde)
+        {
+            return false;
+        }
+        if self.sym_at(2, Sym::LParen) {
+            return in_item;
+        }
+        (in_item && self.item_ends_after(2))
+            || self.expr_may_end_at(2)
+            || self.expr_continues_at(2)
+            || self.kw_at(2, "EXCEPT")
     }
 
     /// Whether the `NOT` before the word at offset `w` (one of
