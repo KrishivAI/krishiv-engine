@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use arrow_array::{Array, RecordBatch, StringArray};
 use futures::StreamExt;
 use futures::executor::block_on;
+use krishiv_common::error::KrishivError;
 use krishiv_session::{
     CancelReason, EngineRuntime, QueryId, QueryOptions, RecordBatchStream, Session,
 };
@@ -33,7 +34,7 @@ fn end_of(mut stream: RecordBatchStream) -> Option<String> {
 /// statement, the start of its stream or the stream (a short deadline can pass at any of them on a
 /// loaded machine); `None` if it ended without one.
 fn ended(s: &Session, sql: &str, options: QueryOptions) -> Option<String> {
-    let class = |e: krishiv_common::error::KrishivError| Some(e.error_class().name().to_owned());
+    let class = |e: KrishivError| Some(e.error_class().name().to_owned());
     let df = match block_on(s.sql_with(sql, options)) {
         Ok(df) => df,
         Err(e) => return class(e),
@@ -118,6 +119,7 @@ fn a_statement_timeout_ends_the_stream_with_krishiv_query_timeout() {
 #[test]
 fn a_statement_deadline_tightens_the_session_limit_and_never_loosens_it() {
     let s = Session::new().unwrap();
+    let started = Instant::now();
     s.conf()
         .set("krishiv.query.maxExecutionTime", "1h")
         .unwrap();
@@ -144,6 +146,12 @@ fn a_statement_deadline_tightens_the_session_limit_and_never_loosens_it() {
         )
         .as_deref(),
         Some("KRISHIV_QUERY_TIMEOUT")
+    );
+    // Both statements end at their 200 ms limit, not when the scan runs out.
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
     );
 }
 
