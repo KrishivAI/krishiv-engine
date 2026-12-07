@@ -274,6 +274,18 @@ uuid = { version = "1.28", default-features = false }
 [profile.test]
 debug = "line-tables-only"
 
+# Spill files are LZ4 frames. arrow-ipc opens a new lz4_flex frame decoder for every
+# compressed buffer, and each one zero-fills a 256 KB block window first; lz4_flex's
+# `#[inline]` sink helpers are compiled into arrow-ipc, so both crates need optimizing.
+# Unoptimized, the fill is a byte loop: ~22 s of the ~23 s disk phase of each case of
+# `aggregate::tests::disk::disk_tasks_in_parallel_equal_one_at_a_time` (half the CPU of
+# any debug test reading spill files back). Dev and test builds only.
+[profile.dev.package.arrow-ipc]
+opt-level = 3
+
+[profile.dev.package.lz4_flex]
+opt-level = 3
+
 [profile.dist]
 inherits = "release"
 lto = "fat"
