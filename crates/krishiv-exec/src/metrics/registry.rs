@@ -842,7 +842,7 @@ impl MetricsRegistry {
     /// Queries of `class` currently executing.
     #[must_use]
     pub fn active_queries(&self, class: WorkloadClass) -> u64 {
-        self.active[Self::class_index(class)].load(Ordering::Relaxed)
+        self.active[Self::class_index(class)].load(Ordering::Acquire)
     }
 
     /// Folds so far.
@@ -890,12 +890,6 @@ impl MetricsRegistry {
     /// cancelled queries (with partial metrics).
     pub fn fold(&self, outcome: &QueryOutcome<'_>) {
         self.folds.fetch_add(1, Ordering::Relaxed);
-        // Saturating: a fold without a matching `query_begin` must not wrap.
-        let _ = self.active[Self::class_index(outcome.class)].try_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |n| Some(n.saturating_sub(1)),
-        );
         let m = outcome.metrics;
         let status = outcome.status.as_str().to_owned();
         let class = outcome.class.as_str().to_owned();
@@ -956,6 +950,15 @@ impl MetricsRegistry {
         self.add_counter("krishiv.cache.hits", &cache, outcome.cache_hits as f64);
         self.add_counter("krishiv.cache.misses", &cache, outcome.cache_misses as f64);
         self.add_counter("krishiv.exec.driver.stalls", &[], m.drivers.stalls as f64);
+        // Last, with `Release` (read with `Acquire`): a reader that sees the query no longer
+        // active also sees its count and other metrics folded. Decremented first, a scrape (and
+        // `metrics_registry`'s drop test under coverage, #1181) could see neither the query
+        // active nor counted. Saturating: a fold without a matching `query_begin` must not wrap.
+        let _ = self.active[Self::class_index(outcome.class)].try_update(
+            Ordering::Release,
+            Ordering::Relaxed,
+            |n| Some(n.saturating_sub(1)),
+        );
     }
 
     /// The `error_class` label value for `def`: the query's class, or
