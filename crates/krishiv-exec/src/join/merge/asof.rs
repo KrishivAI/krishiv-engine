@@ -20,14 +20,18 @@
 //! Spark stops at it. Backward evaluates every pair the comparison allows and emits a row once a
 //! right row is past its value; the best rows of the rows still open are copied out of each read
 //! chunk, reserved ([`Merge::as_of_compact`]). Values compare by their sort rows (canonical floats;
-//! structs and arrays in Spark's order). Pairs go through the residual a batch at a time, so
-//! forward evaluates it on right rows past a row's match too. Spark 4.3.0's
-//! `findBestForwardNearest` evaluates it up to the row that ends its scan, the first passing pair
-//! whose distance does not improve: a residual raising on that row raises in both engines, but one
-//! raising only on a later row (`10 / (r.v * l.id)` with `v = 0` two rows past the match) raises
-//! here while Spark returns the match, a known divergence (session tests
+//! structs and arrays in Spark's order). Forward, Spark 4.3.0's `findBestForwardNearest`
+//! evaluates the residual up to the row that ends its scan, the first passing pair whose distance
+//! does not improve (the next passing pair after the match), and on no later row. A residual that
+//! may raise ([`AsOfChecks::residual_raises`]) keeps a matched row waiting for that pair, and a
+//! batch whose residual raises is evaluated again in rounds of each live row's next pair only, so
+//! a residual raises here where it raises in Spark (session tests
 //! `a_residual_raising_on_sparks_stopping_row_raises`,
-//! `a_residual_raising_past_sparks_stopping_row_diverges`).
+//! `a_residual_raising_past_sparks_stopping_row_does_not_raise`,
+//! `sparks_stopping_row_in_the_next_pair_batch`, `rounds_after_a_raising_batch_follow_each_left_row`).
+//! When several rows raise, the earliest round's error is reported, where Spark reports the first
+//! left row's in sort order: the class differs only for a residual with two sub-expressions that
+//! raise different errors on different rows.
 //!
 //! When the comparison casts an operand in a way that does not keep its order (`INT >= STRING`),
 //! each input sorts by its operand as written ([`AsOfMergeSpec::sort`], Spark's
@@ -61,6 +65,8 @@
 //! is kept for the whole key, so one read chunk stays alive beside the one being read, as the
 //! candidate's does (unreserved when the group is spilled; one chunk, not one per left row).
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -142,6 +148,10 @@ pub struct AsOfChecks {
     pub left_cast: Option<AsOfDistance>,
     /// The right value's ANSI cast.
     pub right_cast: Option<AsOfDistance>,
+    /// The residual may raise (`krishiv_plan::may_raise` of a conjunct). Forward (SQL form),
+    /// a matched left row then waits for its next passing pair, which Spark 4.3.0's
+    /// `findBestForwardNearest` evaluates the residual on before it stops.
+    pub residual_raises: bool,
 }
 
 /// The columns an as-of merge's inputs sort by ([`AsOfMergeSpec::sort`]).
@@ -199,6 +209,8 @@ pub(crate) struct AsOfMerge {
     /// [`AsOfMergeSpec::local_zone`] of the Connect form, resolved: its matches are checked
     /// ([`AsOfMerge::turns_back`]).
     zone_check: Option<ZoneRef>,
+    /// [`AsOfChecks::residual_raises`].
+    residual_raises: bool,
 }
 
 /// Whether sort rows of `a` and `b` compare as one type: equal but for nested field names and
@@ -234,6 +246,7 @@ impl AsOfMerge {
             distance,
             left_cast,
             right_cast,
+            residual_raises,
         } = checks;
         let types = (
             left.fields().get(spec.left_column).map(|f| f.data_type()),
@@ -310,6 +323,7 @@ impl AsOfMerge {
             right_cast,
             descent,
             zone_check,
+            residual_raises,
         })
     }
 
@@ -445,6 +459,13 @@ impl AsOfCursor {
         }
     }
 }
+
+/// A forward left row's state in [`Merge::as_of_filtered`]: no passing pair yet.
+const OPEN: u8 = 0;
+/// Matched (or started, with a descent), its next passing pair to come.
+const WAITING: u8 = 1;
+/// Decided.
+const DONE: u8 = 2;
 
 /// Left rows `start..end` of the current left batch being matched.
 pub(crate) struct AsOfSlice {
@@ -906,6 +927,112 @@ impl Merge {
         if pairs.is_empty() {
             return Ok(visited);
         }
+        let mask = self.as_of_pairs(&l, c, &filter, &pairs);
+        let pick = |r: usize| Pick {
+            batch: Arc::clone(&c.batch),
+            serial: c.serial,
+            row: r,
+        };
+        if a.backward {
+            let mask = mask?;
+            let every = a.every_pair && a.distance.is_some();
+            // Rows come in as-of order: the last passing pair is the nearest. Every passing
+            // pair's distance counts on the Connect form.
+            for (j, &(i, r)) in pairs.iter().enumerate() {
+                if mask.is_valid(j) && mask.value(j) {
+                    if every {
+                        self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
+                    }
+                    slice.best[i - slice.start] = Some(pick(r));
+                }
+            }
+            return Ok(visited);
+        }
+        // One state per slice row (pairs come only from open and waiting rows).
+        let mut state = vec![OPEN; slice.end - slice.start];
+        for &w in &slice.awaiting {
+            state[w - slice.start] = WAITING;
+        }
+        let mut matched: Vec<usize> = Vec::new();
+        // With a descent, each pair's right local date-time.
+        let locals: Vec<i64> = match a.descent.as_ref() {
+            Some(zone) => pairs
+                .iter()
+                .map(|&(_, r)| {
+                    a.local_micros(zone, &c.batch, r)
+                        .map(|v| v.unwrap_or(i64::MAX))
+                })
+                .collect::<Result<_>>()?,
+            None => Vec::new(),
+        };
+        let (start, width) = (slice.start, slice.end - slice.start);
+        let mut pass = |merge: &mut Self, state: &mut [u8], j: usize| {
+            let (i, r) = pairs[j];
+            let local = locals.get(j).copied().unwrap_or(i64::MAX);
+            merge.as_of_forward_pass(a, slice, &l, state, &mut matched, i, pick(r), local);
+        };
+        match mask {
+            Ok(mask) => {
+                for j in 0..pairs.len() {
+                    if mask.is_valid(j) && mask.value(j) {
+                        pass(self, &mut state, j);
+                    }
+                }
+            }
+            // The batch evaluated the residual past where Spark's scan stops for some rows: in
+            // rounds, each of only every live row's next pair, the pairs Spark's scan reaches.
+            // An error of a round is Spark's too (SQL form; the Connect form's join evaluates
+            // every pair). Which error: the earliest round's, then the first in left-row order,
+            // where Spark raises the first left row's in sort order. The two differ only for a
+            // residual with two sub-expressions that raise different errors on different rows.
+            Err(_) if !a.every_pair => {
+                let mut queue: Vec<Vec<usize>> = vec![Vec::new(); width];
+                for (j, &(i, _)) in pairs.iter().enumerate() {
+                    queue[i - start].push(j);
+                }
+                let mut next = vec![0usize; width];
+                // The rows still taking pairs: a round costs its live rows, not the slice.
+                let mut live: Vec<usize> = (0..width).filter(|&at| !queue[at].is_empty()).collect();
+                loop {
+                    live.retain(|&at| state[at] != DONE && next[at] < queue[at].len());
+                    if live.is_empty() {
+                        break;
+                    }
+                    let round: Vec<usize> = live
+                        .iter()
+                        .map(|&at| {
+                            let j = queue[at][next[at]];
+                            next[at] += 1;
+                            j
+                        })
+                        .collect();
+                    let some: Vec<(usize, usize)> = round.iter().map(|&j| pairs[j]).collect();
+                    let mask = self.as_of_pairs(&l, c, &filter, &some)?;
+                    for (k, &j) in round.iter().enumerate() {
+                        if mask.is_valid(k) && mask.value(k) {
+                            pass(self, &mut state, j);
+                        }
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        slice.awaiting = (slice.start..slice.end)
+            .filter(|&i| state[i - slice.start] == WAITING)
+            .collect();
+        matched.sort_unstable();
+        slice.open.retain(|i| matched.binary_search(i).is_err());
+        Ok(visited)
+    }
+
+    /// The residual over `pairs` (left row of `l`, row of chunk `c`), one value per pair.
+    fn as_of_pairs(
+        &self,
+        l: &Keyed,
+        c: &Chunk,
+        filter: &Arc<dyn crate::Predicate>,
+        pairs: &[(usize, usize)],
+    ) -> Result<arrow_array::BooleanArray> {
         let left_idx: Vec<(usize, usize)> = pairs.iter().map(|&(i, _)| (0, i)).collect();
         let right_idx: Vec<(usize, usize)> = pairs.iter().map(|&(_, r)| (0, r)).collect();
         let mut columns = gather(
@@ -925,106 +1052,79 @@ impl Merge {
                 "a join filter returned the wrong row count".to_owned(),
             ));
         }
-        let pick = |r: usize| Pick {
-            batch: Arc::clone(&c.batch),
-            serial: c.serial,
-            row: r,
-        };
+        Ok(mask)
+    }
+
+    /// Forward with a residual: left row `i` passes the residual with right row `p` (local
+    /// date-time `local` with a descent). A row's first passing pair is its match. With a
+    /// distance its next passing pair is checked too, then the row is done; on the Connect form
+    /// every later passing pair is, so the row waits to the group's end. A residual that may raise
+    /// also keeps a matched row waiting for its next passing pair, where Spark's scan stops. With
+    /// a descent the first passing pair starts it: the row waits, takes each next passing pair
+    /// whose local time is strictly smaller (checking each with a distance) and is emitted at the
+    /// first that is not, or at the group's end.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one pair's step over the slice's per-row state"
+    )]
+    fn as_of_forward_pass(
+        &mut self,
+        a: &AsOfMerge,
+        slice: &mut AsOfSlice,
+        l: &Arc<Keyed>,
+        state: &mut [u8],
+        matched: &mut Vec<usize>,
+        i: usize,
+        p: Pick,
+        local: i64,
+    ) {
         let every = a.every_pair && a.distance.is_some();
-        if a.backward {
-            // Rows come in as-of order: the last passing pair is the nearest. Every passing
-            // pair's distance counts on the Connect form.
-            for (j, &(i, r)) in pairs.iter().enumerate() {
-                if mask.is_valid(j) && mask.value(j) {
-                    if every {
-                        self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
-                    }
-                    slice.best[i - slice.start] = Some(pick(r));
+        let at = i - slice.start;
+        match state[at] {
+            WAITING if a.descent.is_some() => {
+                if a.distance.is_some() {
+                    self.as_of_cursor.checks.push((Arc::clone(l), i, p.clone()));
+                }
+                if local < slice.best_local[at] {
+                    slice.best[at] = Some(p);
+                    slice.best_local[at] = local;
+                } else {
+                    let best = slice.best[at].take();
+                    self.as_of_emit(i, best);
+                    state[at] = DONE;
                 }
             }
-        } else {
-            // A row's first passing pair is its match. With a distance its next passing pair is
-            // checked too, then the row is done; on the Connect form every later passing pair
-            // is, so the row waits to the group's end. With a descent the first passing pair
-            // starts it: the row waits, takes each next passing pair whose local time is
-            // strictly smaller (checking each with a distance) and is emitted at the first that
-            // is not, or at the group's end. One state per slice row (pairs come only from open
-            // and waiting rows).
-            const OPEN: u8 = 0;
-            const WAITING: u8 = 1;
-            const DONE: u8 = 2;
-            let mut state = vec![OPEN; slice.end - slice.start];
-            for &w in &slice.awaiting {
-                state[w - slice.start] = WAITING;
-            }
-            let mut matched: Vec<usize> = Vec::new();
-            // With a descent, each pair's right local date-time.
-            let descent = a.descent.as_ref();
-            let locals: Vec<i64> = match descent {
-                Some(zone) => pairs
-                    .iter()
-                    .map(|&(_, r)| {
-                        a.local_micros(zone, &c.batch, r)
-                            .map(|v| v.unwrap_or(i64::MAX))
-                    })
-                    .collect::<Result<_>>()?,
-                None => Vec::new(),
-            };
-            for (j, &(i, r)) in pairs.iter().enumerate() {
-                if !(mask.is_valid(j) && mask.value(j)) {
-                    continue;
+            WAITING => {
+                if a.distance.is_some() {
+                    self.as_of_cursor.checks.push((Arc::clone(l), i, p));
                 }
-                let at = i - slice.start;
-                match state[at] {
-                    WAITING if descent.is_some() => {
-                        if a.distance.is_some() {
-                            self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
-                        }
-                        let local = locals[j];
-                        if local < slice.best_local[at] {
-                            slice.best[at] = Some(pick(r));
-                            slice.best_local[at] = local;
-                        } else {
-                            let best = slice.best[at].take();
-                            self.as_of_emit(i, best);
-                            state[at] = DONE;
-                        }
-                    }
-                    WAITING => {
-                        self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
-                        if !every {
-                            state[at] = DONE;
-                        }
-                    }
-                    OPEN if descent.is_some() => {
-                        if a.distance.is_some() {
-                            self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
-                        }
-                        slice.best[at] = Some(pick(r));
-                        slice.best_local[at] = locals[j];
-                        matched.push(i);
-                        state[at] = WAITING;
-                    }
-                    OPEN => {
-                        self.as_of_emit(i, Some(pick(r)));
-                        matched.push(i);
-                        if a.distance.is_some() {
-                            self.as_of_cursor.checks.push((Arc::clone(&l), i, pick(r)));
-                            state[at] = WAITING;
-                        } else {
-                            state[at] = DONE;
-                        }
-                    }
-                    _ => {}
+                if !every {
+                    state[at] = DONE;
                 }
             }
-            slice.awaiting = (slice.start..slice.end)
-                .filter(|&i| state[i - slice.start] == WAITING)
-                .collect();
-            matched.sort_unstable();
-            slice.open.retain(|i| matched.binary_search(i).is_err());
+            OPEN if a.descent.is_some() => {
+                if a.distance.is_some() {
+                    self.as_of_cursor.checks.push((Arc::clone(l), i, p.clone()));
+                }
+                slice.best[at] = Some(p);
+                slice.best_local[at] = local;
+                matched.push(i);
+                state[at] = WAITING;
+            }
+            OPEN => {
+                self.as_of_emit(i, Some(p.clone()));
+                matched.push(i);
+                if a.distance.is_some() {
+                    self.as_of_cursor.checks.push((Arc::clone(l), i, p));
+                }
+                state[at] = if a.distance.is_some() || (a.residual_raises && !a.every_pair) {
+                    WAITING
+                } else {
+                    DONE
+                };
+            }
+            _ => {}
         }
-        Ok(visited)
     }
 
     /// Out of sort order (backward, Spark's `findBestBackward` per left row): each undecided left
@@ -1291,7 +1391,12 @@ impl Merge {
 
     /// Backward with a residual, once a chunk is read: the open rows' best rows are copied into one
     /// compact batch, its bytes reserved, so the slice keeps no read chunk alive (a spilled group
-    /// would otherwise come back into memory, unreserved, a chunk per open row).
+    /// would otherwise come back into memory, unreserved, a chunk per open row). Each distinct right
+    /// row is copied once, however many open rows picked it, and the copy's estimated bytes are
+    /// reserved before it is made. The estimate is each source batch's average bytes per row, so a
+    /// picked row much larger than its batch's average (one 64 KiB row among small ones) is copied
+    /// before its excess is reserved, by the true-up after the copy; that excess is bounded by one
+    /// source batch, which the read chunk already reserves.
     async fn as_of_compact(&mut self, slice: &mut AsOfSlice, serial: u64) -> Result<()> {
         let from = slice.next - slice.start;
         if !slice.best[from..]
@@ -1300,44 +1405,79 @@ impl Merge {
         {
             return Ok(());
         }
-        let mut sources: Vec<(u64, RecordBatch)> = Vec::new();
+        // Per source batch: its serial, data and rows taken; the distinct rows to copy, as
+        // (source, row); per open row with a pick, (slice row, row of the copy).
+        let mut sources: Vec<(u64, RecordBatch, usize)> = Vec::new();
         let mut idx: Vec<(usize, usize)> = Vec::new();
-        let mut at: Vec<usize> = Vec::new();
+        let mut copied: HashMap<(u64, usize), usize> = HashMap::new();
+        let mut at: Vec<(usize, usize)> = Vec::new();
         for (k, p) in slice.best.iter().enumerate().skip(from) {
             let Some(p) = p else { continue };
-            let s = match sources.iter().position(|(s, _)| *s == p.serial) {
-                Some(s) => s,
-                None => {
-                    sources.push((p.serial, p.batch.data().clone()));
-                    sources.len() - 1
+            let row = match copied.entry((p.serial, p.row)) {
+                Entry::Occupied(e) => *e.get(),
+                Entry::Vacant(e) => {
+                    let s = match sources.iter().position(|(s, _, _)| *s == p.serial) {
+                        Some(s) => s,
+                        None => {
+                            sources.push((p.serial, p.batch.data().clone(), 0));
+                            sources.len() - 1
+                        }
+                    };
+                    sources[s].2 += 1;
+                    idx.push((s, p.row));
+                    *e.insert(idx.len() - 1)
                 }
             };
-            idx.push((s, p.row));
-            at.push(k);
+            at.push((k, row));
         }
-        let batches: Vec<RecordBatch> = sources.into_iter().map(|(_, b)| b).collect();
-        let Some(first) = batches.first() else {
-            return Ok(());
+        // The copy's bytes before it is made: each source's share of its batch by rows taken.
+        let estimate: usize = sources
+            .iter()
+            .map(|(_, b, taken)| {
+                let rows = b.num_rows().max(1);
+                b.get_array_memory_size()
+                    .saturating_mul(*taken)
+                    .div_ceil(rows)
+            })
+            .sum();
+        // A refused `grow` returns before anything changed: the picks still hold the old batches,
+        // whose bytes `slice.held` still reserves.
+        self.memory
+            .grow(estimate)
+            .await
+            .map_err(KrishivError::from)?;
+        let batches: Vec<RecordBatch> = sources.into_iter().map(|(_, b, _)| b).collect();
+        let copy = match batches.first() {
+            None => Ok(None),
+            Some(first) => {
+                let schema = first.schema();
+                gather(&batches, &idx, schema.fields().len())
+                    .and_then(|columns| super::record(&schema, columns, idx.len()))
+                    .map(Some)
+            }
         };
-        let schema = first.schema();
-        let columns = gather(&batches, &idx, schema.fields().len())?;
-        let copy = super::record(&schema, columns, idx.len())?;
+        let copy = match copy {
+            Ok(Some(copy)) => copy,
+            other => {
+                self.memory.shrink(estimate);
+                return other.map(|_| ());
+            }
+        };
         let bytes = copy.get_array_memory_size();
-        // A refused `grow` returns before `slice.held` or any pick changes: the old batches stay
-        // referenced and the reservation still matches them, so the error leaves no leak or
-        // under-count; `copy` is dropped unreserved.
-        if bytes > slice.held {
-            self.memory
-                .grow(bytes - slice.held)
-                .await
-                .map_err(KrishivError::from)?;
+        if bytes > estimate {
+            if let Err(e) = self.memory.grow(bytes - estimate).await {
+                self.memory.shrink(estimate);
+                return Err(KrishivError::from(e));
+            }
         } else {
-            self.memory.shrink(slice.held - bytes);
+            self.memory.shrink(estimate - bytes);
         }
+        // The copy is reserved: the old batches' reservation goes.
+        self.memory.shrink(slice.held);
         slice.held = bytes;
         self.right.serial += 1;
         let batch = Arc::new(Batch::new(copy));
-        for (row, k) in at.into_iter().enumerate() {
+        for (k, row) in at {
             slice.best[k] = Some(Pick {
                 batch: Arc::clone(&batch),
                 serial: self.right.serial,
