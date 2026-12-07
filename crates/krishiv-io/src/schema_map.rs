@@ -250,6 +250,20 @@ impl SchemaMapper {
             mapping: FieldMapping::ByName {
                 case_sensitive: true,
             },
+            // In the file's names; a column the file lacks (or that does not
+            // resolve) is read as NULL by the mapper, so it has nothing to
+            // extract.
+            variant_requests: req
+                .variant_requests
+                .iter()
+                .filter_map(|r| {
+                    let (column, _, _) = self.resolver.resolve_path(&r.column)??;
+                    Some(crate::VariantRequest {
+                        column,
+                        fields: r.fields.clone(),
+                    })
+                })
+                .collect(),
         }
     }
 

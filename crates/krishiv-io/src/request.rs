@@ -603,6 +603,74 @@ impl Default for FieldMapping {
     }
 }
 
+/// What a [`VariantField`] holds (design 0.4-VS1 §3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum VariantFieldKind {
+    /// The extracted value, cast to [`VariantField::data_type`].
+    Value,
+    /// Spark 4.3's `deferCastError` companion: a `STRING` with the cast
+    /// error of the named sibling field, `NULL` where that cast succeeds.
+    CastErrorFor(String),
+}
+
+/// One extraction a scan decodes from a variant column: Spark's
+/// `RequestedVariantField` (`variant_get(v, path, data_type)` with its
+/// `failOnError` and `timeZoneId`). A path of `$` with type `VARIANT` is the
+/// whole value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VariantField {
+    /// What the field holds.
+    pub kind: VariantFieldKind,
+    /// The `variant_get` path, as written (`$.a[1]`); foldable.
+    pub path: String,
+    /// The Spark type of the result.
+    pub data_type: krishiv_types::DataType,
+    /// Strict (`variant_get`, `CAST`) rather than `try_`.
+    pub fail_on_error: bool,
+    /// The session time zone of the cast (Spark's `timeZoneId`).
+    pub time_zone: String,
+}
+
+/// The extractions of one variant column (design 0.4-VS1 §3): the scan
+/// returns the column as a struct of fields `"0"`, `"1"`, ... in
+/// [`Self::fields`] order instead of the variant, and a `NULL` variant as a
+/// `NULL` struct. With no field the struct is `__placeholder_field__:
+/// boolean` (only nullness is read).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VariantRequest {
+    /// The variant column, top level or inside structs.
+    pub column: ColumnPath,
+    /// The distinct extractions, in output order.
+    pub fields: Vec<VariantField>,
+}
+
+/// The struct field name of a request with no extraction (Spark's
+/// `PushVariantIntoScan` placeholder).
+pub const VARIANT_PLACEHOLDER_FIELD: &str = "__placeholder_field__";
+
+impl VariantRequest {
+    /// The Arrow type the scan returns for this column: a struct of the
+    /// fields `"0"`, `"1"`, ... (or the placeholder), each nullable.
+    #[must_use]
+    pub fn output_type(&self) -> DataType {
+        if self.fields.is_empty() {
+            return DataType::Struct(Fields::from(vec![Field::new(
+                VARIANT_PLACEHOLDER_FIELD,
+                DataType::Boolean,
+                true,
+            )]));
+        }
+        DataType::Struct(
+            self.fields
+                .iter()
+                .enumerate()
+                .map(|(i, f)| Field::new(i.to_string(), f.data_type.to_arrow(), true))
+                .collect(),
+        )
+    }
+}
+
 /// What a scan reads. Built once per scan by the planner, immutable.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -636,6 +704,10 @@ pub struct ScanRequest {
     pub metadata_cols: MetadataCols,
     /// Column resolution between table and file.
     pub mapping: FieldMapping,
+    /// Variant columns read as extractions (design 0.4-VS1): each column
+    /// here is also in `projection`, and the scan returns it as
+    /// [`VariantRequest::output_type`]. Empty reads variants whole.
+    pub variant_requests: Vec<VariantRequest>,
 }
 
 impl ScanRequest {
@@ -655,6 +727,7 @@ impl ScanRequest {
             limit: None,
             metadata_cols: MetadataCols::default(),
             mapping: FieldMapping::default(),
+            variant_requests: Vec::new(),
         }
     }
 
@@ -953,5 +1026,58 @@ fn project_type(data_type: &DataType, subs: &[&[String]], name: &str) -> Result<
         _ => Err(internal(format!(
             "cannot project into non-nested column {name}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod variant_request_tests {
+    use super::*;
+
+    fn field(path: &str, data_type: krishiv_types::DataType) -> VariantField {
+        VariantField {
+            kind: VariantFieldKind::Value,
+            path: path.into(),
+            data_type,
+            fail_on_error: true,
+            time_zone: "UTC".into(),
+        }
+    }
+
+    #[test]
+    fn output_type_numbers_fields_in_order() {
+        let r = VariantRequest {
+            column: ColumnPath::new("v"),
+            fields: vec![
+                field("$.a", krishiv_types::DataType::Integer),
+                field("$", krishiv_types::DataType::String),
+            ],
+        };
+        let DataType::Struct(fields) = r.output_type() else {
+            panic!("not a struct");
+        };
+        let names: Vec<_> = fields.iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, ["0", "1"]);
+        assert_eq!(fields[0].data_type(), &DataType::Int32);
+        assert!(fields.iter().all(|f| f.is_nullable()));
+    }
+
+    #[test]
+    fn output_type_without_fields_is_the_placeholder() {
+        let r = VariantRequest {
+            column: ColumnPath::nested(["s", "v"]),
+            fields: Vec::new(),
+        };
+        let DataType::Struct(fields) = r.output_type() else {
+            panic!("not a struct");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name(), VARIANT_PLACEHOLDER_FIELD);
+        assert_eq!(fields[0].data_type(), &DataType::Boolean);
+    }
+
+    #[test]
+    fn new_request_reads_variants_whole() {
+        let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)]));
+        assert!(ScanRequest::all(schema).variant_requests.is_empty());
     }
 }
