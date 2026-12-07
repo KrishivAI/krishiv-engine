@@ -350,7 +350,7 @@ pub(crate) fn audit_read<T>(
 /// `roles` (the role matrix decides `System(..)` and the `system` catalog), without it `roles`;
 /// `policy_epoch` is the policy's version (the grants epoch mixed in); the query id is the
 /// enclosing span's.
-fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
+pub(crate) fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
     if e.error_class() == ErrorClass::KrishivInsufficientPermissions
         && let Some((counts, surface)) = session.state.denials.get()
         && let Some((_, privilege)) = e
@@ -1444,16 +1444,15 @@ pub(crate) fn canonical_parts(local: &Path) -> Option<Vec<String>> {
 
 /// Fails closed (`KRISHIV_INSUFFICIENT_PERMISSIONS`, naming `checked.shown`) when `checked.at`, a path
 /// [`physical`] resolved and the policy allowed, now resolves elsewhere (a symbolic link was swapped
-/// into it) or no longer resolves.
-pub(crate) fn still_physical(session: &Session, checked: &Checked) -> Result<(), KrishivError> {
-    let deny = || {
-        unresolved(
-            session,
-            StatementClass::Write,
-            &checked.shown,
-            Privilege::Modify,
-        )
-    };
+/// into it) or no longer resolves. The denial names `privilege` and is audited as `class`: the ones
+/// the statement asked first, as [`unresolved`] takes them.
+pub(crate) fn still_physical(
+    session: &Session,
+    checked: &Checked,
+    privilege: Privilege,
+    class: StatementClass,
+) -> Result<(), KrishivError> {
+    let deny = || unresolved(session, class, &checked.shown, privilege);
     let Some(local) = checked.at.display.strip_prefix("file:") else {
         return Ok(());
     };

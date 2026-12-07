@@ -326,7 +326,7 @@ impl Operator for CollectMetrics {
             finalizer: Arc::clone(&self.finalizer),
             partition: ctx.partition(),
             index: PartitionState::of(ctx),
-            lane: ctx.lane().map_or(0, |(lane, _)| lane),
+            lane: ctx.lane().map_or(0, |l| l.index),
             sent: false,
             reservation: ctx.consumer().reservation(),
             claimed: None,

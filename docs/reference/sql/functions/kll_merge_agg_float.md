@@ -11,7 +11,7 @@ The input expression should contain binary sketch representations (e.g., from kl
 The optional k parameter controls the size and accuracy of the merged sketch (range 8-65535).
 If k is not specified, the merged sketch adopts the k value from the first input sketch.
 
-**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -27,7 +27,7 @@ kll_merge_agg_float(expr[, k])
 | Group | `agg_funcs` |
 | Kind | aggregate (function) |
 | Added in Spark | 4.1.2 |
-| In Spark profiles | 4.2 and later |
+| In Spark profiles | 4.1 and later |
 | Arguments | [1, 2] |
 | Deterministic | yes |
 

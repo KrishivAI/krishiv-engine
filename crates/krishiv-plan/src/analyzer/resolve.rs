@@ -1075,6 +1075,7 @@ impl Resolver<'_> {
             windows: super::exprs::WindowUse::Other,
             env,
             op,
+            stars: super::exprs::StarUse::Expand,
         }
     }
 
