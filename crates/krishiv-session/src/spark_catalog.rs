@@ -750,7 +750,9 @@ impl Catalog<'_> {
                 if self.is_declared(first) {
                     return Err(Self::refuse_declared(first));
                 }
-                if !crate::system::is_system(first) {
+                if self.session.state.profile >= SparkProfile::V4_0
+                    && !crate::system::is_system(first)
+                {
                     self.check_current()?;
                 }
                 true
