@@ -29,6 +29,21 @@ fn end_of(mut stream: RecordBatchStream) -> Option<String> {
     None
 }
 
+/// The class of the error that ended statement `sql` run with `options`, wherever it came: the
+/// statement, the start of its stream or the stream (a short deadline can pass at any of them on a
+/// loaded machine); `None` if it ended without one.
+fn ended(s: &Session, sql: &str, options: QueryOptions) -> Option<String> {
+    let class = |e: krishiv_common::error::KrishivError| Some(e.error_class().name().to_owned());
+    let df = match block_on(s.sql_with(sql, options)) {
+        Ok(df) => df,
+        Err(e) => return class(e),
+    };
+    match block_on(df.execute_stream()) {
+        Ok(stream) => end_of(stream),
+        Err(e) => class(e),
+    }
+}
+
 /// A running stream of `LONG` named `OP`, one batch already read.
 fn running(s: &Session, options: QueryOptions) -> RecordBatchStream {
     let df = block_on(s.sql_with(LONG, options.operation_id(OP))).unwrap();
@@ -87,8 +102,11 @@ fn a_statement_timeout_ends_the_stream_with_krishiv_query_timeout() {
         .set("krishiv.query.maxExecutionTime", "300ms")
         .unwrap();
     let started = Instant::now();
-    let stream = running(&s, QueryOptions::new());
-    assert_eq!(end_of(stream).as_deref(), Some("KRISHIV_QUERY_TIMEOUT"));
+    // Not `running`: under load the 300 ms limit can pass before the first batch.
+    assert_eq!(
+        ended(&s, LONG, QueryOptions::new()).as_deref(),
+        Some("KRISHIV_QUERY_TIMEOUT")
+    );
     assert!(
         started.elapsed() < Duration::from_secs(20),
         "{:?}",
@@ -103,19 +121,30 @@ fn a_statement_deadline_tightens_the_session_limit_and_never_loosens_it() {
     s.conf()
         .set("krishiv.query.maxExecutionTime", "1h")
         .unwrap();
-    let stream = running(&s, QueryOptions::new().deadline(Duration::from_millis(200)));
-    assert_eq!(end_of(stream).as_deref(), Some("KRISHIV_QUERY_TIMEOUT"));
+    // Not `running`: on a loaded machine the 200 ms deadline can pass before the first batch,
+    // and the stream then ends at once with the timeout (CI flake on #1162, f6f3f692e).
+    assert_eq!(
+        ended(
+            &s,
+            LONG,
+            QueryOptions::new().deadline(Duration::from_millis(200))
+        )
+        .as_deref(),
+        Some("KRISHIV_QUERY_TIMEOUT")
+    );
     // A longer statement deadline does not lift a shorter session limit.
     s.conf()
         .set("krishiv.query.maxExecutionTime", "200ms")
         .unwrap();
-    let df = block_on(s.sql_with(
-        "SELECT id FROM range(0, 4000000001)",
-        QueryOptions::new().deadline(Duration::from_secs(3600)),
-    ))
-    .unwrap();
-    let stream = block_on(df.execute_stream()).unwrap();
-    assert_eq!(end_of(stream).as_deref(), Some("KRISHIV_QUERY_TIMEOUT"));
+    assert_eq!(
+        ended(
+            &s,
+            "SELECT id FROM range(0, 4000000001)",
+            QueryOptions::new().deadline(Duration::from_secs(3600))
+        )
+        .as_deref(),
+        Some("KRISHIV_QUERY_TIMEOUT")
+    );
 }
 
 #[test]
