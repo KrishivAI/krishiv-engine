@@ -2117,7 +2117,7 @@ class DataFrame:
         cells = _convert.table_cells(shown._arrow("show"), self._session_zone(), lambda: shown.schema)
         print(
             _convert.show_string(self.columns, cells, rows, truncate, vertical)
-        )  # the text ends in "\n": one empty line, as PySpark
+        )
 
     def _shown(self) -> DataFrame:
         """This frame with its interval columns as text, cast by the engine, which knows their fields."""
