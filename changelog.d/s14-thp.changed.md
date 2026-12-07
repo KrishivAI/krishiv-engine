@@ -1,0 +1,1 @@
+The `krishiv` binaries no longer use transparent huge pages by default: faulting them in could stall queries on the kernel's memory compaction (TPC-H SF10 q16 and q18 took 0.68-0.77x the time with them off on one machine). `--conf krishiv.memory.hugePages=true` or `MIMALLOC_ALLOW_THP=1` turns them back on (Linux with glibc).

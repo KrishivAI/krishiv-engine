@@ -11,9 +11,16 @@
 //! the resident set ran 2.5-3.3x above the live heap (TPC-H SF1) and
 //! processes were OOM-killed under a cgroup cap at the memory bound.
 //!
+//! **Huge pages are off by default, at every limit.** Faulting them in
+//! stalls on the kernel's direct compaction (TPC-H SF10, 12 GiB: q16 and q18
+//! took 0.68-0.77x the time with them off, q10 0.82-0.91x, q14 the same;
+//! user cycles equal, kernel cycles -68%). [`HUGE_PAGES_KEY`]`=true` or
+//! `MIMALLOC_ALLOW_THP=1` turns them back on. With them off mimalloc
+//! disables transparent huge pages for the whole process
+//! (`PR_SET_THP_DISABLE`), which child processes inherit.
+//!
 //! **What, only under a tight memory limit.** [`LIMITED_OPTIONS`]: purge
-//! after 10 ms (mimalloc 2's default), no huge pages, purge ranges from
-//! 64 KiB. They cost speed (TPC-H SF1, 12 threads, ABBA: the 10 ms purge
+//! after 10 ms (mimalloc 2's default), purge ranges from 64 KiB. They cost speed (TPC-H SF1, 12 threads, ABBA: the 10 ms purge
 //! delay 1.11x, no huge pages 1.05x, the 64 KiB minimum none; 1.16x
 //! together), and a tight limit needs both costly ones: at 200 MiB under a
 //! 490 MiB cgroup, a 250 ms delay with huge pages off, or a 10 ms delay
@@ -42,7 +49,8 @@
 //! configuration file or a runtime `SET` is still enforced by the memory
 //! pools and uses [`release`], but without these options. On other targets
 //! (musl, macOS) there is no constructor: set the `MIMALLOC_*` variables of
-//! [`LIMITED_OPTIONS`] in the environment instead. [`release`] is the
+//! [`LIMITED_OPTIONS`] and `MIMALLOC_ALLOW_THP=0` in the environment
+//! instead. [`release`] is the
 //! pressure release hook (`mi_collect(true)`).
 //!
 //! **glibc, at every other limit.** The C libraries the engine links
@@ -58,14 +66,36 @@ use std::ffi::{CStr, c_int, c_long};
 
 /// `(environment variable, mimalloc option number, value)` set under a
 /// memory limit. The numbers are mimalloc 3's `mi_option_e` positions
-/// (`mi_option_purge_delay` = 15, `mi_option_allow_thp` = 43,
+/// (`mi_option_purge_delay` = 15,
 /// `mi_option_minimal_purge_size` = 44, in KiB); a test pins them to the
 /// linked mimalloc.
-pub const LIMITED_OPTIONS: [(&CStr, c_int, c_long); 3] = [
+pub const LIMITED_OPTIONS: [(&CStr, c_int, c_long); 2] = [
     (c"MIMALLOC_PURGE_DELAY", 15, 10),
-    (c"MIMALLOC_ALLOW_THP", 43, 0),
     (c"MIMALLOC_MINIMAL_PURGE_SIZE", 44, 64),
 ];
+
+/// mimalloc's huge-page switch (`mi_option_allow_thp`): the environment
+/// variable and the option number.
+pub const THP_OPTION: (&CStr, c_int) = (c"MIMALLOC_ALLOW_THP", 43);
+
+/// The startup setting that turns transparent huge pages on for the
+/// `krishiv` binaries; read from the program arguments
+/// ([`huge_pages_in_args`]).
+pub const HUGE_PAGES_KEY: &str = "krishiv.memory.hugePages";
+
+/// What the program arguments say about [`HUGE_PAGES_KEY`] (`--conf
+/// krishiv.memory.hugePages=true`): `true` only for `true` in any case.
+/// With several, off wins. `None` without the key.
+pub fn huge_pages_in_args<'a>(args: impl IntoIterator<Item = &'a [u8]>) -> Option<bool> {
+    let key = HUGE_PAGES_KEY.as_bytes();
+    args.into_iter()
+        .filter_map(|a| {
+            let at = a.windows(key.len()).position(|w| w == key)?;
+            let value = a[at + key.len()..].strip_prefix(b"=")?;
+            Some(value.trim_ascii().eq_ignore_ascii_case(b"true"))
+        })
+        .reduce(|a, b| a && b)
+}
 
 /// `(environment variable, mallopt parameter, value)` set for glibc's
 /// malloc unless a limit below [`GENEROUS_MIN`] applies (the bounded path
@@ -212,7 +242,10 @@ mod container;
 mod init {
     use std::ffi::{CStr, c_char, c_int};
 
-    use super::{LIMIT_VAR, LIMITED_OPTIONS, is_generous, limit_in_args, parse_size};
+    use super::{
+        LIMIT_VAR, LIMITED_OPTIONS, THP_OPTION, huge_pages_in_args, is_generous, limit_in_args,
+        parse_size,
+    };
 
     unsafe extern "C" {
         fn getenv(name: *const c_char) -> *const c_char;
@@ -293,17 +326,19 @@ mod init {
         } else {
             usize::try_from(argc).unwrap_or(0)
         };
-        // SAFETY: glibc (and only glibc, hence the `cfg`) calls
-        // `.init_array` functions with the program's `argc`, `argv` and
-        // `envp`: `argv` holds `argc` pointers to NUL-terminated strings
-        // that live for the whole process.
-        let args = (0..count).filter_map(|i| unsafe {
-            let p = *argv.add(i);
-            (!p.is_null()).then(|| CStr::from_ptr(p).to_bytes())
-        });
+        let args = || {
+            // SAFETY: glibc (and only glibc, hence the `cfg`) calls
+            // `.init_array` functions with the program's `argc`, `argv` and
+            // `envp`: `argv` holds `argc` pointers to NUL-terminated strings
+            // that live for the whole process.
+            (0..count).filter_map(|i| unsafe {
+                let p = *argv.add(i);
+                (!p.is_null()).then(|| CStr::from_ptr(p).to_bytes())
+            })
+        };
         // A variable that is not a size counts as 0, as in `limit_in_args`.
         let from_var = with_var(LIMIT_VAR, |v| v.map(|v| parse_size(v).unwrap_or(0)));
-        let given = match (from_var, limit_in_args(args)) {
+        let given = match (from_var, limit_in_args(args())) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
@@ -324,14 +359,19 @@ mod init {
             }
             None => effective().is_some_and(super::container::default_is_generous),
         };
-        // The mapped blocks of `remap` follow mimalloc's huge-page switch:
-        // the user's `MIMALLOC_ALLOW_THP` when set, else the policy (on
-        // unless memory-bound).
-        let thp = with_var(c"MIMALLOC_ALLOW_THP", |v| v.and_then(super::thp_choice));
-        super::HUGE_MAPPINGS.store(
-            thp.unwrap_or(generous),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        // Huge pages, for mimalloc's memory and the mapped blocks of
+        // `remap` alike: the user's `MIMALLOC_ALLOW_THP` when set, else the
+        // `krishiv.memory.hugePages` argument, else off.
+        let (var, option) = THP_OPTION;
+        let user = with_var(var, |v| v.and_then(super::thp_choice));
+        let huge = user.or_else(|| huge_pages_in_args(args()));
+        let huge = huge.unwrap_or(false);
+        super::HUGE_MAPPINGS.store(huge, std::sync::atomic::Ordering::Relaxed);
+        if user.is_none() {
+            // SAFETY: only stores the value in mimalloc's option table;
+            // no other thread exists yet.
+            unsafe { libmimalloc_sys::mi_option_set(option, huge.into()) };
+        }
         if generous {
             return keep_freed_c_memory();
         }
@@ -373,10 +413,10 @@ mod init {
             std::fs::remove_dir_all(&dir).unwrap();
         }
 
-        /// Without arguments (a null `argv`) and without the variable, the
-        /// constructor sets nothing and does not read `argv`.
+        /// Without arguments (a null `argv`) and without the variables, the
+        /// constructor only turns huge pages off and does not read `argv`.
         #[test]
-        fn a_null_argv_sets_no_mimalloc_option() {
+        fn a_null_argv_only_turns_huge_pages_off() {
             // (The test process has no `KRISHIV_MEMORY_LIMIT`, as the other
             // tests that read mimalloc's defaults assume.) In a container
             // under about 5 GiB the constructor would set the options from
@@ -393,7 +433,7 @@ mod init {
                     libmimalloc_sys::mi_option_get(44),
                 )
             };
-            assert_eq!(got, (1000, 1, 0));
+            assert_eq!(got, (1000, 0, 0));
             assert!(
                 !super::super::bounded(),
                 "no limit: the memory-bound policy is off"
@@ -418,13 +458,13 @@ pub fn bounded() -> bool {
 }
 
 /// Set by the constructor: whether `remap`'s mapped blocks are offered huge
-/// pages. On (the default where no constructor runs) unless the process runs
-/// memory-bound; a `MIMALLOC_ALLOW_THP` the user set decides instead, as it
-/// does for mimalloc's own memory.
-static HUGE_MAPPINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// pages. Off, also where no constructor runs, unless `MIMALLOC_ALLOW_THP`
+/// or [`HUGE_PAGES_KEY`] turns them on.
+static HUGE_MAPPINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether blocks the global allocator maps itself (`remap`) are offered huge
-/// pages: `MIMALLOC_ALLOW_THP` when the user set it, else `!bounded()`.
+/// pages: `MIMALLOC_ALLOW_THP` when the user set it, else
+/// [`HUGE_PAGES_KEY`], else not.
 pub fn huge_mappings() -> bool {
     HUGE_MAPPINGS.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -553,7 +593,7 @@ mod tests {
         let want = if container_is_tight() {
             (10, 0, 64)
         } else {
-            (1000, 1, 0)
+            (1000, 0, 0)
         };
         assert_eq!(read(), want);
         // SAFETY: plain getter.
@@ -699,7 +739,8 @@ mod tests {
         };
         c.args(["tests::child_reports_options", "--exact", "--nocapture"])
             .env("KRISHIV_ALLOC_CHILD", "1")
-            .env_remove("KRISHIV_MEMORY_LIMIT");
+            .env_remove("KRISHIV_MEMORY_LIMIT")
+            .env_remove(THP_OPTION.0.to_str().unwrap());
         for (k, ..) in LIMITED_OPTIONS {
             c.env_remove(k.to_str().unwrap());
         }
@@ -725,14 +766,11 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn a_limit_at_start_applies_the_options() {
-        // Without a limit the child has this (unlimited) process's huge-page
-        // state: 1, or 0 on a kernel without transparent huge pages. With a
-        // limit it is 0 either way.
-        let unlimited = format!("(1000, 1, 0) THP {}", thp_enabled());
+        // Huge pages are off for the process with or without a limit.
         let none = if container_is_tight() {
-            "(10, 0, 64) THP 0".to_owned()
+            "(10, 0, 64) THP 0"
         } else {
-            unlimited
+            "(1000, 0, 0) THP 0"
         };
         assert_eq!(child(None, &[]), none);
         assert_eq!(
@@ -764,12 +802,12 @@ mod tests {
         );
     }
 
-    /// The mapped blocks' huge pages follow a `MIMALLOC_ALLOW_THP` the user
-    /// set, under a tight limit and a generous one alike (review of #1110);
-    /// without it, they are on unless memory-bound.
+    /// Huge pages are off unless `MIMALLOC_ALLOW_THP` or the
+    /// `krishiv.memory.hugePages` argument turns them on, under a tight limit
+    /// and a generous one alike; the variable wins over the argument.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
-    fn mapped_huge_pages_follow_the_users_thp_switch() {
+    fn huge_pages_are_off_unless_turned_on() {
         let hugemap = |arg: Option<&str>, env: &[(&str, &str)]| report(arg, env, "HUGEMAP ");
         let tight = Some("krishiv.memory.limit=1g");
         // Scenario A: huge pages off, no limit or a generous one.
@@ -784,11 +822,38 @@ mod tests {
         // Scenario B: huge pages on under a tight limit.
         assert_eq!(hugemap(tight, &[("MIMALLOC_ALLOW_THP", "1")]), "true");
         assert_eq!(hugemap(tight, &[("MIMALLOC_ALLOW_THP", "Yes")]), "true");
-        // Not set, or a value mimalloc ignores: the policy decides.
+        // Not set, or a value mimalloc ignores: off.
         assert_eq!(hugemap(tight, &[]), "false");
         assert_eq!(hugemap(tight, &[("MIMALLOC_ALLOW_THP", "maybe")]), "false");
-        let generous = given_keeps_defaults(24 << 30).to_string();
-        assert_eq!(hugemap(Some("krishiv.memory.limit=24g"), &[]), generous);
+        assert_eq!(hugemap(None, &[]), "false");
+        assert_eq!(hugemap(Some("krishiv.memory.limit=24g"), &[]), "false");
+        // The startup setting: the option and the mapped blocks follow it.
+        let key = Some("krishiv.memory.hugePages=true");
+        assert_eq!(hugemap(key, &[]), "true");
+        assert!(child(key, &[]).contains(", 1, "));
+        assert_eq!(hugemap(key, &[("MIMALLOC_ALLOW_THP", "0")]), "false");
+        assert_eq!(hugemap(key, &[("MIMALLOC_ALLOW_THP", "maybe")]), "true");
+    }
+
+    #[test]
+    fn the_huge_pages_key_is_read_from_the_arguments() {
+        let huge = |a: &[&str]| huge_pages_in_args(a.iter().map(|s| s.as_bytes()));
+        assert_eq!(huge(&["krishiv", "sql"]), None);
+        assert_eq!(
+            huge(&["--conf", "krishiv.memory.hugePages=true"]),
+            Some(true)
+        );
+        assert_eq!(huge(&["--conf=krishiv.memory.hugePages=TRUE"]), Some(true));
+        assert_eq!(huge(&["krishiv.memory.hugePages=false"]), Some(false));
+        assert_eq!(huge(&["krishiv.memory.hugePages=1"]), Some(false));
+        assert_eq!(huge(&["krishiv.memory.hugePagesX=true"]), None);
+        assert_eq!(
+            huge(&[
+                "krishiv.memory.hugePages=false",
+                "krishiv.memory.hugePages=true"
+            ]),
+            Some(false)
+        );
     }
 
     #[test]
@@ -805,12 +870,12 @@ mod tests {
         }
     }
 
-    /// A generous limit leaves mimalloc's defaults, huge pages included,
-    /// whatever the machine's memory.
+    /// A generous limit leaves mimalloc's purge defaults, whatever the
+    /// machine's memory.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn a_generous_limit_leaves_the_defaults() {
-        let unlimited = format!("(1000, 1, 0) THP {}", thp_enabled());
+        let unlimited = "(1000, 0, 0) THP 0".to_owned();
         let limited = "(10, 0, 64) THP 0".to_owned();
         // A generous limit above this container's memory gets the default
         // share instead, which decides (it is not generous under 5 GiB).
@@ -908,7 +973,7 @@ mod tests {
         assert_eq!(over, limited);
         if !container_is_tight() {
             let big = report_in(Some("64G"), None, &[], "OPTIONS ");
-            assert!(big.starts_with("(1000, 1, 0)"), "{big}");
+            assert!(big.starts_with("(1000, 0, 0)"), "{big}");
             // A generous given limit that fits keeps the defaults.
             let fits = report_in(
                 Some("64G"),
@@ -916,7 +981,7 @@ mod tests {
                 &[],
                 "OPTIONS ",
             );
-            assert!(fits.starts_with("(1000, 1, 0)"), "{fits}");
+            assert!(fits.starts_with("(1000, 0, 0)"), "{fits}");
         }
     }
 }

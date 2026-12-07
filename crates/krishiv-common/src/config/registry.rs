@@ -168,6 +168,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SHUFFLE_PARTITIONS_HINT,
     &NETWORK_TIMEOUT,
     &MEMORY_LIMIT,
+    &MEMORY_HUGE_PAGES,
     &MEMORY_RESERVATION_QUANTUM,
     &MEMORY_SPILL_WAIT_TIMEOUT,
     &MEMORY_ABORT_RELEASE_TIMEOUT,
@@ -577,6 +578,23 @@ pub static NETWORK_TIMEOUT: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
     spark_alias: Some("spark.network.timeout"),
+};
+
+/// `krishiv.memory.hugePages`: transparent huge pages for the binaries.
+pub static MEMORY_HUGE_PAGES: ConfigEntry = ConfigEntry {
+    key: "krishiv.memory.hugePages",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether the `krishiv` binaries use transparent huge pages for their memory. Off by \
+          default: faulting them in can stall on the kernel's memory compaction. The allocator \
+          reads it from the program arguments (`--conf krishiv.memory.hugePages=true`) before \
+          the process first allocates, so a configuration file or a runtime `SET` has no \
+          effect; a `MIMALLOC_ALLOW_THP` environment variable wins over it. Linux with glibc \
+          only. Embedded libraries (Python, Node.js, Rust) leave the host's setting alone.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.2",
+    spark_alias: None,
 };
 
 /// Process-wide memory limit for query execution.

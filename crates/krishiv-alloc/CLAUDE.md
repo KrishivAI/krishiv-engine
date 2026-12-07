@@ -10,7 +10,8 @@ arena is reserved, and it provides the pressure release hook (`mi_collect`) for 
 ## Key files
 Paths are relative to this crate.
 - `src/lib.rs` the allocator policy (about 600 lines, with its tests):
-- `LIMITED_OPTIONS` the three `MIMALLOC_*` options (purge delay, THP off, minimal purge size) and their mimalloc option numbers
+- `LIMITED_OPTIONS` the two `MIMALLOC_*` options of a tight limit (purge delay, minimal purge size) and their mimalloc option numbers
+- `THP_OPTION`, `HUGE_PAGES_KEY`, `huge_pages_in_args` huge pages are off at every limit unless `MIMALLOC_ALLOW_THP` or `--conf krishiv.memory.hugePages=true` turns them on
 - `GLIBC_OPTIONS` glibc malloc's mmap and trim thresholds (4 MiB, 64 MiB), set by `init` with no limit or a generous one, unless the environment sets glibc's malloc: the C libraries (zstd's per-column-chunk decompression contexts) allocate with glibc, whose defaults mapped and trimmed those blocks per chunk
 - `limit_in_args` detects `--memory-limit` or `krishiv.memory.limit=` in program arguments
 - `LIMIT_VAR` the `KRISHIV_MEMORY_LIMIT` environment variable
@@ -19,7 +20,7 @@ Paths are relative to this crate.
 - `release` the pressure release hook (`mi_collect(true)`)
 - `install` links the constructor and returns `release` for `krishiv_memory::set_release_hook`
 - `src/heap.rs` (feature `heap-stats`) `Counting<A>`, a global-allocator wrapper that counts live and peak heap bytes for memory measurements; `tests/heap_stats.rs` covers it
-- `src/remap.rs` (Linux) `Remap<A, const T>`, the binaries' global allocator on Linux glibc only (musl has no constructor, so `bounded()` and the THP policy are unknown there; musl binaries keep plain mimalloc, which honours `MIMALLOC_ALLOW_THP=0`) (`Binary<A>` = `Remap<A, THRESHOLD>`, 8 MiB): blocks of at least T bytes and alignment at most a page are their own anonymous mappings, grown by `mremap(MAYMOVE)` with no copy; others go to `A` (mimalloc). Huge pages are offered from 2 MiB when `huge_mappings()`: the user's `MIMALLOC_ALLOW_THP` when set (parsed by `thp_choice` as mimalloc reads it), else unless `bounded()` (perf gate L5 C3, `design/perf-c3-remap-realloc.md` in krishiv-internal)
+- `src/remap.rs` (Linux) `Remap<A, const T>`, the binaries' global allocator on Linux glibc only (musl has no constructor, so `bounded()` and the THP policy are unknown there; musl binaries keep plain mimalloc, which reads `MIMALLOC_ALLOW_THP` itself and leaves huge pages on unless it is `0`) (`Binary<A>` = `Remap<A, THRESHOLD>`, 8 MiB): blocks of at least T bytes and alignment at most a page are their own anonymous mappings, grown by `mremap(MAYMOVE)` with no copy; others go to `A` (mimalloc). Huge pages are offered from 2 MiB when `huge_mappings()`: the user's `MIMALLOC_ALLOW_THP` when set (parsed by `thp_choice` as mimalloc reads it), else `krishiv.memory.hugePages`, else not (perf gate L5 C3, `design/perf-c3-remap-realloc.md` in krishiv-internal)
 - `cpu_check` (x86-64 glibc, `.preinit_array`) runs `krishiv_common::cpu::check_cpuid_or_exit` before `init`, which is compiled for the build's CPU level
 - `Cargo.toml` depends on `libmimalloc-sys` (`extended`) and `krishiv-common`, and on Linux glibc on `rustix` (the constructor's file reads)
 
@@ -43,5 +44,5 @@ across T and alignments up to 16 pages, contents checked after every resize); ru
 - With no limit or a generous one the constructor sets `GLIBC_OPTIONS` (glibc's mmap and trim thresholds) unless the user set the `MALLOC_*_` variable or a `glibc.malloc.` tunable; a tight limit keeps glibc's defaults. The test reads `mallinfo2` (glibc 2.33 and later; tests only).
 - A limit from a configuration file or a runtime `SET` is enforced by the memory pools and uses `release`, without the options.
 - `remap`: whether a block is mapped depends only on its (size, align), which `GlobalAlloc` passes back at `dealloc`/`realloc`, so T is a `const` for the whole process; never make it a runtime setting.
-- A `MIMALLOC_*` variable the user set wins over the policy for `remap`'s mapped blocks too: `init` stores `HUGE_MAPPINGS` from `MIMALLOC_ALLOW_THP` (else `!bounded`) in both the generous and the tight branch.
+- A `MIMALLOC_*` variable the user set wins over the policy for `remap`'s mapped blocks too: `init` stores `HUGE_MAPPINGS` from `MIMALLOC_ALLOW_THP`, else `krishiv.memory.hugePages`, else false, before the limit decides anything. With huge pages off mimalloc calls `PR_SET_THP_DISABLE`, which child processes inherit (so child-process tests cannot observe it turned back on).
 - Its `unsafe` blocks (the constructor, the mimalloc calls) each carry a `// SAFETY:` comment.
