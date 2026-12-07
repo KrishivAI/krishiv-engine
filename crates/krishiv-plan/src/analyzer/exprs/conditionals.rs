@@ -233,7 +233,7 @@ impl Resolver<'_> {
             // cast, `a` keeps its type.
             Conditional::NullIf => {
                 let other =
-                    self.nullif_other(&call_kids[0], &call_kids[1], &shown, kids, f, origin)?;
+                    self.nullif_other(&call_kids[0], &call_kids[1], kids, "nullif", origin)?;
                 resolved(
                     entry.id.clone(),
                     vec![Arc::clone(&call_kids[0].expr), other],
@@ -252,7 +252,7 @@ impl Resolver<'_> {
                     lateral: Vec::new(),
                     shown: None,
                 };
-                let other = self.nullif_other(&call_kids[0], &zero, &shown, kids, f, origin)?;
+                let other = self.nullif_other(&call_kids[0], &zero, kids, "nullifzero", origin)?;
                 resolved(
                     entry.id.clone(),
                     vec![Arc::clone(&call_kids[0].expr), other],
@@ -427,14 +427,14 @@ impl Resolver<'_> {
     /// legacy mode `=` leaves two shapes to P2-T071d (a string against
     /// another type, a boolean against a number); there Spark casts the
     /// string to the other side's type and the number to `BOOLEAN`, which
-    /// this mirrors so `nullif` keeps Spark's rows.
+    /// this mirrors so `nullif` keeps Spark's rows. A type mismatch is the
+    /// comparison's ([`nullif_comparison`]).
     pub(super) fn nullif_other(
         &mut self,
         a: &Bound,
         b: &Bound,
-        shown: &Arc<Expr>,
         kids: &[Bound],
-        f: &FunctionCall,
+        name: &str,
         origin: Origin,
     ) -> Result<Arc<Expr>, AnalysisError> {
         let args = [arg_of(a), arg_of(b)];
@@ -455,8 +455,35 @@ impl Resolver<'_> {
                 if !ansi && let Some(to) = legacy_nullif_cast(a, b) {
                     return Ok(self.implicit_cast(b, to).expr);
                 }
-                Err(self.mismatch(m, shown, kids, &f.name, origin))
+                let eq = nullif_comparison(name, kids, origin).unwrap_or_else(|| {
+                    Arc::new(
+                        Expr::function("==", vec![(*a.shown()).clone(), (*b.shown()).clone()])
+                            .with_origin(origin),
+                    )
+                });
+                Err(self.mismatch(m, &eq, kids, "==", origin))
             }
         }
     }
+}
+
+/// The comparison Spark type-checks for `nullif(a, b)` or `nullifzero(a)`,
+/// as its errors show it: `NullIf` is `With(a, if(ref = b, NULL, ref))`, so
+/// `(commonexpressionref() = b)`; `NullIfZero` is `if(a = 0, NULL, a)`, so
+/// `(a = 0)`. `None` for any other function.
+pub(super) fn nullif_comparison(name: &str, kids: &[Bound], origin: Origin) -> Option<Arc<Expr>> {
+    let (left, right) = match name {
+        "nullif" => (
+            Expr::function("commonexpressionref", Vec::new()),
+            (*kids.get(1)?.shown()).clone(),
+        ),
+        "nullifzero" => (
+            (*kids.first()?.shown()).clone(),
+            Expr::new(ExprNode::Literal(Literal::Integer(0))),
+        ),
+        _ => return None,
+    };
+    Some(Arc::new(
+        Expr::function("==", vec![left, right]).with_origin(origin),
+    ))
 }

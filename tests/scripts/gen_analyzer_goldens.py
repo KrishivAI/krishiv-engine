@@ -517,6 +517,20 @@ ANALYZER_FIXES = [
         ("SELECT CAST(a AS FLOAT) div CAST(a AS FLOAT) FROM t", {}),
         ("SELECT b div 2 FROM t", NO_ANSI_CONF),
         ("SELECT b div b FROM t", NO_ANSI_CONF),
+        # A map does not order: the comparison is named by Spark's symbol (`=` for `=`, `==` and
+        # `!=`), and `nullif` shows its rewrite with the first argument as a common expression.
+        ("SELECT map('a', 1) = map('A', 1)", {}),
+        ("SELECT map('a', 1) == map('A', 1)", {}),
+        ("SELECT map('a', 1) <=> map('A', 1)", {}),
+        ("SELECT map('a', 1) < map('A', 1)", {}),
+        ("SELECT map('a', 1) != map('A', 1)", {}),
+        ("SELECT map('a', 1) <> map('A', 1)", {}),
+        ("SELECT nullif(map('a', 1), map(1, 1))", {}),
+        ("SELECT nullif(map('a', 1), map('a', 1))", {}),
+        ("SELECT nullif(array(1), map(1, 1))", {}),
+        ("SELECT nullif(1, array(1))", {}),
+        ("SELECT nullifzero(map('a', 1))", {}),
+        ("SELECT nullifzero(array(1))", {}),
     ]
 ]
 

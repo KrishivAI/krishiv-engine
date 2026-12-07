@@ -49,22 +49,6 @@
       "reason": "SELECT typeof(CAST(NULL AS INT) = CAST(NULL AS BOOLEAN)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"INT\\\"\", \"right\": \"\\\"BOOLEAN\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS INT) = CAST(NULL AS BOOLEAN))\\\"\"} where Spark resolves to boolean"
     },
     {
-      "id": "eq/MAP<STRING,INT>/MAP<STRING,INT>/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS MAP<STRING,INT>) = CAST(NULL AS MAP<STRING,INT>)) | DATATYPE_MISMATCH.INVALID_ORDERING_TYPE {\"dataType\": \"\\\"MAP<STRING, INT>\\\"\", \"functionName\": \"`==`\", \"sqlExpr\": \"\\\"(NULL = NULL)\\\"\"} where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE {\"dataType\": \"\\\"MAP<STRING, INT>\\\"\", \"functionName\": \"`=`\", \"sqlExpr\": \"\\\"(NULL = NULL)\\\"\"}"
-    },
-    {
-      "id": "eq/MAP<STRING,INT>/MAP<STRING,INT>/ansi_on",
-      "reason": "SELECT typeof(CAST(NULL AS MAP<STRING,INT>) = CAST(NULL AS MAP<STRING,INT>)) | DATATYPE_MISMATCH.INVALID_ORDERING_TYPE {\"dataType\": \"\\\"MAP<STRING, INT>\\\"\", \"functionName\": \"`==`\", \"sqlExpr\": \"\\\"(NULL = NULL)\\\"\"} where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE {\"dataType\": \"\\\"MAP<STRING, INT>\\\"\", \"functionName\": \"`=`\", \"sqlExpr\": \"\\\"(NULL = NULL)\\\"\"}"
-    },
-    {
-      "id": "eq/MAP<STRING,INT>/VOID/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS MAP<STRING,INT>) = CAST(NULL AS VOID)) | DATATYPE_MISMATCH.INVALID_ORDERING_TYPE {\"dataType\": \"\\\"MAP<STRING, INT>\\\"\", \"functionName\": \"`==`\", \"sqlExpr\": \"\\\"(NULL = CAST(NULL AS VOID))\\\"\"} where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE {\"dataType\": \"\\\"MAP<STRING, INT>\\\"\", \"functionName\": \"`=`\", \"sqlExpr\": \"\\\"(NULL = CAST(NULL AS VOID))\\\"\"}"
-    },
-    {
-      "id": "eq/MAP<STRING,INT>/VOID/ansi_on",
-      "reason": "SELECT typeof(CAST(NULL AS MAP<STRING,INT>) = CAST(NULL AS VOID)) | DATATYPE_MISMATCH.INVALID_ORDERING_TYPE {\"dataType\": \"\\\"MAP<STRING, INT>\\\"\", \"functionName\": \"`==`\", \"sqlExpr\": \"\\\"(NULL = CAST(NULL AS VOID))\\\"\"} where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE {\"dataType\": \"\\\"MAP<STRING, INT>\\\"\", \"functionName\": \"`=`\", \"sqlExpr\": \"\\\"(NULL = CAST(NULL AS VOID))\\\"\"}"
-    },
-    {
       "id": "eq/SMALLINT/BOOLEAN/ansi_off",
       "reason": "SELECT typeof(CAST(NULL AS SMALLINT) = CAST(NULL AS BOOLEAN)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"SMALLINT\\\"\", \"right\": \"\\\"BOOLEAN\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS SMALLINT) = CAST(NULL AS BOOLEAN))\\\"\"} where Spark resolves to boolean"
     },
