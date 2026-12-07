@@ -60,6 +60,13 @@ impl Request {
 pub(crate) struct Response {
     pub(crate) status: u16,
     /// `Retry-After` in delta-seconds (an HTTP date is ignored).
+    #[cfg_attr(
+        not(feature = "iceberg-rest"),
+        expect(
+            dead_code,
+            reason = "read by Iceberg REST commits; Unity's commits (UC-7) read it next"
+        )
+    )]
     pub(crate) retry_after: Option<Duration>,
     pub(crate) body: Vec<u8>,
 }
@@ -72,6 +79,13 @@ pub(crate) struct SendFailure {
     /// request that could not be built, a connection that was never made, a deadline passed
     /// before sending. Everything else (a timeout, a reset, an answer refused while read) may
     /// have been delivered.
+    #[cfg_attr(
+        not(feature = "iceberg-rest"),
+        expect(
+            dead_code,
+            reason = "read by Iceberg REST commits; Unity's commits (UC-7) read it next"
+        )
+    )]
     pub(crate) sent: bool,
 }
 
@@ -101,8 +115,9 @@ pub(crate) struct Transport {
 const REPLY_GRACE: Duration = Duration::from_millis(500);
 
 impl Transport {
-    /// Starts the client thread; requests go out on `connector`'s catalog client.
+    /// Starts the client thread, named `thread`; requests go out on `connector`'s catalog client.
     pub(crate) fn start(
+        thread: &str,
         connector: &PolicyConnector,
         allow_http: bool,
         timeout: Duration,
@@ -124,7 +139,7 @@ impl Transport {
         let (jobs, mut rx) = tokio::sync::mpsc::unbounded_channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), HttpError>>(1);
         thread::Builder::new()
-            .name("krishiv-iceberg-rest".to_owned())
+            .name(thread.to_owned())
             .spawn(move || {
                 let runtime = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()

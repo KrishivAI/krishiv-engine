@@ -281,6 +281,7 @@ impl RestClient {
         config.validate()?;
         let start = || -> Result<(Transport, Tokens), RestError> {
             let http = Transport::start(
+                "krishiv-iceberg-rest",
                 &config.connector(),
                 config.allow_http,
                 config.limits.request_timeout,

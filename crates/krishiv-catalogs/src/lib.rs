@@ -13,7 +13,7 @@ pub mod declared;
 pub mod glue;
 #[cfg(feature = "hive")]
 pub mod hive;
-#[cfg(feature = "iceberg-rest")]
+#[cfg(any(feature = "iceberg-rest", feature = "unity"))]
 mod http;
 #[cfg(test)]
 #[cfg(any(feature = "iceberg-rest", feature = "unity", feature = "glue"))]

@@ -20,7 +20,8 @@ use url::Url;
 
 use super::config::{UnityConfig, UnityLimits, is_name};
 use super::error::{UnityError, UnityLimit, quoted};
-use super::transport::{Request, Response, Transport};
+use crate::http::body::{json_depth_within, parse_limited};
+use crate::http::transport::{Request, Response, Transport};
 
 /// The API root under the server's URI.
 const API: [&str; 3] = ["api", "2.1", "unity-catalog"];
@@ -71,34 +72,6 @@ pub struct UnityClient {
     transport: Transport,
 }
 
-/// Whether a JSON text nests objects and arrays no deeper than `max_depth`. Strings (with their escapes) are skipped.
-pub(crate) fn json_depth_within(bytes: &[u8], max_depth: usize) -> bool {
-    let (mut depth, mut in_string, mut escaped) = (0_usize, false, false);
-    for &b in bytes {
-        if in_string {
-            match (escaped, b) {
-                (true, _) => escaped = false,
-                (false, b'\\') => escaped = true,
-                (false, b'"') => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' | b'[' => {
-                depth += 1;
-                if depth > max_depth {
-                    return false;
-                }
-            }
-            b'}' | b']' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    true
-}
-
 fn protocol(what: &str) -> UnityError {
     UnityError::Protocol(what.to_owned())
 }
@@ -113,12 +86,15 @@ impl UnityClient {
         let name = name.into();
         config.validate()?;
         let transport = Transport::start(
+            "krishiv-unity",
             &config.connector(),
             config.allow_http,
             config.limits.request_timeout,
             config.limits.max_response_bytes,
         )
-        .map_err(|e| e.into_error(&name, &quoted(&config.catalog), &config.limits))?;
+        .map_err(|e| {
+            UnityError::from(e).into_error(&name, &quoted(&config.catalog), &config.limits)
+        })?;
         Ok(Self {
             name,
             config,
@@ -154,17 +130,13 @@ impl UnityClient {
     /// One GET, its body parsed as JSON when the status is 200; any other status is the `Err` it deserves, with
     /// the body's `error_code` kept for the caller's 404 rule.
     fn get_json(&self, url: Url, deadline: Instant) -> Result<Value, UnityError> {
-        let Response { status, body } = self.transport.call(
-            Request {
-                url,
-                bearer: self
-                    .config
-                    .token
-                    .as_ref()
-                    .map(|t| SecretString::new(t.expose_secret())),
-            },
-            deadline,
-        )?;
+        let mut request = Request::get(url);
+        request.bearer = self
+            .config
+            .token
+            .as_ref()
+            .map(|t| SecretString::new(t.expose_secret()));
+        let Response { status, body, .. } = self.transport.call(request, deadline)?;
         let limits = &self.config.limits;
         if status != 200 {
             // An error body is small and best-effort; a body nested too deeply is simply not read.
@@ -186,10 +158,7 @@ impl UnityClient {
                 message: text("message"),
             });
         }
-        if !json_depth_within(&body, limits.max_depth) {
-            return Err(UnityError::Limit(UnityLimit::Depth));
-        }
-        serde_json::from_slice(&body).map_err(|e| UnityError::Protocol(format!("not JSON: {e}")))
+        Ok(parse_limited(&body, limits.max_depth)?)
     }
 
     /// A listing: `key` names the array in each page; every entry's `name` is returned.
@@ -390,13 +359,6 @@ fn parse_table(v: &Value, max_columns: usize) -> Result<UcTable, UnityError> {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
-
-    #[test]
-    fn depth_counts_brackets_outside_strings_only() {
-        assert!(json_depth_within(br#"{"a":[1,{"b":2}]}"#, 3));
-        assert!(!json_depth_within(br#"{"a":[1,{"b":2}]}"#, 2));
-        assert!(json_depth_within(br#"{"a":"[[[[\"[["}"#, 1));
-    }
 
     #[test]
     fn only_the_exact_table_and_schema_codes_are_absence() {

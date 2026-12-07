@@ -39,8 +39,8 @@ session = [
     "tokio/rt",
 ]
 # The Unity Catalog read-only client (async reqwest over rustls on a thread of its own, every request on krishiv-store's
-# egress policy client). Off by default; shares no code with
-# `iceberg-rest`, so either feature builds without the other.
+# egress policy client). Off by default; shares the crate's `http` client with
+# `iceberg-rest`, and either feature builds without the other.
 unity = [
     "dep:reqwest",
     "dep:serde_json",

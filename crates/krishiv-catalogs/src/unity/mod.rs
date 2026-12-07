@@ -4,8 +4,8 @@
 //!
 //! [`config`] the declaration (server URI, one UC catalog, static bearer token, limits), [`client`] the four read calls,
 //! [`error`] the failures and their Krishiv errors, [`catalog`] `UnityCatalog`, a read-only `Catalog` (no write half:
-//! writes and DDL are refused by the capability check with `UNSUPPORTED_FEATURE.CATALOG_OPERATION`). `transport` is
-//! internal and shares no code with the Iceberg REST client, so either feature builds without the other.
+//! writes and DDL are refused by the capability check with `UNSUPPORTED_FEATURE.CATALOG_OPERATION`). Requests go
+//! through the crate's shared `http` client (design `0.4-unity.md` §3.1), so either feature still builds without the other.
 //!
 //! Iceberg tables of UC are not read here: UC serves them through its own Iceberg REST endpoint
 //! (`/api/2.1/unity-catalog/iceberg`), which this client does not build; they are
@@ -20,7 +20,6 @@ pub mod error;
 mod fixture_tests;
 #[cfg(test)]
 mod tests;
-mod transport;
 
 pub use catalog::{UnityCatalog, UnityFormat, UnityTable};
 pub use client::UnityClient;
