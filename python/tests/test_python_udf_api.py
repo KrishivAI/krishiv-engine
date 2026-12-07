@@ -333,7 +333,7 @@ def test_arrow_udf_gets_sparks_string_type_not_a_view(spark: SparkSession) -> No
 
 def test_arrow_udf_returning_no_pyarrow_array_is_refused(spark: SparkSession) -> None:
     # Krishiv imports pyarrow's own arrays only (design "Trusted producer").
-    f = F.arrow_udf(lambda a: a.to_pylist(), "bigint")
+    f = F.arrow_udf(lambda a: set(a.to_pylist()), "bigint")
     with pytest.raises(PySparkException, match="UDF_RETURN_TYPE") as caught:
         spark.range(3).select(f("id")).collect()
     assert caught.value.getCondition() == "PYTHON_EXCEPTION"

@@ -176,15 +176,11 @@ def test_isnan_matches_sql(spark: SparkSession) -> None:
 # getItem / getField / withField / dropFields ------------------------------------
 
 
-def test_nested_access_is_unsupported(df: DataFrame) -> None:
-    for build in (
-        lambda: F.col("l").getItem(0),
-        lambda: df.name["key"],
-    ):
-        with pytest.raises(errors.UnsupportedOperationException) as bad:
-            build()
-        assert bad.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
-    with pytest.warns(FutureWarning), pytest.raises(errors.UnsupportedOperationException):
+def test_nested_access_builds(df: DataFrame) -> None:
+    # `getItem` and `col[key]` build the subscript; an array or map is needed to run it.
+    F.col("l").getItem(0)
+    df.name["key"]
+    with pytest.warns(FutureWarning):
         F.col("l").getItem(F.col("k"))
     with pytest.raises(AttributeError):
         _ = df.name.__dunder__
