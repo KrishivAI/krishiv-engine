@@ -50,6 +50,7 @@ mod page_stage;
 mod row_filter;
 mod thrift_guard;
 mod variant;
+pub(crate) mod variant_read;
 mod write;
 
 use std::sync::Arc;

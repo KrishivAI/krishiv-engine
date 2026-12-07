@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests of [`super::decode`]: every request field equals `variant_get`
+//! over the whole value, for random values and shredding layouts.
+
+use std::sync::Arc;
+
+use arrow_array::{
+    Array, ArrayRef, BinaryArray, BooleanArray, Int64Array, ListArray, StringArray, StructArray,
+};
+use arrow_buffer::{NullBuffer, OffsetBuffer};
+use arrow_schema::{Field, Fields};
+use krishiv_kernels::datetime::resolve_zone;
+use krishiv_kernels::variant::{cast_values, extract, parse_path, to_json};
+use krishiv_types::DataType as SparkType;
+use krishiv_types::variant::{VariantBuilder, VariantRef};
+use proptest::prelude::*;
+use serde_json::{Map, Value as Json};
+
+use super::{absent, decode};
+use crate::ColumnPath;
+use crate::error::FormatError;
+use crate::request::{VariantField, VariantFieldKind, VariantRequest};
+
+/// A shredding layout (`typed_value` schema) of a test column.
+#[derive(Debug, Clone)]
+enum Shape {
+    Unshredded,
+    Int,
+    Str,
+    Obj(Vec<(String, Shape)>),
+    Arr(Box<Shape>),
+}
+
+/// A shredded node before its residuals are encoded: `value` names a slot.
+struct Pending {
+    value: Vec<Option<usize>>,
+    typed: Option<Typed>,
+}
+
+enum Typed {
+    Int(Vec<Option<i64>>),
+    Str(Vec<Option<String>>),
+    Obj(Vec<bool>, Vec<(String, Pending)>),
+    Arr(Vec<i32>, Vec<bool>, Box<Pending>),
+}
+
+/// Residuals: `(row, value)`; encoded per row with one shared dictionary.
+type Slots = Vec<(usize, Json)>;
+
+fn slot(slots: &mut Slots, row: usize, v: &Json) -> Option<usize> {
+    slots.push((row, v.clone()));
+    Some(slots.len() - 1)
+}
+
+/// Shreds `vals` (`(row, value)`; `None` is a missing value) by `shape`, as
+/// the specification's `shred_variant` does.
+fn shred(vals: &[(usize, Option<&Json>)], shape: &Shape, slots: &mut Slots) -> Pending {
+    let mut value = Vec::with_capacity(vals.len());
+    let typed = match shape {
+        Shape::Unshredded => {
+            for (r, v) in vals {
+                value.push(v.and_then(|v| slot(slots, *r, v)));
+            }
+            None
+        }
+        Shape::Int | Shape::Str => {
+            let mut ints = vec![];
+            let mut strs = vec![];
+            for (r, v) in vals {
+                let (int, s) = match v {
+                    Some(Json::Number(n)) if matches!(shape, Shape::Int) && n.is_i64() => {
+                        (n.as_i64(), None)
+                    }
+                    Some(Json::String(s)) if matches!(shape, Shape::Str) => (None, Some(s.clone())),
+                    _ => (None, None),
+                };
+                let shredded = int.is_some() || s.is_some();
+                value.push(match v {
+                    Some(v) if !shredded => slot(slots, *r, v),
+                    _ => None,
+                });
+                ints.push(int);
+                strs.push(s);
+            }
+            Some(match shape {
+                Shape::Int => Typed::Int(ints),
+                _ => Typed::Str(strs),
+            })
+        }
+        Shape::Obj(fields) => {
+            let mut valid = vec![];
+            for (r, v) in vals {
+                match v {
+                    Some(Json::Object(o)) => {
+                        let rest: Map<String, Json> = o
+                            .iter()
+                            .filter(|(k, _)| !fields.iter().any(|(f, _)| f == *k))
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect();
+                        valid.push(true);
+                        value.push(if rest.is_empty() {
+                            None
+                        } else {
+                            slot(slots, *r, &Json::Object(rest))
+                        });
+                    }
+                    Some(v) => {
+                        valid.push(false);
+                        value.push(slot(slots, *r, v));
+                    }
+                    None => {
+                        valid.push(false);
+                        value.push(None);
+                    }
+                }
+            }
+            let children = fields
+                .iter()
+                .map(|(name, s)| {
+                    let child: Vec<_> = vals
+                        .iter()
+                        .map(|(r, v)| (*r, v.and_then(|v| v.as_object()).and_then(|o| o.get(name))))
+                        .collect();
+                    (name.clone(), shred(&child, s, slots))
+                })
+                .collect();
+            Some(Typed::Obj(valid, children))
+        }
+        Shape::Arr(element) => {
+            let mut valid = vec![];
+            let mut offsets = vec![0];
+            let mut elements = vec![];
+            for (r, v) in vals {
+                match v {
+                    Some(Json::Array(a)) => {
+                        valid.push(true);
+                        value.push(None);
+                        elements.extend(a.iter().map(|e| (*r, Some(e))));
+                    }
+                    Some(v) => {
+                        valid.push(false);
+                        value.push(slot(slots, *r, v));
+                    }
+                    None => {
+                        valid.push(false);
+                        value.push(None);
+                    }
+                }
+                offsets.push(i32::try_from(elements.len()).unwrap());
+            }
+            Some(Typed::Arr(
+                offsets,
+                valid,
+                Box::new(shred(&elements, element, slots)),
+            ))
+        }
+    };
+    Pending { value, typed }
+}
+
+/// Struct of `parts`, each field nullable.
+fn record(parts: Vec<(&str, ArrayRef)>, nulls: Option<NullBuffer>) -> ArrayRef {
+    let (fields, columns): (Vec<Field>, Vec<ArrayRef>) = parts
+        .into_iter()
+        .map(|(n, a)| (Field::new(n, a.data_type().clone(), true), a))
+        .unzip();
+    Arc::new(StructArray::new(Fields::from(fields), columns, nulls))
+}
+
+/// The `(value, typed_value)` children of `p`, residuals from `encoded`.
+fn materialize(p: &Pending, encoded: &[Vec<u8>]) -> Vec<(&'static str, ArrayRef)> {
+    let value: ArrayRef = Arc::new(BinaryArray::from(
+        p.value
+            .iter()
+            .map(|s| s.map(|s| encoded[s].as_slice()))
+            .collect::<Vec<_>>(),
+    ));
+    let mut out = vec![("value", value)];
+    let typed: ArrayRef = match &p.typed {
+        None => return out,
+        Some(Typed::Int(v)) => Arc::new(Int64Array::from(v.clone())),
+        Some(Typed::Str(v)) => Arc::new(StringArray::from(v.clone())),
+        Some(Typed::Obj(valid, children)) => record(
+            children
+                .iter()
+                .map(|(n, c)| {
+                    (
+                        Box::leak(n.clone().into_boxed_str()) as &str,
+                        record(materialize(c, encoded), None),
+                    )
+                })
+                .collect(),
+            Some(NullBuffer::from(valid.clone())),
+        ),
+        Some(Typed::Arr(offsets, valid, element)) => {
+            let element = record(materialize(element, encoded), None);
+            Arc::new(ListArray::new(
+                Arc::new(Field::new("element", element.data_type().clone(), true)),
+                OffsetBuffer::new(offsets.clone().into()),
+                element,
+                Some(NullBuffer::from(valid.clone())),
+            ))
+        }
+    };
+    out.push(("typed_value", typed));
+    out
+}
+
+/// A shredded variant group of `rows` (`None`: a NULL variant) by `shape`.
+fn group(rows: &[Option<Json>], shape: &Shape) -> ArrayRef {
+    let vals: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(r, v)| (r, v.as_ref()))
+        .collect();
+    let mut slots = Slots::new();
+    let pending = shred(&vals, shape, &mut slots);
+    // Each row's residuals share one dictionary: encode them as one array.
+    let mut metadata = vec![];
+    let mut encoded = vec![vec![]; slots.len()];
+    for (r, row) in rows.iter().enumerate() {
+        let mine: Vec<usize> = (0..slots.len()).filter(|&s| slots[s].0 == r).collect();
+        let array = Json::Array(mine.iter().map(|&s| slots[s].1.clone()).collect());
+        let (m, v) = VariantBuilder::from_json(&array.to_string()).unwrap();
+        let whole = VariantRef::new(&m, &v).unwrap();
+        for (j, &s) in mine.iter().enumerate() {
+            encoded[s] = whole.get_index(j).unwrap().value_bytes().to_vec();
+        }
+        metadata.push(row.as_ref().map(|_| m));
+    }
+    let mut parts = vec![(
+        "metadata",
+        Arc::new(BinaryArray::from(
+            metadata.iter().map(|m| m.as_deref()).collect::<Vec<_>>(),
+        )) as ArrayRef,
+    )];
+    parts.extend(materialize(&pending, &encoded));
+    let nulls = NullBuffer::from(rows.iter().map(Option::is_some).collect::<Vec<_>>());
+    record(parts, Some(nulls))
+}
+
+fn field(path: &str, data_type: SparkType, fail_on_error: bool) -> VariantField {
+    VariantField {
+        kind: VariantFieldKind::Value,
+        path: path.to_owned(),
+        data_type,
+        fail_on_error,
+        time_zone: "UTC".to_owned(),
+    }
+}
+
+fn request(fields: Vec<VariantField>) -> VariantRequest {
+    VariantRequest {
+        column: ColumnPath::new("v"),
+        fields,
+    }
+}
+
+/// `variant_get` of `f` over the unshredded `rows`, as text for a variant.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "test oracle: only the cast's error is the result"
+)]
+fn expected(rows: &[Option<Json>], f: &VariantField) -> Result<ArrayRef, String> {
+    let encoded: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            r.as_ref()
+                .map(|j| VariantBuilder::from_json(&j.to_string()).unwrap())
+        })
+        .collect();
+    let path = parse_path(&f.path).unwrap();
+    let values: Vec<_> = encoded
+        .iter()
+        .map(|e| {
+            e.as_ref()
+                .and_then(|(m, v)| extract(VariantRef::new(m, v).unwrap(), &path).unwrap())
+        })
+        .collect();
+    let zone = resolve_zone("UTC").unwrap();
+    cast_values(&values, &f.data_type, f.fail_on_error, &zone)
+        .map(|a| comparable(&a, &f.data_type))
+        .map_err(|e| e.to_string())
+}
+
+fn comparable(a: &ArrayRef, t: &SparkType) -> ArrayRef {
+    if *t == SparkType::Variant {
+        to_json(a.as_ref(), &resolve_zone("UTC").unwrap()).unwrap()
+    } else {
+        Arc::clone(a)
+    }
+}
+
+/// Every field of `req` read from `rows` shredded by `shape` equals
+/// `variant_get` over the whole value.
+fn check(rows: &[Option<Json>], shape: &Shape, req: &VariantRequest) {
+    let got = decode(&group(rows, shape), req);
+    let want: Vec<_> = req.fields.iter().map(|f| expected(rows, f)).collect();
+    let first_err = want.iter().find_map(|w| w.as_ref().err());
+    match (got, first_err) {
+        (Ok(got), None) => {
+            let got = got.as_any().downcast_ref::<StructArray>().unwrap();
+            for (i, (f, w)) in req.fields.iter().zip(want).enumerate() {
+                assert_eq!(
+                    comparable(got.column(i), &f.data_type).as_ref(),
+                    w.unwrap().as_ref(),
+                    "field {} {:?}",
+                    f.path,
+                    f.data_type
+                );
+            }
+            for (r, row) in rows.iter().enumerate() {
+                assert_eq!(got.is_null(r), row.is_none());
+            }
+        }
+        (Err(FormatError::Other(e)), Some(w)) => assert_eq!(&e.to_string(), w),
+        (got, want) => panic!("got {got:?}, want {want:?}"),
+    }
+}
+
+fn rows(text: &[&str]) -> Vec<Option<Json>> {
+    text.iter()
+        .map(|t| (*t != "NULL").then(|| serde_json::from_str(t).unwrap()))
+        .collect()
+}
+
+fn obj(fields: &[(&str, Shape)]) -> Shape {
+    Shape::Obj(
+        fields
+            .iter()
+            .map(|(n, s)| ((*n).to_owned(), s.clone()))
+            .collect(),
+    )
+}
+
+#[test]
+fn reads_shredded_residual_and_missing_paths() {
+    let data = rows(&[
+        r#"{"a":1,"b":"x","c":{"d":3}}"#,
+        r#"{"a":"one","c":[1,2]}"#,
+        "NULL",
+        "null",
+        "7",
+        r#"{"b":"y","e":{"f":[1,{"g":2}]}}"#,
+    ]);
+    let shape = obj(&[("a", Shape::Int), ("c", obj(&[("d", Shape::Int)]))]);
+    let req = request(vec![
+        field("$.a", SparkType::Long, false),
+        field("$.a", SparkType::String, false),
+        field("$.b", SparkType::String, false),
+        field("$.c.d", SparkType::Integer, false),
+        field("$.c", SparkType::Variant, false),
+        field("$.e.f[1].g", SparkType::Long, false),
+        field("$", SparkType::Variant, false),
+        field("$[0]", SparkType::Variant, false),
+    ]);
+    check(&data, &shape, &req);
+    check(&data, &Shape::Unshredded, &req);
+}
+
+#[test]
+fn reads_shredded_array_elements() {
+    let data = rows(&[
+        r"[1,2,3]",
+        r#"[{"a":1},"s",null]"#,
+        r#"{"a":1}"#,
+        "[]",
+        "NULL",
+    ]);
+    let shape = Shape::Arr(Box::new(obj(&[("a", Shape::Int)])));
+    let req = request(vec![
+        field("$[0]", SparkType::Variant, false),
+        field("$[0].a", SparkType::Long, false),
+        field("$[2]", SparkType::String, false),
+        field("$[5]", SparkType::Variant, false),
+        field("$.a", SparkType::Long, false),
+    ]);
+    check(&data, &shape, &req);
+}
+
+/// A strict cast that fails raises Spark's error; `try_` reads NULL; an
+/// int64 leaf past `int` follows the kernel (overflow).
+#[test]
+fn strict_casts_raise_and_try_casts_read_null() {
+    let data = rows(&[r#"{"a":1}"#, r#"{"a":3000000000}"#, r#"{"a":"x"}"#]);
+    let shape = obj(&[("a", Shape::Int)]);
+    check(
+        &data,
+        &shape,
+        &request(vec![field("$.a", SparkType::Integer, false)]),
+    );
+    let strict = request(vec![field("$.a", SparkType::Integer, true)]);
+    check(&data, &shape, &strict);
+    let Err(FormatError::Other(e)) = decode(&group(&data, &shape), &strict) else {
+        panic!("a strict int cast of 3e9 must raise");
+    };
+    assert!(e.to_string().contains("INVALID_VARIANT_CAST"), "{e}");
+}
+
+#[test]
+fn placeholder_and_absent_columns_read_only_nullness() {
+    let data = rows(&[r#"{"a":1}"#, "NULL"]);
+    let out = decode(&group(&data, &Shape::Unshredded), &request(vec![])).unwrap();
+    let s = out.as_any().downcast_ref::<StructArray>().unwrap();
+    assert_eq!(
+        s.column_names(),
+        vec![crate::request::VARIANT_PLACEHOLDER_FIELD]
+    );
+    assert!(
+        s.column(0)
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .is_some()
+    );
+    assert!(s.is_valid(0) && s.is_null(1));
+
+    let req = request(vec![field("$.a", SparkType::Integer, true)]);
+    let none = absent(&req, 3);
+    assert_eq!(none.data_type(), &req.output_type());
+    assert_eq!(none.null_count(), 3);
+}
+
+#[test]
+fn a_shredded_key_also_in_the_residual_is_corrupt() {
+    let g = group(&rows(&[r#"{"a":1}"#]), &Shape::Unshredded);
+    let s = g.as_any().downcast_ref::<StructArray>().unwrap();
+    let pair = record(
+        vec![
+            (
+                "value",
+                Arc::new(BinaryArray::from(vec![None::<&[u8]>])) as ArrayRef,
+            ),
+            ("typed_value", Arc::new(Int64Array::from(vec![Some(2)]))),
+        ],
+        None,
+    );
+    let bad = record(
+        vec![
+            ("metadata", Arc::clone(s.column(0))),
+            ("value", Arc::clone(s.column(1))),
+            ("typed_value", record(vec![("a", pair)], None)),
+        ],
+        None,
+    );
+    let req = request(vec![field("$.a", SparkType::Long, false)]);
+    assert!(matches!(decode(&bad, &req), Err(FormatError::Corrupt(_))));
+}
+
+#[test]
+fn a_deferred_cast_error_is_not_supported_yet() {
+    let mut f = field("$.a", SparkType::Integer, true);
+    f.kind = VariantFieldKind::CastErrorFor("0".to_owned());
+    let g = group(&rows(&[r#"{"a":1}"#]), &Shape::Unshredded);
+    assert!(matches!(
+        decode(&g, &request(vec![f])),
+        Err(FormatError::Other(_))
+    ));
+}
+
+fn json() -> impl Strategy<Value = Json> {
+    let leaf = prop_oneof![
+        Just(Json::Null),
+        (-5i64..5).prop_map(Json::from),
+        Just(Json::from(3_000_000_000i64)),
+        "[a-c]{0,2}".prop_map(Json::from),
+    ];
+    leaf.prop_recursive(3, 16, 3, |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..3).prop_map(Json::Array),
+            prop::collection::btree_map("[a-c]", inner, 0..3)
+                .prop_map(|m| Json::Object(m.into_iter().collect())),
+        ]
+    })
+}
+
+fn shape() -> impl Strategy<Value = Shape> {
+    let leaf = prop_oneof![Just(Shape::Unshredded), Just(Shape::Int), Just(Shape::Str)];
+    leaf.prop_recursive(3, 8, 2, |inner| {
+        prop_oneof![
+            inner.clone().prop_map(|s| Shape::Arr(Box::new(s))),
+            prop::collection::btree_map("[a-c]", inner, 1..3)
+                .prop_map(|m| Shape::Obj(m.into_iter().collect())),
+        ]
+    })
+}
+
+fn request_field() -> impl Strategy<Value = VariantField> {
+    let path = prop_oneof![
+        Just("$"),
+        Just("$.a"),
+        Just("$.b"),
+        Just("$.a.b"),
+        Just("$.a[0]"),
+        Just("$[0]"),
+        Just("$[1].c"),
+        Just("$.c.a.b"),
+    ];
+    let ty = prop_oneof![
+        Just(SparkType::Variant),
+        Just(SparkType::String),
+        Just(SparkType::Integer),
+        Just(SparkType::Long),
+    ];
+    (path, ty, any::<bool>()).prop_map(|(p, t, fail)| field(p, t, fail))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+    /// Decoding through any layout equals `variant_get` over the value.
+    #[test]
+    fn decode_equals_variant_get(
+        data in prop::collection::vec(prop::option::weighted(0.9, json()), 0..6),
+        shape in shape(),
+        fields in prop::collection::vec(request_field(), 1..4),
+    ) {
+        check(&data, &shape, &request(fields));
+    }
+}
