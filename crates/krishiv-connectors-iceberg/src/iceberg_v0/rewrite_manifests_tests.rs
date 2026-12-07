@@ -824,10 +824,17 @@ fn a_dropped_call_deletes_the_manifests_it_wrote() {
     held.armed.store(true, Ordering::SeqCst);
     env.rt.block_on(async {
         let mut call = Box::pin(rewrite_manifests(&*catalog, &io, &clock, MAX, &args, None));
-        tokio::select! {
-            r = &mut call => panic!("the rewrite finished before it was dropped: {r:?}"),
-            () = held.entered.notified() => {}
-        }
+        let reached = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            tokio::select! {
+                r = &mut call => panic!("the rewrite finished before it was dropped: {r:?}"),
+                () = held.entered.notified() => {}
+            }
+        })
+        .await;
+        assert!(
+            reached.is_ok(),
+            "the rewrite never reached its second manifest"
+        );
         assert_eq!(
             avro_files(&catalog.metadata()),
             before + 1,
@@ -857,7 +864,8 @@ struct HoldSuffix {
 }
 
 impl HoldSuffix {
-    /// Never returns for a held path; returns at once for any other.
+    /// Never returns for a held path; returns at once for any other. One armed run is expected
+    /// to reach a single held write: the rewrite writes its manifests one after another.
     async fn hold(&self, location: &object_store::path::Path) {
         if self.armed.load(Ordering::SeqCst) && location.as_ref().ends_with(self.suffix) {
             self.entered.notify_one();
