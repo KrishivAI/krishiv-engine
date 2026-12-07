@@ -1177,8 +1177,11 @@ collation, and Krishiv does not yet order nested keys. A comparison of collated 
 the as-of match condition included (both sides of one collation; two collations are
 `ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE`, as in Spark). Krishiv never compares such values by bytes.
 
-A map is not comparable in Spark at all, whatever the collation of its strings: `=`, `<=>` and the orderings over a
-map are `DATATYPE_MISMATCH.INVALID_ORDERING_TYPE` (Spark 4.2.0 run), so maps are no part of this difference.
+A map is not comparable in Spark at all, whatever the collation of its strings, and Krishiv refuses it with the
+same class and the declared types (Spark 4.2.0 run): `=`, `<=>`, the orderings and `IN` over maps of one type are
+`DATATYPE_MISMATCH.INVALID_ORDERING_TYPE`; over maps whose strings differ in collation
+(`map('a' COLLATE UTF8_LCASE, 1) < map('A', 1)`) they are `DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES` (`IN`:
+`DATA_DIFF_TYPES`). So maps are no part of this difference.
 
 ## `NEAREST BY` joins run as a ranked cross join
 

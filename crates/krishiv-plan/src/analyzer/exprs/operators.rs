@@ -140,7 +140,8 @@ impl Resolver<'_> {
         kids: &[Bound],
     ) -> Result<Bound, AnalysisError> {
         // The execution guard of collations unit 2a: a comparison compares bytes, so it refuses
-        // a collated operand until unit 3a (collation keys) lifts this.
+        // a collated operand until unit 3a (collation keys) lifts this. An operand holding a map
+        // is no comparison Spark allows at all: the type check below refuses it as Spark does.
         if matches!(
             op,
             Builtin::Eq
@@ -155,7 +156,8 @@ impl Resolver<'_> {
             k.ty.data_type
                 .as_ref()
                 .is_some_and(DataType::contains_collation)
-        }) {
+        }) && !kids.iter().any(|k| holds_map(k.ty.data_type.as_ref()))
+        {
             let icu = kids.iter().any(|k| {
                 k.ty.data_type.as_ref().is_some_and(|t| {
                     t.any_type(&|x| {
@@ -369,4 +371,9 @@ impl Resolver<'_> {
             ..b.clone()
         }
     }
+}
+
+/// Whether a type holds a map anywhere: Spark orders and compares no map (`INVALID_ORDERING_TYPE`).
+pub(in crate::analyzer) fn holds_map(t: Option<&DataType>) -> bool {
+    t.is_some_and(|t| t.any_type(&|x| matches!(x, DataType::Map(_))))
 }

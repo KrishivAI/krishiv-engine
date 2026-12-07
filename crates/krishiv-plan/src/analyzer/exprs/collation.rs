@@ -1184,6 +1184,14 @@ impl Resolver<'_> {
         window_fn: bool,
         cx: &Cx<'_>,
     ) -> Result<Option<Bound>, AnalysisError> {
+        // A map is no comparison operand to Spark: the ordinary type check refuses it with the
+        // declared type, not its key's.
+        if kids[..n]
+            .iter()
+            .any(|k| super::operators::holds_map(k.ty.data_type.as_ref()))
+        {
+            return Ok(None);
+        }
         // Nested operands (`array(c) = array('A')`): the key has the shape of the value. Only
         // equality: nested ordering stays with the guard.
         let nested = kids[..n].iter().find_map(|k| {
