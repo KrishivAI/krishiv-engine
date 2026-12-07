@@ -2240,10 +2240,6 @@ fn builtin_qualifiers_are_spark_4_2_forms() {
     );
 }
 
-/// Generators and table functions named `builtin.f` / `system.builtin.f` (Spark 3.5.7, 4.0.0,
-/// 4.1.0 and 4.2.0 runs): from 4.2 on they are the built-ins, in a select list, in `FROM` and
-/// after `LATERAL`; before it a qualified table-function name is a parse error, whatever the
-/// qualifier. A `LATERAL VIEW` generator of three parts is a parse error on every profile.
 /// A qualified generator names its output columns as the unqualified one does (Spark 4.2.0 run:
 /// `col`, `pos`/`col`, `c0`, `key`/`value`, and a table alias's column list).
 #[test]
@@ -2274,6 +2270,10 @@ fn builtin_qualified_generators_keep_spark_column_names() {
     }
 }
 
+/// Generators and table functions named `builtin.f` / `system.builtin.f` (Spark 3.5.7, 4.0.0,
+/// 4.1.0 and 4.2.0 runs): from 4.2 on they are the built-ins, in a select list, in `FROM` and
+/// after `LATERAL`; before it a qualified table-function name is a parse error, whatever the
+/// qualifier. A `LATERAL VIEW` generator of three parts is a parse error on every profile.
 #[test]
 fn builtin_qualified_generators_and_table_functions() {
     use krishiv_plan::analyzer::SparkProfile;

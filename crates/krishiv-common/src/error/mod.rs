@@ -267,7 +267,8 @@ impl KrishivError {
     /// This error marked as a Spark internal error that Krishiv reproduces on purpose (design
     /// `P3-metric-views.md` §5, `spark_internal_reproduced`): Spark itself fails this statement with
     /// this class and SQLSTATE, so it is no Krishiv bug. Telemetry and the differential runs are to
-    /// leave it out of their internal-error counts ([`Self::is_spark_internal_reproduced`]), servers log it as a user's error, and clients get its
+    /// leave it out of their internal-error counts ([`Self::is_spark_internal_reproduced`]),
+    /// servers log it as a user's error, and clients get its
     /// message as Spark sends it ([`Self::audience`]). Only the class, SQLSTATE and message prefix
     /// match Spark; the tail of Spark's text (plan dumps, JVM exception text) is not reproduced.
     #[must_use]
