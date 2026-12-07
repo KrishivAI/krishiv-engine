@@ -48,6 +48,7 @@
 mod hll;
 mod index;
 mod layout;
+pub mod row_value;
 // The key-page prototypes are not used by any operator: built only for
 // their tests and, via `row-table-prototype`, their benchmark and example
 // (linking unused code shifted the aggregate benchmarks' code placement).
