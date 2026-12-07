@@ -441,11 +441,28 @@ impl Session {
             let keep: Vec<usize> = (0..schema.fields().len())
                 .filter(|i| !layout.contains(i))
                 .collect();
-            let stored = if keep.len() == schema.fields().len() {
-                Arc::clone(&schema)
+            // The executor checks the tagged schema (`instantiate`'s `column_types` step): a Variant
+            // or calendar interval is a column type the tag carries, and its refusal must come
+            // before `begin` deletes what an overwrite replaces.
+            let mut fields: Vec<Arc<arrow_schema::Field>> = schema.fields().to_vec();
+            for (column, spark_type) in &column_types {
+                if let Some(f) = fields.get_mut(*column) {
+                    *f = Arc::new(spark_type.to_arrow_field_with_storage(
+                        f.name(),
+                        f.data_type().clone(),
+                        f.is_nullable(),
+                    )?);
+                }
+            }
+            let tagged = Arc::new(arrow_schema::Schema::new_with_metadata(
+                fields,
+                schema.metadata().clone(),
+            ));
+            let stored = if keep.len() == tagged.fields().len() {
+                tagged
             } else {
                 Arc::new(
-                    schema
+                    tagged
                         .project(&keep)
                         .map_err(|e| internal(format!("cannot drop the layout columns: {e}")))?,
                 )

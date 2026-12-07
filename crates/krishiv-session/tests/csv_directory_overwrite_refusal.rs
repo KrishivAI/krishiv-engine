@@ -27,3 +27,21 @@ fn a_refused_csv_schema_leaves_an_existing_target_file() -> Result<(), Box<dyn s
     assert_eq!(std::fs::read_to_string(&target)?, "keep me");
     Ok(())
 }
+
+#[test]
+fn a_refused_calendar_interval_column_leaves_an_existing_target_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    // The calendar-interval refusal depends on the column's type tag, which the check must see.
+    let dir = tempfile::tempdir()?;
+    let target = dir.path().join("out");
+    std::fs::write(&target, "keep me")?;
+    let s = Session::new()?;
+    let sql = format!(
+        "INSERT OVERWRITE DIRECTORY '{}' USING json SELECT make_interval(1) AS v",
+        target.display()
+    );
+    let got = block_on(async { s.sql(&sql).await?.collect().await });
+    assert!(got.is_err(), "the write must be refused");
+    assert_eq!(std::fs::read_to_string(&target)?, "keep me");
+    Ok(())
+}
