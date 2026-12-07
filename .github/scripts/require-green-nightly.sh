@@ -8,6 +8,25 @@ set -euo pipefail
 
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
 
+# list_jobs <run id> [<jq filter>]: the jobs of a run as TSV (name, conclusion). 50 per page, because GitHub answered
+# 502 for 100 per page on a run with 87 jobs; a 5xx is retried (3 tries, 5 s then 15 s apart), any other failure is
+# final. Non-zero when the list could not be read, so a partial list never looks green.
+list_jobs() {
+  local run=$1 filter=${2:-'.jobs[] | [.name, .conclusion] | @tsv'} out err try=1
+  err=$(mktemp)
+  while :; do
+    if out=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=50" --paginate --jq "$filter" 2>"$err"); then
+      rm -f "$err"; printf '%s\n' "$out"; return 0
+    fi
+    if [ "$try" -lt 3 ] && grep -q 'HTTP 5[0-9][0-9]' "$err"; then
+      echo "gh: $(head -n1 "$err"); retrying the job list of run $run ($try of 3)" >&2
+      sleep $((try == 1 ? 5 : 15)); try=$((try + 1))
+    else
+      cat "$err" >&2; rm -f "$err"; return 1
+    fi
+  done
+}
+
 # One-time written waiver (release.yml input `nightly_waiver`, "run=<id> jobs=<a,b> reason=<text>"). Narrow on purpose:
 # the named run must be a Nightly (heavy) run of nightly.yml on a release/ branch whose head is an ancestor of (or
 # equal to) $GITHUB_SHA, and EVERY job of it that is not named must have succeeded or been skipped. The named jobs may
@@ -25,7 +44,7 @@ if [ -n "${NIGHTLY_WAIVER:-}" ]; then
   case "$w_branch" in release/*) ;; *) echo "::error::waiver run $w_run is on $w_branch, not a release/ branch"; exit 1 ;; esac
   rel=$(gh api "repos/$GITHUB_REPOSITORY/compare/$w_sha...$GITHUB_SHA" --jq .status)
   case "$rel" in identical | ahead) ;; *) echo "::error::waiver run $w_run ($w_sha) is not an ancestor of $GITHUB_SHA ($rel)"; exit 1 ;; esac
-  all=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$w_run/jobs?per_page=100" --paginate --jq '.jobs[] | [.name, .conclusion] | @tsv')
+  all=$(list_jobs "$w_run") || { echo "::error::could not list the jobs of waiver run $w_run"; exit 1; }
   [ -n "$all" ] || { echo "::error::waiver run $w_run has no jobs"; exit 1; }
   bad=$(printf '%s\n' "$all" | awk -F'\t' -v named="$w_jobs" 'BEGIN { n = split(named, a, ","); for (i = 1; i <= n; i++) skip[a[i]] = 1 }
     !($1 in skip) && $2 != "success" && $2 != "skipped" { print $1 " (" $2 ")" }')
@@ -55,7 +74,7 @@ nightly="repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs"
 run_failures() {
   local jobs
   # a failed page request must not leave a partial list that looks green
-  jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs?per_page=100" --paginate --jq '.jobs[] | select(.name | startswith("ci / ")) | [.name, .conclusion] | @tsv') \
+  jobs=$(list_jobs "$1" '.jobs[] | select(.name | startswith("ci / ")) | [.name, .conclusion] | @tsv') \
     || { echo "::error::could not list the jobs of nightly run $1"; exit 1; }
   [ -n "$jobs" ] || return 2
   printf '%s\n' "$jobs" | awk -F'\t' '$2 != "success" && $2 != "skipped" {print $1 " (" $2 ")"}'
