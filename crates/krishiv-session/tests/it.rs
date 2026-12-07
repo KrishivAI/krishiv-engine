@@ -759,8 +759,11 @@ fn every_test_file_is_listed() {
         if stem == "it" {
             continue;
         }
-        let in_it = this.contains(&format!("#[path = \"{name}\"]"));
-        let own_target = manifest.contains(&format!("name = \"{stem}\""));
+        // A whole, uncommented line: a `//` line or a `name =` of another table does not count.
+        let path_line = format!("#[path = \"{name}\"]");
+        let in_it = this.lines().any(|l| l.trim() == path_line);
+        let name_line = format!("name = \"{stem}\"");
+        let own_target = manifest.lines().any(|l| l.trim() == name_line);
         if !in_it && !own_target {
             unlisted.push(name);
         }
