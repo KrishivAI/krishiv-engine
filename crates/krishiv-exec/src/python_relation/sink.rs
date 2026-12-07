@@ -111,6 +111,7 @@ use krishiv_types::batch::Batch;
 use super::admit::poll_admit;
 use super::lane::{FrameMem, Lane, SharedMem};
 use super::pair::{self, Pending};
+use super::shape::RelationShape;
 use super::{Frame, PreparedRelationUdf};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
@@ -118,78 +119,6 @@ use crate::operator::{GlobalState, LocalState, Sink, SinkStatus};
 use crate::operators::{KeyEncoder, ScalarExpr, SortKey, global_ref, local_mut};
 use crate::shared::SharedSink;
 use crate::sync::{AtomicBool, Mutex, Ordering, lock, register, wake_all};
-
-/// How a relation node's input reaches its tasks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RelationShape {
-    /// Every row of the partition, in batches, then [`Frame::End`]
-    /// (`mapInPandas`, `mapInArrow`).
-    Map,
-    /// Groups of equal `keys` (input columns), each ended by
-    /// [`Frame::EndGroup`]; no keys is one group.
-    Grouped {
-        /// The key columns.
-        keys: Vec<usize>,
-    },
-    /// Two relations in one stream sorted by `keys` then the `side` column
-    /// (0 left, 1 right): per key, the left rows then the right rows.
-    CoGrouped {
-        /// The key columns.
-        keys: Vec<usize>,
-        /// The column (`INT`) naming each row's relation.
-        side: usize,
-    },
-    /// As [`Self::Grouped`]; each lane's task yields one value per group,
-    /// and the output is the values of `key_values` in the group's first
-    /// row, then one column per lane.
-    Aggregate {
-        /// The columns groups are compared by (a collated key's comparison
-        /// key).
-        keys: Vec<usize>,
-        /// The key columns the output shows, as many as `keys`.
-        key_values: Vec<usize>,
-    },
-    /// Each lane's task yields one value per input row, in input order, in
-    /// batches of any size: the output is every input column, then one
-    /// column per lane (Spark's window aggregate and scalar iterator kinds,
-    /// whose JVM side queues the input rows and joins each with its result:
-    /// `ArrowWindowPythonEvaluatorFactory.scala` L235-390,
-    /// `EvalPythonEvaluatorFactory` at v4.2.0). With `keys`, groups of equal
-    /// keys each ended by [`Frame::EndGroup`] (a window's partitions; no keys
-    /// is one group); without, the partition's batches then [`Frame::End`]
-    /// (a scalar iterator).
-    Aligned {
-        /// The group key columns, if the rows come in groups.
-        keys: Option<Vec<usize>>,
-    },
-}
-
-impl RelationShape {
-    fn keys(&self) -> Option<&[usize]> {
-        match self {
-            Self::Map => None,
-            Self::Grouped { keys }
-            | Self::CoGrouped { keys, .. }
-            | Self::Aggregate { keys, .. } => Some(keys),
-            Self::Aligned { keys } => keys.as_deref(),
-        }
-    }
-
-    /// Whether each lane yields values the sink joins with rows it keeps
-    /// (`pair.rs`): one per group, or one per row.
-    fn paired(&self) -> bool {
-        matches!(self, Self::Aggregate { .. } | Self::Aligned { .. })
-    }
-
-    /// What one value of a paired lane stands for, in errors.
-    fn unit(&self) -> &'static str {
-        if matches!(self, Self::Aligned { .. }) {
-            "row"
-        } else {
-            "group"
-        }
-    }
-}
 
 /// One UDF of a relation node: the prepared call site and the columns of its
 /// frames, per side (expressions over the input; a column read for a map or
@@ -1561,9 +1490,46 @@ fn blocked(
     }))
 }
 
+impl RelationSink {
+    /// Whether the node's result list is read back in the order it was
+    /// written. A group's rows come back in the order its task yielded
+    /// them (Spark: one task per partition), so grouped and cogrouped
+    /// output reads in order too; unlike [`Sink::keeps_source_order`] this
+    /// does not make the drivers lane-bound, groups arrive through an
+    /// exchange.
+    pub(crate) fn reads_in_order(&self) -> bool {
+        self.keeps_source_order()
+            || matches!(
+                self.shape,
+                RelationShape::Grouped { .. } | RelationShape::CoGrouped { .. }
+            )
+    }
+}
+
 impl Sink for RelationSink {
     fn name(&self) -> &'static str {
         "PythonRelation"
+    }
+
+    /// A map or a scalar iterator reads a partition's rows in order, and
+    /// Spark returns what it makes of them partition by partition. Groups
+    /// arrive through an exchange.
+    fn keeps_source_order(&self) -> bool {
+        matches!(
+            self.shape,
+            RelationShape::Map | RelationShape::Aligned { keys: None }
+        )
+    }
+
+    /// The store orders the drivers' results by their partition.
+    fn lane_safe(&self) -> bool {
+        self.keeps_source_order()
+    }
+
+    /// A lane waiting for lower ones would keep its tasks' slots while they
+    /// wait for one.
+    fn combine_unordered(&self) -> bool {
+        true
     }
 
     fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
@@ -1832,7 +1798,8 @@ impl RelationSink {
             let mut reservation = ctx.consumer().reservation();
             let free = d.wants > 0 && self.store.spills();
             if !free && reservation.try_grow(bytes).is_ok() {
-                self.store.add_part(&g.store, batches, reservation)?;
+                self.store
+                    .add_part(&g.store, d.partition, batches, reservation)?;
             } else {
                 // The results' bytes stay lent to the consumer's credit
                 // until they are written out, and the writer's scratch (a
@@ -1842,7 +1809,10 @@ impl RelationSink {
                 // pool counts max(lent, scratch) during the write, not
                 // their sum. What is left goes back after.
                 drop(reservation);
-                let written = self.store.add_spilled_part(&g.store, batches, ctx).await;
+                let written = self
+                    .store
+                    .add_spilled_part(&g.store, d.partition, batches, ctx)
+                    .await;
                 drop(handle.reservation_from_credit(lent));
                 written?;
             }

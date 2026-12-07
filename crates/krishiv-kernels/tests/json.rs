@@ -80,7 +80,8 @@ fn array_length_counts_top_level_elements() {
         Some("[1,2,3,4,5"),
         Some("[1,2"),
         Some("   [7]   "),
-    ]));
+    ]))
+    .unwrap();
     assert_eq!(
         ints(out.as_primitive::<Int32Type>()),
         [
@@ -177,7 +178,7 @@ fn get_json_object_selects_fields_indexes_and_wildcards() {
         Some("a"),
         Some("$.a"),
     ]);
-    let got = get_json_object(&json, &path);
+    let got = get_json_object(&json, &path).unwrap();
     assert_eq!(
         rows(got.as_string::<i32>()),
         [
@@ -409,6 +410,46 @@ fn read_dates_timestamps_default_and_custom() {
     let st = out.as_any().downcast_ref::<StructArray>().unwrap();
     let d: Vec<Option<i32>> = st.column(0).as_primitive::<Date32Type>().iter().collect();
     assert_eq!(d[0], Some(15689));
+}
+
+/// A user's datetime pattern reads a lone surrogate as Spark's Java string holds it, never as the `?`
+/// a string field shows (Spark 4.2.0 and 4.3.0 runs: `from_json` with `dateFormat '?'yyyy-MM-dd`
+/// gives `{null, null, "?x"}` for the first record and every value for the second).
+#[test]
+fn read_datetime_patterns_do_not_match_a_lone_surrogate() {
+    use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
+    let target = struct_of(vec![
+        Field::new("d", DataType::Date32, true),
+        Field::new(
+            "t",
+            DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, Some("UTC".into())),
+            true,
+        ),
+        Field::new("s", DataType::Utf8View, true),
+    ]);
+    let mut opts = JsonOptions::new();
+    opts.date_format = Some(DateTimePattern::new("'?'yyyy-MM-dd", Purpose::Parse).unwrap());
+    opts.timestamp_format =
+        Some(DateTimePattern::new("'?'yyyy-MM-dd HH:mm:ss", Purpose::Parse).unwrap());
+    let out = read(
+        &[
+            Some(r#"{"d":"\ud8002024-01-02","t":"\ud8002024-01-02 03:04:05","s":"\ud800x"}"#),
+            Some(r#"{"d":"?2024-01-02","t":"?2024-01-02 03:04:05","s":"?x"}"#),
+        ],
+        &target,
+        &opts,
+    );
+    let st = out.as_any().downcast_ref::<StructArray>().unwrap();
+    let d: Vec<Option<i32>> = st.column(0).as_primitive::<Date32Type>().iter().collect();
+    assert_eq!(d, [None, Some(19_724)]);
+    let t: Vec<Option<i64>> = st
+        .column(1)
+        .as_primitive::<TimestampMicrosecondType>()
+        .iter()
+        .collect();
+    assert_eq!(t, [None, Some(1_704_164_645_000_000)]);
+    let s: Vec<Option<&str>> = st.column(2).as_string_view().iter().collect();
+    assert_eq!(s, [Some("?x"), Some("?x")]);
 }
 
 #[test]

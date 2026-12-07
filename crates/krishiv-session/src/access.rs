@@ -350,7 +350,7 @@ pub(crate) fn audit_read<T>(
 /// `roles` (the role matrix decides `System(..)` and the `system` catalog), without it `roles`;
 /// `policy_epoch` is the policy's version (the grants epoch mixed in); the query id is the
 /// enclosing span's.
-fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
+pub(crate) fn log_denial(session: &Session, class: StatementClass, e: &KrishivError) {
     if e.error_class() == ErrorClass::KrishivInsufficientPermissions
         && let Some((counts, surface)) = session.state.denials.get()
         && let Some((_, privilege)) = e
@@ -500,7 +500,9 @@ impl Session {
         for target in targets {
             let securables = self.securables_of(target.object, env).map_err(denied)?;
             for securable in securables {
-                reject_system_write(&securable, target.privilege).map_err(denied)?;
+                if !self.names_session_view(statement, &securable, target.privilege, env) {
+                    reject_system_write(&securable, target.privilege).map_err(denied)?;
+                }
                 if checked
                     .iter()
                     .any(|(s, p)| *s == securable && *p == target.privilege)
@@ -1022,6 +1024,35 @@ impl Session {
         }
     }
 
+    /// Whether `statement`, one that takes the name (`INSERT`, `DROP TABLE`, `DROP VIEW`), drops or
+    /// writes to `securable` as the temporary view named `system.session.view` (4.2 on), which is no object of the `system` catalog. The policy is
+    /// still asked about the name as written, so a view that goes away meanwhile gives nothing.
+    fn names_session_view(
+        &self,
+        statement: &Statement,
+        securable: &Securable,
+        privilege: Privilege,
+        env: &QueryEnv,
+    ) -> bool {
+        let takes_the_name = matches!(
+            statement,
+            Statement::Insert(_)
+                | Statement::DropTable(_)
+                | Statement::DropView(_)
+                | Statement::DropPermanentView(_)
+        );
+        let (Securable::Table(t) | Securable::View(t)) = securable else {
+            return false;
+        };
+        takes_the_name
+            && matches!(privilege, Privilege::Drop | Privilege::Modify)
+            && self.session_qualifier()
+            && crate::system::is_system(&t.catalog)
+            && matches!(t.namespace.as_slice(), [n] if n.eq_ignore_ascii_case("session"))
+            && !crate::catalog::is_reserved_view_name(&t.name)
+            && self.is_temp_name(&t.name, env)
+    }
+
     /// The securables `object` stands for: as written, then folded.
     pub(crate) fn securables_of(
         &self,
@@ -1413,16 +1444,15 @@ pub(crate) fn canonical_parts(local: &Path) -> Option<Vec<String>> {
 
 /// Fails closed (`KRISHIV_INSUFFICIENT_PERMISSIONS`, naming `checked.shown`) when `checked.at`, a path
 /// [`physical`] resolved and the policy allowed, now resolves elsewhere (a symbolic link was swapped
-/// into it) or no longer resolves.
-pub(crate) fn still_physical(session: &Session, checked: &Checked) -> Result<(), KrishivError> {
-    let deny = || {
-        unresolved(
-            session,
-            StatementClass::Write,
-            &checked.shown,
-            Privilege::Modify,
-        )
-    };
+/// into it) or no longer resolves. The denial names `privilege` and is audited as `class`: the ones
+/// the statement asked first, as [`unresolved`] takes them.
+pub(crate) fn still_physical(
+    session: &Session,
+    checked: &Checked,
+    privilege: Privilege,
+    class: StatementClass,
+) -> Result<(), KrishivError> {
+    let deny = || unresolved(session, class, &checked.shown, privilege);
     let Some(local) = checked.at.display.strip_prefix("file:") else {
         return Ok(());
     };

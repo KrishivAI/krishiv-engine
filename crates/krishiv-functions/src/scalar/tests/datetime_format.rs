@@ -560,6 +560,46 @@ fn unix_timestamp_counts_seconds_with_and_without_a_pattern() {
 }
 
 #[test]
+fn unix_timestamp_reads_a_timestamp_ntz_without_the_session_zone() {
+    // Spark 3.5.7 and 4.2.1 with the session zone America/Los_Angeles:
+    // `unix_timestamp(TIMESTAMP_NTZ'2024-01-01 10:00:00')` (also with a
+    // pattern, and `to_unix_timestamp`) is 1704103200, the wall clock read
+    // as UTC; a TIMESTAMP of the same text is 1704132000.
+    let micros = 1_704_103_200_000_000;
+    let v = ntz(&[Some(micros), None]);
+    let p = strs(&[Some("yyyy")]);
+    for name in ["unix_timestamp", "to_unix_timestamp"] {
+        let f = bind_with(name, &[&v], &plus_thirty());
+        assert_eq!(
+            longs(&f.invoke(&[col(&v)], 2).unwrap()),
+            [Some(1_704_103_200), None],
+            "{name}"
+        );
+        let f = bind_scalar(
+            name,
+            &[
+                v.data_type().clone().into(),
+                BindArg::Literal(Arc::clone(&p)),
+            ],
+            &plus_thirty(),
+        )
+        .unwrap();
+        assert_eq!(
+            longs(&f.invoke(&[col(&v), lit(&p)], 2).unwrap()),
+            [Some(1_704_103_200), None],
+            "{name} with a pattern"
+        );
+    }
+    // A TIMESTAMP is still the instant itself.
+    let t = ltz(&[Some(micros)]);
+    let f = bind_with("unix_timestamp", &[&t], &plus_thirty());
+    assert_eq!(
+        longs(&f.invoke(&[col(&t)], 1).unwrap()),
+        [Some(1_704_103_200)]
+    );
+}
+
+#[test]
 fn from_unixtime_renders_seconds_in_the_session_zone() {
     // Unverified against a Spark run: 0 renders the epoch, in the session
     // zone.

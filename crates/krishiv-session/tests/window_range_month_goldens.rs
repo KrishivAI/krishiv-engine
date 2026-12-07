@@ -93,6 +93,19 @@ fn value(a: &ArrayRef, i: usize) -> Value {
                 .value(i);
             Value::from(unscaled as f64 / 10_f64.powi(i32::from(*scale)))
         }
+        // Spark's JSON writes a year-month interval key as years and months.
+        DataType::Interval(arrow_schema::IntervalUnit::YearMonth) => {
+            let months = a
+                .as_primitive::<arrow_array::types::IntervalYearMonthType>()
+                .value(i);
+            let sign = if months < 0 { "-" } else { "" };
+            let months = months.unsigned_abs();
+            Value::from(format!(
+                "INTERVAL '{sign}{}-{}' YEAR TO MONTH",
+                months / 12,
+                months % 12
+            ))
+        }
         DataType::Date32 => {
             let (y, m, d) = civil_from_days(i64::from(a.as_primitive::<Date32Type>().value(i)));
             Value::from(format!("{y:04}-{m:02}-{d:02}"))
@@ -276,24 +289,8 @@ const KNOWN_GAPS: &[(&str, &str)] = &[
         "RANGE_FRAME_INVALID_TYPE for a calendar-interval bound (ours: unsupported)",
     ),
     (
-        "inv_ymi_key_month_bound",
-        "a year-month interval ordering key",
-    ),
-    (
-        "ymi_key_ymi_bound_same_type",
-        "a year-month interval ordering key",
-    ),
-    (
-        "ymi_year_key_month_bound",
-        "a year-month interval ordering key",
-    ),
-    (
         "d_null_bound",
-        "a NULL or CAST(.. AS INTERVAL) bound is not a literal to the analyzer",
-    ),
-    (
-        "d_cast_bound",
-        "a NULL or CAST(.. AS INTERVAL) bound is not a literal to the analyzer",
+        "a NULL bound: the executor has no frame bound for it",
     ),
 ];
 
