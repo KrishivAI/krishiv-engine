@@ -76,6 +76,7 @@ use super::scan::{
 use super::{global_ref, local_mut};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
+use crate::morsel::Lane;
 use crate::morsel::MorselCursor;
 use crate::operator::{GlobalState, LocalState, Source};
 
@@ -688,7 +689,7 @@ struct FileScanLocal {
     /// The footer read in flight for a file this driver opens next.
     ahead: Option<(usize, MetadataFuture)>,
     claimed: u64,
-    lane: Option<(usize, usize)>,
+    lane: Option<Lane>,
     taken: usize,
     /// The claim ordinal of the claimed morsel.
     position: Option<u64>,
