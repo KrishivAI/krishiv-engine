@@ -16,6 +16,14 @@ SQLSTATE `42809`.
 This table is configured to only allow appends. If you would like to permit updates or deletes, use 'ALTER TABLE <table_name> SET TBLPROPERTIES (<config>=false)'.
 ~~~
 
+## DELTA_CANNOT_VACUUM_LITE
+
+SQLSTATE `55000`.
+
+~~~text
+VACUUM LITE cannot delete all eligible files as some files are not referenced by the Delta log. Please run VACUUM FULL.
+~~~
+
 ## DELTA_CAST_OVERFLOW_IN_TABLE_WRITE
 
 SQLSTATE `22003`.
@@ -392,6 +400,27 @@ SQLSTATE `0AKDC`.
 
 ~~~text
 Subqueries are not supported in the <operation> (condition = <cond>).
+~~~
+
+## DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE
+
+SQLSTATE `22003`.
+
+~~~text
+Retention period for Vacuum can't be less than 0 hours.
+~~~
+
+## DELTA_VACUUM_RETENTION_PERIOD_TOO_SHORT
+
+SQLSTATE `22003`.
+
+~~~text
+The specified VACUUM retention period is too low and may corrupt this Delta table if any writes are in progress.
+
+If no operations (insert, upsert, delete, optimize) are running, you can disable this safety check by setting:
+delta.retentionDurationCheck.enabled = false
+
+Otherwise, use a retention period of at least <configuredRetentionHours> hours.
 ~~~
 
 ## DELTA_VERSION_NOT_FOUND

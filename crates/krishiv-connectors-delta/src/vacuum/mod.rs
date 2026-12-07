@@ -23,6 +23,7 @@ mod commits;
 mod delete;
 pub(crate) mod last_info;
 mod listing;
+pub mod retention;
 mod valid;
 
 pub use commits::{StartInfo, end, logs_vacuum, start};
@@ -43,6 +44,8 @@ mod delete_tests;
 mod last_info_tests;
 #[cfg(test)]
 mod listing_tests;
+#[cfg(test)]
+mod retention_tests;
 #[cfg(test)]
 mod tests;
 

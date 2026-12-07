@@ -5,6 +5,12 @@
     ],
     "sqlState" : "42809"
   },
+  "DELTA_CANNOT_VACUUM_LITE" : {
+    "message" : [
+      "VACUUM LITE cannot delete all eligible files as some files are not referenced by the Delta log. Please run VACUUM FULL."
+    ],
+    "sqlState" : "55000"
+  },
   "DELTA_CAST_OVERFLOW_IN_TABLE_WRITE" : {
     "message" : [
       "Failed to write a value of <sourceType> type into the <targetType> type column <columnName> due to an overflow.",
@@ -300,6 +306,23 @@
       "Subqueries are not supported in the <operation> (condition = <cond>)."
     ],
     "sqlState" : "0AKDC"
+  },
+  "DELTA_VACUUM_RETENTION_PERIOD_NEGATIVE" : {
+    "message" : [
+      "Retention period for Vacuum can't be less than 0 hours."
+    ],
+    "sqlState" : "22003"
+  },
+  "DELTA_VACUUM_RETENTION_PERIOD_TOO_SHORT" : {
+    "message" : [
+      "The specified VACUUM retention period is too low and may corrupt this Delta table if any writes are in progress.",
+      "",
+      "If no operations (insert, upsert, delete, optimize) are running, you can disable this safety check by setting:",
+      "delta.retentionDurationCheck.enabled = false",
+      "",
+      "Otherwise, use a retention period of at least <configuredRetentionHours> hours."
+    ],
+    "sqlState" : "22003"
   },
   "DELTA_VERSION_NOT_FOUND" : {
     "message" : [
