@@ -559,7 +559,7 @@ const REJECTED: &[(&str, ErrorClass)] = &[
     ("SELECT a.* FROM t", ErrorClass::CannotResolveStarExpand),
     (
         "SELECT * FROM t WHERE * > 1",
-        ErrorClass::KrishivUnsupportedFeature,
+        ErrorClass::InvalidUsageOfStarOrRegex,
     ),
     ("SELECT count(*), * FROM t", ErrorClass::MissingGroupBy),
     (

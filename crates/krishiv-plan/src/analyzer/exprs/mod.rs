@@ -419,6 +419,18 @@ impl Resolver<'_> {
         if self.secret_scope {
             self.secret.insert(addr(&**e));
         }
+        if self.expr_depth == 0
+            && let Some(pretty) = star::misused_star(e)
+        {
+            // Spark raises it without a query context.
+            return Err(AnalysisError::new(
+                InvalidUsageOfStarOrRegex {
+                    elem: "'*'".to_owned(),
+                    pretty_name: format!("expression `{pretty}`"),
+                },
+                Origin::UNKNOWN,
+            ));
+        }
         self.expr_depth += 1;
         let outer_cond = self.in_cond;
         let r = if self.expr_depth.is_multiple_of(RESOLVE_STEP) {
@@ -989,6 +1001,7 @@ mod tests {
         let one = || Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))));
         Bound {
             expr: Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "+".to_owned(),
                 qualifier: Vec::new(),
@@ -1167,6 +1180,7 @@ mod tests {
     #[test]
     fn qualified_operators_print_as_written() {
         let qualified = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "+".to_owned(),
             qualifier: vec!["session".to_owned()],
@@ -1180,6 +1194,7 @@ mod tests {
         }));
         assert_eq!(pretty(&qualified, None), "session.+(1, 2)");
         let bare = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "+".to_owned(),
             qualifier: Vec::new(),

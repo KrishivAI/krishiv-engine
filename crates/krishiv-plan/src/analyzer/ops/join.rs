@@ -502,6 +502,7 @@ impl Resolver<'_> {
     ) -> Result<Arc<Expr>, AnalysisError> {
         let call = Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: name.to_owned(),
                 qualifier: Vec::new(),
                 arg_names: Vec::new(),
@@ -833,6 +834,7 @@ impl Resolver<'_> {
                         } else {
                             Arc::new(Expr::new(ExprNode::Alias {
                                 expr: Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                                    sql_operator: None,
                                     name: "first".to_owned(),
                                     qualifier: Vec::new(),
                                     args: vec![col],

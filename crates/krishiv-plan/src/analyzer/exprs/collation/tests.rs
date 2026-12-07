@@ -32,6 +32,7 @@ fn a_collated_if_condition_gives_the_result_no_collation() {
     let lcase = Collation::parse("UTF8_LCASE").unwrap();
     let lit = |v: &str| Arc::new(Expr::new(ExprNode::Literal(Literal::String(v.to_owned()))));
     let call = Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+        sql_operator: None,
         name: "if".to_owned(),
         qualifier: Vec::new(),
         args: vec![leaf(lcase), lit("a"), lit("b")],
@@ -50,6 +51,7 @@ fn a_decode_takes_its_collation_from_its_results() {
     let lit = |v: &str| Arc::new(Expr::new(ExprNode::Literal(Literal::String(v.to_owned()))));
     let decode = |args: Vec<Arc<Expr>>| {
         Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+            sql_operator: None,
             name: "decode".to_owned(),
             qualifier: Vec::new(),
             args,
@@ -80,6 +82,7 @@ fn strength_of_a_shared_expression_dag_is_linear() {
     let mut e = leaf(lcase);
     for _ in 0..60 {
         e = Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+            sql_operator: None,
             name: "concat".to_owned(),
             qualifier: Vec::new(),
             args: vec![Arc::clone(&e), Arc::clone(&e)],

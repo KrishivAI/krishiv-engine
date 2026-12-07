@@ -59,6 +59,11 @@ Paths are relative to this crate.
 - New nodes: in-crate tests match without wildcard arms (`src/tests/`), so add the node to the inventory table,
   the generator, the mutation sites and the printers.
 - Pretty-printer output is snapshot-tested with `insta` (`src/tests/snapshots/`).
+- Stars under operators (#1196): SQL lowering marks the calls operator syntax builds with Spark's pretty name
+  (`FunctionCall::sql_operator`, encoded); `analyzer/exprs/star.rs` `misused_star` runs Spark's bottom-up
+  `expandStarExpression` once per expression root (calls take a star argument's columns, `IN` only its list's,
+  a marked call, cast or `COLLATE` over a star is `INVALID_USAGE_OF_STAR_OR_REGEX`). An unmarked call is a
+  function (Connect's `>`): it expands and fails its arity check. Goldens: `krishiv-sql/tests/star_in_operators.rs`.
 - Analyzer: Bind (async) loads each table once, pins one version per table and calls `AccessPolicy` per
   securable before Resolve sees metadata; every denial or policy error fails closed. Resolve is sync and reads
   only `AnalysisContext` (its config is `ResolutionConf`); resolved plans are deterministic and a fixed point.

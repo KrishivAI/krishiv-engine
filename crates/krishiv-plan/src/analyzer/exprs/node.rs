@@ -509,10 +509,24 @@ impl Resolver<'_> {
                     if op.quantified_like().is_some() {
                         return self.like_quantified_call(op, e, &kids[..n]);
                     }
-                    // `and`, `or` and `between` are callable by name and take exactly
-                    // their operands (Spark 4.2.0 and 4.3.0 runs).
+                    // `and`, `or`, `between`, the comparisons, the arithmetic operators and `not` are
+                    // callable by name and take exactly their operands (Spark 4.2.0 and 4.3.0 runs; a
+                    // Spark Connect `col("*") > 1` is the function `>` over the star's columns).
                     if let Some(want) = match op {
-                        Builtin::And | Builtin::Or => Some(2),
+                        Builtin::And
+                        | Builtin::Or
+                        | Builtin::Eq
+                        | Builtin::EqNullSafe
+                        | Builtin::Lt
+                        | Builtin::LtEq
+                        | Builtin::Gt
+                        | Builtin::GtEq
+                        | Builtin::Add
+                        | Builtin::Subtract
+                        | Builtin::Multiply
+                        | Builtin::Divide
+                        | Builtin::Remainder => Some(2),
+                        Builtin::Not | Builtin::IsNull | Builtin::IsNotNull => Some(1),
                         Builtin::Between => Some(3),
                         _ => None,
                     } && n != want

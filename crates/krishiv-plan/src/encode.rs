@@ -36,7 +36,8 @@
 //! A recursive loop's id (`UnionLoop` / `UnionLoopRef`, taken by lowering from a process-wide counter) is
 //! encoded by order of first appearance in the encoding, as the normalized cache hash does, so two lowerings
 //! of one recursive query encode the same. The numbering is one-to-one within a plan, so distinct loops stay
-//! distinct.
+//! distinct. An unresolved call encodes its `sql_operator` (version 14): a SQL `a > b` and a Spark Connect
+//! function `>` analyze differently when an argument is a star.
 //!
 //! Plans and expressions can share subtrees through `Arc` (a DAG), so the
 //! encoding is a canonical DAG rather than an expanded tree: one record per
@@ -1575,7 +1576,8 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 arg_names,
                 distinct,
                 filter,
-                ..
+                sql_operator,
+                within_group: _,
             }) => {
                 self.str(name);
                 self.strs(qualifier);
@@ -1587,6 +1589,13 @@ impl<'k, 'a> Encoder<'k, 'a> {
                             self.u8(1);
                             self.str(n);
                         }
+                    }
+                }
+                match sql_operator {
+                    None => self.u8(0),
+                    Some(pretty) => {
+                        self.u8(1);
+                        self.str(pretty);
                     }
                 }
                 self.call(args, *distinct, filter.as_ref());

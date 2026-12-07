@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A star among the operands of SQL operator syntax (#1196): Spark builds those expressions directly, so a star
+//! there is `INVALID_USAGE_OF_STAR_OR_REGEX` naming the innermost such expression (`expandStarExpression`,
+//! bottom-up), without a query context, while a function call (`abs(*)`, `BETWEEN`) takes the star's columns
+//! and fails its arity check, and `IN` expands a star in its list only.
+//!
+//! Expected outcomes: a Spark 4.2.0 run (`apache/spark:4.2.0` spark-shell, table `t(a BIGINT, b BIGINT)`, each
+//! statement through `queryExecution.assertAnalyzed()`), every form in a `WHERE` and in the select list. Known
+//! divergences, left out: `NOT *` (Krishiv's parser refuses it; Spark's analyzer names `not`) and a star value
+//! of `IN` in the select list (Spark names `unresolvedalias`, Krishiv the operator).
+
+use krishiv_common::error::ErrorClass;
+use krishiv_plan::analyzer::testing::{block_on, context};
+use krishiv_plan::analyzer::{
+    Analyzer as _, DefaultAnalyzer, MemoryCatalog, ResolutionConf, TableColumn,
+};
+use krishiv_plan::{Origin, SourceId};
+use krishiv_sql::{ParserOptions, parse_and_lower};
+
+/// What Spark 4.2.0 gives.
+enum Want {
+    /// Analyzes.
+    Analyzes,
+    /// `INVALID_USAGE_OF_STAR_OR_REGEX` with this `prettyName`.
+    Star(&'static str),
+    /// `WRONG_NUM_ARGS.WITHOUT_SUGGESTION`: the function, the expected and the actual number.
+    Arity(&'static str, usize, usize),
+}
+use Want::{Analyzes, Arity, Star};
+
+const CASES: &[(&str, Want)] = &[
+    (
+        r#"SELECT * FROM t WHERE * > 1"#,
+        Star("expression `greaterthan`"),
+    ),
+    (r#"SELECT * > 1 FROM t"#, Star("expression `greaterthan`")),
+    (
+        r#"SELECT * FROM t WHERE * >= 1"#,
+        Star("expression `greaterthanorequal`"),
+    ),
+    (
+        r#"SELECT * >= 1 FROM t"#,
+        Star("expression `greaterthanorequal`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * < 1"#,
+        Star("expression `lessthan`"),
+    ),
+    (r#"SELECT * < 1 FROM t"#, Star("expression `lessthan`")),
+    (
+        r#"SELECT * FROM t WHERE * <= 1"#,
+        Star("expression `lessthanorequal`"),
+    ),
+    (
+        r#"SELECT * <= 1 FROM t"#,
+        Star("expression `lessthanorequal`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * = 1"#,
+        Star("expression `equalto`"),
+    ),
+    (r#"SELECT * = 1 FROM t"#, Star("expression `equalto`")),
+    (
+        r#"SELECT * FROM t WHERE * == 1"#,
+        Star("expression `equalto`"),
+    ),
+    (r#"SELECT * == 1 FROM t"#, Star("expression `equalto`")),
+    (
+        r#"SELECT * FROM t WHERE * <=> 1"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * <=> 1 FROM t"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * != 1"#,
+        Star("expression `equalto`"),
+    ),
+    (r#"SELECT * != 1 FROM t"#, Star("expression `equalto`")),
+    (
+        r#"SELECT * FROM t WHERE * <> 1"#,
+        Star("expression `equalto`"),
+    ),
+    (r#"SELECT * <> 1 FROM t"#, Star("expression `equalto`")),
+    (r#"SELECT * FROM t WHERE * + 1"#, Star("expression `add`")),
+    (r#"SELECT * + 1 FROM t"#, Star("expression `add`")),
+    (
+        r#"SELECT * FROM t WHERE * - 1"#,
+        Star("expression `subtract`"),
+    ),
+    (r#"SELECT * - 1 FROM t"#, Star("expression `subtract`")),
+    (
+        r#"SELECT * FROM t WHERE * * 1"#,
+        Star("expression `multiply`"),
+    ),
+    (r#"SELECT * * 1 FROM t"#, Star("expression `multiply`")),
+    (
+        r#"SELECT * FROM t WHERE * / 1"#,
+        Star("expression `divide`"),
+    ),
+    (r#"SELECT * / 1 FROM t"#, Star("expression `divide`")),
+    (
+        r#"SELECT * FROM t WHERE * % 1"#,
+        Star("expression `remainder`"),
+    ),
+    (r#"SELECT * % 1 FROM t"#, Star("expression `remainder`")),
+    (
+        r#"SELECT * FROM t WHERE * div 1"#,
+        Star("expression `integraldivide`"),
+    ),
+    (
+        r#"SELECT * div 1 FROM t"#,
+        Star("expression `integraldivide`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * || 'x'"#,
+        Star("expression `concat`"),
+    ),
+    (r#"SELECT * || 'x' FROM t"#, Star("expression `concat`")),
+    (
+        r#"SELECT * FROM t WHERE * & 1"#,
+        Star("expression `bitwiseand`"),
+    ),
+    (r#"SELECT * & 1 FROM t"#, Star("expression `bitwiseand`")),
+    (
+        r#"SELECT * FROM t WHERE * | 1"#,
+        Star("expression `bitwiseor`"),
+    ),
+    (r#"SELECT * | 1 FROM t"#, Star("expression `bitwiseor`")),
+    (
+        r#"SELECT * FROM t WHERE * ^ 1"#,
+        Star("expression `bitwisexor`"),
+    ),
+    (r#"SELECT * ^ 1 FROM t"#, Star("expression `bitwisexor`")),
+    (r#"SELECT * FROM t WHERE * << 1"#, Star("expression `<<`")),
+    (r#"SELECT * << 1 FROM t"#, Star("expression `<<`")),
+    (r#"SELECT * FROM t WHERE * >> 1"#, Star("expression `>>`")),
+    (r#"SELECT * >> 1 FROM t"#, Star("expression `>>`")),
+    (r#"SELECT * FROM t WHERE * >>> 1"#, Star("expression `>>>`")),
+    (r#"SELECT * >>> 1 FROM t"#, Star("expression `>>>`")),
+    (
+        r#"SELECT * FROM t WHERE - *"#,
+        Star("expression `unaryminus`"),
+    ),
+    (r#"SELECT - * FROM t"#, Star("expression `unaryminus`")),
+    (
+        r#"SELECT * FROM t WHERE + *"#,
+        Star("expression `positive`"),
+    ),
+    (r#"SELECT + * FROM t"#, Star("expression `positive`")),
+    (
+        r#"SELECT * FROM t WHERE ~ *"#,
+        Star("expression `bitwisenot`"),
+    ),
+    (r#"SELECT ~ * FROM t"#, Star("expression `bitwisenot`")),
+    (
+        r#"SELECT * FROM t WHERE * AND true"#,
+        Star("expression `and`"),
+    ),
+    (r#"SELECT * AND true FROM t"#, Star("expression `and`")),
+    (
+        r#"SELECT * FROM t WHERE * OR true"#,
+        Star("expression `or`"),
+    ),
+    (r#"SELECT * OR true FROM t"#, Star("expression `or`")),
+    (
+        r#"SELECT * FROM t WHERE * IS NULL"#,
+        Star("expression `isnull`"),
+    ),
+    (r#"SELECT * IS NULL FROM t"#, Star("expression `isnull`")),
+    (
+        r#"SELECT * FROM t WHERE * IS NOT NULL"#,
+        Star("expression `isnotnull`"),
+    ),
+    (
+        r#"SELECT * IS NOT NULL FROM t"#,
+        Star("expression `isnotnull`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * IS TRUE"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * IS TRUE FROM t"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * IS NOT FALSE"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * IS NOT FALSE FROM t"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * IS UNKNOWN"#,
+        Star("expression ``"),
+    ),
+    (r#"SELECT * IS UNKNOWN FROM t"#, Star("expression ``")),
+    (
+        r#"SELECT * FROM t WHERE * IS DISTINCT FROM 1"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * IS DISTINCT FROM 1 FROM t"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * IS NOT DISTINCT FROM 1"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * IS NOT DISTINCT FROM 1 FROM t"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * BETWEEN 1 AND 2"#,
+        Arity("between", 3, 4),
+    ),
+    (r#"SELECT * BETWEEN 1 AND 2 FROM t"#, Arity("between", 3, 4)),
+    (
+        r#"SELECT * FROM t WHERE * NOT BETWEEN 1 AND 2"#,
+        Arity("between", 3, 4),
+    ),
+    (
+        r#"SELECT * NOT BETWEEN 1 AND 2 FROM t"#,
+        Arity("between", 3, 4),
+    ),
+    (r#"SELECT * FROM t WHERE * IN (1, 2)"#, Star("Filter")),
+    (
+        r#"SELECT * FROM t WHERE * NOT IN (1, 2)"#,
+        Star("expression `not`"),
+    ),
+    (r#"SELECT * NOT IN (1, 2) FROM t"#, Star("expression `not`")),
+    (r#"SELECT * FROM t WHERE 1 IN (*)"#, Analyzes),
+    (r#"SELECT 1 IN (*) FROM t"#, Analyzes),
+    (
+        r#"SELECT * FROM t WHERE * LIKE 'a'"#,
+        Star("expression `like`"),
+    ),
+    (r#"SELECT * LIKE 'a' FROM t"#, Star("expression `like`")),
+    (
+        r#"SELECT * FROM t WHERE * NOT LIKE 'a'"#,
+        Star("expression `like`"),
+    ),
+    (r#"SELECT * NOT LIKE 'a' FROM t"#, Star("expression `like`")),
+    (
+        r#"SELECT * FROM t WHERE * ILIKE 'a'"#,
+        Star("expression `ilike`"),
+    ),
+    (r#"SELECT * ILIKE 'a' FROM t"#, Star("expression `ilike`")),
+    (
+        r#"SELECT * FROM t WHERE * RLIKE 'a'"#,
+        Star("expression `rlike`"),
+    ),
+    (r#"SELECT * RLIKE 'a' FROM t"#, Star("expression `rlike`")),
+    (
+        r#"SELECT * FROM t WHERE * LIKE ANY ('a')"#,
+        Star("expression `likeany`"),
+    ),
+    (
+        r#"SELECT * LIKE ANY ('a') FROM t"#,
+        Star("expression `likeany`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE CASE WHEN * THEN 1 END = 1"#,
+        Star("expression `casewhen`"),
+    ),
+    (
+        r#"SELECT CASE WHEN * THEN 1 END = 1 FROM t"#,
+        Star("expression `casewhen`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE CASE * WHEN 1 THEN 1 END = 1"#,
+        Star("expression `equalto`"),
+    ),
+    (
+        r#"SELECT CASE * WHEN 1 THEN 1 END = 1 FROM t"#,
+        Star("expression `equalto`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE CAST(* AS INT) = 1"#,
+        Star("expression `cast`"),
+    ),
+    (
+        r#"SELECT CAST(* AS INT) = 1 FROM t"#,
+        Star("expression `cast`"),
+    ),
+    (r#"SELECT * FROM t WHERE abs(*) > 1"#, Arity("abs", 1, 2)),
+    (r#"SELECT abs(*) > 1 FROM t"#, Arity("abs", 1, 2)),
+    (
+        r#"SELECT * FROM t WHERE (*) > 1"#,
+        Star("expression `greaterthan`"),
+    ),
+    (r#"SELECT (*) > 1 FROM t"#, Star("expression `greaterthan`")),
+    (
+        r#"SELECT * FROM t WHERE 1 > *"#,
+        Star("expression `greaterthan`"),
+    ),
+    (r#"SELECT 1 > * FROM t"#, Star("expression `greaterthan`")),
+    (
+        r#"SELECT * FROM t WHERE * IS NOT UNKNOWN"#,
+        Star("expression ``"),
+    ),
+    (r#"SELECT * IS NOT UNKNOWN FROM t"#, Star("expression ``")),
+    (
+        r#"SELECT * FROM t WHERE * IS FALSE"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * IS FALSE FROM t"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * IS NOT TRUE"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * IS NOT TRUE FROM t"#,
+        Star("expression `equalnullsafe`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * NOT LIKE ANY ('a')"#,
+        Star("expression `notlikeany`"),
+    ),
+    (
+        r#"SELECT * NOT LIKE ANY ('a') FROM t"#,
+        Star("expression `notlikeany`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * ILIKE ANY ('a')"#,
+        Star("expression `lower`"),
+    ),
+    (
+        r#"SELECT * ILIKE ANY ('a') FROM t"#,
+        Star("expression `lower`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * LIKE ALL ('a')"#,
+        Star("expression `likeall`"),
+    ),
+    (
+        r#"SELECT * LIKE ALL ('a') FROM t"#,
+        Star("expression `likeall`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * NOT ILIKE 'a'"#,
+        Star("expression `ilike`"),
+    ),
+    (
+        r#"SELECT * NOT ILIKE 'a' FROM t"#,
+        Star("expression `ilike`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * REGEXP 'a'"#,
+        Star("expression `rlike`"),
+    ),
+    (r#"SELECT * REGEXP 'a' FROM t"#, Star("expression `rlike`")),
+    (
+        r#"SELECT * FROM t WHERE * NOT RLIKE 'a'"#,
+        Star("expression `rlike`"),
+    ),
+    (
+        r#"SELECT * NOT RLIKE 'a' FROM t"#,
+        Star("expression `rlike`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * LIKE 'a' ESCAPE '!'"#,
+        Star("expression `like`"),
+    ),
+    (
+        r#"SELECT * LIKE 'a' ESCAPE '!' FROM t"#,
+        Star("expression `like`"),
+    ),
+    (r#"SELECT * FROM t WHERE 1 IN (*, 2)"#, Analyzes),
+    (r#"SELECT 1 IN (*, 2) FROM t"#, Analyzes),
+    (r#"SELECT * FROM t WHERE * IN (*)"#, Star("Filter")),
+    (
+        r#"SELECT * FROM t WHERE NOT (* IN (1))"#,
+        Star("expression `not`"),
+    ),
+    (r#"SELECT NOT (* IN (1)) FROM t"#, Star("expression `not`")),
+    (
+        r#"SELECT * FROM t WHERE (* IN (1)) AND true"#,
+        Star("expression `and`"),
+    ),
+    (
+        r#"SELECT (* IN (1)) AND true FROM t"#,
+        Star("expression `and`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE CASE WHEN true THEN * END = 1"#,
+        Star("expression `casewhen`"),
+    ),
+    (
+        r#"SELECT CASE WHEN true THEN * END = 1 FROM t"#,
+        Star("expression `casewhen`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE CASE WHEN true THEN 1 ELSE * END = 1"#,
+        Star("expression `casewhen`"),
+    ),
+    (
+        r#"SELECT CASE WHEN true THEN 1 ELSE * END = 1 FROM t"#,
+        Star("expression `casewhen`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE TRY_CAST(* AS INT) = 1"#,
+        Star("expression `try_cast`"),
+    ),
+    (
+        r#"SELECT TRY_CAST(* AS INT) = 1 FROM t"#,
+        Star("expression `try_cast`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE *::int = 1"#,
+        Star("expression `cast`"),
+    ),
+    (r#"SELECT *::int = 1 FROM t"#, Star("expression `cast`")),
+    (
+        r#"SELECT * FROM t WHERE * COLLATE UTF8_LCASE = 'a'"#,
+        Star("expression `collate`"),
+    ),
+    (
+        r#"SELECT * COLLATE UTF8_LCASE = 'a' FROM t"#,
+        Star("expression `collate`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE * = ANY (1)"#,
+        Star("expression `equalto`"),
+    ),
+    (r#"SELECT * = ANY (1) FROM t"#, Star("expression `equalto`")),
+    (
+        r#"SELECT * FROM t WHERE abs(* > 1) > 1"#,
+        Star("expression `greaterthan`"),
+    ),
+    (
+        r#"SELECT abs(* > 1) > 1 FROM t"#,
+        Star("expression `greaterthan`"),
+    ),
+    (r#"SELECT * FROM t WHERE coalesce(*) > 1"#, Analyzes),
+    (r#"SELECT coalesce(*) > 1 FROM t"#, Analyzes),
+    (
+        r#"SELECT * FROM t WHERE (* > 1) = true"#,
+        Star("expression `greaterthan`"),
+    ),
+    (
+        r#"SELECT (* > 1) = true FROM t"#,
+        Star("expression `greaterthan`"),
+    ),
+    (
+        r#"SELECT * FROM t WHERE - (* + 1)"#,
+        Star("expression `add`"),
+    ),
+    (r#"SELECT - (* + 1) FROM t"#, Star("expression `add`")),
+];
+
+fn catalog() -> MemoryCatalog {
+    let col = |name: &str| TableColumn {
+        name: name.to_owned(),
+        data_type: krishiv_types::DataType::Long,
+        nullable: true,
+        char_varchar: None,
+    };
+    MemoryCatalog::new("spark_catalog").with_table(
+        &["default"],
+        "t",
+        vec![col("a"), col("b")],
+        None,
+    )
+}
+
+#[test]
+fn stars_in_operators_fail_as_spark_does() {
+    let catalog = catalog();
+    for (sql, want) in CASES {
+        let plan = parse_and_lower(sql, &ParserOptions::default(), SourceId(0))
+            .unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let got = block_on(
+            DefaultAnalyzer.analyze(&plan, &context(catalog.clone(), ResolutionConf::default())),
+        );
+        match (want, got) {
+            (Analyzes, Ok(_)) => {}
+            (Star(pretty), Err(e)) => {
+                assert_eq!(
+                    e.error.error_class(),
+                    ErrorClass::InvalidUsageOfStarOrRegex,
+                    "{sql}: {}",
+                    e.error
+                );
+                let text = e.error.to_string();
+                assert!(text.contains(&format!("'*' in {pretty}.")), "{sql}: {text}");
+                // Spark reports an expression's misuse without a query context.
+                if pretty.starts_with("expression") {
+                    assert_eq!(e.origin, Origin::UNKNOWN, "{sql}");
+                }
+            }
+            (Arity(name, expected, actual), Err(e)) => {
+                assert_eq!(
+                    e.error.error_class(),
+                    ErrorClass::WrongNumArgsWithoutSuggestion,
+                    "{sql}: {}",
+                    e.error
+                );
+                let text = e.error.to_string();
+                let words = format!(
+                    "The `{name}` requires {expected} parameters but the actual number is {actual}."
+                );
+                assert!(text.contains(&words), "{sql}: {text}");
+            }
+            (_, Ok(_)) => panic!("{sql}: analyzed"),
+            (Analyzes, Err(e)) => panic!("{sql}: {}", e.error),
+        }
+    }
+}
