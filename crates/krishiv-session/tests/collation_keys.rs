@@ -681,11 +681,15 @@ fn comparisons_of_collated_maps_fail_the_type_check_as_spark() {
     ] {
         assert_eq!(rows_in(&s, sql).unwrap_err().to_string(), want, "{sql}");
     }
-    // The class only: the message names `==` where Spark's names `=`, and `nullif` shows its call
+    // The class only: for `=` the message names `==` where Spark's names `=`, and `nullif` shows its call
     // where Spark's shows `(commonexpressionref() = map(A, 1))`, as for maps without collations.
     for (sql, class) in [
         (
             "SELECT map('a' COLLATE utf8_lcase, 1) = map('A' COLLATE utf8_lcase, 1)",
+            ErrorClass::DatatypeMismatchInvalidOrderingType,
+        ),
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) <=> map('A' COLLATE utf8_lcase, 1)",
             ErrorClass::DatatypeMismatchInvalidOrderingType,
         ),
         (
