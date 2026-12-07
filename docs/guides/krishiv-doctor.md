@@ -40,4 +40,4 @@ The exit status is 0 when no check failed (warnings are allowed) and 1 when one 
 | `directories` | `krishiv.spill.dir`, `krishiv.io.cache.path` or `krishiv.checkpoint.dir` is set and is not a directory the server can write |
 | `paths` | `krishiv.io.local.allowedRoots` holds a path that is not an existing absolute directory, or `krishiv.io.objectStore.allowedPrefixes` holds something that is not an object-store prefix. A warning when authentication is on and neither list is set |
 
-Two checks are `skipped`, with the reason: the `object store` (credentials and reachability need the network) and `catalogs` (declared catalogs are not in this release).
+Two checks are `skipped`, with the reason: the `object store` (credentials and reachability need the network) and `catalogs` (declared catalogs, `krishiv.catalog.<name>.*`, are checked when the server starts, before either listener binds).
