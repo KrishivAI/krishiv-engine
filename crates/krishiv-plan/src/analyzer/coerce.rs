@@ -597,7 +597,7 @@ fn operator_types(
                 };
                 vec![cast_to(a.ty, t.as_ref()), cast_to(b.ty, t.as_ref())]
             };
-            if let Some(t) = a.ty.filter(|t| !orderable(t)) {
+            if let Some(t) = unorderable(args) {
                 return Err(Mismatch::InvalidOrdering(t.clone()));
             }
             Ok(boolean(
@@ -647,7 +647,7 @@ fn operator_types(
             Ok(boolean(casts, any_nullable(args)))
         }
         (B::IsNull | B::IsNotNull, [_]) => Ok(boolean(vec![None], false)),
-        (B::In, [first, ..]) => {
+        (B::In, [_, ..]) => {
             let casts = if same_shape(args) {
                 vec![None; args.len()]
             } else {
@@ -656,7 +656,7 @@ fn operator_types(
                 })?;
                 args.iter().map(|a| cast_to(a.ty, t.as_ref())).collect()
             };
-            if let Some(t) = first.ty.filter(|t| !orderable(t)) {
+            if let Some(t) = unorderable(args) {
                 return Err(Mismatch::InvalidOrdering(t.clone()));
             }
             Ok(boolean(casts, comparison_nullable(args)))
@@ -697,6 +697,13 @@ fn same_shape(args: &[Arg<'_>]) -> bool {
 
 /// Spark's `TypeUtils.isOrderable`: a map orders nowhere, and neither does an array or struct holding one; a
 /// geometry, geography or variant neither orders nor compares.
+/// The first operand type of a comparison that has no ordering. An untyped `NULL` takes the
+/// other operands' type, as Spark casts it before its ordering check, so `NULL < map(..)` is
+/// refused like `map(..) < NULL`.
+fn unorderable<'a>(args: &[Arg<'a>]) -> Option<&'a DataType> {
+    args.iter().filter_map(|a| a.ty).find(|t| !orderable(t))
+}
+
 pub(super) fn orderable(t: &DataType) -> bool {
     match t {
         DataType::Map(_)

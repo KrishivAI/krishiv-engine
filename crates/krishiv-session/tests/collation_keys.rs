@@ -678,6 +678,29 @@ fn comparisons_of_collated_maps_fail_the_type_check_as_spark() {
                 "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(map(collate(a, utf8_lcase), 1) IN (map(collate(A, utf8_lcase), 1)))\" due to data type mismatch: The `in` does not support ordering on type \"{lk}\". SQLSTATE: 42K09"
             ),
         ),
+        // An untyped NULL first takes the map's type, and Spark refuses the ordering all the same.
+        (
+            "SELECT NULL < map('a' COLLATE utf8_lcase, 1)",
+            format!(
+                "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(NULL < map(collate(a, utf8_lcase), 1))\" due to data type mismatch: The `<` does not support ordering on type \"{lk}\". SQLSTATE: 42K09"
+            ),
+        ),
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) < NULL",
+            format!(
+                "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(map(collate(a, utf8_lcase), 1) < NULL)\" due to data type mismatch: The `<` does not support ordering on type \"{lk}\". SQLSTATE: 42K09"
+            ),
+        ),
+        (
+            "SELECT NULL IN (map('a' COLLATE utf8_lcase, 1))",
+            format!(
+                "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(NULL IN (map(collate(a, utf8_lcase), 1)))\" due to data type mismatch: The `in` does not support ordering on type \"{lk}\". SQLSTATE: 42K09"
+            ),
+        ),
+        (
+            "SELECT NULL IN (map('a', 1), map('b', 2))",
+            "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(NULL IN (map(a, 1), map(b, 2)))\" due to data type mismatch: The `in` does not support ordering on type \"MAP<STRING, INT>\". SQLSTATE: 42K09".to_owned(),
+        ),
     ] {
         assert_eq!(rows_in(&s, sql).unwrap_err().to_string(), want, "{sql}");
     }
@@ -690,6 +713,14 @@ fn comparisons_of_collated_maps_fail_the_type_check_as_spark() {
         ),
         (
             "SELECT map('a' COLLATE utf8_lcase, 1) <=> map('A' COLLATE utf8_lcase, 1)",
+            ErrorClass::DatatypeMismatchInvalidOrderingType,
+        ),
+        (
+            "SELECT NULL <=> map('a', 1)",
+            ErrorClass::DatatypeMismatchInvalidOrderingType,
+        ),
+        (
+            "SELECT NULL = map('a' COLLATE utf8_lcase, 1)",
             ErrorClass::DatatypeMismatchInvalidOrderingType,
         ),
         (
