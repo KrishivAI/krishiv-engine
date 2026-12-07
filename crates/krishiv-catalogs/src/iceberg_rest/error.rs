@@ -11,6 +11,7 @@ use krishiv_common::error::{
 };
 
 use super::config::RestLimits;
+use crate::http::error::{HttpError, HttpLimit};
 
 /// Which limit a call ran into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +78,44 @@ pub enum RestError {
         /// The key that sets it.
         config: &'static str,
     },
+}
+
+impl From<HttpError> for RestError {
+    /// Variant for variant, so the shared client's failures read as they always have for Iceberg REST.
+    fn from(e: HttpError) -> Self {
+        match e {
+            HttpError::Timeout => Self::Timeout,
+            HttpError::Limit(HttpLimit::Bytes) => Self::Limit(RestLimit::Bytes),
+            HttpError::Limit(HttpLimit::Depth) => Self::Limit(RestLimit::Depth),
+            HttpError::Redirect(s) => Self::Redirect(s),
+            HttpError::Status(status) => Self::Status {
+                status,
+                kind: None,
+                message: None,
+            },
+            HttpError::TokenRefused { status, error } => Self::TokenRefused { status, error },
+            HttpError::Protocol(d) => Self::Protocol(d),
+            HttpError::Transport(d) => Self::Transport(d),
+            HttpError::Client {
+                detail,
+                no_tls_roots,
+            } => Self::Client {
+                detail,
+                no_tls_roots,
+            },
+            HttpError::Egress(r) => Self::Egress(r),
+            HttpError::Delegation(d) => Self::Delegation(d),
+            HttpError::DelegationLimit {
+                what,
+                value,
+                config,
+            } => Self::DelegationLimit {
+                what,
+                value,
+                config,
+            },
+        }
+    }
 }
 
 /// The `ErrorModel.type` names the Iceberg REST spec and the Java client define: the only server text an error shows.

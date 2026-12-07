@@ -15,11 +15,53 @@ use krishiv_common::secret::SecretString;
 use url::Url;
 
 use super::delegated::{Delegated, RestCaller};
+use super::oauth;
+use crate::http::body::{form_body, parse_limited};
+use crate::http::error::HttpError;
 use crate::http::transport::{Request, Transport};
-use crate::iceberg_rest::config::{DEFAULT_SCOPE, RestAuth};
-use crate::iceberg_rest::encode::form_body;
-use crate::iceberg_rest::error::RestError;
-use crate::iceberg_rest::types;
+
+/// How a request is authenticated. Secrets are [`SecretString`]s from the declaration on.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum RestAuth {
+    /// No `Authorization` header (a local test catalog).
+    None,
+    /// A static bearer token, sent as it is on every request (OneLake: an Entra ID token for
+    /// `https://storage.azure.com/`).
+    Token(SecretString),
+    /// The OAuth2 client-credentials grant: the client id and secret go in the form body, as the Java client sends
+    /// them (`OAuth2Util.clientCredentialsRequest`), to `token_endpoint`; the token is reused until shortly before
+    /// it expires, or until the catalog answers 401.
+    ClientCredentials {
+        /// The client id; `None` sends only the secret (the Java `credential` form without `id:`).
+        client_id: Option<String>,
+        /// The client secret.
+        client_secret: SecretString,
+        /// The token endpoint. `None` is the catalog's default (Iceberg REST: its own `v1/oauth/tokens`, deprecated
+        /// in the spec; set `oauth2-server-uri` when the IdP is elsewhere).
+        token_endpoint: Option<Url>,
+        /// The scope; `None` is the catalog's default (Iceberg REST: `DEFAULT_SCOPE`, `catalog`).
+        scope: Option<String>,
+        /// Extra form fields the IdP needs (`audience`, `resource`).
+        extra: Vec<(String, String)>,
+    },
+    /// The end user's identity (T067 §3.3): the caller's own token (`forward`) or an RFC 8693 exchange of it at
+    /// `token_endpoint`, never the server's identity.
+    Delegated {
+        /// Send the caller's token unchanged (only when its audience names `audience`).
+        forward: bool,
+        /// The catalog's audience.
+        audience: String,
+        /// The token endpoint of the exchange (required unless `forward`).
+        token_endpoint: Option<Url>,
+        /// The `scope` of the exchange (and of the actor's client-credentials token).
+        scope: Option<String>,
+        /// The actor's client id and secret (`actorToken = client-credentials`); `None` sends no actor token.
+        actor: Option<(String, SecretString)>,
+        /// The exchange limits.
+        limits: super::delegated::DelegationLimits,
+    },
+}
 
 #[derive(Debug)]
 pub(crate) struct Cached {
@@ -69,14 +111,15 @@ fn refresh_margin(lifetime: Duration) -> Duration {
 }
 
 impl Tokens {
-    /// The source for `auth`; `base` is the catalog URI, for the default token endpoint `v1/oauth/tokens`;
-    /// `max_depth` bounds the nesting of a token response.
-    pub(crate) fn new(
+    /// The source for `auth`. `default_endpoint` gives the token endpoint of a client-credentials grant that names
+    /// none (asked only then), `default_scope` its scope; `max_depth` bounds the nesting of a token response.
+    pub(crate) fn new<E>(
         catalog: &str,
         auth: &RestAuth,
-        base: &Url,
+        default_endpoint: &dyn Fn() -> Result<Url, E>,
+        default_scope: &str,
         max_depth: usize,
-    ) -> Result<Self, RestError> {
+    ) -> Result<Self, E> {
         Ok(match auth {
             RestAuth::None => Self::None,
             RestAuth::Token(t) => Self::Static(t.clone()),
@@ -91,9 +134,9 @@ impl Tokens {
                 client_secret: client_secret.clone(),
                 endpoint: match token_endpoint {
                     Some(e) => e.clone(),
-                    None => crate::iceberg_rest::client::join(base, &["v1", "oauth", "tokens"])?,
+                    None => default_endpoint()?,
                 },
-                scope: scope.clone().unwrap_or_else(|| DEFAULT_SCOPE.to_owned()),
+                scope: scope.clone().unwrap_or_else(|| default_scope.to_owned()),
                 extra: extra.clone(),
                 max_depth,
                 cached: Mutex::new(None),
@@ -116,7 +159,8 @@ impl Tokens {
                             scope: scope.clone(),
                             extra: Vec::new(),
                         },
-                        base,
+                        default_endpoint,
+                        default_scope,
                         max_depth,
                     )?),
                     _ => None,
@@ -141,7 +185,7 @@ impl Tokens {
         caller: &RestCaller,
         http: &Transport,
         deadline: Instant,
-    ) -> Result<Option<SecretString>, RestError> {
+    ) -> Result<Option<SecretString>, HttpError> {
         match self {
             Self::None => Ok(None),
             Self::Delegated(d) => d.token(caller, http, deadline).map(Some),
@@ -178,18 +222,14 @@ impl Tokens {
                 };
                 let mut response = http.call(request, deadline)?;
                 let result = if response.status == 200 {
-                    types::parse_limited(&response.body, *max_depth).and_then(types::token_response)
+                    parse_limited(&response.body, *max_depth).and_then(oauth::token_response)
                 } else if matches!(response.status, 400 | 401 | 403) {
-                    Err(RestError::TokenRefused {
+                    Err(HttpError::TokenRefused {
                         status: response.status,
-                        error: types::oauth_error(&response.body),
+                        error: oauth::oauth_error(&response.body),
                     })
                 } else {
-                    Err(RestError::Status {
-                        status: response.status,
-                        kind: None,
-                        message: None,
-                    })
+                    Err(HttpError::Status(response.status))
                 };
                 krishiv_common::secret::wipe_bytes(&mut response.body);
                 let token = result?;
@@ -272,7 +312,7 @@ mod tests {
 
     #[test]
     fn invalidate_drops_only_the_refused_token() {
-        let base = Url::parse("https://h/").unwrap();
+        let base = || Ok::<_, HttpError>(Url::parse("https://h/v1/oauth/tokens").unwrap());
         let t = Tokens::new(
             "rest",
             &RestAuth::ClientCredentials {
@@ -283,6 +323,7 @@ mod tests {
                 extra: Vec::new(),
             },
             &base,
+            "catalog",
             64,
         )
         .unwrap();
@@ -300,8 +341,12 @@ mod tests {
     }
 
     #[test]
-    fn the_default_token_endpoint_is_under_the_catalog_uri() {
-        let base = Url::parse("https://h/iceberg").unwrap();
+    fn a_grant_without_endpoint_or_scope_takes_the_catalogs_defaults() {
+        let asked = std::cell::Cell::new(0);
+        let default = || {
+            asked.set(asked.get() + 1);
+            Ok::<_, HttpError>(Url::parse("https://h/iceberg/v1/oauth/tokens").unwrap())
+        };
         let t = Tokens::new(
             "rest",
             &RestAuth::ClientCredentials {
@@ -311,10 +356,12 @@ mod tests {
                 scope: None,
                 extra: Vec::new(),
             },
-            &base,
+            &default,
+            "catalog",
             64,
         )
         .unwrap();
+        assert_eq!(asked.get(), 1);
         let Tokens::ClientCredentials {
             endpoint, scope, ..
         } = t
@@ -323,5 +370,17 @@ mod tests {
         };
         assert_eq!(endpoint.as_str(), "https://h/iceberg/v1/oauth/tokens");
         assert_eq!(scope, "catalog");
+        // A static token never asks for the default endpoint.
+        let none = || -> Result<Url, HttpError> { Err(HttpError::Timeout) };
+        assert!(
+            Tokens::new(
+                "rest",
+                &RestAuth::Token(SecretString::new("t")),
+                &none,
+                "x",
+                64
+            )
+            .is_ok()
+        );
     }
 }

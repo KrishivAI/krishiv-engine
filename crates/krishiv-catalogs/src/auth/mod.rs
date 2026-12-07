@@ -3,4 +3,5 @@
 //! own identity (`tokens`) or the end user's (`delegated`).
 
 pub mod delegated;
+pub(crate) mod oauth;
 pub(crate) mod tokens;

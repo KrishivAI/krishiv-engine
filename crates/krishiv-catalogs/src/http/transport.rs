@@ -27,7 +27,7 @@ use reqwest::header::{
 };
 use url::Url;
 
-use crate::iceberg_rest::error::{RestError, RestLimit};
+use super::error::{HttpError, HttpLimit};
 
 /// One request.
 #[derive(Debug)]
@@ -67,7 +67,7 @@ pub(crate) struct Response {
 /// A request that got no whole answer, and whether any of it may have reached the server.
 #[derive(Debug)]
 pub(crate) struct SendFailure {
-    pub(crate) error: RestError,
+    pub(crate) error: HttpError,
     /// `false` only when the request provably never left: refused by the egress policy, a
     /// request that could not be built, a connection that was never made, a deadline passed
     /// before sending. Everything else (a timeout, a reset, an answer refused while read) may
@@ -76,11 +76,11 @@ pub(crate) struct SendFailure {
 }
 
 impl SendFailure {
-    fn unsent(error: RestError) -> Self {
+    fn unsent(error: HttpError) -> Self {
         Self { error, sent: false }
     }
 
-    fn sent(error: RestError) -> Self {
+    fn sent(error: HttpError) -> Self {
         Self { error, sent: true }
     }
 }
@@ -107,7 +107,7 @@ impl Transport {
         allow_http: bool,
         timeout: Duration,
         max_bytes: usize,
-    ) -> Result<Self, RestError> {
+    ) -> Result<Self, HttpError> {
         // Built here, outside any runtime: the policy client needs none to be built, and an error is
         // the caller's at once.
         let client = connector
@@ -116,13 +116,13 @@ impl Transport {
                 allow_http,
                 concat!("krishiv/", env!("CARGO_PKG_VERSION")),
             )
-            .map_err(|e| RestError::Client {
+            .map_err(|e| HttpError::Client {
                 no_tls_roots: krishiv_store::is_missing_tls_roots(&e),
                 detail: e.to_string(),
             })?;
         let connector = connector.clone();
         let (jobs, mut rx) = tokio::sync::mpsc::unbounded_channel::<Job>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), RestError>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), HttpError>>(1);
         thread::Builder::new()
             .name("krishiv-iceberg-rest".to_owned())
             .spawn(move || {
@@ -132,7 +132,7 @@ impl Transport {
                 {
                     Ok(r) => r,
                     Err(e) => {
-                        let _ = ready_tx.send(Err(RestError::Transport(format!("runtime: {e}"))));
+                        let _ = ready_tx.send(Err(HttpError::Transport(format!("runtime: {e}"))));
                         return;
                     }
                 };
@@ -148,22 +148,22 @@ impl Transport {
                                 send(&client, &connector, job.request, max_bytes),
                             )
                             .await
-                            .unwrap_or(Err(SendFailure::sent(RestError::Timeout)));
+                            .unwrap_or(Err(SendFailure::sent(HttpError::Timeout)));
                             // The caller may have stopped waiting: nothing to do then.
                             let _ = job.reply.send(result);
                         });
                     }
                 });
             })
-            .map_err(|e| RestError::Transport(format!("client thread: {e}")))?;
+            .map_err(|e| HttpError::Transport(format!("client thread: {e}")))?;
         ready_rx.recv().map_err(|_| {
-            RestError::Transport("the client thread stopped while starting".to_owned())
+            HttpError::Transport("the client thread stopped while starting".to_owned())
         })??;
         Ok(Self { jobs })
     }
 
     /// Sends `request` and waits for the whole response until `deadline`.
-    pub(crate) fn call(&self, request: Request, deadline: Instant) -> Result<Response, RestError> {
+    pub(crate) fn call(&self, request: Request, deadline: Instant) -> Result<Response, HttpError> {
         self.call_tracked(request, deadline).map_err(|f| f.error)
     }
 
@@ -176,7 +176,7 @@ impl Transport {
     ) -> Result<Response, SendFailure> {
         let now = Instant::now();
         if deadline <= now {
-            return Err(SendFailure::unsent(RestError::Timeout));
+            return Err(SendFailure::unsent(HttpError::Timeout));
         }
         let (reply, answer) = mpsc::sync_channel(1);
         self.jobs
@@ -186,7 +186,7 @@ impl Transport {
                 reply,
             })
             .map_err(|_| {
-                SendFailure::unsent(RestError::Transport(
+                SendFailure::unsent(HttpError::Transport(
                     "the client thread has stopped".to_owned(),
                 ))
             })?;
@@ -196,26 +196,26 @@ impl Transport {
                 .saturating_add(REPLY_GRACE),
         ) {
             Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(SendFailure::sent(RestError::Timeout)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(SendFailure::sent(HttpError::Timeout)),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(SendFailure::sent(
-                RestError::Transport("the client thread has stopped".to_owned()),
+                HttpError::Transport("the client thread has stopped".to_owned()),
             )),
         }
     }
 }
 
-fn transport_error(e: reqwest::Error) -> RestError {
+fn transport_error(e: reqwest::Error) -> HttpError {
     if e.is_timeout() {
-        return RestError::Timeout;
+        return HttpError::Timeout;
     }
     // The egress resolver's refusal (a name that resolves to no allowed address) is the policy's, not
     // a connection failure.
     if let Some(refusal) = krishiv_store::egress::EgressRefusal::find_in(&e) {
-        return RestError::Egress(refusal);
+        return HttpError::Egress(refusal);
     }
     // The detail goes to the log only; the URL is left out all the same (its query names the warehouse).
     let e = e.without_url();
-    RestError::Transport(
+    HttpError::Transport(
         std::error::Error::source(&e).map_or_else(|| e.to_string(), |s| format!("{e}: {s}")),
     )
 }
@@ -251,7 +251,7 @@ async fn send(
     // message never names the address.
     connector
         .check_request_host(url.host_str().unwrap_or_default())
-        .map_err(|refusal| SendFailure::unsent(RestError::Egress(refusal)))?;
+        .map_err(|refusal| SendFailure::unsent(HttpError::Egress(refusal)))?;
     let mut builder = if post {
         client.post(url)
     } else {
@@ -267,7 +267,7 @@ async fn send(
         let value = HeaderValue::from_str(&text);
         wipe(&mut text);
         let mut value = value.map_err(|_| {
-            SendFailure::unsent(RestError::Protocol(
+            SendFailure::unsent(HttpError::Protocol(
                 "the token is not a valid header value".to_owned(),
             ))
         })?;
@@ -292,7 +292,7 @@ async fn send(
     })?;
     let status = response.status().as_u16();
     if (300..400).contains(&status) {
-        return Err(SendFailure::sent(RestError::Redirect(status)));
+        return Err(SendFailure::sent(HttpError::Redirect(status)));
     }
     let retry_after = retry_after(&response);
     if let Some(encoding) = response.headers().get(CONTENT_ENCODING) {
@@ -300,7 +300,7 @@ async fn send(
             .to_str()
             .is_ok_and(|e| e.trim().eq_ignore_ascii_case("identity"));
         if !identity {
-            return Err(SendFailure::sent(RestError::Protocol(
+            return Err(SendFailure::sent(HttpError::Protocol(
                 "a compressed response (Content-Encoding) although identity was asked for"
                     .to_owned(),
             )));
@@ -310,7 +310,7 @@ async fn send(
         .content_length()
         .is_some_and(|n| usize::try_from(n).map_or(true, |n| n > max_bytes))
     {
-        return Err(SendFailure::sent(RestError::Limit(RestLimit::Bytes)));
+        return Err(SendFailure::sent(HttpError::Limit(HttpLimit::Bytes)));
     }
     let mut body = Vec::new();
     while let Some(chunk) = response
@@ -319,7 +319,7 @@ async fn send(
         .map_err(|e| SendFailure::sent(transport_error(e)))?
     {
         if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(SendFailure::sent(RestError::Limit(RestLimit::Bytes)));
+            return Err(SendFailure::sent(HttpError::Limit(HttpLimit::Bytes)));
         }
         body.extend_from_slice(&chunk);
     }

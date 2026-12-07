@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The response bodies this client reads, from `rest-catalog-open-api.yaml` at `apache-iceberg-1.12.0`:
 //! `CatalogConfig`, `ListNamespacesResponse`, `ListTablesResponse`, `LoadTableResult`, `LoadCredentialsResponse`,
-//! `IcebergErrorResponse` and the (deprecated) `OAuthTokenResponse`/`OAuthError`.
+//! `IcebergErrorResponse` (the `OAuthTokenResponse`/`OAuthError` of the token endpoints are `crate::auth::oauth`'s).
 //!
 //! Parsed by hand from a `serde_json::Value`, as the rest of the workspace does: a required field that is missing or
 //! of the wrong type is a protocol error, an unknown field is ignored. Every value of a table's `config` and of a
@@ -14,8 +14,7 @@ use std::collections::BTreeMap;
 use krishiv_common::secret::SecretString;
 use serde_json::{Map, Value};
 
-use super::encode::json_depth_within;
-use super::error::{RestError, RestLimit};
+use super::error::RestError;
 
 fn protocol(what: &str) -> RestError {
     RestError::Protocol(what.to_owned())
@@ -26,10 +25,7 @@ const ERROR_BODY_DEPTH: usize = 64;
 
 /// Parses a body nested at most `max_depth` deep (pre-scanned, so the parser never recurses past it).
 pub(crate) fn parse_limited(body: &[u8], max_depth: usize) -> Result<Value, RestError> {
-    if !json_depth_within(body, max_depth) {
-        return Err(RestError::Limit(RestLimit::Depth));
-    }
-    serde_json::from_slice(body).map_err(|e| RestError::Protocol(format!("not JSON: {e}")))
+    crate::http::body::parse_limited(body, max_depth).map_err(RestError::from)
 }
 
 /// An error body as an object, when it is one within [`ERROR_BODY_DEPTH`].
@@ -343,46 +339,6 @@ pub(crate) fn error_model(body: &[u8]) -> (Option<String>, Option<String>) {
     (kind, message)
 }
 
-/// An `OAuthTokenResponse`: the token and how long it lives.
-#[derive(Debug)]
-pub(crate) struct TokenResponse {
-    pub(crate) access_token: SecretString,
-    pub(crate) expires_in: Option<u64>,
-}
-
-pub(crate) fn token_response(v: Value) -> Result<TokenResponse, RestError> {
-    let mut m = object(v, "the token response")?;
-    let access_token = take_string(&mut m, "access_token", "the token response")?
-        .map(SecretString::from)
-        .ok_or_else(|| protocol("the token response has no access_token"))?;
-    let token_type = take_string(&mut m, "token_type", "the token response")?
-        .ok_or_else(|| protocol("the token response has no token_type"))?;
-    if !token_type.eq_ignore_ascii_case("bearer") {
-        return Err(protocol("the token response is not a bearer token"));
-    }
-    let expires_in = match m.remove("expires_in") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            v.as_u64()
-                .ok_or_else(|| protocol("`expires_in` is not a non-negative integer"))?,
-        ),
-    };
-    Ok(TokenResponse {
-        access_token,
-        expires_in,
-    })
-}
-
-/// The OAuth `error` code of a token endpoint's error body (never `error_description`).
-pub(crate) fn oauth_error(body: &[u8]) -> Option<String> {
-    let mut m = error_object(body)?;
-    take_string(&mut m, "error", "an OAuth error")
-        .ok()
-        .flatten()
-        // A code is a short ASCII token; anything else is not one.
-        .filter(|c| c.len() <= 64 && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -497,19 +453,5 @@ mod tests {
             (Some("NoSuchTableException"), Some("m"))
         );
         assert_eq!(error_model(b"<html>"), (None, None));
-        let t =
-            token_response(json!({"access_token": "a", "token_type": "Bearer", "expires_in": 60}))
-                .unwrap();
-        assert_eq!(
-            (t.access_token.expose_secret(), t.expires_in),
-            ("a", Some(60))
-        );
-        assert!(token_response(json!({"access_token": "a", "token_type": "mac"})).is_err());
-        assert!(token_response(json!({"token_type": "bearer"})).is_err());
-        assert_eq!(
-            oauth_error(br#"{"error":"invalid_client","error_description":"x"}"#).as_deref(),
-            Some("invalid_client")
-        );
-        assert_eq!(oauth_error(br#"{"error":"has a token eyJ..."}"#), None);
     }
 }

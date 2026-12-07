@@ -286,8 +286,13 @@ impl RestClient {
                 config.limits.request_timeout,
                 config.limits.max_response_bytes,
             )?;
-            let mut tokens =
-                Tokens::new(&name, &config.auth, &config.uri, config.limits.max_depth)?;
+            let mut tokens = Tokens::new(
+                &name,
+                &config.auth,
+                &|| join(&config.uri, &["v1", "oauth", "tokens"]),
+                super::config::DEFAULT_SCOPE,
+                config.limits.max_depth,
+            )?;
             tokens.set_actor_timeout(config.limits.request_timeout);
             Ok((http, tokens))
         };
@@ -803,7 +808,7 @@ impl RestClient {
             let bearer = self
                 .tokens
                 .token(caller, &self.http, deadline)
-                .map_err(|e| unsent(format!("no token: {}", e.detail())))?;
+                .map_err(|e| unsent(format!("no token: {}", RestError::from(e).detail())))?;
             let mut request = Request::get(url.clone());
             request.post = true;
             request.json = Some(body.to_vec());
@@ -812,17 +817,18 @@ impl RestClient {
             let response = match self.http.call_tracked(request, deadline) {
                 Ok(r) => r,
                 Err(f) => {
+                    let detail = RestError::from(f.error).detail();
                     tracing::warn!(
                         target: "krishiv::catalog",
                         catalog = self.name.as_str(),
                         table = what.as_str(),
                         sent = f.sent,
-                        detail = f.error.detail().as_str(),
+                        detail = detail.as_str(),
                         "an Iceberg REST commit request got no answer"
                     );
                     return Err(CommitFailure {
                         sent: f.sent,
-                        reason: f.error.detail(),
+                        reason: detail,
                     });
                 }
             };

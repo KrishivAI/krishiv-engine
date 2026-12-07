@@ -47,10 +47,10 @@ pub fn parse_response(which: u8, body: &[u8], max_depth: usize) -> bool {
             .is_ok(),
         6 => {
             let model = types::error_model(body).0.is_some();
-            types::oauth_error(body).is_some() || model
+            crate::auth::oauth::oauth_error(body).is_some() || model
         }
-        _ => types::parse_limited(body, max_depth)
-            .and_then(types::token_response)
+        _ => crate::http::body::parse_limited(body, max_depth)
+            .and_then(crate::auth::oauth::token_response)
             .is_ok(),
     }
 }
