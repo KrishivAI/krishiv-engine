@@ -112,6 +112,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 The commit log of <root> cannot be read: <reason>. Nothing was changed; a missing or damaged entry under "_krishiv_log" needs the directory restored from a copy.
 ~~~
 
+## KRISHIV_COMPRESSED_CHUNK_TOO_LARGE
+
+SQLSTATE `54000`.
+
+~~~text
+One chunk of the <codec> compressed file <path> inflates to more than <limit> bytes, which Krishiv does not hold at once. The file is a decompression bomb, or very repetitive data (for example one very long record, or a repetitive file read whole). Store the file uncompressed, or split it into smaller files.
+~~~
+
 ## KRISHIV_CONCURRENT_COMMIT
 
 SQLSTATE `40001`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -475,6 +483,14 @@ SQLSTATE `42501`.
 The read-only MCP server runs one read statement; this statement is of class <statementClass>.
 ~~~
 
+## KRISHIV_NATIVE_ENGINE_UNAVAILABLE
+
+SQLSTATE `58030`.
+
+~~~text
+The embedded engine could not be loaded: <reason>.
+~~~
+
 ## KRISHIV_NO_OBSERVE_BEFORE_GET
 
 SQLSTATE `42K0E`.
@@ -705,6 +721,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 
 ~~~text
 Spill I/O failed while trying to <operation> <path>: <reason>.
+~~~
+
+## KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: Percentiles must be in the range [0, 1]
 ~~~
 
 ## KRISHIV_TIME_TRAVEL_NOT_FOUND

@@ -3,8 +3,10 @@
 //! `cargo xtask check-format-neutral`: production code outside
 //! `crates/krishiv-io/src/parquet/` must not name a concrete format
 //! (`parquet::` or `krishiv_io::parquet`), so connectors can add formats
-//! without touching production code. The only exemption is the registry
-//! constructor (`FormatRegistry::with_defaults`); test code and
+//! without touching production code. The exemptions are the registry
+//! constructor (`FormatRegistry::with_defaults`), the Iceberg v0 connector
+//! (`crates/krishiv-connectors-iceberg/src/iceberg_v0/`) and
+//! `crates/krishiv-session/src/profile_history.rs`; test code and
 //! `crates/krishiv-io/benches/io.rs` are excluded.
 
 use std::path::{Path, PathBuf};
@@ -38,12 +40,30 @@ pub fn is_exempt_path(rel: &str) -> bool {
     if rel.starts_with("crates/krishiv-io/src/parquet/") {
         return true;
     }
+    // Code whose on-disk format is Parquet by definition, not by choice:
+    // the Iceberg v0 table format stores data and delete files as Parquet,
+    // and the profile history writes its own Parquet segments (it is not a
+    // connector-pluggable scan). Each entry needs this reason.
+    if rel.starts_with("crates/krishiv-connectors-iceberg/src/iceberg_v0/")
+        || rel == "crates/krishiv-session/src/profile_history.rs"
+    {
+        return true;
+    }
     // Test support and fuzz targets are test code, not production code.
     if rel.starts_with("crates/krishiv-testkit/") || rel.starts_with("fuzz/") {
         return true;
     }
     // Test code: integration tests, unit-test files and bench sources.
     if rel.contains("/tests/") || rel.ends_with("/tests.rs") || rel.ends_with("tests.rs") {
+        return true;
+    }
+    // Iceberg v0 data and delete files are Parquet by the table format's
+    // own spec (v1/v2 data files may be Avro/ORC, which v0 does not read),
+    // so the connector names the format. The profile history is the engine's
+    // own Parquet store, not a user-selected format.
+    if rel.starts_with("crates/krishiv-connectors-iceberg/src/iceberg_v0/")
+        || rel == "crates/krishiv-session/src/profile_history.rs"
+    {
         return true;
     }
     if rel.starts_with("crates/krishiv-io/benches/") {
@@ -313,6 +333,23 @@ mod tests {
             "let x = parquet::foo();\n",
         );
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn parquet_by_definition_code_is_allowlisted() {
+        let line = "use krishiv_io::parquet::ParquetFormat;\n";
+        assert!(
+            check_file(
+                "crates/krishiv-connectors-iceberg/src/iceberg_v0/write.rs",
+                line
+            )
+            .is_empty()
+        );
+        assert!(check_file("crates/krishiv-session/src/profile_history.rs", line).is_empty());
+        assert_eq!(
+            check_file("crates/krishiv-connectors-iceberg/src/other.rs", line).len(),
+            1
+        );
     }
 
     #[test]

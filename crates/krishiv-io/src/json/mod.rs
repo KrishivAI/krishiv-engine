@@ -17,6 +17,8 @@ mod encode;
 mod infer;
 mod nested;
 mod options;
+mod replay;
+mod utf8;
 
 use std::sync::Arc;
 
@@ -52,6 +54,7 @@ impl FileFormat for JsonFormat {
         } else {
             Splittable::ByCodec
         });
+        c.suffixes = crate::text::codec::CompressionSuffixes::of(o);
         c.write = true;
         // The row index of a split that starts after byte 0 counts the rows
         // before it by reading them.
@@ -85,10 +88,10 @@ impl FileFormat for JsonFormat {
         _io: &'a IoContext,
         file: &'a FileRef,
         _needs: MetadataNeeds,
-        _o: &'a FormatOptions,
+        o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Arc<dyn FileMetadata>>> {
         Box::pin(std::future::ready(
-            TextMetadata::of(file)
+            TextMetadata::of(file, o)
                 .map(|m| Arc::new(m) as Arc<dyn FileMetadata>)
                 .map_err(Into::into),
         ))
@@ -139,13 +142,23 @@ impl FileFormat for JsonFormat {
 }
 
 #[cfg(test)]
+mod charset_tests;
+#[cfg(test)]
 mod corrupt_tests;
 #[cfg(test)]
 mod count_tests;
 #[cfg(test)]
+mod failed_strings_tests;
+#[cfg(test)]
 mod golden_tests;
 #[cfg(test)]
 mod infer_tests;
+#[cfg(test)]
+mod profile_tests;
+#[cfg(test)]
+mod spark_text_tests;
+#[cfg(test)]
+mod split_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

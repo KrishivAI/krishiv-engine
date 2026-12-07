@@ -16,13 +16,17 @@ on:
       - .github/scripts/docker-smoke.sh
       - examples/docker-compose/**
       - crates/krishiv-cli/Cargo.toml
+      - pgo/**
+      - xtask/src/pgo.rs
+      - .github/scripts/pgo-check-mode.sh
 
 permissions:
   contents: read
 
 concurrency:
-  group: docker-${{ github.ref }}
-  cancel-in-progress: true
+  group: docker-${{ github.ref }}${{ github.event_name != 'pull_request' && format('-{0}', github.run_id) || '' }}
+  # Only a pull request run is superseded by a newer push; main, merge-queue, release and nightly runs are never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   image-amd64:
@@ -37,19 +41,46 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # pgo-check-mode.sh compares the PR's merge commit with its base.
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
       - name: Build
         env:
           SHA: ${{ github.sha }}
         run: |
+          mode=$(.github/scripts/pgo-check-mode.sh)
+          VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           docker buildx build --platform linux/amd64 -f docker/Dockerfile \
-            --build-arg "KRISHIV_GIT_SHA=$SHA" --load -t krishiv:ci .
+            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg "KRISHIV_VERSION=$VERSION" --build-arg "KRISHIV_PGO_CHECK=$mode" --load -t krishiv:ci .
+          # The labels GHCR reads (docker/Dockerfile).
+          for want in source=https://github.com/KrishivAI/krishiv-engine licenses=Apache-2.0 "version=$VERSION" "revision=$SHA"; do
+            got=$(docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.${want%%=*}\"}}" krishiv:ci)
+            [ "$got" = "${want#*=}" ] || { echo "::error::label ${want%%=*} is '$got', want '${want#*=}'"; exit 1; }
+          done
       - name: Smoke test
         timeout-minutes: 20
         run: |
           docker run --rm krishiv:ci --version
           docker run --rm krishiv:ci sql -e "SELECT 1"
           .github/scripts/docker-smoke.sh krishiv:ci
+      # The image's size, unpacked and compressed (the reason for the distroless base): compare PRs by these lines.
+      - name: Image size
+        run: |
+          unpacked=$(docker image inspect -f '{{.Size}}' krishiv:ci)
+          compressed=$(docker save krishiv:ci | gzip | wc -c)
+          echo "image size linux/amd64: unpacked $unpacked bytes, compressed $compressed bytes"
+          echo "image size (linux/amd64): unpacked $((unpacked / 1000000)) MB, compressed $((compressed / 1000000)) MB" >> "$GITHUB_STEP_SUMMARY"
+      # The debug variant (RUNTIME_BASE=base-debug, docker/README.md) builds and has a working shell.
+      - name: Debug variant
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          # The same PGO mode as the build above, so both share the cargo layer.
+          mode=$(.github/scripts/pgo-check-mode.sh)
+          VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          docker buildx build --platform linux/amd64 -f docker/Dockerfile \
+            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg "KRISHIV_VERSION=$VERSION" --build-arg "KRISHIV_PGO_CHECK=$mode" --build-arg RUNTIME_BASE=base-debug --load -t krishiv:ci-debug .
+          docker run --rm --entrypoint /busybox/sh krishiv:ci-debug -c '/usr/local/bin/krishiv --version'
       # The compose quickstart (examples/docker-compose): Krishiv, MinIO and JupyterLab up, its
       # notebook run headless (a Delta table written to and read from MinIO).
       - name: Compose quickstart
@@ -85,11 +116,18 @@ jobs:
           # Memory and swap use once a minute, so a failed link shows what it ran out of.
           (while sleep 60; do free -m | sed -n '2,3p'; done) &
           trap 'kill $!' EXIT
+          VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           docker buildx build --platform linux/arm64 -f docker/Dockerfile \
-            --build-arg "KRISHIV_GIT_SHA=$SHA" --load -t krishiv:ci .
+            --build-arg "KRISHIV_GIT_SHA=$SHA" --build-arg "KRISHIV_VERSION=$VERSION" --load -t krishiv:ci .
       - name: Smoke test
         timeout-minutes: 20
         run: |
           docker run --rm krishiv:ci --version
           docker run --rm krishiv:ci sql -e "SELECT 1"
           .github/scripts/docker-smoke.sh krishiv:ci
+      - name: Image size
+        run: |
+          unpacked=$(docker image inspect -f '{{.Size}}' krishiv:ci)
+          compressed=$(docker save krishiv:ci | gzip | wc -c)
+          echo "image size linux/arm64: unpacked $unpacked bytes, compressed $compressed bytes"
+          echo "image size (linux/arm64): unpacked $((unpacked / 1000000)) MB, compressed $((compressed / 1000000)) MB" >> "$GITHUB_STEP_SUMMARY"

@@ -513,20 +513,8 @@ fn unsupported_collation_defaults_and_switches_are_refused() {
             ErrorClass::UnsupportedFeatureSchemaLevelCollations,
         ),
         (
-            "CREATE TABLE tt (a STRING) DEFAULT COLLATION UTF8_LCASE",
-            ErrorClass::UnsupportedFeatureObjectLevelCollations,
-        ),
-        (
             "CREATE TABLE tm (m MAP<STRING COLLATE UTF8_LCASE, INT>)",
             ErrorClass::UnsupportedFeatureCollationsInMapKeys,
-        ),
-        (
-            "CREATE VIEW vv DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c",
-            ErrorClass::KrishivUnsupportedFeature,
-        ),
-        (
-            "CREATE TEMPORARY VIEW tv DEFAULT COLLATION UNICODE AS SELECT 'a' AS c",
-            ErrorClass::KrishivUnsupportedFeature,
         ),
         (
             "SET spark.sql.legacy.collationAwareHashFunctions = true",
@@ -552,6 +540,107 @@ fn unsupported_collation_defaults_and_switches_are_refused() {
     assert_eq!(
         class_of(&s, "SET COLLATION UTF8_LCASE"),
         ErrorClass::InvalidSetSyntax
+    );
+}
+
+/// A permanent view's `DEFAULT COLLATION` types the literals of its text, names them as Spark does
+/// (`'a' collate UTF8_LCASE`), is read through the view, stays with `ALTER VIEW .. AS`, and does not
+/// reach the reader's own literals.
+#[test]
+fn a_permanent_view_default_collation_types_its_literals() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let value = |sql: &str| -> String {
+        let b = go(sql);
+        let c = &b[0].columns()[0];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    go("CREATE VIEW vd DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c1");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vd"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // `TRY_CAST` is a written cast too (`USER_SPECIFIED_CAST`).
+    go("CREATE VIEW vt DEFAULT COLLATION UTF8_LCASE AS SELECT TRY_CAST(1 AS STRING) AS c");
+    assert_eq!(
+        value("SELECT collation(c) FROM vt"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // The reader's literal is its own: the view column (implicit) wins the comparison.
+    assert_eq!(value("SELECT CAST(c1 = 'A' AS STRING) FROM vd"), "true");
+    assert_eq!(value("SELECT collation('a')"), "SYSTEM.BUILTIN.UTF8_BINARY");
+    go("ALTER VIEW vd AS SELECT 'b' AS c1");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vd"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // A nested view under another default keeps its own.
+    go("CREATE VIEW vo AS SELECT c1 FROM vd");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vo"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    go("CREATE VIEW vb DEFAULT COLLATION UTF8_BINARY AS SELECT 'x' AS c1 FROM vd");
+    assert_eq!(
+        value("SELECT collation(c1) FROM vb"),
+        "SYSTEM.BUILTIN.UTF8_BINARY"
+    );
+    // A written cast to `STRING` takes the view's default, also inside nested targets.
+    go(
+        "CREATE VIEW vc DEFAULT COLLATION UTF8_LCASE AS SELECT CAST(1 AS STRING) AS c, \
+        CAST(array('x') AS ARRAY<STRING>) AS a",
+    );
+    assert_eq!(
+        value("SELECT collation(c) FROM vc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    assert_eq!(
+        value("SELECT collation(a[0]) FROM vc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    // SHOW CREATE TABLE prints it before the schema binding line.
+    let shown = value("SHOW CREATE TABLE vd");
+    assert!(
+        shown.contains("\nDEFAULT COLLATION UTF8_LCASE\n"),
+        "{shown}"
+    );
+    // A temporary view takes its default the same way.
+    go("CREATE TEMPORARY VIEW tv DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c1");
+    assert_eq!(
+        value("SELECT collation(c1) FROM tv"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    assert_eq!(
+        value("SELECT collation('a') FROM tv"),
+        "SYSTEM.BUILTIN.UTF8_BINARY"
+    );
+}
+
+/// Two views with the same text and different default collations, read in one query, keep their
+/// own collations: equal texts are never one resolution across collation scopes.
+#[test]
+fn equal_view_texts_under_different_defaults_stay_apart() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    go("CREATE VIEW eq_lcase DEFAULT COLLATION UTF8_LCASE AS SELECT collation('A') AS c");
+    go("CREATE VIEW eq_unicode DEFAULT COLLATION UNICODE AS SELECT collation('A') AS c");
+    let b = go("SELECT a.c, b.c FROM eq_lcase a CROSS JOIN eq_unicode b");
+    let cell = |i: usize| {
+        let c = &b[0].columns()[i];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    assert_eq!(
+        (cell(0), cell(1)),
+        (
+            "SYSTEM.BUILTIN.UTF8_LCASE".to_owned(),
+            "SYSTEM.BUILTIN.UNICODE".to_owned()
+        )
     );
 }
 
@@ -1997,5 +2086,155 @@ fn like_over_lcase_matches_the_spark_goldens() {
             }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+}
+
+/// A table's `DEFAULT COLLATION` collates its string columns that name none (also nested), keeps
+/// an explicit `COLLATE`, and is printed by `SHOW CREATE TABLE`.
+#[test]
+fn a_table_default_collation_collates_its_undeclared_string_columns() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    let value = |sql: &str| -> String {
+        let b = go(sql);
+        let c = &b[0].columns()[0];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    go(
+        "CREATE TABLE tc (c1 STRING, c2 STRING COLLATE UTF8_BINARY, c3 ARRAY<STRING>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+    );
+    go("INSERT INTO tc VALUES ('a', 'b', array('x'))");
+    assert_eq!(
+        value("SELECT collation(c1) FROM tc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    assert_eq!(
+        value("SELECT collation(c2) FROM tc"),
+        "SYSTEM.BUILTIN.UTF8_BINARY"
+    );
+    // The array column's elements take the default too.
+    assert_eq!(
+        value("SELECT typeof(c3) FROM tc"),
+        "array<string collate UTF8_LCASE>"
+    );
+    go("ALTER TABLE tc ADD COLUMNS (c4 STRING)");
+    assert_eq!(
+        value("SELECT collation(c4) FROM tc"),
+        "SYSTEM.BUILTIN.UTF8_LCASE"
+    );
+    go(
+        "CREATE TABLE td (c1 STRING, c2 STRING COLLATE UTF8_BINARY) USING parquet DEFAULT COLLATION UTF8_LCASE",
+    );
+    let shown = value("SHOW CREATE TABLE td");
+    assert!(
+        shown.contains("  c1 STRING COLLATE UTF8_LCASE,\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  c2 STRING COLLATE UTF8_BINARY)\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("\nDEFAULT COLLATION UTF8_LCASE\n"),
+        "{shown}"
+    );
+    assert!(shown.matches("COLLATE UTF8_BINARY").count() == 1, "{shown}");
+}
+
+/// A table's `DEFAULT COLLATION` reaches `CHAR` and `VARCHAR` columns, refuses a map key it would
+/// collate (in `CREATE TABLE` and `ADD COLUMNS`), and a CTAS under it is refused.
+#[test]
+fn a_table_default_collation_reaches_char_columns_and_map_keys() {
+    let s = Session::new().unwrap();
+    let go = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    go("CREATE TABLE tc (c CHAR(3), v VARCHAR(3)) USING parquet DEFAULT COLLATION UTF8_LCASE");
+    let shown = {
+        let b = go("SHOW CREATE TABLE tc");
+        let c = &b[0].columns()[0];
+        c.as_string_view_opt()
+            .map(|v| v.value(0).to_owned())
+            .or_else(|| c.as_string_opt::<i32>().map(|v| v.value(0).to_owned()))
+            .unwrap()
+    };
+    assert!(shown.contains("CHAR(3) COLLATE UTF8_LCASE"), "{shown}");
+    assert!(shown.contains("VARCHAR(3) COLLATE UTF8_LCASE"), "{shown}");
+    for sql in [
+        "CREATE TABLE tm (m MAP<STRING, INT>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "ALTER TABLE tc ADD COLUMNS (m MAP<STRING, INT>)",
+        "ALTER TABLE tc ADD COLUMNS (h MAP<VARCHAR(2), INT>)",
+        "CREATE TABLE m1 (m MAP<CHAR(2), INT>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "CREATE TABLE m4 (s STRUCT<a: ARRAY<MAP<CHAR(1), INT>>>) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "CREATE TABLE m3 (m MAP<VARCHAR(2) COLLATE UTF8_LCASE, INT>) USING parquet",
+    ] {
+        assert_eq!(
+            class_of(&s, sql),
+            ErrorClass::UnsupportedFeatureCollationsInMapKeys,
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        class_of(
+            &s,
+            "CREATE TABLE tt USING parquet DEFAULT COLLATION UTF8_LCASE AS SELECT 'a' AS c"
+        ),
+        ErrorClass::UnsupportedFeatureObjectLevelCollations
+    );
+}
+
+#[test]
+fn regexp_count_over_utf8_lcase_ignores_case() {
+    // Spark compiles the pattern with CASE_INSENSITIVE | UNICODE_CASE under UTF8_LCASE.
+    assert_eq!(
+        one("SELECT CAST(regexp_count('aAbB' COLLATE UTF8_LCASE, 'a') AS STRING)"),
+        "2"
+    );
+    assert_eq!(one("SELECT CAST(regexp_count('aAbB', 'a') AS STRING)"), "1");
+    // Unicode folding too (Spark 4.2.1 and 4.3.0: 2 and 3, the Kelvin sign included).
+    assert_eq!(
+        one("SELECT CAST(regexp_count('É é' COLLATE UTF8_LCASE, 'é') AS STRING)"),
+        "2"
+    );
+    assert_eq!(
+        one("SELECT CAST(regexp_count('K k \u{212a}' COLLATE UTF8_LCASE, 'k') AS STRING)"),
+        "3"
+    );
+}
+
+#[test]
+fn regexp_count_takes_its_case_flags_from_the_subject_alone() {
+    // A collated pattern over a binary subject stays case-sensitive; a collated subject is not.
+    assert_eq!(
+        one("SELECT CAST(regexp_count('aAbB', 'a' COLLATE UTF8_LCASE) AS STRING)"),
+        "1"
+    );
+    assert_eq!(
+        one("SELECT CAST(regexp_count('aAbB' COLLATE UTF8_LCASE, 'a') AS STRING)"),
+        "2"
+    );
+}
+
+#[test]
+fn listagg_distinct_keeps_the_collation() {
+    assert_eq!(
+        one(
+            "SELECT CAST(len(lower(listagg(DISTINCT c COLLATE utf8_lcase))) AS STRING) FROM VALUES ('a'),('A'),('b'),('B') t(c)"
+        ),
+        "2"
+    );
+    // The result type keeps the collation, with and without DISTINCT (Spark's `ListAgg.dataType` is `child.dataType`).
+    for call in [
+        "listagg(DISTINCT c COLLATE utf8_lcase)",
+        "listagg(c COLLATE utf8_lcase)",
+    ] {
+        assert_eq!(
+            one(&format!(
+                "SELECT collation({call}) FROM VALUES ('a'),('A'),('b'),('B') t(c)"
+            )),
+            "SYSTEM.BUILTIN.UTF8_LCASE",
+            "{call}"
+        );
     }
 }

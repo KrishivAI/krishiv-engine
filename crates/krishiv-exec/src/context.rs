@@ -870,6 +870,9 @@ pub struct TaskContext {
     memory: OnceLock<MemoryHandle>,
     dependency: Option<GlobalState>,
     second_dependency: Option<GlobalState>,
+    /// A sink's: an operator of its pipeline (group) has a flush phase, so
+    /// every driver waits at that operator's barrier before its `combine`.
+    flush_below: bool,
     /// The driver's scheduler-assigned globally unique partition id within
     /// its pipeline group (Spark's partition index for the partition the
     /// driver computes). Stateful functions own one value stream per
@@ -925,6 +928,7 @@ impl TaskContext {
             memory: OnceLock::new(),
             dependency: None,
             second_dependency: None,
+            flush_below: false,
             partition: 0,
             lane: None,
             partition_base: 0,
@@ -1005,6 +1009,21 @@ impl TaskContext {
         self.dependency.as_ref()
     }
 
+    pub(crate) fn with_flush_below(mut self, flush_below: bool) -> Self {
+        self.flush_below = flush_below;
+        self
+    }
+
+    /// For a sink (in `Sink::global_state`): whether an operator of its
+    /// pipeline (of any member, for a fan-in) has a flush phase
+    /// ([`Operator::needs_flush`](crate::Operator::needs_flush)). Each
+    /// driver then waits at that operator's barrier for every other driver
+    /// before its `combine`: a sink whose driver waits in `sink` for what
+    /// another driver holds until it combines would hang them both.
+    pub fn flush_below(&self) -> bool {
+        self.flush_below
+    }
+
     pub(crate) fn with_second_dependency(mut self, state: GlobalState) -> Self {
         self.second_dependency = Some(state);
         self
@@ -1076,6 +1095,15 @@ impl TaskContext {
     /// closures have run so far (a closure counts once it returns).
     pub(crate) fn blocking_time(&self) -> Duration {
         Duration::from_nanos(self.blocking_ns.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The counter [`run_blocking`](Self::run_blocking) adds to, for a
+    /// source's state: `get_data` has no context, so a source that runs
+    /// work on the blocking pool adds its run time here
+    /// (`operators::sort::counted`) and the driver counts it as the
+    /// source's compute, not as a wait.
+    pub(crate) fn blocking_counter(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.blocking_ns)
     }
 
     /// The operator this context belongs to.

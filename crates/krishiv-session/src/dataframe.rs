@@ -169,6 +169,10 @@ pub enum ExplainMode {
 pub(crate) struct Analysis {
     pub(crate) env: Arc<QueryEnv>,
     pub(crate) analyzed: Arc<AnalyzedPlan>,
+    /// The policy version read in the analysis' own stage after its last check
+    /// ([`Session::analyze_in_keyed`]); a later action reuses the analysis only when the version
+    /// it reads equals this one too.
+    pub(crate) policy_version: u64,
 }
 
 /// The schema a client sees of `analyzed`'s output: names, Arrow types and nullability.
@@ -863,7 +867,11 @@ impl DataFrame {
             && a.env.variables_version == env.variables_version
             && a.env.cache_generation == env.cache_generation
             && a.env.functions_version == env.functions_version
+            // Both policy comparisons are needed: the first is the version before the analysis,
+            // the second the one its own stage gave after the last check. A stale answer that was
+            // the analysis' last call leaves them unequal, so no single later version matches both.
             && a.env.policy_version == env.policy_version
+            && a.policy_version == env.policy_version
             && env.catalogs_at(&a.analyzed.context.catalog_epochs)
         {
             return Ok(a);
@@ -938,7 +946,8 @@ impl DataFrame {
         // A checkpoint the plan runs first is execution, not planning: the clock starts after it.
         let plan = self.plan_with_checkpoints().await?;
         let began = std::time::Instant::now();
-        let (analyzed, through_views) = self.session.analyze_in(&plan, &env, text).await?;
+        let (analyzed, through_views, policy_version) =
+            self.session.analyze_in_keyed(&plan, &env, text).await?;
         // Analysis-only paths (DESCRIBE QUERY, `schema`) never reach `open_files`: refuse a
         // time-travel clause they would otherwise describe as the current table.
         env.catalog.check_reference_options(analyzed.plan.root())?;
@@ -955,6 +964,7 @@ impl DataFrame {
         let analysis = Arc::new(Analysis {
             env: Arc::new(env),
             analyzed: Arc::new(analyzed),
+            policy_version,
         });
         *self.analysis.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&analysis));
         Ok(analysis)
@@ -965,6 +975,13 @@ impl DataFrame {
     #[cfg(feature = "unstable-ir")]
     pub(crate) fn with_first_statement(mut self, env: QueryEnv) -> Self {
         self.statement = Some(Arc::new(env));
+        self
+    }
+
+    /// Lets the errors of this frame's first analysis show the spans of that statement's text.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn with_statement_spans(mut self) -> Self {
+        self.statement_spans = true;
         self
     }
 
@@ -985,6 +1002,7 @@ impl DataFrame {
             *cached = Some(Arc::new(Analysis {
                 env: Arc::new(env),
                 analyzed: Arc::clone(&a.analyzed),
+                policy_version: a.policy_version,
             }));
         }
     }
@@ -1473,6 +1491,8 @@ impl DataFrame {
             sort_by: None,
             bucket_table: false,
             format_set: false,
+            replace_under: None,
+            overwrite_dynamic: None,
         }
     }
 

@@ -9,9 +9,7 @@ use std::sync::Arc;
 
 use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_exec::JoinType;
-use krishiv_exec::aggregate::{
-    AggInput, AggregateExpr, AggregateFunction, AggregateOutput, UdafCall,
-};
+use krishiv_exec::aggregate::{AggInput, AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::physical::{
     AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
     JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan,
@@ -44,6 +42,7 @@ use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
 use crate::{EPOCH, FORMAT_VERSION, Limits};
+use krishiv_exec::aggregate::KllType;
 
 /// Decodes `krishiv.plan.v1` bytes under the default [`Limits`], with every
 /// feature this build implements.
@@ -352,6 +351,14 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
     if !env.zone_name_matches_zone() {
         return Err(corrupt("a session zone name that is not its offset"));
     }
+    if std::iter::once(&root)
+        .chain(shared.iter().map(|s| &s.plan))
+        .any(crate::features::finalize_state_misplaced)
+    {
+        return Err(corrupt(
+            "a finalized aggregate state outside a projection item",
+        ));
+    }
     PhysicalPlan::new(root, schema_from(&m.schema)?, explain, env)
         .with_warnings(m.warnings.clone())
         .with_shared(shared)
@@ -398,6 +405,7 @@ fn expr_children(m: &pb::Expr) -> impl Iterator<Item = u32> + '_ {
         Some(Kind::EvalMode(m)) => (Some(m.expr), &[]),
         Some(Kind::Lambda(l)) => (Some(l.body), &[]),
         Some(Kind::Field(f)) => (Some(f.base), &[]),
+        Some(Kind::FinalizeState(f)) => (None, &f.columns),
         Some(Kind::Function(f)) => (f.filter, &f.args),
         Some(Kind::Literal(_) | Kind::Column(_) | Kind::OuterColumn(_) | Kind::LambdaVar(_))
         | None => (None, &[]),
@@ -973,6 +981,8 @@ impl Decoder {
                 None => None,
                 Some(a) => Some(krishiv_exec::AsOfMergeSpec {
                     distance: self.residual(a.distance.as_ref())?,
+                    left_cast: self.residual(a.left_cast.as_ref())?,
+                    right_cast: self.residual(a.right_cast.as_ref())?,
                     ..crate::decode_asof::as_of_merge(a)?
                 }),
             },
@@ -1086,6 +1096,18 @@ impl Decoder {
                 nullable: m.nullable,
             }),
             Kind::Function(f) => ExprNode::Resolved(ResolvedExpr::Function(self.function(f)?)),
+            Kind::FinalizeState(f) => {
+                let function = self.function(required(&f.function, "a finalized call")?)?;
+                // The states carry the arguments: a call with any is corrupt.
+                if !function.args.is_empty() || function.filter.is_some() {
+                    return Err(corrupt("a finalized call with arguments"));
+                }
+                ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                    function: Box::new(function),
+                    columns: self.exprs_of(&f.columns)?,
+                    raw_type: spark_type(required(&f.raw_type, "a finalized raw type")?)?,
+                })
+            }
             Kind::Field(f) => ExprNode::Resolved(ResolvedExpr::Field {
                 base: self.expr_ref(f.base)?,
                 ordinal: usize::try_from(f.ordinal)
@@ -1177,8 +1199,16 @@ fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
             "an aggregate whose distinct flags do not match its functions",
         ));
     }
+    let group_by = usizes(&a.group_by)?;
+    // A hint, but only ever the one grouping key: anything else is corrupt.
+    let sorted_key = a.sorted_key.map(usize_of).transpose()?;
+    if sorted_key.is_some_and(|k| group_by[..] != [k]) {
+        return Err(corrupt(
+            "a sorted-runs key that is not the aggregate's one key",
+        ));
+    }
     Ok(AggregatePlan {
-        group_by: usizes(&a.group_by)?,
+        group_by,
         aggregates: a
             .aggregates
             .iter()
@@ -1189,6 +1219,8 @@ fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
             Final => AggregateOutput::Final,
             Partial => AggregateOutput::Partial,
         })?,
+        unique_keys: a.unique_keys,
+        sorted_key,
     })
 }
 
@@ -1366,9 +1398,22 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         BitmapAndAgg => AggregateFunction::BitmapAndAgg,
         HllSketchAgg => crate::decode_sketch::hll_sketch_function(a, true)?,
         HllUnionAgg => crate::decode_sketch::hll_sketch_function(a, false)?,
+        CountMinSketch => crate::decode_sketch::count_min_function(a)?,
         ThetaSketchAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Sketch)?,
         ThetaUnionAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Union)?,
         ThetaIntersectionAgg => crate::decode_sketch::theta_sketch_function(a, ThetaKind::Intersection)?,
+        TupleSketchAggDouble => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Sketch, false)?,
+        TupleSketchAggInteger => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Sketch, true)?,
+        TupleUnionAggDouble => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Union, false)?,
+        TupleUnionAggInteger => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Union, true)?,
+        TupleIntersectionAggDouble => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Intersection, false)?,
+        TupleIntersectionAggInteger => crate::decode_sketch::tuple_sketch_function(a, ThetaKind::Intersection, true)?,
+        KllSketchAggBigint => crate::decode_sketch::kll_sketch_function(a, KllType::Bigint, true)?,
+        KllSketchAggFloat => crate::decode_sketch::kll_sketch_function(a, KllType::Float, true)?,
+        KllSketchAggDouble => crate::decode_sketch::kll_sketch_function(a, KllType::Double, true)?,
+        KllMergeAggBigint => crate::decode_sketch::kll_sketch_function(a, KllType::Bigint, false)?,
+        KllMergeAggFloat => crate::decode_sketch::kll_sketch_function(a, KllType::Float, false)?,
+        KllMergeAggDouble => crate::decode_sketch::kll_sketch_function(a, KllType::Double, false)?,
         Listagg => if a.listagg_desc.len() != a.listagg_nulls_first.len() {
             return Err(corrupt("a listagg state of another shape than its orders"));
         } else {
@@ -1387,7 +1432,7 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
         PercentileDisc => crate::decode_aggregate::percentile_disc_function(a)?,
         ApproxCountDistinct => crate::decode_aggregate::hll_function(a)?,
         HistogramNumeric => crate::decode_aggregate::histogram_function(a)?,
-        Udf => AggregateFunction::Udf(Box::new(udaf_call(a.udaf.as_deref())?)),
+        Udf => AggregateFunction::Udf(Box::new(crate::decode_aggregate::udaf_call(a.udaf.as_deref())?)),
     })?;
     if a.udaf.is_some() && !matches!(function, AggregateFunction::Udf(_)) {
         return Err(corrupt("an aggregate UDF call on another function"));
@@ -1442,41 +1487,6 @@ fn aggregate_expr(a: &pb::AggregateExpr) -> Result<AggregateExpr> {
                 _ => return Err(corrupt("an aggregate element that is not one field")),
             }
         },
-    })
-}
-
-/// The call of an aggregate UDF from its wire form.
-fn udaf_call(u: Option<&pb::UdafCall>) -> Result<UdafCall> {
-    let u = u.ok_or_else(|| corrupt("an aggregate UDF without its call"))?;
-    let fields = |b: &[u8]| -> Result<Vec<arrow_schema::Field>> {
-        Ok(schema_from(b)?
-            .fields()
-            .iter()
-            .map(|f| f.as_ref().clone())
-            .collect())
-    };
-    let state = fields(&u.state)?;
-    if state.is_empty() {
-        return Err(corrupt("an aggregate UDF without state columns"));
-    }
-    let args = fields(&u.args)?;
-    if u.arg_types.len() != args.len() {
-        return Err(corrupt(
-            "an aggregate UDF whose argument types and columns differ",
-        ));
-    }
-    Ok(UdafCall {
-        name: u.name.clone(),
-        version: u32::try_from(u.version).map_err(|_| corrupt("a UDF version out of range"))?,
-        arg_types: u.arg_types.iter().map(spark_type).collect::<Result<_>>()?,
-        args,
-        result: spark_type(
-            u.result
-                .as_ref()
-                .ok_or_else(|| corrupt("an aggregate UDF without its result type"))?,
-        )?,
-        nullable: u.nullable,
-        state,
     })
 }
 
@@ -1670,7 +1680,7 @@ fn nanos_precision(p: u32) -> Result<u8> {
     }
 }
 
-fn spark_type(t: &pb::DataType) -> Result<DataType> {
+pub(crate) fn spark_type(t: &pb::DataType) -> Result<DataType> {
     use pb::data_type::Kind;
     let data_type = enum_map!(Kind, t.kind, "type", {
         Null => DataType::Null,

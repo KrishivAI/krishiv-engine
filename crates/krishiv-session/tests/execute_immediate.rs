@@ -60,6 +60,47 @@ fn rows(s: &Session, sql: &str) -> Vec<Vec<String>> {
 }
 
 #[test]
+fn array_and_map_arguments_keep_their_type() {
+    let s = session();
+    let sql = "EXECUTE IMMEDIATE 'SELECT typeof(:p), CAST(:p AS STRING)' USING ";
+    assert_eq!(
+        rows(&s, &format!("{sql}ARRAY(1, 2, 3) AS p")),
+        vec![vec!["array<int>".to_owned(), "[1, 2, 3]".to_owned()]]
+    );
+    assert_eq!(
+        rows(&s, &format!("{sql}ARRAY(ARRAY(1, 2), ARRAY(3, 4)) AS p")),
+        vec![vec![
+            "array<array<int>>".to_owned(),
+            "[[1, 2], [3, 4]]".to_owned()
+        ]]
+    );
+    assert_eq!(
+        rows(&s, &format!("{sql}MAP(1, 'one', 2, 'two') AS p")),
+        vec![vec![
+            "map<int,string>".to_owned(),
+            "{1 -> one, 2 -> two}".to_owned()
+        ]]
+    );
+    // The type text is SQL: a field name with a space is quoted, and a
+    // struct of more than 25 fields keeps every field.
+    assert_eq!(
+        rows(&s, &format!("{sql}named_struct('a b', 1) AS p")),
+        vec![vec!["struct<a b:int>".to_owned(), "{1}".to_owned()]]
+    );
+    let wide = (0..30)
+        .map(|i| format!("'f{i}', {i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let got = rows(
+        &s,
+        &format!(
+            "EXECUTE IMMEDIATE 'SELECT CAST(:p.f29 AS STRING)' USING named_struct({wide}) AS p"
+        ),
+    );
+    assert_eq!(got, vec![vec!["29".to_owned()]]);
+}
+
+#[test]
 fn positional_and_named_arguments_bind() {
     let s = session();
     run(&s, "DECLARE a STRING");
@@ -329,10 +370,30 @@ fn values_keep_their_type_and_their_own_token() {
         ),
         [["interval year to month"]]
     );
-    // Types the text cannot carry exactly are refused.
+    // Nested values bind as their constructor under a cast (`array_and_map_arguments_keep_their_type`).
     assert_eq!(
-        class(&s, "EXECUTE IMMEDIATE 'SELECT ?' USING ARRAY(1)"),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+        rows(&s, "EXECUTE IMMEDIATE 'SELECT typeof(?)' USING ARRAY(1)"),
+        [["array<int>"]]
+    );
+    // Arrays and maps travel with their types (goldens execute-immediate, 4.2.0 and 4.3.0).
+    assert_eq!(
+        rows(
+            &s,
+            "EXECUTE IMMEDIATE 'SELECT typeof(?), CAST(? AS STRING)' USING ARRAY(ARRAY(1, 2), ARRAY(3)), ARRAY(1, 2, 3)"
+        ),
+        [["array<array<int>>", "[1, 2, 3]"]]
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "EXECUTE IMMEDIATE 'SELECT typeof(:m), CAST(:m AS STRING)' USING MAP(1, 'one', 2, 'two') AS m"
+        ),
+        [["map<int,string>", "{1 -> one, 2 -> two}"]]
+    );
+    // A struct binds as its constructor too, keeping Spark's field name.
+    assert_eq!(
+        rows(&s, "EXECUTE IMMEDIATE 'SELECT typeof(?)' USING STRUCT(1)"),
+        [["struct<col1:int>"]]
     );
 }
 

@@ -61,14 +61,14 @@ use crate::error::{Result, internal};
 use crate::executor::Executor;
 use crate::metrics::Metric;
 use crate::operator::{GlobalState, LocalState, Sink, Source};
-use crate::operators::{KeyEncoder, blocking, data_bytes};
+use crate::operators::{KeyEncoder, counted, data_bytes};
 use crate::operators::{Sort, SortKey, global_ref, local_mut};
 use crate::pipeline::{ExecNode, PipelineBuilder};
 use crate::sync::{Event, Mutex, lock};
 
 mod asof;
+pub use asof::{AsOfChecks, AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns};
 use asof::{AsOfCursor, AsOfMerge, AsOfSlice};
-pub use asof::{AsOfDistance, AsOfMergeDirection, AsOfMergeSpec};
 
 /// Candidate pairs whose residual condition is evaluated at once.
 const PAIR_BATCH: usize = 1024;
@@ -100,6 +100,10 @@ pub(crate) fn group_bytes(configured: usize, handle: &ConsumerHandle, drivers: u
 pub(crate) struct MergeEnv {
     pub(crate) query: Arc<QueryContext>,
     pub(crate) executor: Arc<dyn Executor>,
+    /// The blocking-pool time of the context it was made from
+    /// ([`TaskContext::blocking_counter`]), so the merges' and bucket
+    /// readers' work counts as that operator's compute.
+    pub(crate) ran: Arc<AtomicU64>,
     /// The group's memory.
     pub(crate) handle: Arc<ConsumerHandle>,
     /// Each sort's merge: a merge takes all the grant credit of its consumer
@@ -114,6 +118,7 @@ impl MergeEnv {
         Self {
             query: Arc::clone(ctx.query()),
             executor: Arc::clone(ctx.executor()),
+            ran: ctx.blocking_counter(),
             handle: ctx.register_plain_consumer("SortMergeJoin group"),
             left: ctx.register_plain_consumer("SortMergeJoin left merge"),
             right: ctx.register_plain_consumer("SortMergeJoin right merge"),
@@ -442,6 +447,8 @@ pub(crate) struct Merge {
     shared: Arc<Shared>,
     query: Arc<QueryContext>,
     executor: Arc<dyn Executor>,
+    /// [`MergeEnv::ran`].
+    ran: Arc<AtomicU64>,
     handle: Arc<ConsumerHandle>,
     left: Stream,
     right: Stream,
@@ -521,6 +528,7 @@ impl Merge {
             shared,
             query: Arc::clone(&env.query),
             executor: Arc::clone(&env.executor),
+            ran: Arc::clone(&env.ran),
             memory: env.handle.reservation(),
             handle: Arc::clone(&env.handle),
             left: Stream::new(spec.left, spec.left_keys, spec.left_strict),
@@ -831,10 +839,13 @@ impl Merge {
             || self.memory.try_grow(missing).is_ok()
     }
 
-    /// Writes `chunks` to the group's spill file, opening it first.
+    /// Writes `chunks` to the group's spill file, opening it first. Opening,
+    /// writing and (in [`Self::finish_collect`]) finishing the file are disk
+    /// I/O, so they run off the driver's poll: a slow disk blocks a blocking
+    /// thread, never the driver.
     async fn write_chunks(&mut self, chunks: Vec<Chunk>) -> Result<()> {
-        let mut writer = match self.group.writer.take() {
-            Some(w) => w,
+        let open = match self.group.writer.take() {
+            Some(w) => Ok(w),
             None => {
                 let scope = self
                     .shared
@@ -850,16 +861,21 @@ impl Merge {
                 lent.grow(missing).await.map_err(KrishivError::from)?;
                 lent.shrink_to_credit(missing);
                 self.counters.groups_spilled.fetch_add(1, Ordering::Relaxed);
-                scope
-                    .writer(
-                        Arc::clone(&self.right_schema),
-                        self.handle.reservation().releasing_to_credit(),
-                    )
-                    .map_err(KrishivError::from)?
+                Err((
+                    scope,
+                    Arc::clone(&self.right_schema),
+                    self.handle.reservation().releasing_to_credit(),
+                ))
             }
         };
         let query = Arc::clone(&self.query);
-        let writer = blocking(&self.query, &self.executor, move || {
+        let writer = counted(&self.query, &self.executor, &self.ran, move || {
+            let mut writer = match open {
+                Ok(w) => w,
+                Err((scope, schema, scratch)) => {
+                    scope.writer(schema, scratch).map_err(KrishivError::from)?
+                }
+            };
             for c in &chunks {
                 query.check_cancelled()?;
                 let rows = c
@@ -879,7 +895,11 @@ impl Merge {
     /// first read-back.
     async fn finish_collect(&mut self) -> Result<()> {
         if let Some(writer) = self.group.writer.take() {
-            let file = writer.finish().map_err(KrishivError::from)?;
+            // The footer, `fdatasync` and rename: disk I/O, off the poll.
+            let file = counted(&self.query, &self.executor, &self.ran, move || {
+                writer.finish().map_err(KrishivError::from)
+            })
+            .await?;
             self.counters
                 .spill_bytes
                 .fetch_add(file.bytes(), Ordering::Relaxed);
@@ -992,14 +1012,14 @@ impl Merge {
                 lent.grow(need).await.map_err(KrishivError::from)?;
                 lent.shrink_to_credit(need);
                 let memory = self.handle.reservation().releasing_to_credit();
-                blocking(&self.query, &self.executor, move || {
+                counted(&self.query, &self.executor, &self.ran, move || {
                     file.reader(memory).map_err(KrishivError::from)
                 })
                 .await?
             }
         };
         self.query.check_cancelled()?;
-        let (reader, next) = blocking(&self.query, &self.executor, move || {
+        let (reader, next) = counted(&self.query, &self.executor, &self.ran, move || {
             let mut reader = reader;
             let next = reader.next().transpose().map_err(KrishivError::from)?;
             Ok((reader, next))
@@ -1375,21 +1395,34 @@ impl SortMergeJoin {
     ///
     /// # Errors
     /// As [`SortMergeJoin::try_new`]'s; `KRISHIV_UNSUPPORTED_FEATURE` for an as-of join
-    /// other than inner or left outer, or an as-of column the sort cannot order.
+    /// other than inner or left outer, or an as-of column the sort cannot order; an internal
+    /// error for a spec that plans a distance or cast check, which needs
+    /// [`SortMergeJoin::try_new_with_checks`].
     pub fn try_new_as_of(spec: JoinSpec, as_of: Option<AsOfMergeSpec>) -> Result<Self> {
-        Self::try_new_with_distance(spec, as_of, None)
+        Self::try_new_with_checks(spec, as_of, AsOfChecks::default())
     }
 
-    /// [`SortMergeJoin::try_new_as_of`] with the compiled distance check of
-    /// [`AsOfMergeSpec::distance`].
+    /// [`SortMergeJoin::try_new_as_of`] with the compiled checks of [`AsOfMergeSpec::distance`]
+    /// and the as-of values' casts.
     ///
     /// # Errors
     /// As [`SortMergeJoin::try_new_as_of`]'s.
-    pub fn try_new_with_distance(
+    pub fn try_new_with_checks(
         spec: JoinSpec,
         as_of: Option<AsOfMergeSpec>,
-        distance: Option<AsOfDistance>,
+        checks: AsOfChecks,
     ) -> Result<Self> {
+        // A check the spec asks for and no compiled one would read a failed try-mode value as a
+        // plain NULL and never raise Spark's error.
+        if let Some(a) = &as_of
+            && ((a.distance.is_some() && checks.distance.is_none())
+                || (a.left_cast.is_some() && checks.left_cast.is_none())
+                || (a.right_cast.is_some() && checks.right_cast.is_none()))
+        {
+            return Err(internal(
+                "an as-of join's planned check has no compiled check".to_owned(),
+            ));
+        }
         if spec.join_type == JoinType::NullAwareAnti {
             return Err(super::unsupported("a null-aware anti sort-merge join"));
         }
@@ -1407,9 +1440,11 @@ impl SortMergeJoin {
                 {
                     return Err(super::unsupported("an as-of join other than inner or left"));
                 }
-                let merge = AsOfMerge::new(&spec.probe_schema, &spec.build_schema, &a, distance)?;
-                lk.push(SortKey::asc(merge.left_column));
-                rk.push(SortKey::asc(merge.right_column));
+                let merge = AsOfMerge::new(&spec.probe_schema, &spec.build_schema, &a, checks)?;
+                // Spark sorts by the operands as written (the as-of columns unless a cast
+                // separates them).
+                lk.push(SortKey::asc(merge.sort_columns.0));
+                rk.push(SortKey::asc(merge.sort_columns.1));
                 Some(Arc::new(merge))
             }
         };
@@ -1661,3 +1696,6 @@ impl ExecNode for SortMergeJoinNode {
             .map(drop)
     }
 }
+
+#[cfg(test)]
+mod tests;

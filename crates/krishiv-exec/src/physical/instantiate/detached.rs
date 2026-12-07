@@ -109,9 +109,11 @@ impl Detached {
                 schemas: BTreeMap::new(),
                 unit_weights: HashSet::new(),
                 output_filters: HashMap::new(),
+                output_bounds: HashMap::new(),
                 salts: self.salts.clone(),
                 stages: HashMap::new(),
                 partition_ordered: std::collections::HashSet::new(),
+                sorted_scans: std::collections::HashMap::new(),
                 range_ordered: super::range_ordered_evals([node], None),
             };
             cx.declare_filters(node)?;

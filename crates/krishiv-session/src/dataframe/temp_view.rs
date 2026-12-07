@@ -132,7 +132,7 @@ impl DataFrame {
         let only_new = (!replace).then_some(case_sensitive);
         let taken = || -> KrishivError {
             let shown = if global {
-                format!("`{}`.`{view}`", crate::catalog::GLOBAL_NAMESPACE)
+                crate::catalog::taken_global_name(view, case_sensitive)
             } else {
                 format!("`{view}`")
             };
@@ -151,8 +151,10 @@ impl DataFrame {
                 .map(|c| TableColumn::new(c.name.clone(), c.data_type.clone(), c.nullable))
                 .collect();
         // A view over files keeps listing them: files added or changed
-        // later show up in the next query.
-        if let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node {
+        // later show up in the next query. A global view is no such file table: the readers
+        // find a file table by its bare name, and a global view is read as `global_temp.v`,
+        // so it keeps the analyzed plan like any other view (QA2-8).
+        if !global && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node {
             let files = TempTable::Files {
                 source: source.clone(),
                 columns,
@@ -180,6 +182,7 @@ impl DataFrame {
             &self.session.state.catalog,
             analysis.analyzed.plan.root(),
             analysis.env.analysis.conf.case_sensitive,
+            global,
         )?;
         let table = TempTable::View {
             plan: expanded,
@@ -191,6 +194,7 @@ impl DataFrame {
             keeps: crate::catalog::ViewKeeps(
                 self.observation_handles_with(&analysis.env.observers),
             ),
+            collation: krishiv_types::Collation::UTF8_BINARY,
         };
         if !self
             .session

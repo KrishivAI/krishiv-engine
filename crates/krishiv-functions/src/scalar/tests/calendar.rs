@@ -426,7 +426,7 @@ fn make_date_follows_ansi_and_the_version() {
     let e = f.invoke(&[col(&y), col(&m), col(&d)], 4).unwrap_err();
     assert_eq!(
         class(&e),
-        ErrorClass::DatetimeFieldOutOfBoundsWithSuggestion
+        ErrorClass::DatetimeFieldOutOfBoundsWithoutSuggestion
     );
     assert!(
         e.to_string()
@@ -606,14 +606,39 @@ fn convert_timezone_resolves_literal_zones_when_bound() {
     // Midnight in Brussels (UTC+01:00 in January) is 15:00 the day before
     // in Los Angeles (UTC-08:00).
     assert_eq!(stamp_values(&out), [Some(-9 * 3_600_000_000)]);
-    // Text no zone id can have is INVALID_TIMEZONE.
-    let e = bind_scalar(
+    // Text no zone id can have is INVALID_TIMEZONE for a row that reads it, and
+    // the binding alone raises nothing (Spark 4.2.0 and 4.3.0 runs).
+    let f = bind_scalar(
         "convert_timezone",
         &[zone("UTC"), zone(""), wall.into()],
         &BindOptions::new(),
     )
-    .unwrap_err();
+    .unwrap();
+    let (utc, none) = (strs(&[Some("UTC")]), strs(&[Some("")]));
+    let e = f
+        .invoke(&[lit(&utc), lit(&none), col(&walls)], 1)
+        .unwrap_err();
     assert_eq!(class(&e), ErrorClass::InvalidTimezone);
+    let nulls = ntz(&[None]);
+    let out = f.invoke(&[lit(&utc), lit(&none), col(&nulls)], 1).unwrap();
+    assert_eq!(stamp_values(&out), [None]);
+    // With two invalid zones Spark resolves the source first, so the error names it.
+    let f = bind_scalar(
+        "convert_timezone",
+        &[
+            zone("bad1"),
+            zone("bad2"),
+            DataType::Timestamp(TimeUnit::Microsecond, None).into(),
+        ],
+        &BindOptions::new(),
+    )
+    .unwrap();
+    let (bad1, bad2) = (strs(&[Some("bad1")]), strs(&[Some("bad2")]));
+    let e = f
+        .invoke(&[lit(&bad1), lit(&bad2), col(&walls)], 1)
+        .unwrap_err();
+    assert_eq!(class(&e), ErrorClass::InvalidTimezone);
+    assert!(e.to_string().contains("bad1"), "{e}");
 }
 
 #[test]
@@ -703,11 +728,16 @@ fn datetime_overflow_is_null_without_ansi() {
 #[test]
 fn zone_text_is_resolved_or_refused() {
     let t = ltz(&[Some(0)]);
+    // A literal zone is read by the first row that has a timestamp, not by the
+    // binding (Spark 4.2.0 and 4.3.0 runs).
     let bind_zone = |zone: &str| {
         let z = strs(&[Some(zone)]);
         bind_scalar(
             "from_utc_timestamp",
-            &[t.data_type().clone().into(), BindArg::Literal(z)],
+            &[
+                t.data_type().clone().into(),
+                BindArg::Literal(Arc::clone(&z)),
+            ],
             &BindOptions::new(),
         )
     };
@@ -757,7 +787,13 @@ fn zone_text_is_resolved_or_refused() {
         "a b",
         "/Seoul",
     ] {
-        let e = bind_zone(bad).unwrap_err();
+        // Spark evaluates the literal zone per row: the call binds, no row is no error, a row raises.
+        let f = bind_zone(bad).unwrap();
+        let r = f.invoke(&[col(&ltz(&[])), lit(&strs(&[Some(bad)]))], 0);
+        assert!(r.is_ok(), "{bad:?}: {:?}", r.err());
+        let e = f
+            .invoke(&[col(&t), lit(&strs(&[Some(bad)]))], 1)
+            .unwrap_err();
         assert_eq!(class(&e), ErrorClass::InvalidTimezone, "{bad:?}");
         assert!(
             e.to_string().contains(bad.trim_matches(['\n', ' ', '\t'])) || bad.trim().is_empty(),

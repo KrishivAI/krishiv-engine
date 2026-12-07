@@ -214,6 +214,14 @@ fn print_pr_size(report: &ci::SizeReport) -> Result<(), String> {
     );
     println!("{summary}");
     step_summary(&summary);
+    if report.near_cap() {
+        println!(
+            "::warning title=PR size::{} counted changed lines is over {} (70% of the {} cap); consider splitting the PR.",
+            report.counted,
+            ci::WARN_CHANGED_LINES,
+            ci::MAX_CHANGED_LINES
+        );
+    }
     if report.within_cap() {
         return Ok(());
     }
@@ -358,8 +366,61 @@ pub fn run_spdx(root: &Path) -> Result<(), String> {
     }
 }
 
-/// `xtask source-guard`: bans the parquet `object_store` adapters in `crates/`,
-/// confines `unsafe` in the kernel crates to `unsafe_*.rs` modules, requires
+/// Package pages (`python/PYPI.md`, crate READMEs) that carry the old tagline or a heading pinned to a
+/// release (`What works in 0.2`), which goes stale at the next release.
+fn stale_package_pages(root: &Path) -> Vec<String> {
+    let mut pages = vec![root.join("python/PYPI.md")];
+    if let Ok(entries) = std::fs::read_dir(root.join("crates")) {
+        pages.extend(
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.path().join("README.md")),
+        );
+    }
+    let mut hits = Vec::new();
+    for page in pages {
+        let Ok(text) = std::fs::read_to_string(&page) else {
+            continue;
+        };
+        let rel = page
+            .strip_prefix(root)
+            .unwrap_or(&page)
+            .display()
+            .to_string();
+        for banned in ["Spark alternative", "What works in 0."] {
+            if text.contains(banned) {
+                hits.push(format!("{rel}: a package page must not say \"{banned}\" (stale tagline or release-pinned heading)"));
+            }
+        }
+    }
+    hits.sort();
+    hits
+}
+
+/// The publishable crates under `crates/` that have no `README.md`, one message each.
+fn crates_without_readme(root: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(root.join("crates")).map_err(|e| format!("crates: {e}"))?;
+    let mut missing = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let dir = entry.path();
+        let Ok(manifest) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if lint::is_publishable(&manifest).map_err(|e| format!("crates/{name}/Cargo.toml: {e}"))?
+            && !dir.join("README.md").is_file()
+        {
+            missing.push(format!(
+                "crates/{name}: a publishable crate needs a README.md (its crates.io page)"
+            ));
+        }
+    }
+    missing.sort();
+    Ok(missing)
+}
+
+/// `xtask source-guard`: bans the parquet `object_store` adapters in `crates/`, requires a
+/// `README.md` of every publishable crate, confines `unsafe` in the kernel crates to `unsafe_*.rs` modules, requires
 /// a `// cluster-scope:` reason on every `Admin` statement-class arm, and bans
 /// blocking calls in `crates/krishiv-exec/src` production code (P2-T061 yield
 /// discipline; the compile-time backstop is the workspace `clippy.toml`
@@ -431,6 +492,9 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
             }
         }
     }
+    hits.extend(crates_without_readme(root)?);
+    hits.extend(stale_package_pages(root));
+    hits.extend(crate::package_pages::stale_pages(root)?);
     if hits.is_empty() {
         println!("source-guard: OK ({} files)", files.len());
         Ok(())

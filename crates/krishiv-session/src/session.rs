@@ -57,6 +57,7 @@ use crate::catalog::{is_global_key, is_reserved_view_name, reserved_temp_view_na
 use crate::column::Column;
 use crate::conf::{self, ConfStore, RuntimeConf};
 use crate::dataframe::{DataFrame, DataFrameReader};
+use crate::execute_immediate::BindingFrontend;
 use crate::query_fold::{Admitted, MetricStream, PendingFold, QueryFold, QueryStart, QueuedRow};
 use crate::runtime::EngineRuntime;
 use crate::sql_functions::{QueryFunctions, SqlFunctions};
@@ -445,15 +446,6 @@ struct SessionParts {
     admission: Option<Arc<dyn AdmissionController>>,
 }
 
-/// Whether queries fold into the metrics registry: `krishiv.metrics.enabled`
-/// (default false).
-fn metrics_enabled(config: &Config) -> bool {
-    config
-        .get(&METRICS_ENABLED)
-        .and_then(ConfigValue::as_bool)
-        .unwrap_or(false)
-}
-
 impl Session {
     /// A builder with the defaults.
     ///
@@ -645,7 +637,7 @@ impl Session {
                         env.parser.double_quoted_identifiers,
                     )
                 }),
-            Statement::Truncate(t) => self.exec_truncate(&t).await,
+            Statement::Truncate(t) => self.exec_truncate(&t, query).await,
             Statement::Script(c) => {
                 let off =
                     crate::conf::get(&self.state.conf.snapshot(), "spark.sql.scripting.enabled")
@@ -824,55 +816,6 @@ impl Session {
     /// ```
     pub fn read(&self) -> DataFrameReader {
         DataFrameReader::new(self.clone())
-    }
-
-    /// Registers `batches` (of `schema`) as the temporary table `name`,
-    /// replacing any table or view of that name.
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use arrow_array::{Int32Array, RecordBatch};
-    /// use arrow_schema::{DataType, Field, Schema};
-    ///
-    /// # let session = krishiv_session::Session::new()?;
-    /// let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
-    /// let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int32Array::from(vec![1, 2]))]).unwrap();
-    /// session.register_batches("t", schema, vec![batch])?;
-    /// let rows = futures::executor::block_on(session.table("t").collect())?;
-    /// assert_eq!(rows[0].num_rows(), 2);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    ///
-    /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for a column type Spark has no
-    /// equivalent of; `INTERNAL_ERROR` when a batch does not have `schema`;
-    /// `UNABLE_TO_ACQUIRE_MEMORY` when the relation store cannot hold the
-    /// batches' bytes (its pool is unbounded, so only a shut-down pool
-    /// refuses); `KRISHIV_RESERVED_TEMP_VIEW_NAME` when `name` starts with
-    /// the reserved snapshot prefix `` `__krishiv_snapshot_` `` or the cache
-    /// prefix `` `__krishiv_cache_` `` (in any letter case), which queries
-    /// cannot spell either.
-    pub fn register_batches(
-        &self,
-        name: &str,
-        schema: SchemaRef,
-        batches: Vec<RecordBatch>,
-    ) -> Result<(), KrishivError> {
-        if is_reserved_view_name(name) {
-            return Err(reserved_temp_view_name(name));
-        }
-        let (columns, table) = self.memory_table(schema, batches)?;
-        self.state.catalog.put(
-            name,
-            TempTable::Memory {
-                columns,
-                table: Arc::new(table),
-            },
-        );
-        // Replacing a table drops what was cached from the old one, and the
-        // registrations over it, as replacing a temporary view does in Spark.
-        self.state.cache.forget_table(name);
-        Ok(())
     }
 
     /// Registers a native Rust scalar UDF under its name
@@ -1350,10 +1293,12 @@ impl Session {
                 ..(*variables).clone()
             })
         };
+        // One snapshot of the session's functions for the scalar and the table functions.
+        let defined = self.state.sql_functions.snapshot();
         let sql_functions = Arc::new(
             QueryFunctions::new(
                 Arc::clone(&self.state.functions),
-                self.state.sql_functions.snapshot(),
+                Arc::clone(&defined),
                 Arc::clone(&self.state.catalog),
                 resolution.case_sensitive,
                 Some(crate::sql_functions::ViewSource {
@@ -1371,7 +1316,7 @@ impl Session {
         );
         let functions: Arc<dyn FunctionRegistry> = Arc::clone(&sql_functions) as _;
         let functions_version = functions.version();
-        let udtfs = self.table_functions();
+        let udtfs = self.table_functions_over(defined);
         let analysis = AnalysisContext {
             profile: self.state.profile,
             conf: resolution,
@@ -1380,7 +1325,7 @@ impl Session {
             catalogs: Arc::new(QueryCatalogs(Arc::clone(&catalog))),
             functions,
             table_functions: Arc::clone(&udtfs) as _,
-            sql: Some(Arc::new(Frontend { options: parser })),
+            sql: Some(Arc::new(BindingFrontend(Frontend { options: parser }))),
             files: Some(Arc::new(crate::delta::SessionFiles { files, delta })),
             variables: Arc::clone(&variables),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
@@ -1392,6 +1337,7 @@ impl Session {
             stored_view_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
             // Set per analysis to the temporary views it inlined.
             temp_view_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
+            view_collations: Vec::new(),
         };
         // The epoch the query's catalog reads at: entries it loads are at least as new.
         let catalog_epoch = krishiv_plan::analyzer::Catalog::epoch(&*catalog);
@@ -1440,6 +1386,35 @@ impl Session {
         env: &QueryEnv,
         text: Option<&RedactedSql>,
     ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
+        self.analyze_in_keyed(plan, env, text)
+            .await
+            .map(|(analyzed, keeps, _)| (analyzed, keeps))
+    }
+
+    /// As [`Self::analyze_in`] in one [`crate::access::AnalysisStage`] (views and definers nest in
+    /// it), plus the policy version read there after its last check: the frame's analysis key. A
+    /// stage that took another version's answers reads an untrusted one, so it is never reused.
+    pub(crate) async fn analyze_in_keyed(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+        text: Option<&RedactedSql>,
+    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>, u64), KrishivError> {
+        Box::pin(crate::access::AnalysisStage::scope(async {
+            let analyzed = self.analyze_in_stage(plan, env, text).await;
+            let version = self.state.policy.version().0;
+            analyzed.map(|(analyzed, keeps)| (analyzed, keeps, version))
+        }))
+        .await
+    }
+
+    /// The body of [`Self::analyze_in_keyed`], inside its stage.
+    async fn analyze_in_stage(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+        text: Option<&RedactedSql>,
+    ) -> Result<(AnalyzedPlan, Vec<crate::catalog::Keep>), KrishivError> {
         // A store setting this session redirected (endpoint, region, account) could send the
         // server's credentials to another host:
         // asked once per analysis, before any table or file is read (P3-T067b).
@@ -1456,6 +1431,7 @@ impl Session {
             env.analysis.conf.case_sensitive,
             Some(&crate::catalog::StoredViews {
                 parser: env.parser,
+                session_qualifier: self.session_qualifier(),
                 next_source: &next_source,
                 namespace: env
                     .catalog
@@ -1536,8 +1512,16 @@ impl Session {
         // Every temporary view's text: the metric-view rule stops there, as at a permanent view's.
         let temp_texts =
             krishiv_plan::analyzer::views::DefinerTexts::new(expansion.temp_texts.clone());
-        let trusting_views =
-            definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts);
+        // The texts of views with a default collation, one set per collation.
+        let mut collations =
+            definer::collation_texts(&expansion.stored_reads, &expansion.temp_collations);
+        let trusting_views = definer::trusting_context(
+            &env.analysis,
+            &texts,
+            &stored_texts,
+            &temp_texts,
+            &collations,
+        );
         let views_analysis = trusting_views.as_ref().unwrap_or(&env.analysis);
         // (Boxed: `analyze_in` runs on the deepest stacks, where the size of its
         // future counts.)
@@ -1557,12 +1541,24 @@ impl Session {
         let (renamed, mut kept) = crate::view_schema::apply_renames_keeping(
             &expansion.plan,
             &renames,
-            &[&texts, &stored_texts, &temp_texts],
+            &[&texts, &stored_texts, &temp_texts]
+                .into_iter()
+                .chain(collations.iter().map(|(_, t)| t))
+                .collect::<Vec<_>>(),
         );
+        for (_, set) in collations.iter_mut().rev() {
+            *set = kept.pop().unwrap_or_default();
+        }
         let temp_texts = kept.pop().unwrap_or_default();
         let stored_texts = kept.pop().unwrap_or_default();
         let texts = kept.pop().unwrap_or_default();
-        let trusting = definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts);
+        let trusting = definer::trusting_context(
+            &env.analysis,
+            &texts,
+            &stored_texts,
+            &temp_texts,
+            &collations,
+        );
         let analysis = trusting.as_ref().unwrap_or(&env.analysis);
         let plan = Plan::try_new(renamed)?;
         // The bodies of the functions the plan calls read views the same way:
@@ -1571,7 +1567,9 @@ impl Session {
         // steps: `analyze_in` runs on the deepest stacks, where the size of
         // its own future counts.
         let (analyzed, body_views, calls) = Box::pin(async {
-            let analyzed = self.state.analyzer.analyze(&plan, analysis).await;
+            let analyzed =
+                crate::access::AnalysisStage::scope(self.state.analyzer.analyze(&plan, analysis))
+                    .await;
             (
                 analyzed,
                 self.authorize_body_reads(env).await,

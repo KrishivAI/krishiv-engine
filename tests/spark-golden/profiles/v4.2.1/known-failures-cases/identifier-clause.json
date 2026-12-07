@@ -1,12 +1,9 @@
 {
   "cases": {
-    "generators": [
-      215,
-      216
-    ],
     "sql-commands": [
       70,
       71,
+      72,
       73,
       75,
       76

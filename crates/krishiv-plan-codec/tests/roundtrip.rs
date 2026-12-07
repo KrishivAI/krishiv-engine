@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::secret::OptionValue;
-use krishiv_exec::physical::{PhysNode, PhysicalPlan, ProjectItemPlan};
+use krishiv_exec::aggregate::AggregateOutput;
+use krishiv_exec::physical::{AggregatePlan, PhysNode, PhysicalPlan, ProjectItemPlan};
 use krishiv_plan::{AttrId, Expr, Literal, ReadSource};
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
@@ -186,6 +187,54 @@ fn a_top_n_bound_round_trips_and_is_ignorable() {
     assert_eq!(round_trip(&bound), bound);
     assert_eq!(plan_features(&bound), plan_features(&plain));
     assert_ne!(encode(&bound).unwrap(), encode(&plain).unwrap());
+}
+
+/// A sorted-runs key (design `P3-sortagg-morsel-runs.md` §6) survives the
+/// wire and needs no feature: a reader that skips it runs the hash aggregate
+/// with the same result. The field is ignorable, so the goldens only ever
+/// hold it unset. A key that is not the plan's one grouping key is corrupt.
+#[test]
+fn a_sorted_runs_key_round_trips_and_is_ignorable() {
+    let one_key = |sorted_key| {
+        plan_of(PhysNode::Aggregate {
+            input: Box::new(inventory::scan()),
+            aggregate: AggregatePlan {
+                group_by: vec![0],
+                distinct: vec![false; inventory::aggregate_exprs().len()],
+                aggregates: inventory::aggregate_exprs(),
+                output: AggregateOutput::Partial,
+                unique_keys: false,
+                sorted_key,
+            },
+        })
+    };
+    let plain = one_key(None);
+    let sorted = one_key(Some(0));
+    assert_eq!(round_trip(&sorted), sorted);
+    assert_eq!(plan_features(&sorted), plan_features(&plain));
+    assert_ne!(encode(&sorted).unwrap(), encode(&plain).unwrap());
+    // An older reader: the same message without the field it does not know.
+    let mut m = to_message(&sorted).unwrap();
+    let last = m.nodes.len() - 1;
+    let pb::node::Kind::Aggregate(a) = node_mut(&mut m, last) else {
+        panic!("not an aggregate")
+    };
+    assert_eq!(a.sorted_key, Some(0));
+    a.sorted_key = None;
+    assert_eq!(decode(&m.encode_to_vec()).unwrap(), plain);
+    // Not the one key: another column, or a plan with two keys.
+    let pb::node::Kind::Aggregate(a) = node_mut(&mut m, last) else {
+        panic!("not an aggregate")
+    };
+    a.sorted_key = Some(1);
+    corrupt(&m, "sorted-runs key");
+    let mut m = message("aggregate");
+    let last = m.nodes.len() - 1;
+    let pb::node::Kind::Aggregate(a) = node_mut(&mut m, last) else {
+        panic!("not an aggregate")
+    };
+    a.sorted_key = Some(0);
+    corrupt(&m, "sorted-runs key");
 }
 
 /// An exchange's planned input columns survive the wire and need no feature
@@ -623,6 +672,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "late_fetch"
             | "sort_merge_join"
             | "as_of_join"
+            | "as_of_join_sort_operands"
+            | "as_of_join_local_descent"
             | "as_of_join_every_pair"
             | "partial_aggregate"
             | "shared_subplan"
@@ -671,6 +722,9 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "aggregate_bitmaps"
             | "aggregate_hll_sketches"
             | "aggregate_theta_sketches"
+            | "aggregate_kll_sketches"
+            | "aggregate_tuple_sketches"
+            | "aggregate_count_min_sketch"
             | "options_map_literal"
             | "nested_literals"
             | "file_source_schema"
@@ -705,6 +759,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "window_range_months"
             | "window_range_day_time"
             | "captured_eval_mode"
+            | "finalize_state"
             | "write_files_bucketed"
             | "write_files_with_plan" => POST_MIGRATION_READER_VERSION,
             n if n.starts_with("generate_") || n.starts_with("union_loop") => 6,
@@ -1500,6 +1555,8 @@ fn any_value_max_by_and_min_by_round_trip_in_aggregates_and_windows() {
                 aggregates: vec![e.clone()],
                 distinct: vec![false],
                 output: AggregateOutput::Final,
+                unique_keys: false,
+                sorted_key: None,
             },
         }));
         round_trips(&plan_of(PhysNode::Window {

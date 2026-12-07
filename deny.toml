@@ -31,7 +31,7 @@ ignore = [
     # (krishiv-testkit), and with all features also through console-subscriber
     # behind krishiv-exec's `tokio-console`. Unmaintained, not a vulnerability.
     # Revisit when those drop it and krishiv-store moves to a maintained parser.
-    { id = "RUSTSEC-2026-0542", reason = "unmaintained; through krishiv-store (cloud), object_store 0.14, sqllogictest 0.29 and console-subscriber; no safe upgrade" },
+    { id = "RUSTSEC-2026-0542", reason = "unmaintained; through krishiv-store (cloud), object_store 0.14, sqllogictest 0.29 and console-subscriber; no safe upgrade; review by 2027-01-31, replace with jiff after 0.3.1" },
 ]
 
 [licenses]
@@ -201,4 +201,5 @@ deny = ["object_store"]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+# The parquet 60.2.0 patch of the root Cargo.toml (ADR 0028 update 2026-11-22): remove with it.
+allow-git = ["https://github.com/KrishivAI/arrow-rs"]

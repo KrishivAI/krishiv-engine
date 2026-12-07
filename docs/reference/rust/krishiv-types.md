@@ -113,6 +113,19 @@ Whether `arrow` is the struct of a calendar interval.
 pub fn is_calendar_struct(arrow: &arrow_schema::DataType) -> bool { /* ... */ }
 ```
 
+#### Function `is_spatial_struct`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+Whether `arrow` is the struct of a spatial value (`GEOMETRY` or `GEOGRAPHY`): `(srid, wkb)`, both children
+non-null (a NULL value holds empty ones).
+
+```rust
+pub fn is_spatial_struct(arrow: &arrow_schema::DataType) -> bool { /* ... */ }
+```
+
 #### Function `is_variant_struct`
 
 **Attributes:**
@@ -2111,6 +2124,12 @@ pub use ddl::parse_data_type;
 
 ```rust
 pub use ddl::parse_data_type_in;
+```
+
+### Re-export `parse_data_type_with`
+
+```rust
+pub use ddl::parse_data_type_with;
 ```
 
 ### Re-export `parse_metadata`

@@ -43,12 +43,14 @@ pub mod parquet;
 pub mod protobuf;
 mod registry;
 
+pub mod key_bounds;
 pub mod partition;
 mod request;
 pub mod runtime_filter;
 mod scan;
 mod scan_gate;
 mod schema_map;
+mod shown_path;
 pub mod split;
 mod stats;
 mod take;
@@ -79,6 +81,8 @@ pub use io::{
     is_server_scoped_option, parse_object_url, query_registry, register, register_with_options,
 };
 pub use json::JsonFormat;
+/// Whether this build has the cloud store builders, from `krishiv-store`.
+pub use krishiv_store::CLOUD_BUILDERS;
 /// Refuses an `hf://` directory or glob (no listing), from `krishiv-store`.
 pub use krishiv_store::check_hf_file_path;
 /// The egress address rule (design P3-T067 §5.1), from `krishiv-store`.
@@ -120,6 +124,7 @@ pub use runtime_filter::{
 pub use scan::{ReadStats, ScanOptions, ScanStream};
 pub use scan_gate::ScanGate;
 pub use schema_map::{FIELD_ID_KEY, SchemaMapper, has_field_ids};
+pub use shown_path::{decode_store_path, scan_path, uri_path};
 pub use stats::{ColumnStatistics, FileStatistics, Precision, TriState, prune};
 pub use text_format::TextFormat;
 pub use write::{

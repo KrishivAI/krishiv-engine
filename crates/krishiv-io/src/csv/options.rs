@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use crate::error::Result;
 use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
-use crate::text::{Charset, LineSep, invalid_option, write_codec};
+use crate::text::{Charset, LineSep, file_charset, invalid_option, parse_mode, write_codec};
 use krishiv_kernels::csv::{Eol, Unescaped};
 pub(crate) use krishiv_kernels::csv::{ParseMode as Mode, Syntax};
 
@@ -46,9 +46,6 @@ fn flag(name: &'static str, default: Option<bool>, doc: &'static str) -> OptionS
         doc,
     }
 }
-
-/// The parse modes.
-const MODES: &[&str] = &["PERMISSIVE", "DROPMALFORMED", "FAILFAST"];
 
 /// The `unescapedQuoteHandling` values.
 const UNESCAPED: &[&str] = &[
@@ -127,6 +124,9 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         string("timestampNTZFormat", "The pattern of TIMESTAMP_NTZ values.");
         // A string: under `LEGACY` Spark never reads it, so any value goes; `text::prefer_date` reads it with `getBool` otherwise.
         string("preferDate", "Inference: try a DATE (and a TIME) before a TIMESTAMP (default true; always off under `timeParserPolicy=LEGACY`, where any value is accepted).");
+        crate::text::compression_suffixes_spec();
+        crate::text::java_charsets_spec(crate::text::JAVA_CHARSETS_CONF);
+        crate::text::java_charsets_spec(crate::text::LEGACY_JAVA_CHARSETS_CONF);
         conf(crate::text::TIME_TYPE_CONF, OptionKind::Bool, OptionDefault::Bool(false), crate::text::TIME_TYPE_CONF, "The session's `spark.sql.timeType.enabled`: inference may give `TIME`.");
         string("timeFormat", "The pattern of TIME values (default: Spark's TIME grammar to read, the value's own digits to write).");
         conf(crate::text::TIME_NANOS_CONF, OptionKind::Bool, OptionDefault::Bool(true), crate::text::TIME_NANOS_CONF, "The session's `krishiv.io.text.timeNanos` (from its Spark profile): a `TIME` read keeps nine fraction digits, else six.");
@@ -135,7 +135,7 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
         conf("timeZone", OptionKind::String, OptionDefault::Str("UTC"), "spark.sql.session.timeZone", "The time zone of timestamps without an offset.");
         conf(crate::text::PARSER_POLICY_CONF, OptionKind::String, OptionDefault::Str("EXCEPTION"), crate::text::PARSER_POLICY_CONF, "The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback, and inference never gives a DATE.");
         conf("binaryOutputStyle", OptionKind::String, OptionDefault::Str("HEX_DISCRETE"), "spark.sql.binaryOutputStyle", "Write: how a BINARY value prints (UTF-8, BASIC, BASE64, HEX or HEX_DISCRETE).");
-        string("encoding", "The charset: UTF-8, ISO-8859-1 or US-ASCII.");
+        string("encoding", "The charset: UTF-8, ISO-8859-1, US-ASCII; reads with multiLine also take UTF-16, UTF-16LE, UTF-16BE, UTF-32 (writes in those are refused).");
         string("charset", "Alias of `encoding`.");
         flag("inferSchema", Some(false), "Infer column types from the data.");
         string("samplingRatio", "The fraction of lines inference reads (default 1.0).");
@@ -184,7 +184,7 @@ fn unescaped_spec() -> OptionSpec {
 fn mode_spec() -> OptionSpec {
     OptionSpec {
         name: "mode",
-        kind: OptionKind::Enum(MODES),
+        kind: OptionKind::String,
         default: OptionDefault::Str("PERMISSIVE"),
         conf_fallback: None,
         metadata_key: false,
@@ -220,6 +220,8 @@ pub(crate) struct CsvOptions {
     /// `ignoreCorruptFiles` (or `spark.sql.files.ignoreCorruptFiles`): inference keeps the lines of a broken
     /// compressed file.
     pub ignore_corrupt_files: bool,
+    /// Which file suffixes name a compression codec.
+    pub suffixes: crate::text::codec::CompressionSuffixes,
 }
 
 /// A single character option (`quote`, `escape`, `comment`): `None` when
@@ -293,7 +295,7 @@ impl CsvOptions {
         if writing {
             write_codec(o)?;
         }
-        let charset = Charset::parse(o.str("encoding").or_else(|| o.str("charset")))?;
+        let charset = file_charset(o, "CSVOptions")?;
         if let Some(l) = o.str("locale")
             && !l.trim().eq_ignore_ascii_case("en-US")
             && !l.trim().eq_ignore_ascii_case("en_US")
@@ -304,6 +306,7 @@ impl CsvOptions {
         }
         let line_sep = LineSep::parse(o.str("lineSep"), charset, "csv")?;
         let multi_line = o.bool("multiLine").unwrap_or(false);
+        charset.check_scan("csv", None, multi_line, writing, o.str("lineSep").is_some())?;
         let quote = one_char(o, "quote")?.unwrap_or(Some('"'));
         let escape = one_char(o, "escape")?.unwrap_or(Some('\\'));
         let escape_escape = match one_char(o, "charToEscapeQuoteEscaping")? {
@@ -323,11 +326,7 @@ impl CsvOptions {
             .filter(|n| *n >= 0)
             .and_then(|n| usize::try_from(n).ok());
         let empty_default = if writing { "\"\"" } else { "" };
-        let mode = match o.str("mode") {
-            Some("DROPMALFORMED") => Mode::DropMalformed,
-            Some("FAILFAST") => Mode::FailFast,
-            _ => Mode::Permissive,
-        };
+        let mode = parse_mode("csv", o.str("mode"));
         Ok(Self {
             header: o.bool("header").unwrap_or(false),
             syntax: Syntax {
@@ -377,6 +376,7 @@ impl CsvOptions {
                 .bool("columnPruning")
                 .unwrap_or_else(|| !multi_line && o.bool(COLUMN_PRUNING_CONF).unwrap_or(true)),
             ignore_corrupt_files: o.bool("ignoreCorruptFiles").unwrap_or(false),
+            suffixes: crate::text::codec::CompressionSuffixes::of(o),
         })
     }
 }

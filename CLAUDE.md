@@ -35,7 +35,9 @@ cargo xtask release-check [VERSION]              # read-only release preflight (
 cargo xtask ci-time [--file F | --compare BEFORE AFTER]   # PR-gate wall time (median, p90) from gh run list; save lists before/after a CI change and compare
 cargo xtask connect-coverage [--check]          # docs/reference/connect/coverage.md + tests/connect/coverage.json from crates/krishiv-connect/src/coverage.rs
 cargo xtask docs-config | docs-errors [--check]   # regenerate the config page / docs/reference/errors/ (committed)
+cargo xtask package-pages [--check]               # "What's new in X.Y" in PYPI.md and the krishiv / krishiv-cli READMEs, from the newest docs/releases/*.md Highlights (RELEASING.md step 3a)
 cargo xtask docs-sql | docs-python | docs-rust [--check]   # docs/reference/{sql/functions,python,rust}/ (docs-rust needs nightly rustdoc + `cargo install rustdoc-md --version 0.2.0 --locked`; the docs-reference nightly job diffs them); docs-config docs/reference/config/index.md
+cargo xtask docs-io [--check]                       # docs/io/<format>.md option tables from each registered format's OptionSchema; fails when a format has no page or an option table is stale
 cargo xtask budgets [--build-time] [--write-baseline]   # crate-count / build-time / size budgets; PRs are gated against CI's measurement of main, `budgets.json` is only a reference record / fallback
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # docs gate
 (cd bench && uv run pytest)                      # bench harness tests
@@ -43,7 +45,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # docs gate
 cargo xtask setup [--install]                    # install .githooks; print (or run) user-level fixes for missing tools
 cargo xtask doctor                               # toolchain/uv/Python/Docker/disk checks, a named fix per failure
 cargo xtask stack up|down|status [--kafka]       # bench/baselines compose project krishiv-bench only
-cargo xtask coverage [--no-branch] [--all-features] [--html]   # cargo-llvm-cov -> target/coverage (branch needs nightly)
+cargo xtask coverage [--no-branch] [--all-features] [--html] [--keep-build]   # cargo-llvm-cov -> target/coverage (branch needs nightly); deletes target/llvm-cov-target after the run (outside CI) unless --keep-build
 cargo xtask coverage-summary | diff-coverage --base <ref>      # per-crate %; coverage of added lines (report only)
 cargo xtask spdx | source-guard | workflow-lint  # SPDX headers; no ParquetObject{Reader,Writer}; no pull_request_target
 cargo xtask file-size [--write-baseline]         # (updates only the lines of files your branch changed; never other files) no src/ file grows past 2,000 lines; xtask/file-size-baseline/<crate>.txt lists the files already over (they may shrink, never grow)
@@ -54,10 +56,16 @@ taplo fmt --check; typos                         # TOML format, spelling (markdo
 ```
 **Every commit needs a DCO sign-off: `git commit -s`** (ADR 0033; CI fails otherwise). Source files start with
 `SPDX-License-Identifier: Apache-2.0`. Lint exceptions are `#[expect(lint, reason = "...")]`, never bare `#[allow]`.
-Pre-push hook refuses pushes to `main` and force pushes unless `KRISHIV_ALLOW_MAIN_PUSH=1` (`cargo xtask setup`).
-CI: PR gates use default features; `--all-features`, coverage, mutation and fuzz run nightly on GitHub-hosted
-runners (`.github/workflows/nightly.yml`); self-hosted runners are banned by `workflow-lint`. Never `pull_request_target`.
-Pre-commit hook (fmt, clippy, deny; skips clippy/deny for docs-only commits or with `SKIP_CLIPPY=1`). Git config is
+Pre-push hook refuses pushes to `main` and force pushes unless `KRISHIV_ALLOW_MAIN_PUSH=1` (`cargo xtask setup`); it also runs `workflow-lint` (when `.github` changed) and nextest for the touched crates only (`KRISHIV_HOOKS_FULL=1` runs the workspace, `KRISHIV_SKIP_TESTS=1` skips the tests; CI runs everything). It skips these
+scoped checks when there is no comparison base (no merge base with `origin/main`, for example not fetched or an orphan branch, and the branch is new on the remote) or the pushed commit is not checked out, and
+runs no tests when the selected scope is empty or `cargo-nextest` is missing. Run the tests yourself in those cases.
+CI has three tiers (CONTRIBUTING.md "CI tiers"): a PR tests its changed crates and their dependents, the merge queue the workspace and the two main wheels, nightly the rest. PR gates use default features; `--all-features`, coverage, mutation and fuzz run nightly on GitHub-hosted
+runners (`.github/workflows/nightly.yml`; coverage of main: `coverage-main.yml`); self-hosted runners are banned by `workflow-lint`. Never `pull_request_target`.
+macOS jobs run on a pull request only with the `ci:macos` label (add it before the run starts, or push after adding
+it); nightly, release and manual runs always build them.
+Pre-commit hook (fmt and clippy for the touched crates only, and `cargo fmt --all` when a staged `.rs` file belongs to
+none of them; the whole workspace after a change to the root `Cargo.toml`/`Cargo.lock`, `rust-toolchain.toml`,
+`deny.toml`, `clippy.toml`, `rustfmt.toml` or `.cargo/`; deny when a Cargo.toml changed; skips clippy/deny for docs-only commits or with `SKIP_CLIPPY=1`; `KRISHIV_HOOKS_FULL=1` for the workspace). Git config is
 not versioned, so enable it once per fresh clone (repo-local, never `--global`): `git config core.hooksPath .githooks`.
 
 `.claude/settings.json` permission rules use mid-pattern `*` globs (e.g. `Bash(git push * --force*)`): a **recent
@@ -68,7 +76,7 @@ they need user approval; pushes use `git push -u origin p<n>/<branch>`.
 
 ## Layout
 - `crates/` — the workspace (layers below). `xtask/` — repo tooling. `.github/workflows/` — ci, nightly-bench, compat.
-- `deny.toml`, `budgets.json`, `renovate.json` — dependency and size gates. `budgets.json` is a reference record (and the fallback when main has no measurement); the authoritative baseline is the measurement CI makes on every push to main (`main-measure.yml`: `budgets-main`, `wheel-sizes-main` artifacts), picked by `.github/scripts/main-baseline.sh`. A PR's own `budgets.json` is never read by the gate.
+- `deny.toml`, `budgets.json`, `renovate.json` — dependency and size gates. `budgets.json` is a reference record (and the fallback when main has no measurement); the authoritative baseline is the measurement CI makes every night on main (`main-measure.yml`, 23:00 UTC, or on demand: `budgets-main`, `wheel-sizes-main` artifacts), picked by `.github/scripts/main-baseline.sh`. A PR's own `budgets.json` is never read by the gate.
 - `bench/` (uv harness; baselines in `bench/baselines/`, see `bench/README.md`), `tests/` (`spark-golden/` vendored
   Spark goldens + Krishiv-authored goldens, `fixtures/spark-<ver>/` hash fixtures, `sqllogictest/`, `scripts/`),
   `python/` (maturin package), `ui/` (Svelte source; built assets are committed in `crates/krishiv-ui-assets`).

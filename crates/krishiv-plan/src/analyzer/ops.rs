@@ -27,8 +27,8 @@ use super::bind::{BoundTable, same, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{
-    Bound, Cx, WindowUse, arg_type, names, pretty, semantic_key, synth_call, synth_call_of,
-    unresolved,
+    Bound, Cx, WindowUse, arg_type, names, pretty, pretty_with, semantic_key, synth_call,
+    synth_call_of, unresolved,
 };
 use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
@@ -310,7 +310,11 @@ impl Resolver<'_> {
             .map(|(id, outs)| {
                 let outs = outs
                     .iter()
-                    .map(|o| o.iter().map(sh).collect::<Vec<_>>().into())
+                    .map(|o| super::resolve::Carrier {
+                        out: o.out.iter().map(sh).collect::<Vec<_>>().into(),
+                        star_only: o.star_only,
+                        ambiguous: o.ambiguous,
+                    })
                     .collect();
                 (*id, outs)
             })
@@ -536,6 +540,22 @@ impl Resolver<'_> {
                 .find_map(|(name, expr)| is_json_tuple_call(expr).then(|| name.clone())),
             _ => None,
         });
+        // `json_tuple(..) AS (k, v)` names every output.
+        let names = exprs.iter().find_map(|e| match &e.node {
+            ExprNode::MultiAlias { names, expr } if is_json_tuple_call(expr) => Some(names.clone()),
+            _ => None,
+        });
+        if let Some(names) = &names
+            && names.len() != outputs
+        {
+            return Err(AnalysisError::new(
+                UdtfAliasNumberMismatch {
+                    aliases_size: outputs.to_string(),
+                    aliases_names: names.join(","),
+                },
+                items[index].expr.origin,
+            ));
+        }
         if let Some(name) = &alias
             && outputs != 1
         {
@@ -604,9 +624,10 @@ impl Resolver<'_> {
                 continue;
             }
             for n in 0..outputs {
-                let name = match &alias {
-                    Some(name) => name.clone(),
-                    None => format!("c{n}"),
+                let name = match (&alias, &names) {
+                    (Some(name), _) => name.clone(),
+                    (None, Some(names)) => names[n].clone(),
+                    (None, None) => format!("c{n}"),
                 };
                 let output = self.attr(
                     &name,
@@ -873,7 +894,7 @@ impl Resolver<'_> {
             ExprNode::Cast { expr, .. }
                 if matches!(expr.node, ExprNode::Resolved(ResolvedExpr::Column(_))) =>
             {
-                pretty(expr, zone)
+                pretty_with(expr, zone, self.ctx.profile.name_rule())
             }
             // A cast of an alias (`v:a::int`) keeps the alias's name.
             ExprNode::Cast { expr, .. }
@@ -881,7 +902,7 @@ impl Resolver<'_> {
             {
                 match &expr.node {
                     ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => output.name.clone(),
-                    _ => pretty(expr, zone),
+                    _ => pretty_with(expr, zone, self.ctx.profile.name_rule()),
                 }
             }
             // A higher-order call names its output from the bound call:
@@ -893,9 +914,17 @@ impl Resolver<'_> {
                 && !matches!(&shown.node, ExprNode::Function(c) if matches!(c.name.as_str(), "max_by" | "min_by"))
                 && matches!(&b.expr.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if super::hof::Hof::of(f.id.name()).is_some()) =>
             {
-                pretty(&lateral_refs(&b.expr, &b.lateral), zone)
+                pretty_with(
+                    &lateral_refs(&b.expr, &b.lateral),
+                    zone,
+                    self.ctx.profile.name_rule(),
+                )
             }
-            _ => pretty(&lateral_refs(&shown, &b.lateral), zone),
+            _ => pretty_with(
+                &lateral_refs(&shown, &b.lateral),
+                zone,
+                self.ctx.profile.name_rule(),
+            ),
         };
         let output = self.attr(&name, &b.ty);
         let origin = b.expr.origin;
@@ -1251,7 +1280,7 @@ impl Resolver<'_> {
     /// filter (`restore`), and that is not such a stack: Spark does not
     /// resolve a sort through it (`GROUP BY x + 1 HAVING sum(l) > 1 ORDER BY
     /// x + 1` is UNRESOLVED_COLUMN, checked against 4.2.0).
-    fn through_to_agg(c: &Rel) -> Option<(Vec<Rel>, Rel)> {
+    fn through_to_agg(c: &Rel, past_restore: bool) -> Option<(Vec<Rel>, Rel)> {
         let mut layers = Vec::new();
         let mut cur = c.clone();
         loop {
@@ -1267,6 +1296,20 @@ impl Resolver<'_> {
             }
             let child = match cur.widen.as_deref() {
                 Some(Widen::Through { child }) => child.clone(),
+                // The projection `restore` puts over a `HAVING` that read a
+                // grouping column its select list drops (`SELECT 1 AS a, 2 AS a
+                // ... GROUP BY a HAVING a > 1 ORDER BY a`).
+                Some(Widen::Project { input, exprs })
+                    if past_restore
+                        && exprs.iter().all(|e| {
+                            matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)))
+                        })
+                        && matches!(cur.plan.node, PlanNode::Project { .. })
+                        && matches!(input.widen.as_deref(), Some(Widen::Through { .. }))
+                        && input.agg.is_none() =>
+                {
+                    input.clone()
+                }
                 _ => return None,
             };
             layers.push(cur);
@@ -1279,6 +1322,11 @@ impl Resolver<'_> {
     fn rewrapped(&self, layers: &[Rel], inner: Rel) -> Rel {
         let mut built = inner;
         for rel in layers.iter().rev() {
+            // A `restore` projection is dropped: the caller restores the
+            // columns it widened past.
+            if matches!(rel.widen.as_deref(), Some(Widen::Project { .. })) {
+                continue;
+            }
             let child = built;
             let plan = Arc::clone(&rel.plan)
                 .map_children(|_| Ok::<_, Infallible>(Arc::clone(&child.plan)))

@@ -4,7 +4,7 @@
 use super::*;
 
 /// The configuration of the Spark runs: unset keys read as the empty string.
-fn conf(k: &str) -> Option<String> {
+fn conf(k: &str) -> Result<Option<String>, KrishivError> {
     let v = match k {
         "x" => "v",
         "n" => "${x}w",
@@ -13,9 +13,10 @@ fn conf(k: &str) -> Option<String> {
         "cb" => "${ca}",
         "pre:z" => "pz",
         "hivevar:hv" => "hvval",
+        "typed" => return Err(krishiv_common::config::EmptyRefusal::TypeMismatch("int").error(k)),
         _ => "",
     };
-    Some(v.to_owned())
+    Ok(Some(v.to_owned()))
 }
 
 fn default(k: &str) -> Option<String> {
@@ -107,7 +108,7 @@ fn a_missing_environment_variable_takes_the_registered_default_or_stays() {
 #[test]
 fn without_the_environment_env_and_system_stay_as_written() {
     // `PATH` is set in every test environment; the configuration still substitutes.
-    let conf = |k: &str| Some(if k == "a" { "${env:PATH}" } else { "" }.to_owned());
+    let conf = |k: &str| Ok(Some(if k == "a" { "${env:PATH}" } else { "" }.to_owned()));
     let sources = |environment| Sources {
         conf: &conf,
         default: &default,
@@ -124,7 +125,7 @@ fn without_the_environment_env_and_system_stay_as_written() {
 
 #[test]
 fn a_hidden_setting_stays_as_written() {
-    let conf = |k: &str| (k != "secret").then(String::new);
+    let conf = |k: &str| Ok((k != "secret").then(String::new));
     let sources = Sources {
         conf: &conf,
         default: &default,
@@ -135,5 +136,21 @@ fn a_hidden_setting_stays_as_written() {
             .ok()
             .as_deref(),
         Some("${secret}|${hivevar:secret}|")
+    );
+}
+
+#[test]
+fn a_refused_read_fails_the_text_even_inside_a_value() {
+    for text in ["${typed}", "a ${hivevar:typed} b", "${x} ${typed}"] {
+        assert_eq!(
+            ok(text),
+            "error: The value '' in the config \"typed\" is invalid. It should be a/an 'int' value.",
+            "{text}"
+        );
+    }
+    // A reference that names no conf key never asks.
+    assert_eq!(
+        ok("${env:typed_unset_var_x}|${other:typed}"),
+        "${env:typed_unset_var_x}|${other:typed}"
     );
 }

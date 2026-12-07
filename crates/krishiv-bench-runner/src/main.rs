@@ -9,7 +9,17 @@ use std::process::ExitCode;
 
 use krishiv_bench_runner::{Runner, RunnerConfig, serve};
 
-#[cfg(not(feature = "heap-stats"))]
+/// mimalloc, with blocks of `krishiv_alloc::remap::THRESHOLD` bytes and more
+/// as their own mappings, grown by `mremap` (Linux; perf gate L5 C3).
+#[cfg(all(not(feature = "heap-stats"), target_os = "linux", target_env = "gnu"))]
+#[global_allocator]
+static GLOBAL: krishiv_alloc::remap::Binary<mimalloc::MiMalloc> =
+    krishiv_alloc::remap::Remap(mimalloc::MiMalloc);
+
+#[cfg(all(
+    not(feature = "heap-stats"),
+    not(all(target_os = "linux", target_env = "gnu"))
+))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -38,8 +48,20 @@ fn main() -> ExitCode {
 
 #[inline(never)]
 fn run() -> ExitCode {
+    // The kernels ignore an invalid cap, so a per-target run would measure the detected target
+    // while the harness records the cap: refuse to start instead.
+    if let Err(e) = krishiv_kernels::Target::cap_from_env() {
+        let _ = writeln!(std::io::stderr(), "krishiv-bench-runner: {e}");
+        return ExitCode::FAILURE;
+    }
     if std::env::args().nth(1).as_deref() == Some("--build-info") {
-        return match writeln!(std::io::stdout(), "{}", krishiv_bench_runner::BUILD_INFO) {
+        return match writeln!(
+            std::io::stdout(),
+            "{} allocator={} kernel-target={}",
+            krishiv_bench_runner::BUILD_INFO,
+            krishiv_bench_runner::ALLOCATOR,
+            krishiv_kernels::Target::best().name()
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
         };

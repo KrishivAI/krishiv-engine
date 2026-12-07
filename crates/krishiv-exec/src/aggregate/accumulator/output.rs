@@ -63,6 +63,14 @@ impl Accumulator {
                     ids.iter().map(|i| Some(set[pick(i)])),
                 )),
             ],
+            Kind::PickNested {
+                values, set, null, ..
+            } => vec![
+                self.struct_values(values, &self.result, |i| set[i] && !null[i], ids)?,
+                Arc::new(BooleanArray::from_iter(
+                    ids.iter().map(|i| Some(set[pick(i)])),
+                )),
+            ],
             Kind::Moments(m) => m.state(ids)?,
             Kind::Collect(c) => vec![c.state(ids, &self.result)?],
             Kind::Vector(v) => vec![v.state_sums(ids)?, v.state_count(ids)],
@@ -104,9 +112,28 @@ impl Accumulator {
             Kind::Hll(h) => h.state(ids),
             Kind::Hist(h) => h.state(ids)?,
             Kind::Bitmap(b) => b.state(ids)?,
+            Kind::CountMin(c) => c.state(ids)?,
             Kind::HllSketch(h) => h.state(ids)?,
             Kind::ThetaSketch(h) => h.state(ids)?,
+            Kind::KllSketch(h) => h.state(ids)?,
+            Kind::TupleSketch(h) => h.state(ids)?,
             Kind::Udf(u) => u.state(ids)?,
+            Kind::ByNested {
+                values,
+                keys,
+                set,
+                null,
+                ..
+            } => {
+                let (_, key_type) = self
+                    .expr
+                    .by_types()
+                    .ok_or_else(|| internal("max_by without value and key types".to_owned()))?;
+                vec![
+                    self.struct_values(values, &self.result, |i| set[i] && !null[i], ids)?,
+                    self.value_array(keys, key_type, |i| set[i], ids)?,
+                ]
+            }
             Kind::By {
                 values,
                 keys,
@@ -174,10 +201,10 @@ impl Accumulator {
         &self,
         values: &Values,
         t: &DataType,
-        on: impl Fn(usize) -> bool,
+        on_group: impl Fn(usize) -> bool,
         ids: &[u32],
     ) -> Result<ArrayRef> {
-        let on = |i: &u32| on(*i as usize);
+        let on = |i: &u32| on_group(*i as usize);
         let at = |i: &u32| *i as usize;
         Ok(match values {
             Values::Float(v) => {
@@ -212,6 +239,7 @@ impl Accumulator {
                 let it = ids.iter().map(|i| on(i).then(|| v[at(i)]));
                 narrow(it, t)?
             }
+            Values::Nested(v) => self.struct_values(v, t, on_group, ids)?,
         })
     }
 
@@ -369,19 +397,26 @@ impl Accumulator {
                 ids.iter().map(|i| h.estimate(at(i))),
             )) as ArrayRef,
             Kind::Bitmap(b) => b.evaluate(ids)?,
+            Kind::CountMin(c) => c.evaluate(ids)?,
             Kind::HllSketch(h) => h.evaluate(ids)?,
             Kind::ThetaSketch(h) => h.evaluate(ids)?,
+            Kind::KllSketch(h) => h.evaluate(ids)?,
+            Kind::TupleSketch(h) => h.evaluate(ids)?,
             Kind::Udf(u) => u.evaluate(ids)?,
             // Only the value: the ordering key is state, not a result.
             Kind::By {
                 values, set, null, ..
             } => self.value_array(values, &self.result, |i| set[i] && !null[i], ids)?,
+            Kind::ByNested {
+                values, set, null, ..
+            } => self.struct_values(values, &self.result, |i| set[i] && !null[i], ids)?,
             Kind::Count(_)
             | Kind::SumInt { .. }
             | Kind::SumFloat { .. }
             | Kind::MinMax { .. }
             | Kind::MinMaxStruct { .. }
-            | Kind::Pick { .. } => {
+            | Kind::Pick { .. }
+            | Kind::PickNested { .. } => {
                 let mut s = self.state(ids)?;
                 s.swap_remove(0)
             }

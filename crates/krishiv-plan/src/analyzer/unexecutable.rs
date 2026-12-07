@@ -4,6 +4,7 @@
 //! anywhere (a scanned column, a cast, a typed `NULL`, a function result)
 //! fails with `KRISHIV_UNSUPPORTED_FEATURE` before it reaches a planner.
 
+use std::borrow::Cow;
 use std::ops::ControlFlow;
 
 use krishiv_common::error::{
@@ -19,25 +20,37 @@ use crate::{ExprNode, Literal, LogicalPlan, PlanNode, ResolvedExpr};
 /// The feature name of the `TIME` type.
 const TIME: &str = "the TIME data type";
 
-/// The functions that take or give a `TIME` while the gate is off, as Spark's (comparisons, `typeof`,
-/// `current_time`): everything else that touches one is `UNSUPPORTED_TIME_TYPE`.
-fn time_passes(name: &str) -> bool {
-    matches!(
-        name,
-        "current_time"
-            | "typeof"
-            | "isnull"
-            | "isnotnull"
-            | "="
-            | "=="
-            | "<=>"
-            | "<"
-            | "<="
-            | ">"
-            | ">="
-            | "!="
-            | "<>"
-    )
+/// The calls Spark refuses with `UNSUPPORTED_TIME_TYPE` while the gate is off: its `TimeExpression`s
+/// (`timeExpressions.scala`, the same set in 4.2.0 and 4.3.0), named as the analyzer resolves them.
+/// `current_time` is one but passes (checked on 4.2.0 and 4.3.0). Every other call that takes or
+/// gives a `TIME` (`greatest`, `coalesce`, `array`, `min`, `make_timestamp(date, time)`, ...) is
+/// evaluated, as Spark's are.
+fn time_refuses(f: &crate::ResolvedFunction) -> bool {
+    match super::exprs::builtin_name(f) {
+        "to_time"
+        | "try_to_time"
+        | "make_time"
+        | "time_diff"
+        | "time_trunc"
+        | "time_from_seconds"
+        | "time_from_millis"
+        | "time_from_micros"
+        | "time_to_seconds"
+        | "time_to_millis"
+        | "time_to_micros"
+        | "__time_add_interval"
+        | "__subtract_times" => true,
+        // `HoursOfTime`, `MinutesOfTime`, `SecondsOfTime[WithFraction]`: a field of a `TIME`.
+        // A `NULL` field reads nothing: a `NULL` double, which Spark evaluates.
+        "hour" | "minute" | "second" | "extract" | "date_part" | "datepart" => {
+            f.data_type != DataType::Double
+                && f.args
+                    .iter()
+                    .filter_map(|a| arg_type(a))
+                    .any(|t| matches!(t, DataType::Time { .. }))
+        }
+        _ => false,
+    }
 }
 
 fn feature(t: &DataType, time_type: bool) -> Option<&'static str> {
@@ -52,12 +65,29 @@ fn time_over(t: &DataType, max: u8) -> Option<u8> {
     t.max_time_precision().filter(|p| *p > max)
 }
 
+/// The type of a resolved argument for the `TIME` field calls: every type the expression itself
+/// says (`Expr::resolved_type`: columns, calls, casts, literals, `EvalMode`), and the single output
+/// column of a scalar subquery.
+fn arg_type(e: &crate::Expr) -> Option<DataType> {
+    match &e.node {
+        ExprNode::Subquery {
+            kind: crate::SubqueryKind::Scalar,
+            plan,
+        } => match plan.resolved_output()?.as_slice() {
+            [c] => Some(c.data_type.clone()),
+            _ => None,
+        },
+        _ => e.resolved_type(),
+    }
+}
+
 /// The type of a resolved expression, when it is a column or a call.
 fn expr_type(e: &crate::Expr) -> Option<&DataType> {
     match &e.node {
         ExprNode::Literal(Literal::Null(Some(t))) | ExprNode::Cast { to: t, .. } => Some(t),
         ExprNode::Resolved(
             ResolvedExpr::Column(c)
+            | ResolvedExpr::LambdaVar(c)
             | ResolvedExpr::OuterColumn(c)
             | ResolvedExpr::Alias { output: c, .. },
         ) => Some(&c.data_type),
@@ -390,28 +420,31 @@ pub(super) fn check_known(
         }
         let (types, origin) = match node {
             Node::Plan(p) => match &p.node {
-                PlanNode::Scan(scan) => {
-                    (scan.output.iter().map(|c| &c.data_type).collect(), p.origin)
-                }
+                PlanNode::Scan(scan) => (
+                    scan.output
+                        .iter()
+                        .map(|c| Cow::Borrowed(&c.data_type))
+                        .collect(),
+                    p.origin,
+                ),
                 _ => (Vec::new(), p.origin),
             },
             Node::Expr(e) => {
-                // While the gate is off Spark still evaluates a `TIME` value that is only produced,
-                // compared, shown (`typeof`, a cast to string) or projected: `current_time(n)`, a
-                // `TIME '..'` literal, `<`, `=`. It refuses the written type (a cast target, bind) and a
-                // time function that takes or gives one (`hour`, `make_time`, `to_time`, ...): checked
-                // on 4.2.0 (`research/spark/sql26`). So only a call outside the pass-through set that holds
-                // a `TIME` in its arguments or its result is flagged here.
+                // While the gate is off Spark still evaluates a `TIME` value that is produced,
+                // compared, combined, aggregated, grouped, sorted or shown: only its time functions
+                // (`hour`, `make_time`, `to_time`, `TIME + interval`, ...) and the written type (a
+                // cast target, a typed `NULL`) are refused. Checked on 4.2.0 and 4.3.0
+                // (`research/spark/sql26`, QA3-16).
                 let t = match &e.node {
-                    ExprNode::Resolved(ResolvedExpr::Function(f))
-                        if !time_passes(super::exprs::builtin_name(f)) =>
-                    {
-                        std::iter::once(&f.data_type)
-                            .chain(f.args.iter().filter_map(|a| expr_type(a)))
+                    ExprNode::Resolved(ResolvedExpr::Function(f)) if time_refuses(f) => {
+                        // Every argument type the gate can know, a scalar subquery's and an
+                        // `EvalMode` body's included (review of #1133 at f209d15d9).
+                        std::iter::once(Cow::Borrowed(&f.data_type))
+                            .chain(f.args.iter().filter_map(|a| arg_type(a)).map(Cow::Owned))
                             .collect()
                     }
                     // A typed `NULL` of the type is the written type (Spark's parser refuses it).
-                    ExprNode::Literal(Literal::Null(Some(t))) => vec![t],
+                    ExprNode::Literal(Literal::Null(Some(t))) => vec![Cow::Borrowed(t)],
                     _ => Vec::new(),
                 };
                 (t, e.origin)
@@ -429,7 +462,7 @@ pub(super) fn check_known(
         };
         if let Some(p) = types
             .iter()
-            .copied()
+            .map(AsRef::as_ref)
             .chain(cast_to)
             .find_map(|t| time_over(t, max_time_precision))
         {
@@ -441,7 +474,7 @@ pub(super) fn check_known(
             ));
             return ControlFlow::Break(());
         }
-        match types.into_iter().find_map(|t| feature(t, time_type)) {
+        match types.iter().find_map(|t| feature(t, time_type)) {
             // Spark rejects `TIME` with its own class while
             // `spark.sql.timeType.enabled` is false (the default; the type
             // cannot be evaluated here either way).
@@ -457,4 +490,37 @@ pub(super) fn check_known(
         }
     });
     error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use krishiv_types::DataType;
+
+    use super::arg_type;
+    use crate::{Expr, ExprNode, Literal, LogicalPlan, PlanNode, ResolvedExpr, SubqueryKind};
+
+    fn time() -> DataType {
+        DataType::Time { precision: 6 }
+    }
+
+    #[test]
+    fn an_argument_types_its_eval_mode_body_and_its_scalar_subquery() {
+        // A SQL function body bound in its own ANSI mode (review of #1133 at f209d15d9).
+        let body = Expr::literal(Literal::String("12:00".into())).cast(time());
+        let wrapped = Expr::new(ExprNode::Resolved(ResolvedExpr::EvalMode {
+            ansi: true,
+            expr: Arc::new(body),
+            data_type: time(),
+            nullable: false,
+        }));
+        assert_eq!(arg_type(&wrapped), Some(time()));
+        // A scalar subquery with no resolved output column has no type here.
+        let empty = Expr::subquery(
+            SubqueryKind::Scalar,
+            LogicalPlan::new(PlanNode::OneRowRelation),
+        );
+        assert_eq!(arg_type(&empty), None);
+    }
 }

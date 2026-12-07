@@ -15,6 +15,9 @@ use super::{AggregateOutput, AggregateSpec};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::hash::HashSeed;
+
+/// The most bytes of one-row count-min sketches a bypassed batch may build unreserved.
+const BYPASS_SKETCH_BYTES: usize = 1 << 20;
 use crate::operator::{LocalState, Operator, OperatorOutput};
 
 /// When a [`PartialAggregate`] gives up aggregating.
@@ -27,6 +30,10 @@ use crate::operator::{LocalState, Operator, OperatorOutput};
 /// work and the partial phase stops costing a hash probe per row. The
 /// defaults (100,000 rows, 80%) are Velox's
 /// `abandon_partial_aggregation_min_rows` / `_min_pct`.
+///
+/// A bypassing phase emits a key more than once, so a plan with
+/// [`unique_keys`](crate::physical::AggregatePlan::unique_keys) must never
+/// run under one (it instantiates as a [`HashAggregate`](super::HashAggregate)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BypassPolicy {
     /// Input rows a driver sees before it may switch to pass-through.
@@ -55,7 +62,10 @@ impl Default for BypassPolicy {
 /// partial states per driver and streams them out (to an exchange, or to a
 /// [`HashAggregate`](super::HashAggregate) that merges them). It flushes
 /// when its table is full or memory is short, never spills, and bypasses
-/// itself when it does not reduce its input ([`BypassPolicy`]).
+/// itself when it does not reduce its input ([`BypassPolicy`]). Its output
+/// may hold a key more than once, so a plan with
+/// [`unique_keys`](crate::physical::AggregatePlan::unique_keys) never
+/// lowers to it; no plan builds one today (only tests do).
 #[derive(Debug)]
 pub struct PartialAggregate {
     core: Arc<AggCore>,
@@ -207,7 +217,12 @@ impl Operator for PartialAggregate {
                     .to_owned(),
             ));
         }
-        if l.bypass {
+        // A row of a count-min sketch builds one sketch per input row, unreserved: a batch of them past
+        // `BYPASS_SKETCH_BYTES` goes through the table instead, which reserves (or asks for memory, or fails).
+        if l.bypass
+            && AggTable::bypass_row_bytes(&self.core)?.saturating_mul(input.num_rows())
+                <= BYPASS_SKETCH_BYTES
+        {
             self.bypassed_rows
                 .fetch_add(input.num_rows() as u64, Ordering::Relaxed);
             let out = AggTable::states_of_rows(&self.core, input)?;
@@ -259,7 +274,13 @@ impl Operator for PartialAggregate {
         if let Some(b) = Self::drain_one(l)? {
             return Ok(Some(b));
         }
-        if !std::mem::replace(&mut l.finished, true) && l.table.len() > 0 {
+        if !l.finished && l.table.len() > 0 {
+            // A global aggregate's group exists with no input: reserve what its state builds.
+            let need = l.table.memory_size().saturating_sub(l.reservation.size());
+            if need > 0 {
+                l.reservation.try_grow(need)?;
+            }
+            l.finished = true;
             self.start_drain(l)?;
             return Self::drain_one(l);
         }

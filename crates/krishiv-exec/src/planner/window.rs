@@ -374,17 +374,21 @@ impl Planner<'_> {
             lower(c.f).ok_or_else(|| unsupported(&format!("the window aggregate {name}")))?;
         if matches!(
             lowered.function,
-            AggregateFunction::PercentileApprox { .. }
-                | AggregateFunction::ApproxCountDistinct { .. }
-                | AggregateFunction::HistogramNumeric { .. }
+            AggregateFunction::HistogramNumeric { .. }
                 | AggregateFunction::BitmapConstructAgg
                 | AggregateFunction::BitmapOrAgg
                 | AggregateFunction::BitmapAndAgg
+                | AggregateFunction::CountMinSketch { .. }
                 | AggregateFunction::HllSketchAgg { .. }
                 | AggregateFunction::HllUnionAgg { .. }
                 | AggregateFunction::ThetaSketchAgg { .. }
                 | AggregateFunction::ThetaUnionAgg { .. }
                 | AggregateFunction::ThetaIntersectionAgg
+                | AggregateFunction::KllSketchAgg { .. }
+                | AggregateFunction::KllMergeAgg { .. }
+                | AggregateFunction::TupleSketchAgg { .. }
+                | AggregateFunction::TupleUnionAgg { .. }
+                | AggregateFunction::TupleIntersectionAgg { .. }
         ) {
             return Err(unsupported(&format!("the window aggregate {name}")));
         }

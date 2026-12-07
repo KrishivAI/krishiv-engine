@@ -7,6 +7,10 @@
 /// A PR may change at most this many counted lines (additions + deletions).
 pub const MAX_CHANGED_LINES: u64 = 10000;
 
+/// A PR above this many counted lines (70% of the cap) gets a warning
+/// annotation, so that an author splits it before the cap fails the gate.
+pub const WARN_CHANGED_LINES: u64 = MAX_CHANGED_LINES / 10 * 7;
+
 /// Test code counts at half weight: it is cheaper to review than library
 /// code, and full weight rewards trimming tests to fit under the cap.
 pub const TEST_LINE_DIVISOR: u64 = 2;
@@ -49,6 +53,9 @@ const EXCLUDED_PREFIXES: &[&str] = &[
     "docs/reference/rust/",
     "docs/reference/config/index.md",
     "docs/reference/errors/",
+    // The LLVM profile `cargo xtask pgo train` writes (N1); every release PR regenerates it. The large-file
+    // check (`.github/large-files-allow.txt`) still sees it.
+    "pgo/krishiv-",
 ];
 /// Suffixes of machine-written files. Kept specific: a loose suffix such as
 /// `.out` or `.map` would also exclude hand-written files.
@@ -109,6 +116,12 @@ impl SizeReport {
     #[must_use]
     pub fn within_cap(&self) -> bool {
         self.counted <= MAX_CHANGED_LINES
+    }
+
+    /// Whether the diff is over [`WARN_CHANGED_LINES`] but still within the cap.
+    #[must_use]
+    pub fn near_cap(&self) -> bool {
+        self.counted > WARN_CHANGED_LINES && self.within_cap()
     }
 
     /// Counts a binary file of `bytes` bytes as
@@ -176,9 +189,11 @@ pub fn measure_numstat(raw: &str) -> Result<SizeReport, String> {
 }
 
 /// Whether a PR touching `paths` needs the Rust jobs. Docs-, bench- and
-/// plan-only PRs skip them (P2-T145). CI config, agent config and hooks are
-/// policy-tested by xtask, so they always run the Rust jobs. The root
-/// `README.md` runs them too: CI executes its Quickstart (P2-T147).
+/// plan-only PRs skip them (P2-T145), except the bench files Rust tests read
+/// (`coverage::is_shared_test_input`: `bench/queries/`, `bench/src/`). CI
+/// config, agent config and hooks are policy-tested by xtask, so they always
+/// run the Rust jobs. The root `README.md` runs them too: CI executes its
+/// Quickstart (P2-T147).
 #[must_use]
 pub fn rust_relevant<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
     paths.into_iter().any(|p| {
@@ -186,7 +201,7 @@ pub fn rust_relevant<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
         if p.is_empty() {
             return false;
         }
-        if p == "README.md" {
+        if p == "README.md" || crate::coverage::is_shared_test_input(p) {
             return true;
         }
         if [".github/", ".claude/", ".githooks/"]

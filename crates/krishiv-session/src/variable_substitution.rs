@@ -16,9 +16,11 @@
 //! server's secrets), and so does a setting that `SET` and Connect `Config.get` hide (a secret-like key, or a value
 //! holding a credential, `krishiv_common::redact::is_redacted_setting`).
 //!
-//! Not yet as Spark: an unset registered entry whose type rejects the empty string (`spark.sql.ansi.enabled`,
-//! `spark.sql.shuffle.partitions`, `spark.sql.session.timeZone`) is Spark's `INVALID_CONF_VALUE` error and a fallback
-//! entry reads its parent; here both give the empty string. `${system:..}` reads the environment (no JVM).
+//! An unset key that the profile's Spark release registers is read as Spark's `getConfString(key, "")` reads it
+//! (`conf::substitution_text`): a fallback entry reads its parent, and an entry whose converter refuses the empty
+//! text (`spark.sql.ansi.enabled`, `spark.sql.shuffle.partitions`, `spark.sql.session.timeZone`) fails the
+//! statement with Spark's `INVALID_CONF_VALUE.*` (Spark 3.5's classless `IllegalArgumentException` is raised with
+//! the 4.x class, a known difference). Not yet as Spark: `${system:..}` reads the environment (no JVM).
 
 use std::borrow::Cow;
 
@@ -40,6 +42,7 @@ impl crate::Session {
     /// `query` with its `${name}` references replaced, unless `spark.sql.variable.substitute` is false.
     pub(crate) fn substituted<'q>(&self, query: &'q str) -> Result<Cow<'q, str>, KrishivError> {
         let config = self.state.conf.snapshot();
+        let profile = self.state.conf.profile();
         let serving = self.serves_others();
         if crate::conf::get(&config, "spark.sql.variable.substitute")
             .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
@@ -48,9 +51,11 @@ impl crate::Session {
                 query,
                 &Sources {
                     conf: &|k| {
-                        let v = crate::conf::get_set(&config, k).unwrap_or_default();
-                        (!serving || !krishiv_common::redact::is_redacted_setting(k, Some(&v)))
-                            .then_some(v)
+                        let v = crate::conf::substitution_text(&config, k, profile)?;
+                        Ok(
+                            (!serving || !krishiv_common::redact::is_redacted_setting(k, Some(&v)))
+                                .then_some(v),
+                        )
                     },
                     default: &crate::conf::registered_default,
                     environment: self.reads_environment(&config),
@@ -82,9 +87,10 @@ impl crate::Session {
 
 /// Where a `${name}` reference's value comes from.
 pub(crate) struct Sources<'l> {
-    /// A configuration key's value: the text it was set to, the empty string when it is not set; `None`
-    /// keeps the reference as written (a setting a served session hides).
-    pub(crate) conf: &'l dyn Fn(&str) -> Option<String>,
+    /// A configuration key's value (`conf::substitution_text`: the text it was set to; unset, the empty
+    /// string, or Spark's `INVALID_CONF_VALUE` for a typed Spark entry); `None` keeps the reference as written
+    /// (a setting a served session hides).
+    pub(crate) conf: &'l dyn Fn(&str) -> Result<Option<String>, KrishivError>,
     /// The default of the registered entry named so, for an `${env:..}` or `${system:..}` that finds no
     /// variable (Spark's `ConfigReader.getOrDefault`).
     pub(crate) default: &'l dyn Fn(&str) -> Option<String>,
@@ -127,7 +133,7 @@ fn go(text: &str, sources: &Sources<'_>, used: &mut Vec<String>) -> Result<Strin
             }
             .into());
         }
-        match value(found.prefix, found.name, sources) {
+        match value(found.prefix, found.name, sources)? {
             Some(v) => {
                 used.push(key);
                 let replaced = go(&v, sources, used);
@@ -199,13 +205,17 @@ fn is_space(c: char) -> bool {
 }
 
 /// The value of a reference, or `None` when it stays as written.
-fn value(prefix: Option<&str>, name: &str, sources: &Sources<'_>) -> Option<String> {
-    match prefix {
-        None | Some("spark" | "sparkconf" | "hivevar" | "hiveconf") => (sources.conf)(name),
+fn value(
+    prefix: Option<&str>,
+    name: &str,
+    sources: &Sources<'_>,
+) -> Result<Option<String>, KrishivError> {
+    Ok(match prefix {
+        None | Some("spark" | "sparkconf" | "hivevar" | "hiveconf") => (sources.conf)(name)?,
         Some("env" | "system") if !sources.environment => None,
         Some("env" | "system") => std::env::var(name).ok().or_else(|| (sources.default)(name)),
         Some(_) => None,
-    }
+    })
 }
 
 #[cfg(test)]

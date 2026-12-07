@@ -125,6 +125,31 @@ fn commands_are_refused_with_their_case_name() {
     );
 }
 
+/// A client that waits on an unknown plan node cannot say what is missing: both UDTF messages are
+/// refused by name (R1-D-11, SV-4).
+#[test]
+fn python_table_functions_are_refused_as_unsupported() {
+    let command = pb::Command {
+        command_type: Some(pb::command::CommandType::RegisterTableFunction(
+            Box::default(),
+        )),
+    };
+    let relation = pb::Relation {
+        common: None,
+        rel_type: Some(pb::relation::RelType::CommonInlineUserDefinedTableFunction(
+            Default::default(),
+        )),
+    };
+    for e in [
+        command_not_supported(&command),
+        fails(translate_command(&command)),
+        fails(translate_relation(&relation, &conf())),
+    ] {
+        assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+        assert!(e.message().contains("UDTF"), "{}", e.message());
+    }
+}
+
 #[test]
 fn relations_and_expressions_translate_from_bytes() {
     let r = filter_chain(2);
@@ -346,17 +371,19 @@ fn a_sql_command_translates_as_the_sql_relation_of_a_query() {
         ..Default::default()
     };
     assert_eq!(sql_command_relation(&with_input).expect("input"), input);
-    // The `WithRelations` form is refused as an unsupported field.
+    // So does the `WithRelations` form (SQL over DataFrame arguments).
+    let relations = pb::Relation {
+        common: None,
+        rel_type: Some(pb::relation::RelType::WithRelations(Box::default())),
+    };
     let with_relations = pb::SqlCommand {
-        input: Some(pb::Relation {
-            common: None,
-            rel_type: Some(pb::relation::RelType::WithRelations(Box::default())),
-        }),
+        input: Some(relations.clone()),
         ..Default::default()
     };
-    let e = sql_command_relation(&with_relations).expect_err("refused");
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    assert!(e.message().contains("SqlCommand.input"), "{}", e.message());
+    assert_eq!(
+        sql_command_relation(&with_relations).expect("accepted"),
+        relations
+    );
     // Any other relation is Spark's `SQL_COMMAND_EXPECTS_SQL_OR_WITH_RELATIONS`.
     let other = pb::SqlCommand {
         input: Some(pb::Relation::default()),

@@ -87,6 +87,7 @@ pub(super) fn rewrite(
     }
     let mut r = Rewriter {
         next_id: *next_id,
+        ctes: split::cte_definitions(root),
         done: HashMap::new(),
         correlated: HashMap::new(),
         depth: 0,
@@ -113,6 +114,9 @@ pub(super) fn rewrite(
 
 pub(super) struct Rewriter {
     next_id: u64,
+    /// The `WITH` definitions of the plan, by the ids a reference names
+    /// (a subquery's row bound reads a reference's definition).
+    ctes: HashMap<Vec<crate::AttrId>, Arc<LogicalPlan>>,
     /// Each relation rewritten, by address (the original kept alive), so a
     /// relation shared by several parents or subqueries is rewritten once.
     done: HashMap<usize, (Arc<LogicalPlan>, Arc<LogicalPlan>)>,
@@ -422,7 +426,17 @@ pub(super) fn typed(e: &Expr) -> (Option<DataType>, bool) {
         ) => (Some(c.data_type.clone()), c.nullable),
         ExprNode::Resolved(ResolvedExpr::Function(f)) => (Some(f.data_type.clone()), f.nullable),
         ExprNode::Literal(v) => (literal_type(v), matches!(v, Literal::Null(_))),
-        ExprNode::Cast { expr, to, .. } => (Some(to.clone()), typed(expr).1),
+        ExprNode::Cast { expr, to, mode } => {
+            let (from, nullable) = typed(expr);
+            let adds = from.is_some_and(|from| {
+                if *mode == crate::CastMode::Try {
+                    super::coerce::try_nullable(&from, to)
+                } else {
+                    super::coerce::force_nullable(&from, to)
+                }
+            });
+            (Some(to.clone()), nullable || adds)
+        }
         ExprNode::Window(w) => typed(&w.function),
         _ => (None, true),
     }

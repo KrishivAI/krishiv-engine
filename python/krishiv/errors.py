@@ -79,6 +79,7 @@ _TEMPLATES = {
         "Length mismatch: Expected axis has <expected_length> elements, new values have <actual_length> elements."
     ),
     "CANNOT_INFER_EMPTY_SCHEMA": "Can not infer schema from an empty dataset.",
+    "INVALID_NDARRAY_DIMENSION": "NumPy array input should be of <dimensions> dimensions.",
     "CANNOT_DETERMINE_TYPE": "Some of types cannot be determined after inferring.",
     "CANNOT_MERGE_TYPE": "Can not merge type `<data_type1>` and `<data_type2>`.",
     "INVALID_WHEN_USAGE": (
@@ -110,6 +111,7 @@ _TEMPLATES = {
     "CANNOT_BE_NONE": "Argument `<arg_name>` cannot be None.",
     "WRONG_NUM_COLUMNS": "Function `<func_name>` should take at least <num_cols> columns.",
     "UNSUPPORTED_DATA_TYPE": "Unsupported DataType `<data_type>`.",
+    "UNSUPPORTED_DATA_TYPE_FOR_ARROW": "Single data type <data_type> is not supported with Arrow.",
     "UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION": "<data_type> is not supported in conversion to Arrow.",
     "DIFFERENT_ROWS": "<error_msg>",
     "DIFFERENT_SCHEMA": "Schemas do not match.\n--- actual\n+++ expected\n<error_msg>",
@@ -578,15 +580,27 @@ def _render(error_class: str, parameters: dict[str, Any]) -> str:
 
 # Classes (by prefix) with their own Spark exception type, before the SQLSTATE rules.
 _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
-    ("CAST_INVALID_INPUT", NumberFormatException),
     ("INCONSISTENT_BEHAVIOR_CROSS_VERSION", SparkUpgradeException),
     ("INVALID_ARRAY_INDEX", ArrayIndexOutOfBoundsException),
+    # `QueryExecutionErrors.invalidRegexGroupIndexError`.
+    ("INVALID_PARAMETER_VALUE.REGEX_GROUP_INDEX", SparkRuntimeException),
     ("INVALID_PARAMETER_VALUE", IllegalArgumentException),
+    # `ConfigHelpers`: a rejected value of a registered config key (22022) is an
+    # `SparkIllegalArgumentException`, which PySpark raises as `IllegalArgumentException`.
+    ("INVALID_CONF_VALUE.", IllegalArgumentException),
+    # Classes whose SQLSTATE does not say which exception Spark 4.3.0 raises.
+    ("INVALID_INTERVAL_FORMAT", IllegalArgumentException),
+    ("INVALID_TIMEZONE", DateTimeException),
+    ("STAR_GROUP_BY_POS", AnalysisException),
+    ("UNSUPPORTED_TIME_TYPE", AnalysisException),
+    ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", AnalysisException),
     # Spark's legacy analysis errors (`_LEGACY_ERROR_TEMP_1xxx`) are `AnalysisException`s.
     ("_LEGACY_ERROR_TEMP_1", AnalysisException),
     ("PARSE_", ParseException),
     # Spark raises it from `QueryCompilationErrors` for every `action`/`type` pair.
     ("PYTHON_DATA_SOURCE_ERROR", AnalysisException),
+    # `CANNOT_MODIFY_CONFIG` and `CANNOT_MODIFY_STATIC_CONFIG` (46110) come from `QueryCompilationErrors`.
+    ("CANNOT_MODIFY_", AnalysisException),
     ("UNSUPPORTED_DATATYPE", ParseException),
     ("INVALID_SQL_SYNTAX", ParseException),
     # Spark's unnamed errors: 0xxx come from `QueryParsingErrors`, 1xxx from `QueryCompilationErrors`.
@@ -606,7 +620,21 @@ _BY_SQL_STATE: dict[str, type[PySparkException]] = {
 }
 
 
-def _class_for(error_class: str, sql_state: str | None) -> type[PySparkException]:
+def _cast_input_class(target: str) -> type[PySparkException]:
+    """``CAST_INVALID_INPUT``'s exception, which Spark picks by the target type."""
+    target = target.strip('"')
+    if target == "BOOLEAN":
+        return SparkRuntimeException
+    if target.startswith(("DATE", "TIME")):
+        return DateTimeException
+    return NumberFormatException
+
+
+def _class_for(
+    error_class: str, sql_state: str | None, parameters: dict[str, str] | None = None
+) -> type[PySparkException]:
+    if error_class == "CAST_INVALID_INPUT":
+        return _cast_input_class((parameters or {}).get("targetType", ""))
     for prefix, cls in _BY_PREFIX:
         if error_class.startswith(prefix):
             return cls
@@ -627,7 +655,7 @@ def _from_native(
 ) -> PySparkException:
     """The exception for an engine error (called by ``krishiv._native``); ``rendered`` is
     the message followed by the SQL span that raised the error, when the query text is known."""
-    return _class_for(error_class, sql_state)(
+    return _class_for(error_class, sql_state, parameters)(
         message,
         errorClass=error_class,
         messageParameters=parameters,

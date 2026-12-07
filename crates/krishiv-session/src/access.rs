@@ -29,11 +29,13 @@ use krishiv_sql::{
     statement_targets,
 };
 
+mod analysis_stage;
 mod intersection;
 mod own_refusals;
 mod path_prefix;
 mod statement_context;
 
+pub use analysis_stage::{AnalysisStage, StageWatch};
 pub use intersection::{IntersectionPolicy, SystemOnlyPolicy};
 pub use path_prefix::PathPrefixPolicy;
 pub(crate) use path_prefix::{allowed_roots, resolve_links, same_place};
@@ -427,7 +429,8 @@ impl Session {
     /// Ends whatever prefetch stage an earlier statement left (one cancelled before its checks
     /// consumed the answers it prefetched): an empty [`AccessPolicy::prefetch`] clears a
     /// provider's stage state without asking anything, so the checks that follow, made outside
-    /// any analysis stage, ask the provider rather than reuse an earlier answer.
+    /// any analysis stage, ask the provider rather than reuse an earlier answer. The quiet
+    /// trials (`targets_allowed_quietly`, `allowed_quietly`) start one too.
     async fn fresh_access_stage(&self) {
         self.state.policy.prefetch(&self.state.principal, &[]).await;
     }
@@ -443,6 +446,7 @@ impl Session {
         statement: &Statement,
         env: &QueryEnv,
     ) -> bool {
+        self.fresh_access_stage().await;
         self.check_targets(statement, env, None).await.is_ok()
     }
 
@@ -459,6 +463,7 @@ impl Session {
         let Ok(securables) = self.securables_of(object, env) else {
             return false;
         };
+        self.fresh_access_stage().await;
         for securable in &securables {
             let r = authorize_quietly(
                 &*self.state.policy,
@@ -495,7 +500,9 @@ impl Session {
         for target in targets {
             let securables = self.securables_of(target.object, env).map_err(denied)?;
             for securable in securables {
-                reject_system_write(&securable, target.privilege).map_err(denied)?;
+                if !self.names_session_view(statement, &securable, target.privilege, env) {
+                    reject_system_write(&securable, target.privilege).map_err(denied)?;
+                }
                 if checked
                     .iter()
                     .any(|(s, p)| *s == securable && *p == target.privilege)
@@ -1015,6 +1022,35 @@ impl Session {
             }
             _ => parts,
         }
+    }
+
+    /// Whether `statement`, one that takes the name (`INSERT`, `DROP TABLE`, `DROP VIEW`), drops or
+    /// writes to `securable` as the temporary view named `system.session.view` (4.2 on), which is no object of the `system` catalog. The policy is
+    /// still asked about the name as written, so a view that goes away meanwhile gives nothing.
+    fn names_session_view(
+        &self,
+        statement: &Statement,
+        securable: &Securable,
+        privilege: Privilege,
+        env: &QueryEnv,
+    ) -> bool {
+        let takes_the_name = matches!(
+            statement,
+            Statement::Insert(_)
+                | Statement::DropTable(_)
+                | Statement::DropView(_)
+                | Statement::DropPermanentView(_)
+        );
+        let (Securable::Table(t) | Securable::View(t)) = securable else {
+            return false;
+        };
+        takes_the_name
+            && matches!(privilege, Privilege::Drop | Privilege::Modify)
+            && self.session_qualifier()
+            && crate::system::is_system(&t.catalog)
+            && matches!(t.namespace.as_slice(), [n] if n.eq_ignore_ascii_case("session"))
+            && !crate::catalog::is_reserved_view_name(&t.name)
+            && self.is_temp_name(&t.name, env)
     }
 
     /// The securables `object` stands for: as written, then folded.

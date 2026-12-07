@@ -20,7 +20,8 @@ on:
 
 concurrency:
   group: security-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Only a pull request run is superseded by a newer push; main, merge-queue, release and nightly runs are never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 
@@ -57,7 +58,18 @@ jobs:
           # GitHub Actions used only in CI: Swatinem/rust-cache is LGPL-3.0, but it is
           # CI tooling that runs on the build runner and is never distributed with, or
           # linked into, any Krishiv artifact, so the copyleft terms do not reach us.
+          # examples/docker-compose/jupyter/requirements.txt (hashed pins, example image
+          # only, never shipped in a Krishiv artifact): cffi MIT-0, defusedxml PSF-2.0,
+          # parso MIT AND Python-2.0, protobuf BSD-3-Clause AND scancode ref,
+          # typing-extensions Python-2.0.1, wcwidth HPND-Markus-Kuhn AND MIT; all
+          # permissive, but GitHub cannot match the compound identifiers.
           allow-dependencies-licenses: >-
+            pkg:pypi/cffi,
+            pkg:pypi/defusedxml,
+            pkg:pypi/parso,
+            pkg:pypi/protobuf,
+            pkg:pypi/typing-extensions,
+            pkg:pypi/wcwidth,
             pkg:cargo/tiny-keccak,
             pkg:cargo/webpki-root-certs,
             pkg:cargo/libbz2-rs-sys,

@@ -14,13 +14,15 @@ use arrow_array::RecordBatch;
 use krishiv_common::error::{
     AllParametersMustBeNamed, AssignmentArityMismatch, DuplicateAssignments,
     ExecImmediateDuplicateArgumentAliases, InvalidExprTypeForQueryExecuteImmediate,
-    InvalidQueryMixedQueryParameters, InvalidStatementForExecuteInto, KrishivError,
+    InvalidQueryMixedQueryParameters, InvalidSqlArg, InvalidStatementForExecuteInto, KrishivError,
     KrishivUnsupportedFeature, NestedExecuteImmediate, NullQueryStringExecuteImmediate,
     RowSubqueryTooManyRows, UnboundSqlParameter, UnsupportedExprForParameter,
 };
 use krishiv_common::redact::RedactedSql;
-use krishiv_plan::Literal;
+use krishiv_plan::analyzer::{AnalysisError, SqlFrontend, VariableValue};
+use krishiv_plan::{Expr as IrExpr, ExprNode, Literal, Plan, SourceId, SqlArgs};
 use krishiv_sql::ast::{ExecuteImmediate, Expr, ExprKind, Statement};
+use krishiv_sql::{Frontend, ParserOptions};
 use krishiv_types::DataType;
 
 use crate::command::{arrow_field_value, padded_select};
@@ -104,9 +106,7 @@ impl Session {
         for a in &e.using {
             refuse_subquery(&a.value)?;
             let sql = padded_select("SELECT ", slice(&a.value), a.value.span.start, "");
-            let (_, value) = self
-                .eval_variable_value(&sql, text, e.span, a.value.span)
-                .await?;
+            let (_, value) = self.eval_variable(&sql, text, e.span, a.value.span).await?;
             let name = match (&a.alias, &a.value.kind) {
                 (Some(alias), _) => Some(alias.value.clone()),
                 (None, ExprKind::Column(parts)) if parts.len() == 1 => {
@@ -117,7 +117,7 @@ impl Session {
             args.push(Argument {
                 explicit: a.alias.is_some(),
                 name,
-                sql: render_literal(&value, escaped)?,
+                sql: render_value(&value, escaped)?,
                 shown: shown_expression(slice(&a.value)),
             });
         }
@@ -363,6 +363,19 @@ fn duplicate_aliases(args: &[Argument], case_sensitive: bool) -> Result<(), Kris
 }
 
 impl Session {
+    /// `sql` with its parameter markers bound to `args`, as a `spark.sql(.., args=..)` relation
+    /// binds them (Spark Connect's parameterised `SqlCommand`).
+    ///
+    /// # Errors
+    /// `UNBOUND_SQL_PARAMETER` for a marker without a value,
+    /// `INVALID_QUERY_MIXED_QUERY_PARAMETERS`, `INVALID_SQL_ARG` for a value that is no literal
+    /// and no constructor of literals, `KRISHIV_UNSUPPORTED_FEATURE` for a value no literal text
+    /// carries exactly.
+    #[cfg(feature = "unstable-ir")]
+    pub fn bind_sql_args(&self, sql: &str, args: &SqlArgs) -> Result<String, KrishivError> {
+        bind_arguments(sql, args, self.query_env().parser)
+    }
+
     /// `sql` with its positional parameter markers (`?`) bound, in order, to the values of row
     /// `row` of `batch`, one column per marker, each written as a literal exactly as an
     /// `EXECUTE IMMEDIATE ... USING` argument is (Arrow Flight SQL prepared statements, P3-T101
@@ -414,6 +427,111 @@ impl Session {
             env.analysis.conf.case_sensitive,
             env.parser.double_quoted_identifiers,
         )
+    }
+}
+
+/// The session's SQL front end: the parser's, and the binding of the parameters of a
+/// `spark.sql(.., args=..)` relation, which writes each value as a literal exactly as an
+/// `EXECUTE IMMEDIATE ... USING` argument is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BindingFrontend(pub(crate) Frontend);
+
+impl SqlFrontend for BindingFrontend {
+    fn lower(&self, query: &str, source: SourceId) -> Result<Plan, AnalysisError> {
+        self.0.lower(query, source)
+    }
+
+    fn bind(&self, query: &str, args: &SqlArgs) -> Result<String, KrishivError> {
+        bind_arguments(query, args, self.0.options)
+    }
+
+    fn redact(&self, query: &str) -> RedactedSql {
+        self.0.redact(query)
+    }
+
+    fn fingerprint(&self) -> u64 {
+        self.0.fingerprint()
+    }
+
+    fn keywords(&self) -> Vec<(String, bool)> {
+        self.0.keywords()
+    }
+}
+
+/// `sql` with its parameter markers bound to `args`. Named values bind `:name` markers by their
+/// exact name, positional ones `?` markers in order; a value no marker reads is ignored, as Spark
+/// ignores it.
+pub(crate) fn bind_arguments(
+    sql: &str,
+    args: &SqlArgs,
+    options: ParserOptions,
+) -> Result<String, KrishivError> {
+    let escaped = options.escaped_string_literals;
+    let double_quoted = options.double_quoted_identifiers;
+    let markers = krishiv_sql::parameter_markers(sql, double_quoted);
+    let argument = |name: Option<&str>, shown: String, value: &IrExpr| {
+        Ok::<_, KrishivError>(Argument {
+            name: name.map(str::to_owned),
+            explicit: false,
+            sql: argument_text(value, &shown, escaped)?,
+            shown,
+        })
+    };
+    let args = match args {
+        SqlArgs::Named(values) => {
+            // A `?` marker has no named value, unless it is mixed with `:name` (refused by `bind`).
+            if !markers.is_empty() && markers.iter().all(|m| m.name.is_none()) {
+                return bind(sql, &[], true, double_quoted);
+            }
+            values
+                .iter()
+                .map(|(name, value)| argument(Some(name), name.clone(), value))
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        SqlArgs::Positional(values) => {
+            // A `:name` marker has no positional value.
+            if !markers.is_empty() && markers.iter().all(|m| m.name.is_some()) {
+                return bind(sql, &[], true, double_quoted);
+            }
+            values
+                .iter()
+                .enumerate()
+                .map(|(i, value)| argument(None, format!("_{i}"), value))
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        _ => return Ok(sql.to_owned()),
+    };
+    bind(sql, &args, true, double_quoted)
+}
+
+/// A parameter value as SQL text: a literal, or an `array`, `map` or `struct` constructor over
+/// such values; anything else is Spark's `INVALID_SQL_ARG`.
+fn argument_text(value: &IrExpr, name: &str, escaped: bool) -> Result<String, KrishivError> {
+    const CONSTRUCTORS: [&str; 5] = ["array", "map", "map_from_arrays", "named_struct", "struct"];
+    match &value.node {
+        ExprNode::Literal(l) => render_literal(l, escaped),
+        ExprNode::Function(call)
+            if call.qualifier.is_empty()
+                && !call.distinct
+                && call.filter.is_none()
+                && call.arg_names.is_empty()
+                && CONSTRUCTORS.contains(&call.name.to_ascii_lowercase().as_str()) =>
+        {
+            let args = call
+                .args
+                .iter()
+                .map(|a| argument_text(a, name, escaped))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(format!(
+                "{}({})",
+                call.name.to_ascii_lowercase(),
+                args.join(", ")
+            ))
+        }
+        _ => Err(InvalidSqlArg {
+            name: name.to_owned(),
+        }
+        .into()),
     }
 }
 
@@ -516,6 +634,36 @@ fn pad_value(out: &mut String, value: &str, rest: &str) -> std::ops::Range<usize
     span
 }
 
+/// A variable's value as SQL text: a scalar through [`render_literal`]; an `ARRAY`, `STRUCT` or
+/// `MAP` as its constructor (`array(..)`, `named_struct(..)`, `map(..)`) under the `CAST` to its
+/// type, so it reads back as the same value and type.
+fn render_value(value: &VariableValue, escaped_strings: bool) -> Result<String, KrishivError> {
+    fn go(e: &IrExpr, escaped: bool) -> Result<String, KrishivError> {
+        match &e.node {
+            ExprNode::Literal(l) => render_literal(l, escaped),
+            ExprNode::Cast { expr, to, .. } => {
+                Ok(format!("CAST({} AS {})", go(expr, escaped)?, to.sql()))
+            }
+            ExprNode::Function(f) => {
+                let args = f
+                    .args
+                    .iter()
+                    .map(|a| go(a, escaped))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(format!("{}({})", f.name, args.join(", ")))
+            }
+            _ => Err(KrishivUnsupportedFeature {
+                feature: "a parameter value of a nested type".to_owned(),
+            }
+            .into()),
+        }
+    }
+    match value {
+        VariableValue::Scalar(l) => render_literal(l, escaped_strings),
+        VariableValue::Nested(e) => go(e, escaped_strings),
+    }
+}
+
 /// `value` as SQL text that reads back as the same value and type, or an unsupported-feature
 /// error for a type the text cannot carry exactly.
 fn render_literal(value: &Literal, escaped_strings: bool) -> Result<String, KrishivError> {
@@ -527,7 +675,7 @@ fn render_literal(value: &Literal, escaped_strings: bool) -> Result<String, Kris
     };
     match value {
         Literal::Null(None) => Ok("NULL".to_owned()),
-        Literal::Null(Some(t)) => Ok(format!("CAST(NULL AS {})", t.simple_string())),
+        Literal::Null(Some(t)) => Ok(format!("CAST(NULL AS {})", t.sql())),
         Literal::String(s) => {
             if escaped_strings && s.contains(['\\', '\'']) {
                 return Err(unsupported(
@@ -576,9 +724,37 @@ fn render_literal(value: &Literal, escaped_strings: bool) -> Result<String, Kris
         // `INTERVAL '3' DAY`: the literal's own SQL keeps the interval's fields.
         | Literal::YearMonthInterval { .. }
         | Literal::DayTimeInterval { .. } => Ok(value.to_string()),
-        Literal::Array { .. } | Literal::KeyValueMap { .. } | Literal::Struct { .. } => {
-            Err(unsupported("an array, map or struct type"))
+        Literal::Array {
+            data_type,
+            elements,
+        } => {
+            let items = elements
+                .iter()
+                .map(|e| render_literal(e, escaped_strings))
+                .collect::<Result<Vec<_>, _>>()?;
+            let text = format!("ARRAY({})", items.join(", "));
+            if elements.is_empty() {
+                let t = DataType::Array(std::sync::Arc::clone(data_type));
+                Ok(format!("CAST({text} AS {})", t.simple_string()))
+            } else {
+                Ok(text)
+            }
         }
+        Literal::KeyValueMap { data_type, entries } => {
+            let mut parts = Vec::with_capacity(entries.len() * 2);
+            for (k, v) in entries {
+                parts.push(render_literal(k, escaped_strings)?);
+                parts.push(render_literal(v, escaped_strings)?);
+            }
+            let text = format!("MAP({})", parts.join(", "));
+            if entries.is_empty() {
+                let t = DataType::Map(std::sync::Arc::clone(data_type));
+                Ok(format!("CAST({text} AS {})", t.simple_string()))
+            } else {
+                Ok(text)
+            }
+        }
+        Literal::Struct { .. } => Err(unsupported("a struct type")),
         _ => Err(unsupported("this type")),
     }
 }
@@ -680,7 +856,7 @@ mod tests {
         );
         assert_eq!(
             session.bind_parameters("SELECT ?+1", &batch, 1).unwrap(),
-            "SELECT CAST(NULL AS bigint)+1"
+            "SELECT CAST(NULL AS BIGINT)+1"
         );
         assert_eq!(
             class(session.bind_parameters("SELECT ?, ?, ?", &batch, 0)),
@@ -818,5 +994,57 @@ mod tests {
         assert_eq!(shown_expression("'p'"), "\"p\"");
         assert_eq!(shown_expression(" 2 "), "\"2\"");
         assert_eq!(shown_expression("a + 1"), "\"a + 1\"");
+    }
+
+    #[test]
+    fn relation_parameters_are_written_as_literals() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        let options = ParserOptions::default();
+        let lit = |v: i32| IrExpr::literal(Literal::Integer(v));
+        let named = |values: Vec<(&str, IrExpr)>| {
+            SqlArgs::Named(
+                values
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), Arc::new(v)))
+                    .collect::<BTreeMap<_, _>>(),
+            )
+        };
+        let array = IrExpr::function(
+            "Array",
+            vec![lit(1), IrExpr::function("array", vec![lit(2)])],
+        );
+        assert_eq!(
+            bind_arguments("SELECT :a, ':a'", &named(vec![("a", array)]), options).unwrap(),
+            "SELECT array(1, array(2)), ':a'"
+        );
+        let positional = SqlArgs::Positional(vec![Arc::new(lit(3))]);
+        assert_eq!(
+            bind_arguments("SELECT ?", &positional, options).unwrap(),
+            "SELECT 3"
+        );
+        assert_eq!(
+            bind_arguments("SELECT 1", &SqlArgs::None, options).unwrap(),
+            "SELECT 1"
+        );
+        let other = IrExpr::function("rand", Vec::new());
+        assert_eq!(
+            class(bind_arguments(
+                "SELECT :a",
+                &named(vec![("a", other)]),
+                options
+            )),
+            "INVALID_SQL_ARG"
+        );
+        for (sql, args) in [
+            ("SELECT ?", named(vec![("a", lit(1))])),
+            ("SELECT :a", positional),
+        ] {
+            assert_eq!(
+                class(bind_arguments(sql, &args, options)),
+                "UNBOUND_SQL_PARAMETER"
+            );
+        }
     }
 }

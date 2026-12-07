@@ -412,9 +412,10 @@ impl<'a> Planner<'a> {
                 keys,
                 aggregates,
                 states,
+                merged,
             } => {
                 let input = self.plan(input)?;
-                self.partial_aggregate(input, keys, aggregates, states)
+                self.partial_aggregate(input, keys, aggregates, states, *merged)
             }
             PlanNode::Join {
                 left,
@@ -951,7 +952,7 @@ impl<'a> Planner<'a> {
             .resolved_output()
             .ok_or_else(|| internal("a union without output"))?;
         let layout: Vec<AttrId> = out.iter().map(|c| c.id).collect();
-        let nullable: Vec<bool> = out.iter().map(|c| c.nullable).collect();
+        let mut nullable: Vec<bool> = out.iter().map(|c| c.nullable).collect();
         let mut branches = Vec::with_capacity(inputs.len());
         for input in inputs {
             let cols = input
@@ -963,6 +964,18 @@ impl<'a> Planner<'a> {
             branches.push((cols, self.plan(input)?));
         }
         let carriers = union_carriers(&out, &branches)?;
+        // A branch's expression can be nullable where the union's column is not (an array holding a NULL
+        // element, with ANSI off): every branch takes the nullability of the most nullable one.
+        for (cols, planned) in &branches {
+            for (n, c) in nullable.iter_mut().zip(cols) {
+                let index = planned.column(c.id)?;
+                *n |= planned
+                    .schema
+                    .fields()
+                    .get(index)
+                    .is_some_and(|f| f.is_nullable());
+            }
+        }
         let mut schema: Option<SchemaRef> = None;
         let mut nodes = Vec::with_capacity(inputs.len());
         let mut explain = Vec::with_capacity(inputs.len());
@@ -1298,7 +1311,7 @@ impl<'a> Planner<'a> {
             });
         }
         let pushdowns = ScanPushdowns {
-            projection: Some(projection.clone()),
+            projection: crate::operators::named_projection(&table, &projection),
             filters: pushed,
             row_id,
             metadata,
@@ -1598,13 +1611,35 @@ impl<'a> Planner<'a> {
             }
             layout.push(id);
         }
-        let op = project_op(
+        let mut op = project_op(
             &input.schema,
             &input.layout,
             &items,
             None,
             &self.values(&prepared),
         )?;
+        // An output attribute the plan declares nullable is nullable in the
+        // batches too, though its expression is not: an alias that widens
+        // (the optimizer's `DropEmptyUnionInputs` keeps a union's nullable
+        // column over the non-null input left). Widening only; other
+        // projections keep the schema their expressions give.
+        let declared: Vec<bool> = exprs.iter().map(|e| declared_nullable(e)).collect();
+        let nullable = op
+            .schema()
+            .fields()
+            .iter()
+            .zip(&declared)
+            .any(|(f, d)| *d && !f.is_nullable())
+            .then_some(declared);
+        if let Some(nullable) = &nullable {
+            op = project_op(
+                &input.schema,
+                &input.layout,
+                &items,
+                Some(nullable),
+                &self.values(&prepared),
+            )?;
+        }
         // A site passes as each output that is its column (renamed) or a
         // widening cast of it.
         let types = |id: AttrId| column_type(&input, id);
@@ -1635,7 +1670,7 @@ impl<'a> Planner<'a> {
                 input,
                 layout,
                 items,
-                nullable: None,
+                nullable,
                 subqueries,
             },
         );
@@ -1838,6 +1873,26 @@ impl<'a> Planner<'a> {
             match node {
                 PhysNode::Scan(s) => Some(s),
                 PhysNode::Filter { input, .. } => scan_below(input),
+                // Column pruning puts a column-only projection between the
+                // top-N and its filter (ClickBench q25-q27: the sort key is
+                // not selected). It evaluates nothing, so it raises on no
+                // row the bound drops; the site below still checks that the
+                // key is the scan's own column. A computed item may raise.
+                PhysNode::Project {
+                    input,
+                    items,
+                    subqueries,
+                    ..
+                } if subqueries.is_empty()
+                    && items.iter().all(|i| {
+                        matches!(
+                            i,
+                            ProjectItemPlan::Column { .. } | ProjectItemPlan::NullOf { .. }
+                        )
+                    }) =>
+                {
+                    scan_below(input)
+                }
                 _ => None,
             }
         }

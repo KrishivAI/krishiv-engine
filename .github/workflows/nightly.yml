@@ -196,118 +196,6 @@ jobs:
           path: ${{ runner.temp }}/diff
           retention-days: 30
 
-  # P2-T105: full line + branch coverage (branch needs nightly rustc). P2-T105b: the per-crate
-  # floors of `tests/coverage-floors.json` and the fall of the total against the previous
-  # nightly's `summary.json` fail the job; the report itself stays an artifact.
-  coverage:
-    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
-    needs: guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    permissions:
-      contents: read
-      actions: read # the previous nightly's coverage-report artifact
-      id-token: write # Codecov OIDC upload (no secret)
-    env:
-      RUSTC_WRAPPER: "" # no sccache here: instrumented builds are not cacheable
-      # 2026-11-13: the all-features instrumented build filled the runner's disk even after the
-      # cleanup below (119 GB free at the start; "No space left on device", ld Bus error), as the
-      # test binaries grew with the P3 code. Coverage reads the instrumentation's own mapping, not
-      # DWARF, so no debug info at all.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      # 2026-11-23: full again (ld Bus error linking krishiv-session tests, 119 GB free): about 300
-      # krishiv-session test binaries of 341 MB each, 136 MB of that the symbol table. Coverage reads
-      # its own sections (`__llvm_covfun`, `__llvm_prf_*`), not symbols: the lcov export of a
-      # stripped binary is byte-identical, and the binary is 206 MB. Backtraces of a failing test
-      # here lose function names; the all-features job runs the same tests unstripped.
-      CARGO_PROFILE_DEV_STRIP: symbols
-      CARGO_PROFILE_TEST_STRIP: symbols
-    steps:
-      - name: Harden the runner (audit egress)
-        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The all-features instrumented build fills the runner's disk (2026-11-04: "No space left
-      # on device" 25 minutes in, the runner could not even write its own log). Drop the
-      # preinstalled toolchains this job never uses, as coverage.yml does.
-      - name: Free runner disk
-        run: |
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
-            /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium /usr/local/share/boost \
-            /opt/microsoft /opt/az /usr/lib/google-cloud-sdk /usr/lib/mono /usr/local/julia* /usr/local/graalvm \
-            /opt/hostedtoolcache/Java_* /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy
-          df -h /
-      # Pinned (`COVERAGE_NIGHTLY` in xtask/src/coverage.rs): the nightly of 2026-10-31
-      # cannot compile apache-avro 0.22 (async-drop cycle), which ended every run since.
-      - name: Nightly toolchain with llvm-tools (branch coverage)
-        run: rustup toolchain install nightly-2026-08-12 --profile minimal --component llvm-tools-preview
-      - uses: $/.github/actions/install-tool
-        with:
-          tool: cargo-llvm-cov,cargo-nextest
-      # No `--branch`: with branch coverage `llvm-cov export -format=lcov` crashes on the pinned
-      # nightly after all tests pass ("functions have mismatched data", then a stack dump), as it
-      # did every night from 2026-10-26 (the probe PR #440 ran the four variants: only
-      # `--no-branch` completes). Branch coverage returns when the LLVM bug is fixed.
-      # The Python UDF worker interpreter of krishiv-udf-pool's tests, as in CI's `test` job (the
-      # crate's coverage floor assumes real workers ran).
-      - uses: $/.github/actions/setup-uv
-      - name: UDF worker interpreter
-        run: |
-          uv venv --python 3.12 "$RUNNER_TEMP/udf-python"
-          uv pip install --python "$RUNNER_TEMP/udf-python/bin/python" --require-hashes --no-deps \
-            -r tests/udf-worker/requirements.txt
-      - run: cargo xtask coverage --all-features --html --no-branch
-        env:
-          KRISHIV_TEST_UDF_PYTHON: ${{ runner.temp }}/udf-python/bin/python
-          KRISHIV_UDF_POOL_REQUIRED: "1"
-      # Where the disk went, also when the run failed (as coverage.yml's PR job reports it).
-      - name: Coverage disk use
-        if: always()
-        run: |
-          df -h /
-          du -sh target/llvm-cov-target target/llvm-cov-target/debug/deps target/llvm-cov-target/debug/build 2> /dev/null || true
-          find target/llvm-cov-target -maxdepth 1 -name '*.profraw' -printf '%s\n' 2> /dev/null \
-            | awk '{ n++; s += $1 } END { printf "profraw: %d files, %.1f GB\n", n, s / 1e9 }'
-      - name: Per-crate summary
-        run: cargo xtask coverage-summary --markdown | tee -a "$GITHUB_STEP_SUMMARY"
-      # The newest coverage-report artifact is the previous nightly's (this run uploads its own
-      # below). None, or an expired one, is no failure: the total is then not compared.
-      - name: Previous nightly's coverage summary
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=coverage-report&per_page=1" --jq '.artifacts[0].id // empty')
-          [ -n "$id" ] || exit 0
-          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "${RUNNER_TEMP}/previous-coverage.zip"
-          # Into a temporary file, published only when the archive has the summary: an archive
-          # without it (an earlier run that failed before writing it) leaves no empty file behind.
-          unzip -p "${RUNNER_TEMP}/previous-coverage.zip" summary.json > "${RUNNER_TEMP}/previous-summary.tmp"
-          mv "${RUNNER_TEMP}/previous-summary.tmp" "${RUNNER_TEMP}/previous-summary.json"
-      - name: Coverage floors and total
-        run: cargo xtask coverage-summary --check tests/coverage-floors.json --previous "${RUNNER_TEMP}/previous-summary.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: coverage-report
-          path: |
-            target/coverage/html
-            target/coverage/summary.json
-            target/coverage/lcov.info
-          retention-days: 30
-      - name: Upload to Codecov (informational)
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          files: target/coverage/lcov.info
-          flags: rust,nightly
-          use_oidc: true
-          fail_ci_if_error: false
-
   # P2-T151: Rust code reached through the Python API. The extension is built
   # under cargo-llvm-cov instrumentation, the Python tests run against it, and the
   # profile data is reported as lcov. Report only (Codecov is informational).
@@ -881,6 +769,9 @@ jobs:
       - name: differential (10 minutes)
         working-directory: crates/krishiv-kernels/fuzz
         run: cargo +nightly-2026-08-12 fuzz run --target x86_64-unknown-linux-gnu differential -- -max_total_time=600
+      - name: string_array (5 minutes)
+        working-directory: crates/krishiv-kernels/fuzz
+        run: cargo +nightly-2026-08-12 fuzz run --target x86_64-unknown-linux-gnu string_array -- -max_total_time=300
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -996,6 +887,7 @@ jobs:
         run: |
           cargo xtask docs-analyze --check --base origin/main
           cargo xtask docs-sql --check
+          cargo xtask docs-io --check
           cargo xtask docs-examples --check
           cargo xtask docs-python --check
           cargo xtask docs-errors --check

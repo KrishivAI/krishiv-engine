@@ -16,6 +16,7 @@ Paths are relative to this crate.
 - `src/config/registry/server.rs` the `krishiv.server.*` and Connect listener entries, and `krishiv.workload.resourceGroups.file` (moved here to keep `registry.rs` under 2,000 lines)
 - `src/config/registry_join.rs` join entries re-exported by `config`: hash join (`rowLayout`, `fuseProbeSelect`, `idleSpillAfter`, `coalesceInput`), sort-merge join (`strategy`, `smj.bufferBytes`), Spark 4.3 ASOF JOIN (`spark.sql.join.asofJoin.enabled`, `sortMergeAsOfJoin.enabled`)
 - `src/config/mod.rs` configuration types and lookup
+- `src/config/spark_empty_text.rs` `spark_empty_text`: how each Spark SQL entry's converter refuses the empty text per release (`EmptyRefusal`, Spark's `INVALID_CONF_VALUE.*`), what `${key}` of an unset key raises; table `spark_empty_text_table.rs` generated with the defaults by `tests/scripts/gen_spark_sql_defaults.py`
 - `src/experimental.rs` `krishiv.experimental.*` gating
 - `src/error/mod.rs` error type carrying a Spark error class and SQLSTATE; `src/error/template.rs` message templates; `src/error/render.rs` `render_with_context` (message plus the SQL span: the summary text is engine-defined, the offsets follow the Spark 4.2.0 goldens)
 - `build.rs` generates the error registry from `vendored/spark-error-conditions*.json` (4.2.1 and 4.3.0), `vendored/delta-error-classes.json` and `krishiv-error-classes.json`

@@ -329,7 +329,7 @@ def createDataFrame(self, data: Any, schema: Any=None, samplingRatio: float | No
 
 A DataFrame of `data`: an object with `__arrow_c_stream__` or
 `__arrow_c_array__` (a pyarrow Table, a Polars or DuckDB result, ...),
-a pandas DataFrame, or rows (tuples, lists, dicts, `Row`) with
+a pandas DataFrame, a one- or two-dimensional NumPy array, or rows (tuples, lists, dicts, `Row`) with
 an explicit `schema`.
 
 `schema` is a `StructType`, a DDL string (`"a int, b string"`),
@@ -452,7 +452,9 @@ def newSession(self) -> SparkSession
 
 A new session with separate SQL configuration and temporary views,
 as `pyspark.sql.SparkSession.newSession`: it starts from the options
-this session was built with, not from later `conf.set` changes.
+this session was built with, not from later `conf.set` changes, and
+shares this session's engine: its catalog, warehouse and global
+temporary views.
 
 ### `profile`
 
@@ -514,7 +516,7 @@ def read(self) -> DataFrameReader
 def readStream(self) -> Any
 ```
 
-Not available: streaming reads are not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming reads are not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `removeTag`
 
@@ -556,7 +558,7 @@ Ends this session; the next `getOrCreate` makes a new one.
 def streams(self) -> Any
 ```
 
-Not available: streaming queries are not part of 0.2 (`NOT_IMPLEMENTED`).
+Not available: streaming queries are not part of 0.3 (`NOT_IMPLEMENTED`).
 
 ### `table`
 
@@ -589,7 +591,7 @@ The `UDFRegistration` of this session (`spark.udf.register(name, f, returnType)`
 def udtf(self) -> Any
 ```
 
-Not available: user-defined table functions (`NOT_IMPLEMENTED`).
+Not available: Python table functions (UDTF) are not supported yet (`KRISHIV_UNSUPPORTED_FEATURE`).
 
 ### `version`
 

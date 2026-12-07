@@ -35,6 +35,7 @@ mod hashing;
 mod hll;
 mod hof;
 mod json;
+mod kll;
 mod leakproof;
 mod map;
 mod math;
@@ -47,6 +48,7 @@ mod text;
 mod theta;
 mod time;
 mod time_window;
+mod tuple;
 mod url;
 mod variant;
 mod vector;
@@ -224,6 +226,9 @@ pub enum Aggregate {
     /// `bitmap_and_agg(bitmap)` (Spark 4.1): the bitwise AND of the non-NULL
     /// bitmaps; never NULL (4,096 `0xFF` bytes for no input).
     BitmapAndAgg,
+    /// `count_min_sketch(x, eps, confidence, seed)`: the serialized count-min sketch of the non-NULL values;
+    /// never NULL.
+    CountMinSketch,
     /// `hll_sketch_agg(x[, lgConfigK])`: an HLL sketch of the non-NULL values; never NULL.
     HllSketchAgg,
     /// `hll_union_agg(sketch[, allowDifferentLgConfigK])`: the union of HLL sketches; never NULL.
@@ -234,6 +239,30 @@ pub enum Aggregate {
     ThetaUnionAgg,
     /// `theta_intersection_agg(sketch)` (Spark 4.1): the intersection of Theta sketches; never NULL.
     ThetaIntersectionAgg,
+    /// `kll_sketch_agg_bigint(x[, k])`: a KLL sketch of the non-NULL integral values; never NULL.
+    KllSketchAggBigint,
+    /// `kll_sketch_agg_float(x[, k])`.
+    KllSketchAggFloat,
+    /// `kll_sketch_agg_double(x[, k])`.
+    KllSketchAggDouble,
+    /// `kll_merge_agg_bigint(sketch[, k])`: the merge of the non-NULL sketches; never NULL.
+    KllMergeAggBigint,
+    /// `kll_merge_agg_float(sketch[, k])`.
+    KllMergeAggFloat,
+    /// `kll_merge_agg_double(sketch[, k])`.
+    KllMergeAggDouble,
+    /// `tuple_sketch_agg_double(key, summary[, lgNomEntries[, mode]])`: a compact Tuple sketch of double summaries; never NULL.
+    TupleSketchAggDouble,
+    /// `tuple_sketch_agg_integer(key, summary[, lgNomEntries[, mode]])`.
+    TupleSketchAggInteger,
+    /// `tuple_union_agg_double(sketch[, lgNomEntries[, mode]])`: the union of Tuple sketches; never NULL.
+    TupleUnionAggDouble,
+    /// `tuple_union_agg_integer(sketch[, lgNomEntries[, mode]])`.
+    TupleUnionAggInteger,
+    /// `tuple_intersection_agg_double(sketch[, mode])`: the intersection of Tuple sketches; never NULL.
+    TupleIntersectionAggDouble,
+    /// `tuple_intersection_agg_integer(sketch[, mode])`.
+    TupleIntersectionAggInteger,
 }
 
 /// A built-in function.
@@ -335,6 +364,8 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         // `window_time(w)`: the catalog row is an aggregate (Spark's `Unevaluable` expression), so the analyzer
         // renames the calls to this scalar.
         "__window_time" => "__window_time",
+        // The time column of `session_window(ts, gap)`, cast as Spark's `SessionWindow` casts it.
+        "__session_time" => "__session_time",
         // The comparison key of a collated value (ADR 0043); the analyzer and the optimizer build it.
         "__collation_key" => "__collation_key",
         "__collation_map_keys" => "__collation_map_keys",
@@ -369,7 +400,7 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
     };
     let arity = if name == "__time_windows" {
         Arity::new([false, false, false, false, true, false, false], "4")
-    } else if name == "__window_time" {
+    } else if name == "__window_time" || name == "__session_time" {
         Arity::new([false, true, false, false, false, false, false], "1")
     } else if name == "__indeterminate_collation" {
         Arity::new([false, false, false, true, false, false, false], "3")
