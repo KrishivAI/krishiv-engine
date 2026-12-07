@@ -456,6 +456,10 @@ fn widening(file: &DataType, table: &DataType) -> bool {
         _ => None,
     };
     match (file, table) {
+        (D::Interval(IntervalUnit::YearMonth), t) => {
+            matches!(t, D::Int32) || widening(&D::Int32, t)
+        }
+        (D::Duration(TimeUnit::Microsecond), t) => matches!(t, D::Int64) || widening(&D::Int64, t),
         (D::Int8 | D::Int16 | D::Int32, D::Interval(IntervalUnit::YearMonth))
         | (D::Int64, D::Duration(TimeUnit::Microsecond))
         | (D::Utf8 | D::LargeUtf8 | D::Utf8View, D::Utf8 | D::LargeUtf8 | D::Utf8View)
