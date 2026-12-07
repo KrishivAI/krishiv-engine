@@ -86,6 +86,10 @@ pub enum CommitOperation {
     Update,
     /// `MERGE`.
     Merge,
+    /// `VACUUM START`: no actions, before a VACUUM's deletes.
+    VacuumStart,
+    /// `VACUUM END`: no actions, after a VACUUM's deletes (`status` `COMPLETED` or `FAILED`).
+    VacuumEnd,
 }
 
 impl CommitOperation {
@@ -96,6 +100,8 @@ impl CommitOperation {
             Self::Delete => K::Delete,
             Self::Update => K::Update,
             Self::Merge => K::Merge,
+            Self::VacuumStart => K::Custom("VACUUM START".to_owned()),
+            Self::VacuumEnd => K::Custom("VACUUM END".to_owned()),
         }
     }
 }

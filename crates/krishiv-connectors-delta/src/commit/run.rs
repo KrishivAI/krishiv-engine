@@ -117,7 +117,9 @@ pub async fn commit(
     }));
     let prepared = Arc::new(Prepared {
         engine_info: format!("krishiv {}", env!("CARGO_PKG_VERSION")),
-        blind_append,
+        // The kernel's blind append needs adds; a commit with no actions (VACUUM START/END) is
+        // blind for the conflict checker but not marked so in the kernel (`isBlindAppend` false).
+        blind_append: blind_append && !staged.adds.is_empty(),
         read_version,
         staged,
     });
