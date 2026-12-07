@@ -22,7 +22,7 @@ use super::maintenance::rewrite_manifests::{
 };
 use super::merge::{CopiedEntry, read_copies};
 use super::overwrite_tests::create_with;
-use super::provider_tests::{Env, env, ixn_schema};
+use super::provider_tests::{Env, env, env_on, ixn_schema};
 use super::scan::read_manifest_files;
 use super::sink_tests::{Catalog, expected, range, read_back};
 
@@ -791,18 +791,23 @@ fn a_wide_entry_is_charged_what_it_holds() {
 }
 
 /// A call dropped after a manifest is written deletes it; nothing is committed.
+///
+/// The rewrite's second manifest write is held (never answered), so the call is stopped before
+/// the commit loop takes the manifests, however fast the store is: the local file system's
+/// writes can finish before the call polls them, so one poll may otherwise run every write and
+/// reach the commit loop (the flake of #1128, #1167 and #1165, `left: 20, right: 16`).
 #[test]
 fn a_dropped_call_deletes_the_manifests_it_wrote() {
-    use std::future::Future;
-    use std::task::{Context, Poll, Wake, Waker};
-    use std::time::Duration;
-    struct Flag(AtomicBool);
-    impl Wake for Flag {
-        fn wake(self: Arc<Self>) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-    let env = env();
+    let held = Arc::new(HoldSuffix {
+        inner: object_store::local::LocalFileSystem::new(),
+        suffix: "-m1.avro",
+        armed: AtomicBool::new(false),
+        entered: tokio::sync::Notify::new(),
+    });
+    let env = env_on(
+        Arc::clone(&held) as Arc<dyn object_store::ObjectStore>,
+        krishiv_io::IoConfig::default(),
+    );
     let catalog = appended(
         &env,
         2,
@@ -815,44 +820,125 @@ fn a_dropped_call_deletes_the_manifests_it_wrote() {
     let io = env.reg.file_io();
     let clock = clock();
     let args = RewriteManifestsArgs::default();
+    // Armed after the appends: their manifests are named `<uuid>-m<n>.avro` too.
+    held.armed.store(true, Ordering::SeqCst);
     env.rt.block_on(async {
         let mut call = Box::pin(rewrite_manifests(&*catalog, &io, &clock, MAX, &args, None));
-        // One poll, then a wait for the wake-up of the I/O it started, then a look at the store
-        // before the next poll: the call advances one request at a time, so the first manifest is
-        // seen settled before the next write or the commit starts. (Polling on a timer instead
-        // lets an I/O finish between the look and the poll, and that poll runs on to the commit.)
-        let woken = Arc::new(Flag(AtomicBool::new(false)));
-        let waker = Waker::from(Arc::clone(&woken));
-        loop {
-            woken.0.store(false, Ordering::SeqCst);
-            let mut cx = Context::from_waker(&waker);
-            assert!(
-                matches!(call.as_mut().poll(&mut cx), Poll::Pending),
-                "the rewrite finished before it was dropped"
-            );
-            for _ in 0..12_000 {
-                if woken.0.load(Ordering::SeqCst) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            assert!(
-                woken.0.load(Ordering::SeqCst),
-                "the rewrite was never woken"
-            );
-            if avro_files(&catalog.metadata()) > before {
-                break;
-            }
+        tokio::select! {
+            r = &mut call => panic!("the rewrite finished before it was dropped: {r:?}"),
+            () = held.entered.notified() => {}
         }
+        assert_eq!(
+            avro_files(&catalog.metadata()),
+            before + 1,
+            "manifest 0 is written"
+        );
         drop(call);
         for _ in 0..500 {
             if avro_files(&catalog.metadata()) == before {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     });
     assert_eq!(avro_files(&catalog.metadata()), before);
     assert_eq!(catalog.metadata().snapshots().count(), snapshots);
     assert_eq!(read_back(&env, &catalog), expected(0..80));
+}
+
+/// The local file system holding every write of a path ending with `suffix` once `armed`:
+/// the write never finishes, and `entered` is notified when one starts.
+#[derive(Debug)]
+struct HoldSuffix {
+    inner: object_store::local::LocalFileSystem,
+    suffix: &'static str,
+    armed: AtomicBool,
+    entered: tokio::sync::Notify,
+}
+
+impl HoldSuffix {
+    /// Never returns for a held path; returns at once for any other.
+    async fn hold(&self, location: &object_store::path::Path) {
+        if self.armed.load(Ordering::SeqCst) && location.as_ref().ends_with(self.suffix) {
+            self.entered.notify_one();
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+impl std::fmt::Display for HoldSuffix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HoldSuffix({})", self.suffix)
+    }
+}
+
+#[async_trait]
+impl object_store::ObjectStore for HoldSuffix {
+    async fn put_opts(
+        &self,
+        location: &object_store::path::Path,
+        payload: object_store::PutPayload,
+        opts: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        self.hold(location).await;
+        self.inner.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &object_store::path::Path,
+        opts: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        self.hold(location).await;
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(
+        &self,
+        location: &object_store::path::Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        self.inner.get_opts(location, options).await
+    }
+
+    async fn get_ranges(
+        &self,
+        location: &object_store::path::Path,
+        ranges: &[std::ops::Range<u64>],
+    ) -> object_store::Result<Vec<bytes::Bytes>> {
+        self.inner.get_ranges(location, ranges).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: futures::stream::BoxStream<
+            'static,
+            object_store::Result<object_store::path::Path>,
+        >,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::path::Path>> {
+        self.inner.delete_stream(locations)
+    }
+
+    fn list(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(
+        &self,
+        prefix: Option<&object_store::path::Path>,
+    ) -> object_store::Result<object_store::ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &object_store::path::Path,
+        to: &object_store::path::Path,
+        options: object_store::CopyOptions,
+    ) -> object_store::Result<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
 }
