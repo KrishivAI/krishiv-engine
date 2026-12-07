@@ -2177,3 +2177,49 @@ fn an_object_store_table_lists_its_url() {
         "{text}\n{listed:?}"
     );
 }
+
+/// CR-5: analysis leaves an oversized `repeat` a call (it is not folded into
+/// a literal of a billion characters); the optimized plan still holds it.
+#[test]
+fn an_oversized_repeat_is_not_folded_by_analysis() {
+    let s = krishiv_session::Session::new().unwrap();
+    let df = futures::executor::block_on(s.sql("SELECT repeat('x', 1000000000) AS r")).unwrap();
+    let text =
+        futures::executor::block_on(df.explain(krishiv_session::ExplainMode::Extended)).unwrap();
+    let optimized = text.split("== Optimized Logical Plan ==").nth(1).unwrap();
+    assert!(
+        optimized.contains("repeat("),
+        "{}",
+        optimized.chars().take(500).collect::<String>()
+    );
+}
+
+/// CR-5 review: a constant that reduces an oversized intermediate string to a small value still
+/// folds (from the lengths, no string is built) where Spark needs a constant: `round`'s scale and
+/// `LIMIT`.
+#[test]
+fn a_length_of_an_oversized_repeat_still_folds_for_a_scale_and_a_limit() {
+    let s = krishiv_session::Session::new().unwrap();
+    let rows = |sql: &str| -> usize {
+        let df = futures::executor::block_on(s.sql(sql)).unwrap();
+        futures::executor::block_on(df.collect())
+            .unwrap()
+            .iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum()
+    };
+    // The scale is 0 (analysis reads it: its type is decimal(2,0)); the limit is 1.
+    let df = futures::executor::block_on(
+        s.sql("SELECT round(1.23, length(repeat('x', 1048577)) - 1048577) AS r"),
+    )
+    .unwrap();
+    let schema = futures::executor::block_on(df.schema()).unwrap();
+    assert_eq!(
+        schema.fields()[0].data_type().to_string(),
+        "Decimal128(2, 0)"
+    );
+    assert_eq!(
+        rows("SELECT id FROM range(5) LIMIT length(repeat('x', 1048577)) - 1048576"),
+        1
+    );
+}
