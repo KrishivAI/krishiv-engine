@@ -190,7 +190,12 @@ impl Parser<'_> {
     fn extra_after_type(&mut self, t: &DataTypeSpec, follow: &[Sym]) {
         // A character no token starts with is dropped like any other.
         let unrecognized = self.kind(0) == Some(TokenKind::Unrecognized);
-        if self.bare_keyword_type(t) && !self.continues_type(t) && !unrecognized {
+        // Spark 3.5 has no such rule: it drops the token whenever the one after it fits.
+        if !self.opts.spark_3_5_grammar
+            && self.bare_keyword_type(t)
+            && !self.continues_type(t)
+            && !unrecognized
+        {
             return;
         }
         let fits = match self.kind(1) {
@@ -219,7 +224,7 @@ impl Parser<'_> {
                 DataTypeKind::Array(None) | DataTypeKind::Map(None) | DataTypeKind::Struct(None)
             ) && self.sym_at(0, Sym::Lt))
             || ((is("TIMESTAMP") || is("TIME")) && self.any_kw_at(0, &["WITH", "WITHOUT"]))
-            || (is("STRING") && self.kw_at(0, "COLLATE"))
+            || (is("STRING") && !self.opts.spark_3_5_grammar && self.kw_at(0, "COLLATE"))
             || (is("INTERVAL") && self.any_kw_at(0, UNITS))
     }
 
@@ -290,6 +295,7 @@ impl Parser<'_> {
                         || is_kw(name, "CHARACTER")
                         || is_kw(name, "CHAR")
                         || is_kw(name, "VARCHAR"))
+                && !p.opts.spark_3_5_grammar
                 && p.kw_at(0, "COLLATE")
             {
                 let save = p.checkpoint();

@@ -899,17 +899,22 @@ impl Parser<'_> {
 
     /// The `[AS] alias` after a select item's expression.
     pub(super) fn select_alias(&mut self) -> PR<Option<Alias>> {
-        Ok(if !self.item_end_at(1) && self.eat_kw("AS") {
-            Some(if self.sym_at(0, Sym::LParen) {
-                Alias::List(self.ident_list()?)
+        if self.kw_at(0, "AS") && !self.forced_alias() {
+            self.alias_candidate_here();
+        }
+        Ok(
+            if !self.item_end_at(1) && !self.forced_alias() && self.eat_kw("AS") {
+                Some(if self.sym_at(0, Sym::LParen) {
+                    Alias::List(self.ident_list()?)
+                } else {
+                    Alias::Name(self.name_part(true)?)
+                })
+            } else if self.sym_at(0, Sym::LParen) {
+                Some(Alias::List(self.ident_list()?))
             } else {
-                Alias::Name(self.name_part(true)?)
-            })
-        } else if self.sym_at(0, Sym::LParen) {
-            Some(Alias::List(self.ident_list()?))
-        } else {
-            self.implicit_alias(true)?.map(Alias::Name)
-        })
+                self.implicit_alias(true)?.map(Alias::Name)
+            },
+        )
     }
 
     pub(super) fn sort_item(&mut self, allow_all: bool) -> PR<SortItem> {
@@ -1348,12 +1353,14 @@ impl Parser<'_> {
             }
         };
         let sample = if self.kw_at(0, "TABLESAMPLE")
+            && !self.forced_alias()
             && matches!(
                 kind,
                 TableFactorKind::Table { .. }
                     | TableFactorKind::Subquery(_)
                     | TableFactorKind::Nested(_)
             ) {
+            self.alias_candidate_here();
             Some(self.table_sample()?)
         } else {
             None
