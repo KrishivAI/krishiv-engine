@@ -240,6 +240,17 @@ so nothing is set by hand at the cut.
   `coverage-report-release-X.Y.Z` for a release branch). Only main uploads to Codecov.
 - **cargo-deny**: `release-branch-daily.yml` (05:17 UTC) runs `cargo deny check` on each open release branch. Main's
   deny runs in the nightly.
+- **Code-scanning gate and digest**: the same workflow runs `.github/scripts/code-scanning-gate.sh` on the
+  repository's open code-scanning alerts and comments the digest (each alert, its level, its waiver) on the issue
+  `code-scanning digest: <newest open release branch>`, for the release captain. It fails on any open high or
+  critical alert, and on a medium one without an entry (alert number, reason, review date) in
+  `.github/code-scanning-mediums.json`; an entry past its review date counts as missing. High and critical alerts
+  are fixed, or dismissed on GitHub with a written reason; they are never waived in the file. **At T-3** the gate
+  must pass (part of the T-3 rehearsal): dispatch `release-branch-daily.yml` on main, or run it locally:
+  ```text
+  gh api --paginate "repos/KrishivAI/krishiv-engine/code-scanning/alerts?state=open" --jq '.[]' |
+    bash .github/scripts/code-scanning-gate.sh
+  ```
 - **Failures** of a scheduled run open (or comment on) one issue per branch: `coverage floors failed on <branch>`
   or `cargo deny failed on <branch>`. The body says whether a floor fell or the run broke first. A floor that fell
   gets a test row the same day. Add tests; never lower the floor. A deny failure on a release branch is fixed by

@@ -72,7 +72,7 @@ jobs:
             tag="v${INPUT_VERSION#v}"
             url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/install.sh"
           else
-            tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
             url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh"
           fi
           curl -fsSL "$url" -o "$RUNNER_TEMP/uploaded-install.sh"

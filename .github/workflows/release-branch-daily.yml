@@ -91,3 +91,53 @@ jobs:
           else
             gh issue create --title "$title" --body "$body"
           fi
+
+  # RR-11(d): the code-scanning gate and its daily digest to the release captain, from the cut
+  # (code-scanning alerts belong to the repository, so one run covers every open branch). Fails on
+  # an open high or critical alert or an undocumented medium one (.github/code-scanning-mediums.json);
+  # the same script is the T-3 check (RELEASING.md "Daily gates").
+  alerts:
+    needs: branches
+    if: needs.branches.outputs.list != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      security-events: read # the open code-scanning alerts
+      issues: write # the digest issue of a scheduled run
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Code-scanning gate
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/code-scanning/alerts?state=open&per_page=100" --jq '.[]' > alerts.jsonl
+          status=0
+          bash .github/scripts/code-scanning-gate.sh < alerts.jsonl > digest.md || status=$?
+          cat digest.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Post the digest to the release captain's issue
+        if: always() && github.event_name == 'schedule' && hashFiles('digest.md') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCHES: ${{ needs.branches.outputs.list }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          branch=$(printf '%s' "$BRANCHES" | jq -r '.[0]')
+          title="code-scanning digest: $branch"
+          printf '\nOpen release branches: %s. Run: %s\n' "$BRANCHES" "$RUN_URL" >> digest.md
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body-file digest.md
+          else
+            gh issue create --title "$title" --body-file digest.md
+          fi
