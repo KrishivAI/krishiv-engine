@@ -568,7 +568,7 @@ impl Resolver<'_> {
         };
         let below = self.aggregate_rel(Origin::UNKNOWN, bare, &[])?;
         let (bounds, grown, _) =
-            self.over_agg(&below, std::slice::from_ref(predicate), env, "Filter")?;
+            self.over_agg(&below, std::slice::from_ref(predicate), env, "Having")?;
         let b = bounds
             .into_iter()
             .next()

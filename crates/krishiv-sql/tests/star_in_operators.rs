@@ -16,7 +16,7 @@ use krishiv_plan::analyzer::testing::{block_on, context};
 use krishiv_plan::analyzer::{
     Analyzer as _, DefaultAnalyzer, MemoryCatalog, ResolutionConf, TableColumn,
 };
-use krishiv_plan::{Origin, SourceId};
+use krishiv_plan::{Origin, Plan, PlanId, PlanNode, SourceId};
 use krishiv_sql::{ParserOptions, parse_and_lower};
 
 /// What Spark 4.2.0 gives.
@@ -616,6 +616,15 @@ const CASES: &[(&str, Want)] = &[
         r#"SELECT a, row_number() OVER (ORDER BY * > 1) FROM t"#,
         Star("expression `greaterthan`"),
     ),
+    // A pipe `WHERE` after `AGGREGATE` is a filter, not a `HAVING`: it expands.
+    (
+        r#"FROM t |> AGGREGATE sum(b) AS s GROUP BY a |> WHERE greatest(*) > 0"#,
+        Analyzes,
+    ),
+    (
+        r#"FROM t |> AGGREGATE sum(b) AS s GROUP BY a |> WHERE * > 0"#,
+        Star("expression `greaterthan`"),
+    ),
 ];
 
 /// Clauses Spark does not expand stars in (the same Spark 4.2.0 run): the operator, and the star's byte offset.
@@ -643,6 +652,11 @@ const OPERATOR_CASES: &[(&str, &str, u32)] = &[
         "SELECT a FROM t GROUP BY a HAVING count(t.*) > 1",
         "UnresolvedHaving",
         40,
+    ),
+    (
+        "SELECT a, sum(b) AS s FROM t GROUP BY a HAVING greatest(*) > 0",
+        "UnresolvedHaving",
+        56,
     ),
 ];
 
@@ -682,6 +696,58 @@ fn stars_outside_expanding_clauses_name_the_operator() {
             DefaultAnalyzer.analyze(&plan, &context(catalog.clone(), ResolutionConf::default())),
         ) {
             panic!("{sql}: {}", e.error);
+        }
+    }
+}
+
+/// A DataFrame `filter` over `groupBy().agg()` is a plain `Filter`, which expands a star as a `WHERE` does (Spark
+/// 4.2.0, `spark.table("t").groupBy("a").agg(sum("b").alias("s")).filter(..)`); only the parser's `HAVING` keeps
+/// it. Built as Connect builds it: the filter carries a plan id and no SQL span.
+#[test]
+fn a_dataframe_filter_over_an_aggregate_expands_stars() {
+    let catalog = catalog();
+    for (predicate, want) in [
+        ("greatest(*) > 0", Analyzes),
+        ("* > 0", Star("expression `greaterthan`")),
+        ("abs(*) > 0", Arity("abs", 1, 2)),
+    ] {
+        let sql = format!("SELECT a, sum(b) AS s FROM t GROUP BY a HAVING {predicate}");
+        let plan = parse_and_lower(&sql, &ParserOptions::default(), SourceId(0))
+            .unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let root = plan.root().as_ref().clone();
+        assert!(
+            matches!(root.node, PlanNode::Filter { .. }),
+            "{sql}: {root:?}"
+        );
+        let plan = Plan::try_new(root.with_origin(Origin::plan(PlanId(1))))
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let got = block_on(
+            DefaultAnalyzer.analyze(&plan, &context(catalog.clone(), ResolutionConf::default())),
+        );
+        match (want, got) {
+            (Analyzes, Ok(_)) => {}
+            (Star(pretty), Err(e)) => {
+                assert_eq!(
+                    e.error.error_class(),
+                    ErrorClass::InvalidUsageOfStarOrRegex,
+                    "{sql}"
+                );
+                assert!(
+                    e.error.to_string().contains(&format!("'*' in {pretty}.")),
+                    "{sql}: {}",
+                    e.error
+                );
+            }
+            (Arity(..), Err(e)) => {
+                assert_eq!(
+                    e.error.error_class(),
+                    ErrorClass::WrongNumArgsWithoutSuggestion,
+                    "{sql}: {}",
+                    e.error
+                );
+            }
+            (_, Ok(_)) => panic!("{sql}: analyzed"),
+            (Analyzes, Err(e)) => panic!("{sql}: {}", e.error),
         }
     }
 }

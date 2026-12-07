@@ -501,7 +501,7 @@ fn spark_4_0_arguments_are_variables_and_nesting_is_refused() {
         Some(("CONCAT(a , \"me1\")", 69, 85))
     );
 
-    // Operators as Spark 4.0's `toSQLExpr` writes them (a Spark 4.0.1 run).
+    // Operators as Spark 4.0's `toSQLExpr` writes them (a Spark 4.0.1 run: no 4.0.5 image here; the 4.0 profile's goldens above are v4.0.5).
     run(&s, "DECLARE n = 1");
     for (arg, shown) in [
         ("n + 1", "(n + 1)"),
