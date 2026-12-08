@@ -17,7 +17,7 @@ use std::sync::Arc;
 use krishiv_plan::analyzer::testing::{block_on, context};
 use krishiv_plan::analyzer::{
     AnalysisError, AnalyzedPlan, Analyzer as _, DefaultAnalyzer, MemoryCatalog, QueryContext,
-    ResolutionConf, SessionZone, TableColumn,
+    ResolutionConf, SessionZone, SparkProfile, TableColumn,
 };
 use krishiv_plan::{
     AttrId, Builtin, Expr, ExprNode, FunctionId, JoinCondition, JoinKind, Literal, LogicalPlan,
@@ -1110,4 +1110,60 @@ fn foldable_limits_day_counts_and_scales_match_spark() {
     )
     .expect("Spark folds the round scale through the cast");
     assert_eq!(a.output[0].data_type.simple_string(), "decimal(11,2)");
+}
+
+/// `nullif`'s type errors name the comparison it is rewritten to. Spark 3.5.9 shows `(a = b)`;
+/// from 4.0 `NullIf` is `With(a, ...)` and shows `(commonexpressionref() = b)` (4.2.0 and
+/// 4.3.0 runs; the 4.2.0 cases are also in the corpus).
+#[test]
+fn nullif_errors_show_the_comparison_per_profile() {
+    let cases = [
+        (
+            "SELECT nullif(map('a', 1), map(1, 1))",
+            "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+            "map(a, 1)",
+            "map(1, 1)",
+        ),
+        (
+            "SELECT nullif(map('a', 1), map('a', 1))",
+            "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+            "map(a, 1)",
+            "map(a, 1)",
+        ),
+        (
+            "SELECT nullif(1, array(1))",
+            "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+            "1",
+            "array(1)",
+        ),
+    ];
+    for profile in [SparkProfile::V3_5, SparkProfile::V4_0, SparkProfile::V4_2] {
+        for (sql, class, left, right) in cases {
+            let plan = parse_and_lower(sql, &ParserOptions::default(), SourceId(0)).unwrap();
+            let mut ctx = context(
+                MemoryCatalog::new("spark_catalog"),
+                ResolutionConf::default(),
+            );
+            ctx.profile = profile;
+            let e = block_on(DefaultAnalyzer.analyze(&plan, &ctx)).unwrap_err();
+            assert_eq!(e.error.error_class().name(), class, "{profile:?} {sql}");
+            let left = if profile == SparkProfile::V3_5 {
+                left
+            } else {
+                "commonexpressionref()"
+            };
+            let params = e.error.message_parameters();
+            let get = |name: &str| {
+                params
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.as_str())
+            };
+            let want = format!("\"({left} = {right})\"");
+            assert_eq!(get("sqlExpr"), Some(want.as_str()), "{profile:?} {sql}");
+            if class.ends_with("INVALID_ORDERING_TYPE") {
+                assert_eq!(get("functionName"), Some("`=`"), "{profile:?}");
+            }
+        }
+    }
 }

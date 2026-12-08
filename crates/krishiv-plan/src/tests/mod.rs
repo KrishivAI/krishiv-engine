@@ -4,6 +4,7 @@
 //! by the inventory, the generator and the mutation sites.
 
 mod analyzer;
+mod asof;
 mod barrier_widen;
 mod column_names;
 mod dag;

@@ -598,6 +598,13 @@ A SQL function, scalar or table, evaluates in the `spark.sql.ansi.enabled` mode 
 - An aggregate or window call in a scalar function argument reads its operator's mode.
 - Only `spark.sql.ansi.enabled` is captured; Spark captures every SQL configuration.
 
+## `EXPLAIN` of a cached relation
+
+Krishiv names a cached scan and shows the cached plan under `InMemoryRelation` as Spark does, with two
+differences in the details. The formatted form's `Arguments:` of `InMemoryRelation` does not end with the
+cached plan's output ordering (`[a#1 ASC NULLS FIRST]`), and a second read of one cache repeats the
+relation's column ids of the first, where Spark shows fresh ones.
+
 ## The relation cache is per session
 
 Spark's `CacheManager` lives in the `SharedState` of a `SparkContext` (believed shared by every session of it, not
