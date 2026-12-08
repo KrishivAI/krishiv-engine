@@ -83,6 +83,39 @@ fn release_kept(bytes: usize) {
     });
 }
 
+/// What writes left in a write context: the largest buffer its codec
+/// compressed and the largest IPC metadata (a batch or dictionary message)
+/// its FlatBuffer builder finished.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ContextUse {
+    /// The largest buffer compressed, in bytes.
+    pub(crate) buffer: usize,
+    /// The largest metadata message finished, in bytes.
+    pub(crate) metadata: usize,
+}
+
+impl ContextUse {
+    /// The larger of each field.
+    pub(crate) fn max(self, other: Self) -> Self {
+        Self {
+            buffer: self.buffer.max(other.buffer),
+            metadata: self.metadata.max(other.metadata),
+        }
+    }
+}
+
+/// The bytes a FlatBuffer builder keeps after finishing `metadata` bytes:
+/// its buffer survives `reset` and grows by doubling from empty, so it is
+/// the next power of two (a message of 200,000 columns' field nodes and
+/// buffers is several MiB).
+fn metadata_bytes(metadata: usize) -> usize {
+    if metadata == 0 {
+        0
+    } else {
+        metadata.checked_next_power_of_two().unwrap_or(usize::MAX)
+    }
+}
+
 /// The codec state all managers of the process keep between writes.
 #[cfg(test)]
 pub(crate) fn kept_context_bytes() -> usize {
@@ -157,8 +190,9 @@ pub(crate) struct ManagerInner {
     next_scope: AtomicU64,
     stale_removed: usize,
     /// Arrow write contexts (the LZ4 encoder or the zstd context, see
-    /// [`codec_scratch`](super::codec_scratch)) free between writes, each
-    /// with the largest buffer it has compressed. A write takes one and gives
+    /// [`codec_scratch`](super::codec_scratch), and the FlatBuffer builder
+    /// of the metadata) free between writes, each with what its writes left
+    /// in it. A write takes one and gives
     /// it back, so the codec state outlives a frame without a writer owning
     /// it: what is kept follows the writes running at once, not the writers
     /// open (a grace join `scatter` or aggregate disk `split` opens 8 to 64
@@ -167,7 +201,7 @@ pub(crate) struct ManagerInner {
     /// [`KEEP_CONTEXTS_TOTAL`] (with LZ4 about 0.56 MiB a core): outside the
     /// memory pools like a thread's stack, as is a context in use (one per
     /// write running).
-    contexts: Mutex<Vec<(IpcWriteContext, usize)>>,
+    contexts: Mutex<Vec<(IpcWriteContext, ContextUse)>>,
     pub(crate) keep: usize,
     /// Holds the advisory lock; released by the kernel when dropped or when
     /// the process dies.
@@ -214,56 +248,60 @@ impl ManagerInner {
         self.codec
     }
 
-    /// A write context for one write, with the largest buffer it has
-    /// compressed (a fresh one: 0).
-    pub(crate) fn take_context(&self) -> (IpcWriteContext, usize) {
+    /// A write context for one write, with what earlier writes left in it
+    /// (a fresh one: nothing).
+    pub(crate) fn take_context(&self) -> (IpcWriteContext, ContextUse) {
         let kept = self
             .contexts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop();
         match kept {
-            Some((ipc, largest)) => {
-                release_kept(self.context_bytes(largest));
-                (ipc, largest)
+            Some((ipc, used)) => {
+                release_kept(self.context_bytes(used));
+                (ipc, used)
             }
-            None => (IpcWriteContext::default(), 0),
+            None => (IpcWriteContext::default(), ContextUse::default()),
         }
     }
 
-    /// Gives back a context after a write that compressed buffers of at
-    /// most `largest` bytes; it is dropped if the manager keeps enough, its
-    /// codec state is over [`KEEP_CONTEXT_MAX`] or the process-wide
-    /// [`KEEP_CONTEXTS_TOTAL`] has no room for it.
-    pub(crate) fn keep_context(&self, ipc: IpcWriteContext, largest: usize) {
-        let bytes = self.context_bytes(largest);
+    /// Gives back a context after writes that left `used` in it; it is
+    /// dropped if the manager keeps enough, its codec and metadata state is
+    /// over [`KEEP_CONTEXT_MAX`] or the process-wide [`KEEP_CONTEXTS_TOTAL`]
+    /// has no room for it.
+    pub(crate) fn keep_context(&self, ipc: IpcWriteContext, used: ContextUse) {
+        let bytes = self.context_bytes(used);
         if bytes > KEEP_CONTEXT_MAX {
             return;
         }
         let mut kept = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
         if kept.len() < self.keep && reserve_kept(bytes) {
-            kept.push((ipc, largest));
+            kept.push((ipc, used));
         }
     }
 
-    /// The codec state a context holds after compressing buffers of at most
-    /// `largest` bytes ([`SpillCodec::retained_scratch_bytes`]).
-    pub(crate) fn context_bytes(&self, largest: usize) -> usize {
-        self.codec.retained_scratch_bytes(self.zstd_level, largest)
+    /// The state a context holds after writes that left `used` in it: the
+    /// codec's ([`SpillCodec::retained_scratch_bytes`]) and the metadata
+    /// builder's.
+    pub(crate) fn context_bytes(&self, used: ContextUse) -> usize {
+        self.codec
+            .retained_scratch_bytes(self.zstd_level, used.buffer)
+            .saturating_add(metadata_bytes(used.metadata))
     }
 }
 
 impl Drop for ManagerInner {
     fn drop(&mut self) {
-        let kept = self
-            .contexts
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        let bytes: usize = kept
+        let kept = std::mem::take(
+            self.contexts
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let bytes = kept
             .iter()
-            .map(|(_, l)| self.codec.retained_scratch_bytes(self.zstd_level, *l))
-            .sum();
-        kept.clear();
+            .map(|(_, used)| self.context_bytes(*used))
+            .fold(0, usize::saturating_add);
+        drop(kept);
         release_kept(bytes);
         // Best effort: a failure leaves a stale session that the next start
         // reclaims once this process is gone and the lock is released.
@@ -285,6 +323,16 @@ impl SpillManager {
     #[cfg(test)]
     pub(crate) fn inner(&self) -> &ManagerInner {
         &self.inner
+    }
+
+    /// The manager keeping at most `keep` contexts (not the core count), so
+    /// a test of the byte budget does not depend on the machine.
+    #[cfg(test)]
+    pub(crate) fn keeping(mut self, keep: usize) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.keep = keep;
+        }
+        self
     }
 
     /// Write contexts kept for the next compressed writes.

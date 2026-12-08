@@ -16,7 +16,7 @@ use krishiv_types::batch::{Batch, Weights};
 
 use super::cache;
 use super::compact;
-use super::dir::{ScopeInner, create_new_file};
+use super::dir::{ContextUse, ScopeInner, create_new_file};
 use super::format::{
     Crc32, FRAME_HEADER_LEN, FrameHeader, KIND_FOOTER, KIND_PLAIN, KIND_WEIGHTED, WEIGHT_COLUMN,
     file_header,
@@ -311,13 +311,17 @@ impl SpillWriter {
         // A context kept from earlier writes: a new one per frame zero-fills
         // its buffers, which dominated small-frame spills. No buffer of the
         // frame is larger than its decoded bytes.
-        let (mut ipc, largest) = manager.take_context();
+        let (mut ipc, used) = manager.take_context();
+        let mut metadata = 0;
         let result = self.frame(kind, constant, decoded, |sink| {
-            write_stream(sink, &record, &options, &mut ipc)
+            metadata = write_stream(sink, &record, &options, &mut ipc)?;
+            Ok(())
         });
         result?;
-        let decoded = usize::try_from(decoded).unwrap_or(usize::MAX);
-        self.scope.manager().keep_context(ipc, largest.max(decoded));
+        let buffer = usize::try_from(decoded).unwrap_or(usize::MAX);
+        self.scope
+            .manager()
+            .keep_context(ipc, used.max(ContextUse { buffer, metadata }));
         self.batches += 1;
         self.rows += batch.num_rows() as u64;
         self.drop_behind(false)
@@ -449,7 +453,8 @@ impl Drop for SpillWriter {
 
 /// Writes `record` as one Arrow IPC stream (schema, dictionaries, the batch,
 /// end-of-stream), the same bytes as a fresh `StreamWriter`, but with the
-/// caller's `ctx`, so the codec state is reused across frames. Unlike
+/// caller's `ctx`, so the codec state is reused across frames; returns the
+/// largest metadata message the context's FlatBuffer builder finished. Unlike
 /// `StreamWriter::write`, `IpcDataGenerator::encode` copies the body into
 /// one `Vec` first, so `krishiv.spill.compression=none`, which has no codec
 /// state, writes through `StreamWriter` instead.
@@ -458,21 +463,23 @@ fn write_stream<W: Write>(
     record: &RecordBatch,
     options: &IpcWriteOptions,
     ctx: &mut IpcWriteContext,
-) -> Result<(), ArrowError> {
+) -> Result<usize, ArrowError> {
     let generator = IpcDataGenerator::default();
     let mut tracker = DictionaryTracker::new(false);
     let schema =
         generator.schema_to_bytes_with_dictionary_tracker(&record.schema(), &mut tracker, options);
     write_message(&mut out, schema, options)?;
     let (dictionaries, batch) = generator.encode(record, &mut tracker, options, ctx)?;
+    let mut metadata = batch.ipc_message.len();
     for dictionary in dictionaries {
+        metadata = metadata.max(dictionary.ipc_message.len());
         write_message(&mut out, dictionary, options)?;
     }
     write_message(&mut out, batch, options)?;
     // `StreamWriter::finish`: the continuation marker and a zero length.
     out.write_all(&EOS)?;
     out.flush()?;
-    Ok(())
+    Ok(metadata)
 }
 
 /// End of an IPC stream (metadata V5; the format writes no other version).

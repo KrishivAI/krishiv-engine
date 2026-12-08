@@ -1457,7 +1457,8 @@ fn write_contexts_are_shared_by_writers_and_large_ones_dropped() {
 }
 
 /// A manager keeping zstd contexts of 2 to 4 MiB after a `largest`-byte
-/// frame, with the bytes one such context holds.
+/// frame, with the bytes one such context holds; it keeps up to 16, more
+/// than the byte budget fits, whatever the core count.
 fn zstd_manager(dir: &TestDir, largest: usize) -> (SpillManager, usize) {
     (1..=22)
         .find_map(|zstd_level| {
@@ -1465,18 +1466,29 @@ fn zstd_manager(dir: &TestDir, largest: usize) -> (SpillManager, usize) {
                 zstd_level,
                 ..dir.config(SpillCodec::Zstd)
             })
-            .unwrap();
-            let each = manager.inner().context_bytes(largest);
+            .unwrap()
+            .keeping(16);
+            let each = manager.inner().context_bytes(buffer_use(largest));
             ((2 << 20) < each && each <= dir::KEEP_CONTEXT_MAX).then_some((manager, each))
         })
         .unwrap()
 }
 
+/// A write that compressed buffers of at most `largest` bytes and finished
+/// no metadata.
+fn buffer_use(largest: usize) -> dir::ContextUse {
+    dir::ContextUse {
+        buffer: largest,
+        metadata: 0,
+    }
+}
+
 fn offer_contexts(manager: &SpillManager, n: usize, largest: usize) {
     for _ in 0..n {
-        manager
-            .inner()
-            .keep_context(arrow_ipc::writer::IpcWriteContext::default(), largest);
+        manager.inner().keep_context(
+            arrow_ipc::writer::IpcWriteContext::default(),
+            buffer_use(largest),
+        );
     }
 }
 
@@ -1493,8 +1505,13 @@ fn kept_contexts_stay_under_the_total_budget() {
     offer_contexts(&manager, 16, largest);
     let fit = dir::KEEP_CONTEXTS_TOTAL / each;
     assert!(fit < 8, "{each}");
-    let kept = fit.min(manager.inner().keep);
-    assert_eq!(manager.kept_contexts(), kept);
+    assert_eq!(manager.inner().keep, 16);
+    let kept = fit;
+    assert_eq!(
+        manager.kept_contexts(),
+        kept,
+        "the byte budget, not the count"
+    );
     assert_eq!(dir::kept_context_bytes(), kept * each);
     let _ = manager.inner().take_context();
     assert_eq!(dir::kept_context_bytes(), (kept - 1) * each);
@@ -1520,14 +1537,14 @@ fn managers_share_the_total_budget() {
     offer_contexts(&a, 16, largest);
     offer_contexts(&b, 16, largest);
     let (keep_a, keep_b) = (a.kept_contexts(), b.kept_contexts());
-    assert_eq!(keep_a, fit.min(a.inner().keep));
-    assert_eq!(keep_b, (fit - keep_a).min(b.inner().keep));
+    assert_eq!(keep_a, fit);
+    assert_eq!(keep_b, 0, "the first manager took the whole budget");
     assert_eq!(dir::kept_context_bytes(), (keep_a + keep_b) * each);
     assert!(dir::kept_context_bytes() <= dir::KEEP_CONTEXTS_TOTAL);
     drop(a);
     assert_eq!(dir::kept_context_bytes(), keep_b * each);
     offer_contexts(&b, 16, largest);
-    assert_eq!(b.kept_contexts(), fit.min(b.inner().keep));
+    assert_eq!(b.kept_contexts(), fit);
     drop(b);
     assert_eq!(dir::kept_context_bytes(), 0);
 }
@@ -2071,4 +2088,68 @@ fn a_ram_file_system_is_named_and_a_disk_one_is_not() {
 fn relative_spill_candidate_is_not_writable() {
     assert!(!dir::writable(Path::new("relative/krishiv/spill")));
     assert!(dir::writable(&std::env::temp_dir()));
+}
+
+/// A batch of one row in `columns` Int64 columns: its metadata message
+/// carries a field node and two buffers per column.
+fn wide_batch(columns: usize) -> Batch {
+    let fields: Vec<_> = (0..columns)
+        .map(|i| Field::new(format!("c{i}"), DataType::Int64, false))
+        .collect();
+    let column: arrow_array::ArrayRef = Arc::new(Int64Array::from(vec![7_i64]));
+    let record =
+        RecordBatch::try_new(Arc::new(Schema::new(fields)), vec![column; columns]).unwrap();
+    Batch::with_weights(record, Weights::Const(1)).unwrap()
+}
+
+/// A kept context is charged for the metadata its FlatBuffer builder holds,
+/// at the builder's power-of-two capacity, besides its codec state.
+#[test]
+fn a_kept_context_is_charged_for_its_metadata_builder() {
+    let (_dir, manager, _scope, _pool) = env(SpillCodec::Lz4);
+    let codec = manager.inner().context_bytes(buffer_use(1 << 20));
+    let charged = |metadata| {
+        manager.inner().context_bytes(dir::ContextUse {
+            buffer: 1 << 20,
+            metadata,
+        })
+    };
+    assert_eq!(charged(0), codec);
+    assert_eq!(charged(1), codec + 1);
+    assert_eq!(charged(1 << 20), codec + (1 << 20));
+    assert_eq!(charged((1 << 20) + 1), codec + (2 << 20));
+    assert_eq!(charged(usize::MAX), usize::MAX);
+}
+
+/// A write of many columns leaves megabytes of metadata in the context's
+/// builder: kept and charged when it fits, dropped past the per-context
+/// maximum, while a narrow write's context is still kept.
+#[test]
+fn metadata_heavy_writes_are_charged_or_their_context_dropped() {
+    let (_dir, manager, scope, pool) = env(SpillCodec::Lz4);
+    // About 48 bytes of metadata a column: 20,000 columns stay under 1 MiB.
+    let batch = wide_batch(20_000);
+    let mut w = scope.writer(batch.schema(), pool.reservation()).unwrap();
+    w.write(&batch).unwrap();
+    assert_eq!(manager.kept_contexts(), 1);
+    let lz4 = manager.inner().context_bytes(buffer_use(0));
+    assert_eq!(dir::kept_context_bytes(), lz4 + (1 << 20));
+    assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
+
+    // 100,000 columns: about 4.8 MB of metadata, an 8 MiB builder.
+    let batch = wide_batch(100_000);
+    let mut w = scope.writer(batch.schema(), pool.reservation()).unwrap();
+    w.write(&batch).unwrap();
+    assert_eq!(manager.kept_contexts(), 0, "over KEEP_CONTEXT_MAX: dropped");
+    assert_eq!(dir::kept_context_bytes(), 0);
+    assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
+
+    let mut w = scope.writer(schema_i64(), pool.reservation()).unwrap();
+    w.write(&int_batch(0, 10, Weights::Const(1))).unwrap();
+    assert_eq!(
+        manager.kept_contexts(),
+        1,
+        "a fresh context for narrow writes"
+    );
+    assert!(dir::kept_context_bytes() < 1 << 20);
 }
