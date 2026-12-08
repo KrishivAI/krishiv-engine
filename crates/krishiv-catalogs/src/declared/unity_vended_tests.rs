@@ -324,6 +324,30 @@ fn a_read_answer_is_cached_refreshed_by_the_clock_and_never_serves_a_write() {
     assert_eq!(operations(&server), ["READ", "READ_WRITE", "READ"]);
 }
 
+/// Review 7ab36697b F1: a live entry for an earlier table of the name, received after this refresh's answer (a
+/// credential call of that table that answered late), is kept by `publish` but never returned to this table: the
+/// fresh answer serves it.
+#[test]
+fn a_refresh_never_returns_a_later_answer_for_an_earlier_table() {
+    let cache = cache();
+    let server = uc_server(cache.now(), Duration::from_secs(3600));
+    let client = client(&server);
+    let read = table(&cache, &client, VendedOp::Read, Some("id-1"));
+    let earlier = "s3://bucket/warehouse/marksheet-before";
+    let stale = map(earlier, answer_of(aws(), Some(earlier), Some(EXPIRY_MS)))
+        .unwrap()
+        .received_last();
+    cache.put(
+        read.key.clone(),
+        Arc::new(stale),
+        Duration::from_secs(900),
+        100,
+    );
+    let c = current(&read).expect("the fresh answer serves the read");
+    assert!(c.expires_at().is_some(), "{c:?}");
+    assert_eq!(operations(&server), ["READ"]);
+}
+
 #[test]
 fn no_table_id_sends_nothing_and_a_refusal_names_no_secret_or_server_text() {
     let cache = cache();

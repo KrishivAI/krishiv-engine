@@ -120,6 +120,9 @@ impl VendedFetch for UnityRefetch {
     }
 
     /// An answer fetched for this table's location (one fetched for an earlier table of the same name is not).
+    /// Locations are compared, not `table_id`s: an `EXTERNAL` table dropped and created again at the same location
+    /// keeps the old answer until it expires, which is intended: the credential is scoped to the path, so it still
+    /// reads it, and a store refusal forces a refresh (review 7ab36697b nit).
     fn serves(&self, answer: &VendedAnswer) -> bool {
         answer.location() == self.location
     }
