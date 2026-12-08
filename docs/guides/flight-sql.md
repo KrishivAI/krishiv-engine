@@ -67,6 +67,8 @@ cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this sessi
   and the default table format.
 - A temporary table lives on the server's disk until the session ends; keep the session cookie to read it.
 - Transactions and driver-specific ingest options are refused.
+- The ADBC driver refuses to send a batch over its message limit (16 MiB by default): pass a large table as
+  `table.to_reader(max_chunksize=...)`.
 
 ## Not supported yet
 
