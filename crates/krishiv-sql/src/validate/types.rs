@@ -151,9 +151,9 @@ fn primitive(
                 });
                 Err(at(
                     if spark_4_3 {
-                        e.in_release(SparkRelease::V4_3)
-                    } else {
                         e
+                    } else {
+                        e.in_release(SparkRelease::V4_2)
                     },
                     span,
                 ))

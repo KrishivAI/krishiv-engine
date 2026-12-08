@@ -110,8 +110,13 @@ pub(super) fn window_in_filter(filter: &Bound, origin: Origin) -> AnalysisError 
 }
 
 /// The error for a window expression where `use_` forbids one; `b` holds
-/// it.
-pub(super) fn misplaced(use_: WindowUse, b: &Bound, origin: Origin) -> AnalysisError {
+/// it and `operator` is Spark's name of the plan node.
+pub(super) fn misplaced(
+    use_: WindowUse,
+    b: &Bound,
+    operator: &str,
+    origin: Origin,
+) -> AnalysisError {
     let clause = |name: &str| -> KrishivError {
         WindowFunctionNotAllowedInClause {
             clause_name: name.to_owned(),
@@ -124,6 +129,7 @@ pub(super) fn misplaced(use_: WindowUse, b: &Bound, origin: Origin) -> AnalysisE
         WindowUse::Allowed | WindowUse::Other => {
             let window = first_window(&b.shown()).map_or_else(String::new, |w| pretty(&w, None));
             UnsupportedExprForOperator {
+                operator: operator.to_owned(),
                 invalid_expr_sqls: format!("\"{window}\""),
             }
             .into()
@@ -1032,7 +1038,7 @@ impl Resolver<'_> {
             shown: Some(shown_expr),
         };
         if cx.windows != WindowUse::Allowed {
-            return Err(misplaced(cx.windows, &b, e.origin));
+            return Err(misplaced(cx.windows, &b, cx.op, e.origin));
         }
         Ok(b)
     }

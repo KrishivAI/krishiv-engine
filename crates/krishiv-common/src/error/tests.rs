@@ -377,7 +377,7 @@ fn registry_is_the_union_of_spark_4_2_1_and_4_3_0() {
 }
 
 /// PR-64: each release's own text and parameters, `None` where the class is not in that release, and the
-/// default view (`message_template`) is 4.2's, or 4.3's for a class only 4.3.0 has.
+/// default view (`message_template`) is 4.3's, or 4.2's for a class only 4.2.1 has.
 #[test]
 fn per_release_templates_match_the_vendored_registries() {
     let v42 = release_leaves(&json(SPARK_4_2_JSON));
@@ -393,7 +393,7 @@ fn per_release_templates_match_the_vendored_registries() {
         assert_eq!(c.message_template_for(SparkRelease::V4_3), t43, "{name}");
         assert_eq!(
             c.message_template(),
-            t42.or(t43).expect("in a release"),
+            t43.or(t42).expect("in a release"),
             "{name}"
         );
         for (release, t) in [(SparkRelease::V4_2, t42), (SparkRelease::V4_3, t43)] {
@@ -438,9 +438,9 @@ fn spark_4_3_0_differences_are_keyed_by_release() {
         ErrorClass::from_name("DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION").expect("4.2 only");
     assert!(dropped.message_template_for(SparkRelease::V4_2).is_some());
     assert_eq!(dropped.message_template_for(SparkRelease::V4_3), None);
-    // 4.3.0 names the operator; the default view (and so the 4.2 goldens' `messageParameters`) does not.
+    // 4.3.0 names the operator, and the default view does; the 4.2 view (the 4.2 goldens' `messageParameters`) does not.
     let op = ErrorClass::UnsupportedExprForOperator;
-    assert_eq!(op.parameters(), &["invalidExprSqls"]);
+    assert_eq!(op.parameters(), &["operator", "invalidExprSqls"]);
     assert_eq!(
         op.parameters_for(SparkRelease::V4_2),
         Some(&["invalidExprSqls"][..])
@@ -449,6 +449,18 @@ fn spark_4_3_0_differences_are_keyed_by_release() {
         op.parameters_for(SparkRelease::V4_3),
         Some(&["operator", "invalidExprSqls"][..])
     );
+    // An error worded as 4.2 drops the parameter its message does not have, and keeps the rest.
+    let old = KrishivError::from(UnsupportedExprForOperator {
+        operator: "Sort".to_owned(),
+        invalid_expr_sqls: "\"sum(b)\"".to_owned(),
+    });
+    assert!(old.to_string().contains("The query operator Sort contains"));
+    let old = old.in_release(SparkRelease::V4_2);
+    assert_eq!(
+        old.message_parameters(),
+        &[("invalidExprSqls", "\"sum(b)\"".to_owned())]
+    );
+    assert!(old.to_string().contains("A query operator contains"));
 }
 
 /// P2-T003: 20 classes raised in a real Spark 4.2.0 render byte-identically.

@@ -597,6 +597,7 @@ impl Resolver<'_> {
             return Err(super::super::windows::misplaced(
                 WindowUse::Other,
                 item,
+                "Aggregate",
                 origin,
             ));
         }

@@ -378,7 +378,7 @@ impl Resolver<'_> {
                 ));
             }
         }
-        if no_aggregate && let Some(e) = self.misplaced_aggregates(&bounds, p.origin) {
+        if no_aggregate && let Some(e) = self.misplaced_aggregates(&bounds, "Sort", p.origin) {
             return Err(e);
         }
         // A generator between the sort and the aggregate: the aggregate
@@ -401,6 +401,7 @@ impl Resolver<'_> {
             if !calls.is_empty() {
                 return Err(AnalysisError::new(
                     UnsupportedExprForOperator {
+                        operator: "Sort".to_owned(),
                         invalid_expr_sqls: calls.join(", "),
                     },
                     p.origin,
