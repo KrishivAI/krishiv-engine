@@ -178,6 +178,13 @@ pub trait ScanPushdown: Send + Sync {
         let _ = referenced;
         false
     }
+    /// Whether `column` is a partition column of the table: a value per
+    /// file, so a runtime filter on it can skip whole files (Spark's dynamic
+    /// partition pruning targets only such columns). The default is false.
+    fn is_partition_column(&self, column: &ColumnPath) -> bool {
+        let _ = column;
+        false
+    }
     /// Whether [`ScanPushdowns::selection`] is honoured.
     fn supports_selection(&self) -> bool {
         false

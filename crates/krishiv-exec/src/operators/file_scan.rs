@@ -342,6 +342,14 @@ impl ScanPushdown for FileScan {
         Arc::clone(&self.table)
     }
 
+    fn is_partition_column(&self, column: &ColumnPath) -> bool {
+        column.0.len() == 1
+            && self
+                .partition_columns
+                .iter()
+                .any(|p| p.name() == column.root())
+    }
+
     /// Spark's `QUERY_ONLY_CORRUPT_RECORD_COLUMN` rule: a JSON or CSV read whose referenced data
     /// columns (partition columns left out; `_metadata` and the row index are not columns of the
     /// table) are exactly the corrupt-record column.
