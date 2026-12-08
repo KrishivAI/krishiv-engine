@@ -402,3 +402,29 @@ fn a_nested_with_counts_its_query_and_a_self_join_of_a_cte_binds_each_side() {
         assert_eq!(shape(&p), (true, false), "{call_on_left}: {}", p.root());
     }
 }
+
+/// A resolver that does not implement user schemas refuses a read with one: the
+/// trait's default, never a guess from the files.
+#[test]
+fn a_user_schema_is_refused_by_a_resolver_without_one() {
+    let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        format: "parquet".to_owned(),
+        paths: vec![OptionValue::from_user("path", "/a")],
+        options: BTreeMap::new(),
+        schema: Some(krishiv_types::StructType::new([
+            krishiv_types::StructField::new("id", DataType::Integer, true),
+        ])),
+    }));
+    let err = analyze(plan).unwrap_err();
+    assert_eq!(
+        err.error.error_class(),
+        ErrorClass::KrishivUnsupportedFeature
+    );
+    assert!(
+        err.error
+            .to_string()
+            .contains("a user schema on a read by path"),
+        "{}",
+        err.error
+    );
+}
