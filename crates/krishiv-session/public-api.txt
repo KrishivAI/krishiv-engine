@@ -459,11 +459,13 @@ impl core::marker::StructuralPartialEq for krishiv_session::auth::AuthConfig
 pub krishiv_session::auth::Authenticated::credential: core::option::Option<krishiv_session::auth::InboundCredential>
 pub krishiv_session::auth::Authenticated::method: krishiv_session::auth::Method
 pub krishiv_session::auth::Authenticated::principal: krishiv_common::principal::Principal
+pub krishiv_session::auth::Authenticated::read_only: bool
 pub krishiv_session::auth::Authenticated::role: core::option::Option<krishiv_session::auth::Role>
 pub krishiv_session::auth::Authenticated::token_id: core::option::Option<alloc::string::String>
 impl krishiv_session::auth::Authenticated
 pub fn krishiv_session::auth::Authenticated::new(krishiv_common::principal::Principal, core::option::Option<krishiv_session::auth::Role>, krishiv_session::auth::Method) -> Self
 pub fn krishiv_session::auth::Authenticated::with_credential(self, core::option::Option<krishiv_session::auth::InboundCredential>) -> Self
+pub fn krishiv_session::auth::Authenticated::with_read_only(self, bool) -> Self
 pub fn krishiv_session::auth::Authenticated::with_token_id(self, core::option::Option<alloc::string::String>) -> Self
 impl core::clone::Clone for krishiv_session::auth::Authenticated
 pub fn krishiv_session::auth::Authenticated::clone(&self) -> krishiv_session::auth::Authenticated
@@ -1752,6 +1754,7 @@ pub krishiv_session::Analysis::output_schema: alloc::vec::Vec<krishiv_session::O
 pub krishiv_session::Analysis::partial: bool
 pub krishiv_session::Analysis::warnings: alloc::collections::btree::set::BTreeSet<krishiv_session::AnalysisWarning>
 impl krishiv_session::Analysis
+pub fn krishiv_session::Analysis::check_read_only(&self) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::Analysis::to_json(&self) -> alloc::string::String
 impl core::clone::Clone for krishiv_session::Analysis
 pub fn krishiv_session::Analysis::clone(&self) -> krishiv_session::Analysis
@@ -2395,6 +2398,7 @@ pub async fn krishiv_session::Session::analyze(&self, &str) -> core::result::Res
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::authorize_privilege(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_plan::analyzer::catalog::Privilege, krishiv_sql::classify::StatementClass) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::count_denials(&self, alloc::sync::Arc<krishiv_session::auth::DeniedCounts>, krishiv_session::auth::Surface) -> bool
+pub fn krishiv_session::Session::refuse_read_only(&self, krishiv_sql::classify::StatementClass) -> krishiv_common::error::KrishivError
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::authorize_set_key(&self, &str) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::register_batches(&self, &str, arrow_schema::schema::SchemaRef, alloc::vec::Vec<arrow_array::record_batch::RecordBatch>) -> core::result::Result<(), krishiv_common::error::KrishivError>
@@ -2435,6 +2439,9 @@ pub fn krishiv_session::Session::id(&self) -> &str
 pub fn krishiv_session::Session::interrupt_all(&self) -> alloc::vec::Vec<krishiv_session::QueryId>
 pub fn krishiv_session::Session::interrupt_tag(&self, &str) -> alloc::vec::Vec<krishiv_session::QueryId>
 pub fn krishiv_session::Session::is_closed(&self) -> bool
+pub fn krishiv_session::Session::is_read_only(&self) -> bool
+pub fn krishiv_session::Session::new_read_only_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self
+pub fn krishiv_session::Session::new_read_only_session_with_profile(&self, krishiv_functions::signature::SparkProfile) -> Self
 pub fn krishiv_session::Session::new_session(&self) -> Self
 pub fn krishiv_session::Session::new_session_as(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>) -> Self
 pub fn krishiv_session::Session::new_session_as_with_profile(&self, krishiv_common::principal::Principal, alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>, krishiv_functions::signature::SparkProfile) -> Self

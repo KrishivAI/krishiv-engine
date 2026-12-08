@@ -1112,7 +1112,9 @@ impl Catalog<'_> {
         }
     }
 
-    /// Drops the local temporary view; whether it existed.
+    /// Drops the local temporary view; whether it existed. A read-only session (ON-E1) drops
+    /// nothing and answers `false` ([`Session::drop_temp_view`] audits the refusal): this call has no
+    /// error to refuse with, as the other drops do.
     #[must_use = "whether the view existed"]
     pub fn drop_temp_view(&self, name: &str) -> bool {
         self.session.drop_temp_view(name)
@@ -1122,8 +1124,15 @@ impl Catalog<'_> {
     /// `DROP VIEW global_temp.name` (`Drop` on the view) first, so the API removes no more than the SQL does.
     ///
     /// # Errors
-    /// The access error `DROP VIEW` would give.
+    /// The access error `DROP VIEW` would give; `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session.
     pub async fn drop_global_temp_view(&self, name: &str) -> Result<bool, KrishivError> {
+        // ON-E1: a read-only session drops nothing, so it is refused before the existence check
+        // (whether the view exists says nothing it may act on).
+        if self.session.is_read_only() {
+            return Err(self
+                .session
+                .refuse_read_only(krishiv_sql::StatementClass::Ddl));
+        }
         let catalog = &self.session.state.catalog;
         let key = global_key(name);
         if !catalog.exists(&key, self.case_sensitive()) {
