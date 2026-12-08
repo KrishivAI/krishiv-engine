@@ -15,7 +15,7 @@ use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_session::catalog_registry::IdentityKey;
 use krishiv_store::CacheScope;
 
-use super::{Key, VendedAnswer, VendedCache, VendedPaths, cache_scope};
+use super::{Key, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_scope};
 use crate::iceberg_rest::vended::VendedPrefix;
 
 fn user(name: &str, tenant: Option<&str>) -> Principal {
@@ -30,7 +30,13 @@ fn key(identity: IdentityKey, table: &str) -> Key {
 
 /// The key of `table` in the catalog instance `instance`.
 fn key_of(instance: u64, identity: IdentityKey, table: &str) -> Key {
-    (instance, identity, vec!["db".to_owned()], table.to_owned())
+    (
+        instance,
+        identity,
+        vec!["db".to_owned()],
+        table.to_owned(),
+        VendedOp::Read,
+    )
 }
 
 /// A cache with the catalog instances the tests key by (0 to 15) alive.

@@ -59,7 +59,8 @@ use krishiv_session::catalog_registry::{
 };
 
 use super::vended::{
-    Refetch, VendedAnswer, VendedCache, VendedFetch, VendedPaths, VendedTable, cache_scope,
+    Refetch, VendedAnswer, VendedCache, VendedFetch, VendedOp, VendedPaths, VendedTable,
+    cache_scope,
 };
 use super::{quoted, rest_caller};
 use crate::iceberg_rest::vended::VendedPrefix;
@@ -453,7 +454,7 @@ impl CallerCatalog for RestCatalog {
                 cache: Arc::clone(&self.vended),
                 key: {
                     let (identity, namespace, name) = self.key(caller, &id.namespace, &id.name);
-                    (self.instance, identity, namespace, name)
+                    (self.instance, identity, namespace, name, VendedOp::Read)
                 },
                 identity: caller.identity.clone(),
                 delegated: self.delegated,

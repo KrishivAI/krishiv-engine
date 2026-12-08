@@ -262,6 +262,15 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
 }
 
 mod table;
+#[cfg(feature = "unity")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the declared Unity catalog (UC-1) builds UnityRefetch for its scans; UC-3 step 4 wires it"
+    )
+)]
+mod unity_vended;
 mod vended;
 
 pub(crate) use table::RestCatalog;
@@ -272,6 +281,8 @@ mod call_tests;
 mod read_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "unity"))]
+mod unity_vended_tests;
 #[cfg(test)]
 mod vended_read_tests;
 #[cfg(test)]

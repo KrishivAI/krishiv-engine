@@ -50,9 +50,23 @@ use crate::iceberg_rest::vended::{
 use crate::iceberg_rest::{LoadedTable, RestCaller, RestClient};
 use crate::location::{LocationRule, refused};
 
+/// What a vended credential is asked for: part of the cache key, so an answer for a read never serves a write (design
+/// 0.4-unity §4.2). Iceberg REST answers are always [`VendedOp::Read`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum VendedOp {
+    /// Scans.
+    Read,
+    /// Writes (Unity `READ_WRITE`, UC-6 and UC-7).
+    #[cfg_attr(
+        not(all(test, feature = "unity")),
+        expect(dead_code, reason = "Unity writes (UC-6) ask for it")
+    )]
+    ReadWrite,
+}
+
 /// A vended-answer cache key: the catalog instance (two runtimes declaring a catalog of one name against different
-/// servers never share an answer), the identity, the namespace and the table as asked.
-pub(crate) type Key = (u64, IdentityKey, Vec<String>, String);
+/// servers never share an answer), the identity, the namespace, the table as asked and the operation.
+pub(crate) type Key = (u64, IdentityKey, Vec<String>, String, VendedOp);
 
 /// The vended part of one catalog answer (module docs). Holds secrets: its `Debug` shows none.
 pub(crate) struct VendedAnswer {
@@ -105,7 +119,7 @@ impl VendedAnswer {
     }
 
     /// An answer received at `fetched`.
-    fn at(
+    pub(crate) fn at(
         credentials: Vec<StorageCredential>,
         config: BTreeMap<String, SecretString>,
         location: String,
@@ -129,6 +143,12 @@ impl VendedAnswer {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             },
         }
+    }
+
+    /// The storage credentials it holds (tests of the catalogs that build answers).
+    #[cfg(all(test, feature = "unity"))]
+    pub(crate) fn credentials(&self) -> &[StorageCredential] {
+        &self.credentials
     }
 
     /// The table location the answer was given for.
@@ -358,7 +378,7 @@ impl VendedCache {
         state.drops += 1;
         state
             .entries
-            .retain(|(i, _, ns, n), _| !(*i == instance && ns == namespace && n == name));
+            .retain(|(i, _, ns, n, _), _| !(*i == instance && ns == namespace && n == name));
     }
 
     /// The count of `REFRESH TABLE` drops so far: read before a refresh fetches, given to [`Self::publish`].
@@ -404,7 +424,7 @@ impl VendedCache {
     pub(crate) fn drop_instance(&self, instance: u64) {
         let mut state = self.lock();
         state.live.remove(&instance);
-        state.entries.retain(|(i, _, _, _), _| *i != instance);
+        state.entries.retain(|(i, _, _, _, _), _| *i != instance);
     }
 
     #[cfg(test)]
@@ -430,7 +450,7 @@ pub(crate) trait VendedFetch: Send + Sync + std::fmt::Debug {
 }
 
 /// The location refusal `rule` for `fetch`'s table.
-fn refused_for(fetch: &dyn VendedFetch, rule: LocationRule) -> KrishivError {
+pub(crate) fn refused_for(fetch: &dyn VendedFetch, rule: LocationRule) -> KrishivError {
     refused(fetch.catalog(), fetch.relation(), rule)
 }
 
