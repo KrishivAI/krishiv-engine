@@ -1826,7 +1826,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           title="nightly CI failed"
-          body="The scheduled CI run on main failed at ${SHA}: ${RUN_URL}"
+          body="The scheduled CI run on main failed at ${SHA}: ${RUN_URL} (a run that only lost runners is re-run once: check its latest attempt)"
           n=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
             --jq "[.[] | select(.title == \"$title\")][0].number // empty")
           if [ -n "$n" ]; then

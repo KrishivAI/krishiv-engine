@@ -71,7 +71,7 @@ what keeps a build step from minting an upload token. The upload is gated twice:
 1. It runs only when dispatched by hand, on a release-candidate tag (`vX.Y.Z-rcN` or `-rc.N`). Any other ref fails
    in its first job. The candidate's wheels are versioned `X.Y.ZrcN` (`.github/scripts/rc-version.sh`; the crates, and
    so `krishiv.__version__`, stay `X.Y.Z`): TestPyPI never accepts a file name twice, and the final version is only
-   ever uploaded by `publish-pypi.yml`.
+   ever uploaded by `publish-pypi.yml`. Never run "Publish to PyPI" on a candidate tag: it would upload `X.Y.ZrcN` to PyPI.
 2. Its upload job targets the `testpypi` GitHub environment. The maintainer
    creates that environment with **required reviewers** (Settings, Environments),
    restricts its deployment branches/tags to `main` and `v*`, and registers
