@@ -14,8 +14,9 @@
 //! [`rebuild`](super::variant::rebuild) (case (b)) and cast with the
 //! kernel `variant_get` uses ([`cast_values`]), so results equal
 //! `variant_get` over the whole rebuilt value by construction (tested
-//! below by proptest). The direct typed-leaf read (case (a)) is a later
-//! step.
+//! below by proptest). Case (a), a path of shredded keys ending at a typed
+//! leaf with no residual on the way, reads the leaf column directly
+//! ([`typed_leaf`]); it is tested equal to the walk.
 //!
 //! A residual `value` that holds the path's shredded key is corrupt here,
 //! as the whole-value rebuild finds it; unlike that rebuild, keys off the
@@ -28,17 +29,22 @@
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray as _;
-use arrow_array::{Array, ArrayRef, BooleanArray, StructArray, new_null_array};
+use arrow_array::types::{Int8Type, Int16Type, Int32Type, Int64Type};
+use arrow_array::{
+    Array, ArrayRef, ArrowPrimitiveType, BooleanArray, Int32Array, Int64Array, StringViewArray,
+    StructArray, make_array, new_null_array,
+};
 use arrow_buffer::NullBuffer;
 use arrow_schema::DataType;
 use krishiv_common::error::KrishivUnsupportedFeature;
 use krishiv_kernels::datetime::resolve_zone;
 use krishiv_kernels::variant::{PathSegment, cast_values, extract, parse_path_or_raise};
+use krishiv_types::DataType as SparkType;
 use krishiv_types::variant::{VariantKind, VariantRef, VariantWriter};
 
 use super::variant::{bytes, child, corrupt, other, rebuild, to_usize};
 use crate::error::{FormatError, FormatResult};
-use crate::request::{VariantFieldKind, VariantRequest};
+use crate::request::{VariantField, VariantFieldKind, VariantRequest};
 
 /// The output of `req` for `rows` rows of a file that lacks its column:
 /// every row a `NULL` struct, as a `NULL` variant reads.
@@ -104,6 +110,10 @@ pub(crate) fn decode(group: &ArrayRef, req: &VariantRequest) -> FormatResult<Arr
             ));
         }
         let path = parse_path_or_raise(&field.path, "variant_get").map_err(other)?;
+        if let Some(column) = typed_leaf(s, &path, field)? {
+            columns.push(column);
+            continue;
+        }
         let mut owned: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let mut found = Vec::with_capacity(rows);
         for i in 0..rows {
@@ -131,6 +141,113 @@ pub(crate) fn decode(group: &ArrayRef, req: &VariantRequest) -> FormatResult<Arr
         );
     }
     finish(out_fields, columns, nulls)
+}
+
+/// Case (a): the field read straight from a shredded leaf column, or `None`
+/// when the batch needs the row-by-row walk.
+///
+/// Taken when every step is a key shredded in a struct `typed_value`,
+/// every `value` column on the way (the root's included) is `NULL` in all
+/// rows, and the leaf and the target are one of: the same Arrow type for a
+/// `string`, `int` or `bigint` target, a string leaf for `string`, or an
+/// integer leaf for an `int` or `bigint` target. A row is then `NULL` where the group, any struct on the
+/// path or the leaf is `NULL` (a missing step, as `variant_get` reads it),
+/// else the leaf's value cast. An integer that does not fit reads `NULL`
+/// for `try_variant_get`; for a strict field the batch takes the walk, so
+/// the error is the cast kernel's own (`INVALID_VARIANT_CAST`).
+fn typed_leaf(
+    s: &StructArray,
+    path: &[PathSegment],
+    field: &VariantField,
+) -> FormatResult<Option<ArrayRef>> {
+    let target = field.data_type.to_arrow();
+    if !matches!(
+        field.data_type,
+        SparkType::String | SparkType::Integer | SparkType::Long
+    ) {
+        return Ok(None);
+    }
+    let residual_free =
+        |g: &StructArray| child(g, "value").is_none_or(|v| v.null_count() == v.len());
+    if !residual_free(s) {
+        return Ok(None);
+    }
+    let mut nulls = s.nulls().cloned();
+    let mut node = child(s, "typed_value");
+    for step in path {
+        let PathSegment::Key(k) = step else {
+            return Ok(None);
+        };
+        let Some(typed) = node.and_then(|t| t.as_struct_opt()) else {
+            return Ok(None);
+        };
+        let Some(pair) = typed.column_by_name(k).and_then(|p| p.as_struct_opt()) else {
+            return Ok(None);
+        };
+        if !residual_free(pair) {
+            return Ok(None);
+        }
+        nulls = NullBuffer::union(nulls.as_ref(), typed.nulls());
+        nulls = NullBuffer::union(nulls.as_ref(), pair.nulls());
+        node = child(pair, "typed_value");
+    }
+    let Some(leaf) = node else {
+        return Ok(None);
+    };
+    let column = if leaf.data_type() == &target {
+        Arc::clone(leaf)
+    } else if target == DataType::Utf8View
+        && matches!(leaf.data_type(), DataType::Utf8 | DataType::LargeUtf8)
+    {
+        let view: StringViewArray = match leaf.data_type() {
+            DataType::Utf8 => leaf.as_string::<i32>().iter().collect(),
+            _ => leaf.as_string::<i64>().iter().collect(),
+        };
+        Arc::new(view)
+    } else if let (Some(wide), DataType::Int32 | DataType::Int64) = (as_i64(leaf), &target) {
+        if target == DataType::Int64 {
+            Arc::new(wide) as ArrayRef
+        } else {
+            let narrow: Int32Array = wide
+                .iter()
+                .map(|v| v.and_then(|v| i32::try_from(v).ok()))
+                .collect();
+            if field.fail_on_error && narrow.null_count() != wide.null_count() {
+                return Ok(None);
+            }
+            Arc::new(narrow)
+        }
+    } else {
+        return Ok(None);
+    };
+    let nulls = NullBuffer::union(nulls.as_ref(), column.nulls());
+    let data = column
+        .to_data()
+        .into_builder()
+        .nulls(nulls)
+        .build()
+        .map_err(|e| corrupt(&e.to_string()))?;
+    Ok(Some(make_array(data)))
+}
+
+/// An integer column widened to `bigint`, or `None` for another type.
+fn as_i64(a: &ArrayRef) -> Option<Int64Array> {
+    fn widen<T: ArrowPrimitiveType>(a: &ArrayRef) -> Int64Array
+    where
+        T::Native: Into<i64>,
+    {
+        a.as_primitive::<T>()
+            .iter()
+            .map(|v| v.map(Into::into))
+            .collect()
+    }
+    Some(match a.data_type() {
+        DataType::Int8 => widen::<Int8Type>(a),
+        DataType::Int16 => widen::<Int16Type>(a),
+        DataType::Int32 => widen::<Int32Type>(a),
+        DataType::Int64 => a.as_primitive::<Int64Type>().clone(),
+        _ => return None,
+    })
 }
 
 fn finish(

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use arrow_array::cast::AsArray as _;
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Int64Array, ListArray, StringArray, StructArray,
 };
@@ -16,7 +17,7 @@ use krishiv_types::variant::{VariantBuilder, VariantRef};
 use proptest::prelude::*;
 use serde_json::{Map, Value as Json};
 
-use super::{absent, decode};
+use super::{absent, decode, typed_leaf};
 use crate::ColumnPath;
 use crate::error::FormatError;
 use crate::request::{VariantField, VariantFieldKind, VariantRequest};
@@ -457,6 +458,110 @@ fn a_deferred_cast_error_is_not_supported_yet() {
     ));
 }
 
+/// `typed_leaf` of `f` over `rows` shredded by `shape` (`None`: the walk).
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "test helper: `None` is the walk, any error a test failure"
+)]
+fn leaf(rows: &[Option<Json>], shape: &Shape, f: &VariantField) -> Option<ArrayRef> {
+    let g = group(rows, shape);
+    let path = parse_path(&f.path).unwrap();
+    typed_leaf(g.as_struct(), &path, f).unwrap()
+}
+
+#[test]
+fn a_fully_shredded_path_reads_the_leaf_column() {
+    let shape = obj(&[("a", Shape::Int), ("b", obj(&[("c", Shape::Str)]))]);
+    let data = rows(&[
+        r#"{"a":1,"b":{"c":"x"}}"#,
+        r#"{"a":3000000000}"#,
+        "NULL",
+        r#"{"b":{}}"#,
+        "{}",
+    ]);
+    let fast = [
+        field("$.a", SparkType::Long, true),
+        field("$.a", SparkType::Integer, false),
+        field("$.b.c", SparkType::String, true),
+    ];
+    for f in &fast {
+        let got = leaf(&data, &shape, f).unwrap_or_else(|| panic!("walk for {}", f.path));
+        assert_eq!(
+            got.as_ref(),
+            expected(&data, f).unwrap().as_ref(),
+            "{}",
+            f.path
+        );
+    }
+    check(&data, &shape, &request(fast.to_vec()));
+    // A strict narrowing that overflows, a target the leaf does not give,
+    // and a path off the shredded keys take the walk.
+    let walk = [
+        field("$.a", SparkType::Integer, true),
+        field("$.a", SparkType::String, true),
+        field("$.a", SparkType::Variant, true),
+        field("$.b", SparkType::String, false),
+        field("$.d", SparkType::Long, false),
+        field("$.b.c[0]", SparkType::String, false),
+    ];
+    for f in &walk {
+        assert!(
+            leaf(&data, &shape, f).is_none(),
+            "{} {:?}",
+            f.path,
+            f.data_type
+        );
+        check(&data, &shape, &request(vec![f.clone()]));
+    }
+}
+
+#[test]
+fn a_residual_on_the_path_takes_the_walk() {
+    let shape = obj(&[("a", Shape::Int)]);
+    // Row 1's `a` is a string: it is in `a`'s residual; row 2 is not an
+    // object: it is in the root residual.
+    for data in [
+        rows(&[r#"{"a":1}"#, r#"{"a":"one"}"#]),
+        rows(&[r#"{"a":1}"#, "7"]),
+    ] {
+        let f = field("$.a", SparkType::Long, false);
+        assert!(leaf(&data, &shape, &f).is_none());
+        check(&data, &shape, &request(vec![f]));
+    }
+}
+
+/// A value that the layout `shape` shreds whole (no residual anywhere).
+fn conforming(shape: &Shape) -> BoxedStrategy<Json> {
+    match shape {
+        Shape::Int => prop_oneof![
+            (-5i64..5).prop_map(Json::from),
+            Just(Json::from(3_000_000_000i64))
+        ]
+        .boxed(),
+        Shape::Str => "[a-c]{0,2}".prop_map(Json::from).boxed(),
+        Shape::Obj(fields) => {
+            let parts: Vec<_> = fields
+                .iter()
+                .map(|(k, s)| (Just(k.clone()), prop::option::of(conforming(s))))
+                .collect();
+            parts
+                .prop_map(|kv| {
+                    Json::Object(kv.into_iter().filter_map(|(k, v)| Some((k, v?))).collect())
+                })
+                .boxed()
+        }
+        Shape::Arr(_) | Shape::Unshredded => Just(Json::Null).boxed(),
+    }
+}
+
+fn shredded_shape() -> impl Strategy<Value = Shape> {
+    let leaf = prop_oneof![Just(Shape::Int), Just(Shape::Str)];
+    leaf.prop_recursive(2, 6, 2, |inner| {
+        prop::collection::btree_map("[a-c]", inner, 1..3)
+            .prop_map(|m| Shape::Obj(m.into_iter().collect()))
+    })
+}
+
 fn json() -> impl Strategy<Value = Json> {
     let leaf = prop_oneof![
         Just(Json::Null),
@@ -513,6 +618,25 @@ proptest! {
         shape in shape(),
         fields in prop::collection::vec(request_field(), 1..4),
     ) {
+        check(&data, &shape, &request(fields));
+    }
+
+    /// Over values the layout shreds whole, the typed-leaf read (when
+    /// taken) equals `variant_get`, and so does the whole decode.
+    #[test]
+    fn typed_leaf_equals_variant_get(
+        (shape, data) in shredded_shape().prop_flat_map(|s| {
+            let rows = prop::collection::vec(prop::option::weighted(0.9, conforming(&s)), 0..6);
+            (Just(s), rows)
+        }),
+        fields in prop::collection::vec(request_field(), 1..4),
+    ) {
+        for f in &fields {
+            if let Some(got) = leaf(&data, &shape, f) {
+                let want = expected(&data, f).unwrap();
+                prop_assert_eq!(got.as_ref(), want.as_ref());
+            }
+        }
         check(&data, &shape, &request(fields));
     }
 }
