@@ -773,6 +773,78 @@ mod scan {
         assert_eq!(v.null_count(), 3);
     }
 
+    /// A request on `s.v` (a variant inside a struct) replaces only that
+    /// field: `s.x` is read as written and `s.v` equals [`decode`].
+    #[test]
+    fn a_request_inside_a_struct_replaces_that_field() {
+        let env = Env::new();
+        let shape = obj(&[("a", Shape::Int)]);
+        let data = rows(&[r#"{"a": 1}"#, "NULL", r#"{"a": "s", "b": 2}"#]);
+        let v = group(&data, &shape);
+        let x: ArrayRef = Arc::new(Int32Array::from(vec![10, 11, 12]));
+        let s_fields = Fields::from(vec![
+            Field::new("x", DataType::Int32, false),
+            Field::new("v", v.data_type().clone(), true),
+        ]);
+        let s: ArrayRef = Arc::new(arrow_array::StructArray::new(
+            s_fields.clone(),
+            vec![Arc::clone(&x), Arc::clone(&v)],
+            None,
+        ));
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "s",
+            DataType::Struct(s_fields),
+            false,
+        )]));
+        let batch = RecordBatch::try_new(schema, vec![s]).unwrap();
+        let spark = r#"{"type":"struct","fields":[{"name":"s","type":{"type":"struct","fields":[{"name":"x","type":"integer","nullable":false,"metadata":{}},{"name":"v","type":"variant","nullable":true,"metadata":{}}]},"nullable":false,"metadata":{}}]}"#;
+        let props = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(2))
+            .set_key_value_metadata(Some(vec![KeyValue::new(
+                ROW_METADATA_KEY.to_owned(),
+                spark.to_owned(),
+            )]))
+            .build();
+        let f = env.put("nested.parquet", write(&[batch], props));
+        let o = env.options(&[]);
+        let meta = env
+            .rt
+            .block_on(env.io.read_metadata(
+                &crate::parquet::ParquetFormat,
+                &f,
+                crate::MetadataNeeds::default(),
+                &o,
+            ))
+            .unwrap();
+        let req = VariantRequest {
+            column: ColumnPath::nested(["s", "v"]),
+            fields: vec![
+                field("$.a", SparkType::Long, false),
+                field("$.b", SparkType::Integer, true),
+            ],
+        };
+        let mut sr = ScanRequest::all(meta.schema());
+        sr.variant_requests = vec![req.clone()];
+        let batches = env.scan(&f, &sr, &o).unwrap();
+        let mut xs = Vec::new();
+        let mut vs = Vec::new();
+        for b in &batches {
+            let s = b.column(0).as_struct();
+            assert_eq!(
+                s.column_by_name("v").unwrap().data_type(),
+                &req.output_type()
+            );
+            xs.push(Arc::clone(s.column_by_name("x").unwrap()));
+            vs.push(Arc::clone(s.column_by_name("v").unwrap()));
+        }
+        let cat = |parts: &[ArrayRef]| {
+            let parts: Vec<&dyn Array> = parts.iter().map(AsRef::as_ref).collect();
+            arrow_select::concat::concat(&parts).unwrap()
+        };
+        assert_eq!(cat(&xs).as_ref(), x.as_ref());
+        assert_eq!(cat(&vs).as_ref(), decode(&v, &req).unwrap().as_ref());
+    }
+
     /// The leaves read: `metadata`, the path's `value`s unless all NULL,
     /// the end node whole; never the unrequested `b`.
     #[test]
