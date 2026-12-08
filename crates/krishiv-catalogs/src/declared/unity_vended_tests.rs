@@ -254,7 +254,9 @@ fn table(
             caller: RestCaller::server(),
             table_id: table_id.map(str::to_owned),
             op,
-            managed: true,
+            managed: false,
+            schema: "default".to_owned(),
+            name: "marksheet".to_owned(),
             catalog: "uc".to_owned(),
             relation: "`uc`.`default`.`marksheet`".to_owned(),
             location: LOCATION.to_owned(),
@@ -320,6 +322,30 @@ fn a_read_answer_is_cached_refreshed_by_the_clock_and_never_serves_a_write() {
     cache.clock().advance(Duration::from_secs(3600 - 200));
     current(&read).unwrap();
     assert_eq!(operations(&server), ["READ", "READ_WRITE", "READ"]);
+}
+
+/// Review 7ab36697b F1: a live entry for an earlier table of the name, received after this refresh's answer (a
+/// credential call of that table that answered late), is kept by `publish` but never returned to this table: the
+/// fresh answer serves it.
+#[test]
+fn a_refresh_never_returns_a_later_answer_for_an_earlier_table() {
+    let cache = cache();
+    let server = uc_server(cache.now(), Duration::from_secs(3600));
+    let client = client(&server);
+    let read = table(&cache, &client, VendedOp::Read, Some("id-1"));
+    let earlier = "s3://bucket/warehouse/marksheet-before";
+    let stale = map(earlier, answer_of(aws(), Some(earlier), Some(EXPIRY_MS)))
+        .unwrap()
+        .received_last();
+    cache.put(
+        read.key.clone(),
+        Arc::new(stale),
+        Duration::from_secs(900),
+        100,
+    );
+    let c = current(&read).expect("the fresh answer serves the read");
+    assert!(c.expires_at().is_some(), "{c:?}");
+    assert_eq!(operations(&server), ["READ"]);
 }
 
 #[test]
@@ -412,6 +438,8 @@ fn an_azure_sas_is_keyed_by_the_host_of_its_url() {
         table_id: Some("id-1".to_owned()),
         op: VendedOp::Read,
         managed: false,
+        schema: "default".to_owned(),
+        name: "marksheet".to_owned(),
         catalog: "uc".to_owned(),
         relation: "`uc`.`default`.`marksheet`".to_owned(),
         location: BLOB.to_owned(),

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The four read calls of the open-source Unity Catalog REST API (v0.7.0), under `/api/2.1/unity-catalog`:
 //! `catalogs`, `schemas?catalog_name=`, `tables?catalog_name=&schema_name=` (paged by `next_page_token`) and
-//! `tables/{full_name}`, and `POST temporary-table-credentials` ([`super::credentials`], UC-3).
+//! `tables/{full_name}`, and `POST temporary-table-credentials` or, for a managed table, the Delta REST API's
+//! table `credentials` ([`super::credentials`], UC-3).
 //!
 //! One deadline covers a call, a paged listing included. A response is read within `max_response_bytes`, its nesting
 //! depth is pre-scanned before it is parsed, and a listing is bounded in pages and entries; a page token that repeats
@@ -14,7 +15,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
-use krishiv_common::error::{KrishivError, UnsupportedFeatureTableOperation};
+use krishiv_common::error::KrishivError;
 use krishiv_common::secret::wipe_bytes;
 use serde_json::Value;
 use url::Url;
@@ -94,6 +95,9 @@ impl UnityClient {
         let name = name.into();
         config.validate()?;
         let mut auth = config.auth.clone();
+        // The server's own control-plane exchange speaks Unity Catalog's form; a declared `tokenEndpoint` (an IdP)
+        // keeps RFC 8693's (review 58e797d8d F3).
+        let own_exchange = config.own_exchange();
         if let RestAuth::Delegated {
             forward: false,
             token_endpoint: endpoint @ None,
@@ -110,7 +114,9 @@ impl UnityClient {
             config.limits.max_depth,
         )?;
         tokens.set_actor_timeout(config.limits.request_timeout);
-        tokens.set_exchange_form(crate::auth::delegated::ExchangeForm::UnityControl);
+        if own_exchange {
+            tokens.set_exchange_form(crate::auth::delegated::ExchangeForm::UnityControl);
+        }
         let transport = Transport::start(
             "krishiv-unity",
             &config.connector(),
@@ -415,22 +421,18 @@ impl UnityClient {
     }
 
     /// A temporary credential for the table `table_id` (its [`UcTable::table_id`]) and `op`, as `caller` (UC-3,
-    /// design `0.4-unity.md` §4.1). `relation` names the table in an error. The answer is not checked against the
-    /// table's location here: that is the caller's (`url` outside the table is refused there).
+    /// design `0.4-unity.md` §4.1): `POST temporary-table-credentials`, the route of an `EXTERNAL` table. `relation`
+    /// names the table in an error. The answer is not checked against the table's location here: that is the
+    /// caller's (`url` outside the table is refused there).
     ///
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE` (an unusable `table_id` included, before any request),
-    /// `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`. For a `managed` table only, a 400
-    /// `INVALID_ARGUMENT` (a server with `server.managed-table.use-delta-api-only`, which vends a managed table's
-    /// credentials only through the Delta REST API, design `0.4-unity.md` §0.4, §4.3) is
-    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` naming the table; for any other table it is the failure with its status
-    /// and code, as every other status.
+    /// `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
     pub fn temporary_table_credentials_as(
         &self,
         caller: &RestCaller,
         table_id: &str,
         op: UcOperation,
-        managed: bool,
         relation: &str,
     ) -> Result<UcTemporaryCredentials, KrishivError> {
         let run = || -> Result<UcTemporaryCredentials, UnityError> {
@@ -447,20 +449,49 @@ impl UnityClient {
             let deadline = Instant::now() + self.config.limits.request_timeout;
             credentials::parse(self.send_json(caller, &request, deadline)?)
         };
-        run().map_err(|e| match e {
-            UnityError::Status {
-                status: 400,
-                code: Some(code),
-                ..
-            } if managed && code == "INVALID_ARGUMENT" => UnsupportedFeatureTableOperation {
-                table_name: relation.to_owned(),
-                operation: "reading with temporary table credentials from a server that serves managed tables \
-                            only through the Delta REST API"
-                    .to_owned(),
+        run().map_err(|e| self.fail(e, relation))
+    }
+
+    /// A temporary credential for `schema.table` of the UC catalog and `op`, as `caller`, from the Delta REST API
+    /// (`GET delta/v1/catalogs/{catalog}/schemas/{schema}/tables/{table}/credentials?operation=..`, v0.7.0
+    /// `delta.yaml`; design `0.4-unity.md` §0.4, §4.3): the route of a `MANAGED` table, the one a server with
+    /// `server.managed-table.use-delta-api-only` keeps (its `temporary-table-credentials` refuses them), and the one
+    /// Spark's Unity Catalog connector takes. Every v0.7.0 server serves it. As
+    /// [`Self::temporary_table_credentials_as`] otherwise.
+    ///
+    /// # Errors
+    /// `KRISHIV_CATALOG_FAILURE` (a name that would reshape the URL included, before any request),
+    /// `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
+    pub fn delta_table_credentials_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        table: &str,
+        op: UcOperation,
+        relation: &str,
+    ) -> Result<UcTemporaryCredentials, KrishivError> {
+        let run = || -> Result<UcTemporaryCredentials, UnityError> {
+            if !is_name(schema) || !is_name(table) {
+                return Err(protocol("a table name that cannot be sent"));
             }
-            .into(),
-            e => self.fail(e, relation),
-        })
+            let url = self.url(
+                &[
+                    "delta",
+                    "v1",
+                    "catalogs",
+                    &self.config.catalog,
+                    "schemas",
+                    schema,
+                    "tables",
+                    table,
+                    "credentials",
+                ],
+                &[("operation", op.as_str())],
+            )?;
+            let deadline = Instant::now() + self.config.limits.request_timeout;
+            credentials::parse_delta(self.get_json(caller, &url, deadline)?, op)
+        };
+        run().map_err(|e| self.fail(e, relation))
     }
 
     fn fail(&self, e: UnityError, relation: &str) -> KrishivError {

@@ -145,6 +145,13 @@ impl VendedAnswer {
         }
     }
 
+    /// This answer as received after every other one (tests of a held answer that won a race).
+    #[cfg(all(test, feature = "unity-session"))]
+    pub(crate) fn received_last(mut self) -> Self {
+        self.received = u64::MAX;
+        self
+    }
+
     /// The storage credentials it holds (tests of the catalogs that build answers).
     #[cfg(all(test, feature = "unity-session"))]
     pub(crate) fn credentials(&self) -> &[StorageCredential] {
@@ -600,13 +607,20 @@ impl VendedTable {
             )
             .await?,
         );
-        Ok(self.cache.publish(
+        let kept = self.cache.publish(
             self.key.clone(),
-            fresh,
+            Arc::clone(&fresh),
             self.default_ttl,
             self.max_entries,
             drops,
-        ))
+        );
+        // The held entry `publish` may keep (fetched later) can be an answer for an earlier table of this name: it
+        // never serves this one, the fresh answer does (review 7ab36697b F1).
+        Ok(if self.refetch.serves(&kept) {
+            kept
+        } else {
+            fresh
+        })
     }
 
     /// "No vended credential" for this table.

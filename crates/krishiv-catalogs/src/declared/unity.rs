@@ -174,6 +174,8 @@ impl UnityDeclared {
                         .table_type
                         .as_deref()
                         .is_some_and(|t| t.eq_ignore_ascii_case("MANAGED")),
+                    schema: schema.to_owned(),
+                    name: table.meta.ident.name.clone(),
                     catalog: self.name.clone(),
                     relation: relation.to_owned(),
                     location: table.location.clone(),
@@ -239,6 +241,9 @@ impl CallerCatalog for UnityDeclared {
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
         Box::pin(async move {
             self.invalidate(caller, id);
+            // The trait carries no name form, so the reload folds the name: on a case-sensitive session the answer
+            // says whether the folded name exists, not the name as written. The cache is right either way, since
+            // `invalidate` dropped both spellings (review 7ab36697b nit).
             let form = NameForm {
                 case_sensitive: false,
                 qualified: true,

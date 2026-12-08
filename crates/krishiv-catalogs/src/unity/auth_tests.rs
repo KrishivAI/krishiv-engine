@@ -37,6 +37,7 @@ fn uc_refuses(f: &[(String, String)]) -> bool {
             Some(ACCESS | "urn:ietf:params:oauth:token-type:id_token")
         )
         || field(f, "actor_token_type").is_some()
+        || field(f, "actor_token").is_some()
         || f.iter().any(|(k, _)| !KNOWN.contains(&k.as_str()))
 }
 
@@ -343,15 +344,58 @@ fn a_delegated_exchange_with_an_actor_is_refused_at_declaration() {
     let e = c.validate().unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivInvalidConfigValue);
     assert!(e.to_string().contains("actorToken"), "{e}");
+    // The fake `AuthService` refuses an actor token on its own too (with or without its type).
+    let actor_only = [
+        ("grant_type".to_owned(), EXCHANGE.to_owned()),
+        ("subject_token".to_owned(), "s".to_owned()),
+        ("subject_token_type".to_owned(), ACCESS.to_owned()),
+        ("requested_token_type".to_owned(), ACCESS.to_owned()),
+        ("actor_token".to_owned(), "a".to_owned()),
+    ];
+    assert!(uc_refuses(&actor_only));
+    assert!(!uc_refuses(&actor_only[..4]));
 }
 
+/// Review 58e797d8d F3: a declared `tokenEndpoint` is an RFC 8693 endpoint (an IdP), not Unity Catalog's
+/// `AuthService`: it gets RFC 8693's form (a `jwt` subject, the `audience`, no `requested_token_type`).
 #[test]
-fn a_delegated_exchange_takes_a_declared_endpoint() {
+fn a_delegated_exchange_takes_a_declared_endpoint_in_rfc8693_form() {
     let (server, _) = uc_and_idp(0);
     let c = client(&server, delegated(Some(idp(&server))));
     c.list_schemas_as(&user(Some("alice-id"))).unwrap();
+    assert_eq!(bearers(&server), ["Bearer x0"]);
     let forms = token_forms(&server);
-    assert_eq!(forms[0].0, "/idp/token");
+    let (at, f) = &forms[0];
+    assert_eq!(at, "/idp/token");
+    assert_eq!(field(f, "grant_type"), Some(EXCHANGE));
+    assert_eq!(field(f, "subject_token"), Some("alice-id"));
+    assert_eq!(
+        field(f, "subject_token_type"),
+        Some("urn:ietf:params:oauth:token-type:jwt")
+    );
+    assert_eq!(field(f, "audience"), Some("uc"));
+    assert_eq!(field(f, "requested_token_type"), None);
+}
+
+/// Review 58e797d8d F3: only the server's own exchange refuses an actor; a declared endpoint may take one, and it
+/// is sent there (never to the catalog).
+#[test]
+fn an_actor_is_taken_with_a_declared_endpoint() {
+    let (server, _) = uc_and_idp(0);
+    let mut auth = delegated(Some(idp(&server)));
+    if let RestAuth::Delegated { actor, .. } = &mut auth {
+        *actor = Some(("krishiv".into(), SecretString::new("s")));
+    }
+    let c = client(&server, auth);
+    c.list_schemas_as(&user(Some("alice-id"))).unwrap();
+    assert_eq!(bearers(&server), ["Bearer x1"]);
+    let forms = token_forms(&server);
+    let exchange = forms
+        .iter()
+        .find(|(_, f)| field(f, "grant_type") == Some(EXCHANGE))
+        .unwrap();
+    assert_eq!(exchange.0, "/idp/token");
+    assert_eq!(field(&exchange.1, "actor_token"), Some("cc0"));
 }
 
 #[test]
@@ -398,7 +442,18 @@ fn secrets_are_never_shown() {
     let (server, _) = uc_and_idp(0);
     let c = client(&server, client_credentials(&server, "hunter2", None));
     c.list_schemas().unwrap();
-    let shown = format!("{c:?}");
+    // Pointer addresses in the transport's `Debug` are hex and may hold `cc0` by chance: drop them first.
+    let shown: String = format!("{c:?}")
+        .split("0x")
+        .enumerate()
+        .map(|(i, part)| {
+            if i == 0 {
+                part
+            } else {
+                part.trim_start_matches(|ch: char| ch.is_ascii_hexdigit())
+            }
+        })
+        .collect();
     assert!(
         !shown.contains("hunter2") && !shown.contains("cc0"),
         "{shown}"

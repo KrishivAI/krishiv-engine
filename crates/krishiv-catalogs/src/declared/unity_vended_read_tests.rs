@@ -30,6 +30,8 @@ use crate::s3_test_server::{S3Server, serve_s3};
 const VENDED: &str = "AKIAVENDEDKEY";
 const LOCATION: &str = "s3://bucket/uc/t";
 const CREDENTIALS: &str = "/api/2.1/unity-catalog/temporary-table-credentials";
+const DELTA_CREDENTIALS: &str =
+    "/api/2.1/unity-catalog/delta/v1/catalogs/lake/schemas/db/tables/t/credentials";
 const TABLE: &str = "/api/2.1/unity-catalog/tables/lake.db.t";
 const QUERY: &str = "SELECT id FROM lake.db.t";
 
@@ -73,14 +75,15 @@ pub(super) fn write_s3_table_at(s3: &S3Server, delta: bool, under: &str) {
 enum Vend {
     /// An S3 key for the table location, with no `expiration_time` (UC's static per-bucket path).
     NoExpiry,
-    /// 400 `INVALID_ARGUMENT`, as a server with `server.managed-table.use-delta-api-only` answers a managed table.
-    DeltaApiOnly,
+    /// A `MANAGED` table on a server with `server.managed-table.use-delta-api-only`: `temporary-table-credentials`
+    /// answers 400 `INVALID_ARGUMENT`, the Delta REST API's table `credentials` answers an S3 key for the location.
+    ManagedDeltaApiOnly,
     /// No credential at all (UC's `file:` answer).
     Nothing,
 }
 
-/// A UC server whose `lake.db.t` is a Parquet table at `location`, with `table_id` when given; `calls` counts the
-/// credential calls.
+/// A UC server whose `lake.db.t` is an `EXTERNAL` table at `location` (`MANAGED` for [`Vend::ManagedDeltaApiOnly`]),
+/// with `table_id` when given; `calls` counts the credential calls that answer a credential.
 fn uc_server_as(
     format: &str,
     location: &str,
@@ -88,8 +91,13 @@ fn uc_server_as(
     vend: Vend,
 ) -> (Server, Arc<AtomicUsize>) {
     let id = table_id.map_or(String::new(), |id| format!(r#", "table_id": "{id}""#));
+    let kind = if matches!(vend, Vend::ManagedDeltaApiOnly) {
+        "MANAGED"
+    } else {
+        "EXTERNAL"
+    };
     let table = format!(
-        r#"{{"name": "t", "catalog_name": "lake", "schema_name": "db", "table_type": "MANAGED",
+        r#"{{"name": "t", "catalog_name": "lake", "schema_name": "db", "table_type": "{kind}",
             "data_source_format": "{format}", "storage_location": "{location}"{id},
             "columns": [{{"name": "id", "type_text": "bigint", "position": 0, "nullable": true}},
                         {{"name": "name", "type_text": "string", "position": 1, "nullable": true}}]}}"#
@@ -99,8 +107,21 @@ fn uc_server_as(
     let location = location.to_owned();
     let server = serve(move |r| match path(r) {
         TABLE => Reply::Json(200, table.clone()),
-        CREDENTIALS => {
+        DELTA_CREDENTIALS if matches!(vend, Vend::ManagedDeltaApiOnly) => {
             counted.fetch_add(1, Ordering::SeqCst);
+            Reply::Json(
+                200,
+                format!(
+                    r#"{{"storage-credentials": [{{"prefix": "{location}", "operation": "READ",
+                        "config": {{"s3.access-key-id": "{VENDED}", "s3.secret-access-key": "vended-secret",
+                        "s3.session-token": "vended-session"}}, "expiration-time-ms": null}}]}}"#
+                ),
+            )
+        }
+        CREDENTIALS => {
+            if !matches!(vend, Vend::ManagedDeltaApiOnly) {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
             match vend {
                 Vend::NoExpiry => Reply::Json(
                     200,
@@ -109,7 +130,7 @@ fn uc_server_as(
                             "session_token": "vended-session"}}, "url": "{location}"}}"#
                     ),
                 ),
-                Vend::DeltaApiOnly => Reply::Json(
+                Vend::ManagedDeltaApiOnly => Reply::Json(
                     400,
                     r#"{"error_code": "INVALID_ARGUMENT", "message": "use the Delta REST API"}"#
                         .into(),
@@ -255,21 +276,36 @@ fn an_answer_without_expiry_is_refetched_after_the_default_ttl() {
     assert_eq!(calls.load(Ordering::SeqCst), 2, "fetched again past it");
 }
 
-/// §0.4, §4.3: a delta-api-only server's 400 `INVALID_ARGUMENT` names the table and the reason, not a generic
-/// catalog failure.
+/// §0.4, §4.3 (review 58e797d8d F2): a `MANAGED` table's credential comes from the Delta REST API's table
+/// `credentials` (a `GET` by name with the operation), so a server that refuses managed tables on
+/// `temporary-table-credentials` serves the read, signed with the vended key only; the legacy call is never made.
 #[test]
-fn a_delta_api_only_refusal_is_named() {
-    let (server, _calls) = uc_server(LOCATION, Some("id-1"), Vend::DeltaApiOnly);
-    let (s, _clock) = session(&server, None);
-    let e = run(&s, QUERY).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::UnsupportedFeatureTableOperation,
-        "{e}"
+fn a_managed_table_reads_with_the_delta_api_credential() {
+    let s3 = serve_s3();
+    write_s3_table(&s3, false);
+    let (server, calls) = uc_server(LOCATION, None, Vend::ManagedDeltaApiOnly);
+    let (s, _clock) = session(&server, Some(&s3));
+    s3.clear_seen();
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let signed: BTreeSet<Option<String>> = BTreeSet::from([Some(VENDED.to_owned())]);
+    assert_eq!(s3.key_ids(), signed);
+    let seen = server.seen();
+    assert!(
+        seen.iter().all(|r| path(r) != CREDENTIALS),
+        "no legacy call"
     );
-    let text = e.to_string();
-    assert!(text.contains("`lake`.`db`.`t`"), "{text}");
-    assert!(text.contains("Delta REST API"), "{text}");
+    let delta: Vec<_> = seen
+        .iter()
+        .filter(|r| path(r) == DELTA_CREDENTIALS)
+        .collect();
+    assert_eq!(delta.len(), 1);
+    assert_eq!(delta[0].method, "GET");
+    assert!(
+        delta[0].target.ends_with("?operation=READ"),
+        "{}",
+        delta[0].target
+    );
 }
 
 /// §4.2: a table without a `table_id` has no vended credential: refused, no credential call; nothing ambient.
