@@ -78,6 +78,27 @@ fn multi_line_messages_join_with_newline() {
 }
 
 #[test]
+fn extra_parameters_are_passed_but_not_rendered() {
+    let e = KrishivError::from(CastOverflow {
+        value: "128".to_owned(),
+        source_type: "\"INT\"".to_owned(),
+        target_type: "\"TINYINT\"".to_owned(),
+    });
+    let ansi = e
+        .message_parameters()
+        .iter()
+        .find(|(k, _)| *k == "ansiConfig")
+        .map(|(_, v)| v.as_str());
+    assert_eq!(ansi, Some("\"spark.sql.ansi.enabled\""));
+    assert!(!e.message().contains("spark.sql.ansi.enabled"));
+    // A class without extra parameters passes only its template's.
+    let e = KrishivError::from(DivideByZero {
+        config: "\"spark.sql.ansi.enabled\"".to_owned(),
+    });
+    assert_eq!(e.message_parameters().len(), 1);
+}
+
+#[test]
 fn message_parameters_use_spark_names_in_template_order() {
     let e = KrishivError::from(CastInvalidInput {
         expression: "'abc'".to_owned(),
@@ -85,7 +106,11 @@ fn message_parameters_use_spark_names_in_template_order() {
         target_type: "\"INT\"".to_owned(),
     });
     let names: Vec<&str> = e.message_parameters().iter().map(|(k, _)| *k).collect();
-    assert_eq!(names, ["expression", "sourceType", "targetType"]);
+    // Spark passes `ansiConfig` too (QueryExecutionErrors), after the template's parameters.
+    assert_eq!(
+        names,
+        ["expression", "sourceType", "targetType", "ansiConfig"]
+    );
     assert_eq!(
         ErrorClass::CastInvalidInput.parameters(),
         ["expression", "sourceType", "targetType"]

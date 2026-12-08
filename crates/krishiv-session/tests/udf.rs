@@ -2210,8 +2210,10 @@ fn builtin_qualifiers_are_spark_4_2_forms() {
             );
         }
         for (sql, name) in [
-            ("SELECT system.builtin.abs(-1)", "`system`.`builtin`.`abs`"),
-            ("SELECT SYSTEM.BUILTIN.abs(-1)", "`SYSTEM`.`BUILTIN`.`abs`"),
+            // Before 4.2 the parameter is the namespace alone (Spark 3.5.7, 4.0.0, 4.1.0 runs:
+            // "but got `system`.`builtin`.").
+            ("SELECT system.builtin.abs(-1)", "`system`.`builtin`"),
+            ("SELECT SYSTEM.BUILTIN.abs(-1)", "`SYSTEM`.`BUILTIN`"),
         ] {
             assert_eq!(
                 outcome_on(profile, sql),

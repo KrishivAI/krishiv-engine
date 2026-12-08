@@ -30,9 +30,9 @@
   "test_connect_plan.py"
  ],
  "not_run": 60,
- "pass_rate": 25.54,
- "pass_rate_without_client_only": 25.69,
- "passed": 389,
+ "pass_rate": 25.61,
+ "pass_rate_without_client_only": 25.76,
+ "passed": 390,
  "passed_ids": [
   "arrow/test_parity_arrow_python_udf.py::ArrowPythonUDFParityTests::test_err_return_type",
   "arrow/test_parity_arrow_python_udf.py::ArrowPythonUDFParityTests::test_err_udf_init",
@@ -209,6 +209,7 @@
   "test_parity_functions.py::FunctionsParityTests::test_dayofweek",
   "test_parity_functions.py::FunctionsParityTests::test_empty_ndarray",
   "test_parity_functions.py::FunctionsParityTests::test_expr",
+  "test_parity_functions.py::FunctionsParityTests::test_first_last_ignorenulls",
   "test_parity_functions.py::FunctionsParityTests::test_from_csv",
   "test_parity_functions.py::FunctionsParityTests::test_from_xml",
   "test_parity_functions.py::FunctionsParityTests::test_functions_broadcast",

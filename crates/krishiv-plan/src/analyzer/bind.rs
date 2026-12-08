@@ -898,7 +898,9 @@ pub(crate) fn names_builtin(qualifier: &[String]) -> bool {
 /// 3.5.7, 4.1.0, 4.2.0 and 4.3.0 runs): `builtin.f` is an unresolved routine;
 /// `system.builtin.f` falls to the current catalog (`system` names no function
 /// catalog there) as a two-part namespace, so in the session catalog it is
-/// `REQUIRES_SINGLE_PART_NAMESPACE`.
+/// `REQUIRES_SINGLE_PART_NAMESPACE`. Before 4.2 Spark's parameter is the
+/// namespace alone (`system`.`builtin`, Spark 3.5.7, 4.0.0 and 4.1.0 runs); from
+/// 4.2 it is the whole identifier, the function included (Spark 4.2.0 run).
 pub(super) fn builtin_miss(
     ctx: &AnalysisContext,
     parts: &[String],
@@ -909,10 +911,15 @@ pub(super) fn builtin_miss(
         && let Some(catalog) = ctx.catalogs.catalog(ctx.catalogs.current_catalog())
         && catalog.single_part_namespace()
     {
+        let named = if ctx.profile < SparkProfile::V4_2 {
+            &parts[..2]
+        } else {
+            parts
+        };
         return AnalysisError::new(
             RequiresSinglePartNamespace {
                 session_catalog: catalog.name().to_owned(),
-                identifier: quoted(parts),
+                identifier: quoted(named),
             },
             origin,
         );

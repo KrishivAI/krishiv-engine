@@ -484,6 +484,33 @@ fn nondeterministic_queries_are_deterministic_per_partition() {
     assert_eq!(value("SELECT input_file_name()"), [""]);
     assert_eq!(value("SELECT input_file_block_start()"), ["-1"]);
     assert_eq!(value("SELECT input_file_block_length()"), ["-1"]);
+    // `equal_null` compares arrays and structs (CR-11; Spark 4.2.0: true, true, false, true).
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT equal_null(array(1), array(1)), equal_null(struct(1, 'a'), struct(1, 'a')), \
+                    equal_null(array(1), NULL), \
+                    equal_null(array(cast(null AS INT)), array(cast(null AS INT)))"
+        )
+        .1,
+        [["true", "true", "false", "true"]
+            .map(str::to_owned)
+            .to_vec()]
+    );
+    // `range` keeps its empty slices (CR-9; Spark 4.2.0: (0, 1, 8589934592),
+    // (1, 3, 25769803776)).
+    let got = rows(
+        &s,
+        "SELECT id, spark_partition_id(), monotonically_increasing_id() \
+         FROM range(0, 2, 1, 4) ORDER BY id",
+    )
+    .1;
+    assert_eq!(
+        got,
+        [["0", "1", "8589934592"], ["1", "3", "25769803776"]]
+            .map(|r| r.map(str::to_owned).to_vec())
+            .to_vec()
+    );
     // UNION ALL numbers its children's partitions one after another, as
     // Spark's `UnionRDD` does (Spark 4.2.0, local[1]: 0, 1, 2 and
     // 0, 8589934592).

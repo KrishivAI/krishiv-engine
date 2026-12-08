@@ -79,7 +79,7 @@ mod regr;
 pub(in crate::analyzer) use pretty::outer_names;
 mod semantic;
 mod shortcircuit;
-mod star;
+pub(in crate::analyzer) mod star;
 mod time;
 
 use calls::*;
@@ -131,6 +131,23 @@ pub(super) struct Cx<'s> {
     pub(super) env: &'s Arc<Env>,
     /// The operator, as Spark names it in errors.
     pub(super) op: &'static str,
+    /// What a star inside an expression of this clause does.
+    pub(super) stars: StarUse,
+}
+
+/// What a star inside an expression does, by clause (Spark's `ResolveReferences`, 4.2.0): only a select
+/// list, a `WHERE` and the expressions it rewrites itself run `expandStarExpression`; elsewhere the star
+/// stays, and `CheckAnalysis` names the operator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StarUse {
+    /// Expanded (`WHERE`, and every clause not listed below).
+    Expand,
+    /// Expanded in a select-list item, whose alias (`unresolvedalias`, `alias`) is the top node.
+    SelectItem,
+    /// Not expanded (`ORDER BY`, `GROUP BY` keys, `JOIN ... ON`, `HAVING`, `QUALIFY`): a star is
+    /// `INVALID_USAGE_OF_STAR_OR_REGEX` naming this operator, at the star. Only `count(*)` counts rows:
+    /// Spark's parser makes it `count(1)`.
+    Operator(&'static str),
 }
 
 /// Where an operator's expressions may hold window expressions, and the
@@ -423,6 +440,19 @@ impl Resolver<'_> {
     ) -> Result<Bound, AnalysisError> {
         if self.secret_scope {
             self.secret.insert(addr(&**e));
+        }
+        if self.expr_depth == 0
+            && !matches!(cx.stars, StarUse::Operator(_))
+            && let Some(pretty) = star::misused_star(e, cx.stars == StarUse::SelectItem)
+        {
+            // Spark raises it without a query context.
+            return Err(AnalysisError::new(
+                InvalidUsageOfStarOrRegex {
+                    elem: "'*'".to_owned(),
+                    pretty_name: format!("expression `{pretty}`"),
+                },
+                Origin::UNKNOWN,
+            ));
         }
         self.expr_depth += 1;
         let outer_cond = self.in_cond;
@@ -995,6 +1025,7 @@ mod tests {
         let one = || Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))));
         Bound {
             expr: Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "+".to_owned(),
                 qualifier: Vec::new(),
@@ -1173,6 +1204,7 @@ mod tests {
     #[test]
     fn qualified_operators_print_as_written() {
         let qualified = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "+".to_owned(),
             qualifier: vec!["session".to_owned()],
@@ -1186,6 +1218,7 @@ mod tests {
         }));
         assert_eq!(pretty(&qualified, None), "session.+(1, 2)");
         let bare = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "+".to_owned(),
             qualifier: Vec::new(),
