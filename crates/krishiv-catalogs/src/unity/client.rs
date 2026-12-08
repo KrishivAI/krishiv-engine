@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The four read calls of the open-source Unity Catalog REST API (v0.7.0), under `/api/2.1/unity-catalog`:
 //! `catalogs`, `schemas?catalog_name=`, `tables?catalog_name=&schema_name=` (paged by `next_page_token`) and
-//! `tables/{full_name}`.
+//! `tables/{full_name}`, and `POST temporary-table-credentials` ([`super::credentials`], UC-3).
 //!
 //! One deadline covers a call, a paged listing included. A response is read within `max_response_bytes`, its nesting
 //! depth is pre-scanned before it is parsed, and a listing is bounded in pages and entries; a page token that repeats
@@ -20,6 +20,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::config::{DEFAULT_SCOPE, UnityConfig, UnityLimits, is_name, no_token_endpoint};
+use super::credentials::{self, UcOperation, UcTemporaryCredentials};
 use super::error::{UnityError, UnityLimit, quoted};
 use crate::auth::delegated::RestCaller;
 use crate::auth::tokens::{RestAuth, Tokens};
@@ -65,6 +66,9 @@ pub struct UcTable {
     pub table_type: Option<String>,
     /// The string-valued entries of `properties`.
     pub properties: BTreeMap<String, String>,
+    /// `table_id`, the id `temporary-table-credentials` takes; `None` when absent or unusable (such a table has no
+    /// vended credential).
+    pub table_id: Option<String>,
 }
 
 /// The client of one Unity Catalog server.
@@ -149,19 +153,31 @@ impl UnityClient {
         Ok(url)
     }
 
-    /// One GET for `caller`, its body parsed as JSON when the status is 200; any other status is the `Err` it
-    /// deserves, with the body's `error_code` kept for the caller's 404 rule. A 401 to a renewable token drops it
-    /// and sends the request once more with a new one.
+    /// One GET for `caller`, its body parsed as JSON when the status is 200; see [`Self::send_json`].
     fn get_json(
         &self,
         caller: &RestCaller,
         url: &Url,
         deadline: Instant,
     ) -> Result<Value, UnityError> {
+        self.send_json(caller, &|| Request::get(url.clone()), deadline)
+    }
+
+    /// One request for `caller` built by `request`, its body parsed as JSON when the status is 200; any other status
+    /// is the `Err` it deserves, with the body's `error_code` kept for the caller's 404 rule. A 401 to a renewable
+    /// token drops it and sends the request once more with a new one. The body bytes are wiped once parsed.
+    fn send_json(
+        &self,
+        caller: &RestCaller,
+        request: &dyn Fn() -> Request,
+        deadline: Instant,
+    ) -> Result<Value, UnityError> {
         let mut retried = false;
-        let Response { status, body, .. } = loop {
+        let Response {
+            status, mut body, ..
+        } = loop {
             let bearer = self.tokens.token(caller, &self.transport, deadline)?;
-            let mut request = Request::get(url.clone());
+            let mut request = request();
             request.bearer.clone_from(&bearer);
             let mut response = self.transport.call(request, deadline)?;
             if response.status == 401 && !retried && self.tokens.refreshable() {
@@ -174,11 +190,17 @@ impl UnityClient {
             }
             break response;
         };
+        let parsed = self.parse_response(status, &body);
+        wipe_bytes(&mut body);
+        parsed
+    }
+
+    fn parse_response(&self, status: u16, body: &[u8]) -> Result<Value, UnityError> {
         let limits = &self.config.limits;
         if status != 200 {
             // An error body is small and best-effort; a body nested too deeply is simply not read.
-            let parsed = if json_depth_within(&body, limits.max_depth) {
-                serde_json::from_slice::<Value>(&body).ok()
+            let parsed = if json_depth_within(body, limits.max_depth) {
+                serde_json::from_slice::<Value>(body).ok()
             } else {
                 None
             };
@@ -195,7 +217,7 @@ impl UnityClient {
                 message: text("message"),
             });
         }
-        Ok(parse_limited(&body, limits.max_depth)?)
+        Ok(parse_limited(body, limits.max_depth)?)
     }
 
     /// A listing: `key` names the array in each page; every entry's `name` is returned.
@@ -362,6 +384,37 @@ impl UnityClient {
         run().map_err(|e| self.fail(e, &relation))
     }
 
+    /// A temporary credential for the table `table_id` (its [`UcTable::table_id`]) and `op`, as `caller` (UC-3,
+    /// design `0.4-unity.md` §4.1). `relation` names the table in an error. The answer is not checked against the
+    /// table's location here: that is the caller's (`url` outside the table is refused there).
+    ///
+    /// # Errors
+    /// `KRISHIV_CATALOG_FAILURE` (an unusable `table_id` included, before any request),
+    /// `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
+    pub fn temporary_table_credentials_as(
+        &self,
+        caller: &RestCaller,
+        table_id: &str,
+        op: UcOperation,
+        relation: &str,
+    ) -> Result<UcTemporaryCredentials, KrishivError> {
+        let run = || -> Result<UcTemporaryCredentials, UnityError> {
+            if !credentials::is_table_id(table_id) {
+                return Err(protocol("an unusable table_id"));
+            }
+            let url = self.url(&["temporary-table-credentials"], &[])?;
+            let body = credentials::request_body(table_id, op);
+            let request = || Request {
+                post: true,
+                json: Some(body.clone()),
+                ..Request::get(url.clone())
+            };
+            let deadline = Instant::now() + self.config.limits.request_timeout;
+            credentials::parse(self.send_json(caller, &request, deadline)?)
+        };
+        run().map_err(|e| self.fail(e, relation))
+    }
+
     fn fail(&self, e: UnityError, relation: &str) -> KrishivError {
         e.into_error(&self.name, relation, &self.config.limits)
     }
@@ -426,6 +479,7 @@ fn parse_table(v: &Value, max_columns: usize) -> Result<UcTable, UnityError> {
         storage_location: opt_str(v, "storage_location"),
         table_type: opt_str(v, "table_type"),
         properties,
+        table_id: opt_str(v, "table_id").filter(|id| credentials::is_table_id(id)),
     })
 }
 

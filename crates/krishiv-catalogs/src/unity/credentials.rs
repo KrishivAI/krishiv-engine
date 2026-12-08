@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `POST /temporary-table-credentials` of the open-source Unity Catalog REST API (v0.7.0, `all.yaml`
+//! `GenerateTemporaryTableCredential` / `TemporaryCredentials`; design `0.4-unity.md` §4.1, UC-3): the request body
+//! and the answer.
+//!
+//! The answer carries at most one of `aws_temp_credentials`, `azure_user_delegation_sas` and `gcp_oauth_token`, plus
+//! `expiration_time` (epoch milliseconds) and `url` (the normalized storage path the credential covers). A table on
+//! `file:` gets an answer with none of them ([`UcCredential::None`]). Every secret is moved out of the parsed document
+//! into a [`SecretString`] (no copy is made) and the caller wipes the body bytes, so a vended key is never a plain
+//! `String` that outlives the parse; `Debug` shows none of them.
+
+use krishiv_common::secret::SecretString;
+use serde_json::{Map, Value};
+
+use super::error::UnityError;
+
+/// The longest `table_id` sent (UC's are UUIDs).
+const MAX_TABLE_ID: usize = 256;
+
+/// The operation a temporary table credential is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum UcOperation {
+    /// `READ`: scans. Never used for a write.
+    Read,
+    /// `READ_WRITE`: writes (UC-6, UC-7). Never served to a read from a cache.
+    ReadWrite,
+}
+
+impl UcOperation {
+    /// The `TableOperation` wire name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "READ",
+            Self::ReadWrite => "READ_WRITE",
+        }
+    }
+}
+
+/// The credential of one answer.
+#[derive(Debug)]
+pub enum UcCredential {
+    /// No credential: the server's answer for a `file:` table (or one with no location scheme).
+    None,
+    /// `aws_temp_credentials`.
+    Aws {
+        /// `access_key_id`.
+        access_key_id: SecretString,
+        /// `secret_access_key`.
+        secret_access_key: SecretString,
+        /// `session_token`, absent for a long-lived key.
+        session_token: Option<SecretString>,
+    },
+    /// `azure_user_delegation_sas`.
+    AzureSas {
+        /// `sas_token`.
+        sas_token: SecretString,
+    },
+    /// `gcp_oauth_token`.
+    GcpOauth {
+        /// `oauth_token`.
+        oauth_token: SecretString,
+    },
+}
+
+/// One `TemporaryCredentials` answer, parsed and not yet checked against the table's location.
+#[derive(Debug)]
+pub struct UcTemporaryCredentials {
+    /// The credential.
+    pub credential: UcCredential,
+    /// `expiration_time`, epoch milliseconds.
+    pub expiration_time_ms: Option<i64>,
+    /// `url`, the storage path the credential covers.
+    pub url: Option<String>,
+}
+
+fn protocol(what: &str) -> UnityError {
+    UnityError::Protocol(what.to_owned())
+}
+
+/// Whether `table_id` may be sent: non-empty, at most 256 bytes, no control character.
+pub(crate) fn is_table_id(table_id: &str) -> bool {
+    !table_id.is_empty()
+        && table_id.len() <= MAX_TABLE_ID
+        && !table_id.chars().any(char::is_control)
+}
+
+/// The request body.
+pub(crate) fn request_body(table_id: &str, op: UcOperation) -> Vec<u8> {
+    serde_json::json!({ "table_id": table_id, "operation": op.as_str() })
+        .to_string()
+        .into_bytes()
+}
+
+/// Takes `key` out of `kind` as a secret; a missing, null or empty value is `None`, any other non-string a fault.
+fn take_secret(
+    kind: &mut Map<String, Value>,
+    key: &str,
+) -> Result<Option<SecretString>, UnityError> {
+    match kind.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.is_empty() => Ok(None),
+        Some(Value::String(s)) => Ok(Some(SecretString::from(s))),
+        Some(_) => Err(protocol("a credential value that is not a string")),
+    }
+}
+
+/// Takes the object `key` out of `answer`; absent or null is `None`.
+fn take_kind(
+    answer: &mut Map<String, Value>,
+    key: &str,
+) -> Result<Option<Map<String, Value>>, UnityError> {
+    match answer.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(o)) => Ok(Some(o)),
+        Some(_) => Err(protocol("a credential that is not an object")),
+    }
+}
+
+fn required(v: Option<SecretString>) -> Result<SecretString, UnityError> {
+    v.ok_or_else(|| protocol("a credential without its key"))
+}
+
+/// Parses a `TemporaryCredentials` answer, consuming it. More than one credential kind is a fault; a kind present
+/// with every value empty counts as absent (UC's empty `TemporaryCredentials()` may serialize its members).
+pub(crate) fn parse(answer: Value) -> Result<UcTemporaryCredentials, UnityError> {
+    let Value::Object(mut answer) = answer else {
+        return Err(protocol("credentials that are not an object"));
+    };
+    let mut kinds = Vec::new();
+    if let Some(mut aws) = take_kind(&mut answer, "aws_temp_credentials")? {
+        let access_key_id = take_secret(&mut aws, "access_key_id")?;
+        let secret_access_key = take_secret(&mut aws, "secret_access_key")?;
+        let session_token = take_secret(&mut aws, "session_token")?;
+        if access_key_id.is_some() || secret_access_key.is_some() || session_token.is_some() {
+            kinds.push(UcCredential::Aws {
+                access_key_id: required(access_key_id)?,
+                secret_access_key: required(secret_access_key)?,
+                session_token,
+            });
+        }
+    }
+    if let Some(mut azure) = take_kind(&mut answer, "azure_user_delegation_sas")?
+        && let Some(sas_token) = take_secret(&mut azure, "sas_token")?
+    {
+        kinds.push(UcCredential::AzureSas { sas_token });
+    }
+    if let Some(mut gcp) = take_kind(&mut answer, "gcp_oauth_token")?
+        && let Some(oauth_token) = take_secret(&mut gcp, "oauth_token")?
+    {
+        kinds.push(UcCredential::GcpOauth { oauth_token });
+    }
+    if kinds.len() > 1 {
+        return Err(protocol("credentials of more than one kind"));
+    }
+    let credential = kinds.pop().unwrap_or(UcCredential::None);
+    let expiration_time_ms = match answer.get("expiration_time") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_i64()
+                .ok_or_else(|| protocol("an expiration_time that is not an integer"))?,
+        ),
+    };
+    let url = match answer.remove("url") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(s),
+        Some(_) => return Err(protocol("a url that is not a string")),
+    };
+    Ok(UcTemporaryCredentials {
+        credential,
+        expiration_time_ms,
+        url,
+    })
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn secret(s: &SecretString) -> &str {
+        s.expose_secret()
+    }
+
+    #[test]
+    fn each_kind_parses_and_debug_shows_no_secret() {
+        let aws = parse(json!({
+            "aws_temp_credentials": {"access_key_id": "AKID", "secret_access_key": "SAK-secret", "session_token": "ST-secret"},
+            "expiration_time": 1_700_000_000_000_i64,
+            "url": "s3://bucket/t",
+        }))
+        .unwrap();
+        let UcCredential::Aws {
+            access_key_id,
+            secret_access_key,
+            session_token,
+        } = &aws.credential
+        else {
+            panic!("{aws:?}");
+        };
+        assert_eq!(secret(access_key_id), "AKID");
+        assert_eq!(secret(secret_access_key), "SAK-secret");
+        assert_eq!(session_token.as_ref().map(secret), Some("ST-secret"));
+        assert_eq!(aws.expiration_time_ms, Some(1_700_000_000_000));
+        assert_eq!(aws.url.as_deref(), Some("s3://bucket/t"));
+        let shown = format!("{aws:?}");
+        assert!(
+            !shown.contains("SAK-secret")
+                && !shown.contains("ST-secret")
+                && !shown.contains("AKID"),
+            "{shown}"
+        );
+
+        let azure = parse(json!({"azure_user_delegation_sas": {"sas_token": "sv=1&sig=x"}, "url": "abfss://c@a.dfs.core.windows.net/t"})).unwrap();
+        assert!(
+            matches!(&azure.credential, UcCredential::AzureSas { sas_token } if secret(sas_token) == "sv=1&sig=x")
+        );
+        assert!(!format!("{azure:?}").contains("sig=x"));
+        assert_eq!(azure.expiration_time_ms, None);
+
+        let gcp = parse(json!({"gcp_oauth_token": {"oauth_token": "ya29.tok"}, "url": "gs://b/t"}))
+            .unwrap();
+        assert!(
+            matches!(&gcp.credential, UcCredential::GcpOauth { oauth_token } if secret(oauth_token) == "ya29.tok")
+        );
+        assert!(!format!("{gcp:?}").contains("ya29"));
+    }
+
+    #[test]
+    fn an_empty_answer_is_no_credential() {
+        for empty in [
+            json!({}),
+            json!({"aws_temp_credentials": null, "url": ""}),
+            json!({"aws_temp_credentials": {}, "azure_user_delegation_sas": {"sas_token": ""}, "gcp_oauth_token": {}}),
+        ] {
+            let parsed = parse(empty.clone()).unwrap();
+            assert!(matches!(parsed.credential, UcCredential::None), "{empty}");
+            assert_eq!(parsed.url, None);
+        }
+        let no_session = parse(
+            json!({"aws_temp_credentials": {"access_key_id": "a", "secret_access_key": "b"}}),
+        )
+        .unwrap();
+        assert!(matches!(
+            no_session.credential,
+            UcCredential::Aws {
+                session_token: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn malformed_answers_are_protocol_faults() {
+        for bad in [
+            json!([]),
+            json!({"aws_temp_credentials": "x"}),
+            json!({"aws_temp_credentials": {"access_key_id": 1, "secret_access_key": "b"}}),
+            json!({"aws_temp_credentials": {"access_key_id": "a"}}),
+            json!({"aws_temp_credentials": {"session_token": "t"}}),
+            json!({"aws_temp_credentials": {"access_key_id": "a", "secret_access_key": "b"}, "gcp_oauth_token": {"oauth_token": "t"}}),
+            json!({"expiration_time": "soon"}),
+            json!({"expiration_time": 1.5}),
+            json!({"url": 3}),
+        ] {
+            assert!(
+                matches!(parse(bad.clone()), Err(UnityError::Protocol(_))),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn request_body_and_table_ids() {
+        let body: Value =
+            serde_json::from_slice(&request_body("1a2b", UcOperation::ReadWrite)).unwrap();
+        assert_eq!(body, json!({"table_id": "1a2b", "operation": "READ_WRITE"}));
+        assert_eq!(UcOperation::Read.as_str(), "READ");
+        assert!(is_table_id("8f0c1a3e-0000-4000-8000-000000000000"));
+        for bad in ["", "a\nb", &"x".repeat(257)] {
+            assert!(!is_table_id(bad), "{bad:?}");
+        }
+    }
+}
