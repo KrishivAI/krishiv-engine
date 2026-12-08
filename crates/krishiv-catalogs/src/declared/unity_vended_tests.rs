@@ -325,8 +325,8 @@ fn a_read_answer_is_cached_refreshed_by_the_clock_and_never_serves_a_write() {
 }
 
 /// Review 7ab36697b F1: a live entry for an earlier table of the name, received after this refresh's answer (a
-/// credential call of that table that answered late), is kept by `publish` but never returned to this table: the
-/// fresh answer serves it.
+/// credential call of that table that answered late), is never returned to this table: the fresh answer serves it
+/// and replaces the entry, so the next read of the table does not fetch again (review 32eba71b4 nit).
 #[test]
 fn a_refresh_never_returns_a_later_answer_for_an_earlier_table() {
     let cache = cache();
@@ -346,6 +346,15 @@ fn a_refresh_never_returns_a_later_answer_for_an_earlier_table() {
     let c = current(&read).expect("the fresh answer serves the read");
     assert!(c.expires_at().is_some(), "{c:?}");
     assert_eq!(operations(&server), ["READ"]);
+    let held = cache.get(&read.key).expect("the fresh answer is kept");
+    assert_ne!(
+        held.location(),
+        earlier,
+        "the earlier table's entry is replaced"
+    );
+    let again = table(&cache, &client, VendedOp::Read, Some("id-1"));
+    current(&again).expect("a second read is served from the cache");
+    assert_eq!(operations(&server), ["READ"], "no refetch");
 }
 
 #[test]
