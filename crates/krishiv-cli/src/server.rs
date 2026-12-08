@@ -55,6 +55,8 @@ use krishiv_session::{EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use crate::stderr_report;
+
 /// Each authenticated caller's session factory: the role matrix, joined by the `external`
 /// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
 /// Unset, the role matrix alone (the server's caller sessions carry no grants). `grants` is not
@@ -96,19 +98,16 @@ fn caller_sessions(
 
 /// A new `external` provider that says on standard error when calls to its service start to
 /// fail and when they are answered again. Written whether or not logs are on: a client sees an
-/// outage as a missing privilege (R1-AD-4). The line is written while the provider holds a lock
-/// (reports stay in order), so a standard error whose reader stalls delays checks; at most one
-/// line is written per `REPORT_INTERVAL`, as with the logs.
+/// outage as a missing privilege (R1-AD-4). The provider reports while it holds a lock (reports
+/// stay in order), so the line is handed to a writer thread ([`stderr_report`]): a standard
+/// error whose reader stalls delays no check.
 fn reporting_external(
     config: &krishiv_server::access_external::ExternalConfig,
 ) -> Result<Arc<krishiv_server::access_external::ExternalAccess>, String> {
     use krishiv_server::access_external::ExternalAccess;
-    use std::io::Write as _;
     let access = ExternalAccess::new(config).map_err(|e| e.to_string())?;
-    access.report_to(|state| {
-        // A closed standard error must not fail the statement being checked.
-        let _ = writeln!(std::io::stderr(), "krishiv server: {state}");
-    });
+    let report = stderr_report::nonblocking(std::io::stderr()).map_err(|e| e.to_string())?;
+    access.report_to(report);
     Ok(access)
 }
 
