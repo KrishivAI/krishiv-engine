@@ -586,22 +586,25 @@ fn a_non_variant_read_of_an_annotated_group_fails_as_in_spark() {
         )
     );
     let err = read_as(ANNOTATED, "k BIGINT, v STRING", false);
-    assert!(
-        err.starts_with(&format!("{FAILED}v (VARIANT(1)) {{")),
-        "{err}"
+    assert_eq!(
+        err,
+        format!(
+            "{FAILED}v (VARIANT(1)) {{\n  required binary value;\n  required binary metadata;\n}} \
+             to be variant type but found STRING"
+        )
     );
-    assert!(
-        err.ends_with("to be variant type but found STRING"),
-        "{err}"
-    );
+    // Only the requested `value` is printed: the clipped group, not the file's.
     let err = read_as(
         ANNOTATED,
         "k BIGINT, s STRUCT<x: STRUCT<value: BINARY>>",
         false,
     );
-    assert!(
-        err.starts_with(&format!("{FAILED}x (VARIANT(1)) {{")),
-        "{err}"
+    assert_eq!(
+        err,
+        format!(
+            "{FAILED}x (VARIANT(1)) {{\n  required binary value;\n}} to be variant type but \
+             found STRUCT<value: BINARY>"
+        )
     );
     // The session key lets the struct through; a variant read and a file
     // without the annotation read either way.
@@ -646,6 +649,60 @@ fn a_non_variant_read_of_an_annotated_group_fails_as_in_spark() {
         .parquet([fixtures().join(ANNOTATED).to_str().unwrap().to_owned()]);
     let err = block_on(df.collect()).unwrap_err();
     assert_eq!(err.error_class().name(), "FAILED_READ_FILE.NO_HINT");
+}
+
+/// Every struct, string and variant read schema of Spark 4.1.0's and 4.2.0's
+/// `annotation-reads-<version>.txt`, the key off and on, over the three Spark
+/// files: where Spark reads the rows, Krishiv reads them; where Spark fails
+/// with `_LEGACY_ERROR_TEMP_3071`, Krishiv gives the same complete message,
+/// the missing fields printed as Spark converts the read type (`d` a
+/// `DECIMAL(9,2)` on `int32`, the canonical carriers included). Internal
+/// Spark failures are `array_and_map_reads_of_a_variant_group_fail_as_in_spark`'s
+/// and `a_non_variant_read_of_an_annotated_group_fails_as_in_spark`'s.
+#[test]
+fn struct_reads_of_a_variant_group_match_the_spark_lines() {
+    const SPARK_3071: &str = "ERROR SparkException[FAILED_READ_FILE.NO_HINT] <- \
+                              AnalysisException[_LEGACY_ERROR_TEMP_3071]: ";
+    let mut checked = 0;
+    for version in ["4.1.0", "4.2.0"] {
+        let text =
+            std::fs::read_to_string(fixtures().join(format!("annotation-reads-{version}.txt")))
+                .unwrap();
+        for line in text.lines() {
+            let parts: Vec<&str> = line.splitn(4, " | ").collect();
+            let [file, ignore, ddl, spark] = parts[..] else {
+                continue;
+            };
+            let ignore = match ignore {
+                "ignore=false" => false,
+                "ignore=true" => true,
+                _ => continue,
+            };
+            if !file.starts_with("spark-")
+                || !ddl.starts_with("k BIGINT")
+                || ddl.starts_with("k BIGINT, v ARRAY<")
+                || ddl.starts_with("k BIGINT, v MAP<")
+            {
+                continue;
+            }
+            let ours = read_as(&format!("{file}.parquet"), ddl, ignore);
+            let case = format!("{version} {file} ignore={ignore} {ddl}");
+            if let Some(msg) = spark.strip_prefix(SPARK_3071) {
+                let msg = msg.replace("\\n", "\n");
+                assert_eq!(
+                    ours,
+                    format!("FAILED_READ_FILE.NO_HINT <- _LEGACY_ERROR_TEMP_3071: {msg}"),
+                    "{case}"
+                );
+            } else if spark == "3 rows" {
+                assert_eq!(ours, "3 rows", "{case}");
+            } else {
+                continue;
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 40, "{checked}");
 }
 
 /// Spark's line for `file` with the key at `ignore` in `annotation-reads-<version>.txt`.
@@ -773,12 +830,13 @@ fn array_and_map_reads_of_a_variant_group_fail_as_in_spark() {
                     "{case}: {spark}"
                 );
                 if file == "spark-4.2.0-written" && !ignore {
-                    assert!(
-                        ours.starts_with(
-                            "FAILED_READ_FILE.NO_HINT <- _LEGACY_ERROR_TEMP_3071: Invalid Spark read \
-                             type: expected required group v (VARIANT(1)) {"
-                        ),
-                        "{case}: {ours}"
+                    assert_eq!(
+                        ours,
+                        "FAILED_READ_FILE.NO_HINT <- _LEGACY_ERROR_TEMP_3071: Invalid Spark read \
+                         type: expected required group v (VARIANT(1)) {\n  required binary value;\n  \
+                         required binary metadata;\n} to be variant type but found \
+                         ARRAY<STRUCT<value: BINARY>>",
+                        "{case}"
                     );
                 } else {
                     assert_eq!(ours, MISMATCH, "{case}");

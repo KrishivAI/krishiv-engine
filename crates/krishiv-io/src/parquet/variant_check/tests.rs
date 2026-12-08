@@ -216,7 +216,11 @@ fn nested_list_and_map_variants_are_checked() {
         true,
     )]);
     let msg = message(check(&annotated_groups(&descr()), &list, false).unwrap_err());
-    assert!(msg.contains("required group element (VARIANT(1))"), "{msg}");
+    assert_eq!(
+        msg,
+        "Invalid Spark read type: expected required group element (VARIANT(1)) {\n  required \
+         binary value;\n  required binary metadata;\n} to be variant type but found STRING"
+    );
     let map = Schema::new(vec![Field::new_map(
         "m",
         "key_value",
@@ -226,7 +230,11 @@ fn nested_list_and_map_variants_are_checked() {
         true,
     )]);
     let msg = message(check(&annotated_groups(&descr()), &map, false).unwrap_err());
-    assert!(msg.ends_with("but found BIGINT"), "{msg}");
+    assert_eq!(
+        msg,
+        "Invalid Spark read type: expected required group value (VARIANT(1)) {\n  required \
+         binary value;\n  required binary metadata;\n} to be variant type but found BIGINT"
+    );
 }
 
 #[test]
@@ -258,34 +266,50 @@ fn fields_missing_from_the_file_print_as_spark_converts_them() {
         .replace("\\n", "\n");
     let f = |n: &str, t: DataType| Field::new(n, t, true);
     let us = arrow_schema::TimeUnit::Microsecond;
-    let v = DataType::Struct(Fields::from(vec![
-        f("value", DataType::Binary),
-        f("t", DataType::Timestamp(us, Some("UTC".into()))),
-        f("n", DataType::Timestamp(us, None)),
-        f("d", DataType::Decimal128(9, 2)),
-        f("e", DataType::Decimal128(18, 4)),
-        f("f", DataType::Decimal128(38, 6)),
-        f("o", DataType::Date32),
-        f(
-            "a",
-            DataType::List(Arc::new(Field::new("element", DataType::Int32, true))),
-        ),
-        Field::new_map(
-            "m",
-            "key_value",
-            Field::new("key", DataType::Utf8, false),
-            Field::new("value", DataType::Int32, true),
-            false,
-            true,
-        ),
-        f(
-            "r",
-            DataType::Struct(Fields::from(vec![f("y", DataType::Int32)])),
-        ),
-    ]));
-    let requested = Schema::new(vec![Field::new("v", v, true)]);
-    let msg = message(check(&annotated_groups(&descr()), &requested, false).unwrap_err());
-    assert_eq!(msg, want);
+    // The legacy carriers and the canonical ones (`krishiv_types::arrow`:
+    // `BinaryView`, `Utf8View`, `Decimal64` up to 18 digits) print alike.
+    for canonical in [false, true] {
+        let (bin, utf8) = if canonical {
+            (DataType::BinaryView, DataType::Utf8View)
+        } else {
+            (DataType::Binary, DataType::Utf8)
+        };
+        let dec = |p: u8, s: i8| {
+            if canonical && p <= 18 {
+                DataType::Decimal64(p, s)
+            } else {
+                DataType::Decimal128(p, s)
+            }
+        };
+        let v = DataType::Struct(Fields::from(vec![
+            f("value", bin),
+            f("t", DataType::Timestamp(us, Some("UTC".into()))),
+            f("n", DataType::Timestamp(us, None)),
+            f("d", dec(9, 2)),
+            f("e", dec(18, 4)),
+            f("f", dec(38, 6)),
+            f("o", DataType::Date32),
+            f(
+                "a",
+                DataType::List(Arc::new(Field::new("element", DataType::Int32, true))),
+            ),
+            Field::new_map(
+                "m",
+                "key_value",
+                Field::new("key", utf8, false),
+                Field::new("value", DataType::Int32, true),
+                false,
+                true,
+            ),
+            f(
+                "r",
+                DataType::Struct(Fields::from(vec![f("y", DataType::Int32)])),
+            ),
+        ]));
+        let requested = Schema::new(vec![Field::new("v", v, true)]);
+        let msg = message(check(&annotated_groups(&descr()), &requested, false).unwrap_err());
+        assert_eq!(msg, want, "canonical={canonical}");
+    }
 }
 
 #[test]

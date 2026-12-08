@@ -40,7 +40,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `spark.sql.parquet.binaryAsString` | boolean | `false` | `spark.sql.parquet.binaryAsString` | Read BINARY columns without a STRING annotation as strings. |
 | `spark.sql.parquet.ignoreVariantAnnotation` | boolean | `false` | `spark.sql.parquet.ignoreVariantAnnotation` | Read (session only): read a group annotated `VARIANT` as the struct the read schema asks for there (off: such a read fails, as in Spark 4.1 and later). |
 | `spark.sql.parquet.int96AsTimestamp` | boolean | `true` | `spark.sql.parquet.int96AsTimestamp` | Read INT96 columns as timestamps. |
-| `spark.sql.parquet.variant.annotateLogicalType.enabled` | boolean | `true` | `krishiv.io.parquet.variant.annotateLogicalType` | Write: annotate VARIANT groups with the Parquet `VARIANT(1)` logical type (Spark 4.1 on; off for Spark 4.0 readers, which fail on the annotation). |
+| `spark.sql.parquet.variant.annotateLogicalType.enabled` | boolean | `true` | `krishiv.io.parquet.variant.annotateLogicalType` | Write: annotate VARIANT groups with the Parquet `VARIANT(1)` logical type. The default follows the Spark profile, not the reader: off under the 4.0 profile, on from 4.1. Spark 4.0 fails on an annotated file, so turn it off when a later profile writes for Spark 4.0 readers. |
 | `timestampNanosTypes` | boolean | `false` | `spark.sql.timestampNanosTypes.enabled` | Read: infer INT64 TIMESTAMP(NANOS) columns as Spark 4.3's nanosecond timestamp types (off: such a file's schema is refused, as Spark refuses it). |
 
 <!-- docs-io:options:end -->

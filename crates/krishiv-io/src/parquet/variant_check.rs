@@ -248,14 +248,16 @@ fn converted(dt: &DataType, name: &str, rep: &str, indent: &str, out: &mut Strin
         DataType::Int64 => leaf(out, "int64", ""),
         DataType::Float32 => leaf(out, "float", ""),
         DataType::Float64 => leaf(out, "double", ""),
-        DataType::Binary | DataType::LargeBinary => leaf(out, "binary", ""),
-        DataType::Utf8 | DataType::LargeUtf8 => leaf(out, "binary", " (STRING)"),
+        DataType::Binary | DataType::LargeBinary | DataType::BinaryView => leaf(out, "binary", ""),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
+            leaf(out, "binary", " (STRING)");
+        }
         DataType::Date32 => leaf(out, "int32", " (DATE)"),
         DataType::Timestamp(ArrowUnit::Microsecond, Some(_)) => leaf(out, "int96", ""),
         DataType::Timestamp(ArrowUnit::Microsecond, None) => {
             leaf(out, "int64", " (TIMESTAMP(MICROS,false))");
         }
-        DataType::Decimal128(p, s) => {
+        DataType::Decimal32(p, s) | DataType::Decimal64(p, s) | DataType::Decimal128(p, s) => {
             let physical = match p {
                 0..=9 => "int32".to_owned(),
                 10..=18 => "int64".to_owned(),

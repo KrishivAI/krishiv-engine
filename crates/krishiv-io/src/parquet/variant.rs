@@ -94,6 +94,32 @@ pub(crate) struct Variants {
 }
 
 impl Variants {
+    /// The heap these hold beyond the footer, for the metadata cache's
+    /// budget: the root names, the annotation list and each path's steps and
+    /// names. The annotated groups are the footer's own schema nodes
+    /// (shared, counted in `ParquetMetaData::memory_size`).
+    pub(crate) fn heap_size(&self) -> usize {
+        use super::variant_check::{Annotated, Step};
+        let roots = self.roots.capacity() * std::mem::size_of::<(String, u64)>()
+            + self.roots.iter().map(String::capacity).sum::<usize>();
+        let annotated = self.annotated.capacity() * std::mem::size_of::<Annotated>()
+            + self
+                .annotated
+                .iter()
+                .map(|a| {
+                    a.path.capacity() * std::mem::size_of::<Step>()
+                        + a.path
+                            .iter()
+                            .map(|s| match s {
+                                Step::Field(n) => n.capacity(),
+                                Step::Element | Step::Value => 0,
+                            })
+                            .sum::<usize>()
+                })
+                .sum::<usize>();
+        roots + annotated
+    }
+
     /// The engine fields for `fields` (the reader's top-level fields) of a
     /// file with `descr` and `footer`: a group annotated `VARIANT`, or typed
     /// `variant` by the footer's Spark schema at any depth (inside structs,

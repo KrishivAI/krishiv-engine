@@ -263,8 +263,10 @@ static OPTIONS: OptionSchema = OptionSchema {
             default: OptionDefault::Bool(true),
             conf_fallback: Some("krishiv.io.parquet.variant.annotateLogicalType"),
             metadata_key: false,
-            doc: "Write: annotate VARIANT groups with the Parquet `VARIANT(1)` logical type \
-                  (Spark 4.1 on; off for Spark 4.0 readers, which fail on the annotation).",
+            doc: "Write: annotate VARIANT groups with the Parquet `VARIANT(1)` logical type. \
+                  The default follows the Spark profile, not the reader: off under the 4.0 \
+                  profile, on from 4.1. Spark 4.0 fails on an annotated file, so turn it off \
+                  when a later profile writes for Spark 4.0 readers.",
         },
         OptionSpec {
             name: "datetimeRebaseModeInWrite",
