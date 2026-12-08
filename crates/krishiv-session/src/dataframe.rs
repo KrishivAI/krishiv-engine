@@ -111,10 +111,12 @@ impl StorageLevel {
         replication: 2,
         ..Self::DISK_ONLY
     };
-    /// `OFF_HEAP`: accepted as `MEMORY_ONLY`.
+    /// `OFF_HEAP`: Spark's disk, memory and off-heap level, serialized; accepted as
+    /// `MEMORY_AND_DISK`.
     pub const OFF_HEAP: Self = Self {
         use_off_heap: true,
-        ..Self::MEMORY_ONLY
+        deserialized: false,
+        ..Self::MEMORY_AND_DISK
     };
 }
 
@@ -1122,6 +1124,16 @@ impl DataFrame {
         a: &Arc<Analysis>,
     ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
         let sub = self.session.state.cache.substitute(&a.analyzed);
+        self.pin_substituted(a, &a.analyzed, sub)
+    }
+
+    /// [`cache_substituted`](Self::cache_substituted) as `EXPLAIN` shows it, the registered
+    /// caches without data included. The plan is not for execution.
+    pub(crate) fn cache_shown(
+        &self,
+        a: &Arc<Analysis>,
+    ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        let sub = self.session.state.cache.substitute_shown(&a.analyzed);
         self.pin_substituted(a, &a.analyzed, sub)
     }
 

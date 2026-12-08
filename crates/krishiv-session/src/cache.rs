@@ -1244,13 +1244,20 @@ impl RelationCache {
     /// snapshots the plan now scans, by hidden name, so the query keeps them
     /// even if the cache is cleared before it is planned.
     pub(crate) fn substitute(&self, analyzed: &AnalyzedPlan) -> Option<Substituted> {
-        self.substitute_counting(analyzed, true, false)
+        self.substitute_counting(analyzed, true, false, false)
     }
 
-    /// [`substitute`](Self::substitute) of the nodes below the root only, uncounted: the caches
-    /// a cached plan reads (`EXPLAIN`).
+    /// [`substitute`](Self::substitute) as `EXPLAIN` shows it: a registered relation that holds
+    /// no data yet is replaced too, by an empty scan (Spark names the cache before its first
+    /// action).
+    pub(crate) fn substitute_shown(&self, analyzed: &AnalyzedPlan) -> Option<Substituted> {
+        self.substitute_counting(analyzed, true, false, true)
+    }
+
+    /// [`substitute_shown`](Self::substitute_shown) of the nodes below the root only, uncounted:
+    /// the caches a cached plan reads.
     pub(crate) fn substitute_below(&self, analyzed: &AnalyzedPlan) -> Option<Substituted> {
-        self.substitute_counting(analyzed, false, true)
+        self.substitute_counting(analyzed, false, true, true)
     }
 
     /// Whether the plan contains a registered relation, with or without data (it reads, or
@@ -1265,16 +1272,14 @@ impl RelationCache {
         analyzed: &AnalyzedPlan,
         count: bool,
         below: bool,
+        unfilled: bool,
     ) -> Option<Substituted> {
         // Nothing cached: skip hashing every node of the plan.
-        if self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entries
-            .is_empty()
         {
-            return None;
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.entries.is_empty() && (!unfilled || state.registrations.is_empty()) {
+                return None;
+            }
         }
         let root = Arc::clone(analyzed.plan.root());
         let mut tables: Vec<(String, Arc<dyn TableProvider>)> = Vec::new();
@@ -1289,19 +1294,33 @@ impl RelationCache {
                     let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                     let reg_key = unpinned(&key);
                     let entry = state.entries.get(&reg_key).filter(|e| e.holds(&key));
-                    entry.map(|e| {
-                        e.last_used.store(self.tick(), Ordering::Relaxed);
-                        let label = state
-                            .registrations
-                            .get(&reg_key)
-                            .and_then(|r| r.label.clone());
-                        (e.name.clone(), e.tier.provider(), e.level, label)
-                    })
+                    entry
+                        .map(|e| {
+                            e.last_used.store(self.tick(), Ordering::Relaxed);
+                            let label = state
+                                .registrations
+                                .get(&reg_key)
+                                .and_then(|r| r.label.clone());
+                            let held = (e.name.clone(), e.tier.provider());
+                            (Some(held), e.level, label)
+                        })
+                        .or_else(|| {
+                            let reg = state.registrations.get(&reg_key).filter(|_| unfilled)?;
+                            Some((None, reg.level, reg.label.clone()))
+                        })
                 };
-                let Some((name, table, level, label)) = found else {
+                let Some((held, level, label)) = found else {
                     return Ok::<_, Infallible>(node);
                 };
                 let Some(output) = node.resolved_output() else {
+                    return Ok::<_, Infallible>(node);
+                };
+                let held = held.or_else(|| {
+                    let table = tier::UnfilledTable::over(&output)?;
+                    let n = self.hidden.fetch_add(1, Ordering::AcqRel);
+                    Some((format!("{CACHE_PREFIX}{n}"), table))
+                });
+                let Some((name, table)) = held else {
                     return Ok::<_, Infallible>(node);
                 };
                 tables.push((name.clone(), table));

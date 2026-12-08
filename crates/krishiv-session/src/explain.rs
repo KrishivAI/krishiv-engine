@@ -446,10 +446,10 @@ impl DataFrame {
             Err(e) if lenient => return Ok(failed(mode, &parsed, None, &e)),
             Err(e) => return Err(e),
         }
-        // A cached relation with data shows as Spark's `InMemoryTableScan` (PY-036): the plan
-        // that would run, its cached subplans replaced by scans of their snapshots.
+        // A cached relation shows as Spark's `InMemoryTableScan` (PY-036): the plan that would
+        // run, its cached subplans replaced by scans of their snapshots, filled or not.
         self.session.register_pending_caches().await;
-        let (substituted, lease) = match self.cache_substituted(&analysis) {
+        let (substituted, lease) = match self.cache_shown(&analysis) {
             Ok(s) => s,
             Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
             Err(e) => return Err(e),

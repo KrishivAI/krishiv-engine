@@ -18,6 +18,7 @@ use krishiv_memory::{
     SpillTicket, Spillable,
 };
 use krishiv_optimizer::TableStats;
+use krishiv_plan::BoundColumn;
 use krishiv_types::batch::Batch;
 
 use super::RelationCache;
@@ -49,6 +50,34 @@ pub(crate) struct HeldTable {
     pub(super) schema: SchemaRef,
     pub(super) batches: Vec<Batch>,
     pub(super) _hold: PoolHold,
+}
+
+/// What `EXPLAIN` plans over for a cache that holds no data yet: the columns, no rows and no
+/// statistics. It is never executed.
+#[derive(Debug)]
+pub(super) struct UnfilledTable(MemoryTable);
+
+impl UnfilledTable {
+    /// `None` when two columns share a name: such a plan is never filled (a scan finds its
+    /// columns by name).
+    pub(super) fn over(output: &[BoundColumn]) -> Option<Arc<dyn TableProvider>> {
+        let mut names = std::collections::HashSet::new();
+        if !output.iter().all(|c| names.insert(c.name.as_str())) {
+            return None;
+        }
+        let fields: Vec<_> = output
+            .iter()
+            .map(|c| c.data_type.to_arrow_field(c.name.as_str(), c.nullable))
+            .collect();
+        let schema = Arc::new(arrow_schema::Schema::new(fields));
+        Some(Arc::new(Self(MemoryTable::new(schema, Vec::new()))))
+    }
+}
+
+impl TableProvider for UnfilledTable {
+    fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
+        self.0.scan()
+    }
 }
 
 impl TableProvider for HeldTable {

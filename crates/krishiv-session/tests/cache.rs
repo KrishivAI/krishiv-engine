@@ -1146,6 +1146,36 @@ fn formatted_explain_names_the_cache_scan_node_as_spark_does() {
     assert!(!text.contains("__krishiv_cache"), "{text}");
 }
 
+/// Spark 4.2.0: a cache shows in `EXPLAIN` before its first action, by `CACHE LAZY TABLE` or
+/// `cache()`, in every mode; explaining fills nothing and the next action runs the cached plan.
+#[test]
+fn explain_shows_a_cache_before_its_first_action() {
+    use krishiv_session::ExplainMode;
+    let s = int_session(vec![1, 2]);
+    run_sql(
+        &s,
+        "CACHE LAZY TABLE c AS SELECT CAST(id AS DECIMAL(10, 2)) a, make_interval(0, 1) i \
+         FROM range(5)",
+    );
+    let df = block_on(s.sql("SELECT * FROM c")).unwrap();
+    for mode in [
+        ExplainMode::Simple,
+        ExplainMode::Formatted,
+        ExplainMode::Cost,
+    ] {
+        let text = block_on(df.explain(mode)).unwrap();
+        assert!(text.contains("Scan In-memory table c"), "{text}");
+        assert!(text.contains("InMemoryRelation"), "{text}");
+        assert!(!text.contains("__krishiv"), "{text}");
+    }
+    assert_eq!(block_on(df.count()).unwrap(), 5);
+
+    let frame = s.table("t").cache();
+    let text = block_on(frame.explain(ExplainMode::Simple)).unwrap();
+    assert!(text.contains("InMemoryTableScan"), "{text}");
+    assert_eq!(block_on(frame.count()).unwrap(), 2);
+}
+
 /// The first line of `section` that holds `needle`.
 fn line_with<'a>(section: &'a str, needle: &str, text: &str) -> &'a str {
     section
