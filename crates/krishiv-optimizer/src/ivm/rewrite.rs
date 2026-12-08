@@ -11,7 +11,9 @@ use krishiv_plan::ivm::reason::{NonIncrementalOp, RefreshReason, Retention};
 use krishiv_plan::ivm::{IvmOp, IvmPlan, is_linear};
 use krishiv_plan::{Builtin, Expr, JoinCondition, JoinKind, LogicalPlan, Plan, PlanNode};
 
-use super::classify::{AnnotatedNode, Classification, aggregate_causes, classify};
+use super::classify::{
+    AggregateCalls, AnnotatedNode, Classification, aggregate_causes, classify, grouping_exprs,
+};
 use super::keys;
 use crate::expr::{self, Attrs};
 
@@ -195,12 +197,20 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                     stack.extend(inputs.into_iter().rev().map(Frame::Enter));
                 }
                 PlanNode::Aggregate {
-                    input, aggregates, ..
+                    input,
+                    grouping,
+                    aggregates,
+                    ..
                 } => {
-                    let Some(causes) = aggregate_causes(aggregates) else {
+                    let group_keys: Vec<&Expr> = grouping_exprs(grouping)
+                        .map(Iterator::collect)
+                        .unwrap_or_default();
+                    let Some(AggregateCalls { causes, has_call }) =
+                        aggregate_causes(&group_keys, aggregates)
+                    else {
                         return Ok(Err(NonIncrementalOp::NonLinearAggregate));
                     };
-                    let op = if !aggregates.iter().any(|a| expr::has_aggregate(a)) {
+                    let op = if !has_call {
                         // `SELECT DISTINCT` (the analyzer's aggregate grouping every column) or a `GROUP BY` with no
                         // aggregate call: a weight count per group.
                         IvmOp::IncDistinct

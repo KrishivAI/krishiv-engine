@@ -734,12 +734,15 @@ fn variant_is_not_a_key_type() {
 
 /// The ICU crates whose data makes the collated keys, at the versions `COLLATION_DATA` 1 was pinned with. A bump of
 /// any of them (Renovate included) fails here until `COLLATION_DATA` is bumped and the collated goldens re-pinned,
-/// and then this list too (design §3 r8 F3, review d1b56b677 nit 1).
-const ICU_PINNED: [(&str, &str); 4] = [
+/// and then this list too (design §3 r8 F3, review d1b56b677 nit 1). `icu_collator` normalizes through
+/// `icu_normalizer`'s decomposition data, so a data-only bump of it changes keys too (review 8080f7355 nit 2).
+const ICU_PINNED: [(&str, &str); 6] = [
     ("icu_collator", "2.4.0"),
     ("icu_collator_data", "2.4.0"),
     ("icu_casemap", "2.4.0"),
     ("icu_casemap_data", "2.4.0"),
+    ("icu_normalizer", "2.4.0"),
+    ("icu_normalizer_data", "2.4.0"),
 ];
 
 #[test]

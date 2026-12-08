@@ -171,6 +171,30 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "incremental [recompute_touched_groups(float_aggregate), \
          recompute_touched_groups(order_dependent_aggregate)]",
     ),
+    // A collated group key: the optimizer's collation pass groups by its key and emits
+    // `any_value` of the value, the representative `IncAggregateOp`/`DistinctOp` store (design §3
+    // r6 R1), so it stays incremental before and after the pass subset. A user's `any_value` or
+    // `first` of a collated value that is no group key stays order-dependent.
+    (
+        "SELECT s COLLATE UTF8_LCASE AS k, count(*) FROM n GROUP BY 1",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT DISTINCT s COLLATE UTF8_LCASE AS k FROM n",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT i, count(DISTINCT s COLLATE UTF8_LCASE) FROM n GROUP BY i",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT i, any_value(s COLLATE UTF8_LCASE) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
+    ),
+    (
+        "SELECT s COLLATE UTF8_LCASE AS k, first(i) FROM n GROUP BY 1",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
+    ),
     // One rule per aggregate node (design r6, review ecba8cc58 F10): a recompute call makes the
     // whole node recompute, distinct calls included; a fallback call wins over both; a
     // deterministic FILTER on a regular call is linear.

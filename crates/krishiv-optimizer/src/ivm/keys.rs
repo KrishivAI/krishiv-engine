@@ -10,6 +10,7 @@ use krishiv_plan::{
     AttrId, Expr, ExprNode, Grouping, JoinCondition, JoinKind, LogicalPlan, PlanNode, ResolvedExpr,
 };
 
+use super::classify;
 use crate::expr::{self, AddrMap};
 
 /// One unique key: attributes of a node's output.
@@ -121,7 +122,12 @@ fn own_keys(node: &LogicalPlan, inputs: &[Vec<Key>]) -> Option<Vec<Key>> {
             for g in groups {
                 let out = aggregates.iter().find_map(|a| {
                     let o = expr::output_of(a)?;
-                    expr::same(expr::strip_alias(a), g).then_some(o.id)
+                    let value = expr::strip_alias(a);
+                    // A collated key's output is its representative (`any_value`) after the
+                    // optimizer's collation pass.
+                    let representative = matches!(&value.node,
+                        ExprNode::Resolved(ResolvedExpr::Function(f)) if classify::represents(f, g));
+                    (expr::same(value, g) || representative).then_some(o.id)
                 })?;
                 key.insert(out);
             }

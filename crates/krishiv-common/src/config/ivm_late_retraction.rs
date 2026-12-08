@@ -29,6 +29,7 @@ pub static IVM_LATE_RETRACTION: ConfigEntry = ConfigEntry {
 mod tests {
     use super::IVM_LATE_RETRACTION;
     use crate::config::{Config, ConfigValue};
+    use crate::error::{ErrorClass, KrishivError, KrishivIvmLateRetraction};
 
     #[test]
     fn defaults_to_error_and_parses() {
@@ -50,5 +51,26 @@ mod tests {
             c.set("krishiv.ivm.lateRetraction", "drop_and_count")
                 .is_err()
         );
+    }
+
+    /// The error the `error` value raises (the operators raise it from commit 4b): its class,
+    /// SQLSTATE and message, which names the operator, the state and this config key.
+    #[test]
+    fn the_error_value_raises_krishiv_ivm_late_retraction() {
+        let error = KrishivError::from(KrishivIvmLateRetraction {
+            operator_id: "3".to_owned(),
+            state_name: "agg".to_owned(),
+        });
+        assert_eq!(error.error_class(), ErrorClass::KrishivIvmLateRetraction);
+        assert_eq!(error.sql_state(), Some("22000"));
+        let message = error.to_string();
+        for part in [
+            "operator 3",
+            "state agg",
+            "\"krishiv.ivm.lateRetraction\"",
+            "FULL",
+        ] {
+            assert!(message.contains(part), "{message} names {part}");
+        }
     }
 }

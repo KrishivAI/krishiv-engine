@@ -150,22 +150,23 @@ impl<'a> Walk<'a> {
                 aggregates,
                 ..
             } => {
-                match grouping_exprs(grouping) {
-                    Some(keys) => self.route(keys.chain(distinct_args(aggregates))),
-                    None => self.operator(NonIncrementalOp::UnroutableKeyType),
-                }
-                self.aggregate(id, aggregates);
+                let group_keys: Vec<&Expr> = match grouping_exprs(grouping) {
+                    Some(keys) => keys.collect(),
+                    None => {
+                        self.operator(NonIncrementalOp::UnroutableKeyType);
+                        Vec::new()
+                    }
+                };
+                self.route(group_keys.iter().copied().chain(distinct_args(aggregates)));
+                self.aggregate(id, &group_keys, aggregates);
                 plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
             }
             PlanNode::PartialAggregate {
                 keys, aggregates, ..
             } => {
-                self.route(
-                    keys.iter()
-                        .map(AsRef::as_ref)
-                        .chain(distinct_args(aggregates)),
-                );
-                self.aggregate(id, aggregates);
+                let group_keys: Vec<&Expr> = keys.iter().map(AsRef::as_ref).collect();
+                self.route(group_keys.iter().copied().chain(distinct_args(aggregates)));
+                self.aggregate(id, &group_keys, aggregates);
                 plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
             }
             PlanNode::Distinct { input } => {
@@ -255,8 +256,11 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// A stateful operator's routing key, `keys`: `unroutable_key_type` when the routing hash `H_kg` v1 does not
-    /// route one of its types (design §2 r8 F2), or the type is unknown.
+    /// The `norm()` part of a stateful operator's state key, `keys`: its routing key and, for a `DISTINCT`
+    /// call, the call's arguments. `unroutable_key_type` when `H_kg` v1 does not route one of its types or
+    /// `norm v1` reserves its code (nested, `time`, calendar interval; design §2 r8 F2, §3), or the type is
+    /// unknown. For a distinct argument the exchange routes by the group key alone; the plan is refused
+    /// for the reserved code, not for routing (review 8080f7355 nit 1).
     fn route<'e>(&mut self, keys: impl IntoIterator<Item = &'e Expr>) {
         let types: Vec<Option<DataType>> = keys.into_iter().map(Expr::resolved_type).collect();
         self.route_types(types.iter().map(Option::as_ref));
@@ -271,11 +275,11 @@ impl<'a> Walk<'a> {
     /// The aggregate calls of an aggregate node (node `id`): a call with no retractable
     /// accumulator makes the plan `non_linear_aggregate`; float and order-dependent calls
     /// annotate the node.
-    fn aggregate(&mut self, id: usize, aggregates: &'a [Arc<Expr>]) {
-        match aggregate_causes(aggregates) {
-            Some(causes) => {
+    fn aggregate(&mut self, id: usize, group_keys: &[&Expr], aggregates: &'a [Arc<Expr>]) {
+        match aggregate_causes(group_keys, aggregates) {
+            Some(calls) => {
                 self.annotations
-                    .extend(causes.into_iter().map(|cause| AnnotatedNode {
+                    .extend(calls.causes.into_iter().map(|cause| AnnotatedNode {
                         node: id,
                         annotation: OperatorAnnotation::RecomputeTouchedGroups(cause),
                     }));
@@ -285,17 +289,41 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The recompute causes of an aggregate node's calls, sorted by name and without repeats (empty:
-/// every call has an invertible accumulator), or `None` when a call has no retractable
-/// accumulator (`non_linear_aggregate`). The rule `incrementalize` also reads, so the two agree.
-pub(crate) fn aggregate_causes(aggregates: &[Arc<Expr>]) -> Option<Vec<RecomputeCause>> {
+/// What an aggregate node's calls need (design §2): see [`aggregate_causes`].
+pub(crate) struct AggregateCalls {
+    /// The recompute causes, sorted by name and without repeats (empty: every call has an
+    /// invertible accumulator).
+    pub(crate) causes: Vec<RecomputeCause>,
+    /// Whether the node has a call other than a collated group key's representative: without
+    /// one it is a `SELECT DISTINCT` or a `GROUP BY` with no aggregate call (`IncDistinct`).
+    pub(crate) has_call: bool,
+}
+
+/// The calls of an aggregate node grouped by `group_keys`, or `None` when a call has no
+/// retractable accumulator (`non_linear_aggregate`). The rule `incrementalize` also reads, so the
+/// two agree.
+///
+/// `any_value(c)` beside a group key `__collation_key(c, _)` is the representative the
+/// optimizer's collation pass emits for a collated group key (Spark's `RewriteGroupByCollation`
+/// `First(c)`): it is no user call and needs no recompute, since the operator stores the emitted
+/// representative per group (design §3, r6 R1), so CREATE on the analysed plan and refresh on the
+/// optimized plan classify alike.
+pub(crate) fn aggregate_causes(
+    group_keys: &[&Expr],
+    aggregates: &[Arc<Expr>],
+) -> Option<AggregateCalls> {
     let mut causes: Vec<RecomputeCause> = Vec::new();
     let mut linear = true;
+    let mut has_call = false;
     let mut stack: Vec<&Expr> = aggregates.iter().map(AsRef::as_ref).collect();
     while let Some(x) = stack.pop() {
         match &x.node {
             ExprNode::Subquery { .. } => continue,
             ExprNode::Resolved(ResolvedExpr::Function(f)) if f.kind == FunctionKind::Aggregate => {
+                if is_key_representative(f, group_keys) {
+                    continue;
+                }
+                has_call = true;
                 match aggregate_rule(f) {
                     Rule::Linear => {}
                     Rule::Recompute(cause) => {
@@ -313,12 +341,34 @@ pub(crate) fn aggregate_causes(aggregates: &[Arc<Expr>]) -> Option<Vec<Recompute
         x.for_each_child(&mut |c| stack.push(c));
     }
     causes.sort_by_key(|c| c.as_str());
-    linear.then_some(causes)
+    linear.then_some(AggregateCalls { causes, has_call })
+}
+
+/// Whether `f` is `any_value(c)` and a group key is `__collation_key(c, _)`.
+fn is_key_representative(f: &ResolvedFunction, group_keys: &[&Expr]) -> bool {
+    group_keys.iter().any(|k| represents(f, k))
+}
+
+/// Whether `f` is the representative of the collated group key `key`: `any_value(c)` with `key`
+/// = `__collation_key(c, _)` (see [`aggregate_causes`]). The output of that call is the group
+/// key's output column.
+pub(crate) fn represents(f: &ResolvedFunction, key: &Expr) -> bool {
+    let [arg] = f.args.as_slice() else {
+        return false;
+    };
+    f.kind == FunctionKind::Aggregate
+        && f.id.name().eq_ignore_ascii_case("any_value")
+        && !f.distinct
+        && f.filter.is_none()
+        && f.within_group.is_empty()
+        && matches!(&key.node, ExprNode::Resolved(ResolvedExpr::Function(k))
+            if k.id.name() == "__collation_key"
+                && k.args.first().is_some_and(|c| expr::same(c, arg)))
 }
 
 /// Every grouping expression of `grouping` (all of them for `ROLLUP`, `CUBE` and grouping sets); `None` for a
 /// grouping form this build does not know.
-fn grouping_exprs(grouping: &Grouping) -> Option<impl Iterator<Item = &Expr>> {
+pub(crate) fn grouping_exprs(grouping: &Grouping) -> Option<impl Iterator<Item = &Expr>> {
     let exprs = match grouping {
         Grouping::GroupBy(e) | Grouping::Rollup(e) | Grouping::Cube(e) => e,
         Grouping::GroupingSets { exprs, .. } => exprs,
