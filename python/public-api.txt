@@ -40,6 +40,7 @@ Column.def ne(self, other: Column) -> Column
 Column.def neg(self) -> Column
 Column.def or_(self, other: Column) -> Column
 Column.def over(self, window: WindowSpec) -> Column
+Column.def plain_reference_sql(self) -> str | None
 Column.def rem(self, other: Column) -> Column
 Column.def sort_order(self, ascending: bool, nulls_first: bool) -> Column
 Column.def sub(self, other: Column) -> Column
@@ -115,6 +116,7 @@ Observation.def get(self) -> ArrowStream
 Session.@staticmethod def conf_is_registered(key: str) -> bool
 Session.@staticmethod def is_dataframe_table(name: str) -> bool
 Session.def __new__(cls, config: list[tuple[str, str]] | None=...) -> Session
+Session.def bind_sql(self, query: str, positional: list[Column], named: list[tuple[str, Column]]) -> str
 Session.def cache_reserved(self) -> int
 Session.def catalog_current_catalog(self) -> str
 Session.def catalog_current_database(self) -> str
@@ -140,6 +142,7 @@ Session.def conf_set(self, key: str, value: str) -> None
 Session.def conf_unset(self, key: str) -> None
 Session.def create_dataframe(self, data: object) -> DataFrame
 Session.def drop_temp_view(self, name: str) -> bool
+Session.def expr(self, text: str) -> Column
 Session.def interrupt_all(self) -> list[str]
 Session.def interrupt_operation(self, id: str) -> list[str]
 Session.def interrupt_tag(self, tag: str) -> list[str]
@@ -151,6 +154,7 @@ Session.def refresh_table(self, name: str) -> None
 Session.def register_python_source(self, label: str, schema: object, read: object, plan: object | None=None) -> DataFrame
 Session.def register_python_udf(self, name: str, eval_type: int, return_type: str, deterministic: bool, thread_safe: bool, wrapper: object) -> int
 Session.def sql(self, query: str) -> DataFrame
+Session.def sql_over(self, query: str, frames: list[tuple[str, DataFrame]]) -> DataFrame
 Session.def table(self, name: str) -> DataFrame
 Session.def tagged(self, tags: list[str]) -> Session
 Session.def temp_table_names(self) -> list[str]
@@ -1814,7 +1818,7 @@ SparkSession.def interruptTag(self, tag: str) -> list[str]
 SparkSession.def newSession(self) -> SparkSession
 SparkSession.def range(self, start: int, end: int | None=None, step: int=1, numPartitions: int | None=None) -> DataFrame
 SparkSession.def removeTag(self, tag: str) -> None
-SparkSession.def sql(self, sqlQuery: str, args: Any=None, **kwargs: Any) -> DataFrame
+SparkSession.def sql(self, sqlQuery: str, args: dict[str, Any] | list[Any] | None=None, **kwargs: Any) -> DataFrame
 SparkSession.def stop(self) -> None
 SparkSession.def table(self, tableName: str) -> DataFrame
 class Catalog()

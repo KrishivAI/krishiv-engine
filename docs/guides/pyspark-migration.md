@@ -104,7 +104,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
 | [`PIVOT` cases Spark answers from undefined state are refused](../concepts/known-differences.md#pivot-cases-spark-answers-from-undefined-state-are-refused) |
-| [`spark.sql` with arguments or DataFrames over Spark Connect](../concepts/known-differences.md#sparksql-with-arguments-or-dataframes-over-spark-connect) |
+| [`spark.sql` with arguments or DataFrames](../concepts/known-differences.md#sparksql-with-arguments-or-dataframes) |
 | [`createDataFrame` inputs in Python](../concepts/known-differences.md#createdataframe-inputs-in-python) |
 | [SQL functions over `TIME` with `spark.sql.timeType.enabled` off](../concepts/known-differences.md#sql-functions-over-time-with-sparksqltimetypeenabled-off) |
 | [`describe`, `summary`, `freqItems` and sampling in Python](../concepts/known-differences.md#describe-summary-freqitems-and-sampling-in-python) |
