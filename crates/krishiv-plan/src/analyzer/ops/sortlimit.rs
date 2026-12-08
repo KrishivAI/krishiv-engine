@@ -99,6 +99,8 @@ impl Resolver<'_> {
             },
         );
         cx.lenient = true;
+        // A window binds and is not foldable (`not_constant`).
+        cx.windows = super::super::exprs::WindowUse::Allowed;
         let b = self.bind(e, &cx)?;
         // Spark's order: foldable, then the type, then the value.
         let unfoldable = not_constant(&b.expr);
