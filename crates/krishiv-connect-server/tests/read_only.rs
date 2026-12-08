@@ -65,6 +65,15 @@ async fn start_as(
     principal: &str,
     store: Option<Arc<dyn krishiv_connect_server::FunctionStore>>,
 ) -> Running {
+    start_on(principal, store, Session::new().expect("session")).await
+}
+
+/// [`start_as`] with sessions made from `base` (its settings are every session's starting ones).
+async fn start_on(
+    principal: &str,
+    store: Option<Arc<dyn krishiv_connect_server::FunctionStore>>,
+    base: Session,
+) -> Running {
     let dir = tempfile::tempdir().expect("tempdir");
     let a = secret(dir.path(), ADMIN);
     let auth = AuthConfig::from_settings([
@@ -82,8 +91,7 @@ async fn start_as(
         .set("krishiv.io.local.allowedRoots", &data.display().to_string())
         .expect("allowed roots");
     let denials = Arc::new(krishiv_session::auth::DeniedCounts::new());
-    let factory =
-        role_sessions(Session::new().expect("session"), &config, denials).expect("factory");
+    let factory = role_sessions(base, &config, denials).expect("factory");
     let mut manager = SessionManager::new(factory, SessionLimits::default());
     if let Some(store) = store {
         manager = manager.with_function_store(store);
@@ -333,10 +341,18 @@ async fn every_sql_write_is_refused_and_changes_nothing() {
     ];
     for text in &statements {
         refused(execute(&run, sql_command(text), Some("true")).await, text);
-        // A ROOT `sql` relation is lowered as a query only (the analyzer's Bind), so a statement
-        // sent that way never runs, read-only or not; it must still fail, never succeed.
-        let root = execute(&run, sql_root(text), Some("true")).await;
-        assert!(root.is_err(), "{text} as a ROOT relation ran");
+        // A ROOT `sql` relation is parsed as a query only, so a statement sent that way never
+        // runs, read-only or not: the same syntax error as in a writable session, not a refusal.
+        for (session, read_only) in [(SESSION, Some("true")), (WRITABLE, None)] {
+            let root = execute_in(&run, session, sql_root(text), read_only)
+                .await
+                .expect_err("a statement as a ROOT relation ran");
+            assert_eq!(
+                error_class(&root),
+                "PARSE_SYNTAX_ERROR",
+                "{text} ({read_only:?})"
+            );
+        }
     }
     assert!(!target.exists(), "the path write wrote");
     let status = execute(&run, sql_root("SELECT * FROM v"), Some("true"))
@@ -360,11 +376,33 @@ async fn every_sql_write_is_refused_and_changes_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_set_and_unset_are_refused_and_gets_pass() {
-    let run = start().await;
+    // A non-default starting value: a wrongly applied `Unset` would change it back to the default.
+    let base = Session::builder()
+        .config("spark.sql.shuffle.partitions", "3")
+        .build()
+        .expect("session");
+    let run = start_on("dana", None, base).await;
     let kv = pb::KeyValue {
         key: "spark.sql.shuffle.partitions".to_owned(),
         value: Some("9".to_owned()),
     };
+    let current = async || {
+        config(
+            &run,
+            ConfOp::Get(pb::config_request::Get {
+                keys: vec![kv.key.clone()],
+            }),
+            Some("true"),
+        )
+        .await
+        .expect("a config get reads")
+        .pairs
+    };
+    let seeded = vec![pb::KeyValue {
+        key: kv.key.clone(),
+        value: Some("3".to_owned()),
+    }];
+    assert_eq!(current().await, seeded);
     for op in [
         ConfOp::Set(pb::config_request::Set {
             pairs: vec![kv.clone()],
@@ -378,15 +416,12 @@ async fn config_set_and_unset_are_refused_and_gets_pass() {
             .await
             .expect_err("a read-only session changed its config");
         assert_eq!(error_class(&status), REFUSED);
+        assert_eq!(
+            current().await,
+            seeded,
+            "a refused change changed the setting"
+        );
     }
-    let got = config(
-        &run,
-        ConfOp::GetAll(pb::config_request::GetAll::default()),
-        Some("true"),
-    )
-    .await
-    .expect("get all");
-    assert!(got.pairs.iter().all(|p| p.value.as_deref() != Some("9")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
