@@ -819,6 +819,7 @@ impl Session {
                 columns,
                 table: Arc::new(table),
             },
+            self.query_env().analysis.conf.case_sensitive,
         );
         // Replacing a table drops what was cached from the old one, and the
         // registrations over it, as replacing a temporary view does in Spark.

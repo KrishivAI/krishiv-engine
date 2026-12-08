@@ -142,7 +142,7 @@ impl DataFrame {
         // After the analysis, as Spark: a bad query is reported before an existing name.
         // The catalog tests again as it publishes, so of two concurrent creates one fails.
         let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
-        let only_new = (!replace).then_some(case_sensitive);
+        let only_new = !replace;
         let taken = || -> KrishivError {
             let shown = if global {
                 crate::catalog::taken_global_name(view, case_sensitive)
@@ -180,12 +180,13 @@ impl DataFrame {
                 permanent: false,
                 partitions: Some(Default::default()),
             };
-            if !self
-                .session
-                .state
-                .catalog
-                .put_with_pins(name, files, Vec::new(), only_new)
-            {
+            if !self.session.state.catalog.put_with_pins(
+                name,
+                files,
+                Vec::new(),
+                only_new,
+                case_sensitive,
+            ) {
                 return Err(taken());
             }
             self.session.state.cache.forget_table(view);
@@ -215,12 +216,13 @@ impl DataFrame {
             binding: None,
             collation: krishiv_types::Collation::UTF8_BINARY,
         };
-        if !self
-            .session
-            .state
-            .catalog
-            .put_with_pins(name, table, new_pins, only_new)
-        {
+        if !self.session.state.catalog.put_with_pins(
+            name,
+            table,
+            new_pins,
+            only_new,
+            case_sensitive,
+        ) {
             return Err(taken());
         }
         self.session.state.cache.forget_table(view);

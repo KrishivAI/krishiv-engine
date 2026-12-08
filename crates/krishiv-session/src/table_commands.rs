@@ -768,7 +768,9 @@ impl Session {
         }
         let parts = crate::access::ddl_parts(&d.name, &env)?;
         if let Some(view) = self.session_view_target(&parts, &env)? {
-            self.state.catalog.drop_table(&view.name);
+            self.state
+                .catalog
+                .drop_table(&view.name, env.analysis.conf.case_sensitive);
             self.state.cache.forget_table(&view.name);
             return self.empty_frame().await;
         }
@@ -952,6 +954,7 @@ impl Session {
                 permanent: false,
                 partitions: (!has_files).then(Default::default),
             },
+            env.analysis.conf.case_sensitive,
         );
         // A replaced view must not keep serving the rows of the old one.
         self.state.cache.invalidate_table(name);
@@ -1006,7 +1009,7 @@ impl Session {
         let key = crate::catalog::global_key(name);
         let cs = self.query_env().analysis.conf.case_sensitive;
         if self.state.catalog.exists(&key, cs) {
-            self.state.catalog.drop_table(&key);
+            self.state.catalog.drop_table(&key, cs);
             self.state.cache.invalidate_table(name);
             return Some(Ok(()));
         }

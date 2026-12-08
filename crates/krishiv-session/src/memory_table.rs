@@ -384,6 +384,7 @@ impl Session {
                     planner,
                 }),
             },
+            self.query_env().analysis.conf.case_sensitive,
         );
         self.state.cache.forget_table(name);
         Ok(())

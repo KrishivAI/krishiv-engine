@@ -781,7 +781,9 @@ impl Session {
         // `DROP TABLE` on a permanent view is refused as Spark's `DropTableCommand` does.
         if self.temp_entry_of(name, env) {
             // A temporary view shadows a table of the same bare name, and `DROP TABLE` drops it, as in Spark.
-            self.state.catalog.drop_table(&name.name);
+            self.state
+                .catalog
+                .drop_table(&name.name, env.analysis.conf.case_sensitive);
             self.state.cache.invalidate_table(&name.name);
         } else if name.session_view {
             // The view the statement named is gone since: as a missing one.

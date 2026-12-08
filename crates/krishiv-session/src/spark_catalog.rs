@@ -1143,7 +1143,7 @@ impl Catalog<'_> {
             quote(name)
         ))
         .await?;
-        let dropped = catalog.drop_table(&key);
+        let dropped = catalog.drop_table(&key, self.case_sensitive());
         self.session.state.cache.invalidate_table(name);
         Ok(dropped)
     }

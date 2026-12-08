@@ -606,6 +606,7 @@ impl Session {
                 permanent: false,
                 partitions: Some(Default::default()),
             },
+            env.analysis.conf.case_sensitive,
         );
         self.state.cache.invalidate_table(name);
         Ok(())

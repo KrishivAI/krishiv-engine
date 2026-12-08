@@ -928,7 +928,8 @@ impl Session {
         if is_global_key(name) {
             return false;
         }
-        let dropped = self.state.catalog.drop_table(name);
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        let dropped = self.state.catalog.drop_table(name, case_sensitive);
         self.state.cache.forget_table(name);
         dropped
     }

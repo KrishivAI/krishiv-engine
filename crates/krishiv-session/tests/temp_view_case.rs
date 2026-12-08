@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Temporary view names under `spark.sql.caseSensitive`. Spark keys its temporary views by the
+//! name as written when case-sensitive and lower-cased otherwise, and the match is exact on that
+//! key, so what a name finds depends on the setting at both the create and the lookup. The
+//! expectations are a Spark 4.2.0 run.
+#![cfg(test)]
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int32Type;
+use arrow_schema::DataType;
+use krishiv_session::Session;
+
+async fn run(s: &Session, sql: &str) {
+    s.sql(sql)
+        .await
+        .expect(sql)
+        .collect()
+        .await
+        .expect("collect");
+}
+
+async fn ints(s: &Session, sql: &str) -> Vec<i32> {
+    let batches = s
+        .sql(sql)
+        .await
+        .expect(sql)
+        .collect()
+        .await
+        .expect("collect");
+    batches
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int32Type>().values().to_vec())
+        .collect()
+}
+
+async fn names(s: &Session, sql: &str) -> Vec<String> {
+    let batches = s
+        .sql(sql)
+        .await
+        .expect(sql)
+        .collect()
+        .await
+        .expect("collect");
+    let mut out = Vec::new();
+    for b in &batches {
+        let c = arrow_cast::cast(b.column(1), &DataType::Utf8).expect("cast");
+        out.extend(
+            c.as_string::<i32>()
+                .iter()
+                .map(|v| v.unwrap_or("").to_owned()),
+        );
+    }
+    out
+}
+
+async fn fails(s: &Session, sql: &str) -> String {
+    let e = match s.sql(sql).await {
+        Ok(df) => df.collect().await.expect_err(sql),
+        Err(e) => e,
+    };
+    e.error_class().name().to_owned()
+}
+
+async fn case_sensitive(s: &Session, on: bool) {
+    run(s, &format!("SET spark.sql.caseSensitive={on}")).await;
+}
+
+/// Local views, then global ones: `modifier` and `q` are `""` or `GLOBAL ` / `global_temp.`.
+async fn keyed_as_spark(modifier: &str, q: &str) {
+    let s = Session::builder().build().expect("session");
+    let show = if q.is_empty() {
+        "SHOW VIEWS"
+    } else {
+        "SHOW VIEWS IN global_temp"
+    };
+    let create =
+        |name: &str, a: i32| format!("CREATE {modifier}TEMPORARY VIEW {name} AS SELECT {a} a");
+    let read = |name: &str| format!("SELECT * FROM {q}{name}");
+
+    case_sensitive(&s, true).await;
+    run(&s, &create("LOW", 1)).await;
+    run(&s, &create("low", 2)).await;
+    assert_eq!(ints(&s, &read("LOW")).await, [1]);
+    assert_eq!(ints(&s, &read("low")).await, [2]);
+    assert_eq!(fails(&s, &read("Low")).await, "TABLE_OR_VIEW_NOT_FOUND");
+    assert_eq!(names(&s, show).await, ["LOW", "low"]);
+
+    // Insensitive: every spelling is the key `low`; `LOW` is out of reach.
+    case_sensitive(&s, false).await;
+    assert_eq!(ints(&s, &read("LOW")).await, [2]);
+    assert_eq!(
+        fails(&s, &create("Low", 3)).await,
+        "TEMP_TABLE_OR_VIEW_ALREADY_EXISTS"
+    );
+    run(
+        &s,
+        &format!("CREATE OR REPLACE {modifier}TEMPORARY VIEW LOW AS SELECT 4 a"),
+    )
+    .await;
+    assert_eq!(ints(&s, &read("Low")).await, [4]);
+    run(&s, &format!("DROP VIEW {q}LOW")).await;
+    assert_eq!(fails(&s, &read("low")).await, "TABLE_OR_VIEW_NOT_FOUND");
+    case_sensitive(&s, true).await;
+    assert_eq!(ints(&s, &read("LOW")).await, [1]);
+    run(&s, &format!("DROP VIEW {q}LOW")).await;
+
+    // A name created insensitively is registered, and listed, in lower case.
+    case_sensitive(&s, false).await;
+    run(&s, &create("MiX", 5)).await;
+    assert_eq!(names(&s, show).await, ["mix"]);
+    case_sensitive(&s, true).await;
+    assert_eq!(fails(&s, &read("MiX")).await, "TABLE_OR_VIEW_NOT_FOUND");
+    assert_eq!(ints(&s, &read("mix")).await, [5]);
+
+    // A rename takes the new name as written, beside a view that differs in case only.
+    run(&s, &format!("ALTER VIEW {q}mix RENAME TO UP")).await;
+    run(&s, &create("up", 6)).await;
+    assert_eq!(
+        fails(&s, &format!("ALTER VIEW {q}up RENAME TO UP")).await,
+        "TABLE_OR_VIEW_ALREADY_EXISTS"
+    );
+    assert_eq!(names(&s, show).await, ["UP", "up"]);
+    run(&s, &format!("DROP VIEW {q}UP")).await;
+    assert_eq!(ints(&s, &read("up")).await, [6]);
+    run(&s, &format!("DROP VIEW {q}up")).await;
+}
+
+#[tokio::test]
+async fn temporary_views_are_keyed_by_the_name_as_spark_formats_it() {
+    keyed_as_spark("", "").await;
+}
+
+#[tokio::test]
+async fn global_temporary_views_are_keyed_the_same_way() {
+    keyed_as_spark("GLOBAL ", "global_temp.").await;
+}
+
+#[tokio::test]
+async fn an_error_names_a_view_as_created_and_a_listing_by_its_key() {
+    let s = Session::builder().build().expect("session");
+    run(&s, "CREATE VIEW default.av AS SELECT 1 x").await;
+    for (modifier, q, shown, show) in [
+        ("", "", "", "SHOW VIEWS"),
+        (
+            "GLOBAL ",
+            "global_temp.",
+            "`global_temp`.",
+            "SHOW VIEWS IN global_temp",
+        ),
+    ] {
+        let named = async |sql: String| {
+            let e = s.sql(&sql).await.map(|_| ()).expect_err("refused");
+            e.message_parameters()
+                .iter()
+                .find(|(k, _)| *k == "tempObjName")
+                .map(|(_, v)| v.clone())
+        };
+        let alter = format!("ALTER VIEW default.av AS SELECT * FROM {q}MYVIEW");
+        run(
+            &s,
+            &format!("CREATE {modifier}TEMPORARY VIEW MyView AS SELECT 1 x"),
+        )
+        .await;
+        assert_eq!(named(alter.clone()).await, Some(format!("{shown}`MyView`")));
+        run(
+            &s,
+            &format!("CREATE OR REPLACE {modifier}TEMPORARY VIEW mYvIEW AS SELECT 2 x"),
+        )
+        .await;
+        assert_eq!(named(alter).await, Some(format!("{shown}`mYvIEW`")));
+        // A rename changes the key, not the name the view was created with.
+        run(&s, &format!("ALTER VIEW {q}MYVIEW RENAME TO ReNamed")).await;
+        let alter = format!("ALTER VIEW default.av AS SELECT * FROM {q}renamed");
+        assert_eq!(named(alter).await, Some(format!("{shown}`mYvIEW`")));
+        assert!(names(&s, show).await.contains(&"renamed".to_owned()));
+        run(&s, &format!("DROP VIEW {q}renamed")).await;
+    }
+}
+
+#[tokio::test]
+async fn a_view_reads_the_temporary_view_and_the_table_that_differ_in_case() {
+    let dir = tempfile::tempdir().expect("dir");
+    let s = Session::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            dir.path().to_str().expect("path"),
+        )
+        .build()
+        .expect("session");
+    case_sensitive(&s, true).await;
+    run(&s, "CREATE TABLE low USING parquet AS SELECT 10 a").await;
+    run(&s, "CREATE TEMPORARY VIEW LOW AS SELECT 20 a").await;
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW v AS SELECT * FROM LOW UNION ALL SELECT * FROM low",
+    )
+    .await;
+    assert_eq!(ints(&s, "SELECT * FROM v ORDER BY a").await, [10, 20]);
+    // A temporary view made later does not take over the name `v` bound to the table.
+    run(&s, "CREATE TEMPORARY VIEW low AS SELECT 30 a").await;
+    assert_eq!(ints(&s, "SELECT * FROM v ORDER BY a").await, [10, 20]);
+    run(
+        &s,
+        "CREATE OR REPLACE TEMPORARY VIEW LOW AS SELECT * FROM low",
+    )
+    .await;
+    assert_eq!(ints(&s, "SELECT * FROM LOW").await, [30]);
+    assert_eq!(
+        fails(
+            &s,
+            "CREATE OR REPLACE TEMPORARY VIEW low AS SELECT * FROM LOW"
+        )
+        .await,
+        "RECURSIVE_VIEW"
+    );
+}

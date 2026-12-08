@@ -636,6 +636,8 @@ mod temp_function_commands;
 mod temp_object_names;
 #[path = "temp_view_binding.rs"]
 mod temp_view_binding;
+#[path = "temp_view_case.rs"]
+mod temp_view_case;
 #[path = "text_bool_options.rs"]
 mod text_bool_options;
 #[path = "text_charsets.rs"]
