@@ -84,10 +84,18 @@ pub fn xxhash64(columns: &[&dyn Array], rows: usize) -> Result<Int64Array, Kerne
     run::<Xxh64>(columns, rows, false).map(Int64Array::from)
 }
 
-/// XXH64 with seed 42 as Spark's interpreted hash computes it, which
-/// `approx_count_distinct` uses: unlike [`xxhash64`] (Spark's generated code
-/// before 4.3), a calendar interval's days are hashed, between its
-/// microseconds and its months.
+/// [`hash()`] with a calendar interval's days hashed, between its microseconds
+/// and its months: `hash` from Spark 4.3.
+///
+/// # Errors
+/// As [`hash()`].
+pub fn hash_interpreted(columns: &[&dyn Array], rows: usize) -> Result<Int32Array, KernelError> {
+    run::<Murmur3>(columns, rows, true).map(Int32Array::from)
+}
+
+/// [`xxhash64`] with a calendar interval's days hashed, between its
+/// microseconds and its months: `xxhash64` from Spark 4.3, and what
+/// `approx_count_distinct` uses on every version (Spark's interpreted hash).
 ///
 /// # Errors
 /// As [`hash()`].
@@ -324,10 +332,10 @@ impl<'a> Col<'a> {
                 let within = i32::try_from(v.rem_euclid(1_000)).unwrap_or_default();
                 H::hash_int(within, H::hash_long(micros, s))
             }),
-            // Spark's generated code, which any query over a scan runs: the
-            // microseconds, then the months; the days are not hashed (design
-            // P2-T001b Q3). Spark's interpreted path, which it uses for a
-            // folded or `VALUES` input, hashes them too.
+            // Spark's generated code before 4.3, which any query over a scan
+            // runs: the microseconds, then the months; the days are not hashed
+            // (design P2-T001b Q3). From 4.3, and on Spark's interpreted path
+            // (a folded or `VALUES` input), they are hashed between the two.
             Self::Calendar(months, days, micros, nulls) => {
                 if nulls.is_some_and(|n| n.is_null(i)) {
                     s
