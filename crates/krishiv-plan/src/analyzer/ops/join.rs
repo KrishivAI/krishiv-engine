@@ -160,7 +160,9 @@ impl Resolver<'_> {
             }
             JoinCondition::On(e) => {
                 let scope: Vec<Attr> = l.out.iter().chain(r.out.iter()).cloned().collect();
-                let b = self.bind(e, &Self::cx(&scope, &rels, env, "Join"))?;
+                let mut cx = Self::cx(&scope, &rels, env, "Join");
+                cx.stars = super::super::exprs::StarUse::Operator("Join");
+                let b = self.bind(e, &cx)?;
                 if b.ty.data_type != Some(krishiv_types::DataType::Boolean) {
                     return Err(AnalysisError::new(
                         JoinConditionIsNotBooleanType {
@@ -200,6 +202,21 @@ impl Resolver<'_> {
                                 "\"{}\"",
                                 pretty(&b.shown(), self.ctx.conf.session_zone)
                             ),
+                        },
+                        p.origin,
+                    ));
+                }
+                // Spark's `CheckAnalysis`, after the nondeterminism check: a join may hold no
+                // aggregate or window expression (Spark 4.2.0, #1195).
+                let special = super::super::aggregate_text::aggregate_and_window_calls(&b.shown());
+                if !special.is_empty() {
+                    return Err(AnalysisError::new(
+                        UnsupportedExprForOperator {
+                            invalid_expr_sqls: special
+                                .iter()
+                                .map(|c| format!("\"{c}\""))
+                                .collect::<Vec<_>>()
+                                .join(", "),
                         },
                         p.origin,
                     ));
@@ -487,6 +504,7 @@ impl Resolver<'_> {
     ) -> Result<Arc<Expr>, AnalysisError> {
         let call = Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: name.to_owned(),
                 qualifier: Vec::new(),
                 arg_names: Vec::new(),
@@ -705,7 +723,8 @@ impl Resolver<'_> {
         let mut r = self.column_names(p, input, op, env)?;
         if let Some(id) = p.origin.plan_id {
             let out = Arc::clone(&r.out);
-            Arc::make_mut(&mut r.carriers).insert(id, vec![out]);
+            Arc::make_mut(&mut r.carriers)
+                .insert(id, vec![super::super::resolve::Carrier::own(out)]);
         }
         Ok(r)
     }
@@ -817,6 +836,7 @@ impl Resolver<'_> {
                         } else {
                             Arc::new(Expr::new(ExprNode::Alias {
                                 expr: Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                                    sql_operator: None,
                                     name: "first".to_owned(),
                                     qualifier: Vec::new(),
                                     args: vec![col],

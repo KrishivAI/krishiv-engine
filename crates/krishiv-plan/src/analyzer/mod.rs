@@ -102,6 +102,7 @@ pub(crate) fn is_aes_function(name: &str) -> bool {
 }
 mod fold;
 mod fold_ops;
+mod fold_size;
 mod generate;
 mod having_subquery;
 mod hints;
@@ -465,6 +466,10 @@ pub struct ResolutionConf {
     /// nanosecond timestamp types when on (`TIMESTAMP_NTZ(7..=9)` / `TIMESTAMP_LTZ(7..=9)`, casts,
     /// `current_timestamp(7..=9)`); off, they are `FEATURE_NOT_ENABLED`.
     pub timestamp_nanos_types: bool,
+    /// The `DEFAULT COLLATION` of the view whose text is analysed (not a session config: a view
+    /// stores it, and the analysis of its text sets it). String literals and plain string casts
+    /// take it at `Default` strength; `UTF8_BINARY` outside such a view.
+    pub default_collation: krishiv_types::Collation,
     /// `spark.sql.prioritizeOrdinalResolutionInSort.enabled`: off, an `ORDER BY` ordinal counts the columns
     /// the sort's other keys added to the select list (Spark's legacy order of the two rules).
     pub prioritize_ordinal_in_sort: bool,
@@ -512,6 +517,7 @@ impl Default for ResolutionConf {
             decorrelate_inner_query: true,
             char_varchar_as_string: false,
             timestamp_nanos_types: false,
+            default_collation: krishiv_types::Collation::UTF8_BINARY,
             prioritize_ordinal_in_sort: true,
             optimize_one_row_subquery: true,
         }
@@ -632,6 +638,7 @@ impl ResolutionConf {
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             char_varchar_as_string: on(Self::KEYS[33]),
             timestamp_nanos_types: on(Self::KEYS[34]),
+            default_collation: d.default_collation,
             prioritize_ordinal_in_sort: conf(Self::KEYS[35])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             optimize_one_row_subquery: conf(Self::KEYS[36])
@@ -729,6 +736,12 @@ pub struct AnalysisContext {
     /// metric-view rule follows from an aggregate to its read, as a permanent view's text does.
     /// Empty for an analysis that inlined none.
     pub temp_view_texts: views::DefinerTexts,
+    /// The `DEFAULT COLLATION` of the permanent views of the plan, one set of inlined queries
+    /// (by node identity, as [`Self::stored_view_texts`]) per collation: the string literals
+    /// and plain string casts under one of these subtrees take that collation at `Default`
+    /// strength, the innermost view's winning; the rest of the plan takes
+    /// [`ResolutionConf::default_collation`]. Empty when no view has a default of its own.
+    pub view_collations: Vec<(krishiv_types::Collation, views::DefinerTexts)>,
 }
 
 /// The context inputs of a resolution: with the input key and the pins,
@@ -829,6 +842,8 @@ impl ContextFingerprint {
                 CtePrecedencePolicy::Exception => 2,
             },
         );
+        // The default collation of the view being analysed.
+        num(&mut b, u64::from(c.default_collation.id()));
         // The session zone: its id (or offset) is one input.
         match c.session_zone {
             Some(SessionZone::Fixed(v)) => {

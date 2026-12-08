@@ -60,6 +60,47 @@ fn rows(s: &Session, sql: &str) -> Vec<Vec<String>> {
 }
 
 #[test]
+fn array_and_map_arguments_keep_their_type() {
+    let s = session();
+    let sql = "EXECUTE IMMEDIATE 'SELECT typeof(:p), CAST(:p AS STRING)' USING ";
+    assert_eq!(
+        rows(&s, &format!("{sql}ARRAY(1, 2, 3) AS p")),
+        vec![vec!["array<int>".to_owned(), "[1, 2, 3]".to_owned()]]
+    );
+    assert_eq!(
+        rows(&s, &format!("{sql}ARRAY(ARRAY(1, 2), ARRAY(3, 4)) AS p")),
+        vec![vec![
+            "array<array<int>>".to_owned(),
+            "[[1, 2], [3, 4]]".to_owned()
+        ]]
+    );
+    assert_eq!(
+        rows(&s, &format!("{sql}MAP(1, 'one', 2, 'two') AS p")),
+        vec![vec![
+            "map<int,string>".to_owned(),
+            "{1 -> one, 2 -> two}".to_owned()
+        ]]
+    );
+    // The type text is SQL: a field name with a space is quoted, and a
+    // struct of more than 25 fields keeps every field.
+    assert_eq!(
+        rows(&s, &format!("{sql}named_struct('a b', 1) AS p")),
+        vec![vec!["struct<a b:int>".to_owned(), "{1}".to_owned()]]
+    );
+    let wide = (0..30)
+        .map(|i| format!("'f{i}', {i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let got = rows(
+        &s,
+        &format!(
+            "EXECUTE IMMEDIATE 'SELECT CAST(:p.f29 AS STRING)' USING named_struct({wide}) AS p"
+        ),
+    );
+    assert_eq!(got, vec![vec!["29".to_owned()]]);
+}
+
+#[test]
 fn positional_and_named_arguments_bind() {
     let s = session();
     run(&s, "DECLARE a STRING");
@@ -329,6 +370,11 @@ fn values_keep_their_type_and_their_own_token() {
         ),
         [["interval year to month"]]
     );
+    // Nested values bind as their constructor under a cast (`array_and_map_arguments_keep_their_type`).
+    assert_eq!(
+        rows(&s, "EXECUTE IMMEDIATE 'SELECT typeof(?)' USING ARRAY(1)"),
+        [["array<int>"]]
+    );
     // Arrays and maps travel with their types (goldens execute-immediate, 4.2.0 and 4.3.0).
     assert_eq!(
         rows(
@@ -344,10 +390,10 @@ fn values_keep_their_type_and_their_own_token() {
         ),
         [["map<int,string>", "{1 -> one, 2 -> two}"]]
     );
-    // Types the text cannot carry exactly are refused.
+    // A struct binds as its constructor too, keeping Spark's field name.
     assert_eq!(
-        class(&s, "EXECUTE IMMEDIATE 'SELECT ?' USING STRUCT(1)"),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+        rows(&s, "EXECUTE IMMEDIATE 'SELECT typeof(?)' USING STRUCT(1)"),
+        [["struct<col1:int>"]]
     );
 }
 
@@ -393,4 +439,128 @@ fn scripts_are_refused_inside_execute_immediate_and_when_switched_off() {
     );
     s.conf().set("spark.sql.scripting.enabled", "true").unwrap();
     assert_eq!(rows(&s, "BEGIN SELECT CAST(1 AS STRING); END"), [["1"]]);
+}
+
+/// The cases where Spark 4.0 differs (`tests/spark-golden/v4.0.5/results/execute-immediate.sql.out`;
+/// `SubstituteExecuteImmediate` at v4.0.5): a `USING` name is a session variable only, an argument
+/// that does not resolve alone is no parameter, and no `EXECUTE IMMEDIATE` runs inside another.
+#[test]
+fn spark_4_0_arguments_are_variables_and_nesting_is_refused() {
+    let s = Session::builder()
+        .profile(krishiv_plan::analyzer::SparkProfile::V4_0)
+        .build()
+        .unwrap();
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW tbl_view AS SELECT 10 AS id, 'name1' AS name",
+    );
+    let sql = "EXECUTE IMMEDIATE 'SELECT * FROM tbl_view WHERE ? = id' USING id";
+    let e = block_on(async { s.sql(sql).await?.collect().await }).unwrap_err();
+    assert_eq!(e.error_class().name(), "UNRESOLVED_VARIABLE");
+    let params = e.message_parameters();
+    assert!(
+        params.contains(&("variableName", "`id`".to_owned())),
+        "{params:?}"
+    );
+    assert!(
+        params.contains(&("searchPath", "`system`.`session`".to_owned())),
+        "{params:?}"
+    );
+    // Offsets count from the statement's first byte (the golden file's are one higher).
+    let ctx = e.query_contexts();
+    assert_eq!(
+        ctx.first().map(|c| (c.fragment.as_str(), c.start, c.stop)),
+        Some(("id", 62, 63))
+    );
+
+    // A declared variable is a value.
+    run(&s, "DECLARE id INT = 10");
+    assert_eq!(
+        rows(
+            &s,
+            "EXECUTE IMMEDIATE 'SELECT name FROM tbl_view WHERE ? = id' USING id"
+        ),
+        [["name1"]]
+    );
+    // An expression of literals resolves alone; one reading a name does not.
+    assert_eq!(
+        rows(&s, "EXECUTE IMMEDIATE 'SELECT ?' USING CONCAT('na', 'me')"),
+        [["name"]]
+    );
+    run(&s, "DECLARE a STRING = 'na'");
+    let sql = "EXECUTE IMMEDIATE 'SELECT * from tbl_view where name = :first' USING CONCAT(a , \"me1\") as first";
+    let e = block_on(async { s.sql(sql).await?.collect().await }).unwrap_err();
+    assert_eq!(e.error_class().name(), "UNSUPPORTED_EXPR_FOR_PARAMETER");
+    assert_eq!(
+        e.message_parameters(),
+        [("invalidExprSql", "\"CONCAT(a, me1)\"".to_owned())]
+    );
+    let ctx = e.query_contexts();
+    assert_eq!(
+        ctx.first().map(|c| (c.fragment.as_str(), c.start, c.stop)),
+        Some(("CONCAT(a , \"me1\")", 69, 85))
+    );
+
+    // Operators as Spark 4.0's `toSQLExpr` writes them (a Spark 4.0.1 run: no 4.0.5 image here; the 4.0 profile's goldens above are v4.0.5).
+    run(&s, "DECLARE n = 1");
+    for (arg, shown) in [
+        ("n + 1", "(n + 1)"),
+        ("-n", "(- n)"),
+        ("+n", "(+ n)"),
+        ("~n", "~n"),
+        ("n  +  'x'", "(n + x)"),
+        ("n DIV 2", "(n div 2)"),
+        ("n <> 1", "(NOT (n = 1))"),
+        ("n > 1 AND n < 3", "((n > 1) AND (n < 3))"),
+        ("NOT n > 1", "(NOT (n > 1))"),
+        ("a || 'y'", "concat(a, y)"),
+        ("-(n + 1)", "(- (n + 1))"),
+        ("n + 1L", "(n + 1)"),
+        ("abs(n) + 1.5", "(abs(n) + 1.5)"),
+        ("n IS NULL", "(n IS NULL)"),
+        ("n IN (1, 2)", "(n IN (1, 2))"),
+        ("a LIKE 'x%'", "a LIKE x%"),
+        ("n BETWEEN 1 AND 2", "between(n, 1, 2)"),
+        (
+            "CASE WHEN n > 1 THEN 1 ELSE 2 END",
+            "CASE WHEN (n > 1) THEN 1 ELSE 2 END",
+        ),
+        ("CAST(n AS STRING)", "CAST(n AS STRING)"),
+        ("n OR true", "(n OR true)"),
+        ("n = 1", "(n = 1)"),
+        ("n == 1", "(n = 1)"),
+        ("n != 1", "(NOT (n = 1))"),
+        ("n <= 1", "(n <= 1)"),
+        ("n >= 1", "(n >= 1)"),
+        ("n <=> 1", "(n <=> 1)"),
+        ("n - 1", "(n - 1)"),
+        ("n * 2", "(n * 2)"),
+        ("n / 2", "(n / 2)"),
+        ("n % 2", "(n % 2)"),
+        ("n & 1", "(n & 1)"),
+        ("n | 1", "(n | 1)"),
+        ("n ^ 1", "(n ^ 1)"),
+        ("n << 1", "(n << 1)"),
+        ("n >> 1", "(n >> 1)"),
+        ("n >>> 1", "(n >>> 1)"),
+        ("a || 'y' || 'z'", "concat(concat(a, y), z)"),
+    ] {
+        let sql = format!("EXECUTE IMMEDIATE 'SELECT :p' USING {arg} AS p");
+        let e = block_on(async { s.sql(&sql).await?.collect().await }).unwrap_err();
+        assert_eq!(
+            e.message_parameters(),
+            [("invalidExprSql", format!("\"{shown}\""))],
+            "{arg}"
+        );
+    }
+
+    let (class, message) = failure(
+        &s,
+        "EXECUTE IMMEDIATE 'EXECUTE IMMEDIATE \\'SELECT id FROM tbl_view WHERE id = ? USING 10\\''",
+    );
+    assert_eq!(class, "NESTED_EXECUTE_IMMEDIATE");
+    assert!(
+        message.contains("EXECUTE IMMEDIATE 'SELECT ID FROM TBL_VIEW WHERE ID = ? USING 10'"),
+        "{message}"
+    );
 }

@@ -246,12 +246,21 @@ fn limit_of(e: &Expr, attr: krishiv_plan::AttrId) -> Option<i32> {
 fn column_of(e: &Expr, attr: krishiv_plan::AttrId) -> Option<bool> {
     match &e.node {
         ExprNode::Resolved(ResolvedExpr::Column(c)) if c.id == attr => Some(false),
-        ExprNode::Cast {
-            expr,
-            to: DataType::Long | DataType::Float | DataType::Double | DataType::Decimal(_),
-            ..
-        } => column_of(expr, attr).filter(|&cast| !cast).map(|_| true),
+        ExprNode::Cast { expr, to, .. } if holds_every_int(to) => {
+            column_of(expr, attr).filter(|&cast| !cast).map(|_| true)
+        }
         _ => None,
+    }
+}
+
+/// Whether `to` holds every `INT` exactly. A cast that rounds (`FLOAT`
+/// above 2^24) or overflows (`DECIMAL(1, 0)`) is not the column's own
+/// comparison, so no limit is read through it (the filter stays).
+fn holds_every_int(to: &DataType) -> bool {
+    match to {
+        DataType::Long | DataType::Double => true,
+        DataType::Decimal(d) => d.precision() >= d.scale().saturating_add(10),
+        _ => false,
     }
 }
 

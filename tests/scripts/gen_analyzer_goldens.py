@@ -517,6 +517,32 @@ ANALYZER_FIXES = [
         ("SELECT CAST(a AS FLOAT) div CAST(a AS FLOAT) FROM t", {}),
         ("SELECT b div 2 FROM t", NO_ANSI_CONF),
         ("SELECT b div b FROM t", NO_ANSI_CONF),
+        # A map does not order: the comparison is named by Spark's symbol (`=` for `=`, `==` and
+        # `!=`), and `nullif` shows its rewrite with the first argument as a common expression.
+        ("SELECT map('a', 1) = map('A', 1)", {}),
+        ("SELECT map('a', 1) == map('A', 1)", {}),
+        ("SELECT map('a', 1) <=> map('A', 1)", {}),
+        ("SELECT map('a', 1) < map('A', 1)", {}),
+        ("SELECT map('a', 1) != map('A', 1)", {}),
+        ("SELECT map('a', 1) <> map('A', 1)", {}),
+        ("SELECT nullif(map('a', 1), map(1, 1))", {}),
+        ("SELECT nullif(map('a', 1), map('a', 1))", {}),
+        ("SELECT nullif(array(1), map(1, 1))", {}),
+        ("SELECT nullif(1, array(1))", {}),
+        ("SELECT nullifzero(map('a', 1))", {}),
+        ("SELECT nullifzero(array(1))", {}),
+        # BooleanEqualityTypeCoercion (ANSI off): casts, and folds of a numeric literal 1 or 0.
+        ("SELECT true = a, c <=> false, a <> true, (a > 0) = 1, 0 <=> (c < 2) FROM t", NO_ANSI_CONF),
+        ("SELECT true = 1, false = 0, true = 2, 1 = false, true <=> 1, 0 <=> false, true = -1", NO_ANSI_CONF),
+        ("SELECT true = 1.0D, true = 1.0F, false = -0.0D, true = 1.00BD, false = 0.00, true <> 1", NO_ANSI_CONF),
+        ("SELECT true = 1Y, true = 1S, true = 1L, CAST(1 AS INT) = true", NO_ANSI_CONF),
+        ("SELECT true > 1", NO_ANSI_CONF),
+        ("SELECT true = 1", {}),
+        # The orderable check reads the coerced type: NULL meets the map.
+        ("SELECT NULL = map('a', 1)", {}),
+        ("SELECT map('a', 1) <=> NULL", {}),
+        ("SELECT NULL IN (map('a', 1))", {}),
+        ("SELECT NULL < map('a', 1)", NO_ANSI_CONF),
     ]
 ]
 

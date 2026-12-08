@@ -90,10 +90,13 @@ impl Resolver<'_> {
             )
         };
         // Spark's `areOperandsCompatible` alone decides this error; an untyped `NULL` is
-        // `NullType`, which meets any type.
+        // `NullType`, which meets any type. Only `ResolveAsOfJoin` (the SQL form) runs it: a
+        // Connect `AsOfJoin` is built by `AsOfJoin.apply`, so its types are checked by the
+        // comparison and the distance below (`DATATYPE_MISMATCH.*` on `"(v >= w)"` for INT vs
+        // STRUCT; DATE vs STRING runs under ANSI; Spark 4.3.0, `asof-types.json`).
         let case_sensitive = self.ctx.conf.case_sensitive;
         let (t1, t2) = (first.ty.data_type.as_ref(), second.ty.data_type.as_ref());
-        if !operands_compatible(t1, t2, case_sensitive) {
+        if m.as_written && !operands_compatible(t1, t2, case_sensitive) {
             return Err(type_error());
         }
         // Spark's `normalizeMatchOperands`: the operand that reads the left input goes first (a
@@ -444,10 +447,15 @@ fn passes(
     };
     let zoned = zoned_casts.contains(&Arc::as_ptr(e))
         || call.is_some_and(|(id, f)| zoned_rewrite(id, f))
-        || matches!(
-            &rebuilt.node,
-            ExprNode::Resolved(ResolvedExpr::Function(f)) if casts_to_timestamp(f)
-        );
+        || match &rebuilt.node {
+            ExprNode::Resolved(ResolvedExpr::Function(f)) => {
+                casts_to_timestamp(f.id.name(), &f.args)
+            }
+            // A call shown in Spark's form (`months_between(a, b, true)`): the display rewrite
+            // builds it unresolved over the bound arguments.
+            ExprNode::Function(f) => casts_to_timestamp(&f.name, &f.args),
+            _ => false,
+        };
     let x = match call.and_then(|(id, f)| plain_operator(id).map(|op| (op, f))) {
         // Not rewritten: Spark's `Add`/`Subtract` over the operands, `(l + r)`.
         Some((op, f)) if pass.is_some_and(|p| built > p) => {
@@ -585,9 +593,9 @@ fn zoned_rewrite(id: Builtin, f: &ResolvedFunction) -> bool {
 /// A DATE or STRING there is cast in the bound form, so `zoned_implicit_casts` finds it.
 /// `convert_timezone` casts its last argument to `TIMESTAMP_NTZ`, a zoned cast from a TIMESTAMP,
 /// which Krishiv's `wall_clock_input` keeps as written (Spark 4.3.0 run, `rev-f2-asof-ref4/n.sql`).
-fn casts_to_timestamp(f: &ResolvedFunction) -> bool {
-    let last = [f.args.len().saturating_sub(1)];
-    let (at, kinds): (&[usize], ZonedKinds) = match f.id.name() {
+fn casts_to_timestamp(name: &str, args: &[Arc<Expr>]) -> bool {
+    let last = [args.len().saturating_sub(1)];
+    let (at, kinds): (&[usize], ZonedKinds) = match name.to_ascii_lowercase().as_str() {
         "hour" | "minute" | "second" => (&[0], ZonedKinds::DATE_OR_STRING),
         "date_format" => (&[0], ZonedKinds::DATE_STRING_OR_NTZ),
         "date_trunc" => (&[1], ZonedKinds::DATE_STRING_OR_NTZ),
@@ -598,8 +606,7 @@ fn casts_to_timestamp(f: &ResolvedFunction) -> bool {
         _ => return false,
     };
     at.iter().any(|&i| {
-        f.args
-            .get(i)
+        args.get(i)
             .and_then(|a| shown_type(a))
             .is_some_and(|t| kinds.zoned(&t))
     })
@@ -854,6 +861,11 @@ fn operands_compatible(a: Option<&DataType>, b: Option<&DataType>, case_sensitiv
     let string =
         |t: Option<&DataType>| matches!(t, Some(DataType::String | DataType::CollatedString(_)));
     if (datetime(a) && string(b)) || (string(a) && datetime(b)) {
+        return false;
+    }
+    // Spark 4.3.0: two strings of different collations (a plain `STRING` is `UTF8_BINARY`, and
+    // `_RTRIM` is a collation of its own) are refused, with no implicit collation coercion.
+    if string(a) && string(b) && a != b {
         return false;
     }
     match (a, b) {

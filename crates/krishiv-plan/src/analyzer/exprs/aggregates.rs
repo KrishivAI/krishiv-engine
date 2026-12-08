@@ -85,6 +85,7 @@ impl Resolver<'_> {
             ));
         }
         let collected = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: "collect_list".to_owned(),
             qualifier: Vec::new(),
             args: vec![Arc::clone(&kids[0].expr)],
@@ -107,6 +108,7 @@ impl Resolver<'_> {
         b.carry_markers(&kids[..1]);
         b.shown = Some(Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: "collect_union".to_owned(),
                 qualifier: Vec::new(),
                 args: vec![kids[0].shown()],
@@ -816,6 +818,7 @@ impl Resolver<'_> {
                 Err(m) => {
                     let lowered = Arc::new(
                         Expr::new(ExprNode::Function(FunctionCall {
+                            sql_operator: None,
                             name: name.to_owned(),
                             qualifier: Vec::new(),
                             args: vec![value.shown()],
@@ -1159,9 +1162,10 @@ impl Resolver<'_> {
             };
             // Spark's `require(p >= 4)` on the addressing bits
             // (`p = ceil(2 * log2(1.106 / relativeSD))`) fails the call when
-            // the error is above about 39%.
+            // the error is above about 39%, and for a negative one (the
+            // logarithm is NaN, which Java converts to 0).
             let p = (2.0 * (1.106 / written).ln() / std::f64::consts::LN_2).ceil();
-            if written.is_finite() && written > 0.0 && p < 4.0 {
+            if written.is_sign_negative() || (written > 0.0 && p < 4.0) {
                 return Err(AnalysisError::new(
                     FailedFunctionCall {
                         func_name: "`approx_count_distinct`".to_owned(),
@@ -1314,6 +1318,7 @@ impl Resolver<'_> {
             .collect();
         let shown_call = Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: f.name.clone(),
                 qualifier: f.qualifier.clone(),
                 args: shown,

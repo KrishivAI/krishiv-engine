@@ -1032,3 +1032,61 @@ async fn a_call_may_order_by_its_partitioning_expression_by_name() {
         "{err}"
     );
 }
+
+/// R1-E-4: a registered UDTF is listed (lower-cased), described with Spark 4.2.0's rows and dropped by
+/// `DROP TEMPORARY FUNCTION`, as `spark.udtf.register` names are in Spark.
+#[tokio::test]
+async fn a_registered_udtf_is_listed_described_and_dropped() {
+    let (s, _) = session();
+    s.register_python_udtf(udtf("Tab_Fn", PythonEvalType::TableUdf, &["x"]))
+        .unwrap();
+    assert_eq!(
+        rows(&s, "SHOW USER FUNCTIONS LIKE 'tab_*'").await.unwrap(),
+        vec!["tab_fn"]
+    );
+    assert!(s.catalog().function_exists("TAB_FN").await.unwrap());
+    assert_eq!(
+        rows(&s, "DESCRIBE FUNCTION tab_fn").await.unwrap(),
+        vec![
+            "Class: org.apache.spark.sql.UDTFRegistration",
+            "Function: spark_catalog.session.tab_fn",
+            "Usage: N/A.",
+        ]
+    );
+    s.sql("DROP TEMPORARY FUNCTION tab_fn").await.unwrap();
+    let gone = rows(&s, "SELECT * FROM tab_fn()").await.unwrap_err();
+    assert_eq!(
+        gone.error_class(),
+        ErrorClass::UnresolvableTableValuedFunction
+    );
+    let none = rows(&s, "DESCRIBE FUNCTION tab_fn").await.unwrap_err();
+    assert_eq!(none.error_class(), ErrorClass::UnresolvedRoutine);
+}
+
+/// Review of 8e1e3b01f, finding 2: `DESCRIBE FUNCTION` of a Python UDTF follows the session's Spark profile.
+/// Real runs of 3.5.10, 4.0.5, 4.1.4 and 4.2.1: the name is qualified from 4.2 only; the class
+/// (`org.apache.spark.sql.UDTFRegistration`) is the same in every release.
+#[tokio::test]
+async fn describe_function_of_a_udtf_follows_the_profile() {
+    use krishiv_plan::analyzer::SparkProfile;
+    for (profile, function) in [
+        (SparkProfile::V3_5, "Function: tab_fn"),
+        (SparkProfile::V4_0, "Function: tab_fn"),
+        (SparkProfile::V4_1, "Function: tab_fn"),
+        (SparkProfile::V4_2, "Function: spark_catalog.session.tab_fn"),
+    ] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        s.set_python_udf_runtime(Arc::new(Fake::default()));
+        s.register_python_udtf(udtf("tab_fn", PythonEvalType::TableUdf, &["x"]))
+            .unwrap();
+        assert_eq!(
+            rows(&s, "DESCRIBE FUNCTION tab_fn").await.unwrap(),
+            vec![
+                "Class: org.apache.spark.sql.UDTFRegistration",
+                function,
+                "Usage: N/A.",
+            ],
+            "{profile:?}"
+        );
+    }
+}

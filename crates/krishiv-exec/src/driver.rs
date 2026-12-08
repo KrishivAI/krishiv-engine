@@ -26,7 +26,7 @@ use crate::error::{Result, internal};
 use crate::executor::{Executor, TaskHandle};
 use crate::input_coalesce::{InputCoalesce, held_max_bytes};
 use crate::metrics::{DriverStats, OperatorMetrics};
-use crate::morsel::{Barrier, Baton, CombineOrder, Countdown};
+use crate::morsel::{Barrier, Baton, CombineOrder, Countdown, Lane};
 use crate::operator::{FlushOutput, GlobalState, LocalState, OperatorOutput, SinkStatus};
 use crate::pipeline::Pipeline;
 
@@ -558,10 +558,11 @@ impl Driver {
                 name,
             )
             .with_partition(partition)
-            .with_lane(
-                run.lanes
-                    .map(|(first, n)| ((partition - first) as usize, n)),
-            )
+            .with_lane(run.lanes.map(|(first, count)| Lane {
+                index: (partition - first) as usize,
+                count,
+                contiguous: run.pipeline.sink.1.keeps_source_order(),
+            }))
             .with_partition_base(base)
         };
         let p = &run.pipeline;

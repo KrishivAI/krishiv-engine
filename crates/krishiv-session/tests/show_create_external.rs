@@ -3,8 +3,8 @@
 //! own (a `path` option is the location), creating the table makes no directory, and a view lists
 //! `TBLPROPERTIES` before `WITH SCHEMA`.
 #![cfg(test)]
-mod file_url;
-mod literal_path;
+use crate::file_url;
+use crate::literal_path;
 use file_url::file_url;
 use literal_path::sql_path;
 
@@ -159,5 +159,67 @@ fn replace_table_is_create_or_replace_table() {
     assert_eq!(
         a.error_class(),
         krishiv_common::error::ErrorClass::UnsupportedFeatureTableOperation
+    );
+}
+
+#[test]
+fn show_create_table_quotes_a_column_name_that_needs_it() {
+    let s = Session::new().unwrap();
+    block_on(s.sql("CREATE TABLE q (`1a` INT, `b``c` INT, ok INT) USING parquet")).unwrap();
+    let text = show_create(&s, "q");
+    assert!(text.contains("  `1a` INT,\n"), "{text}");
+    assert!(text.contains("  `b``c` INT,\n"), "{text}");
+    assert!(text.contains("  ok INT)\n"), "{text}");
+}
+
+/// `SHOW CREATE TABLE` is refused under a profile older than 4.2 (its text is 4.2's), so the 3.5 rule never prints
+/// there; the printer still takes the profile's rule (`create_statement`).
+#[test]
+fn show_create_table_is_refused_under_the_3_5_profile_and_quotes_under_4_2() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let old = Session::builder()
+        .profile(SparkProfile::V3_5)
+        .build()
+        .unwrap();
+    block_on(old.sql("CREATE TABLE q (`1a` INT) USING parquet")).unwrap();
+    let refused = block_on(old.sql("SHOW CREATE TABLE q"))
+        .expect_err("SHOW CREATE TABLE is refused under 3.5");
+    assert!(
+        refused
+            .to_string()
+            .contains("SHOW CREATE TABLE under this Spark profile"),
+        "{refused}"
+    );
+    let new = Session::builder()
+        .profile(SparkProfile::V4_2)
+        .build()
+        .unwrap();
+    block_on(new.sql("CREATE TABLE q (`1a` INT) USING parquet")).unwrap();
+    assert!(show_create(&new, "q").contains("  `1a` INT)\n"));
+}
+
+/// The alias text of `GROUP_BY_POS_AGGREGATE` (Spark's `Alias.sql`) follows the profile's rule too.
+#[test]
+fn group_by_position_alias_text_follows_the_profile_rule() {
+    use krishiv_plan::analyzer::SparkProfile;
+    for (profile, shown) in [
+        (SparkProfile::V3_5, "AS 1a"),
+        (SparkProfile::V4_2, "AS `1a`"),
+    ] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        block_on(s.sql("CREATE TABLE g (x INT) USING parquet")).unwrap();
+        let err = block_on(s.sql("SELECT count(x) AS `1a` FROM g GROUP BY 1")).unwrap_err();
+        assert!(err.to_string().contains(shown), "{profile:?}: {err}");
+    }
+}
+
+#[test]
+fn schema_of_variant_quotes_a_name_the_4x_rule_quotes() {
+    let s = Session::new().unwrap();
+    let df = block_on(s.sql("SELECT schema_of_variant(parse_json('{\"1a\":1}'))")).unwrap();
+    let batches = block_on(df.collect()).unwrap();
+    assert_eq!(
+        batches[0].column(0).as_string_view().value(0),
+        "OBJECT<`1a`: BIGINT>"
     );
 }

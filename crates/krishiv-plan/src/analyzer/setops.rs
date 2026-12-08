@@ -107,7 +107,24 @@ impl Resolver<'_> {
             allow_missing_columns: false,
         };
         let refs: Vec<&Rel> = kids.iter().collect();
-        Ok(self.make(o, node, out, &refs))
+        let mut union = self.make(o, node, out, &refs);
+        // From Spark 4.0, plan-id column resolution treats `Union` as a leaf (`ColumnResolutionHelper`,
+        // v4.0.0 l. 632; Connect runs of 4.1.0 and 4.2.0): `a.union(b).select(a["c"])` is
+        // `CANNOT_RESOLVE_DATAFRAME_COLUMN` and only the union's own `plan_id` names its columns.
+        // A star still descends (l. 712-724; 4.0.5 and 4.2.1 Connect runs: `a["*"]` expands to the
+        // first input's columns, which the union outputs, `b["*"]` is refused). Spark 3.5 searches
+        // below it for both (3.5.7 Connect run: the first input's reference resolves). The native
+        // Rust and Python APIs share these ids, so the rule holds for them too.
+        if self.ctx.profile >= super::SparkProfile::V4_0 {
+            for (id, outs) in Arc::make_mut(&mut union.carriers).iter_mut() {
+                if Some(*id) != o.plan_id {
+                    for c in outs {
+                        c.star_only = true;
+                    }
+                }
+            }
+        }
+        Ok(union)
     }
 
     /// An inline table (`VALUES ...`, Spark's `ResolveInlineTables`):
@@ -732,6 +749,7 @@ impl Resolver<'_> {
             .collect();
         for (name, tag) in ["l", "r"].into_iter().zip(&u.out[n..]) {
             let sum = Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: "sum".to_owned(),
                 qualifier: Vec::new(),
                 arg_names: Vec::new(),
@@ -819,7 +837,14 @@ impl Resolver<'_> {
                 duplicate: false,
             });
         }
-        Ok(self.projection(k.plan.origin, k, exprs, out))
+        // The cast projection is not the input's DataFrame (Spark adds it without a plan id): its
+        // new attributes must not stand for `df["*"]` (4.0.5 Connect run: `a.union(c).select(a["*"])`
+        // with `a`'s column widened is `CANNOT_RESOLVE_DATAFRAME_COLUMN`).
+        let origin = Origin {
+            plan_id: None,
+            ..k.plan.origin
+        };
+        Ok(self.projection(origin, k, exprs, out))
     }
 
     /// `k` with every column that repeats an earlier column's attribute

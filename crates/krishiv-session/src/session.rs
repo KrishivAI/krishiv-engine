@@ -142,6 +142,8 @@ pub(crate) struct SessionState {
     /// Decides when each query may start (E5); the default admits at once.
     pub(crate) admission: Arc<dyn AdmissionController>,
     pub(crate) policy: Arc<dyn AccessPolicy>,
+    /// Whether the session only reads (ON-E1): `policy` is a [`crate::ReadOnlyPolicy`] ([`Session::is_read_only`]).
+    pub(crate) read_only: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -426,6 +428,7 @@ impl SessionBuilder {
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,
+            read_only: false,
         };
         let session = Session::on_runtime(runtime, config, parts);
         if let Some(source) = self.source.as_deref() {
@@ -444,6 +447,7 @@ struct SessionParts {
     grants: Option<Arc<crate::grants::GrantsPolicy>>,
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
+    read_only: bool,
 }
 
 impl Session {
@@ -488,7 +492,8 @@ impl Session {
         self.state.memory.reserved()
     }
 
-    /// The runtime configuration.
+    /// The runtime configuration. A read-only session's (ON-E1) refuses every `set` and `unset`
+    /// with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, as `SET` is refused there.
     ///
     /// ```
     /// let session = krishiv_session::Session::new()?;
@@ -497,7 +502,7 @@ impl Session {
     /// ```
     #[must_use]
     pub fn conf(&self) -> RuntimeConf {
-        RuntimeConf::new(Arc::clone(&self.state.conf))
+        RuntimeConf::of(&self.state)
     }
 
     /// Runs `query` as Spark's `spark.sql` does: parses and analyzes it now
@@ -818,55 +823,6 @@ impl Session {
         DataFrameReader::new(self.clone())
     }
 
-    /// Registers `batches` (of `schema`) as the temporary table `name`,
-    /// replacing any table or view of that name.
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use arrow_array::{Int32Array, RecordBatch};
-    /// use arrow_schema::{DataType, Field, Schema};
-    ///
-    /// # let session = krishiv_session::Session::new()?;
-    /// let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
-    /// let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(Int32Array::from(vec![1, 2]))]).unwrap();
-    /// session.register_batches("t", schema, vec![batch])?;
-    /// let rows = futures::executor::block_on(session.table("t").collect())?;
-    /// assert_eq!(rows[0].num_rows(), 2);
-    /// # Ok::<(), krishiv_common::error::KrishivError>(())
-    /// ```
-    ///
-    /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for a column type Spark has no
-    /// equivalent of; `INTERNAL_ERROR` when a batch does not have `schema`;
-    /// `UNABLE_TO_ACQUIRE_MEMORY` when the relation store cannot hold the
-    /// batches' bytes (its pool is unbounded, so only a shut-down pool
-    /// refuses); `KRISHIV_RESERVED_TEMP_VIEW_NAME` when `name` starts with
-    /// the reserved snapshot prefix `` `__krishiv_snapshot_` `` or the cache
-    /// prefix `` `__krishiv_cache_` `` (in any letter case), which queries
-    /// cannot spell either.
-    pub fn register_batches(
-        &self,
-        name: &str,
-        schema: SchemaRef,
-        batches: Vec<RecordBatch>,
-    ) -> Result<(), KrishivError> {
-        if is_reserved_view_name(name) {
-            return Err(reserved_temp_view_name(name));
-        }
-        let (columns, table) = self.memory_table(schema, batches)?;
-        self.state.catalog.put(
-            name,
-            TempTable::Memory {
-                columns,
-                table: Arc::new(table),
-            },
-        );
-        // Replacing a table drops what was cached from the old one, and the
-        // registrations over it, as replacing a temporary view does in Spark.
-        self.state.cache.forget_table(name);
-        Ok(())
-    }
-
     /// Registers a native Rust scalar UDF under its name
     /// (case-insensitive), replacing any UDF of that name. Built-ins keep precedence on the
     /// bare search path; qualify with `system.session` (or `session`) to
@@ -906,10 +862,15 @@ impl Session {
     /// # Errors
     /// `FAILED_EXECUTE_UDF` (naming `unknown` if there is no name) when the
     /// UDF's `name` panics, is empty, or holds a `.` or a backtick.
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session (ON-E1), as
+    /// `CREATE TEMPORARY FUNCTION` is refused there.
     pub fn register_udf(
         &self,
         udf: impl krishiv_udf_sdk::ScalarUdf,
     ) -> Result<(), krishiv_common::error::KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let udf: Arc<dyn krishiv_udf_sdk::ScalarUdf> = Arc::new(udf);
         let named = || guard_call("unknown", "name", || udf.name().to_owned());
         let done = self.state.udfs.register(Arc::clone(&udf));
@@ -925,6 +886,9 @@ impl Session {
         &self,
         udaf: impl krishiv_udf_sdk::AggregateUdf,
     ) -> Result<(), krishiv_common::error::KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let udaf: Arc<dyn krishiv_udf_sdk::AggregateUdf> = Arc::new(udaf);
         let named = || guard_call("unknown", "name", || udaf.name().to_owned());
         let done = self.state.udfs.register_aggregate(Arc::clone(&udaf));
@@ -955,6 +919,12 @@ impl Session {
     /// ```
     #[must_use = "whether the view existed"]
     pub fn drop_temp_view(&self, name: &str) -> bool {
+        // ON-E1: a read-only session drops nothing. There is no error to give, so the refusal is
+        // audited and the answer is `false` (servers refuse the call before it reaches here).
+        if self.state.read_only {
+            let _refused = self.refuse_read_only(krishiv_sql::StatementClass::Ddl);
+            return false;
+        }
         if is_global_key(name) {
             return false;
         }
@@ -1386,6 +1356,7 @@ impl Session {
             stored_view_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
             // Set per analysis to the temporary views it inlined.
             temp_view_texts: krishiv_plan::analyzer::views::DefinerTexts::default(),
+            view_collations: Vec::new(),
         };
         // The epoch the query's catalog reads at: entries it loads are at least as new.
         let catalog_epoch = krishiv_plan::analyzer::Catalog::epoch(&*catalog);
@@ -1560,8 +1531,16 @@ impl Session {
         // Every temporary view's text: the metric-view rule stops there, as at a permanent view's.
         let temp_texts =
             krishiv_plan::analyzer::views::DefinerTexts::new(expansion.temp_texts.clone());
-        let trusting_views =
-            definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts);
+        // The texts of views with a default collation, one set per collation.
+        let mut collations =
+            definer::collation_texts(&expansion.stored_reads, &expansion.temp_collations);
+        let trusting_views = definer::trusting_context(
+            &env.analysis,
+            &texts,
+            &stored_texts,
+            &temp_texts,
+            &collations,
+        );
         let views_analysis = trusting_views.as_ref().unwrap_or(&env.analysis);
         // (Boxed: `analyze_in` runs on the deepest stacks, where the size of its
         // future counts.)
@@ -1581,12 +1560,24 @@ impl Session {
         let (renamed, mut kept) = crate::view_schema::apply_renames_keeping(
             &expansion.plan,
             &renames,
-            &[&texts, &stored_texts, &temp_texts],
+            &[&texts, &stored_texts, &temp_texts]
+                .into_iter()
+                .chain(collations.iter().map(|(_, t)| t))
+                .collect::<Vec<_>>(),
         );
+        for (_, set) in collations.iter_mut().rev() {
+            *set = kept.pop().unwrap_or_default();
+        }
         let temp_texts = kept.pop().unwrap_or_default();
         let stored_texts = kept.pop().unwrap_or_default();
         let texts = kept.pop().unwrap_or_default();
-        let trusting = definer::trusting_context(&env.analysis, &texts, &stored_texts, &temp_texts);
+        let trusting = definer::trusting_context(
+            &env.analysis,
+            &texts,
+            &stored_texts,
+            &temp_texts,
+            &collations,
+        );
         let analysis = trusting.as_ref().unwrap_or(&env.analysis);
         let plan = Plan::try_new(renamed)?;
         // The bodies of the functions the plan calls read views the same way:
@@ -1837,7 +1828,7 @@ impl Session {
         // The query's row in `system.queries`, and (when metrics are on) its
         // one metrics fold, both closed by the guard when the stream ends,
         // fails or is dropped.
-        let metrics_on = metrics_enabled(&env.config);
+        let metrics_on = env::metrics_enabled(&env.config);
         if metrics_on {
             self.state.runtime.metrics.query_begin(query.class());
         }

@@ -34,6 +34,8 @@ Stop the client before the server where you can. PySpark's exit hook sends a cle
 
 `server.stop()` closes the listener and waits for the server's thread, so the port is free when it returns. Leaving the `with` block does the same, and so does the end of the interpreter if you forget. Stopping a stopped server does nothing.
 
+`pyspark-client` runs a cleanup command against its server when the interpreter exits; if the server is already gone, that command retries for minutes and the script appears to hang. A script that starts the server without a `with` block and never calls `spark.stop()` ends normally, because the server stops after the client's cleanup, at interpreter exit.
+
 ## Plotting
 
 `DataFrame.plot` (Spark 4.0+, needs `plotly` and `pandas` in the client) runs in the client against Krishiv's server. `line`, `bar`, `barh`, `scatter`, `area`, `pie` and `kde` work. The client reads `spark.sql.pyspark.plotting.max_rows` (default 1000; the Krishiv key is `krishiv.sql.pyspark.plotting.max_rows`) and shows at most that many rows: a top-n plot (`bar`, `barh`, `pie`) fetches one row more to tell whether it was cut, then trims to the first rows up to the limit; a sampled plot (`line`, `scatter`, `area`) takes a random sample of about that size, and when the sample comes out larger the client keeps the first rows of it in input order, so a small table (say eight rows with `max_rows=7`) shows its first seven rows, not an unbiased sample; `kde` does not apply the setting. `hist` and `box` are refused for now: `hist` needs a generator (`posexplode`) in a Connect select list with two output names, and the internal function `array_binary_search`; `box` sends a `WithRelations` plan.
