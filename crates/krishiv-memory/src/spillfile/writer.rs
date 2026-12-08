@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
+use arrow_data::ArrayData;
 use arrow_ipc::writer::{
     DictionaryTracker, IpcDataGenerator, IpcWriteContext, IpcWriteOptions, StreamWriter,
     write_message,
@@ -50,7 +51,9 @@ const BUF_BYTES: usize = 64 << 10;
 /// Arrow encodes one batch at a time, so a write needs scratch memory of up
 /// to about twice the batch's size, plus, for view columns that share
 /// larger buffers, a compacted copy of the bytes their rows reference (only
-/// those are written, see [`frame_bytes`](Self::frame_bytes)). The writer
+/// those are written, see [`frame_bytes`](Self::frame_bytes)); a compressed
+/// write also needs its body's per-buffer length prefixes and 64-byte
+/// padding, which dominate a frame of many short columns. The writer
 /// reserves it from the [`Reservation`] it was given and returns it after
 /// the write. Pass a
 /// *dedicated scratch* reservation: whatever it already holds is not treated
@@ -183,10 +186,13 @@ impl SpillWriter {
         };
         let batch = compacted.as_ref().unwrap_or(batch);
         let decoded = decoded_bytes(batch);
-        let scratch = usize::try_from(decoded)
+        let mut scratch = usize::try_from(decoded)
             .unwrap_or(usize::MAX)
             .saturating_mul(2)
             .saturating_add(BUF_BYTES);
+        if self.scope.manager().codec() != SpillCodec::None {
+            scratch = scratch.saturating_add(body_overhead(batch));
+        }
         if let Err(e) = self.reservation.try_grow(scratch) {
             self.reservation.shrink(copy);
             return Err(e.into());
@@ -529,6 +535,41 @@ fn weight_bytes(batch: &Batch) -> usize {
         Weights::Const(_) => 0,
         Weights::Column(_) => batch.num_rows().saturating_mul(8),
     }
+}
+
+/// Bytes a compressed write's IPC body (built in one `Vec` by
+/// `IpcDataGenerator::encode`) takes beyond `batch`'s decoded bytes: each
+/// buffer gets an 8-byte length prefix and up to 63 bytes of padding to the
+/// 64-byte alignment (a buffer the codec would grow is stored raw), and the
+/// one buffer being compressed at a time may grow by the codec's worst-case
+/// expansion (a 1/128 share plus a constant) before Arrow stores it raw.
+fn body_overhead(batch: &Batch) -> usize {
+    let columns = batch.data().columns().iter();
+    let mut buffers = columns.fold(0_usize, |n, c| n.saturating_add(buffer_count(&c.to_data())));
+    if matches!(batch.weights(), Weights::Column(_)) {
+        buffers = buffers.saturating_add(2);
+    }
+    let expansion = usize::try_from(decoded_bytes(batch))
+        .unwrap_or(usize::MAX)
+        .div_ceil(128);
+    buffers
+        .saturating_mul(BODY_BYTES_PER_BUFFER)
+        .saturating_add(expansion)
+        .saturating_add(CODEC_SLACK_BYTES)
+}
+
+/// Length prefix (8) plus the most padding to the 64-byte alignment (63).
+const BODY_BYTES_PER_BUFFER: usize = 8 + 63;
+/// Frame headers and end marks a codec adds to one compressed buffer.
+const CODEC_SLACK_BYTES: usize = 1 << 10;
+
+/// The IPC buffers `data` is written as: its validity slot, its buffers and
+/// its children's (a dictionary's values included).
+fn buffer_count(data: &ArrayData) -> usize {
+    let own = 1 + data.buffers().len();
+    data.child_data()
+        .iter()
+        .fold(own, |n: usize, c| n.saturating_add(buffer_count(c)))
 }
 
 /// Bytes compacting `batch`'s view columns copies (0: nothing to compact).

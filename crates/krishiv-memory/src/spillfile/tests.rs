@@ -1775,6 +1775,14 @@ fn metadata_heavy_writes_are_charged_or_their_context_dropped() {
     assert_eq!(dir::kept_context_bytes(), lz4 + (1 << 20));
     assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
 
+    // A narrow frame on the same kept context keeps the earlier charge: the
+    // builder still holds the wide frame's capacity.
+    let mut w = scope.writer(schema_i64(), pool.reservation()).unwrap();
+    w.write(&int_batch(0, 10, Weights::Const(1))).unwrap();
+    assert_eq!(manager.kept_contexts(), 1);
+    assert_eq!(dir::kept_context_bytes(), lz4 + (1 << 20));
+    drop(w);
+
     // 100,000 columns: about 4.8 MB of metadata, an 8 MiB builder.
     let batch = wide_batch(100_000);
     let mut w = scope.writer(batch.schema(), pool.reservation()).unwrap();
@@ -1791,4 +1799,40 @@ fn metadata_heavy_writes_are_charged_or_their_context_dropped() {
         "a fresh context for narrow writes"
     );
     assert!(dir::kept_context_bytes() < 1 << 20);
+}
+
+/// A compressed frame's IPC body is built in one buffer, each column buffer
+/// with a length prefix and padded to 64 bytes: for 20,000 one-row columns
+/// that is about 1.3 MB against 160,000 decoded bytes. The write reserves it
+/// (refused when the pool cannot grant it), while an uncompressed frame,
+/// which streams its buffers, does not need it.
+#[test]
+fn a_compressed_write_reserves_its_padded_body() {
+    let batch = wide_batch(20_000);
+    // Twice the decoded bytes plus the write buffer and 1 MiB: short of the body.
+    let limit = 2 * 160_000 + (64 << 10) + (1 << 20);
+    for (codec, fits) in [
+        (SpillCodec::None, true),
+        (SpillCodec::Lz4, false),
+        (SpillCodec::Zstd, false),
+    ] {
+        let (_dir, _manager, scope, _) = env(codec);
+        let pool = Pool::new(Some(limit));
+        let mut w = scope.writer(batch.schema(), pool.reservation()).unwrap();
+        match w.write(&batch) {
+            Ok(()) => assert!(fits, "{codec:?}"),
+            Err(e) => {
+                assert!(!fits, "{codec:?}: {e}");
+                assert!(matches!(e, SpillError::Memory(_)), "{codec:?}: {e}");
+            }
+        }
+        assert_eq!(pool.root.reserved(), 0, "{codec:?}");
+        drop(w);
+
+        // With room for the body the write goes through and reads back.
+        let pool = Pool::new(Some(limit + (4 << 20)));
+        let mut w = scope.writer(batch.schema(), pool.reservation()).unwrap();
+        w.write(&batch).unwrap();
+        assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
+    }
 }
