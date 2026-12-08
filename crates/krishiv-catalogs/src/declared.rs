@@ -298,6 +298,8 @@ mod unity_tests;
 mod unity_vended_read_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_vended_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_write_tests;
 #[cfg(test)]
 mod vended_read_tests;
 #[cfg(test)]

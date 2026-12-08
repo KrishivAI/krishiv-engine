@@ -77,7 +77,7 @@ fn column(name: &str, ty: &str, position: u32, partition: Option<u32>) -> String
     )
 }
 
-fn id_name() -> String {
+pub(super) fn id_name() -> String {
     format!(
         "{}, {}",
         column("id", "bigint", 0, None),
@@ -86,7 +86,7 @@ fn id_name() -> String {
 }
 
 /// A session over a server whose `db.t` is a `format` table at `location` with `columns`.
-fn session(format: &str, location: &str, columns: &str) -> (Server, Session) {
+pub(super) fn session(format: &str, location: &str, columns: &str) -> (Server, Session) {
     let table = format!(
         r#"{{"name": "t", "catalog_name": "lake", "schema_name": "db", "table_type": "EXTERNAL",
             "data_source_format": "{format}", "storage_location": "{location}", "columns": [{columns}]}}"#
@@ -108,7 +108,7 @@ fn session(format: &str, location: &str, columns: &str) -> (Server, Session) {
     (server, session)
 }
 
-fn url(dir: &Path) -> String {
+pub(super) fn url(dir: &Path) -> String {
     krishiv_exec::files::file_url(dir)
 }
 

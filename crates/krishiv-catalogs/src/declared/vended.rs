@@ -58,8 +58,8 @@ pub(crate) enum VendedOp {
     Read,
     /// Writes (Unity `READ_WRITE`, UC-6 and UC-7).
     #[cfg_attr(
-        not(all(test, feature = "unity-session")),
-        expect(dead_code, reason = "Unity writes (UC-6) ask for it")
+        not(feature = "unity-session"),
+        expect(dead_code, reason = "only Unity writes ask for it")
     )]
     ReadWrite,
 }

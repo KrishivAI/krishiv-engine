@@ -116,8 +116,17 @@ input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it retur
   no cache, time travel refused by name. `declared/unity_scan.rs` `UnityScan` (the `DeclaredTable`): `DELTA` through
   `krishiv-connectors-delta` at the latest version (no snapshot cache; log columns other than UC's are refused; catalog-managed tables by
   the connector's gate), unpartitioned `PARQUET` as a `FileTable`; CSV, partitioned Parquet and locations with glob characters are
-  `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Locations are placed by the query's (confined) paths, or with `storage = vended` by the vended paths (kept on the scan while the query holds it: they own the query's store registry). `declared/unity_tests.rs` against the fake
-  server, `declared/unity_read_tests.rs` end to end through a session.
+  `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Locations are placed by the query's (confined) paths, or with `storage = vended` by the vended paths (kept on the scan while the query holds it: they own the query's store registry). A scan's provider is read-only (`unity_scan.rs` `ReadOnly`: a `READ` answer never serves a write). Writes (UC-6,
+  `0.4-unity.md` §5): `option.write = true` (default `false`; anything but true/false refused at startup) and
+  `DeclaredTable::open_for_write` (krishiv-session; the session's write path opens a target with it, IS-0) open an
+  `EXTERNAL` Delta table with a `READ_WRITE` answer (`storage = vended`; its own cache key) or the query's paths, written
+  and committed to `_delta_log` by `krishiv-connectors-delta` (UC tracks an external table by location only; a
+  catalog-managed protocol is the connector's refusal); managed tables (UC-7), tables without a `table_type`, Parquet and
+  CSV are `UNSUPPORTED_FEATURE.TABLE_OPERATION` by name before any credential call; without `option.write` a write target
+  opens as a scan, so the write is refused for the missing capability. `declared/unity_tests.rs` against the fake
+  server, `declared/unity_read_tests.rs` end to end through a session, `declared/unity_write_tests.rs` (writes at the
+  provider: the vended write key on every request of the write, `READ` then `READ_WRITE` asked, read back by a session;
+  `allowed-prefixes` on a local table; the refusals; read-only without the option).
 - Not here yet: scans of declared Unity CSV and partitioned Parquet tables (wait for Spark goldens), distributed reads of declared tables (refused by the session), a fuzz
   target for the Unity Catalog response parsers (§5.6; the REST one is `fuzz/fuzz_targets/iceberg_rest_response.rs` over `iceberg_rest/fuzz_entry.rs`, seeds `fuzz/seeds/iceberg_rest_response/`), the T021 decision on `MANAGED` Delta tables of a UC server (they may be catalog-managed: UC-ratified commits not yet in `_delta_log`, so a by-path read can be stale; `UnityTable` says so), the write half of the
   Hive catalog, the Docker acceptance against a real metastore, a first run of the Unity Catalog one

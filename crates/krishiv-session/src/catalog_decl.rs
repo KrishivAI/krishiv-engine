@@ -21,7 +21,7 @@
 //! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity; default false: read-only)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!
@@ -144,7 +144,8 @@ impl CatalogType {
             Self::IcebergRest => &["prefix", "write"],
             Self::Hive => &["requestTimeout"],
             Self::Glue => &["region", "endpoint", "catalogId"],
-            Self::Unity | Self::Sqlite | Self::Memory => &[],
+            Self::Unity => &["write"],
+            Self::Sqlite | Self::Memory => &[],
         }
     }
 
