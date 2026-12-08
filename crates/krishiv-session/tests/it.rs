@@ -146,6 +146,8 @@ mod count_distinct_star;
 mod count_from_footer;
 #[path = "counter_diff_hmac_instr.rs"]
 mod counter_diff_hmac_instr;
+#[path = "csv_directory_overwrite_refusal.rs"]
+mod csv_directory_overwrite_refusal;
 #[path = "csv_empty_string.rs"]
 mod csv_empty_string;
 #[path = "csv_file_legacy.rs"]
@@ -204,6 +206,8 @@ mod distribute_by;
 mod distribute_by_goldens;
 #[path = "division_operand_order.rs"]
 mod division_operand_order;
+#[path = "drop_table_race.rs"]
+mod drop_table_race;
 #[path = "dynamic_partition_pruning.rs"]
 mod dynamic_partition_pruning;
 #[path = "empty_files.rs"]
@@ -304,6 +308,8 @@ mod interval_storage;
 mod intervals;
 #[path = "introspection.rs"]
 mod introspection;
+#[path = "join_condition_exprs.rs"]
+mod join_condition_exprs;
 #[path = "join_condition_subqueries.rs"]
 mod join_condition_subqueries;
 #[path = "json_file_time.rs"]
@@ -332,6 +338,8 @@ mod legacy_interval_literal;
 mod list_compare;
 #[path = "local_path_names.rs"]
 mod local_path_names;
+#[path = "location_swap.rs"]
+mod location_swap;
 #[path = "make_timestamp_date.rs"]
 mod make_timestamp_date;
 #[path = "map_field_access.rs"]
@@ -694,6 +702,8 @@ mod url_csv_functions;
 mod using_hidden;
 #[path = "using_hidden_columns.rs"]
 mod using_hidden_columns;
+#[path = "v35_percentile_grammar.rs"]
+mod v35_percentile_grammar;
 #[path = "variant_casts.rs"]
 mod variant_casts;
 #[path = "variant_edit_named.rs"]

@@ -10,7 +10,7 @@
 //! (`spark_reads_tables_after_krishiv_merge`). The session's own memory pool is back to zero after
 //! each statement, and a source larger than it spills (`a_merge_source_larger_than_memory_spills`).
 #![cfg(test)]
-use crate::literal_path;
+mod literal_path;
 use literal_path::sql_path;
 
 use std::path::{Path, PathBuf};
