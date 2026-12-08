@@ -500,3 +500,45 @@ fn generated_queries_share_scans() {
         "only {fired} of 64 generated queries share a scan"
     );
 }
+
+/// Optimizes `sql` twice over large tables, the rule on: the second changes nothing, and the
+/// plan returns the rows of the unoptimized one.
+fn assert_fixed_point(sql: &str) {
+    let plan = support::resolve(sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let again = optimize_with_udfs(&once, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(
+        again.structurally_eq(&once),
+        "not a fixed point:\n{}\n{}",
+        once.root(),
+        again.root()
+    );
+    let db = data::small(7);
+    assert_eq!(eval::rows(&db, once.root()), eval::rows(&db, plan.root()));
+}
+
+/// Proptest seed 3559652235376588788 (#1165 CI run 47798889094): ordering left `c1 = c2` above
+/// the full join's side, the tidy after it pushed it in as `a = a + 1`, and a second
+/// optimization, estimating that, put the inner join's inputs the other way round. Fixed by the
+/// last ordering round's look past the tidy (#1135).
+#[test]
+fn a_filter_tidied_into_an_outer_join_side_keeps_the_join_order() {
+    assert_fixed_point(
+        "SELECT x1.c1 AS c0, x4.a + 1 AS c1, x1.c1 + 1 AS c2 FROM \
+         (SELECT x3.a AS c0, x3.a + 1 AS c1 FROM u AS x2 FULL JOIN t AS x3 ON x2.a = x3.c) AS x1 \
+         JOIN u AS x4 ON x1.c0 = x4.a WHERE x4.a = x1.c1",
+    );
+}
+
+/// Proptest seed 3657672289515156444 (#1122 CI run 46826901188, 12-02): a left join of an
+/// aggregate and a computed projection, under another aggregate.
+#[test]
+fn a_left_join_of_an_aggregate_and_a_computed_column_is_a_fixed_point() {
+    assert_fixed_point(
+        "SELECT x1.c0 AS c0 FROM (SELECT x4.c1 AS c0, count(*) AS c1 FROM \
+         (SELECT x3.b AS c0, count(*) AS c1 FROM t AS x3 WHERE x3.a IS NULL GROUP BY x3.b) AS x2 \
+         LEFT JOIN (SELECT x5.c AS c0, x5.c + 1 AS c1 FROM t AS x5) AS x4 \
+         ON x2.c1 = x4.c1 AND (x2.c1 <= x2.c1 AND x4.c0 = x2.c1) \
+         WHERE (x2.c0 <> x2.c0 AND x2.c1 <> x4.c0) GROUP BY x4.c1) AS x1 WHERE x1.c0 <= x1.c0",
+    );
+}
