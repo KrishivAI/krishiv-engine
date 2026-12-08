@@ -38,6 +38,8 @@ session = [
     "dep:async-trait",
     "tokio/rt",
 ]
+# Declared `unity` catalogs on the session's registry (design 0.4-unity §3).
+unity-session = ["session", "unity"]
 # The Unity Catalog read-only client (async reqwest over rustls on a thread of its own, every request on krishiv-store's
 # egress policy client). Off by default; shares the crate's `http` client with
 # `iceberg-rest`, and either feature builds without the other.

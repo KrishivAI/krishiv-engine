@@ -303,9 +303,39 @@ impl UnityClient {
         caller: &RestCaller,
         schema: &str,
     ) -> Result<Vec<String>, KrishivError> {
-        let relation = format!("{}.{}", quoted(&self.config.catalog), quoted(schema));
+        let relation = self.schema_relation(schema);
+        self.tables_of(caller, schema)
+            .map_err(|e| self.fail(e, &relation))
+    }
+
+    /// [`Self::list_tables_as`], `None` when the server says the schema does not exist.
+    ///
+    /// # Errors
+    /// As [`Self::list_tables_as`].
+    pub fn find_tables_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+    ) -> Result<Option<Vec<String>>, KrishivError> {
         if !is_name(schema) {
-            return Err(self.fail(protocol("an unusable schema name"), &relation));
+            return Ok(None);
+        }
+        match self.tables_of(caller, schema) {
+            Ok(names) => Ok(Some(names)),
+            Err(UnityError::Status {
+                status: 404, code, ..
+            }) if code.as_deref() == Some("SCHEMA_NOT_FOUND") => Ok(None),
+            Err(e) => Err(self.fail(e, &self.schema_relation(schema))),
+        }
+    }
+
+    fn schema_relation(&self, schema: &str) -> String {
+        format!("{}.{}", quoted(&self.config.catalog), quoted(schema))
+    }
+
+    fn tables_of(&self, caller: &RestCaller, schema: &str) -> Result<Vec<String>, UnityError> {
+        if !is_name(schema) {
+            return Err(protocol("an unusable schema name"));
         }
         self.list(
             caller,
@@ -316,7 +346,6 @@ impl UnityClient {
             ],
             "tables",
         )
-        .map_err(|e| self.fail(e, &relation))
     }
 
     /// `schema.table` of the UC catalog; `None` when the server says it does not exist.
