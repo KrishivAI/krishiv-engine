@@ -17,13 +17,18 @@ use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 
+use arrow_array::RecordBatch;
 use delta_kernel::actions::deletion_vector::{DeletionVectorDescriptor, DeletionVectorStorageType};
 use delta_kernel::engine_data::{GetData, RowVisitor, TypedGetData};
 use delta_kernel::expressions::ColumnName;
 use delta_kernel::schema::{DataType, StructField, StructType};
 use delta_kernel::{KernelError, KernelResult, Snapshot};
 use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_exec::CancellationToken;
+use krishiv_memory::Reservation;
 use object_store::path::Path;
+use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::error::TrySendError;
 use url::Url;
 
 use super::parents;
@@ -158,6 +163,80 @@ pub fn valid_set(
     cut_ms: i64,
     table: &str,
 ) -> Result<ValidSet, KrishivError> {
+    let mut keeper = HashKeeper {
+        valid: ValidSet::default(),
+        budget: None,
+    };
+    replay(engine, snapshot, cut_ms, table, &mut keeper)?;
+    Ok(keeper.valid)
+}
+
+/// As [`valid_set`], charging the set to `budget` as it grows (one `try_grow` per
+/// [`GROW_EVERY`] new paths, and one for the rest at the end). The set comes back with the
+/// reservation holding it, to be dropped with it. `None` when the budget refuses a grant: the set
+/// built so far is dropped and `budget` freed, and the caller compares in the spill mode instead.
+///
+/// # Errors
+/// As [`valid_set`].
+pub(crate) fn valid_set_within(
+    engine: &DeltaEngine,
+    snapshot: &Snapshot,
+    cut_ms: i64,
+    table: &str,
+    budget: Reservation,
+) -> Result<Option<(ValidSet, Reservation)>, KrishivError> {
+    let mut keeper = HashKeeper {
+        valid: ValidSet::default(),
+        budget: Some(Budget {
+            reservation: budget,
+            pending: 0,
+            refused: false,
+        }),
+    };
+    let replayed = replay(engine, snapshot, cut_ms, table, &mut keeper);
+    if keeper.budget.as_ref().is_some_and(|b| b.refused) {
+        return Ok(None);
+    }
+    replayed?;
+    let Some(mut budget) = keeper.budget else {
+        return Ok(None);
+    };
+    if budget.reservation.try_grow(budget.pending).is_err() {
+        return Ok(None);
+    }
+    Ok(Some((keeper.valid, budget.reservation)))
+}
+
+/// As [`valid_set`], sending the kept paths (parents and repeats included, unsorted) to `tx` as
+/// one-column `path` batches of [`FEED_ROWS`] rows, for the spill mode's sort. Waits on the
+/// calling log-pool thread while the channel is full, until `abort` is cancelled.
+///
+/// # Errors
+/// As [`valid_set`]; `INTERNAL_ERROR` when the receiving side has gone.
+pub(crate) fn valid_paths_to(
+    engine: &DeltaEngine,
+    snapshot: &Snapshot,
+    cut_ms: i64,
+    table: &str,
+    tx: Sender<Result<RecordBatch, KrishivError>>,
+    abort: Arc<CancellationToken>,
+) -> Result<(), KrishivError> {
+    let mut keeper = FeedKeeper {
+        tx,
+        abort,
+        rows: Vec::with_capacity(FEED_ROWS),
+    };
+    replay(engine, snapshot, cut_ms, table, &mut keeper)?;
+    keeper.flush().map_err(|e| from_kernel(&e, table))
+}
+
+fn replay<K: Keeper>(
+    engine: &DeltaEngine,
+    snapshot: &Snapshot,
+    cut_ms: i64,
+    table: &str,
+    keeper: &mut K,
+) -> Result<(), KrishivError> {
     let kernel = |err: &KernelError| from_kernel(err, table);
     let actions = snapshot
         .log_segment()
@@ -167,7 +246,9 @@ pub fn valid_set(
         root: engine.root().clone(),
         cut_ms,
         seen: HashSet::new(),
-        valid: ValidSet::default(),
+        keeper,
+        live: 0,
+        tombstones: 0,
     };
     for batch in actions {
         let batch = batch.map_err(|e| kernel(&e))?;
@@ -175,15 +256,129 @@ pub fn valid_set(
             .visit_rows_of(batch.actions.as_ref())
             .map_err(|e| kernel(&e))?;
     }
-    Ok(replay.valid)
+    let (live, tombstones) = (replay.live, replay.tombstones);
+    keeper.counted(live, tombstones);
+    Ok(())
 }
 
-/// The replay's state: the keys seen (newest action first) and the set so far.
-struct Replay {
+/// Rows per batch fed to the spill mode's sort, and paths per `try_grow` in the hash mode.
+pub(crate) const FEED_ROWS: usize = 1024;
+/// The spill feed's wait for room in its channel.
+const FEED_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
+/// Paths kept between two grants of the hash mode's budget.
+pub(crate) const GROW_EVERY: usize = FEED_ROWS;
+
+/// Where the replay puts a kept path.
+trait Keeper {
+    /// Keeps one path.
+    ///
+    /// # Errors
+    /// A refused grant or a closed channel stops the replay.
+    fn keep(&mut self, path: Path) -> KernelResult<()>;
+    /// The replay's counts, when it ends.
+    fn counted(&mut self, live: u64, tombstones: u64);
+}
+
+/// The hash mode: a [`ValidSet`], charged to a budget when there is one.
+struct HashKeeper {
+    valid: ValidSet,
+    budget: Option<Budget>,
+}
+
+struct Budget {
+    reservation: Reservation,
+    /// Bytes of paths kept since the last grant.
+    pending: usize,
+    refused: bool,
+}
+
+impl Keeper for HashKeeper {
+    fn keep(&mut self, path: Path) -> KernelResult<()> {
+        let bytes = path.as_ref().len() + PATH_OVERHEAD;
+        if !self.valid.paths.insert(path) {
+            return Ok(());
+        }
+        let Some(budget) = self.budget.as_mut() else {
+            return Ok(());
+        };
+        budget.pending += bytes;
+        if self.valid.paths.len().is_multiple_of(GROW_EVERY) {
+            let grant = std::mem::take(&mut budget.pending);
+            if budget.reservation.try_grow(grant).is_err() {
+                budget.refused = true;
+                let held = budget.reservation.size();
+                budget.reservation.shrink(held);
+                self.valid = ValidSet::default();
+                return Err(KernelError::generic(
+                    "VACUUM's valid set is over its memory budget",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn counted(&mut self, live: u64, tombstones: u64) {
+        self.valid.live = live;
+        self.valid.tombstones = tombstones;
+    }
+}
+
+/// The spill mode: paths in batches through a channel.
+struct FeedKeeper {
+    tx: Sender<Result<RecordBatch, KrishivError>>,
+    abort: Arc<CancellationToken>,
+    rows: Vec<String>,
+}
+
+impl FeedKeeper {
+    fn flush(&mut self) -> KernelResult<()> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        let rows = std::mem::take(&mut self.rows);
+        let mut batch = Ok(super::compare::path_batch(rows).map_err(to_kernel)?);
+        // A log-pool thread: wait for room without a runtime, stopping when the comparison is
+        // aborted (another part failed), so a full channel never holds the thread.
+        loop {
+            match self.tx.try_send(batch) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(back)) => {
+                    if self.abort.is_cancelled() {
+                        return Err(to_kernel(super::compare::stopped()));
+                    }
+                    batch = back;
+                    std::thread::sleep(FEED_WAIT);
+                }
+                Err(TrySendError::Closed(_)) => {
+                    return Err(KernelError::generic(
+                        "VACUUM's sort of the valid set stopped",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+impl Keeper for FeedKeeper {
+    fn keep(&mut self, path: Path) -> KernelResult<()> {
+        self.rows.push(path.as_ref().to_owned());
+        if self.rows.len() >= FEED_ROWS {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn counted(&mut self, _live: u64, _tombstones: u64) {}
+}
+
+/// The replay's state: the keys seen (newest action first), where kept paths go and the counts.
+struct Replay<'k, K> {
     root: TableRoot,
     cut_ms: i64,
     seen: HashSet<(String, Option<String>)>,
-    valid: ValidSet,
+    keeper: &'k mut K,
+    live: u64,
+    tombstones: u64,
 }
 
 /// The `add`/`remove` fields the replay reads.
@@ -274,7 +469,7 @@ pub(super) fn dv<'a>(
     })
 }
 
-impl Replay {
+impl<K: Keeper> Replay<'_, K> {
     /// Whether this is the newest action of its key (older ones are skipped).
     fn first(&mut self, path: &str, dv: Option<&Dv<'_>>) -> bool {
         self.seen.insert((path.to_owned(), dv.map(Dv::unique_id)))
@@ -283,12 +478,15 @@ impl Replay {
     /// Keeps an action's path (with its parents) and its relative deletion-vector file.
     fn protect(&mut self, path: &str, dv: Option<&Dv<'_>>) -> KernelResult<()> {
         if let Some(rel) = relative_path(&self.root, path).map_err(to_kernel)? {
-            self.valid.insert_file(rel);
+            for parent in parents(&rel) {
+                self.keeper.keep(parent)?;
+            }
+            self.keeper.keep(rel)?;
         }
         if let Some(dv) = dv
             && let Some(rel) = self.dv_file(dv)?
         {
-            self.valid.insert_alone(rel);
+            self.keeper.keep(rel)?;
         }
         Ok(())
     }
@@ -319,7 +517,7 @@ pub(super) fn dv_file(root: &TableRoot, dv: &Dv<'_>) -> KernelResult<Option<Path
     relative_path(root, url.as_str()).map_err(to_kernel)
 }
 
-impl RowVisitor for Replay {
+impl<K: Keeper> RowVisitor for Replay<'_, K> {
     fn selected_column_names_and_types(&self) -> (&'static [ColumnName], &'static [DataType]) {
         (&COLUMNS.0, &COLUMNS.1)
     }
@@ -337,7 +535,7 @@ impl RowVisitor for Replay {
                 let path: &str = path;
                 let dv = dv(getters, 1, row)?;
                 if self.first(path, dv.as_ref()) {
-                    self.valid.live += 1;
+                    self.live += 1;
                     self.protect(path, dv.as_ref())?;
                 }
             } else if let Some(path) = getters[4].get_opt(row, "remove.path")? {
@@ -346,7 +544,7 @@ impl RowVisitor for Replay {
                 let dv = dv(getters, 6, row)?;
                 // delta-spark: expired when `delTimestamp < deleteBeforeTimestamp` (missing = 0).
                 if self.first(path, dv.as_ref()) && at.unwrap_or(0) >= self.cut_ms {
-                    self.valid.tombstones += 1;
+                    self.tombstones += 1;
                     self.protect(path, dv.as_ref())?;
                 }
             }

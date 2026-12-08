@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The spill mode against the hash mode (design `0.4-delta-D1.md` §3.2 and the 2026-12-08
+//! addendum): the same delete set for any listing order, under a pool small enough to spill,
+//! the ordering checks, the hash mode's budget refusal and a whole run in the spill mode.
+
+use std::sync::Arc;
+
+use arrow_array::RecordBatch;
+use futures::StreamExt;
+use futures::future::BoxFuture;
+use krishiv_common::config::Config;
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_exec::{
+    CancellationToken, ExecConfig, Executor, ExecutorConfig, QueryContext, QueryId, TokioExecutor,
+    WorkloadClass,
+};
+use krishiv_memory::{
+    ConsumerHandle, MemoryConfig, MemoryPool, SpillConfig, SpillManager, TreePool,
+};
+use object_store::path::Path;
+use tokio::sync::mpsc;
+
+use super::compare::{Sorter, delete_set_sorted, emit_rows, merge, path_batch};
+use super::tests::{META, add, remove, shuffled};
+use super::valid::valid_set_within;
+use super::{
+    DeleteSet, HiddenNames, ListedEntry, VacuumOutcome, VacuumRequest, ValidSet, delete_set,
+    parents, vacuum, valid_set,
+};
+use crate::engine::tests::Fixture;
+use crate::table::DeltaTable;
+
+const CUT: i64 = 1_000_000;
+
+type ValidTx = mpsc::Sender<Result<RecordBatch, KrishivError>>;
+
+/// A query on a pool limited to `limit` bytes and a spill scope under `tmp`.
+struct Env {
+    sorter: Sorter,
+    /// Spill files written.
+    spills: Arc<std::sync::atomic::AtomicUsize>,
+    pool: Arc<dyn MemoryPool>,
+    _spill: SpillManager,
+}
+
+impl Env {
+    fn new(limit: Option<usize>, tmp: &std::path::Path) -> Self {
+        let root = TreePool::new(&MemoryConfig {
+            limit,
+            quantum: 4 << 10,
+            ..MemoryConfig::default()
+        });
+        let pool = root.child("query", None);
+        // Spill directories must be private (the manager refuses a group-writable one).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let spill = SpillManager::open(&SpillConfig {
+            dir: tmp.to_path_buf(),
+            ..SpillConfig::default()
+        })
+        .unwrap();
+        let query = QueryContext::new(
+            QueryId(1),
+            WorkloadClass::Interactive,
+            // Small batches, so a sort's merge needs little memory up front and a small pool spills.
+            ExecConfig {
+                batch_size: 256,
+                ..ExecConfig::default()
+            },
+            Arc::clone(&pool),
+        );
+        let executor: Arc<dyn Executor> = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+        let scope = spill.scope().unwrap();
+        let spills = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&spills);
+        scope.set_test_writer_hook(Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        let sorter = Sorter::new(executor, query, Some(scope));
+        Self {
+            sorter,
+            spills,
+            pool,
+            _spill: spill,
+        }
+    }
+}
+
+fn current_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn file(path: &str, modified_ms: i64, size: u64) -> ListedEntry {
+    ListedEntry {
+        path: Path::from(path),
+        is_dir: false,
+        modified_ms,
+        size,
+    }
+}
+
+fn dir(path: &str) -> ListedEntry {
+    ListedEntry {
+        path: Path::from(path),
+        is_dir: true,
+        modified_ms: 0,
+        size: 0,
+    }
+}
+
+/// A synthetic table of `n` files over 50 partitions (one named so `-` sorts between a
+/// directory and its children), old and new files, empty directories, nested empty
+/// directories, a file listed twice and hidden entries; every fourth file valid. Returns the
+/// listing and the valid files.
+fn synthetic(n: usize) -> (Vec<ListedEntry>, Vec<String>) {
+    let mut listing = Vec::new();
+    let mut valid = Vec::new();
+    for p in 0..50 {
+        listing.push(dir(&format!("p={p}")));
+    }
+    listing.push(dir("p=1-x"));
+    for i in 0..n {
+        let part = if i % 97 == 0 {
+            "p=1-x".to_owned()
+        } else {
+            format!("p={}", i % 50)
+        };
+        let path = format!("{part}/f{i}.parquet");
+        let modified = if i % 3 == 0 { CUT + 1 } else { CUT - 1 };
+        listing.push(file(&path, modified, 10 + i as u64));
+        if i % 4 == 0 {
+            valid.push(path);
+        }
+    }
+    for k in 0..20 {
+        listing.push(dir(&format!("empty{k}")));
+        listing.push(dir(&format!("nest{k}")));
+        listing.push(dir(&format!("nest{k}/inner")));
+    }
+    // A key twice: the newer entry wins in both modes.
+    listing.push(file("p=2/f2.parquet", CUT + 5, 7));
+    listing.push(file("_tmp/x.parquet", 0, 1));
+    listing.push(dir("_tmp"));
+    (listing, valid)
+}
+
+fn hash_valid(valid: &[String]) -> ValidSet {
+    let mut set = ValidSet::default();
+    for v in valid {
+        set.insert_file(Path::from(v.as_str()));
+    }
+    set
+}
+
+/// The valid side as the replay feeds it: every path with its parents, repeats included, shuffled.
+fn feed(
+    valid: Vec<String>,
+) -> impl FnOnce(ValidTx, Arc<CancellationToken>) -> BoxFuture<'static, Result<(), KrishivError>> {
+    move |tx, _abort| {
+        Box::pin(async move {
+            let mut rows = Vec::new();
+            for v in &valid {
+                let path = Path::from(v.as_str());
+                rows.extend(parents(&path).map(|p| p.as_ref().to_owned()));
+                rows.push(v.clone());
+            }
+            for chunk in shuffled(rows, 7).chunks(333) {
+                tx.send(Ok(path_batch(chunk.to_vec())?)).await.unwrap();
+            }
+            Ok(())
+        })
+    }
+}
+
+fn spilled(env: &Env, listing: Vec<ListedEntry>, valid: Vec<String>) -> DeleteSet {
+    let hidden = HiddenNames::new(&["p".to_owned()], false);
+    current_thread()
+        .block_on(delete_set_sorted(
+            &env.sorter,
+            listing,
+            &hidden,
+            CUT,
+            feed(valid),
+        ))
+        .unwrap()
+}
+
+#[test]
+fn spill_mode_matches_hash_mode_in_any_listing_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (listing, valid) = synthetic(2_000);
+    let hidden = HiddenNames::new(&["p".to_owned()], false);
+    let expected = delete_set(listing.clone(), &hidden, CUT, &hash_valid(&valid));
+    assert!(expected.entries.iter().any(|d| d.is_dir));
+    assert!(expected.entries.iter().any(|d| !d.is_dir));
+    let mut twice = listing.clone();
+    twice.push(file("p=3/f3.parquet", CUT - 1, 13));
+    let orders: Vec<Vec<ListedEntry>> = [
+        listing.clone(),
+        listing.iter().rev().cloned().collect(),
+        twice,
+    ]
+    .into_iter()
+    .chain((1..=4).map(|seed| shuffled(listing.clone(), seed)))
+    .collect();
+    for order in orders {
+        let env = Env::new(None, tmp.path());
+        assert_eq!(spilled(&env, order, valid.clone()), expected);
+    }
+}
+
+#[test]
+fn a_tiny_pool_spills_and_gives_the_same_delete_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (listing, valid) = synthetic(30_000);
+    let hidden = HiddenNames::new(&["p".to_owned()], false);
+    let expected = delete_set(listing.clone(), &hidden, CUT, &hash_valid(&valid));
+    // Three sorts share the pool; while two merge (their buffers cannot spill) the third needs
+    // room, so the pool holds a few merges' worth: 2 MiB at 256-row batches.
+    let env = Env::new(Some(2 << 20), tmp.path());
+    assert_eq!(spilled(&env, shuffled(listing, 11), valid), expected);
+    assert!(
+        env.spills.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "the sorts spilled"
+    );
+    assert_eq!(env.pool.reserved(), 0, "the pool is empty at the end");
+}
+
+fn batches(rows: Vec<RecordBatch>) -> super::compare::SortedStream {
+    futures::stream::iter(rows.into_iter().map(Ok)).boxed()
+}
+
+fn rows_batch(paths: &[&str]) -> RecordBatch {
+    use arrow_array::{BooleanArray, StringArray, UInt64Array};
+    RecordBatch::try_new(
+        super::compare::rows_schema(),
+        vec![
+            Arc::new(StringArray::from_iter_values(paths.iter().copied())),
+            Arc::new(BooleanArray::from(vec![false; paths.len()])),
+            Arc::new(UInt64Array::from(vec![1u64; paths.len()])),
+        ],
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_unsorted_stream_stops_the_comparison() {
+    let rt = current_thread();
+    // Grouping rows going down.
+    let err = rt
+        .block_on(merge(
+            batches(vec![rows_batch(&["b", "a"])]),
+            batches(vec![]),
+        ))
+        .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::InternalError);
+    // The valid set going down (after its repeats are dropped).
+    let err = rt
+        .block_on(merge(
+            batches(vec![rows_batch(&["c"])]),
+            batches(vec![
+                path_batch(vec!["b".into(), "b".into(), "a".into()]).unwrap(),
+            ]),
+        ))
+        .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::InternalError);
+    // The listing going down, across two batches.
+    let listing = |paths: &[&str]| {
+        super::compare::listing_batch(&paths.iter().map(|p| file(p, 0, 1)).collect::<Vec<_>>())
+            .unwrap()
+    };
+    let (tx, _rx) = mpsc::channel(16);
+    let abort = Arc::new(CancellationToken::new());
+    let err = rt
+        .block_on(emit_rows(
+            batches(vec![listing(&["a", "c"]), listing(&["b"])]),
+            CUT,
+            tx,
+            &abort,
+        ))
+        .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::InternalError);
+    // Repeats in the grouping rows and in the valid set are not faults.
+    let doomed = rt
+        .block_on(merge(
+            batches(vec![rows_batch(&["a", "a", "b"])]),
+            batches(vec![path_batch(vec!["a".into(), "a".into()]).unwrap()]),
+        ))
+        .unwrap();
+    assert_eq!(
+        doomed.iter().map(|d| d.path.as_ref()).collect::<Vec<_>>(),
+        ["b"]
+    );
+}
+
+/// A table whose valid set holds 20,000 long paths (about 2.6 MB in the hash mode), with an
+/// untracked old file and an empty directory.
+fn big_table() -> Fixture {
+    let f = Fixture::new();
+    f.write("_delta_log/00000000000000000000.json", META);
+    let adds: String = (0..20_000)
+        .map(|i| {
+            add(
+                &format!(
+                    "p=a/part-{i:05}-0f3c2b7e-9a41-4d8e-b6a2-5c1e7d9f3a20-c000.snappy.parquet"
+                ),
+                None,
+            )
+        })
+        .collect();
+    f.write("_delta_log/00000000000000000001.json", &adds);
+    let gone = "p=a/part-00000-0f3c2b7e-9a41-4d8e-b6a2-5c1e7d9f3a20-c000.snappy.parquet";
+    let kept = "p=a/part-00001-0f3c2b7e-9a41-4d8e-b6a2-5c1e7d9f3a20-c000.snappy.parquet";
+    f.write(
+        "_delta_log/00000000000000000002.json",
+        &remove(gone, Some(1)),
+    );
+    for file in [kept, gone, "p=a/old.parquet"] {
+        f.write(file, "x");
+    }
+    std::fs::create_dir_all(f.dir.join("empty")).unwrap();
+    f
+}
+
+#[test]
+fn the_hash_mode_gives_way_when_its_budget_refuses() {
+    let f = big_table();
+    let table = f
+        .block_on(DeltaTable::open(f.engine.clone(), None, &Config::new()))
+        .unwrap();
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(1 << 10),
+        quantum: 256,
+        ..MemoryConfig::default()
+    })
+    .child("query", None);
+    let budget = ConsumerHandle::register(Arc::clone(&pool), "test", None).reservation();
+    let snapshot = Arc::clone(table.snapshot());
+    let refused = f
+        .block_on(
+            f.engine
+                .delta_blocking(move |e| valid_set_within(e, &snapshot, 0, "t", budget)),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(refused.is_none());
+    assert_eq!(pool.reserved(), 0, "the refused set's grants are returned");
+
+    let roomy = TreePool::new(&MemoryConfig::default()).child("query", None);
+    let budget = ConsumerHandle::register(Arc::clone(&roomy), "test", None).reservation();
+    let snapshot = Arc::clone(table.snapshot());
+    let (kept, held) = f
+        .block_on(
+            f.engine
+                .delta_blocking(move |e| valid_set_within(e, &snapshot, 0, "t", budget)),
+        )
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let snapshot = Arc::clone(table.snapshot());
+    let plain = f
+        .block_on(
+            f.engine
+                .delta_blocking(move |e| valid_set(e, &snapshot, 0, "t")),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept, plain);
+    assert!(
+        roomy.reserved() >= held.size(),
+        "the pool holds the set (in whole quanta)"
+    );
+    assert!(held.size() >= kept.estimated_bytes());
+    drop(held);
+    assert_eq!(roomy.reserved(), 0);
+}
+
+#[test]
+fn a_run_over_its_budget_compares_in_the_spill_mode() {
+    let later = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+        + 8 * 24 * 3_600_000;
+    let request = |sorter: Option<Sorter>| VacuumRequest {
+        dry_run: true,
+        delete_concurrency: 2,
+        now_ms: Some(later),
+        sorter,
+        ..VacuumRequest::default()
+    };
+    let run = |f: &Fixture, r: &VacuumRequest| {
+        let table = f
+            .block_on(DeltaTable::open(f.engine.clone(), None, &Config::new()))
+            .unwrap();
+        f.block_on(vacuum(&table, r)).unwrap()
+    };
+    let f = big_table();
+    let hashed = run(&f, &request(None));
+    let VacuumOutcome::DryRun(rows) = &hashed else {
+        panic!("not a dry run");
+    };
+    assert!(rows.iter().any(|r| r.ends_with("p=a/old.parquet")));
+    assert!(rows.iter().any(|r| r.contains("part-00000-")));
+    assert!(!rows.iter().any(|r| r.contains("part-00001-")));
+    assert!(rows.iter().any(|r| r.ends_with("empty")));
+
+    let tmp = tempfile::tempdir().unwrap();
+    // 2 MiB: below the valid set, enough for the three sorts (see the tiny-pool test).
+    let env = Env::new(Some(2 << 20), tmp.path());
+    assert_eq!(run(&f, &request(Some(env.sorter.clone()))), hashed);
+    assert!(
+        env.spills.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "the valid set spilled"
+    );
+    assert_eq!(env.pool.reserved(), 0);
+}
+
+#[test]
+fn cancelling_the_statement_stops_the_spill_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (listing, valid) = synthetic(500);
+    let env = Env::new(None, tmp.path());
+    env.sorter.query().cancel();
+    let hidden = HiddenNames::new(&["p".to_owned()], false);
+    let err = current_thread()
+        .block_on(delete_set_sorted(
+            &env.sorter,
+            listing,
+            &hidden,
+            CUT,
+            feed(valid),
+        ))
+        .unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::OperationCanceled);
+}
+
+#[test]
+fn a_failing_valid_feed_stops_every_part() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (listing, _) = synthetic(5_000);
+    let env = Env::new(None, tmp.path());
+    let hidden = HiddenNames::new(&["p".to_owned()], false);
+    let failing = |_tx: mpsc::Sender<Result<RecordBatch, KrishivError>>,
+                   _abort: Arc<CancellationToken>|
+     -> BoxFuture<'static, Result<(), KrishivError>> {
+        Box::pin(async {
+            Err(krishiv_common::error::InternalError {
+                message: "feed failed".to_owned(),
+            }
+            .into())
+        })
+    };
+    let err = current_thread()
+        .block_on(delete_set_sorted(
+            &env.sorter,
+            listing,
+            &hidden,
+            CUT,
+            failing,
+        ))
+        .unwrap_err();
+    assert!(err.to_string().contains("feed failed"), "{err}");
+    assert_eq!(env.pool.reserved(), 0);
+}

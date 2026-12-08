@@ -7,10 +7,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature, OperationCanceled};
+use delta_kernel::Snapshot;
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivUnsupportedFeature, OperationCanceled,
+};
 use object_store::path::Path;
 
+use super::compare::{Sorter, delete_set_sorted};
 use super::retention::{self, DEFAULT_RETENTION_MS, RetentionConf};
+use super::valid::{valid_paths_to, valid_set_within};
 use super::{DeleteSet, HiddenNames, ListedEntry, StartInfo, delete_set, valid_set};
 use crate::commit::{RetryLimits, commit};
 use crate::engine::DeltaEngine;
@@ -35,6 +40,10 @@ pub struct VacuumRequest {
     pub delete_concurrency: usize,
     /// The clock reading to use instead of the system clock (tests).
     pub now_ms: Option<i64>,
+    /// The statement's runner, query context and spill scope: the valid set is charged to the
+    /// query's pool, and over it both sides are compared in the spill mode. `None`: the hash mode,
+    /// uncharged (tests and callers without a query).
+    pub sorter: Option<Sorter>,
 }
 
 /// What a run gives back.
@@ -93,15 +102,8 @@ pub async fn vacuum(
         .is_some_and(|f| f.split(',').any(|x| x.trim() == "iceberg"));
     let hidden = HiddenNames::new(&table.partition_columns(), iceberg);
 
-    let valid = {
-        let snapshot = Arc::clone(&snapshot);
-        let name = name.clone();
-        engine
-            .delta_blocking(move |e| valid_set(e, &snapshot, cut, &name))
-            .await??
-    };
-
     let listing = Listing::of(engine, !request.lite).await?;
+    let sorter = request.sorter.as_ref();
     let (set, recorded) = if request.lite {
         let last = super::read_last_info(engine).await?;
         let scan = {
@@ -111,10 +113,29 @@ pub async fn vacuum(
                 .delta_blocking(move |e| super::lite_scan(e, &snapshot, cut, last, &name))
                 .await??
         };
-        let set = delete_set(scan.entries, &HiddenNames::none(), cut, &valid);
+        let set = compare(
+            engine,
+            &snapshot,
+            cut,
+            &name,
+            sorter,
+            scan.entries,
+            &HiddenNames::none(),
+        )
+        .await?;
         (set, scan.end)
     } else {
-        (delete_set(listing.entries(), &hidden, cut, &valid), None)
+        let set = compare(
+            engine,
+            &snapshot,
+            cut,
+            &name,
+            sorter,
+            listing.entries(),
+            &hidden,
+        )
+        .await?;
+        (set, None)
     };
     let base = hadoop_path(&root_url);
 
@@ -171,6 +192,59 @@ pub async fn vacuum(
         deleted,
         directories: set.directories,
     })
+}
+
+/// The delete set of `entries` (§3.2 "Comparison"): in the hash mode when there is no sorter, or
+/// when the valid set fits the sorter's budget; else in the spill mode (both sides sorted by
+/// krishiv-exec, never an error for the size).
+async fn compare(
+    engine: &DeltaEngine,
+    snapshot: &Arc<Snapshot>,
+    cut: i64,
+    name: &str,
+    sorter: Option<&Sorter>,
+    entries: Vec<ListedEntry>,
+    hidden: &HiddenNames,
+) -> Result<DeleteSet, KrishivError> {
+    let hashed = {
+        let snapshot = Arc::clone(snapshot);
+        let name = name.to_owned();
+        match sorter {
+            None => Some(
+                engine
+                    .delta_blocking(move |e| valid_set(e, &snapshot, cut, &name))
+                    .await??,
+            )
+            .map(|v| (v, None)),
+            Some(sorter) => {
+                let budget = sorter.budget();
+                engine
+                    .delta_blocking(move |e| valid_set_within(e, &snapshot, cut, &name, budget))
+                    .await??
+                    .map(|(v, r)| (v, Some(r)))
+            }
+        }
+    };
+    if let Some((valid, _held)) = hashed {
+        return Ok(delete_set(entries, hidden, cut, &valid));
+    }
+    let Some(sorter) = sorter else {
+        return Err(InternalError {
+            message: "VACUUM's hash mode refused without a budget".to_owned(),
+        }
+        .into());
+    };
+    let feed_engine = engine.clone();
+    let snapshot = Arc::clone(snapshot);
+    let name = name.to_owned();
+    delete_set_sorted(sorter, entries, hidden, cut, move |tx, abort| {
+        Box::pin(async move {
+            feed_engine
+                .delta_blocking(move |e| valid_paths_to(e, &snapshot, cut, &name, tx, abort))
+                .await?
+        })
+    })
+    .await
 }
 
 /// The system clock in Unix milliseconds (0 before the epoch, saturating far after it).

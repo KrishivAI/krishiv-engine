@@ -20,6 +20,7 @@ use std::collections::hash_map::Entry;
 use object_store::path::Path;
 
 mod commits;
+mod compare;
 mod delete;
 pub(crate) mod last_info;
 mod listing;
@@ -29,6 +30,7 @@ mod run;
 mod valid;
 
 pub use commits::{StartInfo, end, logs_vacuum, start};
+pub use compare::Sorter;
 #[cfg(unix)]
 pub use delete::remove_local;
 pub use delete::{remove_object, run_deletes, under};
@@ -42,6 +44,8 @@ pub use valid::{ValidSet, relative_path, valid_set};
 
 #[cfg(test)]
 mod commits_tests;
+#[cfg(test)]
+mod compare_tests;
 #[cfg(test)]
 mod delete_tests;
 #[cfg(test)]
@@ -204,6 +208,17 @@ pub fn delete_set(
             size: row.size,
         })
         .collect();
+    order_entries(&mut entries);
+    DeleteSet {
+        size: entries.iter().map(|e| e.size).sum(),
+        entries,
+        directories,
+        listed: newest.len() as u64,
+    }
+}
+
+/// The delete order: files first, then directories deepest first; paths in order within each.
+pub(crate) fn order_entries(entries: &mut [Doomed]) {
     entries.sort_by(|a, b| {
         a.is_dir
             .cmp(&b.is_dir)
@@ -216,12 +231,6 @@ pub fn delete_set(
             })
             .then_with(|| a.path.as_ref().cmp(b.path.as_ref()))
     });
-    DeleteSet {
-        size: entries.iter().map(|e| e.size).sum(),
-        entries,
-        directories,
-        listed: newest.len() as u64,
-    }
 }
 
 /// Rows of one path in the grouping.
@@ -243,7 +252,7 @@ fn bump(rows: &mut HashMap<Path, Row>, path: Path, size: u64, is_dir: bool) {
 
 /// The order that picks one of two listings of the same path: the newest, then (for a tie, so
 /// the choice never depends on the listing order) a directory, then the longer.
-fn rank(e: &ListedEntry) -> (i64, bool, u64) {
+pub(crate) fn rank(e: &ListedEntry) -> (i64, bool, u64) {
     (e.modified_ms, e.is_dir, e.size)
 }
 

@@ -181,7 +181,7 @@ fn parents_are_every_directory_below_the_root() {
 }
 
 /// A deterministic permutation of `items` from `seed` (xorshift; no `rand` in the crate).
-fn shuffled<T>(mut items: Vec<T>, seed: u64) -> Vec<T> {
+pub(super) fn shuffled<T>(mut items: Vec<T>, seed: u64) -> Vec<T> {
     let mut x = seed.max(1);
     for i in (1..items.len()).rev() {
         x ^= x << 13;
