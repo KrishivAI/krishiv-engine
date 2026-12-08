@@ -244,7 +244,7 @@ jobs:
           uv run --no-project --python 3.12 --with playwright==1.55.0 playwright install --with-deps chromium
           uv run --no-project --python 3.12 --with playwright==1.55.0 python ui/tests/check_pages.py
 
-  # The npm package `krishiv` (js/): typecheck and vitest on the supported Node majors (22 and 24, one addon
+  # The npm package `@krishivai/krishiv` (js/): typecheck and vitest on the supported Node majors (22 and 24, one addon
   # build for both); the embedded-mode tests load the addon built from crates/krishiv-node (a debug build: the
   # tests check behaviour, not speed). Runs when Rust or js/ changes (`changes.js`).
   js:

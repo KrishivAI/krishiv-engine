@@ -1,9 +1,9 @@
-# krishiv
+# @krishivai/krishiv
 
 Krishiv for JavaScript and TypeScript: SQL and DataFrames over Apache Arrow, against a Krishiv server or embedded in Node.
 
 ```ts
-import { Session, col, count } from "krishiv";
+import { Session, col, count } from "@krishivai/krishiv";
 
 const spark = await Session.builder()
   .remote("krishiv://localhost:15002") // krishivs:// for TLS

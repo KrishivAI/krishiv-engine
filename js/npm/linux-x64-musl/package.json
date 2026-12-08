@@ -1,7 +1,7 @@
 {
   "name": "@krishivai/engine-linux-x64-musl",
   "version": "0.0.0",
-  "description": "The embedded Krishiv engine for the npm package krishiv: Linux x64 (musl 1.2, e.g. Alpine). Install krishiv, not this package.",
+  "description": "The embedded Krishiv engine for the npm package @krishivai/krishiv: Linux x64 (musl 1.2, e.g. Alpine). Install @krishivai/krishiv, not this package.",
   "license": "Apache-2.0",
   "os": [
     "linux"

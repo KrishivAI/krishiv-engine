@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// The CommonJS half of the installed-package smoke (node-smoke.sh, Node only): `require("krishiv")` loads the
+// The CommonJS half of the installed-package smoke (node-smoke.sh, Node only): `require("@krishivai/krishiv")` loads the
 // package's CommonJS build, whose addon loader differs from the ES module build's. One query in the embedded engine.
-const { Session } = require("krishiv");
+const { Session } = require("@krishivai/krishiv");
 
 (async () => {
   const s = await Session.builder().getOrCreate();
