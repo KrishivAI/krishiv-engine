@@ -162,7 +162,12 @@ impl UnityDeclared {
                     caller: rest_caller(caller),
                     table_id: table.table_id.clone(),
                     op: VendedOp::Read,
-                    managed: table.table_type.as_deref() == Some("MANAGED"),
+                    managed: table
+                        .table_type
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case("MANAGED")),
+                    schema: schema.to_owned(),
+                    name: table.meta.ident.name.clone(),
                     catalog: self.name.clone(),
                     relation: relation.to_owned(),
                     location: table.location.clone(),

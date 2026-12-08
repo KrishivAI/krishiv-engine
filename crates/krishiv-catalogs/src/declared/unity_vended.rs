@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Vended credentials of a Unity Catalog table (feature `unity` with `session`; design `0.4-unity.md` §4.2, UC-3):
-//! [`UnityRefetch`], the [`VendedFetch`] that asks UC's `temporary-table-credentials` for one table and operation, so
-//! the vended cache, scopes, paths and refresh of [`super::vended`] serve Unity tables as they serve Iceberg REST ones.
+//! [`UnityRefetch`], the [`VendedFetch`] that asks UC for one table's credential and operation, so the vended cache,
+//! scopes, paths and refresh of [`super::vended`] serve Unity tables as they serve Iceberg REST ones.
+//!
+//! - **Route.** A `MANAGED` table asks the Delta REST API's table `credentials` by name (`0.4-unity.md` §0.4, §4.3:
+//!   the route Spark's connector takes, and the only one a server with `use-delta-api-only` keeps for managed
+//!   tables); any other asks `temporary-table-credentials` by `table_id`. Both answers parse to one
+//!   `UcTemporaryCredentials` (`unity/credentials.rs`), so the rest is one path.
 //!
 //! - **Mapping.** One answer becomes one storage credential whose prefix is the answer's `url`, under the keys the
 //!   Iceberg path keeps: S3 `s3.access-key-id`, `s3.secret-access-key`, `s3.session-token`; ADLS
@@ -10,8 +15,8 @@
 //!   `gcs.oauth2.token`. `expiration_time` is each kind's expiry key (`s3.session-token-expires-at-ms`,
 //!   `adls.sas-token-expires-at-ms.<host>`, `gcs.oauth2.token-expires-at`); an answer without one lives the default
 //!   TTL. Unity has no table token.
-//! - **Refusals** (`KRISHIV_CATALOG_LOCATION_REFUSED`, no ambient fallback): a table without a usable `table_id` (no
-//!   request is sent); a `url` that is not the table location or a prefix of it (a bare scheme included); no
+//! - **Refusals** (`KRISHIV_CATALOG_LOCATION_REFUSED`, no ambient fallback): a non-managed table without a usable
+//!   `table_id` (no request is sent); a `url` that is not the table location or a prefix of it (a bare scheme included); no
 //!   credential for an object-store location. A credential Krishiv cannot use (no `url`, a cloud other than the
 //!   location's, a negative expiry, a credential for a location that is no object store) is the same refusal with the
 //!   detail in the `krishiv::catalog` log, keys only, never a value. No credential is accepted only for `file:`: any
@@ -38,15 +43,20 @@ use crate::iceberg_rest::vended::{
 use crate::location::LocationRule;
 use crate::unity::{RestCaller, UcCredential, UcOperation, UcTemporaryCredentials, UnityClient};
 
-/// [`VendedFetch`] of a Unity Catalog table: `temporary-table-credentials` for its `table_id` and operation.
+/// [`VendedFetch`] of a Unity Catalog table: for its operation, the Delta REST API's table `credentials` of a
+/// `MANAGED` table (the route a delta-api-only server keeps, and Spark's), else `temporary-table-credentials` for its
+/// `table_id` (design `0.4-unity.md` §0.4, §4.3).
 pub(crate) struct UnityRefetch {
     pub(crate) client: Arc<UnityClient>,
     pub(crate) caller: RestCaller,
-    /// `None`: the table has no usable `table_id`, so no vended credential.
+    /// `None`: the table has no usable `table_id`, so no vended credential through `temporary-table-credentials`.
     pub(crate) table_id: Option<String>,
     pub(crate) op: VendedOp,
-    /// A `MANAGED` table: only its 400 `INVALID_ARGUMENT` is the delta-api-only refusal.
+    /// A `MANAGED` table: its credentials come from the Delta REST API, by name.
     pub(crate) managed: bool,
+    /// The schema and table as UC was asked for them (the Delta REST API's path).
+    pub(crate) schema: String,
+    pub(crate) name: String,
     pub(crate) catalog: String,
     pub(crate) relation: String,
     pub(crate) location: String,
@@ -70,26 +80,35 @@ impl VendedFetch for UnityRefetch {
         &self.relation
     }
 
-    /// A new answer from `temporary-table-credentials` (no table token: `_token` is always `None` for Unity).
+    /// A new answer from the table's route (no table token: `_token` is always `None` for Unity).
     fn fetch_blocking(
         &self,
         _token: Option<&SecretString>,
         clock: &VendedClock,
     ) -> Result<VendedAnswer, KrishivError> {
-        let Some(table_id) = self.table_id.as_deref() else {
-            return Err(refused_for(self, LocationRule::NoVendedCredential));
-        };
         let op = match self.op {
             VendedOp::Read => UcOperation::Read,
             VendedOp::ReadWrite => UcOperation::ReadWrite,
         };
-        let answer = self.client.temporary_table_credentials_as(
-            &self.caller,
-            table_id,
-            op,
-            self.managed,
-            &self.relation,
-        )?;
+        let answer = if self.managed {
+            self.client.delta_table_credentials_as(
+                &self.caller,
+                &self.schema,
+                &self.name,
+                op,
+                &self.relation,
+            )?
+        } else {
+            let Some(table_id) = self.table_id.as_deref() else {
+                return Err(refused_for(self, LocationRule::NoVendedCredential));
+            };
+            self.client.temporary_table_credentials_as(
+                &self.caller,
+                table_id,
+                op,
+                &self.relation,
+            )?
+        };
         vended_answer(answer, &self.location, clock.now()).map_err(|u| match u {
             Unusable::NoCredential => refused_for(self, LocationRule::NoVendedCredential),
             Unusable::Outside => refused_for(self, LocationRule::OutsideVendedPrefixes),

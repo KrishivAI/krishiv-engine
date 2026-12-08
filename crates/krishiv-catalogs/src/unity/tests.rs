@@ -643,7 +643,7 @@ fn temporary_table_credentials_post_the_table_id_and_operation_with_the_bearer()
     let caller = super::RestCaller::server();
     for op in [super::UcOperation::Read, super::UcOperation::ReadWrite] {
         let answer = client
-            .temporary_table_credentials_as(&caller, "id-1", op, true, "`uc`.`default`.`marksheet`")
+            .temporary_table_credentials_as(&caller, "id-1", op, "`uc`.`default`.`marksheet`")
             .unwrap();
         assert!(matches!(answer.credential, super::UcCredential::Aws { .. }));
         assert_eq!(answer.expiration_time_ms, Some(1_700_000_000_000));
@@ -686,25 +686,13 @@ fn temporary_table_credentials_refusals_name_no_server_text_and_bad_ids_send_not
     let client = super::UnityClient::new("uc", config_for(&server)).unwrap();
     let caller = super::RestCaller::server();
     let e = client
-        .temporary_table_credentials_as(
-            &caller,
-            "id-1",
-            super::UcOperation::Read,
-            true,
-            "`uc`.`s`.`t`",
-        )
+        .temporary_table_credentials_as(&caller, "id-1", super::UcOperation::Read, "`uc`.`s`.`t`")
         .unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure, "{e}");
     assert!(!e.to_string().contains("user-secret-detail"), "{e}");
     let before = server.seen().len();
     let e = client
-        .temporary_table_credentials_as(
-            &caller,
-            "a\nb",
-            super::UcOperation::Read,
-            true,
-            "`uc`.`s`.`t`",
-        )
+        .temporary_table_credentials_as(&caller, "a\nb", super::UcOperation::Read, "`uc`.`s`.`t`")
         .unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure, "{e}");
     assert_eq!(
@@ -714,39 +702,90 @@ fn temporary_table_credentials_refusals_name_no_server_text_and_bad_ids_send_not
     );
 }
 
-/// Review f0a0a3e2c F4: a 400 `INVALID_ARGUMENT` on the credential call is the delta-api-only refusal only for a
-/// managed table; for an external one it is the generic failure (its status and code in the `krishiv::catalog` log,
-/// as for every other status), with no false reason.
+/// Review 58e797d8d F2: a managed table's credential comes from the Delta REST API, by name: `GET` with the operation
+/// as a query parameter and the bearer, answered as `DeltaCredentialsResponse`; a 400 `INVALID_ARGUMENT` on the
+/// legacy call is the generic failure (no server text), and a name that would reshape the URL sends nothing.
 #[test]
-fn invalid_argument_is_the_delta_api_refusal_only_for_a_managed_table() {
+fn delta_table_credentials_are_asked_by_name_from_the_delta_api() {
+    const DELTA: &str =
+        "/api/2.1/unity-catalog/delta/v1/catalogs/unity/schemas/s/tables/t/credentials";
     let server = serve(|r| match path(r) {
+        DELTA => {
+            let op = if r.target.ends_with("operation=READ_WRITE") {
+                "READ_WRITE"
+            } else {
+                "READ"
+            };
+            Reply::Json(
+                200,
+                format!(
+                    r#"{{"storage-credentials": [{{"prefix": "s3://bucket/t", "operation": "{op}",
+                        "config": {{"s3.access-key-id": "AK", "s3.secret-access-key": "SAK-v"}},
+                        "expiration-time-ms": 1700000000000}}]}}"#
+                ),
+            )
+        }
         "/api/2.1/unity-catalog/temporary-table-credentials" => Reply::Json(
             400,
             r#"{"error_code": "INVALID_ARGUMENT", "message": "user-secret-detail"}"#.into(),
         ),
         _ => Reply::Json(404, "{}".into()),
     });
-    let client = super::UnityClient::new("uc", config_for(&server)).unwrap();
+    let mut config = config_for(&server);
+    config.auth = RestAuth::Token(SecretString::new("tok-1"));
+    let client = super::UnityClient::new("uc", config).unwrap();
     let caller = super::RestCaller::server();
-    let read = super::UcOperation::Read;
-    let managed = client
-        .temporary_table_credentials_as(&caller, "id-1", read, true, "`uc`.`s`.`t`")
+    for op in [super::UcOperation::Read, super::UcOperation::ReadWrite] {
+        let answer = client
+            .delta_table_credentials_as(&caller, "s", "t", op, "`uc`.`s`.`t`")
+            .unwrap();
+        assert!(matches!(answer.credential, super::UcCredential::Aws { .. }));
+        assert_eq!(answer.url.as_deref(), Some("s3://bucket/t"));
+        assert_eq!(answer.expiration_time_ms, Some(1_700_000_000_000));
+    }
+    let gets: Vec<_> = server
+        .seen()
+        .into_iter()
+        .filter(|r| path(r) == DELTA)
+        .collect();
+    assert_eq!(gets.len(), 2);
+    for (seen, op) in gets.iter().zip(["READ", "READ_WRITE"]) {
+        assert_eq!(seen.method, "GET");
+        assert!(
+            seen.target.ends_with(&format!("?operation={op}")),
+            "{}",
+            seen.target
+        );
+        assert_eq!(seen.header("authorization"), Some("Bearer tok-1"));
+    }
+    let legacy = client
+        .temporary_table_credentials_as(&caller, "id-1", super::UcOperation::Read, "`uc`.`s`.`t`")
         .unwrap_err();
     assert_eq!(
-        class(&managed),
-        ErrorClass::UnsupportedFeatureTableOperation,
-        "{managed}"
-    );
-    assert!(managed.to_string().contains("Delta REST API"), "{managed}");
-    let external = client
-        .temporary_table_credentials_as(&caller, "id-1", read, false, "`uc`.`s`.`t`")
-        .unwrap_err();
-    assert_eq!(
-        class(&external),
+        class(&legacy),
         ErrorClass::KrishivCatalogFailure,
-        "{external}"
+        "{legacy}"
     );
-    let text = external.to_string();
-    assert!(!text.contains("Delta REST API"), "{text}");
-    assert!(!text.contains("user-secret-detail"), "{text}");
+    assert!(
+        !legacy.to_string().contains("user-secret-detail"),
+        "{legacy}"
+    );
+    let before = server.seen().len();
+    for (schema, table) in [("s", "a/b"), ("..", "t"), ("s", "")] {
+        let e = client
+            .delta_table_credentials_as(
+                &caller,
+                schema,
+                table,
+                super::UcOperation::Read,
+                "`uc`.`s`.`t`",
+            )
+            .unwrap_err();
+        assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure, "{e}");
+    }
+    assert_eq!(
+        server.seen().len(),
+        before,
+        "an unsendable name never reaches a request"
+    );
 }
