@@ -222,9 +222,11 @@ pub struct Changes {
     pub bench: bool,
     /// Bench sources, tests or lock changed (the coverage gate's `bench` rule).
     pub bench_cov: bool,
-    /// Something under `tests/scripts/` changed.
+    /// Something under `tests/scripts/` changed, or the `python/` environment it is linted with
+    /// (`python/pyproject.toml`, `python/uv.lock`).
     pub scripts: bool,
-    /// A workflow helper script (`.github/scripts/*.py`) or its lint configuration changed.
+    /// A workflow helper script (`.github/scripts/*.py`) or its lint configuration changed, or the `python/`
+    /// environment it is linted with.
     pub workflow_scripts: bool,
 }
 
@@ -291,14 +293,20 @@ impl Changes {
                     || p == "bench/pyproject.toml"
                     || p == "bench/uv.lock"
             }),
-            scripts: any(&|p| p.starts_with("tests/scripts/")),
+            scripts: any(&|p| p.starts_with("tests/scripts/") || python_env(p)),
             workflow_scripts: any(&|p| {
-                p.starts_with(".github/scripts/")
-                    && (p.ends_with(".py") || p.ends_with("/pyproject.toml"))
+                (p.starts_with(".github/scripts/")
+                    && (p.ends_with(".py") || p.ends_with("/pyproject.toml")))
+                    || python_env(p)
             }),
             paths,
         }
     }
+}
+
+/// The `python/` files that pin ruff and ty for the script directories CI lints with `--project ../../python`.
+fn python_env(p: &str) -> bool {
+    p == "python/pyproject.toml" || p == "python/uv.lock"
 }
 
 /// `touched` plus every package that depends on one of them, transitively.

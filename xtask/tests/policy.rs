@@ -1122,18 +1122,46 @@ const PUBLISH_MARKERS: [&str; 11] = [
 /// publishing (no token), crates.io with the `crates-io` environment's token. Nothing publishes on
 /// push, merge, tag or schedule; release-plz stays a dry run; exactly the crates listed in
 /// `.github/scripts/publish-crates.txt` are publishable.
+/// Local ruff, ty and Python runs leave these beside the scripts; they are untracked and hold no code.
+fn is_tool_cache(path: &std::path::Path) -> bool {
+    path.components().any(|c| {
+        let c = c.as_os_str().to_string_lossy();
+        c == "__pycache__" || c == ".ruff_cache" || c == ".mypy_cache" || c == ".pytest_cache"
+    })
+}
+
+/// Every file under `dir`, recursively, except the tool caches.
+fn github_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if is_tool_cache(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            github_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn the_publishing_guard_skips_only_tool_caches() {
+    use std::path::Path;
+    assert!(is_tool_cache(Path::new(
+        ".github/scripts/__pycache__/x.pyc"
+    )));
+    assert!(is_tool_cache(Path::new(".github/scripts/.ruff_cache")));
+    assert!(!is_tool_cache(Path::new(".github/scripts/release/push.sh")));
+    assert!(!is_tool_cache(Path::new(".github/scripts/.hidden.sh")));
+}
+
 #[test]
 fn release_publishing_is_manual_and_gated() {
     let dir = root().join(".github");
     let mut files = Vec::new();
     for sub in ["workflows", "scripts"] {
-        for entry in std::fs::read_dir(dir.join(sub)).unwrap() {
-            let path = entry.unwrap().path();
-            // Local ruff/ty/Python runs leave cache directories (.ruff_cache, __pycache__) beside the scripts.
-            if path.is_file() {
-                files.push(path);
-            }
-        }
+        github_files(&dir.join(sub), &mut files);
     }
     let mut publishers = Vec::new();
     for path in &files {
