@@ -581,6 +581,10 @@ impl Source for Reordered {
         self.inner.runtime_filters()
     }
 
+    fn unmark_spark_dpp(&self, id: FilterId) {
+        self.inner.unmark_spark_dpp(id);
+    }
+
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
         self.inner.extra_metrics()
     }

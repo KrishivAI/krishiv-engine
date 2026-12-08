@@ -202,3 +202,39 @@ fn only_spark_shaped_joins_mark_a_dpp_filter() {
     }
     assert!(marked(hinted));
 }
+
+/// A marked filter's scan starts only after its publisher finalized (VS-1
+/// note §4 item 2 (c)), under both schedulers and in a hinted self-join
+/// (the build reads the scan's own table, which `scan_waits` alone would
+/// not wait for): the filter is never unready when the scan reads, and
+/// every file of a partition no build row reaches is skipped, however long
+/// the build takes.
+#[test]
+fn a_marked_filters_scan_waits_for_its_publisher() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session();
+    tables(&s, dir.path());
+    let hinted =
+        "SELECT /*+ BROADCAST(d) */ sum(f.id) FROM fact f JOIN dim d ON f.p = d.k WHERE d.tag = 3";
+    let self_join = "SELECT /*+ BROADCAST(g) */ sum(f.id) FROM fact f JOIN \
+                     (SELECT * FROM fact WHERE id = 3) g ON f.p = g.p";
+    // Tag 3 keeps partitions 3, 13, 23 and 33; the self-join's one build row
+    // partition 3.
+    let tagged: i64 = (0..200_000_i64).filter(|i| i % 10 == 3).sum();
+    let one: i64 = (0..200_000_i64).filter(|i| i % 40 == 3).sum();
+    for dataflow in ["false", "true"] {
+        s.conf()
+            .set("krishiv.exec.dataflowScheduling", dataflow)
+            .unwrap();
+        for (q, want, kept) in [(hinted, tagged, 4), (self_join, one, 1)] {
+            assert!(explain(&s, q).contains("(dpp)"), "{q}\n{}", explain(&s, q));
+            assert_eq!(long(&s, q), vec![want], "{dataflow}: {q}");
+            let skipped = counter(&s, q, "runtime_filter_splits_skipped");
+            assert!(
+                skipped >= 40 - kept,
+                "{dataflow}: {q}: {skipped} files skipped"
+            );
+            assert_eq!(counter(&s, q, "dpp_filters_unready"), 0, "{dataflow}: {q}");
+        }
+    }
+}

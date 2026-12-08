@@ -1938,6 +1938,10 @@ impl Source for FileScanSource {
         self.runtime.filters().iter().map(|f| f.id()).collect()
     }
 
+    fn unmark_spark_dpp(&self, id: krishiv_io::FilterId) {
+        self.runtime.unmark_spark_dpp(id);
+    }
+
     fn extra_metrics(&self) -> crate::metrics::ExtraMetrics {
         let mut m = self.runtime.extra_metrics();
         m.extend(
