@@ -1392,6 +1392,8 @@ impl Resolver<'_> {
                         Some(DataType::String) | None => {
                             krishiv_types::Collation::UTF8_BINARY.qualified_name()
                         }
+                        // Spark prints no qualifier for the indeterminate collation.
+                        Some(DataType::CollatedString(c)) if c.is_indeterminate() => c.name(),
                         Some(DataType::CollatedString(c)) => c.qualified_name(),
                         other => {
                             let shown = child

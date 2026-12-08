@@ -473,7 +473,26 @@ const ANON: u32 = 0x8000_0001;
 
 #[tokio::test]
 async fn an_unregistered_call_resolves_by_its_encoded_name_and_shows_its_own() {
-    let (s, seen) = session(None);
+    an_unregistered_call_resolves(None).await;
+}
+
+/// Spark 3.5 has no `session` namespace for SQL text, but a DataFrame-side call still resolves.
+#[tokio::test]
+async fn an_unregistered_call_resolves_on_the_spark_3_5_profile() {
+    an_unregistered_call_resolves(Some(krishiv_plan::analyzer::SparkProfile::V3_5)).await;
+}
+
+async fn an_unregistered_call_resolves(profile: Option<krishiv_plan::analyzer::SparkProfile>) {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let mut b = Session::builder();
+    if let Some(p) = profile {
+        b = b.profile(p);
+    }
+    let s = b.build().unwrap();
+    s.set_python_udf_runtime(Arc::new(PlusOne {
+        seen: Arc::clone(&seen),
+        fail_on: None,
+    }));
     let call = krishiv_session::functions::python_udf_call(
         &plus_one_def("<lambda>"),
         ANON,

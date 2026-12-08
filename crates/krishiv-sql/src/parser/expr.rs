@@ -9,10 +9,9 @@
 use super::{Close, Fail, PR, Parser, QUERY_START};
 use crate::ast::{
     BinaryOp, Expr, ExprKind, FrameBound, FrameBoundKind, FrameUnits, Function, FunctionArg, Ident,
-    Interval, IntervalValue, LikeQuantifier, Literal, NullTreatment, NumKind, ObjectName,
-    Partitioning, SelectItem, Span, TableArgument, TableArgumentPartitioning, TableArgumentSource,
-    Truth, UnaryOp, VariantPath, VariantPathPart, VariantPathPartKind, WindowFrame, WindowRef,
-    WindowSpec,
+    LikeQuantifier, Literal, NullTreatment, NumKind, ObjectName, Partitioning, SelectItem, Span,
+    TableArgument, TableArgumentPartitioning, TableArgumentSource, Truth, UnaryOp, VariantPath,
+    VariantPathPart, VariantPathPartKind, WindowFrame, WindowRef, WindowSpec,
 };
 use crate::keywords::{PRIMARY_WORD, RESERVED_WORD};
 use crate::lexer::{Sym, TokenKind, unescape_string};
@@ -85,36 +84,9 @@ const TIMESTAMP_UNIT_FUNCTIONS: &[&str] = &[
     "DATE_DIFF",
     "TIMEDIFF",
 ];
-
-/// Spark's `unitInUnitToUnit`.
-const UNIT_TO_UNIT: &[&str] = &["SECOND", "MINUTE", "HOUR", "DAY", "MONTH", "YEAR"];
-
 /// Words that follow a `NOT` read as a column: no operand of `NOT` starts
 /// with them (`NOT IS NULL`, `WHEN y < not THEN not ELSE not END`).
 pub(super) const BRANCH_END: &[&str] = &["IS", "AND", "OR", "THEN", "ELSE", "END"];
-
-const INTERVAL_UNITS: &[&str] = &[
-    "NANOSECOND",
-    "NANOSECONDS",
-    "MICROSECOND",
-    "MICROSECONDS",
-    "MILLISECOND",
-    "MILLISECONDS",
-    "SECOND",
-    "SECONDS",
-    "MINUTE",
-    "MINUTES",
-    "HOUR",
-    "HOURS",
-    "DAY",
-    "DAYS",
-    "WEEK",
-    "WEEKS",
-    "MONTH",
-    "MONTHS",
-    "YEAR",
-    "YEARS",
-];
 
 /// Spark's `AstBuilder.visitLogicalBinary`: a balanced tree over the
 /// operands of a chain of one operator.
@@ -195,6 +167,7 @@ impl Parser<'_> {
                 }
             }
             if !predicated && min_bp <= PREDICATE && self.predicate_follows() {
+                self.alias_candidate_here();
                 self.reduce(&mut operands, &mut ops, VALUE)?;
                 let (e, height) = operands.pop().ok_or(Fail::Syntax)?;
                 operands.push(self.predicate(e, height)?);
@@ -208,6 +181,7 @@ impl Parser<'_> {
                         bp
                     };
                     self.reduce(&mut operands, &mut ops, floor)?;
+                    self.alias_candidate_here();
                     self.bump();
                     ops.push(Op::Binary(op, bp));
                 }
@@ -217,6 +191,27 @@ impl Parser<'_> {
         self.reduce(&mut operands, &mut ops, 0)?;
         // With every operator applied, exactly one operand is left.
         operands.pop().map(|(e, _)| e).ok_or(Fail::Syntax)
+    }
+
+    /// A top-level predicate, `NOT`, `AND`, `OR` or `EXISTS`: a `booleanExpression`, which the
+    /// `valueExpression` of Spark 3.5's `percentile` rule does not take (a parenthesised one is
+    /// a primary expression and is fine).
+    fn boolean_form(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Not(_)
+            | ExprKind::IsNull { .. }
+            | ExprKind::IsTruth { .. }
+            | ExprKind::IsDistinctFrom { .. }
+            | ExprKind::Between { .. }
+            | ExprKind::InList { .. }
+            | ExprKind::InSubquery { .. }
+            | ExprKind::Like { .. }
+            | ExprKind::LikeQuantified { .. }
+            | ExprKind::RLike { .. }
+            | ExprKind::Exists(_) => true,
+            ExprKind::Binary(_, op, _) => matches!(op, BinaryOp::And | BinaryOp::Or),
+            _ => false,
+        }
     }
 
     /// Whether a `booleanExpression` may start here: in a boolean context
@@ -280,6 +275,19 @@ impl Parser<'_> {
                 // `1 DIV FROM AS x` is `(1 div from) AS x` (Spark 4.2.0 run).
                 TokenKind::Word => crate::keywords::is_kw(t.span.text(self.src), "DIV"),
                 _ => false,
+            })
+    }
+
+    /// Whether the token before is `AND`, `OR` or a `LIKE` word (`REGEXP` is `RLIKE`'s other spelling).
+    fn logical_operator_before(&self) -> bool {
+        self.pos
+            .checked_sub(1)
+            .and_then(|i| self.toks.get(i))
+            .is_some_and(|t| {
+                t.kind == TokenKind::Word
+                    && ["AND", "OR", "LIKE", "RLIKE", "REGEXP", "ILIKE"]
+                        .iter()
+                        .any(|w| crate::keywords::is_kw(t.span.text(self.src), w))
             })
     }
 
@@ -387,6 +395,9 @@ impl Parser<'_> {
     }
 
     fn predicate_follows(&self) -> bool {
+        if self.forced_alias() {
+            return false;
+        }
         let negated = self.kw_at(0, "NOT") || self.sym_at(0, Sym::Bang);
         self.any_kw_at(
             usize::from(negated),
@@ -624,6 +635,9 @@ impl Parser<'_> {
 
     fn infix_op(&self) -> Option<(BinaryOp, u8)> {
         use BinaryOp as B;
+        if self.forced_alias() {
+            return None;
+        }
         Some(match self.kind(0)? {
             TokenKind::Sym(s) => match s {
                 Sym::Eq => (B::Eq, VALUE),
@@ -765,6 +779,29 @@ impl Parser<'_> {
         })
     }
 
+    /// Whether the `COLLATE` at offset `n` starts a `collateClause` (Spark 4.x) rather than
+    /// naming the select item `collate`. ANTLR takes the clause when its reading can finish
+    /// the statement, else the alias (Spark 4.2.0 run): `1 collate`, `1 collate, 2`,
+    /// `1 collate FROM VALUES (1) AS t(a)`, `1 collate ORDER BY 1`, `1 collate LIMIT 1` and
+    /// `1 collate UNION SELECT 2` are aliases; `'a' collate utf8_lcase`, `a collate FROM t2`
+    /// (collation `FROM`, alias `t2`), `1 collate WHERE true` and `'a' collate from` are
+    /// clauses. Only a keyword the rest of a select may start with is in doubt as the name;
+    /// the clause reading then finishes when an optional alias and the item's end (or a
+    /// clause) follow the name. Spark 3.5 has no `collateClause`: there `COLLATE` is a word.
+    pub(super) fn collate_clause_at(&self, n: usize) -> bool {
+        let tail_at = |n: usize| self.clause_tail_at(n);
+        if self.opts.spark_3_5_grammar || !self.kw_at(n, "COLLATE") || self.item_end_at(n + 1) {
+            return false;
+        }
+        if !tail_at(n + 1) {
+            return true;
+        }
+        let k = n + 2;
+        let alias =
+            matches!(self.kind(k), Some(TokenKind::Word | TokenKind::QuotedIdent)) && !tail_at(k);
+        self.item_end_at(k) || (alias && tail_at(k + 1))
+    }
+
     #[inline(never)]
     fn postfix(&mut self, mut e: Expr, start: usize) -> PR<Expr> {
         let mut height = self.peak - self.depth;
@@ -777,7 +814,8 @@ impl Parser<'_> {
             } else if self.sym_at(0, Sym::Dot) && self.is_ident_at(1, true) {
                 self.bump();
                 ExprKind::Field(boxed(e), self.any_ident()?)
-            } else if self.eat_kw("COLLATE") {
+            } else if self.collate_clause_at(0) {
+                self.bump();
                 ExprKind::Collate(boxed(e), self.table_name()?)
             } else if self.sym_at(0, Sym::Colon) {
                 ExprKind::VariantGet(boxed(e), Box::new(self.variant_path()?))
@@ -1072,9 +1110,20 @@ impl Parser<'_> {
         // is a column whatever follows, as the operator needs an operand
         // (`1 + FROM range(1)` is `1 + from AS range`, then the `(` fails;
         // Spark 4.2.0, SQL-38).
+        // After `AND`, `OR` or `LIKE` the same holds where the statement needs it: Spark takes this
+        // reading when it parses to the end, an alias otherwise (`1 and FROM t` is `(1 AND from)
+        // AS t`), so it is a retry of `run`.
+        let forced_column = !identifier
+            && !self.opts.enforce_reserved_keywords
+            && self.class(0) & PRIMARY_WORD == 0
+            && self.logical_operator_before();
+        if forced_column && !self.force_column.contains(&self.pos) {
+            self.column_candidates.push(self.pos);
+        }
         let keyword_column = !identifier
             && !self.opts.enforce_reserved_keywords
-            && (self.kw_at(0, "NOT")
+            && (forced_column && self.force_column.contains(&self.pos)
+                || self.kw_at(0, "NOT")
                 || (self.kw_at(0, "CASE") && self.case_is_column())
                 || (self.class(0) & PRIMARY_WORD == 0 && self.operator_before()));
         if !identifier && (reserved_call || keyword_column || self.reserved_column_here()) {
@@ -1182,7 +1231,11 @@ impl Parser<'_> {
             let data_type = Box::new(self.data_type()?);
             // After a bare type keyword, ANTLR is still predicting the
             // type's optional parts: no recovery hint (see `extra_after_type`).
-            if self.bare_keyword_type(&data_type) && !self.continues_type(&data_type) {
+            // Spark 3.5 predicts without that rule and always recovers.
+            if !self.opts.spark_3_5_grammar
+                && self.bare_keyword_type(&data_type)
+                && !self.continues_type(&data_type)
+            {
                 self.expect_sym(Sym::RParen)?;
             } else {
                 self.expect_closing(Sym::RParen, Close::DropOrInsert)?;
@@ -1579,11 +1632,34 @@ impl Parser<'_> {
         let mut within_group = vec![];
         if self.kw_at(0, "WITHIN") && self.kw_at(1, "GROUP") {
             self.pos += 2;
+            // Spark 3.5 reads `WITHIN GROUP` only after the bare `percentile_cont(p)` /
+            // `percentile_disc(p)`: the keyword (not a quoted name), one positional argument,
+            // no quantifier and no null treatment. After any other call `WITHIN` is an alias
+            // and the `(` after `GROUP` is where its parse fails (a Spark 3.5.9 run).
+            let percentile = name.parts.len() == 1
+                && !name.parts[0].quoted
+                && ["percentile_cont", "percentile_disc"]
+                    .iter()
+                    .any(|n| name.parts[0].value.eq_ignore_ascii_case(n))
+                && quantifier.is_none()
+                && null_treatment.is_none()
+                && matches!(args.as_slice(), [arg] if arg.name.is_none() && !Self::boolean_form(&arg.expr));
+            if self.opts.spark_3_5_grammar && !percentile {
+                return self.fail();
+            }
             self.expect_sym(Sym::LParen)?;
             self.expect_kw("ORDER")?;
             self.expect_kw("BY")?;
-            within_group = self.comma_sep(|p| p.sort_item(false))?;
-            self.expect_sym(Sym::RParen)?;
+            within_group = if self.opts.spark_3_5_grammar {
+                // One sort item, then `)`: at a `,` ANTLR inserts the `)` (`: missing ')'`).
+                let item = self.sort_item(false)?;
+                self.expect_closing(Sym::RParen, Close::DropOrInsert)?;
+                vec![item]
+            } else {
+                let items = self.comma_sep(|p| p.sort_item(false))?;
+                self.expect_sym(Sym::RParen)?;
+                items
+            };
         }
         let mut filter = None;
         if self.kw_at(0, "FILTER") && self.sym_at(1, Sym::LParen) {
@@ -1592,7 +1668,21 @@ impl Parser<'_> {
             filter = Some(boxed(self.expr()?));
             self.expect_sym(Sym::RParen)?;
         }
-        null_treatment = null_treatment.or_else(|| self.null_treatment());
+        // Spark 3.5's `percentile` rule has no null treatment: there `IGNORE` after the clause
+        // is an alias and the parse fails at `NULLS` (a Spark 3.5.9 run).
+        if !(self.opts.spark_3_5_grammar && !within_group.is_empty()) {
+            null_treatment = null_treatment.or_else(|| self.null_treatment());
+            // Nor does it take `WITHIN GROUP` after a null treatment: `WITHIN` is an alias there
+            // and the parse fails at the `(` after `GROUP` (a Spark 3.5.9 run).
+            if self.opts.spark_3_5_grammar
+                && null_treatment.is_some()
+                && self.kw_at(0, "WITHIN")
+                && self.kw_at(1, "GROUP")
+            {
+                self.pos += 2;
+                return self.fail();
+            }
+        }
         let over = if self.eat_kw("OVER") {
             Some(self.window_ref()?)
         } else {
@@ -1758,138 +1848,4 @@ impl Parser<'_> {
     }
 
     // ---- intervals ----------------------------------------------------------
-
-    /// `INTERVAL` followed by a value (`intervalValue`: an integer, a
-    /// decimal or a string).
-    /// A signed number with no unit after it is no interval: `interval - 1`
-    /// is the column `interval` minus one, as Spark reads it (`INTERVAL` is
-    /// not reserved even when keywords are enforced).
-    fn interval_follows(&self) -> bool {
-        let Some(len) = self.interval_value_len(1) else {
-            return false;
-        };
-        let signed_number = (self.sym_at(1, Sym::Plus) || self.sym_at(1, Sym::Minus))
-            && matches!(self.kind(2), Some(TokenKind::Number(_)));
-        !signed_number || self.any_kw_at(1 + len, INTERVAL_UNITS)
-    }
-
-    /// `[+|-] (integer | decimal | string)` at offset `n`: its length in
-    /// tokens.
-    fn interval_value_len(&self, n: usize) -> Option<usize> {
-        let sign = usize::from(self.sym_at(n, Sym::Plus) || self.sym_at(n, Sym::Minus));
-        let number = matches!(
-            self.kind(n + sign),
-            Some(TokenKind::Number(NumKind::Int | NumKind::Decimal))
-        );
-        let mut len = sign + usize::from(number);
-        if !number {
-            while self.single_string_at(n + len) {
-                len += 1;
-            }
-        }
-        (len > sign).then_some(len)
-    }
-
-    fn interval_value(&mut self) -> PR<IntervalValue> {
-        let start = self.start();
-        let negative = self.sym_at(0, Sym::Minus);
-        self.pos += usize::from(negative || self.sym_at(0, Sym::Plus));
-        let (value, is_string) = match self.kind(0) {
-            Some(TokenKind::Number(_)) => {
-                let v = self.text(0).to_owned();
-                self.bump();
-                (v, false)
-            }
-            // `interval_follows` / `interval_value_len` checked the shape.
-            _ => (self.string_lit().ok_or(Fail::Syntax)?, true),
-        };
-        Ok(IntervalValue {
-            negative,
-            value,
-            is_string,
-            span: self.span_from(start),
-        })
-    }
-
-    fn interval_unit(&mut self) -> PR<String> {
-        if !self.any_kw_at(0, INTERVAL_UNITS) {
-            return self.fail();
-        }
-        let unit = self.text(0).to_ascii_lowercase();
-        self.bump();
-        Ok(unit)
-    }
-
-    /// `INTERVAL value unit [value unit ...]`, `INTERVAL value unit TO
-    /// unit`, or the typed literal `INTERVAL 'text'`. A second interval
-    /// after the first (Spark's `errorCapturing...Interval`) is kept as
-    /// `trailing`.
-    #[inline(never)]
-    pub(super) fn interval(&mut self) -> PR<Literal> {
-        let start = self.start();
-        let keyword = self.keyword_ident();
-        let single = self.interval_value_len(0) == Some(1) && self.single_string_at(0);
-        if single && !self.any_kw_at(1, INTERVAL_UNITS) {
-            let value = unescape_string(self.text(0), !self.opts.escaped_string_literals, false);
-            self.bump();
-            return Ok(Literal::Typed {
-                type_name: keyword,
-                value,
-            });
-        }
-        let ranged = self.interval_range_at(0);
-        let mut interval = self.interval_part(start)?;
-        let trailing = if ranged {
-            self.interval_range_at(0) || self.interval_group_at(0)
-        } else {
-            self.interval_range_at(0)
-        };
-        if trailing {
-            let at = self.start();
-            interval.trailing = Some(Box::new(self.interval_part(at)?));
-        }
-        interval.span = self.span_from(start);
-        Ok(Literal::Interval(Box::new(interval)))
-    }
-
-    /// `value from TO to` at offset `n`.
-    fn interval_range_at(&self, n: usize) -> bool {
-        self.interval_value_len(n).is_some_and(|k| {
-            self.any_kw_at(n + k, UNIT_TO_UNIT)
-                && self.kw_at(n + k + 1, "TO")
-                && self.any_kw_at(n + k + 2, UNIT_TO_UNIT)
-        })
-    }
-
-    /// `value unit` at offset `n`.
-    fn interval_group_at(&self, n: usize) -> bool {
-        self.interval_value_len(n)
-            .is_some_and(|k| self.any_kw_at(n + k, INTERVAL_UNITS))
-    }
-
-    /// One `value from TO to`, or `value unit` groups up to a range.
-    fn interval_part(&mut self, start: usize) -> PR<Interval> {
-        let mut units = vec![];
-        let mut range = None;
-        if self.interval_range_at(0) {
-            let value = self.interval_value()?;
-            let from = self.interval_unit()?;
-            self.bump();
-            range = Some((value, from, self.interval_unit()?));
-        } else {
-            loop {
-                let value = self.interval_value()?;
-                units.push((value, self.interval_unit()?));
-                if !self.interval_group_at(0) || self.interval_range_at(0) {
-                    break;
-                }
-            }
-        }
-        Ok(Interval {
-            units,
-            range,
-            trailing: None,
-            span: self.span_from(start),
-        })
-    }
 }
