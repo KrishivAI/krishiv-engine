@@ -238,3 +238,69 @@ fn a_marked_filters_scan_waits_for_its_publisher() {
         }
     }
 }
+
+/// A Spark DPP filter prunes partitions even when the scan's filter may
+/// raise (`Prefix(_)`, an ANSI cast): the partition whose row fails the cast
+/// is never read. Spark 4.2.0 (ANSI on): the hinted join on a parquet or
+/// `range` build returns `[1, 2]`; with DPP off, or with a `VALUES` build
+/// (its filter folds into a local relation, so no selective predicate and
+/// no DPP), the same query raises `CAST_INVALID_INPUT`.
+#[test]
+fn a_dpp_filter_prunes_a_partition_whose_rows_would_raise() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session();
+    s.conf().set("spark.sql.ansi.enabled", "true").unwrap();
+    partitioned(
+        &s,
+        dir.path(),
+        "f",
+        "SELECT * FROM VALUES (1, '10', 1L), (1, '20', 2L), (2, 'x', 3L), (3, '5', 4L) \
+         AS t(p, s, v)",
+    );
+    let d = dir.path().join("d");
+    let d = d.to_str().unwrap();
+    block_on(async {
+        s.sql("SELECT * FROM VALUES (1, 'keep'), (2, 'drop'), (3, 'drop') AS d(k, tag)")
+            .await?
+            .write()
+            .parquet(d)
+            .await
+    })
+    .unwrap();
+    run(
+        &s,
+        &format!("CREATE TEMPORARY VIEW d AS SELECT * FROM parquet.`{d}`"),
+    );
+    let tail = "f.p = d.k WHERE d.tag = 'keep' AND CAST(f.s AS INT) > 0 ORDER BY f.v";
+    let parquet = format!("SELECT /*+ BROADCAST(d) */ f.v FROM f JOIN d ON {tail}");
+    let range = format!(
+        "SELECT /*+ BROADCAST(d) */ f.v FROM f JOIN (SELECT CAST(id AS INT) k, \
+         IF(id = 1, 'keep', 'drop') tag FROM range(1, 4)) d ON {tail}"
+    );
+    let values = format!(
+        "SELECT /*+ BROADCAST(d) */ f.v FROM f JOIN (SELECT * FROM VALUES (1, 'keep'), \
+         (2, 'drop'), (3, 'drop') AS d(k, tag)) d ON {tail}"
+    );
+    let raises = |q: &str| {
+        let err = block_on(async { s.sql(q).await?.collect().await })
+            .err()
+            .unwrap_or_else(|| panic!("{q}: no error"));
+        assert!(err.to_string().contains("CAST_INVALID_INPUT"), "{q}: {err}");
+    };
+    for dataflow in ["false", "true"] {
+        s.conf()
+            .set("krishiv.exec.dataflowScheduling", dataflow)
+            .unwrap();
+        for q in [&parquet, &range] {
+            assert_eq!(long(&s, q), vec![1, 2], "{dataflow}: {q}");
+        }
+        raises(&values);
+    }
+    s.conf()
+        .set(
+            "spark.sql.optimizer.dynamicPartitionPruning.enabled",
+            "false",
+        )
+        .unwrap();
+    raises(&parquet);
+}

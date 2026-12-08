@@ -429,14 +429,21 @@ impl Planner<'_> {
     /// the filter over the scan, so it never keeps that conjunct from
     /// seeing a row (it raises on a row whose key matches nothing, even
     /// alone in its file). Dropping the scan's sites keeps joins above from
-    /// targeting it.
+    /// targeting it, except its partition columns' sites, kept for Spark's
+    /// dynamic partition pruning filter alone ([`Site::dpp_only`](crate::planner::runtime_filter::Site::dpp_only)): Spark
+    /// prunes partitions before the filter reads a row, and a partition's
+    /// rows share the value, so the filter keeps every row of a partition it
+    /// reads.
     pub(in crate::planner) fn no_runtime_filters_before(
         &self,
         scan: &mut Planned,
         predicate: &Expr,
     ) {
         if krishiv_plan::may_raise(predicate, self.env.ansi) {
-            scan.sites.clear();
+            scan.sites.retain(|s| s.partition);
+            for s in &mut scan.sites {
+                s.dpp_only = true;
+            }
         }
     }
 

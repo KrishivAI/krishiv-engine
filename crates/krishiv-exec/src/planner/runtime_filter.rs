@@ -123,6 +123,11 @@ pub(crate) struct Site {
     /// (`ScanPushdown::is_partition_column`): a filter on it may be
     /// Spark's dynamic partition pruning filter.
     pub(crate) partition: bool,
+    /// Whether only Spark's dynamic partition pruning filter may target
+    /// the site: the scan's filter has a conjunct that may raise, which
+    /// every other runtime filter must not keep from a row, while Spark
+    /// prunes partitions before that filter reads them.
+    pub(crate) dpp_only: bool,
     /// The scan.
     pub(crate) scan: ScanId,
     /// The scan's estimated rows.
@@ -461,12 +466,16 @@ impl Planner<'_> {
                 let bloom = s.bloom
                     && rows <= s.bloom_max_items as f64
                     && site.scan_rows >= (4.0 * rows).max(s.min_application_rows as f64);
-                let id = FilterId(self.next_filter);
-                self.next_filter += 1;
                 // Spark's dynamic partition pruning filter: its scan prunes
                 // by it under a raising read prefix, so it must wait for it
                 // (VS-1 note §4 item 2 (c)).
                 let spark_dpp = site.partition && dpp.get(key).copied().unwrap_or(false);
+                if site.dpp_only && !spark_dpp {
+                    out.gaps.push(gap(key, e, FilterGapReason::Blocked));
+                    continue;
+                }
+                let id = FilterId(self.next_filter);
+                self.next_filter += 1;
                 self.scan_filters
                     .entry(site.scan)
                     .or_default()
@@ -716,6 +725,7 @@ mod tests {
 
     fn site(path: &str, scan_rows: f64) -> Site {
         Site {
+            dpp_only: false,
             attr: AttrId(0),
             column: ColumnPath(vec!["k".to_owned()]),
             partition: false,

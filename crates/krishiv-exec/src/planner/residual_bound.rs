@@ -117,7 +117,11 @@ impl Planner<'_> {
             let Some(source) = key_source(p, &input_type) else {
                 continue;
             };
-            for site in probe.sites.iter().filter(|s| s.attr == source) {
+            for site in probe
+                .sites
+                .iter()
+                .filter(|s| s.attr == source && !s.dpp_only)
+            {
                 let id = krishiv_io::FilterId(self.next_filter);
                 self.next_filter += 1;
                 self.scan_filters

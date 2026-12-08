@@ -1346,6 +1346,7 @@ impl<'a> Planner<'a> {
                 .map(|(c, column)| Site {
                     attr: c.id,
                     partition: factory.is_partition_column(column),
+                    dpp_only: false,
                     column: column.clone(),
                     scan: id,
                     scan_rows,
@@ -1913,7 +1914,7 @@ impl<'a> Planner<'a> {
         let site = input
             .sites
             .iter()
-            .find(|s| s.attr == attr && s.scan == scan.id)?;
+            .find(|s| s.attr == attr && s.scan == scan.id && !s.dpp_only)?;
         let id = FilterId(self.next_filter);
         self.next_filter += 1;
         self.scan_filters

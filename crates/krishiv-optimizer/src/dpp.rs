@@ -5,7 +5,10 @@
 //! (`PredicateHelper.isLikelySelective`). The physical planner marks a
 //! runtime filter as Spark's DPP only when it holds (VS-1 note §4 item 2).
 
-use krishiv_plan::{Builtin, Expr, ExprNode, FunctionId, LogicalPlan, PlanNode, ResolvedExpr};
+use krishiv_plan::{
+    Builtin, Expr, ExprNode, FunctionId, LogicalPlan, PlanNode, ReadSource, ResolvedExpr,
+    has_subquery, is_deterministic,
+};
 
 use crate::expr::builtin;
 
@@ -13,9 +16,14 @@ use crate::expr::builtin;
 /// ([`is_likely_selective`]), as Spark's `plan.exists`: through every child
 /// relation, not into subquery expressions. A `WITH` reference is not
 /// looked into (Spark has inlined it by then; here it is a named
-/// divergence: no mark).
+/// divergence: no mark). A filter over a local relation is not one: Spark's
+/// `ConvertToLocalRelation` folds it into the relation first (Spark 4.2.0:
+/// a hinted broadcast of a filtered `VALUES` plans no DPP).
 #[must_use]
 pub fn has_selective_predicate(plan: &LogicalPlan) -> bool {
+    if folds_to_local_relation(plan) {
+        return false;
+    }
     if let PlanNode::Filter { predicate, .. } = &plan.node
         && is_likely_selective(predicate)
     {
@@ -24,6 +32,31 @@ pub fn has_selective_predicate(plan: &LogicalPlan) -> bool {
     let mut found = false;
     plan.for_each_child(&mut |c| found = found || has_selective_predicate(c));
     found
+}
+
+/// Whether Spark's optimizer turns `plan` into a `LocalRelation`
+/// (`ConvertToLocalRelation`, with `EvalInlineTables` and constant folding
+/// before it): a local relation (`VALUES`, rows from the client, a
+/// `SELECT` without `FROM`), under deterministic projections and filters
+/// without subqueries and under aliases.
+fn folds_to_local_relation(plan: &LogicalPlan) -> bool {
+    let pure = |e: &Expr| is_deterministic(e) && !has_subquery(e);
+    match &plan.node {
+        PlanNode::OneRowRelation => true,
+        PlanNode::Scan(scan) => matches!(scan.source, ReadSource::Local(_)),
+        PlanNode::Expand {
+            input, projections, ..
+        } => {
+            matches!(input.node, PlanNode::OneRowRelation)
+                && projections.iter().flatten().all(|e| pure(e))
+        }
+        PlanNode::Project { input, exprs } => {
+            exprs.iter().all(|e| pure(e)) && folds_to_local_relation(input)
+        }
+        PlanNode::Filter { input, predicate } => pure(predicate) && folds_to_local_relation(input),
+        PlanNode::SubqueryAlias { input, .. } => folds_to_local_relation(input),
+        _ => false,
+    }
 }
 
 /// Spark's `isLikelySelective`: `NOT x` is `x`; `AND` either side, `OR`
