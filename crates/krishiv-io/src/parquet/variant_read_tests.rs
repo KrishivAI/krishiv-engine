@@ -17,7 +17,7 @@ use krishiv_types::variant::{VariantBuilder, VariantRef};
 use proptest::prelude::*;
 use serde_json::{Map, Value as Json};
 
-use super::{absent, decode, typed_leaf};
+use super::{decode, typed_leaf};
 use crate::ColumnPath;
 use crate::error::FormatError;
 use crate::request::{VariantField, VariantFieldKind, VariantRequest};
@@ -399,7 +399,7 @@ fn strict_casts_raise_and_try_casts_read_null() {
 }
 
 #[test]
-fn placeholder_and_absent_columns_read_only_nullness() {
+fn a_placeholder_reads_only_nullness() {
     let data = rows(&[r#"{"a":1}"#, "NULL"]);
     let out = decode(&group(&data, &Shape::Unshredded), &request(vec![])).unwrap();
     let s = out.as_any().downcast_ref::<StructArray>().unwrap();
@@ -414,11 +414,6 @@ fn placeholder_and_absent_columns_read_only_nullness() {
             .is_some()
     );
     assert!(s.is_valid(0) && s.is_null(1));
-
-    let req = request(vec![field("$.a", SparkType::Integer, true)]);
-    let none = absent(&req, 3);
-    assert_eq!(none.data_type(), &req.output_type());
-    assert_eq!(none.null_count(), 3);
 }
 
 #[test]
@@ -638,5 +633,231 @@ proptest! {
             }
         }
         check(&data, &shape, &request(fields));
+    }
+}
+
+mod scan {
+    //! The decoder's wiring: a scan with a [`VariantRequest`] reads only
+    //! the needed leaves and returns what [`decode`] returns over the whole
+    //! group (itself tested equal to `variant_get` above).
+
+    use arrow_array::{Int32Array, RecordBatch, new_null_array};
+    use arrow_schema::{DataType, Schema};
+    use parquet::file::metadata::KeyValue;
+    use parquet::file::properties::WriterProperties;
+
+    use super::*;
+    use crate::ScanRequest;
+    use crate::parquet::collation::ROW_METADATA_KEY;
+    use crate::parquet::tests::{Env, write};
+    use crate::parquet::variant_read::needed_leaves;
+
+    /// A file of `k: int` and the variant `v` (shredded by `shape`), with
+    /// row groups of `group_rows`, and its decoded `v` group.
+    fn file(rows: &[Option<Json>], shape: &Shape, group_rows: usize) -> (Vec<u8>, ArrayRef) {
+        let v = group(rows, shape);
+        let k: ArrayRef = Arc::new(Int32Array::from_iter_values(
+            (0..rows.len()).map(|i| i32::try_from(i).unwrap()),
+        ));
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("k", DataType::Int32, false),
+            Field::new("v", v.data_type().clone(), true),
+        ]));
+        let batch = RecordBatch::try_new(schema, vec![k, Arc::clone(&v)]).unwrap();
+        let spark = r#"{"type":"struct","fields":[{"name":"k","type":"integer","nullable":false,"metadata":{}},{"name":"v","type":"variant","nullable":true,"metadata":{}}]}"#;
+        let props = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(group_rows))
+            .set_key_value_metadata(Some(vec![KeyValue::new(
+                ROW_METADATA_KEY.to_owned(),
+                spark.to_owned(),
+            )]))
+            .build();
+        (write(&[batch], props), v)
+    }
+
+    /// Scans `bytes` for `k` and `v` with `req` on `v`: the `v` column.
+    fn scan(env: &Env, bytes: Vec<u8>, req: &VariantRequest) -> Result<ArrayRef, String> {
+        let f = env.put("v.parquet", bytes);
+        let o = env.options(&[]);
+        let meta = env
+            .rt
+            .block_on(env.io.read_metadata(
+                &crate::parquet::ParquetFormat,
+                &f,
+                crate::MetadataNeeds::default(),
+                &o,
+            ))
+            .map_err(|e| e.to_string())?;
+        let mut sr = ScanRequest::all(meta.schema());
+        sr.variant_requests = vec![req.clone()];
+        let batches = env.scan(&f, &sr, &o).map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for b in &batches {
+            assert_eq!(b.schema().field(1).data_type(), &req.output_type());
+            out.push(Arc::clone(b.column(1)));
+        }
+        let parts: Vec<&dyn Array> = out.iter().map(AsRef::as_ref).collect();
+        if parts.is_empty() {
+            return Ok(new_null_array(&req.output_type(), 0));
+        }
+        arrow_select::concat::concat(&parts).map_err(|e| e.to_string())
+    }
+
+    fn same(env: &Env, rows: &[Option<Json>], shape: &Shape, req: &VariantRequest, g: usize) {
+        let (bytes, v) = file(rows, shape, g);
+        let want = decode(&v, req).map_err(|e| match e {
+            FormatError::Other(e) => e.to_string(),
+            e => e.to_string(),
+        });
+        let got = scan(env, bytes, req);
+        match (got, want) {
+            (Ok(got), Ok(want)) => assert_eq!(got.as_ref(), want.as_ref(), "{shape:?} {req:?}"),
+            (Err(got), Err(want)) => assert!(got.contains(&want), "{got} vs {want}"),
+            (got, want) => panic!("got {got:?}, want {want:?}"),
+        }
+    }
+
+    #[test]
+    fn a_scan_returns_the_request_struct() {
+        let env = Env::new();
+        let shape = obj(&[("a", Shape::Int), ("b", Shape::Str)]);
+        let data = rows(&[
+            r#"{"a": 1, "b": "x", "c": 3}"#,
+            "NULL",
+            r#"{"a": "s"}"#,
+            "7",
+        ]);
+        let req = request(vec![
+            field("$.a", SparkType::Long, false),
+            field("$.c", SparkType::Integer, true),
+            field("$.b", SparkType::String, true),
+            field("$", SparkType::String, true),
+        ]);
+        same(&env, &data, &shape, &req, 2);
+        same(&env, &data, &shape, &request(vec![]), 3);
+    }
+
+    /// A file without the column reads every row as a `NULL` struct.
+    #[test]
+    fn a_file_without_the_column_reads_null_structs() {
+        let env = Env::new();
+        let o = env.options(&[]);
+        let read_meta = |f: &crate::FileRef| {
+            env.rt
+                .block_on(env.io.read_metadata(
+                    &crate::parquet::ParquetFormat,
+                    f,
+                    crate::MetadataNeeds::default(),
+                    &o,
+                ))
+                .unwrap()
+        };
+        let (with_v, _) = file(&rows(&[r#"{"a":1}"#]), &Shape::Unshredded, 4);
+        let table = read_meta(&env.put("with.parquet", with_v)).schema();
+        let k: ArrayRef = Arc::new(Int32Array::from(vec![1, 2, 3]));
+        let only_k = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, false)])),
+            vec![k],
+        )
+        .unwrap();
+        let f = env.put(
+            "without.parquet",
+            write(&[only_k], WriterProperties::default()),
+        );
+        let mut sr = ScanRequest::all(table);
+        let req = request(vec![field("$.a", SparkType::Integer, true)]);
+        sr.variant_requests = vec![req.clone()];
+        let batches = env.scan(&f, &sr, &o).unwrap();
+        let v = batches[0].column(1);
+        assert_eq!(v.data_type(), &req.output_type());
+        assert_eq!(v.null_count(), 3);
+    }
+
+    /// The leaves read: `metadata`, the path's `value`s unless all NULL,
+    /// the end node whole; never the unrequested `b`.
+    #[test]
+    fn only_needed_leaves_are_read() {
+        let env = Env::new();
+        let shape = obj(&[("a", Shape::Int), ("b", Shape::Str)]);
+        let leaves_of = |data: &[Option<Json>], req: &VariantRequest| {
+            let (bytes, _) = file(data, &shape, 2);
+            let f = env.put("l.parquet", bytes);
+            let o = env.options(&[]);
+            let meta = env
+                .rt
+                .block_on(env.io.read_metadata(
+                    &crate::parquet::ParquetFormat,
+                    &f,
+                    crate::MetadataNeeds::default(),
+                    &o,
+                ))
+                .unwrap();
+            let meta = crate::parquet::downcast(meta).unwrap();
+            let descr = meta.reader.parquet_schema();
+            let paths: Vec<&[String]> = descr.columns().iter().map(|c| c.path().parts()).collect();
+            let groups: Vec<usize> = (0..meta.reader.metadata().num_row_groups()).collect();
+            needed_leaves(
+                &paths,
+                meta.reader.schema().fields(),
+                meta.reader.metadata(),
+                &groups,
+                req,
+            )
+            .into_iter()
+            .map(|i| paths[i].join("."))
+            .collect::<Vec<_>>()
+        };
+        let a = request(vec![field("$.a", SparkType::Long, true)]);
+        // Every value shredded: no residual is read.
+        let typed = rows(&[r#"{"a": 1, "b": "x"}"#, r#"{"a": 2}"#, "NULL"]);
+        assert_eq!(
+            leaves_of(&typed, &a),
+            ["v.metadata", "v.typed_value.a.typed_value"]
+        );
+        // A residual at the root and at `a`: both read.
+        let mixed = rows(&[r#"{"a": "s", "c": 1}"#, r#"{"a": 2}"#]);
+        assert_eq!(
+            leaves_of(&mixed, &a),
+            [
+                "v.metadata",
+                "v.value",
+                "v.typed_value.a.value",
+                "v.typed_value.a.typed_value"
+            ]
+        );
+        // An unshredded key: the residual alone.
+        let c = request(vec![field("$.c", SparkType::Long, true)]);
+        assert_eq!(leaves_of(&mixed, &c), ["v.metadata", "v.value"]);
+        // No field: nullness only.
+        assert_eq!(leaves_of(&mixed, &request(vec![])), ["v.metadata"]);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        /// A scan with a request equals decoding the whole group, whatever
+        /// the layout, row grouping and residuals.
+        #[test]
+        fn a_scan_equals_decode_of_the_whole_group(
+            data in prop::collection::vec(prop::option::weighted(0.9, json()), 1..10),
+            shape in shape(),
+            fields in prop::collection::vec(request_field(), 0..4),
+            g in 1usize..5,
+        ) {
+            same(&Env::new(), &data, &shape, &request(fields), g);
+        }
+
+        /// The same over values the layout shreds whole (no residual: the
+        /// `value` columns are skipped by statistics).
+        #[test]
+        fn a_scan_of_a_shredded_file_equals_decode(
+            (shape, data) in shredded_shape().prop_flat_map(|s| {
+                let rows = prop::collection::vec(prop::option::weighted(0.9, conforming(&s)), 1..10);
+                (Just(s), rows)
+            }),
+            fields in prop::collection::vec(request_field(), 0..4),
+            g in 1usize..5,
+        ) {
+            same(&Env::new(), &data, &shape, &request(fields), g);
+        }
     }
 }

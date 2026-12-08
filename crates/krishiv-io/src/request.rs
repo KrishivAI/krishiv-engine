@@ -16,7 +16,7 @@ use arrow_array::{
     Array, ArrayRef, FixedSizeListArray, LargeListArray, ListArray, ListViewArray, MapArray,
     RecordBatch, RecordBatchOptions, StructArray,
 };
-use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
+use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 
 use crate::error::{Result, internal};
 
@@ -748,7 +748,10 @@ impl ScanRequest {
     /// # Errors
     /// `INTERNAL_ERROR` if a path does not exist in `table_schema`.
     pub fn output_schema(&self) -> Result<SchemaRef> {
-        let projected = project_schema(&self.table_schema, &self.projection)?;
+        let mut projected = project_schema(&self.table_schema, &self.projection)?;
+        if !self.variant_requests.is_empty() {
+            projected = with_variant_outputs(&projected, &self.variant_requests)?;
+        }
         if !self.metadata_cols.row_index {
             return Ok(projected);
         }
@@ -763,6 +766,62 @@ impl ScanRequest {
             projected.metadata().clone(),
         )))
     }
+}
+
+/// `schema` with each column of `requests` (top level or inside structs)
+/// typed as its [`VariantRequest::output_type`] instead of the variant.
+///
+/// # Errors
+/// `INTERNAL_ERROR` if a request's column is not in `schema` or its path
+/// crosses something other than a struct.
+pub(crate) fn with_variant_outputs(
+    schema: &Schema,
+    requests: &[VariantRequest],
+) -> Result<SchemaRef> {
+    let mut fields: Vec<FieldRef> = schema.fields().iter().cloned().collect();
+    for r in requests {
+        let missing = || {
+            internal(format!(
+                "variant request column {} is not in the schema",
+                r.column
+            ))
+        };
+        let (first, rest) = r.column.0.split_first().ok_or_else(missing)?;
+        let f = fields
+            .iter_mut()
+            .find(|f| f.name() == first)
+            .ok_or_else(missing)?;
+        *f = Arc::new(variant_output_field(f, rest, &r.output_type()).ok_or_else(missing)?);
+    }
+    Ok(Arc::new(Schema::new_with_metadata(
+        fields,
+        schema.metadata().clone(),
+    )))
+}
+
+/// `field` with its descendant at `rest` (itself when empty) typed `to`;
+/// `None` when the path leaves the structs.
+fn variant_output_field(field: &Field, rest: &[String], to: &DataType) -> Option<Field> {
+    let Some((name, rest)) = rest.split_first() else {
+        // A fresh field: the variant's own metadata does not describe it.
+        return Some(Field::new(field.name(), to.clone(), field.is_nullable()));
+    };
+    let DataType::Struct(children) = field.data_type() else {
+        return None;
+    };
+    let mut found = false;
+    let children = children
+        .iter()
+        .map(|c| {
+            if c.name() == name {
+                found = true;
+                variant_output_field(c, rest, to).map(Arc::new)
+            } else {
+                Some(Arc::clone(c))
+            }
+        })
+        .collect::<Option<Fields>>()?;
+    found.then(|| field.clone().with_data_type(DataType::Struct(children)))
 }
 
 /// The schema holding exactly the fields named by `paths`: top-level columns

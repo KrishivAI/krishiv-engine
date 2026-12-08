@@ -21,36 +21,209 @@
 //! A residual `value` that holds the path's shredded key is corrupt here,
 //! as the whole-value rebuild finds it; unlike that rebuild, keys off the
 //! path are not checked (invalid files only).
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the Parquet decoder in VS1a step 3")
-)]
-
+//!
+//! The decoder reads only the leaves the fields need ([`needed_leaves`]):
+//! `metadata`, the `value` of each node on a path of shredded keys, and the
+//! whole node where the walk stops (the path's end, an index step). At a
+//! key the layout does not shred only the node's residual is read, so a
+//! `typed_value` there that should have held the row is not checked
+//! (invalid files only). A `value` on the path whose column chunks are all
+//! `NULL` in every row group the decoder reads (exact null counts) is not
+//! read at all: an absent `value` reads as `NULL`, which is what lets
+//! [`typed_leaf`] apply.
 use std::sync::Arc;
 
+use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Int8Type, Int16Type, Int32Type, Int64Type};
 use arrow_array::{
     Array, ArrayRef, ArrowPrimitiveType, BooleanArray, Int32Array, Int64Array, StringViewArray,
-    StructArray, make_array, new_null_array,
+    StructArray, make_array,
 };
 use arrow_buffer::NullBuffer;
-use arrow_schema::DataType;
+use arrow_schema::{DataType, Field, Fields};
 use krishiv_common::error::KrishivUnsupportedFeature;
 use krishiv_kernels::datetime::resolve_zone;
 use krishiv_kernels::variant::{PathSegment, cast_values, extract, parse_path_or_raise};
 use krishiv_types::DataType as SparkType;
 use krishiv_types::variant::{VariantKind, VariantRef, VariantWriter};
+use parquet::file::metadata::ParquetMetaData;
+use parquet::file::statistics::Statistics;
 
 use super::variant::{bytes, child, corrupt, other, rebuild, to_usize};
 use crate::error::{FormatError, FormatResult};
 use crate::request::{VariantField, VariantFieldKind, VariantRequest};
 
-/// The output of `req` for `rows` rows of a file that lacks its column:
-/// every row a `NULL` struct, as a `NULL` variant reads.
-#[must_use]
-pub(crate) fn absent(req: &VariantRequest, rows: usize) -> ArrayRef {
-    new_null_array(&req.output_type(), rows)
+/// The leaf indices of the file's Parquet schema that `req` needs, given
+/// the row groups `row_groups` the decoder reads (module docs). `leaves`
+/// holds every leaf's path, `file` the reader's Arrow fields (before engine
+/// types). A column that is not a group, or a path that does not parse,
+/// reads the whole column (the decode then raises).
+pub(crate) fn needed_leaves(
+    leaves: &[&[String]],
+    file: &Fields,
+    footer: &ParquetMetaData,
+    row_groups: &[usize],
+    req: &VariantRequest,
+) -> Vec<usize> {
+    let column = &req.column.0;
+    let under = |prefix: &[String]| -> Vec<usize> {
+        (0..leaves.len())
+            .filter(|&i| leaves[i].starts_with(prefix))
+            .collect()
+    };
+    let exact = |prefix: &[String], name: &str| -> Option<usize> {
+        (0..leaves.len()).find(|&i| {
+            leaves[i].len() == prefix.len() + 1
+                && leaves[i].starts_with(prefix)
+                && leaves[i].last().is_some_and(|l| l == name)
+        })
+    };
+    let Some(group) = arrow_field(file, column) else {
+        return under(column);
+    };
+    let Some(metadata) = exact(column, "metadata") else {
+        return under(column);
+    };
+    let mut picked = vec![metadata];
+    let mut residuals = Vec::new();
+    for field in &req.fields {
+        let Ok(path) = parse_path_or_raise(&field.path, "variant_get") else {
+            return under(column);
+        };
+        let mut node = column.clone();
+        let mut node_type = group;
+        let mut whole = true;
+        for step in &path {
+            let value = exact(&node, "value");
+            residuals.extend(value);
+            let shredded = match (step, struct_child(node_type, "typed_value")) {
+                (PathSegment::Key(k), Some(DataType::Struct(keys))) => keys
+                    .iter()
+                    .find(|f| f.name() == k)
+                    .filter(|f| matches!(f.data_type(), DataType::Struct(_)))
+                    .map(|f| (k, f.data_type())),
+                _ => None,
+            };
+            match (step, shredded) {
+                (_, Some((k, t))) => {
+                    node.extend(["typed_value".to_owned(), k.clone()]);
+                    node_type = t;
+                }
+                // Not shredded here: the rest of the path is in the
+                // residual alone.
+                (PathSegment::Key(_), None) => {
+                    whole = false;
+                    break;
+                }
+                // An index step: the walk reads the node's elements.
+                (PathSegment::Index(_), None) => break,
+            }
+        }
+        if whole {
+            let value = exact(&node, "value");
+            residuals.extend(value);
+            picked.extend(under(&node).into_iter().filter(|&i| Some(i) != value));
+        }
+    }
+    let all_null = |leaf: usize| {
+        !row_groups.is_empty()
+            && row_groups.iter().all(|&rg| {
+                let Some(chunk) = footer
+                    .row_groups()
+                    .get(rg)
+                    .and_then(|g| g.columns().get(leaf))
+                else {
+                    return false;
+                };
+                let nulls = chunk.statistics().and_then(Statistics::null_count_opt);
+                u64::try_from(chunk.num_values()).is_ok_and(|n| nulls == Some(n))
+            })
+    };
+    picked.extend(residuals.into_iter().filter(|&i| !all_null(i)));
+    picked.sort_unstable();
+    picked.dedup();
+    picked
+}
+
+/// The Arrow type at `path` through structs of `fields`.
+fn arrow_field<'a>(fields: &'a Fields, path: &[String]) -> Option<&'a DataType> {
+    let (first, rest) = path.split_first()?;
+    let mut t = fields.iter().find(|f| f.name() == first)?.data_type();
+    for name in rest {
+        t = struct_child(t, name)?;
+    }
+    Some(t)
+}
+
+/// The type of field `name` of a struct type.
+fn struct_child<'a>(t: &'a DataType, name: &str) -> Option<&'a DataType> {
+    match t {
+        DataType::Struct(fields) => fields
+            .iter()
+            .find(|f| f.name() == name)
+            .map(|f| f.data_type()),
+        _ => None,
+    }
+}
+
+/// `batch` (as arrow-rs decoded it) with the column of each request
+/// replaced by its [`decode`]d output struct.
+///
+/// # Errors
+/// [`decode`]'s, and `Corrupt` when a request's column is not in the batch
+/// or its path crosses something other than a struct.
+pub(crate) fn decode_columns(
+    batch: &RecordBatch,
+    requests: &[VariantRequest],
+) -> FormatResult<RecordBatch> {
+    let schema = batch.schema();
+    let mut columns = batch.columns().to_vec();
+    for req in requests {
+        let missing = || corrupt("request whose column is not in the batch");
+        let (first, rest) = req.column.0.split_first().ok_or_else(missing)?;
+        let i = schema.index_of(first).map_err(|_| missing())?;
+        columns[i] = replace(&columns[i], rest, req)?;
+    }
+    let schema = crate::request::with_variant_outputs(&schema, requests).map_err(other)?;
+    RecordBatch::try_new_with_options(
+        schema,
+        columns,
+        &arrow_array::RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+    )
+    .map_err(|e| corrupt(&e.to_string()))
+}
+
+/// `a` with its descendant at `rest` (itself when empty) decoded for `req`.
+fn replace(a: &ArrayRef, rest: &[String], req: &VariantRequest) -> FormatResult<ArrayRef> {
+    let Some((name, rest)) = rest.split_first() else {
+        return decode(a, req);
+    };
+    let s = a
+        .as_struct_opt()
+        .ok_or_else(|| corrupt("request whose path crosses a non-struct"))?;
+    let i = s
+        .column_names()
+        .iter()
+        .position(|n| n == name)
+        .ok_or_else(|| corrupt("request whose column is not in the batch"))?;
+    let mut children = s.columns().to_vec();
+    children[i] = replace(&children[i], rest, req)?;
+    // The decoded child is a fresh field, as `with_variant_outputs` types it.
+    let fields: Fields = s
+        .fields()
+        .iter()
+        .zip(&children)
+        .enumerate()
+        .map(|(j, (f, c))| {
+            if j == i {
+                Arc::new(Field::new(f.name(), c.data_type().clone(), f.is_nullable()))
+            } else {
+                Arc::clone(f)
+            }
+        })
+        .collect();
+    finish(fields, children, s.nulls().cloned())
 }
 
 /// One node of the shredding layout at one row: the `(value, typed_value)`

@@ -152,6 +152,11 @@ pub(crate) struct ParquetDecoder {
     dynamic_rows: bool,
     /// The batch projection with its plan cached across batches.
     projector: Projector,
+    /// Variant columns read as extractions (`variant_read.rs`).
+    variant_requests: Vec<crate::VariantRequest>,
+    /// The file's engine schema with the requested variant columns typed as
+    /// their extraction structs.
+    engine: SchemaRef,
     output: SchemaRef,
     row_index: bool,
     widen: bool,
@@ -197,8 +202,13 @@ impl std::fmt::Debug for ParquetDecoder {
 
 /// The leaves of `paths`: every leaf under a path through structs, or the
 /// whole top-level column for a path into a list or map (pruned after
-/// decoding).
-fn projection_mask(meta: &ParquetMetadata, paths: &[ColumnPath]) -> (ProjectionMask, Vec<usize>) {
+/// decoding). A variant column with a request (`variants`: its path and
+/// [`super::variant_read::needed_leaves`]) reads only those leaves.
+fn projection_mask(
+    meta: &ParquetMetadata,
+    paths: &[ColumnPath],
+    variants: &[(ColumnPath, Vec<usize>)],
+) -> (ProjectionMask, Vec<usize>) {
     let descr = meta.reader.parquet_schema();
     let leaves: Vec<&[String]> = descr.columns().iter().map(|c| c.path().parts()).collect();
     let mut picked = Vec::new();
@@ -213,6 +223,14 @@ fn projection_mask(meta: &ParquetMetadata, paths: &[ColumnPath]) -> (ProjectionM
             hits = (0..leaves.len())
                 .filter(|&i| leaves[i].first().map(String::as_str) == Some(p.root()))
                 .collect();
+        }
+        if whole && !variants.is_empty() {
+            hits.retain(|&i| !variants.iter().any(|(c, _)| leaves[i].starts_with(&c.0)));
+            for (c, needed) in variants {
+                if c.root() == p.root() {
+                    hits.extend(needed);
+                }
+            }
         }
         picked.extend(hits);
     }
@@ -267,7 +285,33 @@ impl ParquetDecoder {
         let roots: Vec<&str> = output.fields().iter().map(|f| f.name().as_str()).collect();
         let guard = Guard::new(meta.calendars, meta.reader.parquet_schema(), &roots, o);
         let row_index = req.metadata_cols.row_index;
-        let (mask, leaves) = projection_mask(meta, &req.projection);
+        let variant_leaves = if req.variant_requests.is_empty() {
+            Vec::new()
+        } else {
+            let descr = meta.reader.parquet_schema();
+            let paths: Vec<&[String]> = descr.columns().iter().map(|c| c.path().parts()).collect();
+            let row_groups: Vec<usize> = units.units.iter().map(|u| u.index).collect();
+            req.variant_requests
+                .iter()
+                .map(|r| {
+                    let needed = super::variant_read::needed_leaves(
+                        &paths,
+                        meta.reader.schema().fields(),
+                        meta.reader.metadata(),
+                        &row_groups,
+                        r,
+                    );
+                    (r.column.clone(), needed)
+                })
+                .collect()
+        };
+        let engine = if req.variant_requests.is_empty() {
+            Arc::clone(&meta.schema)
+        } else {
+            crate::request::with_variant_outputs(&meta.schema, &req.variant_requests)
+                .map_err(FormatError::Other)?
+        };
+        let (mask, leaves) = projection_mask(meta, &req.projection, &variant_leaves);
         let mask_kept = mask.clone();
         let mut planned = Vec::with_capacity(units.units.len());
         let mut pruned = 0u64;
@@ -424,7 +468,7 @@ impl ParquetDecoder {
                 .filter_map(|d| d.column())
                 .map(|(c, _)| c.clone()),
         );
-        attach_leaves.extend(projection_mask(meta, &filter_columns).1);
+        attach_leaves.extend(projection_mask(meta, &filter_columns, &[]).1);
         attach_leaves.sort_unstable();
         attach_leaves.dedup();
         let pages = if page || bloom || dict {
@@ -451,6 +495,8 @@ impl ParquetDecoder {
                 .collect(),
             dynamic_rows: req.row_level.runtime_filters(),
             projector: Projector::new(&req.projection),
+            variant_requests: req.variant_requests.clone(),
+            engine,
             output,
             row_index,
             widen,
@@ -506,8 +552,11 @@ impl ParquetDecoder {
             )
             .map_err(|e| FormatError::Corrupt(e.to_string()))?;
         }
+        if !self.variant_requests.is_empty() {
+            batch = super::variant_read::decode_columns(&batch, &self.variant_requests)?;
+        }
         if !self.meta.variants.roots.is_empty() {
-            batch = variant_columns(&batch, &self.meta.schema, &self.meta.variants.roots)?;
+            batch = variant_columns(&batch, &self.engine, &self.meta.variants.roots)?;
         }
         if !self.meta.geos.roots.is_empty() {
             batch = super::geo::to_engine(&batch, &self.meta.schema, &self.meta.geos.roots)?;
@@ -1099,7 +1148,7 @@ fn predicate_mask(
     picked: &mut Vec<usize>,
     planned: &[Unit],
 ) -> (ProjectionMask, Worth) {
-    let (mask, p) = projection_mask(meta, cols);
+    let (mask, p) = projection_mask(meta, cols, &[]);
     let (mut inside, mut outside) = (0u64, 0u64);
     for u in planned {
         let rg = meta.reader.metadata().row_group(u.index);

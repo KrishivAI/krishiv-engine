@@ -182,12 +182,41 @@ impl SchemaMapper {
             }
             columns.push(Plan::Take(pos, conv));
         }
+        // A variant column read as extractions (design 0.4-VS1): the file
+        // side projects it whole (the decoder picks its leaves) and returns
+        // the request's struct, which passes through unchanged.
+        let mut file_variants = Vec::new();
+        for r in &req.variant_requests {
+            let Some(Some((fc, _, _))) = resolver.resolve_path(&r.column) else {
+                continue;
+            };
+            let at = file_projection.iter().position(|p| p.0.starts_with(&fc.0));
+            file_projection.retain(|p| !p.0.starts_with(&fc.0));
+            if let Some(at) = at {
+                file_projection.insert(at, fc.clone());
+            }
+            if let Some((root, rest)) = r.column.0.split_first()
+                && let Some(i) = projected.fields().iter().position(|f| f.name() == root)
+                && let Some(Plan::Take(_, conv)) = columns.get_mut(i)
+            {
+                pass_through(conv, projected.field(i).data_type(), rest);
+            }
+            file_variants.push(crate::VariantRequest {
+                column: fc,
+                fields: r.fields.clone(),
+            });
+        }
+        let projected = if req.variant_requests.is_empty() {
+            projected
+        } else {
+            crate::request::with_variant_outputs(&projected, &req.variant_requests)?
+        };
+        let mut file_output = project_schema(&resolver.file, &file_projection)?;
+        if !file_variants.is_empty() {
+            file_output = crate::request::with_variant_outputs(&file_output, &file_variants)?;
+        }
         let row_index = req.metadata_cols.row_index;
-        let file_output = with_row_index(
-            project_schema(&resolver.file, &file_projection)?,
-            row_index,
-            false,
-        );
+        let file_output = with_row_index(file_output, row_index, false);
         let output = with_row_index(Arc::new(as_nullable_schema(&projected)), row_index, true);
         Ok(Self {
             resolver,
@@ -309,6 +338,25 @@ impl SchemaMapper {
         )
         .map_err(arrow_internal)
     }
+}
+
+/// `conv` (of a table column of type `table`) with its part at `rest` (the
+/// whole column when empty) passed through unchanged: a variant request's
+/// struct, which the decoder returns in the table's shape. A missing
+/// struct child stays missing (the request's `NULL` struct).
+fn pass_through(conv: &mut Conv, table: &DataType, rest: &[String]) {
+    let Some((name, rest)) = rest.split_first() else {
+        *conv = Conv::Same;
+        return;
+    };
+    if let (Conv::Struct(children), DataType::Struct(fields)) = (conv, table)
+        && let Some(i) = fields.iter().position(|f| f.name() == name)
+        && let Some(Some((_, c))) = children.get_mut(i)
+    {
+        pass_through(c, fields[i].data_type(), rest);
+    }
+    // `Same` or `Cast` of a struct convert child by child by position, and
+    // the request's child already has the target type.
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "passed to `map_err` by name")]
