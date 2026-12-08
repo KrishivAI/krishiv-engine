@@ -510,3 +510,27 @@ fn a_sliced_array_column_hashes_only_its_own_elements() {
         theta::to_bytes(&theta::compact(&mut expected))
     );
 }
+
+/// `ARRAY<BIGINT>` takes the same path with 8-byte words; a NULL element is 0 there too.
+#[test]
+fn a_bigint_array_hashes_its_eight_byte_words() {
+    let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<
+        arrow_array::types::Int64Type,
+        _,
+        _,
+    >(vec![Some(vec![Some(1), None])]));
+    let mut acc = ThetaSketchAcc::new(ThetaSketchOp::Sketch(12)).unwrap();
+    acc.resize(1);
+    acc.update(&[0], &list, |_| true).unwrap();
+
+    let mut expected = theta::new_sketch(12, "theta_sketch_agg").unwrap();
+    let mut words = [0; 16];
+    words[0] = 1;
+    theta::update_bytes(&mut expected, &words);
+    let out = acc.evaluate(&[0]).unwrap();
+    let out = out.as_any().downcast_ref::<BinaryViewArray>().unwrap();
+    assert_eq!(
+        out.value(0),
+        theta::to_bytes(&theta::compact(&mut expected))
+    );
+}
