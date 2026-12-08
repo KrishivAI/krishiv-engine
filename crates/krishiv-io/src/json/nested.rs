@@ -29,7 +29,7 @@ use arrow_schema::{DataType, Field, Fields};
 use krishiv_common::error::KrishivError;
 
 use super::convert::{JsonConverter, kind_of};
-use super::decode::JVal;
+use super::decode::{JVal, shown_name};
 use crate::csv::convert::{Column, Conv, Kind, Val};
 use crate::error::{internal, unsupported};
 use crate::text::spark_type_name;
@@ -176,7 +176,7 @@ impl JsonConverter<'_> {
                     }
                 }
             }
-            (Shape::Struct(fields, index), JVal::Object(members, _)) => {
+            (Shape::Struct(fields, index), JVal::Object(members, ..)) => {
                 self.object(fields, index, members, record)
             }
             (Shape::List(element), JVal::Array(items, _)) => {
@@ -197,14 +197,16 @@ impl JsonConverter<'_> {
                     None => Ok(NVal::List(out)),
                 }
             }
-            (Shape::Map(value), JVal::Object(members, _)) => {
+            (Shape::Map(value), JVal::Object(members, ..)) => {
                 let mut out = Vec::with_capacity(members.len());
                 let mut bad = None;
                 for (k, item) in members {
+                    // A key shows a lone surrogate as `?`, as Spark's UTF-8 string does.
+                    let key = || shown_name(k, self.keyed_names).into_owned();
                     match self.value(value, k, Some(item), record) {
-                        Ok(x) => out.push((k.clone(), x)),
+                        Ok(x) => out.push((key(), x)),
                         Err(Fail::Partial(x, cause)) => {
-                            out.push((k.clone(), x));
+                            out.push((key(), x));
                             first(&mut bad, cause);
                         }
                         Err(e) => return Err(e),

@@ -28,6 +28,7 @@ use super::expr::Predicate;
 use super::{global_ref, local_mut};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
+use crate::morsel::Lane;
 use crate::morsel::MorselCursor;
 use crate::operator::{GlobalState, LocalState, Source};
 
@@ -323,9 +324,9 @@ pub(super) struct ScanLocal {
     /// The claimed morsel's split (the driver's partition before the first
     /// claim): pushed filters evaluate stateful functions in it (see [`Predicate::evaluate_in`]).
     pub(super) partition: u32,
-    /// `(lane, lanes)` and the claims made, for a logical-partition driver
+    /// The lane and the claims made, for a logical-partition driver
     /// (T094 G1).
-    pub(super) lane: Option<(usize, usize)>,
+    pub(super) lane: Option<Lane>,
     pub(super) taken: usize,
     /// The first partition id of the scan's group member.
     pub(super) base: u32,
