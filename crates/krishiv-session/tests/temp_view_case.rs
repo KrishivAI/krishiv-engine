@@ -214,3 +214,58 @@ async fn a_view_reads_the_temporary_view_and_the_table_that_differ_in_case() {
         "RECURSIVE_VIEW"
     );
 }
+
+#[tokio::test]
+async fn replacing_or_dropping_a_view_keeps_the_cache_of_one_that_differs_in_case() {
+    let s = Session::builder().build().expect("session");
+    case_sensitive(&s, true).await;
+    run(&s, "CREATE TEMPORARY VIEW LOW AS SELECT 1 a").await;
+    run(&s, "CREATE TEMPORARY VIEW low AS SELECT 2 a").await;
+    run(&s, "CACHE TABLE LOW").await;
+    run(&s, "CACHE TABLE low").await;
+    let cached = async |name: &str| s.catalog().is_cached(name).await.expect("isCached");
+    assert!(cached("LOW").await && cached("low").await);
+    run(&s, "CREATE OR REPLACE TEMPORARY VIEW LOW AS SELECT 3 a").await;
+    assert!(!cached("LOW").await);
+    assert!(cached("low").await);
+    assert_eq!(ints(&s, "SELECT * FROM LOW").await, [3]);
+    run(&s, "CACHE TABLE LOW").await;
+    run(&s, "DROP VIEW LOW").await;
+    assert!(cached("low").await);
+    assert_eq!(ints(&s, "SELECT * FROM low").await, [2]);
+}
+
+#[tokio::test]
+async fn uncaching_a_view_keeps_the_cache_of_one_that_differs_in_case() {
+    let s = Session::builder().build().expect("session");
+    case_sensitive(&s, true).await;
+    run(&s, "CREATE TEMPORARY VIEW LOW AS SELECT 1 a").await;
+    run(&s, "CREATE TEMPORARY VIEW low AS SELECT 2 a").await;
+    run(&s, "CACHE TABLE LOW").await;
+    run(&s, "CACHE TABLE low").await;
+    let cached = async |name: &str| s.catalog().is_cached(name).await.expect("isCached");
+    run(&s, "UNCACHE TABLE LOW").await;
+    assert!(!cached("LOW").await);
+    assert!(cached("low").await);
+    run(&s, "CACHE LAZY TABLE LOW").await;
+    run(&s, "CREATE OR REPLACE TEMPORARY VIEW low AS SELECT 4 a").await;
+    assert!(cached("LOW").await);
+    assert!(!cached("low").await);
+    case_sensitive(&s, false).await;
+    run(&s, "UNCACHE TABLE Low").await;
+    case_sensitive(&s, true).await;
+    assert!(cached("LOW").await);
+}
+
+#[tokio::test]
+async fn a_persist_not_read_yet_outlives_the_drop_of_a_view_that_differs_in_case() {
+    let s = Session::builder().build().expect("session");
+    case_sensitive(&s, true).await;
+    run(&s, "CREATE TEMPORARY VIEW LOW AS SELECT 1 a").await;
+    run(&s, "CREATE TEMPORARY VIEW low AS SELECT 2 a").await;
+    let _persisted = s
+        .table("low")
+        .persist(krishiv_session::StorageLevel::MEMORY_ONLY);
+    run(&s, "DROP VIEW LOW").await;
+    assert!(s.catalog().is_cached("low").await.expect("isCached"));
+}

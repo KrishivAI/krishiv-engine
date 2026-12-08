@@ -53,6 +53,7 @@
 //! replacing or dropping a temporary view drop them too. Dropping an entry
 //! drops its spill scope (the directory and its file) once no query reads it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,6 +71,7 @@ use krishiv_plan::{Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan, Tabl
 use krishiv_types::batch::Batch;
 
 use crate::StorageLevel;
+use crate::catalog::key_of as name_key;
 use crate::dataframe::DataFrame;
 use crate::dataframe::checkpoint::stands_on_materializing_checkpoint;
 use crate::session::Session;
@@ -92,6 +94,8 @@ struct PendingReg {
     level: StorageLevel,
     /// `State::clears` when it was queued: a clear or close since then forgets it.
     clears: u64,
+    /// `spark.sql.caseSensitive` when it was queued: how its table names are keyed.
+    case_sensitive: bool,
 }
 
 impl std::fmt::Debug for PendingReg {
@@ -155,8 +159,12 @@ impl Drop for TakenReg<'_> {
             .unwrap_or_else(PoisonError::into_inner);
         let back = self.item.take();
         let wake = back.is_some() || self.counted;
-        let kept =
-            back.filter(|item| !state.is_forgotten(item.clears, &unresolved_tables(&item.plan)));
+        let kept = back.filter(|item| {
+            !state.is_forgotten(
+                item.clears,
+                &unresolved_tables(&item.plan, item.case_sensitive),
+            )
+        });
         if let Some(item) = kept {
             state.pending.push_front(item);
         }
@@ -167,6 +175,41 @@ impl Drop for TakenReg<'_> {
         if wake {
             self.cache.registered.notify_waiters();
         }
+    }
+}
+
+/// What [`RelationCache::forget_table`] and [`RelationCache::forget_view`] name: a table in
+/// any letter case, or a temporary view by its exact key, so that views `LOW` and `low`
+/// (`spark.sql.caseSensitive`) keep their caches apart (Spark 4.2.0 run).
+#[derive(Debug, Clone)]
+struct Forgotten {
+    full: String,
+    short: String,
+    exact: bool,
+}
+
+impl Forgotten {
+    fn new(full: String, exact: bool) -> Self {
+        let short = full.rsplit('.').next().unwrap_or(&full).to_owned();
+        Self { full, short, exact }
+    }
+
+    fn table(name: &str) -> Self {
+        Self::new(name.to_lowercase(), false)
+    }
+
+    fn view(name: &str, case_sensitive: bool) -> Self {
+        Self::new(name_key(name, case_sensitive).into_owned(), true)
+    }
+
+    /// Whether `table`, a name of [`read_tables`] or [`unresolved_tables`], is what was named.
+    fn matches(&self, table: &str) -> bool {
+        let table = if self.exact {
+            Cow::Borrowed(table)
+        } else {
+            Cow::Owned(table.to_lowercase())
+        };
+        *table == self.full || *table == self.short
     }
 }
 
@@ -285,7 +328,7 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
     let pins = if analyzed.pins.is_empty() {
         BTreeMap::new()
     } else {
-        let tables = read_tables(node);
+        let tables = read_tables(node, false);
         analyzed
             .pins
             .iter()
@@ -306,9 +349,10 @@ impl CacheState {
     /// Whether a `persist` queued at sequence `clears` that reads `tables` was forgotten since.
     fn is_forgotten(&self, clears: u64, tables: &[String]) -> bool {
         clears < self.cleared_at
-            || self.forgotten.iter().any(|(seq, name, short)| {
-                *seq > clears && tables.iter().any(|t| t == name || t == short)
-            })
+            || self
+                .forgotten
+                .iter()
+                .any(|(seq, what)| *seq > clears && tables.iter().any(|t| what.matches(t)))
     }
 }
 
@@ -325,8 +369,8 @@ struct CacheState {
     /// (`forgotten`), is forgotten too, as the registrations are.
     clears: u64,
     cleared_at: u64,
-    /// `(sequence, lowered name, last part)` of the tables forgotten recently; the oldest go first.
-    forgotten: VecDeque<(u64, String, String)>,
+    /// The tables and views forgotten recently, with their sequence; the oldest go first.
+    forgotten: VecDeque<(u64, Forgotten)>,
     /// Queued `persist`s a reader took off `pending` and is analyzing now
     /// (their lazy checkpoints taken): another reader waits for them.
     in_flight: usize,
@@ -462,11 +506,11 @@ impl Invalidation {
         }
     }
 
-    /// Drops the registrations and entries over the table `name` of every cache.
-    pub(crate) fn forget_table(&self, name: &str) {
-        self.results.invalidate_table(name);
+    /// Drops the registrations and entries over `what` of every cache.
+    fn forget(&self, what: &Forgotten) {
+        self.results.invalidate_table(&what.full);
         for cache in self.relations() {
-            cache.forget_local(name);
+            cache.forget_local(what);
         }
     }
 
@@ -653,6 +697,7 @@ impl RelationCache {
         plan: Arc<LogicalPlan>,
         keep: Vec<Arc<dyn std::any::Any + Send + Sync>>,
         level: StorageLevel,
+        case_sensitive: bool,
     ) {
         if level == StorageLevel::NONE {
             return;
@@ -664,6 +709,7 @@ impl RelationCache {
             keep,
             level,
             clears,
+            case_sensitive,
         });
     }
 
@@ -1055,7 +1101,7 @@ impl RelationCache {
             .entries
             .iter()
             .filter(|(_, entry)| {
-                entry.tables.iter().any(|t| matches(t))
+                entry.tables.iter().any(|t| matches(&t.to_lowercase()))
                     || entry.pins.keys().any(|id| matches(&id.name.to_lowercase()))
             })
             .map(|(key, _)| key.clone())
@@ -1079,31 +1125,32 @@ impl RelationCache {
     /// read it: `UNCACHE TABLE`, or the table or temporary view was replaced or
     /// dropped, so the plans no longer resolve to it.
     pub(crate) fn forget_table(&self, name: &str) {
-        self.hub.forget_table(name);
+        self.hub.forget(&Forgotten::table(name));
     }
 
-    /// [`Self::forget_table`] in this cache only.
-    fn forget_local(&self, name: &str) {
+    /// [`Self::forget_table`] for the temporary view or table `name`, replaced, dropped or
+    /// renamed: only what reads it under the key `case_sensitive` gives it.
+    pub(crate) fn forget_view(&self, name: &str, case_sensitive: bool) {
+        self.hub.forget(&Forgotten::view(name, case_sensitive));
+    }
+
+    /// [`Self::forget_table`] and [`Self::forget_view`] in this cache only.
+    fn forget_local(&self, what: &Forgotten) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         self.invalidated();
-        let lowered = name.to_lowercase();
-        let short = lowered.rsplit('.').next().unwrap_or(&lowered);
-        let matches = |table: &str| table == lowered || table == short;
         state.clears += 1;
         let seq = state.clears;
-        state
-            .forgotten
-            .push_back((seq, lowered.clone(), short.to_owned()));
+        state.forgotten.push_back((seq, what.clone()));
         if state.forgotten.len() > 1024 {
             // Past the log's size every older request is forgotten, a safe over-approximation.
-            if let Some((oldest, ..)) = state.forgotten.pop_front() {
+            if let Some((oldest, _)) = state.forgotten.pop_front() {
                 state.cleared_at = state.cleared_at.max(oldest);
             }
         }
         let stale: Vec<CacheKey> = state
             .registrations
             .iter()
-            .filter(|(_, reg)| reg.tables.iter().any(|t| matches(t)))
+            .filter(|(_, reg)| reg.tables.iter().any(|t| what.matches(t)))
             .map(|(key, _)| key.clone())
             .collect();
         let mut entries = Vec::with_capacity(stale.len());
@@ -1120,7 +1167,11 @@ impl RelationCache {
         let (queued, kept): (VecDeque<PendingReg>, VecDeque<PendingReg>) =
             std::mem::take(&mut state.pending)
                 .into_iter()
-                .partition(|p| unresolved_tables(&p.plan).iter().any(|t| matches(t)));
+                .partition(|p| {
+                    unresolved_tables(&p.plan, p.case_sensitive)
+                        .iter()
+                        .any(|t| what.matches(t))
+                });
         state.pending = kept;
         drop(state);
         // After the lock: dropping entries deletes their spill directories.
@@ -1326,10 +1377,10 @@ pub(crate) fn batch_bytes(batch: &RecordBatch) -> usize {
         .sum()
 }
 
-/// The table names (lower-case last parts) the resolved `plan` reads, for
-/// [`RelationCache::invalidate_table`]: every scan's table, subquery plans
-/// included.
-pub(crate) fn read_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
+/// The table names (last parts, as [`name_key`] gives them) the resolved `plan` reads, for
+/// [`RelationCache::invalidate_table`] and [`RelationCache::forget_view`]: every scan's
+/// table, subquery plans included.
+pub(crate) fn read_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<String> {
     enum Step<'a> {
         Plan(&'a Arc<LogicalPlan>),
         Expr(&'a Arc<Expr>),
@@ -1345,7 +1396,7 @@ pub(crate) fn read_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
                     && let ReadSource::Table { name, .. } = &s.source
                     && let Some(last) = name.last()
                 {
-                    out.push(last.to_lowercase());
+                    out.push(name_key(last, case_sensitive).into_owned());
                 }
                 p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
@@ -1363,11 +1414,11 @@ pub(crate) fn read_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
     out
 }
 
-/// The table names (lower-case last parts) the unresolved `plan` reads:
+/// The table names (last parts, as [`name_key`] gives them) the unresolved `plan` reads:
 /// what `REFRESH TABLE` / `UNCACHE TABLE` name. A view reads as its own
 /// name here while resolving to its snapshot pin, so entries over views
 /// clear by the view's name too.
-pub(crate) fn unresolved_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
+pub(crate) fn unresolved_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<String> {
     enum Step<'a> {
         Plan(&'a Arc<LogicalPlan>),
         Expr(&'a Arc<Expr>),
@@ -1380,7 +1431,7 @@ pub(crate) fn unresolved_tables(plan: &Arc<LogicalPlan>) -> Vec<String> {
                 if let PlanNode::Read(ReadSource::Table { name, .. }) = &p.node
                     && let Some(last) = name.last()
                 {
-                    out.push(last.to_lowercase());
+                    out.push(name_key(last, case_sensitive).into_owned());
                 }
                 p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
@@ -1479,8 +1530,9 @@ impl Session {
             }
         };
         let key = key_of(analysis.analyzed.plan.root(), &analysis.analyzed);
-        let mut tables = read_tables(analysis.analyzed.plan.root());
-        tables.extend(unresolved_tables(&frame.plan));
+        let case_sensitive = analysis.env.analysis.conf.case_sensitive;
+        let mut tables = read_tables(analysis.analyzed.plan.root(), case_sensitive);
+        tables.extend(unresolved_tables(&frame.plan, case_sensitive));
         tables.sort();
         tables.dedup();
         let Some(pending) = taken.item.take() else {
@@ -1667,7 +1719,12 @@ mod tests {
         assert!(cache.level_of(&pinned(1)).is_none());
         // A taken item from before the clear is not requeued by its reader's drop.
         let df = s.table("t");
-        cache.request(Arc::clone(&df.plan), Vec::new(), StorageLevel::MEMORY_ONLY);
+        cache.request(
+            Arc::clone(&df.plan),
+            Vec::new(),
+            StorageLevel::MEMORY_ONLY,
+            false,
+        );
         let item = cache.state.lock().unwrap().pending.pop_front().unwrap();
         cache.close();
         drop(super::TakenReg {
@@ -1677,14 +1734,20 @@ mod tests {
         });
         assert_eq!(queued(cache), 0);
         // The same for a taken item whose table was forgotten (`UNCACHE TABLE t`).
-        cache.request(Arc::clone(&df.plan), Vec::new(), StorageLevel::MEMORY_ONLY);
+        cache.request(
+            Arc::clone(&df.plan),
+            Vec::new(),
+            StorageLevel::MEMORY_ONLY,
+            false,
+        );
         cache.request(
             Arc::clone(&s.table("other").plan),
             Vec::new(),
             StorageLevel::MEMORY_ONLY,
+            false,
         );
         let taken = cache.state.lock().unwrap().pending.pop_front().unwrap();
-        cache.forget_local("t");
+        cache.forget_local(&super::Forgotten::table("t"));
         drop(super::TakenReg {
             cache,
             item: Some(taken),

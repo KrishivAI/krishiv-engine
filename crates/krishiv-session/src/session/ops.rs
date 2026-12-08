@@ -813,17 +813,18 @@ impl Session {
             return Err(reserved_temp_view_name(name));
         }
         let (columns, table) = self.memory_table(schema, batches)?;
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         self.state.catalog.put(
             name,
             TempTable::Memory {
                 columns,
                 table: Arc::new(table),
             },
-            self.query_env().analysis.conf.case_sensitive,
+            case_sensitive,
         );
         // Replacing a table drops what was cached from the old one, and the
         // registrations over it, as replacing a temporary view does in Spark.
-        self.state.cache.forget_table(name);
+        self.state.cache.forget_view(name, case_sensitive);
         Ok(())
     }
 }

@@ -21,7 +21,7 @@ pub(crate) enum TempRename {
 /// listed by it, so what a name reaches depends on the setting at both the create and the lookup
 /// (Spark 4.2.0 run, `tests/temp_view_case.rs`). Each entry also keeps the name it was created
 /// with ([`SessionCatalog::registered_name`]).
-fn key_of(name: &str, case_sensitive: bool) -> Cow<'_, str> {
+pub(crate) fn key_of(name: &str, case_sensitive: bool) -> Cow<'_, str> {
     if case_sensitive {
         Cow::Borrowed(name)
     } else {

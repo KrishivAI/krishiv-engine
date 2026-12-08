@@ -1199,8 +1199,9 @@ impl DataFrame {
                     cap: a.env.cache_cap,
                     claim,
                     tables: {
-                        let mut tables = crate::cache::read_tables(a.analyzed.plan.root());
-                        tables.extend(crate::cache::unresolved_tables(&self.plan));
+                        let cased = a.env.analysis.conf.case_sensitive;
+                        let mut tables = crate::cache::read_tables(a.analyzed.plan.root(), cased);
+                        tables.extend(crate::cache::unresolved_tables(&self.plan, cased));
                         tables.sort();
                         tables.dedup();
                         tables
@@ -1272,10 +1273,13 @@ impl DataFrame {
     #[must_use]
     pub fn persist(&self, level: StorageLevel) -> Self {
         if self.invalid.is_none() {
-            self.session
-                .state
-                .cache
-                .request(Arc::clone(&self.plan), self.keep.clone(), level);
+            let case_sensitive = self.session.query_env().analysis.conf.case_sensitive;
+            self.session.state.cache.request(
+                Arc::clone(&self.plan),
+                self.keep.clone(),
+                level,
+                case_sensitive,
+            );
         }
         self.clone()
     }

@@ -409,7 +409,7 @@ impl Session {
             }
             .into());
         }
-        self.state.cache.forget_table(&v.name.value);
+        self.state.cache.forget_view(&v.name.value, case_sensitive);
         self.empty_frame().await
     }
 

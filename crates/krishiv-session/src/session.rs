@@ -930,7 +930,7 @@ impl Session {
         }
         let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         let dropped = self.state.catalog.drop_table(name, case_sensitive);
-        self.state.cache.forget_table(name);
+        self.state.cache.forget_view(name, case_sensitive);
         dropped
     }
 
@@ -958,7 +958,12 @@ impl Session {
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     pub fn uncache_table(&self, name: &str) {
-        self.state.cache.forget_table(name);
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
+        if self.state.catalog.exists(name, case_sensitive) {
+            self.state.cache.forget_view(name, case_sensitive);
+        } else {
+            self.state.cache.forget_table(name);
+        }
     }
 
     /// Drops the cached relations reading the table `name` (Spark's

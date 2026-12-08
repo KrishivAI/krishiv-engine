@@ -189,7 +189,7 @@ impl DataFrame {
             ) {
                 return Err(taken());
             }
-            self.session.state.cache.forget_table(view);
+            self.session.state.cache.forget_view(view, case_sensitive);
             return Ok(());
         }
         // Any other view snapshots its input: the analyzed plan is stored,
@@ -225,7 +225,7 @@ impl DataFrame {
         ) {
             return Err(taken());
         }
-        self.session.state.cache.forget_table(view);
+        self.session.state.cache.forget_view(view, case_sensitive);
         Ok(())
     }
 }

@@ -215,6 +215,7 @@ fn a_temporary_view_resolves_a_two_part_name_in_its_creation_catalog() {
     run(&s, "USE lake").unwrap();
     run(&s, "CREATE TEMPORARY VIEW there AS SELECT * FROM db.t").unwrap();
     assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
+    run(&s, "SELECT * FROM here").unwrap();
     run(&s, "USE spark_catalog").unwrap();
     assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["x"]);
     assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);

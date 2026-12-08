@@ -771,7 +771,9 @@ impl Session {
             self.state
                 .catalog
                 .drop_table(&view.name, env.analysis.conf.case_sensitive);
-            self.state.cache.forget_table(&view.name);
+            self.state
+                .cache
+                .forget_view(&view.name, env.analysis.conf.case_sensitive);
             return self.empty_frame().await;
         }
         let name = self.table_name(&d.name, &env)?;
