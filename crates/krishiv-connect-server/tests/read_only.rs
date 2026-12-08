@@ -361,22 +361,30 @@ async fn every_sql_write_is_refused_and_changes_nothing() {
     assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
     let got = config(
         &run,
-        ConfOp::GetAll(pb::config_request::GetAll::default()),
+        ConfOp::Get(pb::config_request::Get {
+            keys: vec!["spark.sql.shuffle.partitions".to_owned()],
+        }),
         Some("true"),
     )
     .await
     .expect("a config get reads");
-    assert!(
-        got.pairs
-            .iter()
-            .all(|p| !(p.key == "spark.sql.shuffle.partitions" && p.value.as_deref() == Some("7"))),
+    // No seed in this fixture: the refused SET leaves Spark's default.
+    assert_eq!(
+        got.pairs,
+        [pb::KeyValue {
+            key: "spark.sql.shuffle.partitions".to_owned(),
+            value: Some("200".to_owned()),
+        }],
         "the refused SET changed the setting"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_set_and_unset_are_refused_and_gets_pass() {
-    // A non-default starting value: a wrongly applied `Unset` would change it back to the default.
+    // A non-default starting value, so an applied `Set` shows. An applied `Unset` cannot show in a
+    // read-only session: `unset` restores the value the session was built with, and nothing can
+    // move the setting away from it first (every change is refused). The `Unset` half checks the
+    // refusal class and that the value stays the seeded one.
     let base = Session::builder()
         .config("spark.sql.shuffle.partitions", "3")
         .build()
