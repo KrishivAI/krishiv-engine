@@ -72,6 +72,16 @@ pub(crate) struct Geos {
     pub(crate) roots: HashMap<String, Spatial>,
 }
 
+impl Geos {
+    /// The heap these hold, for the metadata cache's budget: one bucket per
+    /// slot (`(String, Spatial)` plus its control byte and growth slack) and
+    /// each column name.
+    pub(crate) fn heap_size(&self) -> usize {
+        self.roots.capacity() * (std::mem::size_of::<(String, Spatial)>() + 1)
+            + self.roots.keys().map(String::capacity).sum::<usize>()
+    }
+}
+
 /// The type the footer's Spark schema gives top-level column `name`, when it has one.
 fn declared(footer: Option<&Vec<KeyValue>>, name: &str) -> Option<DataType> {
     let json = footer?

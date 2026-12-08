@@ -371,8 +371,15 @@ fn describe_checked(
             .ok_or_else(|| footer_error("the row groups hold more than 2^64 rows"))?;
     }
     let statistics = file_statistics(&planned);
-    let heap =
-        meta.memory_size() + planned.len() * std::mem::size_of::<RowGroup>() + variants.heap_size();
+    let heap = meta.memory_size()
+        + planned.capacity() * std::mem::size_of::<RowGroup>()
+        + planned
+            .iter()
+            .map(|g| statistics_heap(&g.statistics))
+            .sum::<usize>()
+        + statistics_heap(&statistics)
+        + variants.heap_size()
+        + geos.heap_size();
     let calendars = super::calendar::calendars(meta.file_metadata().key_value_metadata());
     Ok(ParquetMetadata {
         calendars,
@@ -389,6 +396,32 @@ fn describe_checked(
         statistics,
         heap,
     })
+}
+
+/// The heap of `s` for the metadata cache's budget: the column list, each
+/// column's path names and string or binary bounds. A sketch is shared
+/// (`SketchRef`) and the Parquet footer never carries one.
+fn statistics_heap(s: &FileStatistics) -> usize {
+    fn bound(p: &Precision<ScalarValue>) -> usize {
+        match p {
+            Precision::Exact(v) | Precision::Inexact(v) => match v {
+                ScalarValue::Utf8(t) => t.capacity(),
+                ScalarValue::Binary(b) => b.capacity(),
+                _ => 0,
+            },
+            Precision::Absent => 0,
+        }
+    }
+    s.columns.capacity() * std::mem::size_of::<ColumnStatistics>()
+        + s.columns
+            .iter()
+            .map(|c| {
+                c.path.0.capacity() * std::mem::size_of::<String>()
+                    + c.path.0.iter().map(String::capacity).sum::<usize>()
+                    + bound(&c.min)
+                    + bound(&c.max)
+            })
+            .sum::<usize>()
 }
 
 /// The row count and byte extent of every row group, checked against the
@@ -860,6 +893,53 @@ mod tests {
         assert_eq!(
             compare(&ScalarValue::Float64(f64::NAN), &ScalarValue::Float64(1.0)),
             None
+        );
+    }
+
+    /// The cache weighs a footer's statistics: path names and string or
+    /// binary bounds count, fixed-size bounds only in their slot.
+    #[test]
+    fn statistics_weigh_their_names_and_byte_bounds() {
+        let column = |name: &str, min: ScalarValue, max: ScalarValue| ColumnStatistics {
+            path: ColumnPath(vec![name.to_owned()]),
+            min: Precision::Exact(min),
+            max: Precision::Inexact(max),
+            ..ColumnStatistics::default()
+        };
+        let slot = std::mem::size_of::<ColumnStatistics>() + std::mem::size_of::<String>();
+        let ints = FileStatistics {
+            columns: vec![column("n", ScalarValue::Int64(1), ScalarValue::Int64(2))],
+            ..FileStatistics::default()
+        };
+        assert_eq!(statistics_heap(&ints), slot + 1);
+        let strings = FileStatistics {
+            columns: vec![column(
+                "name",
+                ScalarValue::Utf8("a".repeat(100)),
+                ScalarValue::Binary(vec![0; 50]),
+            )],
+            ..FileStatistics::default()
+        };
+        assert_eq!(statistics_heap(&strings), slot + 4 + 100 + 50);
+        assert_eq!(statistics_heap(&FileStatistics::default()), 0);
+    }
+
+    /// Spatial columns weigh their slots and names.
+    #[test]
+    fn spatial_columns_weigh_their_names() {
+        let mut geos = super::super::geo::Geos::default();
+        assert_eq!(geos.heap_size(), 0);
+        geos.roots.insert(
+            "g".repeat(30),
+            super::super::geo::Spatial {
+                geography: false,
+                srid: 0,
+            },
+        );
+        assert!(
+            geos.heap_size() >= 30 + std::mem::size_of::<String>(),
+            "{}",
+            geos.heap_size()
         );
     }
 }

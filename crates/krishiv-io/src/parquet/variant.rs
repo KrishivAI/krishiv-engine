@@ -100,6 +100,8 @@ impl Variants {
     /// (shared, counted in `ParquetMetaData::memory_size`).
     pub(crate) fn heap_size(&self) -> usize {
         use super::variant_check::{Annotated, Step};
+        // `(String, u64)` stands for one bucket: the name plus its control
+        // byte and growth slack (the set stores no hash).
         let roots = self.roots.capacity() * std::mem::size_of::<(String, u64)>()
             + self.roots.iter().map(String::capacity).sum::<usize>();
         let annotated = self.annotated.capacity() * std::mem::size_of::<Annotated>()
