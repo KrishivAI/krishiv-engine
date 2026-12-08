@@ -518,6 +518,7 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
         ("python", cfg!(feature = "python")),
         ("collations-icu", cfg!(feature = "collations-icu")),
         ("wasm-udf", cfg!(feature = "wasm-udf")),
+        ("platform", cfg!(feature = "platform")),
         ("celeborn", cfg!(feature = "celeborn")),
         ("tokio-console", cfg!(feature = "tokio-console")),
         ("telemetry-logs", cfg!(feature = "telemetry-logs")),
