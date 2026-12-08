@@ -229,6 +229,35 @@ Owner decision 2026-11-07 (default adopted): a minor release every **6 weeks**.
   keeps its dates and the next minor takes what is ready.
 - Breaking changes (docs/concepts/stability.md) go into a minor only, with the changelog "Breaking" heading.
 
+## Daily gates (from the cut to the tag)
+
+From the cut, a release branch `release/X.Y.Z` runs the coverage floors and cargo-deny every day, as main does, until
+its tag `vX.Y.Z` exists (an RC tag does not end this). `.github/scripts/open-release-branches.sh` picks the branches,
+so nothing is set by hand at the cut.
+
+- **Coverage floors**: `coverage-main.yml` (20:47 UTC) runs main, then each open release branch, each against its own
+  `tests/coverage-floors.json` and its own previous run (artifact `coverage-report` for main,
+  `coverage-report-release-X.Y.Z` for a release branch). Only main uploads to Codecov.
+- **cargo-deny**: `release-branch-daily.yml` (05:17 UTC) runs `cargo deny check` on each open release branch. Main's
+  deny runs in the nightly.
+- **Failures** of a scheduled run open (or comment on) one issue per branch: `coverage floors failed on <branch>`
+  or `cargo deny failed on <branch>`. The body says whether a floor fell or the run broke first. A floor that fell
+  gets a test row the same day. Add tests; never lower the floor. A deny failure on a release branch is fixed by
+  the lock file refresh below, at once rather than waiting for T-1. Close the issue when the next scheduled run
+  is green.
+- **T-1, security-only lock file refresh**: one PR into `release/X.Y.Z`. It changes only `Cargo.lock`, only for crates
+  with an advisory:
+  ```text
+  git fetch origin && git switch -c fix/release-X.Y.Z-lock origin/release/X.Y.Z
+  cargo deny check advisories              # lists each advisory with the crate and its patched versions
+  cargo update -p <crate> --precise <ver>  # one per advisory: the lowest patched version semver allows
+  cargo deny check && cargo build --workspace --locked
+  ```
+  The PR title names the advisories. No other dependency moves, and no feature or version bump goes in. The same
+  update goes to `main` too if main's lock still has the crate. With no advisory at T-1 there is no PR; record
+  "deny clean at T-1" in the release checklist. A `cargo update -p` that pulls in other crates is not
+  security-only. Choose a `--precise` that does not pull them in, or ask the release captain.
+
 ## Docs (every minor release)
 
 Owner decision 2026-11-14: the live docs of each minor version are read from a branch `docs/0.X`, not from a tag, so a

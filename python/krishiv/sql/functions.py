@@ -133,9 +133,9 @@ column = col
 
 
 def lit(col: Any) -> Column:
-    """A literal (``None``, ``bool``, ``int``, ``float``, ``str``, ``bytes``, ``Decimal``, ``date``, ``datetime``,
-    or an array of these for a ``list``); a Column is returned as is. ``lit(None)`` is an untyped null
-    (Spark's ``void``)."""
+    """A literal (``None``, ``bool``, ``int``, ``float``, ``str``, ``date``, ``datetime``, ``timedelta``,
+    ``Decimal``, ``bytes`` or a ``list`` of these, which is their ``array``); a Column is returned as is.
+    ``lit(None)`` is an untyped null (Spark's ``void``)."""
     return col if isinstance(col, Column) else Column(_literal(col))
 
 

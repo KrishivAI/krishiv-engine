@@ -438,6 +438,7 @@ impl Column {
         args: Vec<Self>,
     ) -> Self {
         Self::new(Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name,
             qualifier,
             arg_names: Vec::new(),
@@ -454,6 +455,7 @@ impl Column {
         let mut parts = split_name(name);
         let func = parts.pop().unwrap_or_default();
         Self::new(Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: func,
             qualifier: parts,
             arg_names: Vec::new(),

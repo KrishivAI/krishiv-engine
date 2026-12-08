@@ -125,7 +125,7 @@ def test_lit_none(spark: SparkSession) -> None:
 
 
 def test_lit_rejects_other_types() -> None:
-    with pytest.raises(errors.PySparkTypeError, match="None, bool, int, float, str, bytes"):
+    with pytest.raises(errors.PySparkTypeError, match="None, bool, int, float, str, date"):
         F.lit(object())
 
 

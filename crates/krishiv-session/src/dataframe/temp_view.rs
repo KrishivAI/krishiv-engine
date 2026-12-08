@@ -86,6 +86,13 @@ impl DataFrame {
     }
 
     async fn temp_view(&self, name: &str, global: bool, replace: bool) -> Result<(), KrishivError> {
+        // ON-E1: a read-only session changes nothing, its own temporary views included, as
+        // `CREATE TEMPORARY VIEW` is refused there.
+        if self.session.is_read_only() {
+            return Err(self
+                .session
+                .refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let (df, name) = (self.clone(), name.to_owned());
         self.session
             .on_executor(async move { df.temp_view_here(&name, global, replace).await })

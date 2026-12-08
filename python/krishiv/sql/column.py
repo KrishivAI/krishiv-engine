@@ -15,12 +15,12 @@ import decimal
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
+from krishiv._udf._localtime import _naive_to_utc
 from krishiv.errors import (
     PySparkAttributeError,
     PySparkTypeError,
     PySparkValueError,
     not_expected_type,
-    unsupported_feature,
 )
 from krishiv.sql.types import DataType, _simple_string_of
 
@@ -28,36 +28,63 @@ if TYPE_CHECKING:
     from krishiv.sql.window import WindowSpec
 
 
+_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+_MICROSECOND = datetime.timedelta(microseconds=1)
+
+
+def _decimal_literal(value: decimal.Decimal) -> _native.Column:
+    """``decimal(max(p, s), s)`` of the digits, as Spark's ``Literal(BigDecimal)``: a negative exponent is
+    the scale, a positive one is folded into the digits (``1E+3`` is ``1000``, ``decimal(4,0)``)."""
+    if not value.is_finite():
+        raise PySparkValueError(f"a decimal literal must be finite, got {value}")
+    sign, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)  # finite: never 'n', 'N' or 'F'
+    precision = len(digits) + exponent if exponent > 0 else max(len(digits), -exponent)
+    if precision > 38 and (any(digits) or exponent < 0):
+        # Refused from the digit count: `1E+100000000` is never expanded, and a coefficient past Python's
+        # integer string limit is never converted.
+        return _native.typed_literal("decimal", "0", min(precision, 2**32 - 1), 0)
+    unscaled = int("".join(map(str, digits)) or "0")
+    if exponent > 0:
+        if unscaled:
+            unscaled *= 10**exponent
+        exponent = 0
+    scale = -exponent
+    precision = max(len(str(unscaled)), scale, 1)
+    return _native.typed_literal("decimal", str(-unscaled if sign else unscaled), precision, scale)
+
+
 def _literal(value: Any) -> _native.Column:
-    """The native column for a Python value used as a literal."""
+    """The native column for a Python value used as a literal, typed as PySpark's ``lit`` types it: a
+    ``date`` is a ``DATE``, a ``datetime`` a ``TIMESTAMP`` (a naive one in the local time zone), a
+    ``timedelta`` an ``INTERVAL DAY TO SECOND``, ``bytes`` a ``BINARY``, a ``Decimal`` a ``DECIMAL`` and a
+    ``list`` the ``array`` of its elements."""
     # bool is an int subclass; the native side tells them apart.
     if value is None or isinstance(value, bool | int | float | str):
         try:
             return _native.lit(value)
         except OverflowError as e:
             raise PySparkValueError(f"integer literal out of the 64-bit range: {value}") from e
-    if isinstance(value, list):
-        return _native.call_function("array", [_operand(v) for v in value])
-    text = _literal_text(value)
-    if text is None:
-        raise not_expected_type("value", "None, bool, int, float, str, bytes, Decimal, date, datetime or list", value)
-    return _native.expr(text)
-
-
-def _literal_text(value: Any) -> str | None:
-    """The SQL literal of a value the native side takes no object of, else ``None``."""
-    if isinstance(value, bytes | bytearray):
-        return f"X'{value.hex()}'"
-    if isinstance(value, decimal.Decimal) and value.is_finite():
-        return f"{value:f}BD"
-    # ``datetime`` is a ``date`` subclass: test it first.
+    # datetime is a date subclass: test it first. A naive datetime is always a TIMESTAMP, as classic PySpark's
+    # `lit` types it; PySpark Connect's `lit` gives TIMESTAMP_NTZ when `spark.sql.timestampType` is TIMESTAMP_NTZ.
     if isinstance(value, datetime.datetime):
-        # A naive value is in the Python process's local zone, as PySpark reads it.
-        instant = value.astimezone(datetime.UTC).replace(tzinfo=None)
-        return f"TIMESTAMP_LTZ '{instant.isoformat(sep=' ')}+00:00'"
+        instant = value if value.tzinfo is not None else _naive_to_utc(value)
+        return _native.typed_literal("timestamp", (instant - _EPOCH) // _MICROSECOND)
     if isinstance(value, datetime.date):
-        return f"DATE '{value.isoformat()}'"
-    return None
+        return _native.typed_literal("date", value.toordinal() - _EPOCH.date().toordinal())
+    if isinstance(value, datetime.timedelta):
+        return _native.typed_literal("day_time_interval", value // _MICROSECOND)
+    if isinstance(value, bytes | bytearray):
+        return _native.typed_literal("binary", bytes(value))
+    if isinstance(value, decimal.Decimal):
+        return _decimal_literal(value)
+    if isinstance(value, list):
+        if any(isinstance(e, Column) for e in value):
+            raise PySparkValueError(errorClass="COLUMN_IN_LIST", messageParameters={"func_name": "lit"})
+        return _native.call_function("array", [_literal(e) for e in value])
+    raise not_expected_type(
+        "value", "None, bool, int, float, str, date, datetime, timedelta, Decimal, bytes or list", value
+    )
 
 
 def _operand(value: Any) -> _native.Column:
@@ -360,10 +387,8 @@ class Column:
 
     def getItem(self, key: Any) -> Column:
         """The element at ``key`` of an array, or by key of a map, as
-        ``pyspark.sql.Column.getItem``.
-
-        .. note:: The engine has no arrays or maps yet: this always fails with
-            the engine's ``KRISHIV_UNSUPPORTED_FEATURE`` error.
+        ``pyspark.sql.Column.getItem`` (``col[key]``, SQL's ``col[key]``): an array index is 0-based,
+        and a string key of a struct names a field.
 
         Examples
         --------
@@ -381,7 +406,7 @@ class Column:
                 FutureWarning,
                 stacklevel=2,
             )
-        raise unsupported_feature("Column.getItem")
+        return Column(_native.call_function("__subscript", [self._c, _operand(key)]))
 
     def getField(self, name: Any) -> Column:
         """The field ``name`` of a struct, as ``pyspark.sql.Column.getField``.
