@@ -97,12 +97,16 @@ pub enum NonIncrementalOp {
     RecursiveCte,
     /// A Python table function.
     PythonUdtf,
+    /// A stateful operator (DISTINCT over whole rows, a group key, a join arrangement key) whose routing key holds
+    /// a type the routing hash `H_kg` v1 does not route (struct, array, map, `time`, calendar interval): the stream
+    /// exchange in front of it could not route the rows (design 0.4-M1 §2 r8 F2).
+    UnroutableKeyType,
     /// Any other operator, by its stable name (also an operator name this build does not know, from history).
     Other(String),
 }
 
 impl NonIncrementalOp {
-    const NAMED: [Self; 15] = [
+    const NAMED: [Self; 16] = [
         Self::TemporalFilter,
         Self::OuterJoin,
         Self::SemiJoin,
@@ -118,6 +122,7 @@ impl NonIncrementalOp {
         Self::NearestByJoin,
         Self::RecursiveCte,
         Self::PythonUdtf,
+        Self::UnroutableKeyType,
     ];
 
     /// The stable snake_case name (persisted; never renamed).
@@ -139,6 +144,7 @@ impl NonIncrementalOp {
             Self::NearestByJoin => "nearest_by_join",
             Self::RecursiveCte => "recursive_cte",
             Self::PythonUdtf => "python_udtf",
+            Self::UnroutableKeyType => "unroutable_key_type",
             Self::Other(name) => name,
         }
     }

@@ -124,6 +124,25 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT a, count(DISTINCT c) FILTER (WHERE c > 0), sum(c) FROM t GROUP BY a",
         "full: non_incremental_operator(multi_distinct_aggregate)",
     ),
+    // A routing key `H_kg` v1 cannot route (design §2 r8 F2): a whole-row DISTINCT over an array, a
+    // struct group key, a struct join key, a distinct call over an array.
+    (
+        "SELECT DISTINCT * FROM (SELECT a, array(a, a) AS arr FROM t)",
+        "full: non_incremental_operator(unroutable_key_type)",
+    ),
+    (
+        "SELECT s, count(*) FROM (SELECT named_struct('x', a) AS s FROM t) GROUP BY s",
+        "full: non_incremental_operator(unroutable_key_type)",
+    ),
+    (
+        "SELECT x.a FROM (SELECT a, named_struct('x', a) AS s FROM t) x \
+         JOIN (SELECT named_struct('x', a) AS s FROM u) y ON x.s = y.s",
+        "full: non_incremental_operator(unroutable_key_type)",
+    ),
+    (
+        "SELECT a, count(DISTINCT array(c)) FROM t GROUP BY a",
+        "full: non_incremental_operator(unroutable_key_type)",
+    ),
     // An aggregate over a ROLLUP with an unfiltered call stays incremental.
     (
         "SELECT sum(s) FROM (SELECT a, sum(c) AS s FROM t GROUP BY ROLLUP (a))",

@@ -174,6 +174,11 @@ fn names_round_trip() {
         "non_incremental_operator(asof_join)"
     );
     assert_eq!(
+        RefreshReason::NonIncrementalOperator(NonIncrementalOp::UnroutableKeyType).as_str(),
+        "non_incremental_operator(unroutable_key_type)",
+        "persisted name, never renamed"
+    );
+    assert_eq!(
         RefreshReason::from_name("non_incremental_operator(pivot_v9)"),
         RefreshReason::NonIncrementalOperator(NonIncrementalOp::Other("pivot_v9".into()))
     );

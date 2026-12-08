@@ -6,13 +6,14 @@
 
 use std::sync::Arc;
 
+use krishiv_kernels::hash::routing;
 use krishiv_plan::ivm::reason::{
     NonIncrementalOp, OperatorAnnotation, RecomputeCause, RefreshReason, Retention,
 };
 use krishiv_plan::{
-    Builtin, Expr, ExprNode, FunctionId, FunctionKind, JoinCondition, JoinKind, LogicalPlan,
-    NEAREST_BY_ID_COLUMN, Plan, PlanNode, ResolvedExpr, ResolvedFunction, SetOperation,
-    SubqueryKind,
+    Builtin, Expr, ExprNode, FunctionId, FunctionKind, Grouping, JoinCondition, JoinKind,
+    LogicalPlan, NEAREST_BY_ID_COLUMN, Plan, PlanNode, ResolvedExpr, ResolvedFunction,
+    SetOperation, SubqueryKind,
 };
 use krishiv_types::DataType;
 
@@ -131,6 +132,8 @@ impl<'a> Walk<'a> {
                         pass_through(right, Vec::new());
                     }
                     None => {
+                        // The join's arrangement key: both sides of each equality.
+                        self.route(equi_sides(left, right, &conds));
                         pass_through(left, conds.clone());
                         pass_through(right, conds);
                     }
@@ -142,10 +145,35 @@ impl<'a> Walk<'a> {
                 self.operator(NonIncrementalOp::MultiDistinctAggregate);
                 pass_through(input, Vec::new());
             }
-            PlanNode::Aggregate { aggregates, .. }
-            | PlanNode::PartialAggregate { aggregates, .. } => {
+            PlanNode::Aggregate {
+                grouping,
+                aggregates,
+                ..
+            } => {
+                match grouping_exprs(grouping) {
+                    Some(keys) => self.route(keys.chain(distinct_args(aggregates))),
+                    None => self.operator(NonIncrementalOp::UnroutableKeyType),
+                }
                 self.aggregate(id, aggregates);
                 plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
+            }
+            PlanNode::PartialAggregate {
+                keys, aggregates, ..
+            } => {
+                self.route(
+                    keys.iter()
+                        .map(AsRef::as_ref)
+                        .chain(distinct_args(aggregates)),
+                );
+                self.aggregate(id, aggregates);
+                plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
+            }
+            PlanNode::Distinct { input } => {
+                match input.resolved_output() {
+                    Some(columns) => self.route_types(columns.iter().map(|c| Some(&c.data_type))),
+                    None => self.operator(NonIncrementalOp::UnroutableKeyType),
+                }
+                pass_through(input, Vec::new());
             }
             node => {
                 if let Some(op) = node_op(node) {
@@ -227,6 +255,19 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// A stateful operator's routing key, `keys`: `unroutable_key_type` when the routing hash `H_kg` v1 does not
+    /// route one of its types (design §2 r8 F2), or the type is unknown.
+    fn route<'e>(&mut self, keys: impl IntoIterator<Item = &'e Expr>) {
+        let types: Vec<Option<DataType>> = keys.into_iter().map(Expr::resolved_type).collect();
+        self.route_types(types.iter().map(Option::as_ref));
+    }
+
+    fn route_types<'t>(&mut self, mut types: impl Iterator<Item = Option<&'t DataType>>) {
+        if !types.all(|t| t.is_some_and(|t| routing::routable(&t.to_arrow()))) {
+            self.operator(NonIncrementalOp::UnroutableKeyType);
+        }
+    }
+
     /// The aggregate calls of an aggregate node (node `id`): a call with no retractable
     /// accumulator makes the plan `non_linear_aggregate`; float and order-dependent calls
     /// annotate the node.
@@ -273,6 +314,55 @@ pub(crate) fn aggregate_causes(aggregates: &[Arc<Expr>]) -> Option<Vec<Recompute
     }
     causes.sort_by_key(|c| c.as_str());
     linear.then_some(causes)
+}
+
+/// Every grouping expression of `grouping` (all of them for `ROLLUP`, `CUBE` and grouping sets); `None` for a
+/// grouping form this build does not know.
+fn grouping_exprs(grouping: &Grouping) -> Option<impl Iterator<Item = &Expr>> {
+    let exprs = match grouping {
+        Grouping::GroupBy(e) | Grouping::Rollup(e) | Grouping::Cube(e) => e,
+        Grouping::GroupingSets { exprs, .. } => exprs,
+        _ => return None,
+    };
+    Some(exprs.iter().map(AsRef::as_ref))
+}
+
+/// The arguments of the `DISTINCT` aggregate calls of `aggregates`: part of `DistinctOp`'s state key with the
+/// group key.
+fn distinct_args(aggregates: &[Arc<Expr>]) -> impl Iterator<Item = &Expr> {
+    let mut out: Vec<&Expr> = Vec::new();
+    let mut stack: Vec<&Expr> = aggregates.iter().map(AsRef::as_ref).collect();
+    while let Some(x) = stack.pop() {
+        match &x.node {
+            ExprNode::Subquery { .. } => continue,
+            ExprNode::Resolved(ResolvedExpr::Function(f)) if f.kind == FunctionKind::Aggregate => {
+                if f.distinct {
+                    out.extend(f.args.iter().map(AsRef::as_ref));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        x.for_each_child(&mut |c| stack.push(c));
+    }
+    out.into_iter()
+}
+
+/// Both sides of each equality conjunct of `conds` that joins `left` to `right`: the join's arrangement keys.
+fn equi_sides<'e>(
+    left: &LogicalPlan,
+    right: &LogicalPlan,
+    conds: &'e [Arc<Expr>],
+) -> Vec<&'e Expr> {
+    let (Some(l), Some(r)) = (attrs(left), attrs(right)) else {
+        return Vec::new();
+    };
+    conds
+        .iter()
+        .filter(|c| is_equi(c, &l, &r))
+        .filter_map(|c| expr::builtin(c).map(|(_, args, _)| args))
+        .flat_map(|args| args.iter().map(AsRef::as_ref))
+        .collect()
 }
 
 /// Whether an aggregate is the outer half of the analyzer's `RewriteDistinctAggregates` form

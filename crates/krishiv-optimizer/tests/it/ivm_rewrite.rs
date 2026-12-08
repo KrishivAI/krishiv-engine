@@ -67,6 +67,16 @@ const SHAPES: &[(&str, &str)] = &[
         "SELECT n_name, count(*) FROM orders, customer, nation \
          WHERE o_custkey = c_custkey AND c_nationkey = n_nationkey GROUP BY n_name",
     ),
+    // No Project between the joins (review e789755b1 F5): on different keys a chain of 2-way links, on one key tuple
+    // one n-way join.
+    (
+        "join_chain",
+        "SELECT * FROM orders JOIN customer ON o_custkey = c_custkey JOIN nation ON c_nationkey = n_nationkey",
+    ),
+    (
+        "join_one_key",
+        "SELECT * FROM t x JOIN t y ON x.a = y.a JOIN u z ON y.a = z.a",
+    ),
     (
         "with_self_join",
         "WITH c AS (SELECT a, c FROM t WHERE c > 0) SELECT x.a FROM c x JOIN c y ON x.a = y.a",
@@ -124,6 +134,13 @@ const KEYS: &[KeyCase] = &[
         "SELECT a, grouping_id() AS g, sum(c) FROM t GROUP BY ROLLUP (a)",
         &[&[0, 1]],
         Some(&[0, 1]),
+    ),
+    // `grouping(a)` determines the grouping id under ROLLUP (a) (§2.1 allows carrying the key through it), but the
+    // rule carries only `grouping_id()`: no key, never a wrong one (review e789755b1 N2).
+    (
+        "SELECT a, grouping(a) AS g, sum(c) FROM t GROUP BY ROLLUP (a)",
+        &[],
+        None,
     ),
     (
         "SELECT a, b, grouping_id() AS g, count(*) FROM t GROUP BY CUBE (a, b)",

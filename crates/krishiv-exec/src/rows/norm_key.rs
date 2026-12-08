@@ -20,7 +20,8 @@
 //! boolean                    1 byte, 0 or 1
 //! tinyint..bigint, date, timestamps, time, intervals
 //!                            the value's own width, big-endian, sign bit flipped
-//! decimal                    the unscaled value as i128 (16 bytes; a 256-bit carrier: 32), big-endian, sign flipped
+//! decimal                    the unscaled value as i128, 16 bytes always, big-endian, sign flipped (a 256-bit
+//!                            carrier is refused: Spark's precision ends at 38)
 //! calendar interval          months i32, days i32, microseconds i64, each as above
 //! float, double              the normalized bits, big-endian; sign bit flipped if positive, all bits if negative
 //! string, binary             the bytes with each 0x00 written 0x00 0xFF, then the terminator 0x00 0x01
@@ -28,6 +29,12 @@
 //! array                      per element 0x01 ‖ the element's encoding, then 0x00
 //! map                        per entry, sorted by the key's encoding: 0x01 ‖ key ‖ value, then 0x00
 //! ```
+//!
+//! The struct, array, map, time and calendar interval codes are reserved (design §3 r8 F2): `H_kg` v1 routes no
+//! such key, so the classifier refuses them first (`unroutable_key_type`) and no M1 state key holds them.
+//!
+//! A key of no columns (a global aggregate's `()`) is the empty byte string, in key group
+//! `key_group(FOLD_INIT)` = 579 (r8 F4).
 //!
 //! Every code is prefix-free, so a concatenation is too: no key's bytes are a prefix of another key's (`'a'` is
 //! not a prefix of `'ab'`, `''` = `01 00 01` differs from NULL = `00`), and byte order is the ascending,
@@ -38,6 +45,10 @@
 //! change to them is a new `KEY_FORMAT`: a build then finds no state under the old one and refreshes in full with
 //! reason `missing_operator_state` (ADR 0026: the reader refuses, it never misreads). The exact-byte goldens in
 //! `norm_key/tests.rs` are the tripwire: **a failing golden means a new `KEY_FORMAT`, never a re-blessed golden.**
+//! A collated string's bytes are its collation key, from ICU data a dependency bump can change for strings no
+//! golden holds, so a state whose key holds a collation other than `UTF8_BINARY` also carries [`COLLATION_DATA`]
+//! in its name ([`state_name`]: `agg.k1`, `agg.k1.c1`; r8 F1, F3). A build that changes either opens other
+//! names than the manifest lists, and the refresher refuses the old root before any state is opened.
 //!
 //! A state key is at most [`MAX_STATE_KEY_BYTES`]; [`check_state_key_len`] raises
 //! `KRISHIV_IVM_STATE_KEY_TOO_LARGE` past it, never a silent drop.
@@ -46,30 +57,45 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
-    Date32Type, Date64Type, Decimal32Type, Decimal64Type, Decimal128Type, Decimal256Type,
-    DurationMicrosecondType, DurationMillisecondType, DurationNanosecondType, DurationSecondType,
-    Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type, IntervalYearMonthType,
-    Time32MillisecondType, Time32SecondType, Time64MicrosecondType, Time64NanosecondType,
-    TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
-    TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+    Date32Type, Date64Type, Decimal32Type, Decimal64Type, Decimal128Type, DurationMicrosecondType,
+    DurationMillisecondType, DurationNanosecondType, DurationSecondType, Float32Type, Float64Type,
+    Int8Type, Int16Type, Int32Type, Int64Type, IntervalYearMonthType, Time32MillisecondType,
+    Time32SecondType, Time64MicrosecondType, Time64NanosecondType, TimestampMicrosecondType,
+    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type,
+    UInt32Type, UInt64Type,
 };
 use arrow_array::{
     Array, ArrayRef, FixedSizeListArray, LargeListArray, ListArray, MapArray, StructArray,
 };
 use arrow_schema::{DataType as ArrowType, IntervalUnit, TimeUnit};
 use krishiv_common::error::{KrishivError, KrishivIvmStateKeyTooLarge};
-use krishiv_kernels::hash::routing::{hash_columns, key_group};
+use krishiv_kernels::hash::routing::{FOLD_INIT, hash_columns, key_group};
 use krishiv_kernels::string::collation_key;
-use krishiv_types::DataType;
 use krishiv_types::arrow::is_calendar_struct;
+use krishiv_types::{Collation, DataType};
 
 use crate::error::{Result, internal};
 
 /// The `key_format` of the state namespace this module writes: `norm v1` bytes with `H_kg` v1 key groups.
 pub const KEY_FORMAT: u8 = 1;
 
+/// The collation data version of collated keys (design §3 r8 F3): bumped with every `icu_*` crate or ICU data
+/// bump and with any change to krishiv-kernels' collation keys (a `krishiv-dependency` checklist step).
+pub const COLLATION_DATA: u8 = 1;
+
 /// The largest IVM state key, in bytes (design §3 r6 R5): `norm(key) ‖ RowValue(row)` past this fails the refresh.
 pub const MAX_STATE_KEY_BYTES: usize = 1 << 20;
+
+/// The state name of state `base` (`agg`, `arr_0_1`, ..) whose key is written by this module:
+/// `<base>.k<KEY_FORMAT>`, then `.c<COLLATION_DATA>` when the key holds a collated string (design §3 r8 F1).
+#[must_use]
+pub fn state_name(base: &str, collated: bool) -> String {
+    if collated {
+        format!("{base}.k{KEY_FORMAT}.c{COLLATION_DATA}")
+    } else {
+        format!("{base}.k{KEY_FORMAT}")
+    }
+}
 
 const NULL: u8 = 0x00;
 const VALID: u8 = 0x01;
@@ -109,15 +135,32 @@ impl NormKeyEncoder {
         &self.types
     }
 
-    /// The `norm v1` bytes of each row of `columns`, one column per key type.
+    /// Whether a key string has a collation other than `UTF8_BINARY`, at any depth: its state name then carries
+    /// [`COLLATION_DATA`].
+    #[must_use]
+    pub fn collated(&self) -> bool {
+        self.types.iter().any(|t| {
+            t.any_type(
+                &|t| matches!(t, DataType::CollatedString(c) if *c != Collation::UTF8_BINARY),
+            )
+        })
+    }
+
+    /// [`state_name`] of state `base` keyed by this encoder.
+    #[must_use]
+    pub fn state_name(&self, base: &str) -> String {
+        state_name(base, self.collated())
+    }
+
+    /// The `norm v1` bytes of each of the `num_rows` rows of `columns`, one column per key type. A key of no
+    /// columns gives `num_rows` empty keys.
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` when the column count or a column's type does not match the key types, or a collation has
-    /// no key in this build.
-    pub fn encode(&self, columns: &[ArrayRef]) -> Result<Vec<Vec<u8>>> {
-        let normalized = self.normalize(columns)?;
-        let rows = normalized.first().map_or(0, Array::len);
-        (0..rows)
+    /// `INTERNAL_ERROR` when the column count, a column's length or a column's type does not match, a collation
+    /// has no key in this build, or a decimal has a 256-bit carrier.
+    pub fn encode(&self, columns: &[ArrayRef], num_rows: usize) -> Result<Vec<Vec<u8>>> {
+        let normalized = self.normalize(columns, num_rows)?;
+        (0..num_rows)
             .map(|row| {
                 let mut out = Vec::new();
                 for c in &normalized {
@@ -128,15 +171,20 @@ impl NormKeyEncoder {
             .collect()
     }
 
-    /// `kg(k)` of each row of `columns`: the exchange's routing function unchanged,
+    /// `kg(k)` of each of the `num_rows` rows of `columns`: the exchange's routing function unchanged,
     /// `key_group(hash_columns(normalized columns))` (`H_kg` v1, design §3 r7 O2), below
-    /// [`krishiv_kernels::hash::routing::KEY_GROUPS`].
+    /// [`krishiv_kernels::hash::routing::KEY_GROUPS`]. A key of no columns is in `key_group(FOLD_INIT)` = 579,
+    /// the fold over no columns (r8 F4).
     ///
     /// # Errors
     /// As [`encode`](Self::encode); `KRISHIV_UNSUPPORTED_FEATURE` for a key type `H_kg` v1 does not route (nested,
     /// 256-bit decimal, time of day, calendar interval), as the exchange in front of the operator would refuse it.
-    pub fn key_groups(&self, columns: &[ArrayRef]) -> Result<Vec<u16>> {
-        let normalized = self.normalize(columns)?;
+    pub fn key_groups(&self, columns: &[ArrayRef], num_rows: usize) -> Result<Vec<u16>> {
+        let normalized = self.normalize(columns, num_rows)?;
+        if normalized.is_empty() {
+            let empty = u16::try_from(key_group(FOLD_INIT)).map_err(|e| internal(e.to_string()))?;
+            return Ok(vec![empty; num_rows]);
+        }
         let refs: Vec<&dyn Array> = normalized.iter().map(AsRef::as_ref).collect();
         let mut hashes = Vec::new();
         hash_columns(&refs, &mut hashes)?;
@@ -147,7 +195,7 @@ impl NormKeyEncoder {
     }
 
     /// The key columns with collation keys for strings and normalized floats, at every depth.
-    fn normalize(&self, columns: &[ArrayRef]) -> Result<Vec<ArrayRef>> {
+    fn normalize(&self, columns: &[ArrayRef], num_rows: usize) -> Result<Vec<ArrayRef>> {
         if columns.len() != self.types.len() {
             return Err(internal(format!(
                 "norm key of {} columns for {} key types",
@@ -155,10 +203,24 @@ impl NormKeyEncoder {
                 self.types.len()
             )));
         }
+        if let Some(c) = columns.iter().find(|c| c.len() != num_rows) {
+            return Err(internal(format!(
+                "norm key column of {} rows in a batch of {num_rows}",
+                c.len()
+            )));
+        }
         self.types
             .iter()
             .zip(columns)
-            .map(|(t, c)| normalize_floats(&collation_key(t, c)?))
+            .map(|(t, c)| {
+                if !is_plan_carrier(c.data_type()) {
+                    return Err(internal(format!(
+                        "norm key of {}: decode it to its plan type first",
+                        c.data_type()
+                    )));
+                }
+                normalize_floats(&collation_key(t, c)?)
+            })
             .collect()
     }
 }
@@ -241,7 +303,12 @@ fn encode_valid(array: &dyn Array, row: usize, out: &mut Vec<u8>) -> Result<()> 
             out,
         ),
         A::Decimal128(..) => int!(array, row, out, Decimal128Type),
-        A::Decimal256(..) => int!(array, row, out, Decimal256Type),
+        A::Decimal256(..) => {
+            return Err(internal(
+                "norm key of a 256-bit decimal: a decimal key is 16 bytes, Spark's precision ends at 38"
+                    .to_owned(),
+            ));
+        }
         A::Float32 => {
             let bits = array.as_primitive::<Float32Type>().value(row).to_bits();
             let ordered = if bits >> 31 == 0 {
@@ -366,7 +433,8 @@ pub fn prefix_successor(p: &[u8]) -> Option<Vec<u8>> {
     let last = p.iter().rposition(|&b| b != 0xFF)?;
     let mut out = p.get(..=last)?.to_vec();
     if let Some(b) = out.last_mut() {
-        *b = b.saturating_add(1);
+        // `last` is the last byte below 0xFF, so this cannot overflow.
+        *b += 1;
     }
     Some(out)
 }
@@ -476,17 +544,31 @@ fn normalize_floats(column: &ArrayRef) -> Result<ArrayRef> {
 /// Whether a value of `t` holds a float leaf that [`normalize_floats`] rewrites.
 fn has_float(t: &ArrowType) -> bool {
     match t {
-        ArrowType::Float16 | ArrowType::Float32 | ArrowType::Float64 => true,
+        ArrowType::Float32 | ArrowType::Float64 => true,
         ArrowType::Struct(f) => f.iter().any(|f| has_float(f.data_type())),
         ArrowType::List(f)
         | ArrowType::LargeList(f)
         | ArrowType::FixedSizeList(f, _)
-        | ArrowType::ListView(f)
-        | ArrowType::LargeListView(f)
         | ArrowType::Map(f, _) => has_float(f.data_type()),
-        ArrowType::Dictionary(_, v) => has_float(v),
-        ArrowType::RunEndEncoded(_, v) => has_float(v.data_type()),
         _ => false,
+    }
+}
+
+/// Whether `t` is a plan type's own Arrow form at every depth: no half float, list view, dictionary or run-end
+/// array, which a caller decodes first (the key bytes and the key group would differ from the decoded column's).
+fn is_plan_carrier(t: &ArrowType) -> bool {
+    match t {
+        ArrowType::Float16
+        | ArrowType::ListView(_)
+        | ArrowType::LargeListView(_)
+        | ArrowType::Dictionary(..)
+        | ArrowType::RunEndEncoded(..) => false,
+        ArrowType::Struct(f) => f.iter().all(|f| is_plan_carrier(f.data_type())),
+        ArrowType::List(f)
+        | ArrowType::LargeList(f)
+        | ArrowType::FixedSizeList(f, _)
+        | ArrowType::Map(f, _) => is_plan_carrier(f.data_type()),
+        _ => true,
     }
 }
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `norm v1` goldens (design `0.4-M1-incrementalization.md` §3 r7 O1): exact bytes for `'a'`, `'ab'`, `''`, NULL,
 //! a two-column key, a string over 32 bytes, a string holding `0x00`, a struct, an array, a map, floats, a decimal
-//! and a calendar interval; prefix scans that return only their own key's entries; byte order = value order; float
+//! and a calendar interval; every fixed-width code and collated keys under `UTF8_LCASE`, `UNICODE`, `UNICODE_CI`
+//! and `de` (r8 F3, the ICU ones with `collations-icu`); literal key groups and `kg(())` = 579 (r8 F4); prefix scans that return only their own key's entries; byte order = value order; float
 //! and collation normalization; key groups (`H_kg` v1) and the key size cap.
 //!
 //! **These bytes are persisted state.** A golden that fails means the change needs a new `KEY_FORMAT`
@@ -13,11 +14,12 @@ use std::ops::Bound;
 use arrow_array::builder::{Int32Builder, MapBuilder, StringBuilder};
 use arrow_array::types::Float64Type;
 use arrow_array::{
-    Decimal64Array, Float64Array, Int32Array, Int64Array, ListArray, StringArray, StructArray,
+    Decimal64Array, Decimal256Array, Float64Array, Int32Array, Int64Array, ListArray, StringArray,
+    StructArray,
 };
 use arrow_schema::{DataType as A, Field, Fields};
 use krishiv_common::error::ErrorClass;
-use krishiv_kernels::hash::routing::{KEY_GROUPS, hash_columns, key_group};
+use krishiv_kernels::hash::routing::{FOLD_INIT, KEY_GROUPS, key_group};
 use krishiv_types::parse_data_type;
 
 use super::*;
@@ -28,7 +30,8 @@ fn ty(s: &str) -> DataType {
 
 fn rows(types: &[DataType], columns: &[ArrayRef]) -> Vec<Vec<u8>> {
     let encoder = NormKeyEncoder::new(types).expect("encoder");
-    encoder.encode(columns).expect("encodes")
+    let n = columns.first().map_or(0, |c| Array::len(c.as_ref()));
+    encoder.encode(columns, n).expect("encodes")
 }
 
 fn hex(b: &[u8]) -> String {
@@ -208,7 +211,7 @@ fn column_count_must_match_the_key_types() {
     let encoder = NormKeyEncoder::new(&[ty("int"), ty("string")]).expect("encoder");
     let ints: ArrayRef = Arc::new(Int32Array::from(vec![1]));
     let error = encoder
-        .encode(&[ints])
+        .encode(&[ints], 1)
         .expect_err("one column for two types");
     assert_eq!(error.error_class(), ErrorClass::InternalError);
 }
@@ -422,26 +425,28 @@ fn byte_order_is_ascending_nulls_first_value_order() {
 fn key_groups_are_the_routing_function_over_normalized_columns() {
     let encoder = NormKeyEncoder::new(&[ty("double")]).expect("encoder");
     let kg = encoder
-        .key_groups(&[doubles(&[
-            -0.0,
-            0.0,
-            f64::from_bits(0x7ff0_0000_0000_0123),
-            f64::NAN,
-            2.5,
-        ])])
+        .key_groups(
+            &[doubles(&[
+                -0.0,
+                0.0,
+                f64::from_bits(0x7ff0_0000_0000_0123),
+                f64::NAN,
+                2.5,
+            ])],
+            5,
+        )
         .expect("routes");
     assert_eq!(kg[0], kg[1], "-0.0 and 0.0 are one key group");
     assert_eq!(kg[2], kg[3], "every NaN is one key group");
-    let mut h = Vec::new();
-    hash_columns(&[&Float64Array::from(vec![0.0, 2.5])], &mut h).expect("hash");
-    assert_eq!(u32::from(kg[1]), key_group(h[0]));
-    assert_eq!(u32::from(kg[4]), key_group(h[1]));
     assert!(kg.iter().all(|&g| u32::from(g) < KEY_GROUPS));
 
     let lcase =
         NormKeyEncoder::new(&[ty("string collate utf8_lcase"), ty("int")]).expect("encoder");
     let kg = lcase
-        .key_groups(&[strings(&[Some("A"), Some("a")]), ints(&[Some(1), Some(1)])])
+        .key_groups(
+            &[strings(&[Some("A"), Some("a")]), ints(&[Some(1), Some(1)])],
+            2,
+        )
         .expect("routes");
     assert_eq!(kg[0], kg[1], "a collated key groups by its collation key");
 
@@ -452,9 +457,264 @@ fn key_groups_are_the_routing_function_over_normalized_columns() {
         _,
     >(vec![Some(vec![Some(1)])]));
     let error = nested
-        .key_groups(&[list])
+        .key_groups(&[list], 1)
         .expect_err("H_kg v1 routes no nested key");
     assert_eq!(error.error_class(), ErrorClass::KrishivUnsupportedFeature);
+}
+
+fn key_groups(types: &[&str], columns: &[ArrayRef], num_rows: usize) -> Vec<u16> {
+    let types: Vec<DataType> = types.iter().map(|t| ty(t)).collect();
+    NormKeyEncoder::new(&types)
+        .expect("encoder")
+        .key_groups(columns, num_rows)
+        .expect("routes")
+}
+
+/// Literal `kg` values: a change to `H_kg` (the routing hash, its fold or the key-group bits) fails here, which a
+/// comparison with `hash_columns` would not catch.
+#[test]
+fn key_group_values_are_fixed() {
+    let got = [
+        key_groups(&["double"], &[doubles(&[0.0, -0.0, 2.5, f64::NAN])], 4),
+        key_groups(&["int"], &[ints(&[Some(0), Some(1), Some(-1), None])], 4),
+        key_groups(
+            &["int", "string"],
+            &[ints(&[Some(1), None]), strings(&[Some("x"), Some("")])],
+            2,
+        ),
+        key_groups(
+            &["string collate utf8_lcase"],
+            &[strings(&[Some("A"), Some("a"), Some("\u{df}")])],
+            3,
+        ),
+    ];
+    assert_eq!(got[0], GOLDEN_KG_DOUBLE, "double");
+    assert_eq!(got[1], GOLDEN_KG_INT, "int");
+    assert_eq!(got[2], GOLDEN_KG_TWO_COLUMNS, "two columns");
+    assert_eq!(got[3], GOLDEN_KG_LCASE, "UTF8_LCASE");
+}
+
+const GOLDEN_KG_DOUBLE: [u16; 4] = [844, 844, 3986, 3738];
+// NULL is `key_group(NULL_HASH)` = 0xA5A.
+const GOLDEN_KG_INT: [u16; 4] = [942, 3906, 2039, 2650];
+const GOLDEN_KG_TWO_COLUMNS: [u16; 2] = [1273, 2910];
+const GOLDEN_KG_LCASE: [u16; 3] = [3364, 3364, 2643];
+
+/// A key of no columns (a global aggregate): one empty key per row, all in `key_group(FOLD_INIT)` = 579.
+#[test]
+fn the_empty_key_is_one_key_per_row_in_key_group_579() {
+    let encoder = NormKeyEncoder::new(&[]).expect("encoder");
+    assert_eq!(
+        encoder.encode(&[], 3).expect("encodes"),
+        vec![Vec::<u8>::new(); 3]
+    );
+    assert_eq!(encoder.key_groups(&[], 3).expect("routes"), [579; 3]);
+    assert_eq!(key_group(FOLD_INIT), 579);
+    assert!(encoder.encode(&[], 0).expect("encodes").is_empty());
+}
+
+#[test]
+fn a_column_of_another_length_is_refused() {
+    let encoder = NormKeyEncoder::new(&[ty("int")]).expect("encoder");
+    let error = encoder
+        .key_groups(&[ints(&[Some(1)])], 2)
+        .expect_err("one row for two");
+    assert_eq!(error.error_class(), ErrorClass::InternalError);
+}
+
+#[test]
+fn a_256_bit_decimal_is_refused() {
+    let dec: ArrayRef = Arc::new(
+        Decimal256Array::from(vec![arrow_buffer::i256::from_i128(1)])
+            .with_precision_and_scale(38, 0)
+            .expect("decimal"),
+    );
+    let error = NormKeyEncoder::new(&[ty("decimal(38,0)")])
+        .expect("encoder")
+        .encode(&[dec], 1)
+        .expect_err("16 bytes always");
+    assert_eq!(error.error_class(), ErrorClass::InternalError);
+}
+
+#[test]
+fn a_dictionary_is_decoded_first() {
+    let dict: ArrayRef = Arc::new(
+        arrow_array::DictionaryArray::<arrow_array::types::Int32Type>::try_new(
+            Int32Array::from(vec![0, 1]),
+            doubles(&[1.5, -0.0]),
+        )
+        .expect("dictionary"),
+    );
+    let encoder = NormKeyEncoder::new(&[ty("double")]).expect("encoder");
+    for error in [
+        encoder.encode(&[Arc::clone(&dict)], 2).expect_err("bytes"),
+        encoder.key_groups(&[dict], 2).expect_err("key groups"),
+    ] {
+        assert_eq!(error.error_class(), ErrorClass::InternalError);
+        assert!(
+            error
+                .to_string()
+                .contains("decode it to its plan type first")
+        );
+    }
+}
+
+/// Every fixed-width code (design §3 r8 F3), exact bytes.
+#[test]
+fn fixed_width_bytes_are_fixed() {
+    let enc = |t: &str, c: ArrayRef| -> Vec<String> {
+        rows(&[ty(t)], &[c]).iter().map(|r| hex(r)).collect()
+    };
+    assert_eq!(
+        enc(
+            "tinyint",
+            Arc::new(arrow_array::Int8Array::from(vec![-1, 1]))
+        ),
+        ["017f", "0181"]
+    );
+    assert_eq!(
+        enc("bigint", Arc::new(Int64Array::from(vec![-2, 3]))),
+        ["017ffffffffffffffe", "018000000000000003"]
+    );
+    // A NaN with a payload is the canonical NaN 0x7ff8.., positive, so its sign bit is flipped.
+    assert_eq!(
+        enc(
+            "double",
+            doubles(&[f64::from_bits(0x7ff0_0000_0000_0123), 0.0])
+        ),
+        ["01fff8000000000000", "018000000000000000"]
+    );
+    assert_eq!(
+        enc(
+            "float",
+            Arc::new(arrow_array::Float32Array::from(vec![1.5, -1.5, -0.0]))
+        ),
+        ["01bfc00000", "01403fffff", "0180000000"]
+    );
+    assert_eq!(
+        enc(
+            "boolean",
+            Arc::new(arrow_array::BooleanArray::from(vec![false, true]))
+        ),
+        ["0100", "0101"]
+    );
+    // 1969-12-31 and 1969-12-31 23:59:59.999999 UTC: one before the epoch.
+    assert_eq!(
+        enc(
+            "date",
+            Arc::new(arrow_array::Date32Array::from(vec![-1, 0]))
+        ),
+        ["017fffffff", "0180000000"]
+    );
+    assert_eq!(
+        enc(
+            "timestamp",
+            Arc::new(
+                arrow_array::TimestampMicrosecondArray::from(vec![-1, 0]).with_timezone("UTC")
+            )
+        ),
+        ["017fffffffffffffff", "018000000000000000"]
+    );
+}
+
+/// The strings of the collated goldens: an accent precomposed and combined, a case pair, `ß` and a
+/// supplementary-plane character.
+const COLLATED: [&str; 6] = ["\u{e9}", "e\u{301}", "A", "a", "\u{df}", "\u{1d11e}"];
+
+fn collated(collation: &str) -> (Vec<String>, Vec<u16>) {
+    let t = format!("string collate {collation}");
+    let column = strings(&COLLATED.map(Some));
+    let bytes = rows(&[ty(&t)], &[Arc::clone(&column)])
+        .iter()
+        .map(|r| hex(r))
+        .collect();
+    (bytes, key_groups(&[t.as_str()], &[column], COLLATED.len()))
+}
+
+#[test]
+fn utf8_lcase_keys_are_fixed() {
+    let (bytes, kg) = collated("utf8_lcase");
+    assert_eq!(bytes, GOLDEN_LCASE_BYTES);
+    assert_eq!(kg, GOLDEN_LCASE_KG);
+}
+
+// The lower-cased UTF-8 bytes: an accent stays (precomposed c3a9, combined 65cc81), 'A' is 'a', 'ß' stays.
+const GOLDEN_LCASE_BYTES: [&str; 6] = [
+    "01c3a90001",
+    "0165cc810001",
+    "01610001",
+    "01610001",
+    "01c39f0001",
+    "01f09d849e0001",
+];
+const GOLDEN_LCASE_KG: [u16; 6] = [381, 1849, 3364, 3364, 2643, 3934];
+
+#[cfg(feature = "collations-icu")]
+#[test]
+#[cfg_attr(miri, ignore = "the ICU data is large for miri")]
+fn icu_keys_are_fixed() {
+    let mut wrong = Vec::new();
+    for (collation, golden_bytes, golden_kg) in [
+        ("unicode", &GOLDEN_UNICODE_BYTES, &GOLDEN_UNICODE_KG),
+        (
+            "unicode_ci",
+            &GOLDEN_UNICODE_CI_BYTES,
+            &GOLDEN_UNICODE_CI_KG,
+        ),
+        ("de", &GOLDEN_DE_BYTES, &GOLDEN_DE_KG),
+    ] {
+        let (bytes, kg) = collated(collation);
+        if bytes != *golden_bytes || kg != *golden_kg {
+            wrong.push(collation);
+        }
+    }
+    assert!(wrong.is_empty(), "collated goldens differ: {wrong:?}");
+}
+
+// ICU sort keys (`COLLATION_DATA` 1). UNICODE: canonically equivalent accents are one key, case differs;
+// UNICODE_CI: case and the tertiary level drop too; `de` sorts these strings as the root collation.
+#[cfg(feature = "collations-icu")]
+const GOLDEN_UNICODE_BYTES: [&str; 6] = [
+    "013301458801060001",
+    "013301458801060001",
+    "012b010501dc0001",
+    "012b010501050001",
+    "014f4f01700501e0d30001",
+    "010d1b47010501050001",
+];
+#[cfg(feature = "collations-icu")]
+const GOLDEN_UNICODE_KG: [u16; 6] = [2005, 2005, 237, 1306, 2407, 3525];
+#[cfg(feature = "collations-icu")]
+const GOLDEN_UNICODE_CI_BYTES: [&str; 6] = [
+    "01330145880001",
+    "01330145880001",
+    "012b01050001",
+    "012b01050001",
+    "014f4f0170050001",
+    "010d1b4701050001",
+];
+#[cfg(feature = "collations-icu")]
+const GOLDEN_UNICODE_CI_KG: [u16; 6] = [1659, 1659, 66, 66, 1094, 3835];
+#[cfg(feature = "collations-icu")]
+const GOLDEN_DE_BYTES: [&str; 6] = GOLDEN_UNICODE_BYTES;
+#[cfg(feature = "collations-icu")]
+const GOLDEN_DE_KG: [u16; 6] = GOLDEN_UNICODE_KG;
+
+#[test]
+fn state_names_carry_the_key_formats() {
+    assert_eq!(
+        COLLATION_DATA, 1,
+        "an ICU or collation key change is a new COLLATION_DATA"
+    );
+    assert_eq!(state_name("agg", false), "agg.k1");
+    assert_eq!(state_name("arr_0_1", true), "arr_0_1.k1.c1");
+    let plain = NormKeyEncoder::new(&[ty("int"), ty("string")]).expect("encoder");
+    assert_eq!(plain.state_name("agg"), "agg.k1");
+    let nested =
+        NormKeyEncoder::new(&[ty("struct<s:string collate utf8_lcase>")]).expect("encoder");
+    assert_eq!(nested.state_name("distinct"), "distinct.k1.c1");
+    let binary = NormKeyEncoder::new(&[ty("string collate utf8_binary")]).expect("encoder");
+    assert_eq!(binary.state_name("agg"), "agg.k1");
 }
 
 #[test]
