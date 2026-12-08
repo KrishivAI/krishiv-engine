@@ -37743,6 +37743,462 @@
     "stop": 13,
     "fragment": "b div b"
    }
+  },
+  {
+   "sql": "SELECT map('a', 1) = map('A', 1)",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`=`",
+    "sqlExpr": "\"(map(a, 1) = map(A, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 31,
+    "fragment": "map('a', 1) = map('A', 1)"
+   }
+  },
+  {
+   "sql": "SELECT map('a', 1) == map('A', 1)",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`=`",
+    "sqlExpr": "\"(map(a, 1) = map(A, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 32,
+    "fragment": "map('a', 1) == map('A', 1)"
+   }
+  },
+  {
+   "sql": "SELECT map('a', 1) <=> map('A', 1)",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`<=>`",
+    "sqlExpr": "\"(map(a, 1) <=> map(A, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 33,
+    "fragment": "map('a', 1) <=> map('A', 1)"
+   }
+  },
+  {
+   "sql": "SELECT map('a', 1) < map('A', 1)",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`<`",
+    "sqlExpr": "\"(map(a, 1) < map(A, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 31,
+    "fragment": "map('a', 1) < map('A', 1)"
+   }
+  },
+  {
+   "sql": "SELECT map('a', 1) != map('A', 1)",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`=`",
+    "sqlExpr": "\"(map(a, 1) = map(A, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 32,
+    "fragment": "map('a', 1) != map('A', 1)"
+   }
+  },
+  {
+   "sql": "SELECT map('a', 1) <> map('A', 1)",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`=`",
+    "sqlExpr": "\"(map(a, 1) = map(A, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 32,
+    "fragment": "map('a', 1) <> map('A', 1)"
+   }
+  },
+  {
+   "sql": "SELECT nullif(map('a', 1), map(1, 1))",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "left": "\"MAP<STRING, INT>\"",
+    "right": "\"MAP<INT, INT>\"",
+    "sqlExpr": "\"(commonexpressionref() = map(1, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 36,
+    "fragment": "nullif(map('a', 1), map(1, 1))"
+   }
+  },
+  {
+   "sql": "SELECT nullif(map('a', 1), map('a', 1))",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`=`",
+    "sqlExpr": "\"(commonexpressionref() = map(a, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 38,
+    "fragment": "nullif(map('a', 1), map('a', 1))"
+   }
+  },
+  {
+   "sql": "SELECT nullif(array(1), map(1, 1))",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "left": "\"ARRAY<INT>\"",
+    "right": "\"MAP<INT, INT>\"",
+    "sqlExpr": "\"(commonexpressionref() = map(1, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 33,
+    "fragment": "nullif(array(1), map(1, 1))"
+   }
+  },
+  {
+   "sql": "SELECT nullif(1, array(1))",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "left": "\"INT\"",
+    "right": "\"ARRAY<INT>\"",
+    "sqlExpr": "\"(commonexpressionref() = array(1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 25,
+    "fragment": "nullif(1, array(1))"
+   }
+  },
+  {
+   "sql": "SELECT nullifzero(map('a', 1))",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "left": "\"MAP<STRING, INT>\"",
+    "right": "\"INT\"",
+    "sqlExpr": "\"(map(a, 1) = 0)\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 29,
+    "fragment": "nullifzero(map('a', 1))"
+   }
+  },
+  {
+   "sql": "SELECT nullifzero(array(1))",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "left": "\"ARRAY<INT>\"",
+    "right": "\"INT\"",
+    "sqlExpr": "\"(array(1) = 0)\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 26,
+    "fragment": "nullifzero(array(1))"
+   }
+  },
+  {
+   "sql": "SELECT true = a, c <=> false, a <> true, (a > 0) = 1, 0 <=> (c < 2) FROM t",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ok": true,
+   "output": [
+    {
+     "name": "(true = a)",
+     "type": "boolean",
+     "nullable": true
+    },
+    {
+     "name": "(c <=> false)",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "(NOT (a = true))",
+     "type": "boolean",
+     "nullable": true
+    },
+    {
+     "name": "(a > 0)",
+     "type": "boolean",
+     "nullable": true
+    },
+    {
+     "name": "(((c < 2) IS NOT NULL) AND (NOT (c < 2)))",
+     "type": "boolean",
+     "nullable": true
+    }
+   ]
+  },
+  {
+   "sql": "SELECT true = 1, false = 0, true = 2, 1 = false, true <=> 1, 0 <=> false, true = -1",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ok": true,
+   "output": [
+    {
+     "name": "true",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "(NOT false)",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "(true = 2)",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "false",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "((true IS NOT NULL) AND true)",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "((false IS NOT NULL) AND (NOT false))",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "(true = -1)",
+     "type": "boolean",
+     "nullable": false
+    }
+   ]
+  },
+  {
+   "sql": "SELECT true = 1.0D, true = 1.0F, false = -0.0D, true = 1.00BD, false = 0.00, true <> 1",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ok": true,
+   "output": [
+    {
+     "name": "true",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "true",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "(NOT false)",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "true",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "(NOT false)",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "(NOT true)",
+     "type": "boolean",
+     "nullable": false
+    }
+   ]
+  },
+  {
+   "sql": "SELECT true = 1Y, true = 1S, true = 1L, CAST(1 AS INT) = true",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ok": true,
+   "output": [
+    {
+     "name": "true",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "true",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "true",
+     "type": "boolean",
+     "nullable": false
+    },
+    {
+     "name": "(CAST(1 AS INT) = true)",
+     "type": "boolean",
+     "nullable": false
+    }
+   ]
+  },
+  {
+   "sql": "SELECT true > 1",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "left": "\"BOOLEAN\"",
+    "right": "\"INT\"",
+    "sqlExpr": "\"(true > 1)\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 14,
+    "fragment": "true > 1"
+   }
+  },
+  {
+   "sql": "SELECT true = 1",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "left": "\"BOOLEAN\"",
+    "right": "\"INT\"",
+    "sqlExpr": "\"(true = 1)\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 14,
+    "fragment": "true = 1"
+   }
+  },
+  {
+   "sql": "SELECT NULL = map('a', 1)",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`=`",
+    "sqlExpr": "\"(NULL = map(a, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 24,
+    "fragment": "NULL = map('a', 1)"
+   }
+  },
+  {
+   "sql": "SELECT map('a', 1) <=> NULL",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`<=>`",
+    "sqlExpr": "\"(map(a, 1) <=> NULL)\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 26,
+    "fragment": "map('a', 1) <=> NULL"
+   }
+  },
+  {
+   "sql": "SELECT NULL IN (map('a', 1))",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`in`",
+    "sqlExpr": "\"(NULL IN (map(a, 1)))\""
+   },
+   "context": {
+    "start": 12,
+    "stop": 27,
+    "fragment": "IN (map('a', 1))"
+   }
+  },
+  {
+   "sql": "SELECT NULL < map('a', 1)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<STRING, INT>\"",
+    "functionName": "`<`",
+    "sqlExpr": "\"(NULL < map(a, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 24,
+    "fragment": "NULL < map('a', 1)"
+   }
   }
  ],
  "plan_ids": [

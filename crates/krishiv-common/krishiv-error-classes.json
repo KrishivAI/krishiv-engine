@@ -332,6 +332,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_INVALID_STORAGE_LEVEL" : {
+    "message" : [
+      "Invalid StorageLevel: <level>"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_IVM_LATE_RETRACTION" : {
     "message" : [
       "An incremental refresh retracted a row that operator <operatorId> does not hold in its state <stateName>: the source removed or updated a row the materialized view never saw. Set \"krishiv.ivm.lateRetraction\" to \"full_refresh\" to recompute instead, or run REFRESH MATERIALIZED VIEW ... FULL."

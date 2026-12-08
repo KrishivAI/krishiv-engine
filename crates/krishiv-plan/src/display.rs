@@ -1018,6 +1018,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             distinct,
             filter,
             within_group,
+            sql_operator: _,
         }) => {
             let qualified = crate::function::shown_call_name(&Name(qualifier).to_string(), name);
             call(
