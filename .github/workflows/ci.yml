@@ -346,9 +346,9 @@ jobs:
           TPN_NO_CARGO: "1"
         run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_third_party_notices.py
       # The release gate on the nightly run (.github/scripts/require-green-nightly.sh), with a fake `gh`.
-      - name: tests/scripts/ (release gate tests)
+      - name: tests/scripts/ (release gate and candidate version tests)
         working-directory: tests/scripts
-        run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py
+        run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
