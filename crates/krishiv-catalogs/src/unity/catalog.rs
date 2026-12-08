@@ -66,6 +66,15 @@ pub struct UnityTable {
     pub table_id: Option<String>,
 }
 
+/// What UC says a table is, for a declared catalog that also reads UC's Iceberg REST endpoint.
+#[cfg(feature = "unity-session")]
+pub(crate) enum UnityRouted {
+    /// A table read through this client (Delta, Parquet or CSV).
+    Table(Box<UnityTable>),
+    /// A `MANAGED` or `EXTERNAL` Iceberg table: its metadata and files come from the Iceberg REST endpoint.
+    Iceberg,
+}
+
 struct Inner {
     name: String,
     client: Arc<UnityClient>,
@@ -153,22 +162,54 @@ impl UnityCatalog {
         let Some(raw) = self.inner.client.get_table_as(caller, schema, table)? else {
             return Ok(None);
         };
-        let relation = format!(
+        self.checked(schema, table, raw).map(Some)
+    }
+
+    /// [`Self::load_as`], but an Iceberg table is named instead of refused (blocking).
+    ///
+    /// # Errors
+    /// As [`Self::load_as`].
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn route_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<UnityRouted>, KrishivError> {
+        let Some(raw) = self.inner.client.get_table_as(caller, schema, table)? else {
+            return Ok(None);
+        };
+        let iceberg = raw
+            .data_source_format
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case("ICEBERG"));
+        if iceberg {
+            check_table_type(&self.relation(schema, table), raw.table_type.as_deref())?;
+            return Ok(Some(UnityRouted::Iceberg));
+        }
+        self.checked(schema, table, raw)
+            .map(|t| Some(UnityRouted::Table(Box::new(t))))
+    }
+
+    fn relation(&self, schema: &str, table: &str) -> String {
+        format!(
             "{}.{}.{}",
             quoted(&self.inner.name),
             quoted(schema),
             quoted(table)
-        );
+        )
+    }
+
+    fn checked(&self, schema: &str, table: &str, raw: UcTable) -> Result<UnityTable, KrishivError> {
         convert(
             &self.inner.name,
-            &relation,
+            &self.relation(schema, table),
             schema,
             table,
             raw,
             self.inner.policy.as_ref(),
             self.inner.client.limits().max_columns,
         )
-        .map(Some)
     }
 }
 
@@ -204,12 +245,7 @@ impl Catalog for UnityCatalog {
             }
             _ => return Box::pin(async { Ok(None) }),
         };
-        let relation = format!(
-            "{}.{}.{}",
-            quoted(&self.inner.name),
-            quoted(&schema),
-            quoted(&table)
-        );
+        let relation = self.relation(&schema, &table);
         Box::pin(async move {
             let name = catalog.inner.name.clone();
             match tokio::task::spawn_blocking(move || {
@@ -281,8 +317,8 @@ fn format_of(relation: &str, declared: Option<&str>) -> Result<UnityFormat, Kris
         "PARQUET" => Ok(UnityFormat::Parquet),
         "CSV" => Ok(UnityFormat::Csv),
         "ICEBERG" => Err(refused(
-            "reading a Unity Catalog Iceberg table (Unity Catalog serves Iceberg tables through its own Iceberg REST \
-             endpoint, which Krishiv does not read yet)"
+            "reading a Unity Catalog Iceberg table through the Unity Catalog client (a declared `unity` catalog reads it \
+             through Unity Catalog's Iceberg REST endpoint)"
                 .to_owned(),
         )),
         other => {

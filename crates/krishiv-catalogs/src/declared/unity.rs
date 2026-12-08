@@ -3,7 +3,9 @@
 //! design `0.4-unity.md` §2, §3): a [`UnityCatalog`] per declared catalog, serving the UC catalog
 //! of the declared name, each call made for the session's caller.
 //!
-//! A scan opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
+//! An Iceberg table (`data_source_format = ICEBERG`) is read through Unity Catalog's Iceberg REST endpoint
+//! (`unity_iceberg.rs`), read-only; time travel works on those only.
+//! A scan of any other table opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
 //! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens
 //! from Spark with Unity Catalog's connector say otherwise.
 
@@ -20,11 +22,13 @@ use krishiv_session::catalog_registry::{
 };
 use krishiv_store::{PolicyConnector, Redirects};
 
+use super::table::RestCatalog;
 use super::unity_scan::UnityScan;
 use super::unity_vended::UnityRefetch;
 use super::vended::{Instance, VendedCache, VendedOp, VendedRead};
 use super::{key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported};
 use crate::location::{LocationPolicy, RemoteLocationPolicy};
+use crate::unity::catalog::UnityRouted;
 use crate::unity::{UnityCatalog, UnityConfig, UnityTable};
 
 /// Builds `unity` catalogs over Krishiv's Unity Catalog client.
@@ -104,8 +108,11 @@ impl UnityFactory {
         } else {
             Arc::new(RemoteLocationPolicy::default())
         };
+        let iceberg =
+            super::unity_iceberg::catalog(decl, &config, Arc::clone(&policy), Arc::clone(&vended))?;
         let owner = Instance::register(&vended);
         Ok(Arc::new(UnityDeclared {
+            iceberg,
             name: decl.name.clone(),
             catalog: UnityCatalog::new(decl.name.clone(), config, policy)?,
             storage: decl.storage,
@@ -116,13 +123,16 @@ impl UnityFactory {
     }
 }
 
-/// One declared Unity catalog. No table is cached: every call asks the server (vended answers are, §4.3).
+/// One declared Unity catalog. Every call asks UC what the table is; what is cached is vended answers (§4.3) and, for
+/// an Iceberg table, its `loadTable` answer as an `iceberg-rest` catalog keeps it.
 #[derive(Debug)]
 struct UnityDeclared {
     name: String,
     catalog: UnityCatalog,
     storage: CatalogStorage,
     delegated: bool,
+    /// The Iceberg tables, through UC's Iceberg REST endpoint.
+    iceberg: RestCatalog,
     /// The vended answers (one cache per process), keyed with `instance`.
     vended: Arc<VendedCache>,
     /// This catalog's part of every vended key; retired from the cache when the catalog drops.
@@ -178,7 +188,12 @@ impl UnityDeclared {
         call: impl FnOnce(UnityCatalog) -> Result<T, KrishivError> + Send + 'static,
     ) -> Result<T, KrishivError> {
         let catalog = self.catalog.clone();
-        tokio::task::spawn_blocking(move || call(catalog))
+        // Outside a runtime the caller's thread is a blocking one already.
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return call(catalog);
+        };
+        handle
+            .spawn_blocking(move || call(catalog))
             .await
             .map_err(|_| -> KrishivError {
                 // The panic text stays out of the user's error.
@@ -202,6 +217,40 @@ fn folded(part: &str, case_sensitive: bool) -> String {
 }
 
 impl CallerCatalog for UnityDeclared {
+    /// Only an Iceberg table's metadata is kept, so only its cache moves.
+    fn epoch(&self) -> u64 {
+        self.iceberg.epoch()
+    }
+
+    fn invalidate(&self, caller: &CatalogCaller, id: &TableIdent) {
+        // As asked, and folded as a case-insensitive session loads it.
+        self.iceberg.invalidate(caller, id);
+        let lower = TableIdent {
+            catalog: id.catalog.clone(),
+            namespace: id.namespace.iter().map(|p| p.to_lowercase()).collect(),
+            name: id.name.to_lowercase(),
+        };
+        if lower.namespace != id.namespace || lower.name != id.name {
+            self.iceberg.invalidate(caller, &lower);
+        }
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let form = NameForm {
+            case_sensitive: false,
+            qualified: true,
+            temporary_only: false,
+        };
+        Box::pin(async move {
+            self.invalidate(caller, id);
+            Ok(self.load_table(caller, id, None, form).await?.is_some())
+        })
+    }
+
     fn load_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
@@ -232,12 +281,6 @@ impl CallerCatalog for UnityDeclared {
             if form.temporary_only {
                 return Ok(None);
             }
-            if version.is_some() {
-                return Err(unsupported(format!(
-                    "time travel on the Unity catalog `{}`",
-                    self.name
-                )));
-            }
             let schema = folded(schema, form.case_sensitive);
             let table = folded(&id.name, form.case_sensitive);
             let relation = format!(
@@ -248,10 +291,29 @@ impl CallerCatalog for UnityDeclared {
             );
             let who = rest_caller(caller);
             let asked = schema.clone();
-            let loaded = self
-                .blocking(relation.clone(), move |c| c.load_as(&who, &asked, &table))
+            let name = table.clone();
+            let routed = self
+                .blocking(relation.clone(), move |c| c.route_as(&who, &asked, &name))
                 .await?;
-            Ok(loaded.map(|table| {
+            let table = match routed {
+                None => return Ok(None),
+                Some(UnityRouted::Iceberg) => {
+                    let id = TableIdent {
+                        catalog: id.catalog.clone(),
+                        namespace: vec![schema],
+                        name: table,
+                    };
+                    return self.iceberg.load_declared(caller, &id, version, form).await;
+                }
+                Some(UnityRouted::Table(table)) => *table,
+            };
+            if version.is_some() {
+                return Err(unsupported(format!(
+                    "time travel on the Unity catalog `{}`",
+                    self.name
+                )));
+            }
+            Ok(Some({
                 let meta = table.meta.clone();
                 let vended = self.vended_read(caller, &schema, &relation, &table);
                 LoadedDeclared::new(
