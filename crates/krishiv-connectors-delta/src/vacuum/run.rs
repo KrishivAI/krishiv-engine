@@ -24,6 +24,9 @@ pub struct VacuumRequest {
     pub retain_hours: Option<f64>,
     /// `DRY RUN`.
     pub dry_run: bool,
+    /// A LITE run (`LITE`, or `spark.databricks.delta.vacuum.lite.enabled` without `FULL`):
+    /// candidates from the log's `remove`/`cdc` actions instead of a listing.
+    pub lite: bool,
     /// The two retention settings.
     pub retention: RetentionConf,
     /// `spark.databricks.delta.vacuum.logging.enabled` (unset: by the store, [`super::logs_vacuum`]).
@@ -98,8 +101,21 @@ pub async fn vacuum(
             .await??
     };
 
-    let listing = Listing::of(engine).await?;
-    let set = delete_set(listing.entries(), &hidden, cut, &valid);
+    let listing = Listing::of(engine, !request.lite).await?;
+    let (set, recorded) = if request.lite {
+        let last = super::read_last_info(engine).await?;
+        let scan = {
+            let snapshot = Arc::clone(&snapshot);
+            let name = name.clone();
+            engine
+                .delta_blocking(move |e| super::lite_scan(e, &snapshot, cut, last, &name))
+                .await??
+        };
+        let set = delete_set(scan.entries, &HiddenNames::none(), cut, &valid);
+        (set, scan.end)
+    } else {
+        (delete_set(listing.entries(), &hidden, cut, &valid), None)
+    };
     let base = hadoop_path(&root_url);
 
     if request.dry_run {
@@ -148,7 +164,7 @@ pub async fn vacuum(
         }
     }
     let deleted = deleted?;
-    super::write_last_info(engine, None).await?;
+    super::write_last_info(engine, recorded).await?;
     Ok(VacuumOutcome::Done {
         path: base,
         files_to_delete: set.entries.len() as u64,
@@ -180,10 +196,15 @@ enum Listing {
 }
 
 impl Listing {
-    async fn of(engine: &DeltaEngine) -> Result<Self, KrishivError> {
+    /// The root's store, listed when `list` is set (a LITE run lists nothing).
+    async fn of(engine: &DeltaEngine, list: bool) -> Result<Self, KrishivError> {
         if let Some(dir) = engine.root().local_dir() {
             #[cfg(unix)]
-            return Ok(Self::Local(super::list_local(dir).await?));
+            return Ok(Self::Local(if list {
+                super::list_local(dir).await?
+            } else {
+                super::anchor_local(dir)?
+            }));
             #[cfg(not(unix))]
             return Err(KrishivUnsupportedFeature {
                 feature: format!("VACUUM on the local directory `{}`", dir.display()),
@@ -191,7 +212,11 @@ impl Listing {
             .into());
         }
         let root = engine.root().confine(engine.table_root())?;
-        let entries = super::list_objects(engine.io(), engine.store(), &root).await?;
+        let entries = if list {
+            super::list_objects(engine.io(), engine.store(), &root).await?
+        } else {
+            Vec::new()
+        };
         Ok(Self::Objects { root, entries })
     }
 

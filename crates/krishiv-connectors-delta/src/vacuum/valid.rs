@@ -238,10 +238,10 @@ static COLUMNS: LazyLock<(Vec<ColumnName>, Vec<DataType>)> = LazyLock::new(|| {
 });
 
 /// A deletion vector's fields as the log holds them.
-struct Dv<'a> {
-    storage: &'a str,
-    path: &'a str,
-    offset: Option<i32>,
+pub(super) struct Dv<'a> {
+    pub(super) storage: &'a str,
+    pub(super) path: &'a str,
+    pub(super) offset: Option<i32>,
 }
 
 impl Dv<'_> {
@@ -254,7 +254,13 @@ impl Dv<'_> {
     }
 }
 
-fn dv<'a>(getters: &[&'a dyn GetData<'a>], at: usize, row: usize) -> KernelResult<Option<Dv<'a>>> {
+/// The deletion vector of the row `row` whose `storageType`, `pathOrInlineDv` and `offset`
+/// getters start at `at`; `None` when the action has none.
+pub(super) fn dv<'a>(
+    getters: &[&'a dyn GetData<'a>],
+    at: usize,
+    row: usize,
+) -> KernelResult<Option<Dv<'a>>> {
     let storage: Option<&str> = getters[at].get_opt(row, "deletionVector.storageType")?;
     let path: Option<&str> = getters[at + 1].get_opt(row, "deletionVector.pathOrInlineDv")?;
     let offset: Option<i32> = getters[at + 2].get_opt(row, "deletionVector.offset")?;
@@ -287,26 +293,30 @@ impl Replay {
         Ok(())
     }
 
-    /// The relative path of an on-disk deletion vector stored relative to the table (`u`);
-    /// absolute (`p`) and inline (`i`) vectors protect nothing (delta-spark's
-    /// `getDeletionVectorRelativePathAndSize`).
     fn dv_file(&self, dv: &Dv<'_>) -> KernelResult<Option<Path>> {
-        let storage = DeletionVectorStorageType::from_str(dv.storage)?;
-        if storage != DeletionVectorStorageType::PersistedRelative {
-            return Ok(None);
-        }
-        let descriptor = DeletionVectorDescriptor {
-            storage_type: storage,
-            path_or_inline_dv: dv.path.to_owned(),
-            offset: dv.offset,
-            size_in_bytes: 0,
-            cardinality: 0,
-        };
-        let Some(url) = descriptor.absolute_path(self.root.url())? else {
-            return Ok(None);
-        };
-        relative_path(&self.root, url.as_str()).map_err(to_kernel)
+        dv_file(&self.root, dv)
     }
+}
+
+/// The relative path of an on-disk deletion vector stored relative to the table (`u`);
+/// absolute (`p`) and inline (`i`) vectors have none (delta-spark's
+/// `getDeletionVectorRelativePathAndSize`).
+pub(super) fn dv_file(root: &TableRoot, dv: &Dv<'_>) -> KernelResult<Option<Path>> {
+    let storage = DeletionVectorStorageType::from_str(dv.storage)?;
+    if storage != DeletionVectorStorageType::PersistedRelative {
+        return Ok(None);
+    }
+    let descriptor = DeletionVectorDescriptor {
+        storage_type: storage,
+        path_or_inline_dv: dv.path.to_owned(),
+        offset: dv.offset,
+        size_in_bytes: 0,
+        cardinality: 0,
+    };
+    let Some(url) = descriptor.absolute_path(root.url())? else {
+        return Ok(None);
+    };
+    relative_path(root, url.as_str()).map_err(to_kernel)
 }
 
 impl RowVisitor for Replay {

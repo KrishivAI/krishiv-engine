@@ -81,7 +81,7 @@ pub async fn list_objects(
 }
 
 #[cfg(unix)]
-pub use local::{LocalListing, from_tree, list_local};
+pub use local::{LocalListing, anchor_local, from_tree, list_local};
 
 #[cfg(unix)]
 pub(super) mod local {
@@ -130,6 +130,22 @@ pub(super) mod local {
     /// (a component swapped for a link since it was resolved, a name no object path holds) or
     /// a directory below it cannot be read.
     pub async fn list_local(dir: &FsPath) -> Result<LocalListing, KrishivError> {
+        let mut listing = anchor_local(dir)?;
+        let tree = listing
+            .store
+            .list_tree(&listing.root)
+            .await
+            .map_err(|e| failed(&dir.display().to_string(), &e.to_string()))?;
+        listing.entries = from_tree(&listing.root, tree);
+        Ok(listing)
+    }
+
+    /// The store anchored at the local root `dir`, with no listing (a LITE run takes its
+    /// candidates from the log).
+    ///
+    /// # Errors
+    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` naming `dir` when it cannot be anchored.
+    pub fn anchor_local(dir: &FsPath) -> Result<LocalListing, KrishivError> {
         let shown = dir.display().to_string();
         // `anchor` opens the directory above its argument's last name: the root itself.
         let store = BeneathStore::anchor(&dir.join("_delta_log")).map_err(|e| {
@@ -148,12 +164,8 @@ pub(super) mod local {
             })
             .collect();
         let root = krishiv_io::local_object_path(&parts)?;
-        let tree = store
-            .list_tree(&root)
-            .await
-            .map_err(|e| failed(&shown, &e.to_string()))?;
         Ok(LocalListing {
-            entries: from_tree(&root, tree),
+            entries: Vec::new(),
             store,
             root,
         })

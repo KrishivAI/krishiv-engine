@@ -23,6 +23,7 @@ mod commits;
 mod delete;
 pub(crate) mod last_info;
 mod listing;
+mod lite;
 pub mod retention;
 mod run;
 mod valid;
@@ -33,8 +34,9 @@ pub use delete::remove_local;
 pub use delete::{remove_object, run_deletes, under};
 pub use last_info::{LAST_VACUUM_INFO, read as read_last_info, write as write_last_info};
 #[cfg(unix)]
-pub use listing::{LocalListing, from_tree, list_local};
+pub use listing::{LocalListing, anchor_local, from_tree, list_local};
 pub use listing::{below, from_objects, list_objects};
+pub use lite::{LiteScan, lite_range, lite_scan};
 pub use run::{VacuumOutcome, VacuumRequest, vacuum};
 pub use valid::{ValidSet, relative_path, valid_set};
 
@@ -46,6 +48,8 @@ mod delete_tests;
 mod last_info_tests;
 #[cfg(test)]
 mod listing_tests;
+#[cfg(test)]
+mod lite_tests;
 #[cfg(test)]
 mod retention_tests;
 #[cfg(test)]
@@ -76,6 +80,8 @@ pub struct HiddenNames {
     partition_prefixes: Vec<String>,
     /// `metadata` is hidden when UniForm Iceberg is on.
     iceberg_metadata: bool,
+    /// No name is hidden: a LITE run's candidates come from the log, unfiltered.
+    none: bool,
 }
 
 impl HiddenNames {
@@ -86,6 +92,17 @@ impl HiddenNames {
         Self {
             partition_prefixes: partition_columns.iter().map(|c| format!("{c}=")).collect(),
             iceberg_metadata: iceberg,
+            none: false,
+        }
+    }
+
+    /// The rule of a LITE run (`getFilesFromDeltaLog` applies no hidden filter): nothing is
+    /// hidden.
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            none: true,
+            ..Self::default()
         }
     }
 
@@ -93,6 +110,9 @@ impl HiddenNames {
     /// `.` or `_` that is not `_delta_index*`, `_change_data*` or `<partitionColumn>=*`.
     #[must_use]
     pub fn is_hidden(&self, name: &str) -> bool {
+        if self.none {
+            return false;
+        }
         (self.iceberg_metadata && name == "metadata")
             || ((name.starts_with('.') || name.starts_with('_'))
                 && !name.starts_with("_delta_index")

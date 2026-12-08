@@ -309,8 +309,8 @@ pub(super) fn remove(path: &str, at: Option<i64>) -> String {
 
 /// Delta PROTOCOL.md's example: prefix `ab` and the z85 id of
 /// `d2c639aa-8816-431a-aaf6-d3fe2512ff61`.
-const DV_ID: &str = "ab^-aqEH.-t@S}K{vb[*k^";
-const DV_FILE: &str = "ab/deletion_vector_d2c639aa-8816-431a-aaf6-d3fe2512ff61.bin";
+pub(super) const DV_ID: &str = "ab^-aqEH.-t@S}K{vb[*k^";
+pub(super) const DV_FILE: &str = "ab/deletion_vector_d2c639aa-8816-431a-aaf6-d3fe2512ff61.bin";
 
 fn valid_of(f: &Fixture, cut_ms: i64) -> Result<ValidSet, krishiv_common::error::KrishivError> {
     let root = f.root.clone();
