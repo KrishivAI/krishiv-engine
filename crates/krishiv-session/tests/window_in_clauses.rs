@@ -118,6 +118,21 @@ fn group_by_a_window_without_an_aggregate() {
         (
             "SELECT a, row_number() OVER (ORDER BY a) FROM t GROUP BY 2, a",
             "UNSUPPORTED_EXPR_FOR_OPERATOR",
+            operator.clone(),
+        ),
+        (
+            "SELECT a + 1 FROM t GROUP BY a + 1, row_number() OVER (ORDER BY 1)",
+            "UNSUPPORTED_EXPR_FOR_OPERATOR",
+            operator.clone(),
+        ),
+        (
+            "SELECT a + 1 AS x FROM t GROUP BY 1, row_number() OVER (ORDER BY 1)",
+            "UNSUPPORTED_EXPR_FOR_OPERATOR",
+            operator.clone(),
+        ),
+        (
+            "SELECT abs(a) FROM t GROUP BY abs(a), rank() OVER (ORDER BY 1)",
+            "UNSUPPORTED_EXPR_FOR_OPERATOR",
             operator,
         ),
     ]);

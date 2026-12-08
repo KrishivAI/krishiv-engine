@@ -786,16 +786,18 @@ impl Resolver<'_> {
     }
 }
 
-/// The first column the select list reads outside an aggregate call that no
-/// grouping key is. A window's function is not such a call: its arguments
-/// are read per row.
+/// The first column the select list reads outside an aggregate call and
+/// outside every subexpression that is a grouping key (semantically equal, so
+/// `a + 1` under `GROUP BY a + 1` reads no ungrouped column). A window's
+/// function is not an aggregate call here: its arguments are read per row.
+/// A key holding a window covers nothing: Spark takes windows out of the
+/// select list before this check.
 fn ungrouped_column(items: &[Bound], group: &[Bound]) -> Option<String> {
-    let grouped: Vec<_> = group
+    let mut memo = HashMap::new();
+    let grouped: HashSet<u128> = group
         .iter()
-        .filter_map(|b| match &b.expr.node {
-            ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
-            _ => None,
-        })
+        .filter(|b| !has_window(&b.expr))
+        .map(|b| semantic_key(&b.expr, &mut memo))
         .collect();
     let mut stack: Vec<(Arc<Expr>, bool)> = items
         .iter()
@@ -807,8 +809,11 @@ fn ungrouped_column(items: &[Bound], group: &[Bound]) -> Option<String> {
         if !seen.insert((super::super::bind::addr(&*e), window_function)) {
             continue;
         }
+        if grouped.contains(&semantic_key(&e, &mut memo)) {
+            continue;
+        }
         match &e.node {
-            ExprNode::Resolved(ResolvedExpr::Column(c)) if !grouped.contains(&c.id) => {
+            ExprNode::Resolved(ResolvedExpr::Column(c)) => {
                 return Some(c.name.clone());
             }
             ExprNode::Resolved(ResolvedExpr::Function(f))
