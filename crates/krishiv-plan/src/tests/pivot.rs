@@ -1135,3 +1135,38 @@ fn unresolved_pivot_nodes_rewrite_children_expressions_and_have_no_output() {
         .unwrap();
     assert!(!Arc::ptr_eq(&touched, &unpivot));
 }
+
+/// A value with more parts than the pivot has columns is shown as Spark's
+/// `named_struct(col1, ..)` of its parts, with their struct type (Spark 4.2.0 runs).
+#[test]
+fn a_multi_column_value_of_the_wrong_width_names_its_parts() {
+    for (parts, value, value_type) in [
+        (
+            vec![s("x"), int(2012), int(1)],
+            "named_struct(col1, x, col2, 2012, col3, 1)",
+            "struct<col1:string,col2:int,col3:int>",
+        ),
+        (
+            vec![s("x"), s("y"), int(3)],
+            "named_struct(col1, x, col2, y, col3, 3)",
+            "struct<col1:string,col2:string,col3:int>",
+        ),
+    ] {
+        let r = run(pivot(
+            &["course", "year"],
+            vec![(parts, None)],
+            vec![sum_earnings()],
+        ));
+        assert_eq!(
+            summary(&r),
+            serde_json::json!([
+                "PIVOT_VALUE_DATA_TYPE_MISMATCH",
+                {
+                    "pivotType": "struct<course:string,year:int>",
+                    "value": value,
+                    "valueType": value_type,
+                },
+            ])
+        );
+    }
+}

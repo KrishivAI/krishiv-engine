@@ -366,3 +366,39 @@ fn a_cte_reference_counts_its_definition() {
     let p = bound(with(x().project(vec![ifn()])));
     assert_eq!(shape(&p), (true, false));
 }
+
+/// A `WITH` below a join counts its query's sources with its definitions in scope, and a
+/// CTE read on both sides of a self-join gives the call on either side its own file scan.
+#[test]
+fn a_nested_with_counts_its_query_and_a_self_join_of_a_cte_binds_each_side() {
+    let with = |input: LogicalPlan| {
+        LogicalPlan::new(PlanNode::WithCte {
+            input: Arc::new(input),
+            ctes: vec![crate::Cte {
+                name: "x".to_owned(),
+                plan: Arc::new(read("/a")),
+            }],
+        })
+    };
+    let x = || LogicalPlan::table(["x"]);
+    assert_eq!(
+        class(
+            read("/b")
+                .join(with(x()), JoinKind::Inner, on_id())
+                .project(vec![ifn()])
+        ),
+        Some(ErrorClass::MultiSourcesUnsupportedForExpression)
+    );
+    for call_on_left in [true, false] {
+        let called = || x().project(vec![c("id"), ifn().alias("f")]);
+        let (l, r) = if call_on_left {
+            (called(), x())
+        } else {
+            (x(), called())
+        };
+        let p = bound(with(
+            l.join(r, JoinKind::Inner, on_id()).project(vec![c("f")]),
+        ));
+        assert_eq!(shape(&p), (true, false), "{call_on_left}: {}", p.root());
+    }
+}
