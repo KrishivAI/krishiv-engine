@@ -73,8 +73,16 @@ impl Session {
                 span: v.span,
             },
             columns,
-            // Only `UTF8_BINARY`, the plain default, gets this far (`collation_defaults`).
-            collation: None,
+            collation: v.collation.as_ref().map(|c| Ident {
+                value: c
+                    .parts
+                    .iter()
+                    .map(|p| p.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+                quoted: false,
+                span: v.span,
+            }),
             query: query.clone(),
             span: v.span,
         };

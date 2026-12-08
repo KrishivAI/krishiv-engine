@@ -56,18 +56,16 @@ impl Catalog for OneTable {
             DataType::Integer
         };
         Box::pin(async move {
-            Ok(
-                ((id.namespace == ["db"] && id.name == "t") || id.name == "bare").then(|| {
-                    TableMeta {
-                        ident: id.clone(),
-                        columns: vec![TableColumn::new("x", ty, true)],
-                        version: None,
-                        kind: TableKind::Table,
-                        file_metadata: Default::default(),
-                        column_comments: Default::default(),
-                    }
-                }),
-            )
+            Ok(((id.namespace == ["db"] && id.name == "t")
+                || (id.namespace == ["default"] && id.name == "bare"))
+                .then(|| TableMeta {
+                    ident: id.clone(),
+                    columns: vec![TableColumn::new("x", ty, true)],
+                    version: None,
+                    kind: TableKind::Table,
+                    file_metadata: Default::default(),
+                    column_comments: Default::default(),
+                }))
         })
     }
 }
@@ -254,7 +252,21 @@ fn a_temporary_view_reads_a_relative_file_path_as_written() {
     assert_eq!(schema_of(&s, "SELECT * FROM table_first").unwrap(), ["y"]);
     run(&s, "DROP TABLE spark_catalog.parquet.t").unwrap();
     let gone = schema_of(&s, "SELECT * FROM table_first").unwrap_err();
+    // Spark 4.2.0: with the table gone the view's `parquet.t` is read as the path `t`.
+    assert_eq!(gone.error_class().name(), "PATH_NOT_FOUND", "{gone}");
     assert!(!gone.to_string().contains('\u{1}'), "{gone}");
+    // A table that is no path is named as the view wrote it, not under the creation's catalog.
+    run(&s, "USE spark_catalog").unwrap();
+    run(&s, "CREATE DATABASE d").unwrap();
+    run(&s, "CREATE TABLE d.u (y INT) USING parquet").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW du AS SELECT * FROM d.u").unwrap();
+    run(&s, "DROP TABLE d.u").unwrap();
+    run(&s, "USE lake").unwrap();
+    let gone = schema_of(&s, "SELECT * FROM du").unwrap_err().to_string();
+    assert!(
+        gone.contains("The table or view `d`.`u` cannot be found"),
+        "{gone}"
+    );
 }
 
 /// A declared catalog whose factory serves no procedures refuses `CALL` with Spark's class,
