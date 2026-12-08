@@ -461,6 +461,7 @@ const CASES: &[(&str, Expect)] = &[
                 ("expression", "'hello'"),
                 ("sourceType", "\"STRING\""),
                 ("targetType", "\"INT\""),
+                ("ansiConfig", "\"spark.sql.ansi.enabled\""),
             ],
         },
     ),
@@ -479,6 +480,7 @@ const CASES: &[(&str, Expect)] = &[
                 ("value", "100000"),
                 ("sourceType", "\"INT\""),
                 ("targetType", "\"SMALLINT\""),
+                ("ansiConfig", "\"spark.sql.ansi.enabled\""),
             ],
         },
     ),
@@ -1383,6 +1385,10 @@ fn set_single_assignment_through_queries() {
             ("value".to_owned(), "1.0E10D".to_owned()),
             ("sourceType".to_owned(), "\"DOUBLE\"".to_owned()),
             ("targetType".to_owned(), "\"INT\"".to_owned()),
+            (
+                "ansiConfig".to_owned(),
+                "\"spark.sql.ansi.enabled\"".to_owned(),
+            ),
         ]
     );
     let (_, found) = rows(&s, "SELECT var1, var2");

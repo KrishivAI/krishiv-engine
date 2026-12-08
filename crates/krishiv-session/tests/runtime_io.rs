@@ -4,7 +4,7 @@
 //! reads, never another session's running at the same time.
 #![cfg(test)]
 
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 use std::sync::Arc;
 

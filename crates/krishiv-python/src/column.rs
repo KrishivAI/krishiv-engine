@@ -2,9 +2,10 @@
 //! `krishiv._native.Column`: an immutable handle on a `krishiv-session`
 //! column expression. All builder semantics live in `krishiv-session`.
 
+use krishiv_plan::Literal;
 use krishiv_session::Column;
 use krishiv_session::functions::{call_function, col, count_distinct, count_star, lit, lit_null};
-use krishiv_types::DataType;
+use krishiv_types::{DataType, DayTimeField, DecimalType};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyFloat, PyInt, PyString};
@@ -205,6 +206,49 @@ pub(crate) fn literal(value: &Bound<'_, PyAny>) -> PyResult<PyColumn> {
         )));
     };
     Ok(PyColumn::wrap(column))
+}
+
+/// A literal of a type Python has no plain value for, as PySpark's `lit` makes it from
+/// `datetime.date` (`date`: days since the epoch), `datetime.datetime` (`timestamp`:
+/// microseconds since the epoch, UTC), `datetime.timedelta` (`day_time_interval`:
+/// microseconds, `INTERVAL DAY TO SECOND`), `bytes` (`binary`) and `Decimal`
+/// (`decimal`: the unscaled digits, precision and scale).
+#[pyfunction(name = "typed_literal")]
+#[pyo3(signature = (kind, value, precision = 0, scale = 0))]
+pub(crate) fn typed_literal(
+    py: Python<'_>,
+    kind: &str,
+    value: &Bound<'_, PyAny>,
+    precision: u32,
+    scale: u32,
+) -> PyResult<PyColumn> {
+    let literal = match kind {
+        "date" => Literal::Date(value.extract()?),
+        "timestamp" => Literal::Timestamp(value.extract()?),
+        "day_time_interval" => Literal::DayTimeInterval {
+            micros: value.extract()?,
+            start: DayTimeField::Day,
+            end: DayTimeField::Second,
+        },
+        "binary" => Literal::Binary(value.extract()?),
+        "decimal" => {
+            let data_type = DecimalType::try_new(precision, scale).map_err(|e| to_py(py, &e))?;
+            let digits: String = value.extract()?;
+            let unscaled = digits.parse::<i128>().map_err(|_| {
+                PyValueError::new_err(format!("not a decimal's unscaled value: {digits}"))
+            })?;
+            Literal::Decimal {
+                unscaled,
+                data_type,
+            }
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown literal kind {other}"
+            )));
+        }
+    };
+    Ok(PyColumn::wrap(lit(literal)))
 }
 
 /// A `MAP<STRING, STRING>` literal from its entries in order: the JSON

@@ -5,9 +5,9 @@
 //! snapshot.
 #![cfg(test)]
 
-mod common;
+use crate::common;
 
-mod file_url;
+use crate::file_url;
 use file_url::file_url;
 use std::fmt::Write as _;
 

@@ -388,11 +388,14 @@ impl Session {
             options,
             table_options,
             partition_by,
+            skip_duplicate_check,
             replace_under,
             overwrite_dynamic,
         } = target;
         let mode = SaveMode::parse(&mode)?;
-        unique_columns(physical.schema(), env.analysis.conf.case_sensitive)?;
+        if !skip_duplicate_check {
+            unique_columns(physical.schema(), env.analysis.conf.case_sensitive)?;
+        }
         let format = self.writable_format(&format)?;
         let user = format.options().without_session_confs(&options);
         let (parsed, _) = format.options().parse(&user, &env.config)?;
@@ -436,6 +439,47 @@ impl Session {
                 Some(krishiv_exec::physical::BucketWrite { column, sort_by })
             }
         };
+        // The format's own refusal of the columns it stores (an array in a CSV file, a bad codec),
+        // before `DirectoryWrite::begin` deletes what an overwrite replaces.
+        {
+            let layout: Vec<usize> = partitions
+                .iter()
+                .map(|(i, _)| *i)
+                .chain(bucket_write.as_ref().map(|b| b.column))
+                .collect();
+            let keep: Vec<usize> = (0..schema.fields().len())
+                .filter(|i| !layout.contains(i))
+                .collect();
+            // The executor checks the tagged schema (`instantiate`'s `column_types` step): a Variant
+            // or calendar interval is a column type the tag carries, and its refusal must come
+            // before `begin` deletes what an overwrite replaces.
+            let mut fields: Vec<Arc<arrow_schema::Field>> = schema.fields().to_vec();
+            for (column, spark_type) in &column_types {
+                if let Some(f) = fields.get_mut(*column) {
+                    *f = Arc::new(spark_type.to_arrow_field_with_storage(
+                        f.name(),
+                        f.data_type().clone(),
+                        f.is_nullable(),
+                    )?);
+                }
+            }
+            let tagged = Arc::new(arrow_schema::Schema::new_with_metadata(
+                fields,
+                schema.metadata().clone(),
+            ));
+            let stored = if keep.len() == tagged.fields().len() {
+                tagged
+            } else {
+                Arc::new(
+                    tagged
+                        .project(&keep)
+                        .map_err(|e| internal(format!("cannot drop the layout columns: {e}")))?,
+                )
+            };
+            format
+                .check_write(&stored, &parsed)
+                .map_err(|e| e.into_error(text))?;
+        }
         let dynamic = replace_under.is_some()
             || !partitions.is_empty()
                 && match overwrite_dynamic {
