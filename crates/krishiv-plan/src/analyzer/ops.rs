@@ -84,6 +84,12 @@ pub(super) fn no_qual() -> Arc<[String]> {
     Arc::from(Vec::new())
 }
 
+/// A bound `array_sort` written without its comparator.
+fn one_argument_array_sort(e: &Expr) -> bool {
+    matches!(&e.node, ExprNode::Resolved(ResolvedExpr::Function(f))
+        if f.id.name() == "array_sort" && f.args.len() == 1)
+}
+
 impl Resolver<'_> {
     /// A table, view or CTE by name: CTEs shadow tables, inner ones outer.
     pub(super) fn read(
@@ -910,9 +916,11 @@ impl Resolver<'_> {
             // lambdas read `namedlambdavariable()`, and a three-argument
             // `aggregate`/`reduce` shows the identity `finish` (see `hof`
             // and Spark's `toPrettySQL`).
-            // (`max_by(x, y, k)` is bound as a `transform` but keeps its own name.)
+            // (`max_by(x, y, k)` is bound as a `transform` but keeps its own name; a one-argument
+            // `array_sort` shows the comparator Spark writes into it, see `display`.)
             _ if !matches!(shown.node, ExprNode::Field { .. })
                 && !matches!(&shown.node, ExprNode::Function(c) if matches!(c.name.as_str(), "max_by" | "min_by"))
+                && !one_argument_array_sort(&b.expr)
                 && matches!(&b.expr.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if super::hof::Hof::of(f.id.name()).is_some()) =>
             {
                 pretty_with(

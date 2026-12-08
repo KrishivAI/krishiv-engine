@@ -343,6 +343,14 @@ and ignores the rest when the setting is off, as the embedded runtime does; with
 `ARROW_TYPE_MISMATCH`). Krishiv does not know the client's Spark version here, so the setting is honoured whatever
 the version: under a Spark 3.5 or 4.0 client, which has no such setting, setting it still turns the check on.
 
+## `arrow_udf` results that are not a `pyarrow.Array`
+
+Spark 4.2.1 hands a scalar `arrow_udf`'s result straight to `pyarrow.RecordBatch.from_arrays`, which builds an
+array from a sized sequence (a `range`, a `list` subclass); a generator has no length and fails there too.
+Krishiv builds one only from an exact `list`, `tuple`, numpy array or pandas Series (no subclass of them), so that
+no other type's own Arrow export runs in the worker; any other result is `UDF_RETURN_TYPE`. Return `list(result)` or a `pyarrow.Array` to keep both engines
+alike.
+
 ## Python UDF workers per session (server mode)
 
 In server mode each running Python relation UDF (`mapInPandas`, `applyInPandas`, a `pandas_udf` aggregate, ...)
