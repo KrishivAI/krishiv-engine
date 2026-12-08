@@ -15,6 +15,12 @@ use serde::Deserialize;
 /// Where the pages go, relative to the workspace root.
 pub const OUT_DIR: &str = "docs/reference/sql/functions";
 
+/// Functions whose Spark-documented example values depend on how Spark splits the `VALUES` list
+/// over partitions and merges partial states. Krishiv evaluates the list in one partition, so
+/// its answers can differ from the documented ones in the last digits; the page says so.
+const PARTITION_NOTE_FUNCTIONS: &[&str] = &["kurtosis", "regr_sxy", "regr_r2"];
+const PARTITION_NOTE: &str = "The examples' `VALUES` lists are evaluated in one partition. Spark splits such a list over partitions and merges the partial results, so its documented value can differ from Krishiv's in the last digits.";
+
 const DOCS_JSONL: &str =
     include_str!("../../crates/krishiv-functions/vendored/spark-function-docs.jsonl");
 
@@ -548,6 +554,11 @@ fn page(
             }
             m.push_str("```\n\n");
         }
+    }
+    if PARTITION_NOTE_FUNCTIONS.contains(&doc.name.as_str()) {
+        m.push_str("## Notes\n\n");
+        m.push_str(PARTITION_NOTE);
+        m.push_str("\n\n");
     }
     m.push_str("## Version history\n\n");
     if !doc.since.is_empty() {

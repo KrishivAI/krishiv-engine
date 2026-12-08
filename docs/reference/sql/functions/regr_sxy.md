@@ -61,6 +61,10 @@ NULL
 1.0
 ```
 
+## Notes
+
+The examples' `VALUES` lists are evaluated in one partition. Spark splits such a list over partitions and merges the partial results, so its documented value can differ from Krishiv's in the last digits.
+
 ## Version history
 
 - Added in Spark 3.4.0.
