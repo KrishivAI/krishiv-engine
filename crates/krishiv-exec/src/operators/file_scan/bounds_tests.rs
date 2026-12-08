@@ -121,6 +121,14 @@ fn partition_equals(value: i64) -> PushedFilter {
 
 /// What the cell holds after the global state of `case`'s scan was made.
 fn filled(case: Case<'_>) -> Arc<SortedBounds> {
+    let (cell, global, _) = started(case);
+    global.unwrap_or_else(|e| unreachable!("{e}"));
+    cell
+}
+
+/// The cell, whether the global state was made, and the runtime filters
+/// the scan says it applies.
+fn started(case: Case<'_>) -> (Arc<SortedBounds>, crate::error::Result<()>, Vec<FilterId>) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -213,10 +221,8 @@ fn filled(case: Case<'_>) -> Arc<SortedBounds> {
     let exec =
         TokioExecutor::new(&ExecutorConfig::default()).unwrap_or_else(|e| unreachable!("{e}"));
     let ctx = TaskContext::new(q, exec, SpillOwner::new(), OperatorId(0), "op");
-    let _global = source
-        .global_state(&ctx)
-        .unwrap_or_else(|e| unreachable!("{e}"));
-    cell
+    let global = source.global_state(&ctx).map(drop);
+    (cell, global, source.runtime_filters())
 }
 
 #[test]
@@ -380,4 +386,125 @@ fn an_unsigned_file_column_proves_nothing() {
         filled(case).refusal(),
         Some(BoundsRefusal::Key(KeyBoundsRefusal::MissingStatistics))
     );
+}
+
+/// A filter on `k` that may raise: the scan's row level is a prefix.
+fn may_raise() -> PushedFilter {
+    PushedFilter {
+        rows: krishiv_io::RowLevel::Prefix(None),
+        ..PushedFilter::typed(
+            Arc::new(FnPredicate(|b: &RecordBatch| {
+                Ok(BooleanArray::from(vec![true; b.num_rows()]))
+            })),
+            PushdownExpr::Constant(true),
+        )
+    }
+}
+
+/// A runtime filter on `p` keeping only 1, published when `publish`.
+fn partition_filter(publish: bool) -> Arc<RuntimeFilter> {
+    let filter = Arc::new(RuntimeFilter::new(
+        FilterId(1),
+        ColumnPath::new("p"),
+        DataType::Int64,
+    ));
+    if publish {
+        let mut keys = KeyFilterBuilder::new(DataType::Int64, KeyFilterOptions::default())
+            .unwrap_or_else(|| unreachable!("int64"));
+        keys.add(&Int64Array::from(vec![1]), None)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        filter.publish(FilterSnapshot::Final(Arc::new(keys.finish())));
+    }
+    filter
+}
+
+/// Interleaved files in partitions 1 and 2 under a conjunct that may raise,
+/// with `filter` on `p`, marked as Spark's DPP when `dpp`.
+fn prefix_case(filter: Arc<RuntimeFilter>, dpp: bool) -> Case<'static> {
+    let mut case = Case::new(&[&[1, 5], &[2, 6]], 2);
+    case.partitions = Some(&[1, 2]);
+    case.filters = vec![may_raise()];
+    case.dynamic = RuntimeFilters::new(vec![filter]);
+    if dpp {
+        case.dynamic.mark_spark_dpp(FilterId(1));
+    }
+    case
+}
+
+#[test]
+fn spark_dpp_prunes_partitions_under_a_conjunct_that_may_raise() {
+    // Spark prunes by DPP before listing files: the second file is never
+    // opened, so the proof covers the first file only (design
+    // 0.4-VS1-variant-shredding §4 item 2).
+    let (cell, global, applied) = started(prefix_case(partition_filter(true), true));
+    assert!(global.is_ok(), "{global:?}");
+    assert_eq!(applied, vec![FilterId(1)]);
+    assert_eq!(
+        cell.bounds().map(|b| b.ranges().to_vec()),
+        Some(vec![(1, 5)])
+    );
+}
+
+#[test]
+fn an_unmarked_partition_filter_prunes_nothing_under_a_conjunct_that_may_raise() {
+    // Not Spark's DPP: Spark opens partition 2, so its rows reach the
+    // conjunct; both files are read and their ranges overlap.
+    let (cell, global, applied) = started(prefix_case(partition_filter(true), false));
+    assert!(global.is_ok(), "{global:?}");
+    assert!(applied.is_empty());
+    assert_eq!(
+        cell.refusal(),
+        Some(BoundsRefusal::Key(KeyBoundsRefusal::Overlapping))
+    );
+}
+
+#[test]
+fn an_unmarked_filter_was_unmarked_by_the_runner() {
+    // The runner takes the mark off a filter the scan does not wait for.
+    let case = prefix_case(partition_filter(true), true);
+    case.dynamic.unmark_spark_dpp(FilterId(1));
+    assert!(!case.dynamic.is_spark_dpp(FilterId(1)));
+    let (cell, _, applied) = started(case);
+    assert!(applied.is_empty());
+    assert_eq!(
+        cell.refusal(),
+        Some(BoundsRefusal::Key(KeyBoundsRefusal::Overlapping))
+    );
+}
+
+#[test]
+fn an_unpublished_spark_dpp_filter_fails_in_debug_builds() {
+    // The scan should have waited for the build: in a debug build that is
+    // an internal error, in a release build the filter is treated as
+    // absent and counted.
+    let (cell, global, _) = started(prefix_case(partition_filter(false), true));
+    if cfg!(debug_assertions) {
+        let err = global.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(err.contains("was not published"), "{err}");
+    } else {
+        assert!(global.is_ok(), "{global:?}");
+        assert_eq!(
+            cell.refusal(),
+            Some(BoundsRefusal::Key(KeyBoundsRefusal::Overlapping))
+        );
+    }
+}
+
+#[test]
+fn a_full_row_level_prunes_by_any_partition_filter() {
+    // No conjunct may raise: an unmarked filter prunes, a pending one
+    // simply prunes nothing yet.
+    let mut case = prefix_case(partition_filter(true), false);
+    case.filters = Vec::new();
+    let (cell, global, applied) = started(case);
+    assert!(global.is_ok(), "{global:?}");
+    assert_eq!(applied, vec![FilterId(1)]);
+    assert_eq!(
+        cell.bounds().map(|b| b.ranges().to_vec()),
+        Some(vec![(1, 5)])
+    );
+    let mut case = prefix_case(partition_filter(false), true);
+    case.filters = Vec::new();
+    let (_, global, _) = started(case);
+    assert!(global.is_ok(), "{global:?}");
 }

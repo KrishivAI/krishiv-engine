@@ -526,6 +526,20 @@ impl RowLevel {
     pub const fn runtime_filters(&self) -> bool {
         matches!(self, Self::Full)
     }
+
+    /// Whether a runtime filter on a partition column may prune files and
+    /// splits before any is opened. `spark_dpp`: the filter is one Spark
+    /// plans as dynamic partition pruning, which it evaluates before files
+    /// are listed, so a conjunct above that may raise never sees the rows
+    /// of the partitions it drops. Under [`Self::Prefix`] only those may
+    /// prune; under [`Self::Full`] every one may.
+    #[must_use]
+    pub const fn partition_runtime_filters(&self, spark_dpp: bool) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Prefix(_) => spark_dpp,
+        }
+    }
 }
 
 /// The `_metadata` columns a scan returns. The constant ones are appended by

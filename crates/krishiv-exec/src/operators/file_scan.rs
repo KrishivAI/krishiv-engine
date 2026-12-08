@@ -484,6 +484,10 @@ pub struct FileScanMetrics {
     pub row_filter_rows: u64,
     /// Rows it kept.
     pub row_filter_kept: u64,
+    /// Filters marked as Spark's dynamic partition pruning that were not
+    /// published when a scan under a row-level prefix started: treated as
+    /// absent (expected 0: the scan's pipeline waits for their builds).
+    pub dpp_filters_unready: u64,
     /// What the splits' reads cost (byte ranges read, bytes, time waited,
     /// time outstanding).
     pub reads: krishiv_io::ReadStats,
@@ -515,6 +519,12 @@ impl FileScanMetrics {
                 ("row_filter_rows", self.row_filter_rows),
                 ("row_filter_kept", self.row_filter_kept),
             ]));
+        }
+        if self.dpp_filters_unready > 0 {
+            out.extend(crate::metrics::counts([(
+                "dpp_filters_unready",
+                self.dpp_filters_unready,
+            )]));
         }
         if self.pages_pruned > 0 || self.page_index_rejected > 0 {
             out.extend(crate::metrics::counts([
@@ -1091,7 +1101,7 @@ impl FileScanSource {
         splittable: &impl Fn(usize) -> bool,
         small: bool,
     ) -> Option<Vec<Vec<MorselSplit>>> {
-        if !request.row_level.runtime_filters() {
+        if !request.row_level.runtime_filters() && partition_filters.is_empty() {
             return None;
         }
         let mut conjuncts: Vec<PushdownExpr> = request.predicate.iter().cloned().collect();
@@ -1467,6 +1477,38 @@ impl FileScanSource {
             .collect()
     }
 
+    /// The partition filters the scan's row level admits
+    /// ([`RowLevel::partition_runtime_filters`](krishiv_io::RowLevel::partition_runtime_filters)).
+    /// Under a prefix a filter marked as Spark's dynamic partition pruning
+    /// but not yet published is treated as absent and counted; in debug
+    /// builds it is an internal error, so a scan that did not wait for its
+    /// build fails a test instead of passing by timing.
+    fn admitted_partition_filters(&self) -> Result<Vec<(usize, ScanFilter)>> {
+        let row_level = &self.request.row_level;
+        let mut admitted = Vec::new();
+        for (k, filter) in self.partition_filters() {
+            let id = filter.filter().id();
+            let dpp = self.runtime.is_spark_dpp(id);
+            if !row_level.partition_runtime_filters(dpp) {
+                continue;
+            }
+            if !row_level.runtime_filters() && unpublished(&filter) {
+                if cfg!(debug_assertions) {
+                    return Err(internal(format!(
+                        "dynamic partition pruning filter {id} was not published when its scan started"
+                    )));
+                }
+                self.metrics
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .dpp_filters_unready += 1;
+                continue;
+            }
+            admitted.push((k, filter));
+        }
+        Ok(admitted)
+    }
+
     /// Whether a runtime filter or a filter on a partition column rules out the file: it is never opened.
     fn drops_file(&self, partition_filters: &[(usize, ScanFilter)], file: &FileRef) -> bool {
         (!partition_filters.is_empty() || !self.static_partition.is_empty())
@@ -1752,6 +1794,14 @@ fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) ->
 /// `_metadata.file_name`: the last segment of the file's URI path, still quoted (Spark 4.2.0
 /// `FileFormat`: `filePath.toUri.getRawPath` split on `/`; a run prints `with%20space%25.parquet`
 /// for the key `with space%.parquet`).
+/// Whether `filter` is still waiting for its producer.
+fn unpublished(filter: &ScanFilter) -> bool {
+    matches!(
+        filter.filter().published().snapshot,
+        krishiv_io::FilterSnapshot::Pending
+    )
+}
+
 fn spark_file_name(file: &FileRef) -> String {
     uri_path(file.path.filename().unwrap_or(""))
 }
@@ -1767,15 +1817,16 @@ impl Source for FileScanSource {
 
     fn global_state(&self, ctx: &TaskContext) -> Result<GlobalState> {
         let mut request = self.request.clone();
-        let mut partition_filters = Vec::new();
-        // With a filter conjunct that may raise, no runtime filter: Spark
-        // evaluates its runtime filter as the filter's last conjunct, so it
-        // skips no split, row group or row that conjunct still has to see.
+        // With a filter conjunct that may raise, no runtime filter on rows or
+        // row groups: Spark evaluates its runtime filter as the filter's
+        // last conjunct, so it skips no row group or row that conjunct still
+        // has to see. Its dynamic partition pruning runs before files are
+        // listed, so those filters still drop files.
         if request.row_level.runtime_filters() {
             let table = &self.request.table_schema;
             request.dynamic = self.runtime.scan_filters(table);
-            partition_filters = self.partition_filters();
         }
+        let partition_filters = self.admitted_partition_filters()?;
         let morsels = self.morsels(ctx, &request, &partition_filters);
         if let Some(target) = &self.sorted_bounds {
             target
@@ -1869,7 +1920,12 @@ impl Source for FileScanSource {
 
     fn runtime_filters(&self) -> Vec<krishiv_io::FilterId> {
         if !self.request.row_level.runtime_filters() {
-            return Vec::new();
+            return self
+                .partition_filters()
+                .iter()
+                .map(|(_, f)| f.filter().id())
+                .filter(|id| self.runtime.is_spark_dpp(*id))
+                .collect();
         }
         self.runtime.filters().iter().map(|f| f.id()).collect()
     }
