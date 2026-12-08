@@ -1828,39 +1828,29 @@ fn scope_signatures(
         return sigs;
     }
     // Explicit post-order: a node is signed once all its children (and subquery plans) are.
+    // Which expressions hold a subquery is found once per pass (`holds_subquery`), so a shared
+    // expression DAG without one is walked once, not once per relation holding it (issue 302(d)).
+    let mut subs: HashMap<usize, bool> = HashMap::new();
+    let mut kids_memo: HashMap<usize, Vec<Arc<LogicalPlan>>> = HashMap::new();
     let mut stack: Vec<(Arc<LogicalPlan>, bool)> = vec![(Arc::clone(root), false)];
-    let kids_of = |p: &Arc<LogicalPlan>| {
-        let mut kids: Vec<Arc<LogicalPlan>> = Vec::new();
-        p.for_each_child(&mut |c| kids.push(Arc::clone(c)));
-        let mut exprs: Vec<Arc<crate::Expr>> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        p.for_each_expr(&mut |e| exprs.push(Arc::clone(e)));
-        while let Some(e) = exprs.pop() {
-            if !seen.insert(addr(&*e)) {
-                continue;
-            }
-            if let crate::ExprNode::Subquery { plan, .. } = &e.node {
-                kids.push(Arc::clone(plan));
-            }
-            e.for_each_child(&mut |c| exprs.push(Arc::clone(c)));
-        }
-        kids
-    };
     while let Some((p, expanded)) = stack.pop() {
         let a = addr(&*p);
         if sigs.contains_key(&a) {
             continue;
         }
-        let kids = kids_of(&p);
         if !expanded {
+            let kids = relation_kids(&p, &mut subs);
             stack.push((Arc::clone(&p), true));
             stack.extend(
-                kids.into_iter()
-                    .filter(|k| !sigs.contains_key(&addr(&**k)))
-                    .map(|k| (k, false)),
+                kids.iter()
+                    .filter(|k| !sigs.contains_key(&addr(&***k)))
+                    .map(|k| (Arc::clone(k), false)),
             );
+            kids_memo.insert(a, kids);
             continue;
         }
+        // Recorded when the node was expanded, which comes first.
+        let kids = kids_memo.remove(&a).unwrap_or_default();
         let own = scopes.get(&a).copied();
         let child_sigs: Vec<u64> = kids
             .iter()
@@ -1878,3 +1868,64 @@ fn scope_signatures(
     }
     sigs
 }
+
+/// A subquery expression (by address) and its plan.
+/// The relations `scope_signatures` signs below `p`: its children, then the plans of the distinct
+/// subquery expressions in its expressions, in preorder. `subs` says which expressions hold one, so
+/// only those branches are walked, and it keeps one flag per expression whatever lies below it.
+fn relation_kids(p: &Arc<LogicalPlan>, subs: &mut HashMap<usize, bool>) -> Vec<Arc<LogicalPlan>> {
+    let mut kids: Vec<Arc<LogicalPlan>> = Vec::new();
+    p.for_each_child(&mut |c| kids.push(Arc::clone(c)));
+    let mut seen = std::collections::HashSet::new();
+    p.for_each_expr(&mut |e| {
+        if !holds_subquery(e, subs) {
+            return;
+        }
+        let mut stack: Vec<Arc<crate::Expr>> = vec![Arc::clone(e)];
+        while let Some(x) = stack.pop() {
+            if !seen.insert(addr(&*x)) {
+                continue;
+            }
+            if let crate::ExprNode::Subquery { plan, .. } = &x.node {
+                kids.push(Arc::clone(plan));
+            }
+            let first = stack.len();
+            x.for_each_child(&mut |c| {
+                if subs.get(&addr(&**c)) == Some(&true) {
+                    stack.push(Arc::clone(c));
+                }
+            });
+            stack[first..].reverse();
+        }
+    });
+    kids
+}
+
+/// Whether `e` is or holds a subquery expression, memoized by expression address for the pass: an
+/// explicit post-order, so a deep expression never recurses.
+fn holds_subquery(e: &Arc<crate::Expr>, subs: &mut HashMap<usize, bool>) -> bool {
+    let mut stack: Vec<(Arc<crate::Expr>, bool)> = vec![(Arc::clone(e), false)];
+    while let Some((x, expanded)) = stack.pop() {
+        let a = addr(&*x);
+        if subs.contains_key(&a) {
+            continue;
+        }
+        if !expanded {
+            stack.push((Arc::clone(&x), true));
+            x.for_each_child(&mut |c| {
+                if !subs.contains_key(&addr(&**c)) {
+                    stack.push((Arc::clone(c), false));
+                }
+            });
+            continue;
+        }
+        let mut holds = matches!(x.node, crate::ExprNode::Subquery { .. });
+        x.for_each_child(&mut |c| holds |= subs.get(&addr(&**c)) == Some(&true));
+        subs.insert(a, holds);
+    }
+    subs.get(&addr(&**e)) == Some(&true)
+}
+
+#[cfg(test)]
+#[path = "resolve_scope_tests.rs"]
+mod scope_signature_tests;
