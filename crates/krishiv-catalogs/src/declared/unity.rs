@@ -22,7 +22,7 @@ use krishiv_session::catalog_registry::{
 };
 use krishiv_store::{PolicyConnector, Redirects};
 
-use super::table::RestCatalog;
+use super::table::{RestCatalog, is_metadata_table};
 use super::unity_scan::UnityScan;
 use super::unity_vended::UnityRefetch;
 use super::vended::{Instance, VendedCache, VendedOp, VendedRead};
@@ -181,6 +181,40 @@ impl UnityDeclared {
 }
 
 impl UnityDeclared {
+    /// `schema.table.<metadata name>`: handed to the Iceberg catalog when UC says `schema.table` is an Iceberg table,
+    /// else no such table.
+    async fn iceberg_metadata_table(
+        &self,
+        caller: &CatalogCaller,
+        schema: &str,
+        table: &str,
+        id: &TableIdent,
+        form: NameForm,
+    ) -> Result<Option<LoadedDeclared>, KrishivError> {
+        let schema = folded(schema, form.case_sensitive);
+        let table = folded(table, form.case_sensitive);
+        let relation = format!(
+            "{}.{}.{}",
+            quoted(&self.name),
+            quoted(&schema),
+            quoted(&table)
+        );
+        let who = rest_caller(caller);
+        let (asked, name) = (schema.clone(), table.clone());
+        let routed = self
+            .blocking(relation, move |c| c.route_as(&who, &asked, &name))
+            .await?;
+        if !matches!(routed, Some(UnityRouted::Iceberg)) {
+            return Ok(None);
+        }
+        let id = TableIdent {
+            catalog: id.catalog.clone(),
+            namespace: vec![schema, table],
+            name: id.name.clone(),
+        };
+        self.iceberg.load_declared(caller, &id, None, form).await
+    }
+
     /// `call` on the blocking pool.
     async fn blocking<T: Send + 'static>(
         &self,
@@ -274,13 +308,21 @@ impl CallerCatalog for UnityDeclared {
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
-            // No temporary relation lives here, and a UC table has exactly one schema.
-            let [schema] = id.namespace.as_slice() else {
-                return Ok(None);
-            };
+            // No temporary relation lives here.
             if form.temporary_only {
                 return Ok(None);
             }
+            // A UC table has exactly one schema; the one longer name that means anything is an Iceberg table's
+            // metadata table (`cat.s.t.files`), which the Iceberg catalog refuses by name.
+            let schema = match id.namespace.as_slice() {
+                [schema] => schema,
+                [schema, table] if is_metadata_table(&id.name) => {
+                    return self
+                        .iceberg_metadata_table(caller, schema, table, id, form)
+                        .await;
+                }
+                _ => return Ok(None),
+            };
             let schema = folded(schema, form.case_sensitive);
             let table = folded(&id.name, form.case_sensitive);
             let relation = format!(

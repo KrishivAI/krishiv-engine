@@ -83,6 +83,11 @@ const METADATA_TABLES: [&str; 16] = [
     "position_deletes",
 ];
 
+/// Whether `name` is an Iceberg metadata table name, in any letter case.
+pub(super) fn is_metadata_table(name: &str) -> bool {
+    METADATA_TABLES.iter().any(|m| m.eq_ignore_ascii_case(name))
+}
+
 /// How long a `loadTable` answer is kept (design P3-T067 §3.5, LH §2.3 `ttl(30s)`).
 pub(crate) const METADATA_TTL: Duration = Duration::from_secs(30);
 
@@ -190,9 +195,7 @@ impl RestCatalog {
             return Ok(());
         };
         if parent.is_empty()
-            || !METADATA_TABLES
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(&id.name))
+            || !is_metadata_table(&id.name)
             || self.loaded(caller, parent, table).await?.is_none()
         {
             return Ok(());

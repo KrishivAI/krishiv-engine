@@ -207,6 +207,27 @@ fn a_table_the_iceberg_endpoint_does_not_serve_is_not_found() {
 }
 
 #[test]
+fn a_metadata_table_of_an_iceberg_table_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = server("EXTERNAL", Some(body(&table)));
+    let catalog = built(&server, &[PREFIXES]);
+    let caller = CatalogCaller::server("lake");
+    let load =
+        |ns: &[&str], name| block_on(catalog.load_table(&caller, &ident(ns, name), None, FORM));
+    let e = load(&["db", "t"], "Files").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogTableUnsupported,
+        "{e}"
+    );
+    assert!(e.to_string().contains("metadata table"), "{e}");
+    // Any other longer name, and a metadata name under no table, are no table at all.
+    assert!(load(&["db", "t"], "other").unwrap().is_none());
+    assert!(load(&["db", "absent"], "files").unwrap().is_none());
+}
+
+#[test]
 fn an_iceberg_view_is_refused_before_the_iceberg_endpoint() {
     let server = server("VIEW", None);
     let catalog = built(&server, &[PREFIXES]);
