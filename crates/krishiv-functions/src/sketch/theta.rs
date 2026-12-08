@@ -201,7 +201,8 @@ pub fn update_ints(sketch: &mut ThetaSketch, values: &[i32]) {
     update_int_words(sketch, values.len(), values.iter().copied());
 }
 
-/// `ARRAY<INT>` input from an iterator of `len` elements: the words are hashed as they come, with no buffer.
+/// `ARRAY<INT>` input from an iterator of `len` elements: the words are hashed as they come, with no buffer. `len`
+/// only tells an empty array, which is ignored; every element the iterator yields is hashed.
 pub fn update_int_words(sketch: &mut ThetaSketch, len: usize, values: impl Iterator<Item = i32>) {
     if len > 0 {
         sketch.update(LeWords::new(values));

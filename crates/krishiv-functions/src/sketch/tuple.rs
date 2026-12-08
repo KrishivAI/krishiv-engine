@@ -336,7 +336,8 @@ pub fn update_bytes<V: Value>(s: &mut TupleSketch<Policy<V>>, key: &[u8], value:
     }
 }
 
-/// `ARRAY<INT>` keys: little-endian 4-byte words, hashed as they come; an empty array is ignored.
+/// `ARRAY<INT>` keys: little-endian 4-byte words, hashed as they come; an empty array is ignored (`len` is only
+/// read for that).
 pub fn update_int_words<V: Value>(
     s: &mut TupleSketch<Policy<V>>,
     len: usize,
@@ -348,7 +349,8 @@ pub fn update_int_words<V: Value>(
     }
 }
 
-/// `ARRAY<BIGINT>` keys: little-endian 8-byte words, hashed as they come; an empty array is ignored.
+/// `ARRAY<BIGINT>` keys: little-endian 8-byte words, hashed as they come; an empty array is ignored (`len` is only
+/// read for that).
 pub fn update_long_words<V: Value>(
     s: &mut TupleSketch<Policy<V>>,
     len: usize,

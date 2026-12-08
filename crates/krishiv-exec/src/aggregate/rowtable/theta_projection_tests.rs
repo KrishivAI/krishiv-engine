@@ -138,48 +138,59 @@ fn a_sketch_is_charged_to_the_partition_that_reads_it() {
 }
 
 /// A raw `ARRAY<BIGINT>` value is hashed word by word, with no buffer: a million-element array projects what a
-/// four-element one does.
+/// four-element one does. Theta and Tuple keys alike.
 #[test]
 fn a_large_array_projects_no_buffer() {
-    use arrow_array::ListArray;
+    use crate::aggregate::TupleMode;
     use arrow_array::types::Int64Type;
+    use arrow_array::{Float64Array, ListArray};
     let item = Arc::new(Field::new("item", DataType::Int64, true));
     let input = Arc::new(Schema::new(vec![
         Field::new("g", DataType::Int64, true),
         Field::new("a", DataType::List(Arc::clone(&item)), true),
+        Field::new("s", DataType::Float64, true),
     ]));
-    let spec = AggregateSpec {
-        input: Arc::clone(&input),
-        group_by: vec![0],
-        aggregates: vec![AggregateExpr::new(
-            AggregateFunction::ThetaSketchAgg { lg_nom: 12 },
-            1,
-            DataType::Binary,
-            "t",
-        )],
-        output: AggregateOutput::Final,
-        ansi: true,
-        spill: None,
-        require_unit_weights: false,
-        moments: Default::default(),
-        udafs: None,
+    let tuple = AggregateFunction::TupleSketchAgg {
+        integer: false,
+        lg_nom: 12,
+        mode: TupleMode::Sum,
     };
-    let core = Arc::new(AggCore::new(spec).unwrap());
-    let seed = HashSeed::new(Some(3));
-    let t = RowTable::new(&core, &seed, Mode::Grow, true, 0).unwrap();
-    let growth = |arrays: Vec<Vec<Option<i64>>>| {
-        let n = arrays.len();
-        let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(
-            arrays.into_iter().map(Some),
-        ));
-        let g: ArrayRef = Arc::new(Int64Array::from((0..n as i64).collect::<Vec<_>>()));
-        let b = Batch::new(RecordBatch::try_new(Arc::clone(&input), vec![g, list]).unwrap());
-        let p = t.prepare(&b, false).unwrap();
-        t.projected(&p) + t.transient(&p) - t.memory_size()
-    };
-    let small = growth(vec![vec![Some(1); 4]; 2]);
-    let big = growth(vec![vec![Some(1); 4], vec![Some(1); 1_000_000]]);
-    assert_eq!(big, small);
+    for (function, args) in [
+        (AggregateFunction::ThetaSketchAgg { lg_nom: 12 }, vec![1]),
+        (tuple, vec![1, 2]),
+    ] {
+        let mut aggregate = AggregateExpr::new(function, 1, DataType::List(Arc::clone(&item)), "t");
+        aggregate.args = args;
+        let spec = AggregateSpec {
+            input: Arc::clone(&input),
+            group_by: vec![0],
+            aggregates: vec![aggregate],
+            output: AggregateOutput::Final,
+            ansi: true,
+            spill: None,
+            require_unit_weights: false,
+            moments: Default::default(),
+            udafs: None,
+        };
+        let core = Arc::new(AggCore::new(spec).unwrap());
+        let seed = HashSeed::new(Some(3));
+        let t = RowTable::new(&core, &seed, Mode::Grow, true, 0).unwrap();
+        let growth = |arrays: Vec<Vec<Option<i64>>>| {
+            let n = arrays.len();
+            let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(
+                arrays.into_iter().map(Some),
+            ));
+            let g: ArrayRef = Arc::new(Int64Array::from((0..n as i64).collect::<Vec<_>>()));
+            let summary: ArrayRef = Arc::new(Float64Array::from(vec![1.0; n]));
+            let columns = vec![g, list, summary];
+            let b = Batch::new(RecordBatch::try_new(Arc::clone(&input), columns).unwrap());
+            let p = t.prepare(&b, false).unwrap();
+            t.projected(&p) + t.transient(&p) - t.memory_size()
+        };
+        let small = growth(vec![vec![Some(1); 4]; 2]);
+        let big = growth(vec![vec![Some(1); 4], vec![Some(1); 1_000_000]]);
+        assert_eq!(big, small);
+    }
 }
 
 /// The KLL merge and Tuple union charge the sketch column they read, from raw rows and from partial states, through
