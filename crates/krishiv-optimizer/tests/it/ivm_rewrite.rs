@@ -111,13 +111,33 @@ const KEYS: &[KeyCase] = &[
     ),
     ("SELECT a + 1, count(*) FROM t GROUP BY a", &[], None),
     ("SELECT sum(c) FROM t GROUP BY a", &[], None),
+    // F9: the key is mapped through the project to root positions.
+    (
+        "SELECT sum(c) / count(*) AS r, a AS id FROM t GROUP BY a",
+        &[&[1]],
+        Some(&[1]),
+    ),
+    // F7: under ROLLUP the subtotal row and a real `a = NULL` group share `a`, so the grouping id is part of the
+    // key: projected as `grouping_id()` it is a key; dropped, there is none.
+    ("SELECT a, sum(c) FROM t GROUP BY ROLLUP (a)", &[], None),
+    (
+        "SELECT a, grouping_id() AS g, sum(c) FROM t GROUP BY ROLLUP (a)",
+        &[&[0, 1]],
+        Some(&[0, 1]),
+    ),
+    (
+        "SELECT a, b, grouping_id() AS g, count(*) FROM t GROUP BY CUBE (a, b)",
+        &[&[0, 1, 2]],
+        Some(&[0, 1, 2]),
+    ),
     // A filter above (HAVING) keeps the key.
     (
         "SELECT a, sum(c) AS s FROM t GROUP BY a HAVING sum(c) > 1",
         &[&[0]],
         Some(&[0]),
     ),
-    // Scans (no identifier fields before M3), UNION ALL, generators: none.
+    // F8: a scan proves no key in 0.4 (Iceberg identifier fields and Delta's PK are not enforced); UNION ALL,
+    // generators: none.
     ("SELECT a, c FROM t", &[], None),
     (
         "SELECT a, count(*) FROM t GROUP BY a UNION ALL SELECT a, count(*) FROM u GROUP BY a",

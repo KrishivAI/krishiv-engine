@@ -102,6 +102,33 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT a, sum(c) AS s FROM t GROUP BY a HAVING sum(c) > 1",
         INCREMENTAL,
     ),
+    // Distinct calls (design §2 r5 F10): one distinct argument set without FILTER is one
+    // aggregate; several sets or a FILTERed distinct call are the analyzer's Expand rewrite.
+    (
+        "SELECT a, count(DISTINCT c), sum(c) FROM t GROUP BY a",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a, count(DISTINCT c), sum(DISTINCT c) FROM t GROUP BY a",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT count(DISTINCT a), count(DISTINCT c) FROM t",
+        "full: non_incremental_operator(multi_distinct_aggregate)",
+    ),
+    (
+        "SELECT a, count(DISTINCT c), count(DISTINCT b) FROM t GROUP BY a",
+        "full: non_incremental_operator(multi_distinct_aggregate)",
+    ),
+    (
+        "SELECT a, count(DISTINCT c) FILTER (WHERE c > 0), sum(c) FROM t GROUP BY a",
+        "full: non_incremental_operator(multi_distinct_aggregate)",
+    ),
+    // An aggregate over a ROLLUP with an unfiltered call stays incremental.
+    (
+        "SELECT sum(s) FROM (SELECT a, sum(c) AS s FROM t GROUP BY ROLLUP (a))",
+        INCREMENTAL,
+    ),
     // Recompute-touched-groups annotations.
     (
         "SELECT i, sum(d) FROM n GROUP BY i",

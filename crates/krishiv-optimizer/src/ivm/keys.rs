@@ -17,12 +17,15 @@ type Key = BTreeSet<AttrId>;
 
 /// The keys of `root`'s output the plan proves unique, as output column positions: minimal sets only (no entry is a
 /// superset of another), each sorted, the list sorted. Rules per node (design §2.1): an aggregate is unique on its
-/// `GROUP BY` columns when it outputs every one of them (a global aggregate on `[]`); a filter, sort, limit or alias
+/// `GROUP BY` columns when it outputs every one of them (a global aggregate on `[]`); above an `Expand` (ROLLUP, CUBE,
+/// grouping sets) the analyzer groups by the grouping id too, so the key holds it and a projection that drops it
+/// leaves no key (r5 F7: the subtotal row and a real `NULL` group share the visible columns); a filter, sort, limit or alias
 /// keeps its input's keys; a projection keeps an input key whose columns it outputs as bare columns (a renamed column
 /// counts, an expression over one does not); an inner equi-join keeps one side's keys when the other side's join
 /// columns hold a key of that side, plus the union of one key of each side; a left semi, anti or existence join keeps
-/// the left side's keys; anything else (scans until M3 reads Iceberg identifier fields, `UNION ALL`, generators,
-/// Expand, outer joins) proves none. A declared `PRIMARY KEY` is not an input (M5's check compares the two).
+/// the left side's keys; anything else proves none: a scan (r5 F8: neither Iceberg identifier fields nor Delta's
+/// informational key is enforced by writers; a trusted-key opt-in would be an ADR item), `UNION ALL`, generators,
+/// Expand, outer joins. A declared `PRIMARY KEY` is not an input (M5's check compares the two).
 #[must_use]
 pub fn unique_keys(root: &LogicalPlan) -> Vec<Vec<usize>> {
     let keys = keys_of(root);
@@ -34,8 +37,10 @@ pub fn unique_keys(root: &LogicalPlan) -> Vec<Vec<usize>> {
 
 /// M3's sink key (M3 §2.1) without a declared key: the `GROUP BY` columns of the top aggregate (a global aggregate:
 /// `Some(vec![])`) when the nodes above it keep them as bare columns, else `None` (a bag MV). `SELECT DISTINCT` is an
-/// aggregate grouping every column (the analyzer's rewrite), so it yields all its columns. The answer is always an
-/// entry of [`unique_keys`] or a superset of one.
+/// aggregate grouping every column (the analyzer's rewrite), so it yields all its columns. The key is mapped to root
+/// positions by the same remap as [`unique_keys`] (r5 F9: `SELECT k AS id, sum(x) / count(*)` gives `id`'s
+/// position, `SELECT sum(x) .. GROUP BY k` gives `None`), and it always contains an entry of [`unique_keys`] (it
+/// need not be one: a smaller key may exist).
 #[must_use]
 pub fn output_key(root: &LogicalPlan) -> Option<Vec<usize>> {
     let mut chain: Vec<&LogicalPlan> = Vec::new();

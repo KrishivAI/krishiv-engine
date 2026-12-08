@@ -136,6 +136,12 @@ impl<'a> Walk<'a> {
                     }
                 }
             }
+            PlanNode::Aggregate {
+                input, aggregates, ..
+            } if is_distinct_rewrite(input, aggregates) => {
+                self.operator(NonIncrementalOp::MultiDistinctAggregate);
+                pass_through(input, Vec::new());
+            }
             PlanNode::Aggregate { aggregates, .. }
             | PlanNode::PartialAggregate { aggregates, .. } => {
                 self.aggregate(id, aggregates);
@@ -267,6 +273,36 @@ pub(crate) fn aggregate_causes(aggregates: &[Arc<Expr>]) -> Option<Vec<Recompute
     }
     causes.sort_by_key(|c| c.as_str());
     linear.then_some(causes)
+}
+
+/// Whether an aggregate is the outer half of the analyzer's `RewriteDistinctAggregates` form
+/// (`krishiv-plan` `analyzer/ops/distinct.rs`: several distinct argument sets, or a `DISTINCT` call
+/// with `FILTER`): it reads an aggregate over an `Expand`, and every call it makes picks its rows
+/// by the expansion's group id with a `FILTER`. One distinct set without `FILTER` is not rewritten
+/// and stays one incremental aggregate (design §2, r5 F10). A user query of the same shape (an
+/// aggregate with only filtered calls over a `ROLLUP`) also matches; it then recomputes fully,
+/// which is never wrong.
+fn is_distinct_rewrite(input: &LogicalPlan, aggregates: &[Arc<Expr>]) -> bool {
+    let PlanNode::Aggregate { input: inner, .. } = &input.node else {
+        return false;
+    };
+    if !matches!(inner.node, PlanNode::Expand { .. }) {
+        return false;
+    }
+    let mut calls = 0_usize;
+    let mut filtered = 0_usize;
+    let mut stack: Vec<&Expr> = aggregates.iter().map(AsRef::as_ref).collect();
+    while let Some(x) = stack.pop() {
+        if let ExprNode::Resolved(ResolvedExpr::Function(f)) = &x.node
+            && f.kind == FunctionKind::Aggregate
+        {
+            calls += 1;
+            filtered += usize::from(f.filter.is_some());
+            continue;
+        }
+        x.for_each_child(&mut |c| stack.push(c));
+    }
+    calls > 0 && filtered == calls
 }
 
 /// The reason a node that is neither a filter, a join nor an aggregate does not refresh
