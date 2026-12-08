@@ -3,8 +3,9 @@
 //! layers:
 //! 1. the statement must parse as exactly one statement of class `Read` ([`check_read`]: sync and
 //!    session-free, before the call queues);
-//! 2. its analysis, in the call's session, must be a complete read ([`check_analysis`]): class `READ`,
-//!    not `partial`, and needing no privilege outside [`READ_ONLY_PRIVILEGES`]. It also refuses an
+//! 2. its analysis, in the call's session, must be a complete read ([`check_analysis`], krishiv-session's
+//!    `Analysis::check_read_only`): class `READ`,
+//!    not `partial`, and needing no privilege outside [`READ_ONLY_PRIVILEGES`](krishiv_session::READ_ONLY_PRIVILEGES). It also refuses an
 //!    analysis that reports user code ran (`USER_CODE_RAN_AT_ANALYSIS`, a Python UDTF's `analyze`), but
 //!    only after that analysis: the check is post hoc. Today no user code can run there only because
 //!    nothing sets that warning yet (PR-48b) and an MCP session has no Python UDF runtime and no way
@@ -24,8 +25,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use krishiv_common::error::{KrishivError, KrishivMcpStatementNotAllowed};
 use krishiv_session::{
-    AccessDecision, AccessPolicy, Analysis, AnalysisWarning, BoxFuture, PolicyVersion, Principal,
-    Privilege, READ_ONLY_PRIVILEGES, ReadOnlyPolicy, Securable, Session, StatementClass,
+    AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, ReadOnlyPolicy,
+    Securable, Session, StatementClass,
 };
 use krishiv_sql::ParserOptions;
 
@@ -53,51 +54,7 @@ pub fn check_read(sql: &str) -> Result<(), KrishivError> {
 /// The analysis error (a denied read is `KRISHIV_INSUFFICIENT_PERMISSIONS`, as on a run), or
 /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming why.
 pub async fn check_analysis(session: &Session, sql: &str) -> Result<(), KrishivError> {
-    allows(&session.analyze(sql).await?)
-}
-
-/// Whether `analysis` is a complete read (see [`check_analysis`]).
-fn allows(analysis: &Analysis) -> Result<(), KrishivError> {
-    allows_parts(
-        analysis.info.class,
-        analysis.partial,
-        analysis.info.securables.iter().map(|u| u.privilege),
-        analysis
-            .warnings
-            .contains(&AnalysisWarning::UserCodeRanAtAnalysis),
-    )
-}
-
-/// [`allows`] over the parts of an analysis: its class, whether it is partial, the privileges it
-/// needs, and whether user code ran at analysis.
-fn allows_parts(
-    class: StatementClass,
-    partial: bool,
-    privileges: impl IntoIterator<Item = Privilege>,
-    user_code_ran: bool,
-) -> Result<(), KrishivError> {
-    let refused = |why: &str| -> Result<(), KrishivError> {
-        Err(KrishivMcpStatementNotAllowed {
-            statement_class: why.to_owned(),
-        }
-        .into())
-    };
-    if class != StatementClass::Read {
-        return refused(class.name());
-    }
-    if partial {
-        return refused("READ, but its reads cannot be listed");
-    }
-    if let Some(p) = privileges
-        .into_iter()
-        .find(|p| !READ_ONLY_PRIVILEGES.contains(p))
-    {
-        return refused(&format!("READ, but it needs {p}"));
-    }
-    if user_code_ran {
-        return refused("READ, but it runs user code at analysis");
-    }
-    Ok(())
+    session.analyze(sql).await?.check_read_only()
 }
 
 /// `inner` while a session is being set up (its `--data` views are
@@ -136,7 +93,7 @@ impl SetupLock {
         }
     }
 
-    /// From now on only [`READ_ONLY_PRIVILEGES`] are allowed.
+    /// From now on only [`READ_ONLY_PRIVILEGES`](krishiv_session::READ_ONLY_PRIVILEGES) are allowed.
     pub fn lock(&self) {
         self.locked.store(true, Ordering::Release);
     }
@@ -198,9 +155,7 @@ pub fn is_root() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use krishiv_session::{Privilege, StatementClass};
-
-    use super::allows_parts;
+    use krishiv_session::Privilege;
 
     /// The gate parses with the default profile's grammar (Spark 4.3): a `TIME(9)` cast is a read,
     /// not a parse error (R3 review finding 12).
@@ -208,30 +163,6 @@ mod tests {
     fn the_gate_reads_the_default_profiles_grammar() {
         assert!(super::check_read("SELECT CAST(c AS TIME(9)) FROM t").is_ok());
         assert!(super::check_read("SELECT CAST(c AS TIMESTAMP_NTZ(6)) FROM t").is_ok());
-    }
-
-    /// The analyze layer refuses `Monitor` and `Usage` (others' `system.*` rows, sending code the server
-    /// runs), and anything that is not a complete read; it allows `Select` and `Browse`. A unit test: no
-    /// SQL statement asks `Monitor` or `Usage` at `authorize()` today (see the integration test
-    /// `monitor_and_usage_through_the_tool_path`).
-    #[test]
-    fn mcp_refuses_monitor_and_usage() {
-        let read = StatementClass::Read;
-        assert!(allows_parts(read, false, [Privilege::Select, Privilege::Browse], false).is_ok());
-        for p in [
-            Privilege::Monitor,
-            Privilege::Usage,
-            Privilege::Modify,
-            Privilege::Manage,
-        ] {
-            let e = allows_parts(read, false, [Privilege::Select, p], false).unwrap_err();
-            assert_eq!(e.error_class().name(), "KRISHIV_MCP_STATEMENT_NOT_ALLOWED");
-            assert!(e.to_string().contains(&p.to_string()), "{e}");
-        }
-        assert!(allows_parts(read, true, [], false).is_err());
-        assert!(allows_parts(read, false, [], true).is_err());
-        let e = allows_parts(StatementClass::Write, false, [], false).unwrap_err();
-        assert!(e.to_string().contains("WRITE"), "{e}");
     }
 
     /// G6 review n4: the lock forwards the trait's other methods, before and after `lock`.

@@ -4,7 +4,7 @@
 //! `Decimal128`, and queries that mix the two carriers give Spark's answers.
 #![cfg(test)]
 
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 use std::sync::Arc;
 

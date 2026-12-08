@@ -37,6 +37,19 @@ pub(super) fn comparison_type(a: &Arg<'_>, b: &Arg<'_>) -> Option<DataType> {
     }
 }
 
+/// The casts of `=` and `<=>` between a boolean and a number with ANSI off
+/// (Spark's `BooleanEqualityTypeCoercion`, v4.2.0): the boolean becomes the
+/// number's type. `None` for any other pair. Spark first folds a comparison
+/// with a numeric literal 0 or 1 into the boolean itself (`b = 1` is `b`,
+/// `b <=> 0` is `b IS NOT NULL AND NOT b`); the cast gives the same values.
+pub(super) fn boolean_equality(a: &Arg<'_>, b: &Arg<'_>) -> Option<Vec<Option<DataType>>> {
+    match (a.ty, b.ty) {
+        (Some(DataType::Boolean), Some(n)) if is_numeric(n) => Some(vec![Some(n.clone()), None]),
+        (Some(n), Some(DataType::Boolean)) if is_numeric(n) => Some(vec![None, Some(n.clone())]),
+        _ => None,
+    }
+}
+
 /// Whether one of two operands is a string and the other satisfies `other`,
 /// with ANSI off.
 pub(super) fn legacy_string_beside(
