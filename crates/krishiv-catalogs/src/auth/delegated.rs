@@ -161,6 +161,22 @@ const GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const JWT: &str = "urn:ietf:params:oauth:token-type:jwt";
 const ACCESS_TOKEN: &str = "urn:ietf:params:oauth:token-type:access_token";
 
+/// The form of an exchange request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ExchangeForm {
+    /// RFC 8693 as an IdP takes it: the subject as a JWT, `audience`, `scope`, an optional actor.
+    #[default]
+    Rfc8693,
+    /// Unity Catalog's own exchange (`AuthService.grantToken`, v0.7.0): `requested_token_type` must be an access
+    /// token, the subject an `id_token` or `access_token` (Krishiv's caller holds an access token), no actor and
+    /// no field outside `OAuthTokenExchangeForm` (so no `audience`).
+    #[cfg_attr(
+        not(feature = "unity"),
+        expect(dead_code, reason = "only a Unity catalog sets it")
+    )]
+    UnityControl,
+}
+
 struct Exchanged {
     token: SecretString,
     refresh_at: Instant,
@@ -218,6 +234,7 @@ pub(crate) struct Delegated {
     actor: Option<Tokens>,
     max_depth: usize,
     limits: DelegationLimits,
+    form: ExchangeForm,
     /// The deadline of one actor-token fetch, its own (not what is left of a caller's call).
     actor_timeout: Duration,
     state: Mutex<State>,
@@ -264,9 +281,16 @@ impl Delegated {
             actor,
             max_depth,
             limits,
+            form: ExchangeForm::default(),
             actor_timeout: Duration::from_secs(30),
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// The form exchange requests take.
+    #[cfg(feature = "unity")]
+    pub(crate) fn set_form(&mut self, form: ExchangeForm) {
+        self.form = form;
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -488,16 +512,24 @@ impl Delegated {
                 "an exchange without a token endpoint".to_owned(),
             ));
         };
-        let mut pairs: Vec<(&str, &str)> = vec![
-            ("grant_type", GRANT),
-            ("subject_token", subject.token.expose_secret()),
-            ("subject_token_type", JWT),
-        ];
-        if let Some(a) = actor {
-            pairs.push(("actor_token", a.expose_secret()));
-            pairs.push(("actor_token_type", ACCESS_TOKEN));
+        let mut pairs: Vec<(&str, &str)> = vec![("grant_type", GRANT)];
+        match self.form {
+            ExchangeForm::Rfc8693 => {
+                pairs.push(("subject_token", subject.token.expose_secret()));
+                pairs.push(("subject_token_type", JWT));
+                if let Some(a) = actor {
+                    pairs.push(("actor_token", a.expose_secret()));
+                    pairs.push(("actor_token_type", ACCESS_TOKEN));
+                }
+                pairs.push(("audience", &self.audience));
+            }
+            // The declaration refuses an actor for this form (`UnityConfig::validate`).
+            ExchangeForm::UnityControl => {
+                pairs.push(("requested_token_type", ACCESS_TOKEN));
+                pairs.push(("subject_token", subject.token.expose_secret()));
+                pairs.push(("subject_token_type", ACCESS_TOKEN));
+            }
         }
-        pairs.push(("audience", &self.audience));
         if let Some(s) = &self.scope {
             pairs.push(("scope", s));
         }

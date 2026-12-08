@@ -15,7 +15,9 @@ pub const DEFAULT_SCOPE: &str = "all-apis";
 
 /// The path of the OSS server's own token endpoint under `uri`, where `auth = delegated` exchanges a token when the
 /// declaration names no `tokenEndpoint`.
-pub(crate) const TOKEN_EXCHANGE_PATH: [&str; 5] = ["api", "2.1", "unity-catalog", "auth", "tokens"];
+/// Unity Catalog's token exchange, a control-plane route (`UnityCatalogServer` `CONTROL_PATH`, v0.7.0), not under
+/// `/api/2.1/unity-catalog`.
+pub(crate) const TOKEN_EXCHANGE_PATH: [&str; 5] = ["api", "1.0", "unity-control", "auth", "tokens"];
 
 /// The limits of one call, checked before or while a response is parsed. `max_response_bytes` is
 /// `krishiv.catalog.maxMetadataBytes`, `request_timeout` is `krishiv.catalog.requestTimeout`.
@@ -91,7 +93,7 @@ pub struct UnityConfig {
     pub catalog: String,
     /// How requests authenticate: none, a static token, the OAuth2 client-credentials grant (its `token_endpoint`
     /// is required: Unity Catalog has no default one; the scope defaults to [`DEFAULT_SCOPE`]) or the end user's
-    /// identity (an exchange with no `token_endpoint` goes to the server's own `/api/2.1/unity-catalog/auth/tokens`).
+    /// identity (an exchange with no `token_endpoint` goes to the server's own `/api/1.0/unity-control/auth/tokens`, in Unity Catalog's form: no actor).
     pub auth: RestAuth,
     /// Allow `http://`. Off by default: a token over plain HTTP is a token anyone on the path can read. Local test
     /// servers turn it on.
@@ -166,6 +168,18 @@ impl UnityConfig {
                 ..
             } => return Err(no_token_endpoint()),
             _ => {}
+        }
+        // Unity Catalog's exchange refuses any actor token ("Actor tokens not currently supported", v0.7.0).
+        if let RestAuth::Delegated {
+            forward: false,
+            actor: Some(_),
+            ..
+        } = &self.auth
+        {
+            return Err(invalid(
+                "actorToken",
+                "Unity Catalog's token exchange takes no actor token",
+            ));
         }
         self.limits.validate()
     }

@@ -110,6 +110,7 @@ impl UnityClient {
             config.limits.max_depth,
         )?;
         tokens.set_actor_timeout(config.limits.request_timeout);
+        tokens.set_exchange_form(crate::auth::delegated::ExchangeForm::UnityControl);
         let transport = Transport::start(
             "krishiv-unity",
             &config.connector(),

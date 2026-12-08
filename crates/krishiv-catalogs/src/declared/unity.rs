@@ -43,13 +43,8 @@ impl UnityFactory {
         deps: &CatalogDeps,
         resolve: bool,
     ) -> Result<UnityConfig, KrishivError> {
-        if decl.warehouse.is_some() {
-            return Err(invalid(
-                decl,
-                "warehouse",
-                "a unity catalog serves the Unity Catalog catalog of its own name",
-            ));
-        }
+        // `warehouse` is accepted and ignored, as Spark's `UCSingleCatalog` (v0.7.0) never reads it: the UC catalog
+        // is the declared name.
         if decl.storage == CatalogStorage::Vended {
             return Err(unsupported(format!(
                 "storage = vended for the Unity catalog `{}` (set storage = allowed-prefixes)",

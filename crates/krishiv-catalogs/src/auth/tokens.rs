@@ -251,6 +251,14 @@ impl Tokens {
         }
     }
 
+    /// Sets the form of a delegated catalog's exchange requests (no effect for other modes).
+    #[cfg(feature = "unity")]
+    pub(crate) fn set_exchange_form(&mut self, form: super::delegated::ExchangeForm) {
+        if let Self::Delegated(d) = self {
+            d.set_form(form);
+        }
+    }
+
     /// Whether the catalog sees end users (no identity of its own at the catalog).
     #[cfg_attr(
         not(feature = "iceberg-rest"),

@@ -16,7 +16,29 @@ use crate::http_test_server::{Reply, Seen, Server, serve};
 
 const EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const SCHEMAS: &str = "/api/2.1/unity-catalog/schemas";
-const UC_TOKENS: &str = "/api/2.1/unity-catalog/auth/tokens";
+const UC_TOKENS: &str = "/api/1.0/unity-control/auth/tokens";
+const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
+
+/// What Unity Catalog's `AuthService.grantToken` (v0.7.0) refuses: a requested type other than an access token, a
+/// subject type other than an id or access token, any actor, a field outside `OAuthTokenExchangeForm`.
+fn uc_refuses(f: &[(String, String)]) -> bool {
+    const KNOWN: [&str; 7] = [
+        "grant_type",
+        "scope",
+        "requested_token_type",
+        "subject_token",
+        "subject_token_type",
+        "actor_token",
+        "actor_token_type",
+    ];
+    field(f, "requested_token_type") != Some(ACCESS)
+        || !matches!(
+            field(f, "subject_token_type"),
+            Some(ACCESS | "urn:ietf:params:oauth:token-type:id_token")
+        )
+        || field(f, "actor_token_type").is_some()
+        || f.iter().any(|(k, _)| !KNOWN.contains(&k.as_str()))
+}
 
 fn path(seen: &Seen) -> &str {
     seen.target.split('?').next().unwrap_or("")
@@ -59,6 +81,9 @@ fn uc_and_idp(refuse_first: usize) -> (Server, Arc<AtomicUsize>) {
                         r#"{{"access_token": "cc{i}", "token_type": "Bearer", "expires_in": 3600}}"#
                     ),
                 ),
+                Some(EXCHANGE) if path(r) == UC_TOKENS && uc_refuses(&f) => {
+                    Reply::Json(400, r#"{"error": "invalid_request"}"#.into())
+                }
                 Some(EXCHANGE)
                     if field(&f, "subject_token").is_some_and(|s| s.starts_with("bad")) =>
                 {
@@ -300,7 +325,24 @@ fn a_delegated_exchange_without_an_endpoint_goes_to_the_servers_own() {
     assert_eq!(at, UC_TOKENS);
     assert_eq!(field(f, "grant_type"), Some(EXCHANGE));
     assert_eq!(field(f, "subject_token"), Some("alice-id"));
-    assert_eq!(field(f, "audience"), Some("uc"));
+    assert_eq!(field(f, "requested_token_type"), Some(ACCESS));
+    assert_eq!(field(f, "subject_token_type"), Some(ACCESS));
+    assert_eq!(field(f, "audience"), None);
+    assert_eq!(field(f, "actor_token"), None);
+}
+
+#[test]
+fn a_delegated_exchange_with_an_actor_is_refused_at_declaration() {
+    let mut auth = delegated(None);
+    if let RestAuth::Delegated { actor, .. } = &mut auth {
+        *actor = Some(("krishiv".into(), SecretString::new("s")));
+    }
+    let mut c = UnityConfig::new("http://127.0.0.1:1", "main").unwrap();
+    c.allow_http = true;
+    c.auth = auth;
+    let e = c.validate().unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivInvalidConfigValue);
+    assert!(e.to_string().contains("actorToken"), "{e}");
 }
 
 #[test]

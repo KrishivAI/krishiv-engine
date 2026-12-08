@@ -140,7 +140,7 @@ async fn schemas_and_tables_are_listed() {
 }
 
 #[test]
-fn vended_storage_and_a_warehouse_are_refused_at_startup() {
+fn vended_storage_is_refused_and_a_warehouse_ignored_at_startup() {
     let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
     // `vended` is the default for Unity.
     let vended = decl("http://127.0.0.1:1", &[]);
@@ -152,7 +152,7 @@ fn vended_storage_and_a_warehouse_are_refused_at_startup() {
         "http://127.0.0.1:1",
         &[PREFIXES, ("krishiv.catalog.lake.warehouse", "w")],
     );
-    assert!(UnityFactory.validate(&warehouse, &deps).is_err());
+    UnityFactory.validate(&warehouse, &deps).unwrap();
     UnityFactory
         .validate(&decl("http://127.0.0.1:1", &[PREFIXES]), &deps)
         .unwrap();
