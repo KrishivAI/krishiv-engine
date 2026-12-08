@@ -8,7 +8,7 @@
 //!   [`RefreshReason::precedence`] its order when several causes hold at once.
 //! - [`RefreshReasons`] is one refresh's list, primary first; [`RefreshReasons::encode`] is the persisted form
 //!   (ADR 0018 update item 7): every value is stored by its stable name, so a value this build does not know
-//!   decodes as [`RefreshReason::Unrecognized`] and is shown raw.
+//!   decodes as [`RefreshReason::Unknown`] and is shown raw.
 //! - [`OperatorAnnotation`] is the operator level (`recompute_touched_groups(..)`): an operator that stays
 //!   incremental, never a fallback.
 
@@ -80,6 +80,9 @@ pub enum NonIncrementalOp {
     CrossJoin,
     /// An aggregate with no incremental or recompute rule.
     NonLinearAggregate,
+    /// An aggregate with several distinct argument sets, or a `DISTINCT` call with `FILTER` (the analyzer's
+    /// `Expand` rewrite); one distinct argument set is incremental.
+    MultiDistinctAggregate,
     /// `LIMIT` with no order.
     Limit,
     /// `ORDER BY .. LIMIT` (top-N).
@@ -99,7 +102,7 @@ pub enum NonIncrementalOp {
 }
 
 impl NonIncrementalOp {
-    const NAMED: [Self; 14] = [
+    const NAMED: [Self; 15] = [
         Self::TemporalFilter,
         Self::OuterJoin,
         Self::SemiJoin,
@@ -107,6 +110,7 @@ impl NonIncrementalOp {
         Self::NonEquiJoin,
         Self::CrossJoin,
         Self::NonLinearAggregate,
+        Self::MultiDistinctAggregate,
         Self::Limit,
         Self::SortLimit,
         Self::Window,
@@ -127,6 +131,7 @@ impl NonIncrementalOp {
             Self::NonEquiJoin => "non_equi_join",
             Self::CrossJoin => "cross_join",
             Self::NonLinearAggregate => "non_linear_aggregate",
+            Self::MultiDistinctAggregate => "multi_distinct_aggregate",
             Self::Limit => "limit",
             Self::SortLimit => "sort_limit",
             Self::Window => "window",
@@ -182,8 +187,9 @@ pub enum RefreshReason {
     MvTableHistoryExpired,
     /// A changed definition deployed with decision `full_refresh` (P4-T052).
     DefinitionChanged,
-    /// A persisted value this build does not know, kept as written.
-    Unrecognized(String),
+    /// A persisted value this build does not know, kept as written and shown raw. It only comes from history,
+    /// never from `classify`.
+    Unknown(String),
 }
 
 /// The precedence order of ADR 0018 update item 3, highest first.
@@ -223,7 +229,7 @@ impl RefreshReason {
             Self::MvTableModifiedExternally => "mv_table_modified_externally",
             Self::MvTableHistoryExpired => "mv_table_history_expired",
             Self::DefinitionChanged => "definition_changed",
-            Self::Unrecognized(raw) => raw,
+            Self::Unknown(raw) => raw,
         }
     }
 
@@ -240,7 +246,7 @@ impl RefreshReason {
     }
 
     /// The reason named `name` (the inverse of [`RefreshReason::as_str`]); a name this build does not know is
-    /// [`RefreshReason::Unrecognized`].
+    /// [`RefreshReason::Unknown`].
     #[must_use]
     pub fn from_name(name: &str) -> Self {
         if let Some(op) = name
@@ -263,20 +269,20 @@ impl RefreshReason {
             "mv_table_modified_externally" => Self::MvTableModifiedExternally,
             "mv_table_history_expired" => Self::MvTableHistoryExpired,
             "definition_changed" => Self::DefinitionChanged,
-            other => Self::Unrecognized(other.to_owned()),
+            other => Self::Unknown(other.to_owned()),
         }
     }
 
     /// What `mode` does when this reason is the primary one (ADR 0018 update item 3's table).
     ///
-    /// An [`RefreshReason::Unrecognized`] value only comes from history written by a newer build; it is
+    /// A [`RefreshReason::Unknown`] value only comes from history written by a newer build; it is
     /// [`ModeAction::Full`], the one action that never refuses a refresh.
     #[must_use]
     pub fn action(&self, mode: IncrementalMode) -> ModeAction {
         use IncrementalMode::{Always, Auto, Never};
         use ModeAction::{ErrorAtCreate, ErrorAtRefresh, Full, NotApplicable};
         match (self, mode) {
-            (Self::InitialRefresh | Self::FullRequested | Self::Unrecognized(_), _)
+            (Self::InitialRefresh | Self::FullRequested | Self::Unknown(_), _)
             | (Self::IncrementalNever, Never)
             | (
                 Self::NonIncrementalOperator(_)
@@ -323,7 +329,7 @@ impl RefreshReason {
         }
     }
 
-    /// The rank in ADR 0018 update item 3's precedence: 0 is the highest. An unrecognized value ranks last.
+    /// The rank in ADR 0018 update item 3's precedence: 0 is the highest. An [`RefreshReason::Unknown`] value ranks last.
     #[must_use]
     pub fn precedence(&self) -> u8 {
         PRECEDENCE

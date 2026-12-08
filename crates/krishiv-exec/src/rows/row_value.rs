@@ -18,8 +18,10 @@
 //!
 //! Spark types whose Arrow form is a struct (variant, calendar interval, geometry, geography) are encoded as that
 //! struct. Readers accept `0x01` forever (ADR 0026, N reads N-1); a later version adds what needs it. An unknown
-//! version byte, a truncated value or trailing bytes is a [`RowValueError`], which the operator handles as missing
-//! state (ADR 0018 update 2026-12-07 item 5), never a panic. Goldens: `row_value/tests.rs`.
+//! version byte, a truncated value, trailing bytes or a set padding bit of a null bitmap is a [`RowValueError`],
+//! never a panic; the operator reports it as `KRISHIV_IVM_STATE_CORRUPT` ([`RowValueError::into_state_corrupt`],
+//! design §3 r5 F12), which fails the refresh: it is never treated as lost state. Values are logical: a caller
+//! decodes dictionary and run-end arrays to the plan's type before encoding. Goldens: `row_value/tests.rs`.
 
 use std::sync::Arc;
 
@@ -32,6 +34,7 @@ use arrow_array::{
 use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer};
 use arrow_data::ArrayData;
 use arrow_schema::{ArrowError, DataType, FieldRef, Fields};
+use krishiv_common::error::{KrishivError, KrishivIvmStateCorrupt};
 
 /// The format byte this module writes.
 pub const ROW_VALUE_V1: u8 = 0x01;
@@ -65,6 +68,27 @@ pub enum RowValueError {
     /// wrong length).
     #[error("RowValue does not match the schema: {0}")]
     Schema(#[from] ArrowError),
+}
+
+impl RowValueError {
+    /// The stored value of `state_name` in operator `operator_id`, key group `key_group`, did not decode: the
+    /// state is corrupt or was written by a newer build (`KRISHIV_IVM_STATE_CORRUPT`, SQLSTATE XX001). Never a
+    /// reason for a silent full refresh; recovery is `REFRESH .. FULL` into a new root.
+    #[must_use]
+    pub fn into_state_corrupt(
+        self,
+        operator_id: u32,
+        state_name: &str,
+        key_group: u16,
+    ) -> KrishivError {
+        KrishivIvmStateCorrupt {
+            operator_id: operator_id.to_string(),
+            state_name: state_name.to_owned(),
+            key_group: key_group.to_string(),
+            reason: self.to_string(),
+        }
+        .into()
+    }
 }
 
 /// Appends row `row` of `columns` to `out` as a `RowValue v1` (format byte included).
@@ -275,9 +299,18 @@ impl<'a> Reader<'a> {
         usize::try_from(len).map_err(|_| RowValueError::TooLong(usize::MAX))
     }
 
-    /// The validity of `count` values from a bitmap (`true` = valid).
+    /// The validity of `count` values from a bitmap (`true` = valid). The writer leaves the padding bits of the
+    /// last byte zero, so a set padding bit is corruption, not a value.
     fn bitmap(&mut self, count: usize) -> Result<Vec<bool>, RowValueError> {
         let raw = self.take(count.div_ceil(8))?;
+        if let Some(&last) = raw.last()
+            && !count.is_multiple_of(8)
+            && last >> (count % 8) != 0
+        {
+            return Err(RowValueError::Corrupt(
+                "a padding bit of a null bitmap is set",
+            ));
+        }
         Ok((0..count)
             .map(|i| raw[i / 8] & (1 << (i % 8)) == 0)
             .collect())

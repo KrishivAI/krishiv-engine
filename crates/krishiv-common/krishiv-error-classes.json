@@ -332,6 +332,19 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_IVM_LATE_RETRACTION" : {
+    "message" : [
+      "An incremental refresh retracted a row that operator <operatorId> does not hold in its state <stateName>: the source removed or updated a row the materialized view never saw. Set \"krishiv.ivm.lateRetraction\" to \"full_refresh\" to recompute instead, or run REFRESH MATERIALIZED VIEW ... FULL."
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_IVM_STATE_CORRUPT" : {
+    "message" : [
+      "The incremental state <stateName> of operator <operatorId> (key group <keyGroup>) cannot be read: <reason>. It is corrupt or was written by a newer build. Run REFRESH MATERIALIZED VIEW ... FULL to rebuild the state."
+    ],
+    "sqlState" : "XX001",
+    "audience" : "operator"
+  },
   "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
     "message" : [
       "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."

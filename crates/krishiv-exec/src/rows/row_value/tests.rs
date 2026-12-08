@@ -364,3 +364,46 @@ fn fixed_size_list_counts_that_cancel_out_are_corrupt() {
         Err(RowValueError::Corrupt(_))
     ));
 }
+
+#[test]
+fn a_set_padding_bit_is_corrupt() {
+    // One int column: bitmap byte 0x00 is a valid row, 0x02 sets padding bit 1 (only bit 0 is a column).
+    let fields: Fields = vec![Field::new("i", DataType::Int32, true)].into();
+    assert!(decode_rows(&fields, &[&[0x01, 0x00, 7, 0, 0, 0]]).is_ok());
+    for padding in [0x02_u8, 0x80] {
+        assert!(
+            matches!(
+                decode_rows(&fields, &[&[0x01, padding, 7, 0, 0, 0]]),
+                Err(RowValueError::Corrupt(_))
+            ),
+            "row bitmap {padding:#04x}"
+        );
+    }
+    // A list of three NULL elements: element bitmap 0x07; 0x0f sets padding bit 3.
+    let item = Arc::new(Field::new("item", DataType::Int32, true));
+    let list: Fields = vec![Field::new("l", DataType::List(item), true)].into();
+    assert!(decode_rows(&list, &[&[0x01, 0x00, 3, 0, 0, 0, 0x07]]).is_ok());
+    assert!(matches!(
+        decode_rows(&list, &[&[0x01, 0x00, 3, 0, 0, 0, 0x0f]]),
+        Err(RowValueError::Corrupt(_))
+    ));
+    // Eight columns fill the byte: no padding to check.
+    let eight: Fields = (0..8)
+        .map(|i| Field::new(format!("c{i}"), DataType::Int32, true))
+        .collect();
+    assert!(decode_rows(&eight, &[&[0x01, 0xff]]).is_ok());
+}
+
+#[test]
+fn an_undecodable_value_is_state_corrupt() {
+    let error = RowValueError::UnknownVersion(2).into_state_corrupt(3, "out", 17);
+    assert_eq!(
+        error.error_class(),
+        krishiv_common::error::ErrorClass::KrishivIvmStateCorrupt
+    );
+    assert_eq!(error.sql_state(), Some("XX001"));
+    let text = error.to_string();
+    for part in ["out", "operator 3", "key group 17", "0x02"] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+}
