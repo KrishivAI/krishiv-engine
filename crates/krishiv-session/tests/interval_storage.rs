@@ -2,7 +2,7 @@
 //! Intervals in files, as Spark 4.2.0 stores them (design P2-T001b §3). Each
 //! expected value is from a Spark 4.2.0 local run.
 #![forbid(unsafe_code)]
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 
 use arrow_array::cast::AsArray;
