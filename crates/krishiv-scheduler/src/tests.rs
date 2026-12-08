@@ -306,6 +306,7 @@ fn scan(id: u64) -> PhysNode {
         decided: None,
         id: krishiv_exec::physical::ScanId(id),
         scan: krishiv_plan::Scan {
+            variant_requests: Vec::new(),
             source: krishiv_plan::ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),

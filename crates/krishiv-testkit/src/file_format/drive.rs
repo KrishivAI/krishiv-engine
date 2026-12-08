@@ -178,6 +178,7 @@ fn pushdowns(req: &ScanRequest) -> ScanPushdowns {
         row_id: false,
         partition_order: false,
         sorted_bounds: None,
+        variant_requests: req.variant_requests.clone(),
     }
 }
 

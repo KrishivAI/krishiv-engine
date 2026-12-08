@@ -196,6 +196,7 @@ registry! {
     (udt_type, UdtType, POST_MIGRATION_READER_VERSION, Semantic, "User-defined types (Spark `UserDefinedType`): stored as their SQL type, with the class names in the plan."),
     (union_loop, UnionLoop, POST_MIGRATION_READER_VERSION, Semantic, "The `UnionLoop` and `LoopRef` nodes (recursive common table expressions run as a loop)."),
     (variant_explode, VariantExplode, POST_MIGRATION_READER_VERSION, Semantic, "The `variant_explode` generator (and `variant_explode_outer`): the fields of a variant object or the elements of a variant array."),
+    (variant_scan_request, VariantScanRequest, POST_MIGRATION_READER_VERSION, Semantic, "Variant extractions pushed into a scan (`ScanNode.variant_requests`, design 0.4-VS1 §3): the scan returns each named variant column as the struct of its extracted fields; a reader without it would return the variant itself, a different column type."),
     (variant_type, VariantType, POST_MIGRATION_READER_VERSION, Semantic, "The `VARIANT` type (Parquet Variant v1 values, unshredded in memory)."),
     (window, Window, 4, Semantic, "The `Window` node and its functions."),
     (window_counter_diff, WindowCounterDiff, POST_MIGRATION_READER_VERSION, Semantic, "The window function `counter_diff` (Spark 4.3): the increase of a cumulative counter between rows, with an optional start time that marks resets."),
@@ -303,6 +304,8 @@ pub enum Construct<'a> {
     /// A scan's runtime filter marked as Spark's dynamic partition pruning
     /// filter (`ScanRuntimeFilter::spark_dpp`).
     SparkDppFilter,
+    /// Variant extractions pushed into a scan (`Scan::variant_requests`).
+    VariantScanRequest,
     /// A Python UDF's eval type (of a call or a relation node's UDF).
     PythonEvalType(krishiv_plan::PythonEvalType),
 }
@@ -657,6 +660,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::ProbeSelect => Some(Feature::FusedProbe),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
         Construct::SparkDppFilter => Some(Feature::SparkDppFilter),
+        Construct::VariantScanRequest => Some(Feature::VariantScanRequest),
         // The scalar kinds came with `python_udf`; every other kind is newer.
         Construct::PythonEvalType(t) => (!t.is_scalar()).then_some(Feature::PythonUdfRelations),
         Construct::Generator(kind) => match kind {
@@ -942,6 +946,9 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             visit_read_source(&scan.scan.source, f);
             if scan.runtime_filters.iter().any(|r| r.spark_dpp) {
                 f(Construct::SparkDppFilter);
+            }
+            if !scan.scan.variant_requests.is_empty() {
+                f(Construct::VariantScanRequest);
             }
         }
         PhysNode::OneRow

@@ -94,6 +94,11 @@ pub struct Scan {
     /// The table version pinned for the whole query (ADR 0037); `None` for
     /// sources without versions.
     pub version: Option<TableVersion>,
+    /// The variant extractions pushed into this read (design 0.4-VS1 §3):
+    /// each named variant column is returned as the struct of its fields
+    /// ([`krishiv_io::VariantRequest::output_type`]) instead of the variant.
+    /// Empty unless the variant-pushdown rule rewrote the scan.
+    pub variant_requests: Vec<krishiv_io::VariantRequest>,
 }
 
 /// Field-metadata key the analyzer puts on every field of the generated

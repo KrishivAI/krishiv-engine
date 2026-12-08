@@ -90,6 +90,7 @@ mod python_relation;
 mod reads;
 mod table_write;
 mod union;
+mod variant;
 pub(crate) use aggregate::{aggregate_node, aggregate_spec};
 pub(crate) use detached::{Detached, LoopRun};
 mod aggregate;
@@ -1255,6 +1256,7 @@ impl Instantiation<'_> {
                 row_col,
                 output,
             } => {
+                variant::check_late_fetch(scan)?;
                 let input = self.node(input)?;
                 // Not a scan of its own: the row id names each file, so the
                 // task's splits don't apply.
@@ -1410,6 +1412,7 @@ impl Instantiation<'_> {
             dynamic.set_settings(s.row_stage);
             self.stages.insert(s.id, dynamic.clone());
         }
+        variant::check_scan(s, factory.as_ref())?;
         let source = factory.build(ScanPushdowns {
             projection: crate::operators::named_projection(&table, &s.projection),
             filters,
@@ -1418,6 +1421,7 @@ impl Instantiation<'_> {
             partition_order: self.partition_ordered.contains(&s.id),
             metadata: crate::operators::scan_metadata(&s.scan),
             sorted_bounds: self.sorted_scans.remove(&s.id),
+            variant_requests: s.scan.variant_requests.clone(),
             ..ScanPushdowns::default()
         })?;
         Ok(Built {

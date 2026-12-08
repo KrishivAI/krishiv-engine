@@ -262,6 +262,10 @@ pub struct Capabilities {
     pub page_checksums: bool,
     /// Whether [`FileFormat::writer`] is implemented.
     pub write: bool,
+    /// Whether the decoder honours [`ScanRequest::variant_requests`]
+    /// (design 0.4-VS1 §3). The planner pushes variant extractions only
+    /// into formats that do.
+    pub variant_requests: bool,
     /// Whether a row can be read by its position, and how much is read for
     /// it. The row index is then positional: its value doesn't depend on
     /// how much of the file was read before, so a split may be cut finer.
@@ -295,6 +299,7 @@ impl Capabilities {
             page_pruning: false,
             page_checksums: false,
             write: false,
+            variant_requests: false,
             random_access: None,
             suffixes: CompressionSuffixes::default(),
         }

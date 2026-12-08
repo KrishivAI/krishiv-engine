@@ -1369,6 +1369,29 @@ message ScanNode {
   RowStageSettings row_stage = 8;
   // feature: late_fetch
   bool row_id = 9;
+  // The variant extractions pushed into the read (design 0.4-VS1 §3): each
+  // named variant column is returned as the struct of its fields.
+  // feature: variant_scan_request
+  repeated VariantScanRequest variant_requests = 10;
+}
+
+// The extractions of one variant column (`krishiv_io::VariantRequest`).
+// feature: variant_scan_request
+message VariantScanRequest {
+  ColumnPath column = 1;
+  repeated VariantScanField fields = 2;
+}
+
+// One extraction (`krishiv_io::VariantField`): `variant_get(v, path, type)`.
+// feature: variant_scan_request
+message VariantScanField {
+  // Set for Spark 4.3's `deferCastError` companion: the sibling field whose
+  // cast error this `STRING` field holds; unset for the extracted value.
+  optional string cast_error_for = 1;
+  string path = 2;
+  DataType data_type = 3;
+  bool fail_on_error = 4;
+  string time_zone = 5;
 }
 
 message ColumnPath {

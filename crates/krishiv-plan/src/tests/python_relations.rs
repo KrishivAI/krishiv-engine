@@ -32,6 +32,7 @@ fn column(id: u64) -> Arc<Expr> {
 
 fn scan(first: u64) -> Arc<LogicalPlan> {
     Arc::new(LogicalPlan::new(PlanNode::Scan(Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Table {
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),

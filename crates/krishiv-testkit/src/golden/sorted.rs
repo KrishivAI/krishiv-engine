@@ -83,6 +83,7 @@ mod tests {
             options: std::collections::BTreeMap::new(),
         };
         Plan::new(PlanNode::Scan(Scan {
+            variant_requests: Vec::new(),
             source,
             output: Vec::new(),
             version: None,

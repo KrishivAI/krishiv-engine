@@ -380,6 +380,12 @@ impl ScanPushdown for FileScan {
         self.format.capabilities(&self.format_options).selection
     }
 
+    fn supports_variant_requests(&self) -> bool {
+        self.format
+            .capabilities(&self.format_options)
+            .variant_requests
+    }
+
     fn build(&self, pushdowns: ScanPushdowns) -> Result<Arc<dyn Source>> {
         Ok(Arc::new(self.source(pushdowns)?))
     }
@@ -856,6 +862,7 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
     request.row_level = scan_row_level(&p.filters, usable.len());
     request.limit = p.limit.filter(|_| p.filters.is_empty());
     request.metadata_cols = p.metadata;
+    request.variant_requests.clone_from(&p.variant_requests);
     request.metadata_cols.row_index |= p.row_id;
     request.mapping = match &p.mapping {
         // A pushdown that names no mapping takes the session's case rule.

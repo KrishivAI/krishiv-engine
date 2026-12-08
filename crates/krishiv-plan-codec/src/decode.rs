@@ -433,7 +433,7 @@ fn layout(v: &[u64]) -> Vec<AttrId> {
     v.iter().map(|a| AttrId(*a)).collect()
 }
 
-fn required<'a, T>(field: &'a Option<T>, what: &str) -> Result<&'a T> {
+pub(crate) fn required<'a, T>(field: &'a Option<T>, what: &str) -> Result<&'a T> {
     field
         .as_ref()
         .ok_or_else(|| corrupt(format!("{what} is missing")))
@@ -810,6 +810,7 @@ impl Decoder {
                     .map(bound_column)
                     .collect::<Result<_>>()?,
                 version: table.version.map(TableVersion),
+                variant_requests: Vec::new(),
             },
             request,
         })
@@ -1038,6 +1039,11 @@ impl Decoder {
                 source: read_source(required(&s.source, "a scan source")?)?,
                 output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
                 version: s.version.map(TableVersion),
+                variant_requests: s
+                    .variant_requests
+                    .iter()
+                    .map(crate::decode_variant::variant_request)
+                    .collect::<Result<_>>()?,
             },
             projection: s
                 .projection

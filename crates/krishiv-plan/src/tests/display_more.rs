@@ -57,6 +57,7 @@ fn every_relation_prints_its_fields() {
         ),
         (
             PlanNode::Scan(Scan {
+                variant_requests: Vec::new(),
                 source: crate::ReadSource::Table {
                     name: vec!["db".to_owned(), "t".to_owned()],
                     options: BTreeMap::new(),

@@ -150,6 +150,10 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("fused_probe").features, ["fused_probe"]);
     assert_eq!(message("join_filter_bound").features, ["join_filter_bound"]);
     assert_eq!(message("spark_dpp_filter").features, ["spark_dpp_filter"]);
+    assert_eq!(
+        message("variant_scan_request").features,
+        ["variant_scan_request"]
+    );
     assert_eq!(message("session_zone_name").features, ["session_zone_name"]);
     assert_eq!(
         message("legacy_charset_switches").features,
@@ -865,6 +869,23 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         err,
         CodecError::UnsupportedFeatures {
             missing: vec!["spark_dpp_filter".to_owned()]
+        }
+    );
+    // A reader without `variant_scan_request` refuses a scan with pushed
+    // variant extractions (it would return the variant, not the struct).
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "variant_scan_request")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["variant_scan_request".to_owned()]
         }
     );
     // A reader without `shared_subplan` refuses a plan with shared plans.

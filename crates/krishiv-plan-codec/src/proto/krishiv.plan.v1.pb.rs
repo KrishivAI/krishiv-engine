@@ -1504,6 +1504,37 @@ pub struct ScanNode {
     /// feature: late_fetch
     #[prost(bool, tag = "9")]
     pub row_id: bool,
+    /// The variant extractions pushed into the read (design 0.4-VS1 §3): each
+    /// named variant column is returned as the struct of its fields.
+    /// feature: variant_scan_request
+    #[prost(message, repeated, tag = "10")]
+    pub variant_requests: ::prost::alloc::vec::Vec<VariantScanRequest>,
+}
+/// The extractions of one variant column (`krishiv_io::VariantRequest`).
+/// feature: variant_scan_request
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct VariantScanRequest {
+    #[prost(message, optional, tag = "1")]
+    pub column: ::core::option::Option<ColumnPath>,
+    #[prost(message, repeated, tag = "2")]
+    pub fields: ::prost::alloc::vec::Vec<VariantScanField>,
+}
+/// One extraction (`krishiv_io::VariantField`): `variant_get(v, path, type)`.
+/// feature: variant_scan_request
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct VariantScanField {
+    /// Set for Spark 4.3's `deferCastError` companion: the sibling field whose
+    /// cast error this `STRING` field holds; unset for the extracted value.
+    #[prost(string, optional, tag = "1")]
+    pub cast_error_for: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, tag = "2")]
+    pub path: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "3")]
+    pub data_type: ::core::option::Option<DataType>,
+    #[prost(bool, tag = "4")]
+    pub fail_on_error: bool,
+    #[prost(string, tag = "5")]
+    pub time_zone: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ColumnPath {

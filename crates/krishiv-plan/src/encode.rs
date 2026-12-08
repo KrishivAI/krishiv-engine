@@ -72,7 +72,7 @@ use crate::{
 };
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 13;
+pub const ENCODING_VERSION: u16 = 14;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a
@@ -771,6 +771,39 @@ impl<'k, 'a> Encoder<'k, 'a> {
         }
     }
 
+    /// The variant extractions pushed into a scan (design 0.4-VS1 §3):
+    /// column path, then per field its kind, path, exact type, strictness
+    /// and time zone. Kept out of line so the plan encoder's frame stays
+    /// small.
+    #[inline(never)]
+    fn variant_requests(&mut self, requests: &[krishiv_io::VariantRequest]) {
+        self.len(requests.len());
+        for r in requests {
+            self.len(r.column.0.len());
+            r.column.0.iter().for_each(|p| self.str(p));
+            self.len(r.fields.len());
+            for f in &r.fields {
+                match &f.kind {
+                    krishiv_io::VariantFieldKind::Value => self.u8(0),
+                    krishiv_io::VariantFieldKind::CastErrorFor(sibling) => {
+                        self.u8(1);
+                        self.str(sibling);
+                    }
+                    // A kind added later: its full `Debug` form, under a tag
+                    // no named kind uses, so no two kinds share bytes.
+                    other => {
+                        self.u8(u8::MAX);
+                        self.str(&format!("{other:?}"));
+                    }
+                }
+                self.str(&f.path);
+                self.lossless_type(&f.data_type);
+                self.bool(f.fail_on_error);
+                self.str(&f.time_zone);
+            }
+        }
+    }
+
     fn data_type(&mut self, t: &krishiv_types::DataType) {
         self.str(&t.simple_string());
     }
@@ -887,6 +920,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 source,
                 output,
                 version,
+                variant_requests,
             }) => {
                 self.source(source);
                 self.len(output.len());
@@ -898,6 +932,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                         self.i64(v.0);
                     }
                 }
+                self.variant_requests(variant_requests);
             }
             PlanNode::Project { exprs, .. } => {
                 self.exprs(exprs);

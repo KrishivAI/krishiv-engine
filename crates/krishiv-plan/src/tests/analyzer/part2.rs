@@ -308,6 +308,7 @@ fn stars_in_calls_and_elsewhere() {
     // An already resolved scan of files is checked against the files, which
     // needs a file resolver (see `tests::files`).
     let scan = LogicalPlan::new(PlanNode::Scan(crate::Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Files {
             format: "parquet".to_owned(),
             paths: vec![krishiv_common::secret::OptionValue::from_user("path", "/d")],
@@ -342,6 +343,7 @@ fn resolved_output_follows_the_contract() {
     };
     let scan = |ids: &[u64]| {
         Arc::new(LogicalPlan::new(PlanNode::Scan(crate::Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),

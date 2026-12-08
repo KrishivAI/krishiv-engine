@@ -767,7 +767,13 @@ impl Encoder {
             source,
             output,
             version,
+            variant_requests,
         } = table;
+        if !variant_requests.is_empty() {
+            return Err(CodecError::Unsupported(
+                "variant extractions on a written table".to_owned(),
+            ));
+        }
         let options = |o: &std::collections::BTreeMap<String, String>| {
             o.iter()
                 .map(|(k, v)| map_entry(k, v))
@@ -839,6 +845,7 @@ impl Encoder {
             source,
             output,
             version,
+            variant_requests,
         } = &node.scan;
         let filter = node
             .filter
@@ -868,6 +875,10 @@ impl Encoder {
                 .collect(),
             row_stage: Some(row_stage(&node.row_stage)),
             row_id: node.row_id,
+            variant_requests: variant_requests
+                .iter()
+                .map(|r| variant_request(r, &self.nested))
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -1693,6 +1704,38 @@ pub(crate) fn arrow_bytes(t: &arrow_schema::DataType, nested: &Cell<bool>) -> Ve
 }
 
 /// `t`; `nested` is set when it is an array, map or struct.
+/// One variant column's pushed extractions (feature `variant_scan_request`).
+fn variant_request(
+    r: &krishiv_io::VariantRequest,
+    nested: &Cell<bool>,
+) -> Result<pb::VariantScanRequest> {
+    Ok(pb::VariantScanRequest {
+        column: Some(column_path(&r.column)),
+        fields: r
+            .fields
+            .iter()
+            .map(|f| {
+                let cast_error_for = match &f.kind {
+                    krishiv_io::VariantFieldKind::Value => None,
+                    krishiv_io::VariantFieldKind::CastErrorFor(sibling) => Some(sibling.clone()),
+                    other => {
+                        return Err(CodecError::Unsupported(format!(
+                            "the variant field kind {other:?}"
+                        )));
+                    }
+                };
+                Ok(pb::VariantScanField {
+                    cast_error_for,
+                    path: f.path.clone(),
+                    data_type: Some(spark_type(&f.data_type, nested)?),
+                    fail_on_error: f.fail_on_error,
+                    time_zone: f.time_zone.clone(),
+                })
+            })
+            .collect::<Result<_>>()?,
+    })
+}
+
 fn spark_type(t: &DataType, nested: &Cell<bool>) -> Result<pb::DataType> {
     use pb::data_type::Kind;
     if t.is_nested() {

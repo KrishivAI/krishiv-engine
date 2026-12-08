@@ -74,6 +74,7 @@ fn alias(expr: Arc<Expr>, id: u64) -> Arc<Expr> {
 /// A `Project` of `exprs` (its input is not read).
 fn project(exprs: Vec<Arc<Expr>>) -> Arc<LogicalPlan> {
     let scan = Arc::new(LogicalPlan::new(PlanNode::Scan(Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Table {
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),

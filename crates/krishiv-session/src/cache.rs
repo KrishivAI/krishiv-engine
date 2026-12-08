@@ -1228,6 +1228,7 @@ impl RelationCache {
                 tables.push((name.clone(), table));
                 Ok(Arc::new(
                     LogicalPlan::new(PlanNode::Scan(Scan {
+                        variant_requests: Vec::new(),
                         source: ReadSource::Table {
                             name: vec![name],
                             options: BTreeMap::new(),

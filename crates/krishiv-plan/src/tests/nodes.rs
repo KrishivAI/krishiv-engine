@@ -29,6 +29,7 @@ fn bound(id: u64) -> Expr {
 
 fn scan() -> LogicalPlan {
     LogicalPlan::new(PlanNode::Scan(Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Table {
             name: vec!["t".to_owned()],
             options: BTreeMap::new(),

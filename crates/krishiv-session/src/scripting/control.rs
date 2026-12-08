@@ -166,6 +166,7 @@ impl Session {
         // A resolved scan, as a view's snapshot pins read: the analyzer checks it against the table.
         let plan =
             krishiv_plan::LogicalPlan::new(krishiv_plan::PlanNode::Scan(krishiv_plan::Scan {
+                variant_requests: Vec::new(),
                 source: krishiv_plan::ReadSource::Table {
                     name: vec![name],
                     options: std::collections::BTreeMap::new(),

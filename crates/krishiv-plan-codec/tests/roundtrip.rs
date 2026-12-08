@@ -730,6 +730,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "file_source_schema"
             | "local_relation_source"
             | "timestamp_nanos" => 6,
+            // Before the `variant_` prefix: added after the migration.
+            "variant_scan_request" => POST_MIGRATION_READER_VERSION,
             // Features added after the version was frozen: above every
             // sequential format version.
             n if n.starts_with("time_")

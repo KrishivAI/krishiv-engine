@@ -16,6 +16,7 @@ fn scan(id: u64) -> PhysNode {
         decided: None,
         id: ScanId(id),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),

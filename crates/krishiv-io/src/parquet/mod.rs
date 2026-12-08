@@ -397,6 +397,7 @@ impl FileFormat for ParquetFormat {
         c.row_index = true;
         c.selection = true;
         c.write = true;
+        c.variant_requests = true;
         c.random_access = Some(Granularity::Unit);
         c
     }

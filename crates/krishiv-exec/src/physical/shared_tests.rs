@@ -157,6 +157,7 @@ fn filtered_scan(id: u64) -> PhysNode {
         decided: None,
         id: ScanId(0),
         scan: Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),

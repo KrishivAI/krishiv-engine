@@ -702,6 +702,7 @@ mod tests {
             decided: None,
             id: ScanId(0),
             scan: Scan {
+                variant_requests: Vec::new(),
                 source: files(path),
                 output: Vec::new(),
                 version: None,

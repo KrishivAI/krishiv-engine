@@ -116,6 +116,7 @@ impl Session {
                 let table = a.env.catalog.delta.open(&source, name).await?;
                 let columns = delta_columns(&table)?;
                 let scan = Scan {
+                    variant_requests: Vec::new(),
                     source,
                     output: bound(&columns),
                     version: None,
@@ -158,6 +159,7 @@ impl Session {
                     .catalog
                     .put_hidden_provider(columns.clone(), Arc::new(new) as Arc<dyn TableProvider>);
                 let scan = Scan {
+                    variant_requests: Vec::new(),
                     source: ReadSource::Table {
                         name: vec![hidden],
                         options: BTreeMap::new(),

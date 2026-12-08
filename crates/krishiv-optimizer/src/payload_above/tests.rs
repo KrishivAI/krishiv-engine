@@ -38,6 +38,7 @@ fn string(id: u64, name: &str) -> BoundColumn {
 
 fn scan(table: &str, output: Vec<BoundColumn>) -> Arc<LogicalPlan> {
     Arc::new(LogicalPlan::new(PlanNode::Scan(Scan {
+        variant_requests: Vec::new(),
         source: ReadSource::Table {
             name: vec![table.to_owned()],
             options: BTreeMap::new(),

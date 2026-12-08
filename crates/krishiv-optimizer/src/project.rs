@@ -183,6 +183,7 @@ mod tests {
     fn project_over_aggregate(top: Arc<Expr>) -> Arc<LogicalPlan> {
         let (s1, s2) = (long(1, "sum_state"), long(2, "count_state"));
         let scan = plan(PlanNode::Scan(Scan {
+            variant_requests: Vec::new(),
             source: ReadSource::Table {
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),
