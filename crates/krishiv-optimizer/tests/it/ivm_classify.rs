@@ -152,6 +152,33 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "incremental [recompute_touched_groups(float_aggregate), \
          recompute_touched_groups(order_dependent_aggregate)]",
     ),
+    // One rule per aggregate node (design r6, review ecba8cc58 F10): a recompute call makes the
+    // whole node recompute, distinct calls included; a fallback call wins over both; a
+    // deterministic FILTER on a regular call is linear.
+    (
+        "SELECT i, sum(i), sum(d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    (
+        "SELECT i, count(DISTINCT s), avg(d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    (
+        "SELECT i, sum(DISTINCT d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    (
+        "SELECT i, sum(d), min(l) FROM n GROUP BY i",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
+    (
+        "SELECT i, count(DISTINCT s), min(l) FROM n GROUP BY i",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
+    (
+        "SELECT i, sum(l) FILTER (WHERE l > 0) FROM n GROUP BY i",
+        INCREMENTAL,
+    ),
     // Non-linear aggregates.
     (
         "SELECT a, min(c) FROM t GROUP BY a",

@@ -129,7 +129,7 @@ fn precedence_is_the_adr_order() {
         assert_eq!(usize::from(reason.precedence()), rank, "{reason}");
     }
     assert_eq!(
-        RefreshReason::Unknown("later_value".into()).precedence(),
+        RefreshReason::from_name("later_value").precedence(),
         u8::MAX
     );
 }
@@ -178,7 +178,10 @@ fn names_round_trip() {
         RefreshReason::NonIncrementalOperator(NonIncrementalOp::Other("pivot_v9".into()))
     );
     let later = RefreshReason::from_name("source_branch_moved");
-    assert_eq!(later, RefreshReason::Unknown("source_branch_moved".into()));
+    assert!(
+        matches!(&later, RefreshReason::Unknown(raw) if raw.as_str() == "source_branch_moved"),
+        "{later:?}"
+    );
     assert_eq!(later.to_string(), "source_branch_moved");
     assert_eq!(later.action(Always), Full);
 }
@@ -281,7 +284,7 @@ fn codec_golden_v1_with_an_unknown_value() {
         read.as_slice(),
         [
             RefreshReason::NonIncrementalOperator(NonIncrementalOp::MultiDistinctAggregate),
-            RefreshReason::Unknown("source_branch_moved".into()),
+            RefreshReason::from_name("source_branch_moved"),
         ]
     );
     assert!(read.to_string().contains("source_branch_moved"));
@@ -295,7 +298,7 @@ fn codec_golden_v1_with_an_unknown_value() {
 #[test]
 fn codec_keeps_unknown_values_and_order() {
     let written = RefreshReasons(vec![
-        RefreshReason::Unknown("newer_reason".into()),
+        RefreshReason::from_name("newer_reason"),
         RefreshReason::NonIncrementalOperator(NonIncrementalOp::Other("pivot".into())),
         RefreshReason::CostModelFull,
     ]);
@@ -354,7 +357,7 @@ fn encode_refuses_what_the_u16_counts_cannot_hold() {
         RefreshReasons::new([long]).encode(),
         Err(ReasonsEncodeError::NameTooLong(80_026))
     );
-    let names = (0..=u32::from(u16::MAX)).map(|i| RefreshReason::Unknown(i.to_string()));
+    let names = (0..=u32::from(u16::MAX)).map(|i| RefreshReason::from_name(&format!("later_{i}")));
     // Built directly: `new`'s de-duplication is quadratic.
     let many = RefreshReasons(names.collect());
     assert_eq!(

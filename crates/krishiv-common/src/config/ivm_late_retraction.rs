@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `krishiv.ivm.lateRetraction` entry (kept out of `registry.rs`, which is at its size cap): what an
 //! incremental refresh does with a retraction its state does not hold (design `0.4-M1-incrementalization.md` §3,
-//! r5 F13; ADR 0017 contract-split item 1).
+//! r5 F13; ADR 0017 contract-split item 1, whose value names it uses).
 
 use std::borrow::Cow;
 
@@ -10,14 +10,15 @@ use super::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
 /// `krishiv.ivm.lateRetraction`.
 pub static IVM_LATE_RETRACTION: ConfigEntry = ConfigEntry {
     key: "krishiv.ivm.lateRetraction",
-    value_type: ValueType::Enum(&["error", "full_refresh", "drop_and_count"]),
+    value_type: ValueType::Enum(&["warn_drop", "error", "full_refresh"]),
     default: Some(ConfigValue::String(Cow::Borrowed("error"))),
     doc: "What an incremental materialized-view refresh does when a source change retracts a row \
           the view's operator state does not hold (a late retraction): `error` fails the refresh \
           with KRISHIV_IVM_LATE_RETRACTION, `full_refresh` recomputes the view and records \
-          `late_retraction_full_refresh` as the refresh reason, `drop_and_count` drops the \
-          retraction and counts it in the refresh metrics (the view may then differ from its \
-          query until a full refresh).",
+          `late_retraction_full_refresh` as the refresh reason, `warn_drop` drops the \
+          retraction, logs a warning and counts it in the refresh metrics (the view may then \
+          differ from its query until a full refresh). One default for every source: 0.4's \
+          sources are lake tables (ADR 0017 class (b), default `error`).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
@@ -38,12 +39,16 @@ mod tests {
                 .map(str::to_owned)
         };
         assert_eq!(get(&c).as_deref(), Some("error"));
-        for value in ["full_refresh", "drop_and_count", "error"] {
+        for value in ["full_refresh", "warn_drop", "error"] {
             c.set("krishiv.ivm.lateRetraction", value).unwrap();
             assert_eq!(get(&c).as_deref(), Some(value));
         }
         c.set("krishiv.ivm.lateRetraction", "FULL_REFRESH").unwrap();
         assert_eq!(get(&c).as_deref(), Some("full_refresh"));
         assert!(c.set("krishiv.ivm.lateRetraction", "ignore").is_err());
+        assert!(
+            c.set("krishiv.ivm.lateRetraction", "drop_and_count")
+                .is_err()
+        );
     }
 }

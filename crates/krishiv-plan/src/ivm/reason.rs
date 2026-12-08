@@ -188,8 +188,23 @@ pub enum RefreshReason {
     /// A changed definition deployed with decision `full_refresh` (P4-T052).
     DefinitionChanged,
     /// A persisted value this build does not know, kept as written and shown raw. It only comes from history,
-    /// never from `classify`.
-    Unknown(String),
+    /// never from `classify`: [`RefreshReason::from_name`] is the only way to build one, so a known name never
+    /// becomes `Unknown`.
+    Unknown(UnknownReason),
+}
+
+/// The raw text of a [`RefreshReason::Unknown`]: a reason name this build does not know. Only
+/// [`RefreshReason::from_name`] (and so the history decoder) builds one, and only from a name that is
+/// not a known reason, so an `Unknown` never prints like a known value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnknownReason(String);
+
+impl UnknownReason {
+    /// The name as it was persisted.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// The precedence order of ADR 0018 update item 3, highest first.
@@ -229,7 +244,7 @@ impl RefreshReason {
             Self::MvTableModifiedExternally => "mv_table_modified_externally",
             Self::MvTableHistoryExpired => "mv_table_history_expired",
             Self::DefinitionChanged => "definition_changed",
-            Self::Unknown(raw) => raw,
+            Self::Unknown(raw) => raw.as_str(),
         }
     }
 
@@ -269,7 +284,7 @@ impl RefreshReason {
             "mv_table_modified_externally" => Self::MvTableModifiedExternally,
             "mv_table_history_expired" => Self::MvTableHistoryExpired,
             "definition_changed" => Self::DefinitionChanged,
-            other => Self::Unknown(other.to_owned()),
+            other => Self::Unknown(UnknownReason(other.to_owned())),
         }
     }
 

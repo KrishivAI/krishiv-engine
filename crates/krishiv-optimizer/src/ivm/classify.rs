@@ -477,10 +477,10 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
         FunctionId::Registry { .. } | FunctionId::Builtin(_) => {
             match f.id.name().to_ascii_lowercase().as_str() {
                 "count" | "count_if" | "regr_count" => Rule::Linear,
-                // Integral and decimal sums are exact; an intermediate overflow (an error, NULL or
-                // a wrap, depending on the input order and partitioning in Spark 4.2.0) is ruled
-                // out at run time by `IncAggregateOp`'s range guard, which recomputes a group whose
-                // positive or negative inputs alone leave the result type's range.
+                // Integral and decimal sums are exact. Spark 4.2.0's value depends on the input
+                // order and partitioning only when a partial sum leaves the result type's range;
+                // `IncAggregateOp`'s range guard then emits the exact sum, a value Spark gives for
+                // some order (design §2, r6), and counts the group.
                 "sum" | "try_sum" => {
                     if float_arg() {
                         Rule::Recompute(RecomputeCause::FloatAggregate)
