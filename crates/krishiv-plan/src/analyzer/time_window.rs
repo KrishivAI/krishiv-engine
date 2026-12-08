@@ -593,8 +593,9 @@ fn shadows_window(e: &Expr) -> bool {
 }
 
 /// Whether `e` names the inner window's `window` column outside any aggregate call: an aggregate's
-/// arguments are covered (`count(window)`, `any_value(window)`), as in `calls_window_time`. `seen` holds the
-/// expressions already scanned without a match, so a shared one is walked once.
+/// arguments are covered (`count(window)`, `any_value(window)`), as in `calls_window_time`. The function of an
+/// `OVER` clause is not a group aggregate, so `count(window) OVER ()` reads `window` bare (Spark 4.3.0).
+/// `seen` holds the expressions already scanned without a match, so a shared one is walked once.
 fn bare_window(e: &Arc<Expr>, alias_window: bool, seen: &mut Seen) -> bool {
     if shadows_window(e) {
         return false;
@@ -613,6 +614,10 @@ fn bare_window(e: &Arc<Expr>, alias_window: bool, seen: &mut Seen) -> bool {
         return false;
     }
     let mut any = false;
+    if let ExprNode::Window(w) = &e.node {
+        w.function
+            .for_each_child(&mut |c| any = any || bare_window(c, alias_window, seen));
+    }
     e.for_each_child(&mut |c| any = any || bare_window(c, alias_window, seen));
     any
 }
