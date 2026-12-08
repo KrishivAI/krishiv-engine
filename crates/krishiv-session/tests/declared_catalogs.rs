@@ -220,6 +220,43 @@ fn a_temporary_view_resolves_a_two_part_name_in_its_creation_catalog() {
     assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
 }
 
+/// `` format.`path` `` with neither `/` nor `:` in a temporary view's text stays a file read when the
+/// view's catalog has no such table (Spark's `ResolveSQLOnFile`), and the table wins when it has one.
+#[test]
+fn a_temporary_view_reads_a_relative_file_path_as_written() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    // Cargo.toml of this crate, read from the test's working directory.
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW here AS SELECT * FROM text.`Cargo.toml`",
+    )
+    .unwrap();
+    run(&s, "USE lake").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["value"]);
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW there AS SELECT * FROM text.`Cargo.toml`",
+    )
+    .unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["value"]);
+    run(&s, "USE spark_catalog").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["value"]);
+    // A table `parquet.t` of the creation's catalog is read before any path `t`.
+    run(&s, "CREATE DATABASE parquet").unwrap();
+    run(&s, "CREATE TABLE parquet.t (y INT) USING parquet").unwrap();
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW table_first AS SELECT * FROM parquet.t",
+    )
+    .unwrap();
+    run(&s, "USE lake").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM table_first").unwrap(), ["y"]);
+    run(&s, "DROP TABLE spark_catalog.parquet.t").unwrap();
+    let gone = schema_of(&s, "SELECT * FROM table_first").unwrap_err();
+    assert!(!gone.to_string().contains('\u{1}'), "{gone}");
+}
+
 /// A declared catalog whose factory serves no procedures refuses `CALL` with Spark's class,
 /// naming the catalog as Spark's `plugin.name` does (the declared path: the catalog is
 /// built, so the call reached its `load_procedure`).

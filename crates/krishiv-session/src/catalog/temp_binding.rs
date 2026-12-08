@@ -64,8 +64,8 @@ impl ViewBinding {
     /// What a read of the several-part name `parts` in the view's text names, when the creation's
     /// catalog is not the one it would resolve in now: Spark's `expandIdentifier` puts the view's
     /// catalog before a name that starts with no catalog. `None` for a name that stays as written:
-    /// one with a catalog, a temporary view's qualified name, a path, or a name that resolves in
-    /// the creation's catalog anyway.
+    /// one with a catalog, a temporary view's qualified name, or a name that resolves in the
+    /// creation's catalog anyway.
     pub(super) fn qualified_read(
         &self,
         catalog: &SessionCatalog,
@@ -73,24 +73,21 @@ impl ViewBinding {
     ) -> Option<Vec<String>> {
         let (first, rest) = parts.split_first()?;
         if rest.is_empty()
-            || parts.iter().any(|p| p.contains('/'))
             || self.catalogs.iter().any(|c| c.eq_ignore_ascii_case(first))
             || first.eq_ignore_ascii_case(GLOBAL_NAMESPACE)
             || first.eq_ignore_ascii_case("session")
         {
             return None;
         }
-        let home = match self.declared_catalog() {
-            Some(declared) => declared,
-            None if self.catalog.eq_ignore_ascii_case(CATALOG)
-                && !catalog.current_catalog().eq_ignore_ascii_case(CATALOG) =>
-            {
-                CATALOG
-            }
-            None => return None,
-        };
+        if self.declared_catalog().is_none()
+            && catalog
+                .current_catalog()
+                .eq_ignore_ascii_case(&self.catalog)
+        {
+            return None;
+        }
         Some(
-            std::iter::once(home.to_owned())
+            std::iter::once(self.catalog.clone())
                 .chain(parts.iter().cloned())
                 .collect(),
         )

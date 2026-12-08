@@ -1631,7 +1631,7 @@ impl Resolver<'_> {
                 {
                     missing = Some(AnalysisError::new(
                         TableOrViewNotFound {
-                            relation_name: quoted(name),
+                            relation_name: quoted(crate::table_parts(name)),
                             search_path: self.b.search_path.clone(),
                         },
                         p.origin,

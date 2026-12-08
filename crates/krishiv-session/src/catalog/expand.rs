@@ -303,7 +303,9 @@ impl Expander<'_> {
         }
         // Only this walk writes the temporary-table part: a read that arrives holding it is no table.
         if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
-            && name.iter().any(|p| p == krishiv_plan::TEMPORARY_TABLE_PART)
+            && name.iter().any(|p| {
+                p == krishiv_plan::TEMPORARY_TABLE_PART || p == krishiv_plan::VIEW_CATALOG_PART
+            })
         {
             return Err(TableOrViewNotFound {
                 relation_name: name.iter().map(|p| quote(p)).collect::<Vec<_>>().join("."),
@@ -492,15 +494,24 @@ impl Expander<'_> {
             return Ok(None);
         };
         let [bare] = name.as_slice() else {
-            let Some(name) = binding.qualified_read(self.catalog, name) else {
+            let Some(qualified) = binding.qualified_read(self.catalog, name) else {
                 return Ok(None);
             };
-            let read = ReadSource::Table {
-                name,
-                options: options.clone(),
+            let read = |name| {
+                let read = ReadSource::Table {
+                    name,
+                    options: options.clone(),
+                };
+                Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin))
             };
-            let read = Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin));
-            return self.expand_stored(read, scope).map(Some);
+            let unexpanded = read(qualified.clone());
+            let expanded = self.expand_stored(Arc::clone(&unexpanded), scope)?;
+            // `format.path` that names no stored view may be files: the analyzer is told so.
+            if name.len() == 2 && Arc::ptr_eq(&expanded, &unexpanded) {
+                let marked = std::iter::once(krishiv_plan::VIEW_CATALOG_PART.to_owned());
+                return Ok(Some(read(marked.chain(qualified).collect())));
+            }
+            return Ok(Some(expanded));
         };
         if is_hidden_name(bare)
             || scope
