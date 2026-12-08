@@ -537,7 +537,7 @@ impl Resolver<'_> {
                 let mut cx = Self::cx(&c.out, &rels, env, "Aggregate");
                 cx.aliases = &aliases;
                 // Windows bind, so `check_grouping` refuses them in Spark's order.
-                cx.windows = WindowUse::Allowed;
+                cx.windows = WindowUse::GroupKey;
                 cx.stars = super::super::exprs::StarUse::Operator("Aggregate");
                 *slot = Some(self.bind(k, &cx)?);
             }

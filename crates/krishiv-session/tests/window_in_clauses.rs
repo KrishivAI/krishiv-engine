@@ -64,6 +64,20 @@ fn group_by_a_window_aggregate_expression() {
             format!("found (CAST(t.a AS BIGINT) + sum(t.a) OVER ({ALL}))."),
         ),
         (
+            "SELECT a FROM t GROUP BY sum(rank() OVER (ORDER BY a))",
+            "GROUP_BY_AGGREGATE",
+            "found sum(RANK() OVER (ORDER BY t.a ASC NULLS FIRST ROWS BETWEEN UNBOUNDED \
+             PRECEDING AND CURRENT ROW))."
+                .to_owned(),
+        ),
+        (
+            "SELECT a FROM t GROUP BY median(rank() OVER (ORDER BY a))",
+            "GROUP_BY_AGGREGATE",
+            "found median(RANK() OVER (ORDER BY t.a ASC NULLS FIRST ROWS BETWEEN UNBOUNDED \
+             PRECEDING AND CURRENT ROW))."
+                .to_owned(),
+        ),
+        (
             "SELECT a FROM t GROUP BY max(b) OVER (), a",
             "GROUP_BY_AGGREGATE",
             format!("found max(t.b) OVER ({ALL})."),

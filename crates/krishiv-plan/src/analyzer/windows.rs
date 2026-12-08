@@ -126,7 +126,7 @@ pub(super) fn misplaced(
     let error = match use_ {
         WindowUse::Where => clause("WHERE"),
         WindowUse::Having => clause("HAVING"),
-        WindowUse::Allowed | WindowUse::Other => {
+        WindowUse::Allowed | WindowUse::GroupKey | WindowUse::Other => {
             // Every aggregate and window expression, pre-order: a window's aggregate function
             // follows it (Spark 4.2.0, `JOIN u ON sum(t.a) OVER () > 1`, #1195).
             let calls = super::aggregate_text::aggregate_and_window_calls(&b.shown());
@@ -1043,7 +1043,7 @@ impl Resolver<'_> {
             lateral: Vec::new(),
             shown: Some(shown_expr),
         };
-        if cx.windows != WindowUse::Allowed {
+        if !matches!(cx.windows, WindowUse::Allowed | WindowUse::GroupKey) {
             return Err(misplaced(cx.windows, &b, cx.op, e.origin));
         }
         Ok(b)
