@@ -604,9 +604,7 @@ fn operator_types(
                 };
                 vec![cast_to(a.ty, t.as_ref()), cast_to(b.ty, t.as_ref())]
             };
-            // Spark checks the operands' types after coercion: `NULL = map`
-            // compares two maps.
-            if let Some(t) = coerced(args, &casts).filter(|t| !orderable(t)) {
+            if let Some(t) = unorderable(args) {
                 return Err(Mismatch::InvalidOrdering(t.clone()));
             }
             Ok(boolean(
@@ -665,7 +663,7 @@ fn operator_types(
                 })?;
                 args.iter().map(|a| cast_to(a.ty, t.as_ref())).collect()
             };
-            if let Some(t) = coerced(args, &casts).filter(|t| !orderable(t)) {
+            if let Some(t) = unorderable(args) {
                 return Err(Mismatch::InvalidOrdering(t.clone()));
             }
             Ok(boolean(casts, comparison_nullable(args)))
@@ -691,15 +689,6 @@ fn operator_types(
     }
 }
 
-/// The type the arguments of a comparison meet at: the first one's after
-/// its implicit cast, or the first typed one's when it is an untyped `NULL`
-/// (Spark casts the `NULL` to the other side's type before its type check).
-fn coerced<'a>(args: &[Arg<'a>], casts: &'a [Option<DataType>]) -> Option<&'a DataType> {
-    args.iter()
-        .zip(casts)
-        .find_map(|(a, c)| c.as_ref().or(a.ty))
-}
-
 /// `CASE WHEN c THEN v ... ELSE e END`: conditions are booleans, values
 /// meet at their common type.
 /// Whether every typed argument is equal to the first but for field names
@@ -711,6 +700,13 @@ fn same_shape(args: &[Arg<'_>]) -> bool {
         return false;
     };
     first.is_nested() && typed.all(|t| t.equals_structurally(first, true))
+}
+
+/// The first operand type of a comparison that has no ordering. An untyped `NULL` takes the
+/// other operands' type, as Spark casts it before its ordering check, so `NULL < map(..)` is
+/// refused like `map(..) < NULL`.
+fn unorderable<'a>(args: &[Arg<'a>]) -> Option<&'a DataType> {
+    args.iter().filter_map(|a| a.ty).find(|t| !orderable(t))
 }
 
 /// Spark's `TypeUtils.isOrderable`: a map orders nowhere, and neither does an array or struct holding one; a
