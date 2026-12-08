@@ -634,6 +634,10 @@ mod tablesample;
 mod tablesample_goldens;
 #[path = "temp_function_commands.rs"]
 mod temp_function_commands;
+#[path = "temp_object_names.rs"]
+mod temp_object_names;
+#[path = "temp_view_binding.rs"]
+mod temp_view_binding;
 #[path = "text_bool_options.rs"]
 mod text_bool_options;
 #[path = "text_charsets.rs"]

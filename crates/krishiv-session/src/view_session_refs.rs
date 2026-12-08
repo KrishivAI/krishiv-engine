@@ -10,11 +10,14 @@
 
 use std::sync::Arc;
 
-use krishiv_common::error::{InvalidTempObjReference, KrishivError};
+use krishiv_common::error::{
+    IdentifierTooManyNameParts, InvalidTempObjReference, KrishivError, RoutineNotFound,
+};
 use krishiv_plan::analyzer::VariableSnapshot;
 use krishiv_plan::{Expr, ExprNode, LogicalPlan};
 
 use crate::session::{QueryEnv, Session};
+use crate::store::CatalogStore as _;
 
 /// `parts` as Spark's `toSQLId` prints a name: each part in backticks (a backtick doubled).
 pub(crate) fn sql_id(parts: &[String]) -> String {
@@ -107,6 +110,43 @@ impl Session {
 }
 
 impl Session {
+    /// A stored function's body calling the temporary function `name` as `qualifier.name`: Spark
+    /// resolves a written `session` there as the database of that name, and takes no three-part
+    /// name (Spark 4.2.0 run). Passes a bare call, and one a stored `session.name` also answers.
+    ///
+    /// # Errors
+    /// `IDENTIFIER_TOO_MANY_NAME_PARTS`, `SCHEMA_NOT_FOUND` or `ROUTINE_NOT_FOUND`.
+    pub(crate) fn refuse_qualified_session_call(
+        &self,
+        qualifier: &[String],
+        name: &str,
+    ) -> Result<(), KrishivError> {
+        let mut parts = qualifier.to_vec();
+        parts.push(name.to_owned());
+        match qualifier {
+            [] => Ok(()),
+            [database] => {
+                let namespace = database.to_lowercase();
+                let store = &self.state.catalog.store;
+                if !store.has_namespace(&namespace) {
+                    return Err(crate::catalog::schema_not_found(&namespace));
+                }
+                if store.functions().get(&namespace, name).is_none() {
+                    return Err(RoutineNotFound {
+                        routine_name: sql_id(&parts),
+                    }
+                    .into());
+                }
+                Ok(())
+            }
+            _ => Err(IdentifierTooManyNameParts {
+                identifier: sql_id(&parts),
+                limit: "2".to_owned(),
+            }
+            .into()),
+        }
+    }
+
     /// Refuses the stored function `object` (printed as Spark does) whose body `def`, already
     /// probed in `env`, reads a session variable (review r8 item 2; Spark v4.2.0
     /// `CreateSQLFunctionCommand.scala` lines 388-392, the last of its temporary-object checks).

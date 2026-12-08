@@ -543,6 +543,13 @@ ANALYZER_FIXES = [
         ("SELECT map('a', 1) <=> NULL", {}),
         ("SELECT NULL IN (map('a', 1))", {}),
         ("SELECT NULL < map('a', 1)", NO_ANSI_CONF),
+        # ... and names the type the operands are cast to, not the first operand's.
+        ("SELECT map(1, 1) = map(1L, 1)", {}),
+        ("SELECT map(1, 1) <=> map(1, 1L)", {}),
+        ("SELECT map(1L, 1) < map(1, 1D)", NO_ANSI_CONF),
+        ("SELECT map(1, 'a') <> map(1L, 'b')", {}),
+        ("SELECT map(1, 1) IN (map(1L, 1), map(1, 1D))", {}),
+        ("SELECT nullif(map(1, 1), map(1L, 1))", {}),
     ]
 ]
 

@@ -1197,7 +1197,7 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
             Found::Table(name, _) | Found::Scan(name, ..) => *name,
             _ => continue,
         };
-        let Some((_, ident)) = locate(ctx, name) else {
+        let Some((_, ident)) = locate(ctx, crate::table_parts(name)) else {
             continue;
         };
         for ident in [fold(&ident, cs), ident] {
@@ -1286,13 +1286,18 @@ async fn load(
             [mark, bare] if mark == crate::TEMPORARY_TABLE_PART => {
                 (std::slice::from_ref(bare), true)
             }
-            _ => (name, false),
+            _ => (crate::table_parts(name), false),
+        };
+        // What a table the catalog lacks may name as files: the name as written.
+        let written = match name {
+            [mark, _] if mark == crate::TEMPORARY_TABLE_PART => parts,
+            _ => crate::written_parts(name),
         };
         let search_path = b.search_path.clone();
         let not_found = || {
             AnalysisError::new(
                 TableOrViewNotFound {
-                    relation_name: quoted(parts),
+                    relation_name: quoted(written),
                     search_path: search_path.clone(),
                 },
                 origin,
@@ -1302,7 +1307,7 @@ async fn load(
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, parts, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, written, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };
@@ -1425,7 +1430,7 @@ async fn load(
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, parts, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, written, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };
