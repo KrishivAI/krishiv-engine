@@ -27,6 +27,13 @@ pub mod location;
     clippy::unwrap_used,
     reason = "a test server: a poisoned lock or a failed bind ends the test"
 )]
+#[cfg_attr(
+    not(feature = "testing"),
+    expect(
+        unreachable_pub,
+        reason = "`pub` for the `testing` re-export; without that feature only this crate's tests use it"
+    )
+)]
 mod s3_test_server;
 
 /// Test helpers for other crates' tests (feature `testing`; never in a product build).

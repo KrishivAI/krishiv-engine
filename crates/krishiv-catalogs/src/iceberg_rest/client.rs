@@ -679,6 +679,7 @@ impl RestClient {
 
     /// [`load_table_as`](Self::load_table_as), sent with the catalog-supplied `table_token` of this table when given
     /// (design P3-T067 §4.1; a 401 or 419 for it falls back to the caller's token and sets `table_token` to `None`).
+    #[cfg(feature = "session")]
     pub(crate) fn load_table_for(
         &self,
         caller: &RestCaller,

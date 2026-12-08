@@ -26,6 +26,8 @@ pub(crate) use crate::http_test_server as test_server;
 mod tests;
 pub(crate) use crate::http::transport;
 pub mod types;
+// The vended-credential parsers serve only the declared tables' reads (`declared::vended`), so they build with them.
+#[cfg(feature = "session")]
 pub(crate) mod vended;
 
 /// The response parsers on one arbitrary body, for `fuzz/fuzz_targets/iceberg_rest_response.rs` only.
