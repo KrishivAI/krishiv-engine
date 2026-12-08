@@ -160,8 +160,32 @@ def via_adbc(addr: str, token: str, ca: str | None, q1: str):
         cur.execute("SELECT x FROM adbc_v")
         if cur.fetchall() != [(7,)]:
             raise SystemExit("the temporary view did not reach the next statement")
+        check_ingest(cur)
         cur.execute(q1)
         return cur.fetch_arrow_table()
+
+
+def check_ingest(cur) -> None:
+    """`adbc_ingest` into a temporary table in each mode, read back."""
+    import pyarrow as pa
+
+    def rows(first: int, count: int):
+        values = range(first, first + count)
+        return pa.table({"n": pa.array(values, pa.int64()), "s": [f"row {i}" for i in values]})
+
+    for mode, loaded, expected in [
+        ("create", rows(0, 3), rows(0, 3)),
+        ("append", rows(3, 2), rows(0, 5)),
+        ("create_append", rows(5, 1), rows(0, 6)),
+        ("replace", rows(9, 1), rows(9, 1)),
+    ]:
+        count = cur.adbc_ingest("adbc_t", loaded, mode=mode, temporary=True)
+        if count != loaded.num_rows:
+            raise SystemExit(f"adbc_ingest {mode}: {count} rows reported, {loaded.num_rows} sent")
+        cur.execute("SELECT n, s FROM adbc_t ORDER BY n")
+        got = cur.fetch_arrow_table().to_pylist()
+        if got != expected.to_pylist():
+            raise SystemExit(f"adbc_ingest {mode}: read back {got}")
 
 
 def connect_spark(addr: str, token: str, ca: str | None):

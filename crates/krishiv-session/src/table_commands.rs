@@ -1942,6 +1942,7 @@ mod delta_writes;
 #[cfg(feature = "delta")]
 pub(crate) use delta_writes::{DeltaTarget, delta_source};
 
+pub(crate) mod ingest;
 mod merge;
 mod merge_checks;
 mod merge_source;
