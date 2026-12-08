@@ -395,3 +395,14 @@ fn a_sql_command_translates_as_the_sql_relation_of_a_query() {
         ErrorClass::ConnectInvalidPlanSqlCommandExpectsSqlOrWithRelations
     );
 }
+
+#[test]
+fn variables_are_equal_only_when_they_are_the_same_substitution() {
+    let upper = Variables::new(str::to_uppercase);
+    assert_eq!(upper, upper.clone());
+    assert_ne!(upper, Variables::new(str::to_uppercase));
+    assert_ne!(upper, Variables::default());
+    assert_eq!(Variables::default(), Variables::default());
+    assert_eq!(format!("{upper:?}"), "Variables(true)");
+    assert_eq!(format!("{:?}", Variables::default()), "Variables(false)");
+}

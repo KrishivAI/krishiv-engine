@@ -61,6 +61,14 @@ fn columns_bind_by_position_and_by_name() {
         shown(&run(&s, &text)),
         ["date|timestamp_ntz|timestamp|[${k}]"]
     );
+    let values = vec![
+        expr("TIMESTAMP '2020-01-02 03:04:05'").unwrap(),
+        expr("TIME '03:04:05'").unwrap(),
+    ];
+    let text = s
+        .bind_sql_columns("SELECT typeof(?), typeof(?)", values, Vec::new())
+        .unwrap();
+    assert_eq!(shown(&run(&s, &text)), ["timestamp|time(6)"]);
     let refused = s.bind_sql_columns("SELECT ?", vec![col("x")], Vec::new());
     assert_eq!(refused.unwrap_err().error_class().name(), "INVALID_SQL_ARG");
 }
