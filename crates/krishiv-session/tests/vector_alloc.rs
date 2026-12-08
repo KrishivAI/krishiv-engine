@@ -12,7 +12,7 @@ use futures::executor::block_on;
 use krishiv_alloc::heap::{self, Counting};
 use krishiv_session::Session;
 
-mod vector_support;
+use crate::vector_support;
 use vector_support::random_vector;
 
 #[global_allocator]
