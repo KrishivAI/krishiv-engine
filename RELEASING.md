@@ -52,6 +52,12 @@ guards, made by the maintainer.
   README's Quickstart from a clean venv against the freshly built wheel. A
   change to the README example that does not run fails CI.
 
+## Lost runners
+
+If every failed job of a `Release artifacts` or `Nightly (heavy)` run lost its runner or hit a GitHub service error,
+`rerun-lost-runners.yml` re-runs those jobs once. A test, build or timeout failure is never re-run, and neither is a
+second attempt.
+
 ## TestPyPI (manual, owner's go required)
 
 `publish-testpypi.yml` runs every job of `ci.yml` on the ref being published (a `ci` job calls the reusable
