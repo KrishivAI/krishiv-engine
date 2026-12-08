@@ -2,16 +2,28 @@
 //! `ivm::classify` over a corpus of reason queries: one query per row of the operator rule table
 //! (design `0.4-M1-incrementalization.md` §2), each with the classification it must get.
 
+use std::collections::HashMap;
+
+use krishiv_common::config::Config;
 use krishiv_optimizer::ivm::{Classification, classify};
+use krishiv_optimizer::{
+    Options, Statistics, TableStats, optimize_with_udfs, optimize_with_udfs_options,
+};
 use krishiv_plan::ivm::reason::Retention;
+use krishiv_plan::{Plan, PlanNode, ReadSource, Scan};
+use krishiv_udf_sdk::UdfLibrary;
 
 use crate::support;
 
 /// What a query classifies as: `Full(<reason as_str>)`, or incremental with its annotations
 /// (`as_str` of each, in order).
 fn class(sql: &str) -> String {
-    let plan = crate::as_of::resolve(sql);
-    match classify(&plan) {
+    class_of(&crate::as_of::resolve(sql), sql)
+}
+
+/// [`class`] of a resolved or optimized plan.
+fn class_of(plan: &Plan, sql: &str) -> String {
+    match classify(plan) {
         Classification::Full(reason) => format!("full: {reason}"),
         Classification::Incremental {
             annotations,
@@ -62,6 +74,13 @@ const CORPUS: &[(&str, &str)] = &[
     ),
     (
         "SELECT t.a FROM t JOIN u ON t.a = u.a AND t.c > length(u.d)",
+        INCREMENTAL,
+    ),
+    // A join over an aggregate (restriction would reduce the aggregate's input by a semi join).
+    (
+        "SELECT n_name, s FROM nation JOIN \
+         (SELECT c_nationkey, count(*) AS s FROM customer GROUP BY c_nationkey) g \
+         ON n_nationkey = c_nationkey WHERE n_name = 'PERU'",
         INCREMENTAL,
     ),
     // Invertible aggregates.
@@ -260,4 +279,166 @@ fn annotations_name_the_aggregate_node() {
         ),
         "node {node} is not the aggregate"
     );
+}
+
+/// Row counts for the corpus tables (a fact table and dimensions), so the rules that need
+/// statistics run.
+#[derive(Debug)]
+struct Rows;
+
+impl Statistics for Rows {
+    fn table(&self, scan: &Scan) -> Option<TableStats> {
+        let ReadSource::Table { name, .. } = &scan.source else {
+            return None;
+        };
+        let rows = match name.last()?.as_str() {
+            "t" | "orders" | "lineitem" => 1_000_000,
+            "nation" | "region" => 25,
+            _ => 10_000,
+        };
+        Some(TableStats {
+            rows,
+            columns: HashMap::new(),
+        })
+    }
+}
+
+/// Whether the plan holds a `WITH` definition or reference (`IvmPlan` has no node for them).
+fn has_cte(plan: &Plan) -> bool {
+    let mut stack = vec![plan.root().as_ref()];
+    while let Some(p) = stack.pop() {
+        if matches!(p.node, PlanNode::WithCte { .. } | PlanNode::CteRef(_)) {
+            return true;
+        }
+        p.for_each_child(&mut |c| stack.push(c.as_ref()));
+    }
+    false
+}
+
+/// The pass subset (design §1): every corpus query classifies the same after
+/// `Options::for_incremental()` as before, and an incremental plan holds no `WITH`
+/// definition or reference.
+#[test]
+fn the_incremental_pass_subset_keeps_every_class() {
+    let library = UdfLibrary::new();
+    let config = Config::new();
+    let mut wrong = Vec::new();
+    for (sql, want) in CORPUS {
+        let plan = crate::as_of::resolve(sql);
+        let optimized = optimize_with_udfs_options(
+            &plan,
+            &Rows,
+            &library,
+            &config,
+            &Options::for_incremental(),
+        )
+        .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        let got = class_of(&optimized, sql);
+        if got != *want {
+            wrong.push(format!("{sql}\n  want {want}\n  got  {got}"));
+        } else if got.starts_with("incremental") && has_cte(&optimized) {
+            wrong.push(format!(
+                "{sql}\n  a WITH node is left:\n{}",
+                optimized.root()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A comma join written with no equality between its first two inputs is a cross join as
+/// written and an equi-join once the subset has ordered the joins (TPC-H q8 and q9): the
+/// refresher classifies the plan the subset optimized.
+#[test]
+fn a_written_cross_pair_is_incremental_after_join_ordering() {
+    let sql = "SELECT n_name, count(*) FROM nation, orders, customer \
+               WHERE o_custkey = c_custkey AND c_nationkey = n_nationkey GROUP BY n_name";
+    let plan = crate::as_of::resolve(sql);
+    assert_eq!(
+        class_of(&plan, sql),
+        "full: non_incremental_operator(cross_join)"
+    );
+    let optimized = optimize_with_udfs_options(
+        &plan,
+        &Rows,
+        &UdfLibrary::new(),
+        &Config::new(),
+        &Options::for_incremental(),
+    )
+    .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    assert_eq!(class_of(&optimized, sql), INCREMENTAL);
+}
+
+/// The default rules are not the subset: restriction turns the join over an aggregate into a
+/// semi join, which the rule table refreshes in full.
+#[test]
+fn the_default_rules_make_a_join_over_an_aggregate_full() {
+    let sql = "SELECT n_name, s FROM nation JOIN \
+               (SELECT c_nationkey, count(*) AS s FROM customer GROUP BY c_nationkey) g \
+               ON n_nationkey = c_nationkey WHERE n_name = 'PERU'";
+    let plan = crate::as_of::resolve(sql);
+    let optimized = optimize_with_udfs(&plan, &Rows, &UdfLibrary::new(), &Config::new())
+        .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    assert_eq!(
+        class_of(&optimized, sql),
+        "full: non_incremental_operator(semi_join)"
+    );
+}
+
+/// TPC-H after the subset, by query number: `I` incremental, else the operator that refreshes
+/// it in full. A query the rule table takes as resolved stays incremental; q8, q9 (joins
+/// ordered) and q17 (its decorrelated outer join turned inner) become incremental.
+const TPCH_AFTER_SUBSET: [&str; 22] = [
+    "I",
+    "sort_limit",
+    "sort_limit",
+    "semi_join",
+    "I",
+    "I",
+    "I",
+    "I",
+    "I",
+    "sort_limit",
+    "cross_join",
+    "I",
+    "outer_join",
+    "I",
+    "cross_join",
+    "anti_join",
+    "I",
+    "sort_limit",
+    "non_equi_join",
+    "semi_join",
+    "sort_limit",
+    "anti_join",
+];
+
+#[test]
+fn the_incremental_pass_subset_keeps_tpch_incremental() {
+    let library = UdfLibrary::new();
+    let config = Config::new();
+    let mut wrong = Vec::new();
+    for (q, want) in (1..=22).zip(TPCH_AFTER_SUBSET) {
+        let sql = support::tpch_sql(q);
+        let plan = support::resolve(&sql, &support::ctx());
+        let before = class_of(&plan, &sql);
+        let optimized = optimize_with_udfs_options(
+            &plan,
+            &Rows,
+            &library,
+            &config,
+            &Options::for_incremental(),
+        )
+        .unwrap_or_else(|e| panic!("q{q}: {e:?}"));
+        let after = class_of(&optimized, &sql);
+        let want = if want == "I" {
+            INCREMENTAL.to_owned()
+        } else {
+            format!("full: non_incremental_operator({want})")
+        };
+        if after != want || (before == INCREMENTAL && after != INCREMENTAL) {
+            wrong.push(format!("q{q}: before {before}, after {after}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
