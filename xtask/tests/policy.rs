@@ -1279,12 +1279,17 @@ fn release_publishing_is_manual_and_gated() {
         .skip_while(|l| *l != "on:")
         .skip(1)
         .take_while(|l| l.starts_with(' '))
+        .filter(|l| !l.starts_with("   "))
         .map(str::trim)
         .collect();
     assert_eq!(
         triggers,
         ["workflow_dispatch:"],
         "publish-release-assets.yml must run on manual dispatch only"
+    );
+    assert!(
+        assets.contains("      nightly_waiver: ${{ inputs.nightly_waiver }}\n"),
+        "publish-release-assets.yml passes its nightly_waiver input to binaries.yml (RR-15)"
     );
     assert!(
         assets.contains("startsWith(github.ref, 'refs/tags/v')")

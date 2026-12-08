@@ -12,6 +12,12 @@ name: Attach the CLI binaries to the GitHub Release
 # musl CLI binaries are not built yet (binaries.yml has no musl leg); the musllinux wheel covers musl for Python.
 on:
   workflow_dispatch:
+    inputs:
+      nightly_waiver:
+        description: 'One-time owner waiver, the same line release.yml takes: "run=<id> jobs=<a,b> reason=<text>" (see .github/scripts/require-green-nightly.sh); empty = none'
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -38,6 +44,8 @@ jobs:
       contents: read
       actions: read
     uses: $/.github/workflows/binaries.yml
+    with:
+      nightly_waiver: ${{ inputs.nightly_waiver }}
 
   publish:
     needs: binaries
