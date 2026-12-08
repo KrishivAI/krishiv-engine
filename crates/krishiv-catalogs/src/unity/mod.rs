@@ -3,7 +3,7 @@
 //! client for the open-source UC REST read endpoints (v0.7.0), over `reqwest` and `serde_json`, no UC SDK crate.
 //!
 //! [`config`] the declaration (server URI, one UC catalog, [`RestAuth`] (none, static token, client-credentials,
-//! delegated: the token source the Iceberg REST client uses too), limits), [`client`] the four read calls,
+//! delegated: the token source the Iceberg REST client uses too), limits), [`client`] the four read calls and `temporary-table-credentials` ([`credentials`], UC-3),
 //! [`error`] the failures and their Krishiv errors, [`catalog`] `UnityCatalog`, a read-only `Catalog` (no write half:
 //! writes and DDL are refused by the capability check with `UNSUPPORTED_FEATURE.CATALOG_OPERATION`). Requests go
 //! through the crate's shared `http` client (design `0.4-unity.md` §3.1), so either feature still builds without the other.
@@ -18,6 +18,7 @@ mod auth_tests;
 pub mod catalog;
 pub mod client;
 pub mod config;
+pub mod credentials;
 pub mod error;
 #[cfg(test)]
 mod fixture_tests;
@@ -28,4 +29,5 @@ pub use crate::auth::delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use catalog::{UnityCatalog, UnityFormat, UnityTable};
 pub use client::UnityClient;
 pub use config::{DEFAULT_SCOPE, RestAuth, UnityConfig, UnityLimits};
+pub use credentials::{UcCredential, UcOperation, UcTemporaryCredentials};
 pub use error::{UnityError, UnityLimit};

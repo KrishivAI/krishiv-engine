@@ -619,3 +619,85 @@ fn every_request_goes_through_the_egress_policy_client() {
     );
     assert!(server.seen().is_empty());
 }
+
+#[test]
+fn temporary_table_credentials_post_the_table_id_and_operation_with_the_bearer() {
+    let server = serve(|r| match path(r) {
+        "/api/2.1/unity-catalog/tables/unity.default.marksheet" => {
+            Reply::Json(200, table("DELTA", "s3://bucket/warehouse/marksheet"))
+        }
+        "/api/2.1/unity-catalog/temporary-table-credentials" => Reply::Json(
+            200,
+            r#"{"aws_temp_credentials": {"access_key_id": "AKID-v", "secret_access_key": "SAK-v",
+                "session_token": "ST-v"}, "expiration_time": 1700000000000,
+                "url": "s3://bucket/warehouse/marksheet"}"#
+                .into(),
+        ),
+        _ => Reply::Json(404, "{}".into()),
+    });
+    let mut config = config_for(&server);
+    config.auth = RestAuth::Token(SecretString::new("tok-1"));
+    let client = super::UnityClient::new("uc", config).unwrap();
+    let t = client.get_table("default", "marksheet").unwrap().unwrap();
+    assert_eq!(t.table_id.as_deref(), Some("id-1"));
+    let caller = super::RestCaller::server();
+    for op in [super::UcOperation::Read, super::UcOperation::ReadWrite] {
+        let answer = client
+            .temporary_table_credentials_as(&caller, "id-1", op, "`uc`.`default`.`marksheet`")
+            .unwrap();
+        assert!(matches!(answer.credential, super::UcCredential::Aws { .. }));
+        assert_eq!(answer.expiration_time_ms, Some(1_700_000_000_000));
+        assert_eq!(
+            answer.url.as_deref(),
+            Some("s3://bucket/warehouse/marksheet")
+        );
+        assert!(!format!("{answer:?}").contains("SAK-v"));
+    }
+    let posts: Vec<_> = server
+        .seen()
+        .into_iter()
+        .filter(|s| path(s).ends_with("/temporary-table-credentials"))
+        .collect();
+    assert_eq!(posts.len(), 2);
+    for (seen, op) in posts.iter().zip(["READ", "READ_WRITE"]) {
+        assert_eq!(seen.method, "POST");
+        assert_eq!(seen.header("authorization"), Some("Bearer tok-1"));
+        assert!(
+            seen.header("content-type")
+                .is_some_and(|c| c.starts_with("application/json"))
+        );
+        let body: serde_json::Value = serde_json::from_str(&seen.body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"table_id": "id-1", "operation": op})
+        );
+    }
+}
+
+#[test]
+fn temporary_table_credentials_refusals_name_no_server_text_and_bad_ids_send_nothing() {
+    let server = serve(|r| match path(r) {
+        "/api/2.1/unity-catalog/temporary-table-credentials" => Reply::Json(
+            403,
+            r#"{"error_code": "PERMISSION_DENIED", "message": "user-secret-detail"}"#.into(),
+        ),
+        _ => Reply::Json(404, "{}".into()),
+    });
+    let client = super::UnityClient::new("uc", config_for(&server)).unwrap();
+    let caller = super::RestCaller::server();
+    let e = client
+        .temporary_table_credentials_as(&caller, "id-1", super::UcOperation::Read, "`uc`.`s`.`t`")
+        .unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure, "{e}");
+    assert!(!e.to_string().contains("user-secret-detail"), "{e}");
+    let before = server.seen().len();
+    let e = client
+        .temporary_table_credentials_as(&caller, "a\nb", super::UcOperation::Read, "`uc`.`s`.`t`")
+        .unwrap_err();
+    assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure, "{e}");
+    assert_eq!(
+        server.seen().len(),
+        before,
+        "an unusable table_id never reaches a request"
+    );
+}
