@@ -472,7 +472,13 @@ pub async fn execute_plan(
                 let df = requested.frame(session, query_options).await?;
                 return Ok(Prepared::Text(
                     shown.html,
-                    show_string::render(&df, &shown, limits.max_batch_size).await?,
+                    show_string::render(
+                        &df,
+                        &shown,
+                        limits.max_batch_size,
+                        session.spark_profile(),
+                    )
+                    .await?,
                 ));
             }
             // Decompression (up to `maxPlanSize`) runs off the async workers.

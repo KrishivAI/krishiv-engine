@@ -17,6 +17,7 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeatu
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::DataFrame;
 use krishiv_types::DataType as SparkType;
 
@@ -95,6 +96,7 @@ pub(super) async fn render(
     df: &DataFrame,
     request: &Request,
     max_batch_size: usize,
+    profile: SparkProfile,
 ) -> Result<String, KrishivError> {
     let num_rows = i64::from(request.num_rows).clamp(0, MAX_ROWS);
     let schema = df.schema_boxed().await?;
@@ -164,8 +166,17 @@ pub(super) async fn render(
     Ok(if request.html {
         html_table(&names, &rows, n)
     } else {
-        table(&names, &rows, n, truncate, request.vertical)
+        end_for(table(&names, &rows, n, truncate, request.vertical), profile)
     })
+}
+
+/// Spark 3.5 ends the `only showing` and `(0 rows)` lines of `showString` with a newline; 4.0 on does not.
+/// [`table`] leaves exactly those two endings without one.
+fn end_for(mut text: String, profile: SparkProfile) -> String {
+    if profile < SparkProfile::V4_0 && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
 /// A SQL expression for the pretty string of `expr` (`ToPrettyString`): `NULL` for a null at any depth, a
@@ -498,6 +509,22 @@ mod tests {
         let rows = [s(&["1"]), s(&["2"])];
         assert!(table(&s(&["a"]), &rows, 1, 20, false).ends_with("+---+\nonly showing top 1 row"));
         assert!(table(&s(&["a"]), &rows, 2, 20, false).ends_with("+---+\n"));
+    }
+
+    /// Spark 3.5.7 and 4.0.1 / 4.1.0 / 4.2.0 / 4.3.0 runs of `showString`.
+    #[test]
+    fn the_3_5_profile_ends_the_footer_lines_with_a_newline() {
+        let more = table(&s(&["a"]), &[s(&["1"]), s(&["2"])], 1, 20, false);
+        let empty = table(&s(&["a"]), &[], 20, 20, true);
+        let full = table(&s(&["a"]), &[s(&["1"])], 20, 20, false);
+        for text in [&more, &empty] {
+            assert_eq!(
+                end_for(text.clone(), SparkProfile::V3_5),
+                format!("{text}\n")
+            );
+            assert_eq!(&end_for(text.clone(), SparkProfile::V4_0), text);
+        }
+        assert_eq!(end_for(full.clone(), SparkProfile::V3_5), full);
     }
 
     #[test]
