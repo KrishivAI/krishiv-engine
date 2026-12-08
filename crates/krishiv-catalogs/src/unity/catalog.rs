@@ -28,6 +28,7 @@ use krishiv_types::{DataType, parse_data_type};
 use super::client::{UcColumn, UcTable, UnityClient};
 use super::config::UnityConfig;
 use super::error::{quoted, shortened};
+use crate::auth::delegated::RestCaller;
 use crate::location::{LocationPolicy, check_location};
 
 /// The longest `char(n)`/`varchar(n)` or column type string Krishiv parses.
@@ -114,6 +115,12 @@ impl UnityCatalog {
         self.inner.client.list_schemas()
     }
 
+    /// The client, for the calls a declared catalog makes per caller.
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn client(&self) -> &UnityClient {
+        &self.inner.client
+    }
+
     /// The tables of `schema` (blocking).
     ///
     /// # Errors
@@ -128,7 +135,20 @@ impl UnityCatalog {
     /// `KRISHIV_CATALOG_FAILURE`, `KRISHIV_CATALOG_LIMIT_EXCEEDED`, `KRISHIV_CATALOG_LOCATION_REFUSED`,
     /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a format other than Delta, Parquet and CSV.
     pub fn load(&self, schema: &str, table: &str) -> Result<Option<UnityTable>, KrishivError> {
-        let Some(raw) = self.inner.client.get_table(schema, table)? else {
+        self.load_as(&RestCaller::server(), schema, table)
+    }
+
+    /// [`Self::load`] as `caller` sees the table (blocking).
+    ///
+    /// # Errors
+    /// As [`Self::load`]; `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
+    pub fn load_as(
+        &self,
+        caller: &RestCaller,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<UnityTable>, KrishivError> {
+        let Some(raw) = self.inner.client.get_table_as(caller, schema, table)? else {
             return Ok(None);
         };
         let relation = format!(
