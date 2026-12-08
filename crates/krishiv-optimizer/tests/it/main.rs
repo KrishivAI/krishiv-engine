@@ -12,6 +12,7 @@ mod as_of;
 mod barrier;
 mod cse;
 mod derived_keys;
+mod dpp;
 mod eager_correlated;
 mod eager_null_filter;
 mod group_code;
