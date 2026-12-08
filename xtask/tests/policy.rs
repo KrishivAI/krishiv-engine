@@ -1274,11 +1274,13 @@ fn release_publishing_is_manual_and_gated() {
     // The CLI binaries on the GitHub Release (owner 2026-11-23): manual dispatch, a `v*` tag only, the `release`
     // environment, after ci.yml, no secret.
     let assets = read(".github/workflows/publish-release-assets.yml");
+    // Trigger names only (two-space indent): the dispatch has an `inputs:` block (the T-3 rehearsal flag).
     let triggers: Vec<&str> = assets
         .lines()
         .skip_while(|l| *l != "on:")
         .skip(1)
         .take_while(|l| l.starts_with(' '))
+        .filter(|l| l.starts_with("  ") && !l.starts_with("   "))
         .map(str::trim)
         .collect();
     assert_eq!(

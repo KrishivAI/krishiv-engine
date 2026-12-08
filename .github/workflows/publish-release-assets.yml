@@ -12,6 +12,11 @@ name: Attach the CLI binaries to the GitHub Release
 # musl CLI binaries are not built yet (binaries.yml has no musl leg); the musllinux wheel covers musl for Python.
 on:
   workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: "T-3 rehearsal: upload to a DRAFT release (created if missing, refused if the release is already public) and skip the public install test"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -96,22 +101,42 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         working-directory: assets
         run: |
+          # The signer is the one scripts/install.sh demands of a user, read from the installer itself, so a workflow
+          # rename that the installer does not follow fails here and not for the first user.
+          eval "$(grep -E '^(REPO|SIGNER)=' "$GITHUB_WORKSPACE/scripts/install.sh")"
+          [ -n "${SIGNER:-}" ] || { echo "::error::no SIGNER line in scripts/install.sh"; exit 1; }
+          echo "expected signer: $SIGNER"
           for f in *; do
-            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" > /dev/null || { echo "::error::no valid attestation for $f"; exit 1; }
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" > /dev/null || { echo "::error::no valid attestation by $SIGNER for $f"; exit 1; }
           done
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          REHEARSAL: ${{ inputs.rehearsal }}
         working-directory: assets
         run: |
-          gh release view "$TAG" > /dev/null || { echo "::error::create the GitHub Release for $TAG first (RELEASING.md)"; exit 1; }
+          if [ "$REHEARSAL" = true ]; then
+            # Never touches a public release: reuse a draft, create one if there is none, refuse anything else.
+            if state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null); then
+              [ "$state" = true ] || { echo "::error::$TAG already has a public release; a rehearsal only uploads to a draft"; exit 1; }
+            else
+              gh release create "$TAG" --draft --prerelease --title "Rehearsal $TAG" --notes "T-3 release rehearsal; delete this draft."
+            fi
+          else
+            gh release view "$TAG" > /dev/null || { echo "::error::create the GitHub Release for $TAG first (RELEASING.md)"; exit 1; }
+          fi
           # If this upload fails, clobbered assets may be missing: re-dispatch this workflow for the same tag (it rebuilds and re-uploads every asset).
           gh release upload "$TAG" --clobber -- *
+          # Every local file is on the release, by name.
+          gh release view "$TAG" --json assets --jq '.assets[].name' | sort > "$RUNNER_TEMP/remote.txt"
+          ls | sort > "$RUNNER_TEMP/local.txt"
+          diff "$RUNNER_TEMP/local.txt" "$RUNNER_TEMP/remote.txt" || { echo "::error::the release assets differ from the uploaded files"; exit 1; }
 
   # The files exist only now, so the install test runs from here, on what was just uploaded.
   verify-install:
     needs: publish
+    if: ${{ !inputs.rehearsal }} # a draft's files are not public: the rehearsal verified the attestations in the upload job
     permissions:
       contents: read
       attestations: read
