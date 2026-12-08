@@ -144,3 +144,61 @@ fn an_empty_build_skips_every_file() {
     let q = "SELECT count(*) FROM fact f JOIN dim d ON f.p = d.k WHERE d.tag = 99";
     assert_eq!(long(&s, q), vec![0]);
 }
+
+/// The `EXPLAIN` text of `sql`.
+fn explain(s: &Session, sql: &str) -> String {
+    let df = block_on(s.sql(sql)).unwrap();
+    block_on(df.explain(krishiv_session::ExplainMode::Simple)).unwrap()
+}
+
+/// A runtime filter is marked as Spark's dynamic partition pruning filter
+/// (`(dpp)`) only where Spark plans one (VS-1 note §4 item 2 (a)): a
+/// `BROADCAST` hint on the build alone, an inner or left semi join, an
+/// `=` key on a partition column and a likely selective filter in the
+/// build, with the three confs on. Each condition off leaves it unmarked.
+#[test]
+fn only_spark_shaped_joins_mark_a_dpp_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session();
+    tables(&s, dir.path());
+    let marked = |q: &str| explain(&s, q).contains("(dpp)");
+    let hinted =
+        "SELECT /*+ BROADCAST(d) */ sum(f.id) FROM fact f JOIN dim d ON f.p = d.k WHERE d.tag = 3";
+    assert!(marked(hinted), "{}", explain(&s, hinted));
+    let semi = "SELECT /*+ BROADCAST(d) */ count(*) FROM fact f LEFT SEMI JOIN \
+                (SELECT * FROM dim WHERE tag = 3) d ON f.p = d.k";
+    assert!(marked(semi), "{}", explain(&s, semi));
+    for q in [
+        // No hint: a broadcast chosen by size is not marked.
+        "SELECT sum(f.id) FROM fact f JOIN dim d ON f.p = d.k WHERE d.tag = 3",
+        // Both sides hinted: Spark picks by size.
+        "SELECT /*+ BROADCAST(d), BROADCAST(f) */ sum(f.id) FROM fact f JOIN dim d ON f.p = d.k \
+         WHERE d.tag = 3",
+        // A null-safe key.
+        "SELECT /*+ BROADCAST(d) */ sum(f.id) FROM fact f JOIN dim d ON f.p <=> d.k WHERE d.tag = 3",
+        // A key on a data column.
+        "SELECT /*+ BROADCAST(d) */ sum(f.p) FROM fact f JOIN dim d ON f.id = d.k WHERE d.tag = 3",
+        // No likely selective filter in the build.
+        "SELECT /*+ BROADCAST(d) */ sum(f.id) FROM fact f JOIN dim d ON f.p = d.k",
+    ] {
+        let text = explain(&s, q);
+        assert!(
+            text.contains("RuntimeFilter") && !text.contains("(dpp)"),
+            "{q}\n{text}"
+        );
+    }
+    for key in [
+        "spark.sql.optimizer.dynamicPartitionPruning.enabled",
+        "spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly",
+        "spark.sql.exchange.reuse",
+    ] {
+        s.conf().set(key, "false").unwrap();
+        let text = explain(&s, hinted);
+        assert!(
+            text.contains("RuntimeFilter") && !text.contains("(dpp)"),
+            "{key}\n{text}"
+        );
+        s.conf().set(key, "true").unwrap();
+    }
+    assert!(marked(hinted));
+}

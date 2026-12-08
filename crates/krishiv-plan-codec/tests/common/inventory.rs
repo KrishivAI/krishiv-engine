@@ -173,6 +173,7 @@ pub(crate) fn table_scan() -> ScanNode {
             id: FilterId(3),
             column: ColumnPath::new("a"),
             key_type: ArrowType::Int32,
+            spark_dpp: false,
         }],
         row_stage: RowStageSettings {
             min_rows: 1000,
@@ -1931,6 +1932,16 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                     ]),
                 }),
                 ..join_plan(JoinType::Inner)
+            }),
+        ),
+        (
+            // A runtime filter marked as Spark's dynamic partition pruning
+            // filter (VS-1 note §4 item 2).
+            "spark_dpp_filter",
+            PhysNode::Scan({
+                let mut s = table_scan();
+                s.runtime_filters[0].spark_dpp = true;
+                s
             }),
         ),
         (

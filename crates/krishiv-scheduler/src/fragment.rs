@@ -429,6 +429,10 @@ fn cross_stage_filters(root: &mut PhysNode) -> BTreeSet<FilterId> {
 /// does not fit), and each would reserve the whole memory tier for a Bloom
 /// sized for the whole scan. Only a plan run on one worker, never cut,
 /// keeps it.
+///
+/// No scan of a cut plan keeps a filter marked as Spark's dynamic partition
+/// pruning filter (`ScanRuntimeFilter::spark_dpp`, VS-1 note r7): its value
+/// may arrive after the scan starts, so the scan treats it as absent.
 fn local_filters(roots: &mut [&mut PhysNode], crossing: &BTreeSet<FilterId>) {
     let mut scanned = BTreeSet::new();
     let mut produced = BTreeSet::new();
@@ -450,7 +454,12 @@ fn local_filters(roots: &mut [&mut PhysNode], crossing: &BTreeSet<FilterId>) {
         let mut stack: Vec<&mut PhysNode> = vec![&mut **root];
         while let Some(n) = stack.pop() {
             match n {
-                PhysNode::Scan(s) => s.runtime_filters.retain(|f| keep.contains(&f.id)),
+                PhysNode::Scan(s) => {
+                    s.runtime_filters.retain(|f| keep.contains(&f.id));
+                    for f in &mut s.runtime_filters {
+                        f.spark_dpp = false;
+                    }
+                }
                 PhysNode::HashJoin(j) => {
                     j.runtime_filters.retain(|f| keep.contains(&f.id));
                     for f in &mut j.runtime_filters {

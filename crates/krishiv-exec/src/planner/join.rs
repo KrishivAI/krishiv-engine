@@ -333,9 +333,15 @@ impl Planner<'_> {
                 .iter()
                 .map(|&k| probe.schema.field(k).data_type().clone())
                 .collect();
+            // Spark's dynamic partition pruning (VS-1 note §4 item 2 (a)):
+            // only for a hinted broadcast, so the sides are not flipped.
+            let dpp_join = preferred.is_none()
+                && distribution == JoinDistribution::Broadcast
+                && spark_dpp_join(&self.cx.config, &choice, kind, build_left, build_plan);
+            let dpp: Vec<bool> = keys.iter().map(|k| dpp_join && !k.2).collect();
             let mut rf = self.runtime_filters(
                 &probe,
-                &probe_exprs,
+                (&probe_exprs, &dpp),
                 &key_types,
                 &build.node,
                 (build_rows, distribution == JoinDistribution::Partitioned),
@@ -752,6 +758,39 @@ pub(crate) struct Choice {
     /// A `MERGE` hint: a sort-merge join if the keys can be ordered, a
     /// partitioned hash join otherwise (Spark falls through silently).
     pub(crate) merge: bool,
+    /// A `BROADCAST` hint that picked its side alone: one side hinted (or
+    /// only one Spark can build). With both hinted Spark picks by size, so
+    /// whether it broadcasts the same side is not known here (VS-1 note §4
+    /// item 2: no dynamic partition pruning mark).
+    pub(crate) broadcast_hint_alone: bool,
+}
+
+/// Whether Spark plans dynamic partition pruning of this join's probe side
+/// (`PartitionPruning.prune`, Spark v4.3.0, with the reused broadcast
+/// `PlanDynamicPruningFilters` keeps), for its `EqualTo` keys on partition
+/// columns: `spark.sql.optimizer.dynamicPartitionPruning.enabled`,
+/// `...reuseBroadcastOnly` and `spark.sql.exchange.reuse` all on; the build
+/// broadcast by a `BROADCAST` hint on its side alone (a broadcast chosen by
+/// size depends on Spark's statistics, so it is not marked: a named
+/// divergence); an inner join, or a left semi join building its right
+/// input (`canPruneLeft`/`canPruneRight`); and a likely selective filter
+/// in the build (`hasSelectivePredicate`). The caller checks the
+/// distribution and the keys.
+fn spark_dpp_join(
+    config: &Config,
+    choice: &Choice,
+    kind: JoinKind,
+    build_left: bool,
+    build: &LogicalPlan,
+) -> bool {
+    use krishiv_common::config::{DPP_ENABLED, DPP_REUSE_BROADCAST_ONLY, EXCHANGE_REUSE};
+    let on = |e| config.get(e).and_then(ConfigValue::as_bool).unwrap_or(true);
+    on(&DPP_ENABLED)
+        && on(&DPP_REUSE_BROADCAST_ONLY)
+        && on(&EXCHANGE_REUSE)
+        && choice.broadcast_hint_alone
+        && (kind == JoinKind::Inner || (kind == JoinKind::LeftSemi && !build_left))
+        && krishiv_optimizer::has_selective_predicate(build)
 }
 
 /// The largest estimated build a hash join broadcasts without a hint:
@@ -901,6 +940,7 @@ impl Planner<'_> {
                 if can_build(want_left, kind) {
                     choice.build_left = want_left;
                     choice.distribution = Some(JoinDistribution::Broadcast);
+                    choice.broadcast_hint_alone = sl != sr;
                 } else {
                     let why = format!(
                         "build {} for {} join (a single-node nested-loop join cannot).",

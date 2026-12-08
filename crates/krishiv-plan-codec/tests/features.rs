@@ -149,6 +149,7 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("aggregate_filter").features, ["aggregate_filter"]);
     assert_eq!(message("fused_probe").features, ["fused_probe"]);
     assert_eq!(message("join_filter_bound").features, ["join_filter_bound"]);
+    assert_eq!(message("spark_dpp_filter").features, ["spark_dpp_filter"]);
     assert_eq!(message("session_zone_name").features, ["session_zone_name"]);
     assert_eq!(
         message("legacy_charset_switches").features,
@@ -847,6 +848,23 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         err,
         CodecError::UnsupportedFeatures {
             missing: vec!["join_filter_bound".to_owned()]
+        }
+    );
+    // A reader without `spark_dpp_filter` refuses a scan with a marked
+    // filter (it would read the partitions the filter prunes).
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "spark_dpp_filter")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["spark_dpp_filter".to_owned()]
         }
     );
     // A reader without `shared_subplan` refuses a plan with shared plans.

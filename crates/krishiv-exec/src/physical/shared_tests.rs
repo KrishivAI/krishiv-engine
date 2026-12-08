@@ -170,6 +170,7 @@ fn filtered_scan(id: u64) -> PhysNode {
             id: FilterId(id),
             column: ColumnPath::new("k"),
             key_type: DataType::Int64,
+            spark_dpp: false,
         }],
         row_stage: crate::operators::RowStageSettings::default(),
         row_id: false,

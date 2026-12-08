@@ -183,6 +183,7 @@ registry! {
     (session_zone_name, SessionZoneName, POST_MIGRATION_READER_VERSION, Semantic, "The configured session time zone name (`spark.sql.session.timeZone`) where it differs from the rendered offset; without it a worker shows the offset in `current_timezone()` and `VV`/`z` patterns."),
     (shared_subplan, SharedSubplan, POST_MIGRATION_READER_VERSION, Semantic, "Subplans run once per query and read by several `SharedRead` nodes (`WITH` bodies computed once)."),
     (sort_merge_join, SortMergeJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `SortMergeJoin` node: a join of its inputs sorted on the keys (a `MERGE` hint or `krishiv.exec.join.strategy`)."),
+    (spark_dpp_filter, SparkDppFilter, POST_MIGRATION_READER_VERSION, Semantic, "A scan's runtime filter marked as Spark's dynamic partition pruning filter (`ScanRuntimeFilter.spark_dpp`, VS-1 note §4 item 2): under a read prefix that may raise, the scan skips the partitions it drops, as Spark never reads them; a reader without it would read them and could raise where Spark does not."),
     (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
@@ -299,6 +300,9 @@ pub enum Construct<'a> {
     /// A hash join's runtime filter collected as a bound from a build
     /// column (`JoinFilterPlan::column`, a one-sided range).
     JoinFilterBound,
+    /// A scan's runtime filter marked as Spark's dynamic partition pruning
+    /// filter (`ScanRuntimeFilter::spark_dpp`).
+    SparkDppFilter,
     /// A Python UDF's eval type (of a call or a relation node's UDF).
     PythonEvalType(krishiv_plan::PythonEvalType),
 }
@@ -652,6 +656,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::LocalRelationSource => Some(Feature::LocalRelationSource),
         Construct::ProbeSelect => Some(Feature::FusedProbe),
         Construct::JoinFilterBound => Some(Feature::JoinFilterBound),
+        Construct::SparkDppFilter => Some(Feature::SparkDppFilter),
         // The scalar kinds came with `python_udf`; every other kind is newer.
         Construct::PythonEvalType(t) => (!t.is_scalar()).then_some(Feature::PythonUdfRelations),
         Construct::Generator(kind) => match kind {
@@ -935,6 +940,9 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         }
         PhysNode::Scan(scan) | PhysNode::LateFetch { scan, .. } => {
             visit_read_source(&scan.scan.source, f);
+            if scan.runtime_filters.iter().any(|r| r.spark_dpp) {
+                f(Construct::SparkDppFilter);
+            }
         }
         PhysNode::OneRow
         | PhysNode::SharedRead { .. }

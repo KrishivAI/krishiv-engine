@@ -127,6 +127,7 @@ impl Planner<'_> {
                         id,
                         column: site.column.clone(),
                         key_type: key_type.clone(),
+                        spark_dpp: false,
                     });
                 let (bound, agg) = match side {
                     RangeSide::Lower => (">=", "min"),

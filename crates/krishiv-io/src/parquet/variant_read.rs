@@ -294,7 +294,25 @@ enum Found<'a> {
 /// `Corrupt` for a malformed layout, `MALFORMED_VARIANT` for bad bytes,
 /// `INVALID_VARIANT_GET_PATH` for a path that does not parse, and the
 /// cast's errors (`INVALID_VARIANT_CAST` for a strict field).
+///
+/// An error is the first row's, its fields in order, as Spark evaluates the
+/// extractions row by row: the fields are decoded one at a time over every
+/// row, so on an error the rows are decoded again one by one, in order, until
+/// one fails (whole-group and per-row-group reads then agree).
 pub(crate) fn decode(group: &ArrayRef, req: &VariantRequest) -> FormatResult<ArrayRef> {
+    match decode_fields(group, req) {
+        Err(e) if group.len() > 1 => {
+            for row in 0..group.len() {
+                decode_fields(&group.slice(row, 1), req)?;
+            }
+            Err(e)
+        }
+        r => r,
+    }
+}
+
+/// [`decode`] a field at a time.
+fn decode_fields(group: &ArrayRef, req: &VariantRequest) -> FormatResult<ArrayRef> {
     let s = group
         .as_struct_opt()
         .ok_or_else(|| corrupt("that is not a group"))?;

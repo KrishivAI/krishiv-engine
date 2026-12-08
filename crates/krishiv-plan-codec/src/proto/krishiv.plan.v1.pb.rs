@@ -1528,6 +1528,10 @@ pub struct ScanRuntimeFilter {
     /// Arrow IPC `Schema` flatbuffer of one field.
     #[prost(bytes = "vec", tag = "3")]
     pub key_type: ::prost::alloc::vec::Vec<u8>,
+    /// Spark's dynamic partition pruning filter (VS-1 note §4 item 2).
+    /// feature: spark_dpp_filter
+    #[prost(bool, tag = "4")]
+    pub spark_dpp: bool,
 }
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct RowStageSettings {

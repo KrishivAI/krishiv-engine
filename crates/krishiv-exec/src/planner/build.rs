@@ -1345,6 +1345,7 @@ impl<'a> Planner<'a> {
                 .zip(&projection)
                 .map(|(c, column)| Site {
                     attr: c.id,
+                    partition: factory.is_partition_column(column),
                     column: column.clone(),
                     scan: id,
                     scan_rows,
@@ -1922,6 +1923,7 @@ impl<'a> Planner<'a> {
                 id,
                 column: site.column.clone(),
                 key_type,
+                spark_dpp: false,
             });
         Some(id)
     }

@@ -45,6 +45,7 @@ fn filters_reach_the_scans_of_every_root() {
         id: FilterId(id),
         column: ColumnPath::new("k"),
         key_type: DataType::Int64,
+        spark_dpp: false,
     };
     let mut filters = HashMap::from([(ScanId(0), vec![filter(10)]), (ScanId(1), vec![filter(11)])]);
     let (mut a, mut b) = (scan(0), scan(1));

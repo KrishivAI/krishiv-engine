@@ -82,11 +82,56 @@ pub static RUNTIME_FILTER_SMALL_TABLE_WAIT: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// `krishiv.sql.optimizer.dynamicPartitionPruning.enabled` (VS-1 note §4
+/// item 2): with the two below, whether a runtime filter on a partition
+/// column is Spark's dynamic partition pruning filter.
+pub static DPP_ENABLED: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.optimizer.dynamicPartitionPruning.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Spark's dynamic partition pruning. A runtime filter on a partition column that Spark would \
+          plan as a dynamic partition pruning filter (a broadcast build hinted on its side only, with a \
+          selective filter) skips the partitions it drops even when a cast in the scan could raise on \
+          their rows, as Spark never reads them. Off, such a scan reads every partition its static \
+          filters keep. Other runtime filters are not affected.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.optimizer.dynamicPartitionPruning.enabled"),
+};
+
+/// `krishiv.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly`.
+pub static DPP_REUSE_BROADCAST_ONLY: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Spark's dynamic partition pruning only from a reused broadcast. Krishiv plans no \
+          separate pruning subquery: off, no runtime filter counts as Spark's dynamic partition \
+          pruning filter.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly"),
+};
+
+/// `krishiv.sql.exchange.reuse`.
+pub static EXCHANGE_REUSE: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.exchange.reuse",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Spark's exchange reuse. Krishiv reads it only for dynamic partition pruning: off, no \
+          broadcast is reused, so no runtime filter counts as Spark's dynamic partition pruning filter.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.exchange.reuse"),
+};
+
 #[cfg(test)]
 mod tests {
     use super::{
-        RUNTIME_FILTER_EQUATED_SITES, RUNTIME_FILTER_RESIDUAL_BOUNDS,
-        RUNTIME_FILTER_SMALL_TABLE_WAIT,
+        DPP_ENABLED, DPP_REUSE_BROADCAST_ONLY, EXCHANGE_REUSE, RUNTIME_FILTER_EQUATED_SITES,
+        RUNTIME_FILTER_RESIDUAL_BOUNDS, RUNTIME_FILTER_SMALL_TABLE_WAIT,
     };
     use crate::config::{Config, ConfigValue};
 
@@ -135,5 +180,26 @@ mod tests {
         c.set("krishiv.runtimeFilter.smallTableWait", "false")
             .unwrap();
         assert_eq!(get(&c), Some(false));
+    }
+
+    #[test]
+    fn dpp_entries_default_on_and_take_spark_keys() {
+        let mut c = Config::new();
+        for (e, spark) in [
+            (
+                &DPP_ENABLED,
+                "spark.sql.optimizer.dynamicPartitionPruning.enabled",
+            ),
+            (
+                &DPP_REUSE_BROADCAST_ONLY,
+                "spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly",
+            ),
+            (&EXCHANGE_REUSE, "spark.sql.exchange.reuse"),
+        ] {
+            assert_eq!(c.get(e).and_then(ConfigValue::as_bool), Some(true));
+            c.set(spark, "false").unwrap();
+            assert_eq!(c.get(e).and_then(ConfigValue::as_bool), Some(false));
+            assert!(c.set(e.key, "often").is_err());
+        }
     }
 }

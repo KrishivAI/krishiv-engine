@@ -1053,6 +1053,7 @@ impl Decoder {
                         id: FilterId(f.id),
                         column: ColumnPath(required(&f.column, "a filter column")?.parts.clone()),
                         key_type: type_from(&f.key_type)?,
+                        spark_dpp: f.spark_dpp,
                     })
                 })
                 .collect::<Result<_>>()?,

@@ -119,6 +119,10 @@ pub(crate) struct Site {
     pub(crate) attr: AttrId,
     /// The scan's table column.
     pub(crate) column: ColumnPath,
+    /// Whether `column` is a partition column of the scan's table
+    /// (`ScanPushdown::is_partition_column`): a filter on it may be
+    /// Spark's dynamic partition pruning filter.
+    pub(crate) partition: bool,
     /// The scan.
     pub(crate) scan: ScanId,
     /// The scan's estimated rows.
@@ -392,11 +396,15 @@ impl Planner<'_> {
     /// its probe keys (`probe_exprs`, of types `key_types`), given the
     /// build side's plan and estimated rows. A `partitioned` build (one
     /// partition per task) gets a Bloom size fixed from its estimate, so
-    /// that its partitions' filters merge (design P2-T177 §2.4).
+    /// that its partitions' filters merge (design P2-T177 §2.4). `dpp`
+    /// says per key whether Spark would plan a dynamic partition pruning
+    /// filter for it ([`spark_dpp_keys`](super::join)): a filter of such a
+    /// key on a partition column is marked [`ScanRuntimeFilter::spark_dpp`]
+    /// and its scan waits for it.
     pub(crate) fn runtime_filters(
         &mut self,
         probe: &Planned,
-        probe_exprs: &[Arc<Expr>],
+        (probe_exprs, dpp): (&[Arc<Expr>], &[bool]),
         key_types: &[DataType],
         build: &PhysNode,
         (build_rows, partitioned): (f64, bool),
@@ -455,6 +463,10 @@ impl Planner<'_> {
                     && site.scan_rows >= (4.0 * rows).max(s.min_application_rows as f64);
                 let id = FilterId(self.next_filter);
                 self.next_filter += 1;
+                // Spark's dynamic partition pruning filter: its scan prunes
+                // by it under a raising read prefix, so it must wait for it
+                // (VS-1 note §4 item 2 (c)).
+                let spark_dpp = site.partition && dpp.get(key).copied().unwrap_or(false);
                 self.scan_filters
                     .entry(site.scan)
                     .or_default()
@@ -462,18 +474,20 @@ impl Planner<'_> {
                         id,
                         column: site.column.clone(),
                         key_type: key_type.clone(),
+                        spark_dpp,
                     });
                 out.explain.push(format!(
-                    "RuntimeFilter {id}: {e} -> {}.{}{}",
+                    "RuntimeFilter {id}: {e} -> {}.{}{}{}",
                     site.scan_name,
                     site.column.0.join("."),
-                    if bloom { " (bloom)" } else { "" }
+                    if bloom { " (bloom)" } else { "" },
+                    if spark_dpp { " (dpp)" } else { "" }
                 ));
                 let mut options = KeyFilterOptions {
                     max_values: s.max_values,
                     exact_max_values: s.exact_max_values,
                     bloom,
-                    scan_waits: self.rf.scan_waits(site, build, build_rows),
+                    scan_waits: spark_dpp || self.rf.scan_waits(site, build, build_rows),
                     bloom_max_items: s.bloom_max_items,
                     bloom_max_bytes: s.bloom_max_bytes,
                     ..KeyFilterOptions::default()
@@ -704,6 +718,7 @@ mod tests {
         Site {
             attr: AttrId(0),
             column: ColumnPath(vec!["k".to_owned()]),
+            partition: false,
             scan: ScanId(1),
             scan_rows,
             scan_name: path.to_owned(),

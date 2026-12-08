@@ -248,6 +248,7 @@ fn inconsistent_plans_are_internal_errors() {
         id: FilterId(7),
         column: ColumnPath::new("a"),
         key_type: ArrowType::Int32,
+        spark_dpp: false,
     };
     check(
         instantiate_err(join(Vec::new(), 7), scan_schema.clone(), &worker),

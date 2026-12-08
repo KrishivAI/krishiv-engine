@@ -1400,6 +1400,11 @@ impl Instantiation<'_> {
         let dynamic = RuntimeFilters::default();
         for f in &s.runtime_filters {
             dynamic.push(self.values.filter(f.id)?);
+            // Spark's DPP filter: the scan prunes partitions by it under a
+            // raising read prefix (VS-1 note §4 item 2 (b)).
+            if f.spark_dpp {
+                dynamic.mark_spark_dpp(f.id);
+            }
         }
         if !s.runtime_filters.is_empty() {
             dynamic.set_settings(s.row_stage);

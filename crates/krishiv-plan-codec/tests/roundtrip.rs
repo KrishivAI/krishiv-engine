@@ -747,6 +747,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             "hash_join_existence"
             | "fused_probe"
             | "join_filter_bound"
+            | "spark_dpp_filter"
             | "hash_join_full_outer"
             | "hash_join_single_match"
             | "nested_loop_existence"

@@ -1386,6 +1386,9 @@ message ScanRuntimeFilter {
   ColumnPath column = 2;
   // Arrow IPC `Schema` flatbuffer of one field.
   bytes key_type = 3;
+  // Spark's dynamic partition pruning filter (VS-1 note §4 item 2).
+  // feature: spark_dpp_filter
+  bool spark_dpp = 4;
 }
 
 message RowStageSettings {
