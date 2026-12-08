@@ -98,8 +98,9 @@ UTF-16BE and UTF-32 files as Spark does (a JSON file that starts with a byte ord
 U+10FFFF anywhere in such a file makes it a corrupt record, where Spark reads only as far as its buffer). The `encoding` (`charset`) option takes Spark's names: from the 4.0 profile
 those seven, in any case, with `INVALID_PARAMETER_VALUE.CHARSET` for a name Spark does not list (`latin1`, `utf8`).
 Without `multiLine` a UTF-16 or UTF-32 read fails: for JSON with Spark's message, and for CSV with
-`KRISHIV_UNSUPPORTED_FEATURE`, where Spark returns damaged rows. A JSON read in UTF-16LE or UTF-16BE with a `lineSep`,
-which Spark reads line by line, fails too, as do writes in these charsets. Under the 3.5 profile, or with
+`KRISHIV_UNSUPPORTED_FEATURE`, where Spark returns damaged rows. A JSON read in UTF-16LE or UTF-16BE with a `lineSep`
+and without `multiLine`, which Spark reads line by line, fails too (with `multiLine` it reads as in Spark), as do
+writes in these charsets. Under the 3.5 profile, or with
 `spark.sql.legacy.javaCharsets`, the supported charsets are also taken by their Java aliases; Spark takes every Java
 charset there, and Krishiv fails on another with `KRISHIV_UNSUPPORTED_FEATURE`.
 
@@ -121,8 +122,19 @@ lacks its closing quote, makes the whole record null, where Spark reads on after
 
 A string column over a JSON object, array or number takes its text as written without an `encoding`, and Jackson's
 compact text with one; under the 3.5 profile, or with `spark.sql.json.enableExactStringParsing` off, always the compact
-text, as in Spark. A lone surrogate inside such a value is `?` in the compact text, where Spark writes the escape
-(`\uD83D`).
+text, as in Spark. A lone surrogate inside such a value, in a string or a member name, is written as its escape
+(`\uD83D`) in the compact text, as Spark writes it.
+
+## JSON member names with a lone surrogate before the 4.2 profile
+
+Spark up to 4.1 keeps a lone surrogate (`{"n\ud83dx": 1}`) in a field name as Java holds it; so does Spark 4.2 and later
+for an escaped one when the read names an `encoding`. An Arrow name is UTF-8 and cannot hold one, so on those reads only, a field Krishiv
+infers from such a name holds a private-use character in its place: U+F0000 for U+D800 through U+F07FF for U+DFFF
+(`n\u{F003D}x`), where Spark's name prints as `n?x`. As in Spark, the field is a different field from `n?x`, sorts by
+the surrogate's UTF-16 unit, matches only members with the same surrogate (never a field named `?` in a user's schema),
+and a map key shows it as `?`. On those reads only (the profiles before 4.2, or an `encoding` set), a member name that holds one
+of those private-use characters itself reads as the surrogate it stands for. Every other read keeps such a character
+as it is, and leaves a record with a lone surrogate in a name malformed, as Spark 4.2 and later do.
 
 ## `TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory
 
@@ -253,6 +265,14 @@ expands the star first, so it leaves the added column out of a bare `*`. Three c
 - A `*` next to a window call in a `WHERE` or `ORDER BY`, and `struct(*)` next to one, are not pinned against a
   Spark run; the star may include a trailing `window` column.
 
+## `session_window` next to a table column named `__sw_start`
+
+`session_window` adds helper columns named `__sw_start`, `__sw_end`, `__sw_prev` and `__sw_id` to its input. Krishiv
+picks names no column of the query spells out, but the columns of a catalog table, a file or Connect read, a view
+or a `SELECT *` are not known before binding. A table with a column of one of those names that the query does not
+name fails with `AMBIGUOUS_REFERENCE` where Spark returns the sessions. Pinned by
+`crates/krishiv-session/tests/time_window_oracle.rs` (`a_catalog_column_named_like_a_helper_is_ambiguous_known_difference`).
+
 ## Grouping a `session_window` column
 
 `session_window(..)` merges sessions when `GROUP BY` names it: the call itself, its select item's position or
@@ -322,6 +342,14 @@ A `mapInArrow` result with more columns than declared is refused by the server t
 and ignores the rest when the setting is off, as the embedded runtime does; with it on, all raise
 `ARROW_TYPE_MISMATCH`). Krishiv does not know the client's Spark version here, so the setting is honoured whatever
 the version: under a Spark 3.5 or 4.0 client, which has no such setting, setting it still turns the check on.
+
+## `arrow_udf` results that are not a `pyarrow.Array`
+
+Spark 4.2.1 hands a scalar `arrow_udf`'s result straight to `pyarrow.RecordBatch.from_arrays`, which builds an
+array from a sized sequence (a `range`, a `list` subclass); a generator has no length and fails there too.
+Krishiv builds one only from an exact `list`, `tuple`, numpy array or pandas Series (no subclass of them), so that
+no other type's own Arrow export runs in the worker; any other result is `UDF_RETURN_TYPE`. Return `list(result)` or a `pyarrow.Array` to keep both engines
+alike.
 
 ## Python UDF workers per session (server mode)
 
@@ -591,6 +619,11 @@ Spark. To be revisited with multi-tenant resource groups (P3-T003).
 Storage levels: `_2`/`_3` replication and `OFF_HEAP` are accepted and reported as asked, but one copy is kept, in
 the engine's memory or one local spill file. Spilled and `DISK_ONLY` entries are scratch data in the spill
 directory (`krishiv.spill.*`), deleted with the entry or at the next start after a crash.
+
+A temporary view over a file read (`spark.read.parquet(p).createOrReplaceTempView("x")`) lists its files again
+at every query, so files added later show up. When the frame was persisted before the view was made, the view
+keeps the frame's plan instead and reads the cached rows, as in Spark. A view made before `persist()` is not
+matched to the entry: queries over it read the files (same rows, no cache), where Spark reads the cache.
 
 ## Checkpoint files and where a checkpoint lives
 
@@ -1155,6 +1188,24 @@ Krishiv never matches such strings by bytes.
 
 Two smaller differences in `UTF8_LCASE` `LIKE`: case folding uses Rust's Unicode tables, which are newer than the JDK 17/21 tables Spark runs on, so a case pair added after Unicode 15 matches in Krishiv and not in Spark; and a malformed pattern (invalid or trailing escape) is reported with the case-folded pattern text, where Spark reports it as written. Java's matching is one-directional for a few characters (the pattern `ß` matches only `ß`, the pattern `ẞ` matches both), which a folded comparison cannot express: the value `ẞ` against the pattern `ß` matches in Krishiv and not in Spark.
 
+## Comparing arrays and structs of collated strings
+
+Equality (`=`, `<=>`) of an array or struct that holds a collated string is supported where every operand carries
+one collation (or none, deferring to the other's): the values are compared by their collation keys, as Spark does
+(`array(c COLLATE UTF8_LCASE) = array('A')` is true for `c = 'a'`). Operands that mix collations leaf by leaf are
+refused, since Spark's leaf-by-leaf merge of collations is not built. An ordering (`<`, `<=`, `>`, `>=`, `BETWEEN`)
+or an `IN` of such arrays and structs is refused with `KRISHIV_UNSUPPORTED_FEATURE` ("collated comparison"), in a
+filter, a join condition and an `ASOF JOIN` match condition alike: Spark orders the nested strings by their
+collation, and Krishiv does not yet order nested keys. A comparison of collated strings themselves is supported,
+the as-of match condition included (both sides of one collation; two collations are
+`ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE`, as in Spark). Krishiv never compares such values by bytes.
+
+A map is not comparable in Spark at all, whatever the collation of its strings, and Krishiv refuses it with the
+same class and the declared types (Spark 4.2.0 run): `=`, `<=>`, the orderings and `IN` over maps of one type are
+`DATATYPE_MISMATCH.INVALID_ORDERING_TYPE`; over maps whose strings differ in collation
+(`map('a' COLLATE UTF8_LCASE, 1) < map('A', 1)`) they are `DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES` (`IN`:
+`DATA_DIFF_TYPES`). So maps are no part of this difference.
+
 ## `NEAREST BY` joins run as a ranked cross join
 
 Spark rewrites `JOIN ... (APPROX | EXACT) NEAREST [k] BY ...` to a `max_by`/`min_by` of `k` rows over a cross
@@ -1232,6 +1283,9 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   `krishiv.connect.sparkProfile=3.5` to run every session as Spark 3.5. Under the default `auto`, a PySpark 3.5 client gets
   Spark 3.5 behaviour with ANSI mode off.
 - **Two ASOF JOIN examples over a DST zone** (S2-6) are refused (`KRISHIV_UNSUPPORTED_FEATURE`).
+- **A Spark Connect as-of join on a string compared to a date or timestamp without ANSI mode** is refused with
+  `KRISHIV_UNSUPPORTED_FEATURE` (implicit string casts are refused engine-wide outside ANSI mode), also where Spark
+  raises an analysis error such as `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` on `date_sub`.
 - **`vector_sum` and `vector_avg` of float vectors** (QA3-23 f) differ from Spark from the 7th significant digit on
   about 200 rows per group (`6.349999905` against Spark's `6.350003242`).
 

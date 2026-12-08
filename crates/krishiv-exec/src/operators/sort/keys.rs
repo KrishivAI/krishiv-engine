@@ -147,6 +147,15 @@ impl KeyEncoder {
             .map_err(|e| internal(e.to_string()))
     }
 
+    /// [`Rows::size`] of `rows` encoded rows holding `data` bytes, as
+    /// [`KeyEncoder::encode`] allocates them (exactly the rows' bytes and
+    /// one offset per row plus one).
+    pub(crate) fn rows_size(rows: usize, data: usize) -> usize {
+        size_of::<Rows>()
+            .saturating_add(data)
+            .saturating_add(rows.saturating_add(1).saturating_mul(size_of::<usize>()))
+    }
+
     /// An empty row buffer for about `rows` rows of `bytes` key bytes.
     pub(crate) fn empty_rows(&self, rows: usize, bytes: usize) -> Rows {
         self.converter.empty_rows(rows, bytes)

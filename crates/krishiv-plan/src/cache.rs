@@ -406,6 +406,10 @@ impl Encoder {
                         self.text(name);
                     }
                 }
+                self.flag(f.sql_operator.is_some());
+                if let Some(pretty) = &f.sql_operator {
+                    self.text(pretty);
+                }
                 self.flag(f.distinct);
                 self.flag(f.filter.is_some());
                 if let Some(filter) = &f.filter {

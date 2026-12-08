@@ -81,7 +81,7 @@ mod tier;
 mod checkpoint_stats;
 mod level;
 pub(crate) use checkpoint_stats::CheckpointStats;
-pub(crate) use tier::CacheDisk;
+pub(crate) use tier::{CacheDisk, Held};
 use tier::{CacheSpill, HeldTable, PoolHold, Tier};
 
 /// What a registration keeps alive beside its plan (table providers and the like).

@@ -398,19 +398,15 @@ fn check(s: &Session, root: &Path, sizes: &Sizes, case: &Value, any_of: Option<&
     }
 }
 
-/// A temporary directory with no digit in its random name: the cases filter paths by file name
-/// (`LIKE '%a1%'`), which a directory such as `.tmpa1MhMT` would match for every file.
-fn data_dir() -> tempfile::TempDir {
+/// A temporary data directory and its canonical path, which holds none of the strings the cases match file names
+/// with (`LIKE '%a1%'`, `'%b1%'`): a random temp name such as `.tmpD1a1EB` would match every file under it.
+fn data_dir() -> (tempfile::TempDir, PathBuf) {
     loop {
         let dir = tempfile::tempdir().unwrap();
-        let name = dir
-            .path()
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        if !name.contains(|c: char| c.is_ascii_digit()) {
-            return dir;
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let shown = root.to_string_lossy();
+        if !["a1", "a2", "b1", "b2"].iter().any(|n| shown.contains(n)) {
+            return (dir, root);
         }
     }
 }
@@ -418,9 +414,8 @@ fn data_dir() -> tempfile::TempDir {
 #[test]
 fn input_file_functions_match_spark() {
     let g = fixture();
-    let dir = data_dir();
     // The fixture's paths print `<root>` for Spark's data directory: ours, canonical (no symlinked temp dir).
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = data_dir();
     let s = Session::new().unwrap();
     setup(&s, &root);
     let sizes = Sizes::new(&g, &root);
@@ -456,8 +451,7 @@ fn input_file_functions_match_spark() {
 /// A session with the views `a` (`a1.parquet`: ids 1, 2; `a2.parquet`: id 3) and `b` (`b1.parquet`: ids 1, 10),
 /// for the Krishiv-authored cases below (no Spark run behind them; each states the rule it follows).
 fn small() -> (tempfile::TempDir, PathBuf, Session) {
-    let dir = data_dir();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (dir, root) = data_dir();
     let s = Session::new().unwrap();
     let ints = |v: &[i32]| {
         let rows: Vec<String> = v.iter().map(|i| format!("({i})")).collect();

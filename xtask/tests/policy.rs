@@ -123,6 +123,19 @@ fn the_release_gate_script_refuses_red_dispatched_and_stale_nightly_runs() {
 
 #[test]
 #[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn the_daily_gates_select_release_branches_from_the_cut_to_the_tag() {
+    let script = root().join(".github/scripts/test-open-release-branches.sh");
+    let out = Command::new("bash").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn commit_msg_hook_adds_the_sign_off_and_still_refuses_ai_attribution() {
     let script = root().join(".githooks/test-commit-msg.sh");
     let out = Command::new("sh").arg(&script).output().unwrap();
@@ -199,17 +212,149 @@ fn build_args_list_reads_only_its_block() {
     assert!(build_args_list("      - run: |\n          A=1\n").is_empty());
 }
 
+/// Runs `.github/scripts/stage-args.py` for `stage` over a two-member workspace: `cli` (a binary and a
+/// test that needs feature `f`) and `core` (a library and a test).
+#[cfg(unix)]
+fn stage_args(stage: &str, scope: &str, tree: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = r#"{"workspace_members": ["cli", "core"], "packages": [
+        {"id": "cli", "name": "krishiv-cli", "manifest_path": "/w/cli/Cargo.toml", "targets": [
+            {"name": "krishiv", "kind": ["bin"]},
+            {"name": "cli_flight", "kind": ["test"], "required-features": ["f"]},
+            {"name": "cli_smoke", "kind": ["test"]}]},
+        {"id": "core", "name": "krishiv-core", "manifest_path": "/w/core/Cargo.toml", "targets": [
+            {"name": "krishiv_core", "kind": ["lib"]},
+            {"name": "core_tests", "kind": ["test"]}]},
+        {"id": "dep", "name": "dep", "manifest_path": "/r/dep/Cargo.toml", "targets": [
+            {"name": "dep", "kind": ["lib"]}, {"name": "dep_tests", "kind": ["test"]}]}],
+        "resolve": {"nodes": [{"id": "cli", "features": ["f"]}, {"id": "core", "features": []},
+            {"id": "dep", "features": []}]}}"#;
+    std::fs::write(dir.path().join("meta.json"), meta).unwrap();
+    std::fs::write(dir.path().join("tree.txt"), tree).unwrap();
+    let out = Command::new("python3")
+        .arg("-I")
+        .arg(root().join(".github/scripts/stage-args.py"))
+        .args([stage, "meta.json", "tree.txt", scope])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+#[cfg(unix)] // runs python3 the way the CI step does
+fn the_staged_test_run_names_only_targets_its_selection_has() {
+    // The workspace: both unit kinds, and every member's test whose features the resolve has on.
+    assert_eq!(stage_args("units", "", ""), "--lib --bins");
+    assert_eq!(
+        stage_args("a-c", "", ""),
+        "--test cli_flight --test cli_smoke --test core_tests"
+    );
+    // A krishiv-cli-only scope has no library: `--lib` would make cargo refuse the whole stage.
+    let cli = "krishiv-cli v0.3.1 (/w/cli)|\n";
+    assert_eq!(stage_args("units", "-p krishiv-cli", cli), "--bins");
+    // Feature `f` is off in that selection, so its test is not named; a range with nothing prints nothing.
+    assert_eq!(stage_args("a-c", "-p krishiv-cli", cli), "--test cli_smoke");
+    assert_eq!(stage_args("d-l", "-p krishiv-cli", cli), "");
+    let both = "krishiv-cli v0.3.1 (/w/cli)|f\nkrishiv-core v0.3.1 (/w/core)|\n";
+    assert_eq!(
+        stage_args("units", "-p krishiv-cli -p krishiv-core", both),
+        "--lib --bins"
+    );
+    assert_eq!(
+        stage_args("a-c", "-p krishiv-cli -p krishiv-core", both),
+        "--test cli_flight --test cli_smoke --test core_tests"
+    );
+    assert_eq!(
+        stage_args(
+            "units",
+            "-p krishiv-core",
+            "krishiv-core v0.3.1 (/w/core)|\n"
+        ),
+        "--lib"
+    );
+}
+
 #[test]
 fn ci_policy_wiring() {
     let ci = read(".github/workflows/ci.yml");
     for needle in ["cargo xtask changes", "cargo hack check --each-feature"] {
         assert!(ci.contains(needle), "ci.yml lacks {needle:?}");
     }
-    // The fuzz targets are built by their own job, on every Rust change.
+    // Three CI tiers (owner 2026-12-05). Tier 1, a pull request: its crates and their dependents only
+    // (`coverage-scope`), with the shard count and the wheel legs that scope needs.
+    let changes = job(&ci, "changes");
+    for needle in [
+        // `--tests`: a workspace-wide path beside a crate's change tests the workspace.
+        "env -u GITHUB_OUTPUT cargo xtask coverage-scope --tests --base \"$BASE_SHA\" --head \"$HEAD_SHA\"",
+        "      packages: ${{ steps.scope.outputs.packages }}\n",
+        "      shards: ${{ steps.scope.outputs.shards }}\n",
+        "      wheel-legs: ${{ steps.wheel-legs.outputs.legs }}\n",
+        "            shards='[1, 2, 3, 4, 5, 6]'\n",
+    ] {
+        assert!(changes.contains(needle), "changes lacks {needle:?}");
+    }
+    let shard = job(&ci, "test-shard");
+    for needle in [
+        "        shard: ${{ fromJSON(needs.changes.outputs.shards) }}\n",
+        "          PACKAGES: ${{ needs.changes.outputs.packages }}\n",
+        "--partition \"hash:$SHARD/$TOTAL\"",
+        // The scoped run is staged as the workspace one (one krishiv-session change selects ~480 test
+        // executables): the selection is on every stage and no stage runs the scope whole.
+        "            select=$PACKAGES\n",
+        "            select=--workspace\n",
+        // The helper decides each stage's targets, the unit stage included: `--lib` is an error for a
+        // scope without a library (a krishiv-cli-only change).
+        "          for range in units a-c d-l m-r s t-z; do\n",
+        "python3 -I .github/scripts/stage-args.py \"$range\"",
+        "            stage $select $args\n",
+        "cargo tree --locked $PACKAGES -e normal,build,dev",
+    ] {
+        assert!(shard.contains(needle), "test-shard lacks {needle:?}");
+    }
+    assert!(
+        !shard.contains("            stage $PACKAGES\n")
+            && !shard.contains("exit 0")
+            && !shard.contains("stage $select --lib"),
+        "the scoped run builds its whole selection in one stage"
+    );
+    // The `hack` cache is saved by the nightly run (the job no longer runs on a pull request).
+    assert!(
+        job(&ci, "hack-shard").contains(
+            "          save-if: ${{ github.event_name == 'schedule' && matrix.shard == 1 }}\n"
+        ),
+        "hack-shard never saves its cache"
+    );
+    assert!(
+        job(&ci, "wheels")
+            .contains("      matrix: ${{ fromJSON(needs.changes.outputs.wheel-legs) }}\n"),
+        "the wheel legs come from `changes`"
+    );
+    // Tier 3: nightly and release branches only (a skipped required check passes).
+    for name in ["hack-shard", "release-dry-run", "fuzz-build", "msrv"] {
+        let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
+        assert!(
+            job(&ci, name).lines().any(|line| line == condition),
+            "{name} runs nightly only"
+        );
+    }
+    // The required `hack` check passes a skipped partition only on a pull request or in the merge queue.
+    let hack = job(&ci, "hack");
+    for needle in [
+        "    needs: [changes, hack-shard]\n",
+        "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && { [ \"$EVENT\" = pull_request ] || [ \"$EVENT\" = merge_group ]; }; }",
+    ] {
+        assert!(hack.contains(needle), "hack lacks {needle:?}");
+    }
+    // The fuzz targets are built by their own job.
     let fuzz_build = job(&ci, "fuzz-build");
     for needle in [
         "    needs: changes\n",
-        "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'merge_group'\n",
         "        run: cargo \"+$NIGHTLY\" fuzz build --target x86_64-unknown-linux-gnu\n",
     ] {
         // Whole lines: a deeper-indented step-level `if:` or `run:` must not match.
@@ -240,20 +385,25 @@ fn ci_policy_wiring() {
         nightly.contains("  ci:\n") && nightly.contains("    uses: $/.github/workflows/ci.yml"),
         "nightly.yml runs the jobs of ci.yml on main"
     );
-    // The merge queue runs the build, tests, clippy, docs, layering and policy only.
+    // Tier 2, the merge queue: the workspace tests, the two main wheels, clippy, docs and layering. The fast
+    // pull-request gates, miri and the tier-3 jobs do not run there.
     for name in [
         "text-lint",
         "python-quality",
         "fmt",
         "deny",
         "machete",
-        "hack",
         "connect-protos",
         "plan-protos",
         "msrv",
+        "wheels-targets",
+        "miri-kernels",
+        "miri-kernels-tests",
+        "miri-bridges",
+        "udf-sandbox-docker",
+        "hack-shard",
         "release-dry-run",
         "fuzz-build",
-        "wheels-targets",
     ] {
         assert!(
             job(&ci, name).contains("github.event_name != 'merge_group'")
@@ -261,24 +411,30 @@ fn ci_policy_wiring() {
             "{name} must not run in the merge queue"
         );
     }
+    // `hack` (its check runs there too, and passes the tier-3 partitions it skipped) is checked above.
     for name in [
-        "miri-kernels",
-        "miri-kernels-tests",
-        "miri-bridges",
-        "wheels",
+        "test",
+        "test-shard",
+        "test-extra",
+        "clippy",
+        "docs",
+        "layering",
     ] {
-        let body = job(&ci, name);
-        assert!(
-            body.contains("github.event_name != 'merge_group'"),
-            "{name} must not run in the merge queue"
-        );
-    }
-    for name in ["test", "clippy", "docs", "layering"] {
         assert!(
             !job(&ci, name).contains("merge_group"),
             "{name} must run in the merge queue"
         );
     }
+    let wheels_if = job(&ci, "wheels")
+        .lines()
+        .find(|l| l.starts_with("    if: "))
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        !wheels_if.contains("merge_group")
+            && wheels_if.contains("github.event_name != 'pull_request'"),
+        "the wheels run in the merge queue: {wheels_if}"
+    );
     // The nightly and the push run must not cancel each other, and a nightly failure is reported.
     assert!(
         ci.contains("group: ci-${{ github.workflow }}-${{ github.event_name }}-"),
@@ -493,8 +649,9 @@ fn ci_policy_wiring() {
     // label); the label-aware gate in pr-policy.yml compares the measurement.
     let ci = read(".github/workflows/ci.yml");
     assert!(
-        job(&ci, "wheels-targets").contains("github.event_name != 'merge_group'"),
-        "wheels-targets runs on pull requests and in the nightly run, not in the merge queue"
+        job(&ci, "wheels-targets")
+            .contains("github.event_name != 'pull_request' && github.event_name != 'merge_group'"),
+        "wheels-targets runs in the nightly run only (tier 3)"
     );
     let wheels = read(".github/workflows/wheels.yml");
     for needle in [
