@@ -5,10 +5,10 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use krishiv_common::config::{
     ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_JSON_EXACT_STRINGS,
-    IO_JSON_SURROGATES, IO_PARQUET_INFER_EMPTY_FILES, IO_TEXT_COMPRESSION_SUFFIXES,
-    IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
-    LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE,
-    Scope, ValueType, lookup,
+    IO_JSON_SURROGATES, IO_PARQUET_INFER_EMPTY_FILES, IO_PARQUET_VARIANT_ANNOTATE,
+    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS,
+    IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS,
+    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -49,7 +49,7 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 12] = [
+static PROFILE_KEYS: [&ConfigEntry; 13] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
@@ -57,6 +57,7 @@ static PROFILE_KEYS: [&ConfigEntry; 12] = [
     &IO_TEXT_SECOND_OFFSETS,
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_TEXT_COMPRESSION_SUFFIXES,
+    &IO_PARQUET_VARIANT_ANNOTATE,
     &IO_TEXT_JAVA_CHARSETS,
     &IO_JSON_EXACT_STRINGS,
     &IO_JSON_SURROGATES,
@@ -69,7 +70,8 @@ static PROFILE_KEYS: [&ConfigEntry; 12] = [
 /// v3.5.10, `!= "false"` at v4.0.0; Krishiv does not read that variable), and
 /// `spark.sql.execution.pythonUDTF.arrow.enabled` is `false` before 4.2 (v3.5.6, v4.0.0 and v4.1.0; `true` at
 /// v4.2.0); the text-file `TIME` switches are `false` before 4.3, and `spark.sql.files.supportSecondOffsetFormat`
-/// before 4.0.
+/// before 4.0; `spark.sql.parquet.variant.annotateLogicalType.enabled` came in 4.1 (Spark 4.0.0 writes no `VARIANT`
+/// annotation and its readers fail on one), so it is `false` before 4.1.
 fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigValue> {
     // Spark 4.2 reads a `TIME` of a CSV or JSON file in the default grammar as microseconds; 4.3 keeps
     // nanoseconds (a `timeFormat` pattern keeps every digit in both). Only 4.3's text inference gives `TIME`.
@@ -105,6 +107,8 @@ fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigV
         profile < SparkProfile::V4_0
     } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
         profile < SparkProfile::V4_2
+    } else if entry.key == IO_PARQUET_VARIANT_ANNOTATE.key {
+        profile < SparkProfile::V4_1
     } else if entry.key == IO_TEXT_SECOND_OFFSETS.key {
         // `spark.sql.files.supportSecondOffsetFormat` (default true) came in Spark 4.0; 3.5 writes `[XXX]`.
         profile < SparkProfile::V4_0
