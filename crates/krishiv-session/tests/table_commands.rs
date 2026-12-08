@@ -1440,5 +1440,10 @@ fn truncating_an_external_table_is_refused_as_in_spark() {
     );
     for sql in ["TRUNCATE TABLE p", "TRUNCATE TABLE p PARTITION (k = 'a')"] {
         assert_eq!(class(&s, sql), "CANNOT_TRUNCATE_EXTERNAL_TABLE");
+        let message = err(&s, sql).to_string();
+        assert!(
+            message.contains("`spark_catalog`.`default`.`p`"),
+            "{message}"
+        );
     }
 }

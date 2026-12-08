@@ -184,6 +184,13 @@ fn format_string_matches_java() {
         ("format_string('%s', 1e10D)", "1.0E10"),
         ("format_string('%.2f', 1e-10D)", "0.00"),
         ("format_string(NULL)", "NULL"),
+        // Dates, intervals and times format as their internal number (Spark 4.3.0 run).
+        (
+            "format_string('%,d %1$s %1$x', date'2020-01-01')",
+            "18,262 18262 4756",
+        ),
+        ("format_string('%x', interval '-1' month)", "ffffffff"),
+        ("format_string('%d', time'10:00:00')", "36000000000000"),
     ] {
         assert_eq!(f(q), want, "{q}");
     }
