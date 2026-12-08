@@ -268,7 +268,18 @@ impl Resolver<'_> {
             return self.resolve_attr(&a, 1, &c.name, origin, None, cx, true);
         }
         if let Some(id) = c.plan_id {
-            let a = self.plan_column(id, &c.name, cx, origin)?;
+            // An aggregate call's argument over an aggregate reads its input,
+            // as Spark resolves it there by name (`resolveColWithAgg`).
+            let a = match cx.agg_scope {
+                Some(input) if in_agg => {
+                    let mut inner = *cx;
+                    inner.scope = input;
+                    inner.extra = None;
+                    inner.agg_scope = None;
+                    self.plan_column(id, &c.name, &inner, origin)?
+                }
+                _ => self.plan_column(id, &c.name, cx, origin)?,
+            };
             self.used(&a);
             let col = renamed(&a, &c.name, c.name.len());
             return Ok(bound(
@@ -420,6 +431,7 @@ impl Resolver<'_> {
         {
             let call = Arc::new(
                 Expr::new(ExprNode::Function(FunctionCall {
+                    sql_operator: None,
                     name: function.to_owned(),
                     qualifier: Vec::new(),
                     arg_names: Vec::new(),
@@ -676,6 +688,7 @@ impl Resolver<'_> {
             hits
         };
         let sql_name = format!("\"{}\"", name.join("."));
+        let written = origin;
         // The error names the DataFrame the reference belongs to.
         let origin = match origin.plan_id {
             Some(_) => origin,
@@ -697,11 +710,33 @@ impl Resolver<'_> {
                 .collect();
             hits = pick(carriers(cx, id), &hidden);
         }
+        // A filter's or sort's retry: the columns a projection below
+        // dropped, which Spark adds back (`ResolveMissingReferences`).
         if hits.is_empty()
+            && let Some(extra) = cx.extra
+        {
+            hits = pick(carriers(cx, id), extra);
+        }
+        if hits.is_empty()
+            && !(cx.widens && cx.extra.is_none())
             && self.ctx.profile < crate::analyzer::SparkProfile::V4_0
             && let Some(err) = self.missing_on_3_5(id, name, cx, origin)
         {
             return Err(err);
+        }
+        // Over an aggregate, from Spark 4.0, a reference whose DataFrame is below but whose column
+        // the aggregate drops resolves by name in the aggregate's input (`resolveColWithAgg`), and
+        // outside an aggregate's inputs it is a name without its DataFrame again
+        // (`RemoveTempResolvedColumn`): `CheckAnalysis` proposes the operator's input (Spark 4.2.1
+        // Connect `a.groupBy(a["id"]).count().filter(a["x"] > 1)`).
+        if hits.is_empty()
+            && self.ctx.profile >= crate::analyzer::SparkProfile::V4_0
+            && let Some(input) = cx.agg_scope
+            && let [n] = name
+            && !carriers(cx, id).is_empty()
+            && input.iter().filter(|a| same(&a.col.name, n, cs)).count() == 1
+        {
+            return Err(unresolved(name, cx.scope, written));
         }
         match hits.len() {
             1 => Ok(hits.remove(0)),
@@ -914,6 +949,7 @@ impl Resolver<'_> {
         }
         Some(Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: "named_struct".to_owned(),
                 qualifier: Vec::new(),
                 args,
@@ -1053,6 +1089,7 @@ impl Resolver<'_> {
         }
         let struct_call = Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "named_struct".to_owned(),
                 qualifier: Vec::new(),

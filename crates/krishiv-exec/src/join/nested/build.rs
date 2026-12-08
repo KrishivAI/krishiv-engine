@@ -190,6 +190,49 @@ fn write_scratch(batches: &[RecordBatch]) -> usize {
     WRITE_SLICE + 2 * slice
 }
 
+/// Takes every in-memory segment out of `segments` as one: their batches in
+/// order and one reservation, on `ctx`'s consumer, holding all their bytes
+/// (moved through the consumer's credit, never through the pool). `None`
+/// when no segment is in memory.
+///
+/// The credit is this call's alone: the finalizing driver's consumer has no
+/// other user at finalize (its local state was combined) and nothing awaits
+/// between giving the credit and drawing it.
+fn merged_memory(
+    ctx: &TaskContext,
+    segments: &mut Vec<Segment>,
+) -> Result<Option<(Vec<RecordBatch>, Reservation)>> {
+    let mut merged: Option<(Vec<RecordBatch>, Reservation)> = None;
+    let mut files = Vec::with_capacity(segments.len());
+    for s in segments.drain(..) {
+        match s {
+            Segment::File(f) => files.push(Segment::File(f)),
+            Segment::Memory {
+                batches,
+                mut reservation,
+            } => {
+                if reservation.consumer() != ctx.consumer().id() {
+                    reservation
+                        .transfer_to(ctx.consumer().consumer())
+                        .map_err(KrishivError::from)?;
+                }
+                match &mut merged {
+                    None => merged = Some((batches, reservation)),
+                    Some((all, held)) => {
+                        all.extend(batches);
+                        let bytes = reservation.size();
+                        reservation.shrink_to_credit(bytes);
+                        // From the credit just added: no pool grant.
+                        held.try_grow(bytes).map_err(KrishivError::from)?;
+                    }
+                }
+            }
+        }
+    }
+    *segments = files;
+    Ok(merged)
+}
+
 pub(super) struct BuildSink(pub(super) Arc<Shared>);
 
 struct BuildLocal {
@@ -282,20 +325,16 @@ impl Sink for BuildSink {
             // beside every driver's chunk and spill readers.
             if let Some(scope) = &self.0.spec.spill
                 && segments.iter().any(|s| matches!(s, Segment::File(_)))
+                && let Some((batches, mut reservation)) = merged_memory(ctx, &mut segments)?
             {
-                for s in &mut segments {
-                    if let Segment::Memory {
-                        batches,
-                        reservation,
-                    } = s
-                    {
-                        let schema = Arc::clone(&self.0.spec.build_schema);
-                        let batches = std::mem::take(batches);
-                        let file = write(ctx, scope, schema, batches, reservation, true).await?;
-                        self.0.counters.build_spills.fetch_add(1, Ordering::Relaxed);
-                        *s = Segment::File(Arc::new(file));
-                    }
-                }
+                // One write of every in-memory segment: their rows together
+                // lend its scratch. Written one by one, a small segment
+                // cannot fund its writer on a full pool while the others,
+                // which only this write frees, hold the rest.
+                let schema = Arc::clone(&self.0.spec.build_schema);
+                let file = write(ctx, scope, schema, batches, &mut reservation, true).await?;
+                self.0.counters.build_spills.fetch_add(1, Ordering::Relaxed);
+                segments.push(Segment::File(Arc::new(file)));
             }
             let mut memory = Vec::new();
             let mut reservations = Vec::new();
@@ -388,3 +427,6 @@ impl Sink for BuildSink {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

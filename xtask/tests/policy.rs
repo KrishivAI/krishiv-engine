@@ -123,6 +123,19 @@ fn the_release_gate_script_refuses_red_dispatched_and_stale_nightly_runs() {
 
 #[test]
 #[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn the_daily_gates_select_release_branches_from_the_cut_to_the_tag() {
+    let script = root().join(".github/scripts/test-open-release-branches.sh");
+    let out = Command::new("bash").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn commit_msg_hook_adds_the_sign_off_and_still_refuses_ai_attribution() {
     let script = root().join(".githooks/test-commit-msg.sh");
     let out = Command::new("sh").arg(&script).output().unwrap();

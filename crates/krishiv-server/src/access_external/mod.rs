@@ -150,6 +150,8 @@ struct Noted {
     failed: bool,
     /// When it was recorded.
     at: Option<Instant>,
+    /// The number of the latest-started `Check` that finished; 0: none yet.
+    check_seq: u64,
     /// Whether a failure was reported and no answer since.
     reported_failing: bool,
     /// When a failure was last reported.
@@ -423,32 +425,34 @@ impl ExternalAccess {
         self.call_seq.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    /// Records what call `seq` learned: `Ok(v)` the version it reported, `Err` a failure. Only
-    /// a call started after the one last recorded counts, so a slow answer never brings back an
-    /// older version. Any change counts, downwards too (a restarted service, hash-style
+    /// Records what call `seq` learned: `Ok(v)` the version it reported, `Err` a failure. For
+    /// the version only a call started after the one last recorded counts, so a slow answer never
+    /// brings back an older version. Any change counts, downwards too (a restarted service, hash-style
     /// versions): the cache compares versions for equality only (review D3). 0 (unknown) and a
     /// failure leave the version untrusted, and so does one with the top bit set. `tells_host`:
-    /// the call is a `Check`, so its outcome may start or end the outage the host is told of; a
-    /// `Version` call's never does.
+    /// the call is a `Check`, so its outcome may start or end the outage the host is told of,
+    /// unless a later `Check` finished first; a `Version` call's never does, and never hides a
+    /// `Check`'s.
     fn note(&self, seq: u64, reported: Result<u64, CallFailure>, tells_host: bool) {
         let mut noted = self
             .noted
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if seq < noted.seq {
-            return;
-        }
-        noted.seq = seq;
-        noted.at = Some(Instant::now());
-        match reported {
-            // A version with the top bit set could equal an untrusted value: not trusted (review r2).
-            Ok(v) if v != 0 && v < 1 << 63 => {
-                noted.version = v;
-                noted.failed = false;
+        if seq >= noted.seq {
+            noted.seq = seq;
+            noted.at = Some(Instant::now());
+            match reported {
+                // A version with the top bit set could equal an untrusted value: not trusted
+                // (review r2).
+                Ok(v) if v != 0 && v < 1 << 63 => {
+                    noted.version = v;
+                    noted.failed = false;
+                }
+                _ => noted.failed = true,
             }
-            _ => noted.failed = true,
         }
-        let change = if tells_host {
+        let change = if tells_host && seq >= noted.check_seq {
+            noted.check_seq = seq;
             noted.report(reported.err(), Instant::now())
         } else {
             None

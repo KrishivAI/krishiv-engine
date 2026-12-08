@@ -162,6 +162,61 @@ fn last_nested_takes_the_final_row_of_a_batch() {
     assert_eq!(row.as_primitive::<Int32Type>().values().to_vec(), vec![999]);
 }
 
+/// A grouped `max_by`/`min_by` of nested values outside a window: the keys pick each group's winner,
+/// only that row is kept, and a null key never wins.
+#[test]
+fn grouped_nested_max_by_keeps_each_groups_winning_row() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{Int32Builder, ListBuilder};
+    let mut b = ListBuilder::new(Int32Builder::new());
+    for i in 0..6 {
+        b.values().append_value(i);
+        b.append(true);
+    }
+    let col: ArrayRef = Arc::new(b.finish());
+    // Groups 0,1,0,1,0,1; keys 5,1,9,null,9,4.
+    let keys: ArrayRef = Arc::new(Int64Array::from(vec![
+        Some(5),
+        Some(1),
+        Some(9),
+        None,
+        Some(9),
+        Some(4),
+    ]));
+    let groups = [0_u32, 1, 0, 1, 0, 1];
+    let t = col.data_type().clone();
+    // (aggregate, group 0's winner, group 1's winner): a tie on 9 keeps the first row for
+    // `MaxByKeyFirst` and takes the later one for `MaxBy`.
+    for (f, want) in [
+        (F::MaxBy, [4, 5]),
+        (F::MaxByKeyFirst, [2, 5]),
+        (F::MinBy, [0, 1]),
+    ] {
+        let name = format!("{f:?}");
+        let expr = AggregateExpr::by(f, (0, 1), (t.clone(), DataType::Int64), "x");
+        let mut acc = Accumulator::new(&expr, true).unwrap();
+        acc.resize(2);
+        let empty = acc.size();
+        acc.update(
+            &groups,
+            &[Arc::clone(&col), Arc::clone(&keys)],
+            &Weights::Const(1),
+        )
+        .unwrap();
+        assert!(acc.size() > empty, "{name}: the winners are counted");
+        let out = acc.evaluate(&[0, 1]).unwrap();
+        let got: Vec<i32> = (0..2)
+            .map(|g| {
+                out.as_list::<i32>()
+                    .value(g)
+                    .as_primitive::<Int32Type>()
+                    .value(0)
+            })
+            .collect();
+        assert_eq!(got, want.to_vec(), "{name}");
+    }
+}
+
 #[test]
 fn avg_decimal_rounds_like_spark() {
     // 5 / 3 at decimal(38,22) (Spark: 1.6666666666666666666667).
@@ -515,6 +570,51 @@ fn max_by_nested_values_stay_within_the_projection() {
     }
 }
 
+/// `max_by` over nested values takes only each group's last winner of a batch (CodeRabbit on
+/// #1128): with keys rising in two interleaved groups the result is each group's last row, and a
+/// NULL value of the last winner is NULL.
+#[test]
+fn max_by_nested_takes_the_last_winner_of_each_group() {
+    use arrow_array::types::Int32Type;
+    let values: ArrayRef = Arc::new(
+        arrow_array::ListArray::from_iter_primitive::<Int32Type, _, _>([
+            Some(vec![Some(0)]),
+            Some(vec![Some(1)]),
+            Some(vec![Some(2)]),
+            None,
+            Some(vec![Some(4)]),
+            Some(vec![Some(5)]),
+        ]),
+    );
+    // Group 0 rows 0, 2, 4 (keys 1, 3, 2: row 2 wins); group 1 rows 1, 3, 5 (keys 2, 4, 0: row 3).
+    let keys: ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![1, 2, 3, 4, 2, 0]));
+    let groups = [0_u32, 1, 0, 1, 0, 1];
+    let expr = AggregateExpr::by(
+        AggregateFunction::MaxBy,
+        (0, 1),
+        (values.data_type().clone(), DataType::Int64),
+        "x",
+    );
+    let mut a = Accumulator::new(&expr, true).unwrap();
+    a.resize(2);
+    a.update(&groups, &[values, keys], &Weights::Const(1))
+        .unwrap();
+    let out = a.evaluate(&[0, 1]).unwrap();
+    let out = out
+        .as_any()
+        .downcast_ref::<arrow_array::ListArray>()
+        .unwrap();
+    assert_eq!(
+        out.value(0)
+            .as_any()
+            .downcast_ref::<arrow_array::Int32Array>()
+            .unwrap()
+            .values(),
+        &[2]
+    );
+    assert!(out.is_null(1));
+}
+
 /// `first`, `last` and `any_value` take nested values and keep the whole row (QA3-22): per group
 /// the first (or last) row, NULL rows skipped under `ignore_nulls`, partial states merging.
 #[test]
@@ -635,6 +735,150 @@ fn nested_overhead_does_not_count_shared_buffers() {
             "{}",
             nested_overhead(&big)
         );
+    }
+}
+
+/// A running frame over a nested `first`/`last`/`max_by`/`min`: the snapshots share the group's row (one `Arc`),
+/// which is counted once, and a row the group gave up stays counted while snapshots hold it. Shrinking the slots
+/// (a streamed window's next batch) stops counting what they held.
+#[test]
+fn running_snapshots_count_a_shared_nested_row_once() {
+    use AggregateFunction as F;
+    use arrow_array::builder::{Int32Builder, ListBuilder};
+    const ROWS: usize = 200;
+    // Row `i`: a list of 1,000 values starting at `i`.
+    let mut b = ListBuilder::new(Int32Builder::new());
+    for i in 0..ROWS {
+        let start = i32::try_from(i).unwrap();
+        b.values()
+            .append_slice(&(start..start + 1000).collect::<Vec<_>>());
+        b.append(true);
+    }
+    let col: ArrayRef = Arc::new(b.finish());
+    let row = arrow_select::take::take(&col, &UInt32Array::from(vec![0_u32]), None)
+        .unwrap()
+        .get_array_memory_size();
+    let keys: ArrayRef = Arc::new(Int64Array::from(vec![7_i64; ROWS]));
+    let t = col.data_type().clone();
+    let parts = vec![0_u32; ROWS];
+    let snaps: Vec<u32> = (1..=u32::try_from(ROWS).unwrap()).collect();
+    let run = Running {
+        parts: &parts,
+        snapshots: &snaps,
+    };
+    // (aggregate, columns, whether each row replaces the winner)
+    let cases: Vec<(AggregateExpr, Vec<ArrayRef>, bool)> = vec![
+        (
+            AggregateExpr::new(
+                F::First {
+                    ignore_nulls: false,
+                },
+                0,
+                t.clone(),
+                "x",
+            ),
+            vec![Arc::clone(&col)],
+            false,
+        ),
+        (
+            AggregateExpr::new(
+                F::Last {
+                    ignore_nulls: false,
+                },
+                0,
+                t.clone(),
+                "x",
+            ),
+            vec![Arc::clone(&col)],
+            true,
+        ),
+        // Equal keys: `max_by` keeps the first row... or takes each new one on a tie.
+        (
+            AggregateExpr::by(F::MaxByKeyFirst, (0, 1), (t.clone(), DataType::Int64), "x"),
+            vec![Arc::clone(&col), Arc::clone(&keys)],
+            false,
+        ),
+        (
+            AggregateExpr::by(F::MaxBy, (0, 1), (t, DataType::Int64), "x"),
+            vec![Arc::clone(&col), Arc::clone(&keys)],
+            true,
+        ),
+    ];
+    // A struct `min` of rows ordered by their first field: the first row wins throughout; `max` takes each.
+    let text: Vec<String> = (0..ROWS)
+        .map(|i| format!("{i:05}{}", "x".repeat(4000)))
+        .collect();
+    let structs: ArrayRef = Arc::new(arrow_array::StructArray::from(vec![(
+        Arc::new(arrow_schema::Field::new("s", DataType::Utf8, false)),
+        Arc::new(StringArray::from(text)) as ArrayRef,
+    )]));
+    let st = structs.data_type().clone();
+    let struct_row = arrow_select::take::take(&structs, &UInt32Array::from(vec![0_u32]), None)
+        .unwrap()
+        .get_buffer_memory_size();
+    let mut cases = cases;
+    cases.push((
+        AggregateExpr::new(F::Min, 0, st.clone(), "x"),
+        vec![Arc::clone(&structs)],
+        false,
+    ));
+    cases.push((AggregateExpr::new(F::Max, 0, st, "x"), vec![structs], true));
+    for (expr, cols, replaces) in cases {
+        let is_struct = matches!(expr.function, F::Min | F::Max);
+        let row = if is_struct { struct_row } else { row };
+        let name = format!("{:?}", expr.function);
+        let mut acc = Accumulator::new(&expr, true).unwrap();
+        acc.resize(ROWS + 1);
+        let empty = acc.size();
+        acc.update_running(&parts, &cols, &run).unwrap();
+        let held = acc.size() - empty;
+        // Every snapshot of a replaced winner holds a row of its own, counted once; one winner is one
+        // shared row. The retired list's own allocation comes on top.
+        let rows = if replaces { ROWS } else { 1 };
+        assert_eq!(
+            held,
+            rows * row + acc.retired_bytes(),
+            "{name}: {rows} rows of {row}"
+        );
+        // Each snapshot still reads its row.
+        let out = acc.evaluate(&snaps).unwrap();
+        let firsts: Vec<i32> = (0..ROWS)
+            .map(|i| {
+                if is_struct {
+                    let s = out.as_struct().column(0).as_string::<i32>().value(i);
+                    s[..5].parse().unwrap()
+                } else {
+                    out.as_list::<i32>()
+                        .value(i)
+                        .as_primitive::<Int32Type>()
+                        .value(0)
+                }
+            })
+            .collect();
+        let want: Vec<i32> = (0..ROWS)
+            .map(|i| {
+                if replaces {
+                    i32::try_from(i).unwrap()
+                } else {
+                    0
+                }
+            })
+            .collect();
+        assert_eq!(firsts, want, "{name}");
+        // A streamed window drops its snapshot slots: only the partition's row is left.
+        // (`size` counts the vectors' capacity, which shrinking keeps.)
+        drop(out);
+        let mut fresh = Accumulator::new(&expr, true).unwrap();
+        fresh.resize(ROWS + 1);
+        fresh.resize(0);
+        acc.resize(1);
+        let left = acc.size() - fresh.size();
+        assert!(
+            (row..2 * row).contains(&left),
+            "{name}: {left} left for one row of {row}"
+        );
+        acc.resize(0);
+        assert_eq!(acc.size(), fresh.size(), "{name}");
     }
 }
 

@@ -187,7 +187,11 @@ impl Resolver<'_> {
                 return Err(AnalysisError::new(
                     InvalidUsageOfStarOrRegex {
                         elem: "'*'".to_owned(),
-                        pretty_name: cx.op.to_owned(),
+                        pretty_name: match cx.stars {
+                            StarUse::Operator(op) => op,
+                            _ => cx.op,
+                        }
+                        .to_owned(),
                     },
                     e.origin,
                 ));
@@ -509,10 +513,24 @@ impl Resolver<'_> {
                     if op.quantified_like().is_some() {
                         return self.like_quantified_call(op, e, &kids[..n]);
                     }
-                    // `and`, `or` and `between` are callable by name and take exactly
-                    // their operands (Spark 4.2.0 and 4.3.0 runs).
+                    // `and`, `or`, `between`, the comparisons, the arithmetic operators and `not` are
+                    // callable by name and take exactly their operands (Spark 4.2.0 and 4.3.0 runs; a
+                    // Spark Connect `col("*") > 1` is the function `>` over the star's columns).
                     if let Some(want) = match op {
-                        Builtin::And | Builtin::Or => Some(2),
+                        Builtin::And
+                        | Builtin::Or
+                        | Builtin::Eq
+                        | Builtin::EqNullSafe
+                        | Builtin::Lt
+                        | Builtin::LtEq
+                        | Builtin::Gt
+                        | Builtin::GtEq
+                        | Builtin::Add
+                        | Builtin::Subtract
+                        | Builtin::Multiply
+                        | Builtin::Divide
+                        | Builtin::Remainder => Some(2),
+                        Builtin::Not | Builtin::IsNull | Builtin::IsNotNull => Some(1),
                         Builtin::Between => Some(3),
                         _ => None,
                     } && n != want
@@ -1379,6 +1397,8 @@ impl Resolver<'_> {
                         Some(DataType::String) | None => {
                             krishiv_types::Collation::UTF8_BINARY.qualified_name()
                         }
+                        // Spark prints no qualifier for the indeterminate collation.
+                        Some(DataType::CollatedString(c)) if c.is_indeterminate() => c.name(),
                         Some(DataType::CollatedString(c)) => c.qualified_name(),
                         other => {
                             let shown = child

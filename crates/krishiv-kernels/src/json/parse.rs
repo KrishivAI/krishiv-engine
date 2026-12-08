@@ -203,14 +203,16 @@ fn nests(text: &str, limit: usize) -> bool {
                 }
             }
             b'/' if bytes.get(i) == Some(&b'*') => {
-                // As `skip_trivia`: the comment ends at the first `/` after its opening whose
-                // previous byte is `*` (so `/*/` is a whole comment).
+                // As `skip_trivia`: the comment ends at the first `*/` after its opening `/*`
+                // (so `/*/` only opens one).
                 i = i.saturating_add(1);
+                let mut prev = 0_u8;
                 while let Some(&c) = bytes.get(i) {
                     i = i.saturating_add(1);
-                    if c == b'/' && bytes.get(i.saturating_sub(2)) == Some(&b'*') {
+                    if c == b'/' && prev == b'*' {
                         break;
                     }
+                    prev = c;
                 }
             }
             _ => {}
@@ -261,6 +263,11 @@ pub(crate) struct RawStr<'a> {
     pub quote: u8,
 }
 
+/// What a lone surrogate reads as for a datetime pattern (`RawStr::unescape_for_pattern`): the
+/// noncharacter U+FFFF, one UTF-16 unit as the surrogate is. Only a pattern holding U+FFFF as a
+/// literal could tell them apart.
+pub const LONE_SURROGATE: char = '\u{FFFF}';
+
 impl<'a> RawStr<'a> {
     /// The string's value, unescaped; `None` for a bad escape or a lone
     /// surrogate. With `allowBackslashEscapingAnyCharacter` any other escaped
@@ -275,6 +282,22 @@ impl<'a> RawStr<'a> {
     /// Spark's strings keep it.
     pub(crate) fn unescape_value(&self, allow_backslash_escaping_any: bool) -> Option<String> {
         unescape(self.raw, allow_backslash_escaping_any, Some('?'))
+    }
+
+    /// [`Self::unescape_value`] for a user's datetime pattern to parse: Spark parses the Java
+    /// string, where a lone surrogate is still one UTF-16 unit that no pattern matches (no digit,
+    /// letter, space or literal), so it becomes [`LONE_SURROGATE`], which none of those matches
+    /// either, never `?`, which a `'?'` literal matches.
+    pub(crate) fn unescape_for_pattern(
+        &self,
+        allow_backslash_escaping_any: bool,
+    ) -> Option<String> {
+        unescape(self.raw, allow_backslash_escaping_any, Some(LONE_SURROGATE))
+    }
+
+    /// Whether the raw text holds a `\u` escape, without which no lone surrogate can be in it.
+    pub(crate) fn may_hold_lone_surrogate(&self) -> bool {
+        self.raw.contains("\\u")
     }
 
     /// The string's value as UTF-16 units, as Java holds it (a lone surrogate
@@ -399,10 +422,16 @@ impl<'a> Lexer<'a> {
                 }
             } else if second == b'*' {
                 self.pos = self.pos.saturating_add(2);
+                // The closing `*` comes after the opening one, as Jackson reads it: `/*/` opens a
+                // comment and does not close it.
+                let body = self.pos;
                 loop {
                     match self.bytes.get(self.pos).copied() {
                         None => return Err(Error::Malformed),
-                        Some(b'/') if self.bytes.get(self.pos.saturating_sub(1)) == Some(&b'*') => {
+                        Some(b'/')
+                            if self.pos > body
+                                && self.bytes.get(self.pos.saturating_sub(1)) == Some(&b'*') =>
+                        {
                             self.pos = self.pos.saturating_add(1);
                             break;
                         }
@@ -947,6 +976,30 @@ mod stack_tests {
         Ok(())
     }
 
+    /// Jackson's `/* */` needs a `*` after the opening one: Spark 3.5.7 and 4.0.5
+    /// `from_json('/*/ {"a":1} */ {"a":2}', 'a int', map('allowComments','true'))` is `a = 2`,
+    /// and `from_json('/*/ {"a":1}', ...)` is `NULL` (an unclosed comment).
+    #[test]
+    fn a_comment_closes_after_its_opening_star() -> Result<(), Error> {
+        let flags = super::LexerFlags {
+            allow_comments: true,
+            ..super::LexerFlags::strict()
+        };
+        let text = r#"/*/ {"a":1} */ {"a":2}"#;
+        let mut lexer = super::Lexer::new(text, flags);
+        lexer.skip_trivia()?;
+        assert_eq!(lexer.rest(), br#"{"a":2}"#);
+        let mut lexer = super::Lexer::new("/**/1", flags);
+        lexer.skip_trivia()?;
+        assert_eq!(lexer.rest(), b"1");
+        let unclosed = r#"/*/ {"a":1}"#;
+        assert!(matches!(
+            super::Lexer::new(unclosed, flags).skip_trivia(),
+            Err(Error::Malformed)
+        ));
+        Ok(())
+    }
+
     /// CodeRabbit on #1168: with `allowComments`, a quote inside a comment hid the brackets after
     /// it from `nests`, so the row stayed on the caller's stack and moved once per value of its
     /// deep level. It moves once, as the comment-free control does.
@@ -1084,7 +1137,10 @@ mod stack_tests {
         assert!(nests(&format!("/* \" */{deep}"), STEP));
         assert!(nests(&format!("// '\n{deep}"), STEP));
         assert!(nests(&format!("// '\r{deep}"), STEP));
-        assert!(nests(&format!("/*/{deep}"), STEP));
+        // `/*/` opens a comment and does not close it, so the brackets after it are inside.
+        assert!(!nests(&format!("/*/{deep}"), STEP));
+        assert!(nests(&format!("/*/ */{deep}"), STEP));
+        assert!(nests(&format!("/**/{deep}"), STEP));
         assert!(!nests(&format!("/* {deep} */"), STEP));
         assert!(!nests(&format!("// {deep}"), STEP));
         assert!(!nests(&format!("/* {deep}"), STEP));

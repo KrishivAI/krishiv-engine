@@ -7,18 +7,24 @@
 //! `ConnectServer::with_routes` (Flight SQL, P3-T101 §2 H1) passes it too: the request's
 //! [`Surface`] comes from its path ([`surface_of_path`], H2) and rides in the extensions beside
 //! the caller ([`super::request_surface`]).
+//!
+//! The response to a request whose read-only header was applied (ON-E1) carries
+//! `x-krishiv-read-only: applied` in its headers (gRPC initial metadata, so on a stream, a reply and
+//! a refusal alike): a client that needs a read-only session refuses an answer without it, since
+//! an engine without ON-E1 ignores the request header and runs the statement read-write.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use tonic::codegen::http::{Request, Response};
+use tonic::codegen::http::{HeaderValue, Request, Response};
 use tower::Service;
 
 use krishiv_session::auth::Surface;
 
 use super::ConnectAuth;
+use super::read_only::{APPLIED, READ_ONLY};
 use crate::server::PeerInfo;
 
 /// The path prefix of the Arrow Flight service (`arrow.flight.protocol.FlightService`), which
@@ -106,9 +112,16 @@ where
                 .await
             {
                 Ok(caller) => {
+                    let read_only = caller.read_only;
                     request.extensions_mut().insert(caller);
                     request.extensions_mut().insert(surface);
-                    inner.call(request).await
+                    let mut response = inner.call(request).await?;
+                    if read_only {
+                        response
+                            .headers_mut()
+                            .insert(READ_ONLY, HeaderValue::from_static(APPLIED));
+                    }
+                    Ok(response)
                 }
                 Err(status) => Ok(status.into_http()),
             }
