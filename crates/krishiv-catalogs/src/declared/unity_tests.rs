@@ -140,14 +140,12 @@ async fn schemas_and_tables_are_listed() {
 }
 
 #[test]
-fn vended_storage_is_refused_and_a_warehouse_ignored_at_startup() {
+fn vended_storage_is_accepted_and_a_warehouse_ignored_at_startup() {
     let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
-    // `vended` is the default for Unity.
-    let vended = decl("http://127.0.0.1:1", &[]);
-    assert_eq!(
-        class(UnityFactory.validate(&vended, &deps)),
-        ErrorClass::KrishivUnsupportedFeature
-    );
+    // `vended` is the default for Unity (UC-3).
+    UnityFactory
+        .validate(&decl("http://127.0.0.1:1", &[]), &deps)
+        .unwrap();
     let warehouse = decl(
         "http://127.0.0.1:1",
         &[PREFIXES, ("krishiv.catalog.lake.warehouse", "w")],

@@ -276,14 +276,7 @@ mod table;
 mod unity;
 #[cfg(feature = "unity-session")]
 mod unity_scan;
-#[cfg(feature = "unity")]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the declared Unity catalog (UC-1) builds UnityRefetch for its scans; UC-3 step 4 wires it"
-    )
-)]
+#[cfg(feature = "unity-session")]
 mod unity_vended;
 mod vended;
 
@@ -301,7 +294,9 @@ mod tests;
 mod unity_read_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_tests;
-#[cfg(all(test, feature = "unity"))]
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_vended_read_tests;
+#[cfg(all(test, feature = "unity-session"))]
 mod unity_vended_tests;
 #[cfg(test)]
 mod vended_read_tests;

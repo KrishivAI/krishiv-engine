@@ -62,11 +62,13 @@ pub struct UnityTable {
     pub table_type: Option<String>,
     /// The table's string-valued properties.
     pub properties: BTreeMap<String, String>,
+    /// The `table_id` `temporary-table-credentials` takes; `None` when UC gave none usable (no vended credential).
+    pub table_id: Option<String>,
 }
 
 struct Inner {
     name: String,
-    client: UnityClient,
+    client: Arc<UnityClient>,
     policy: Arc<dyn LocationPolicy + Send + Sync>,
 }
 
@@ -101,7 +103,7 @@ impl UnityCatalog {
         Ok(Self {
             inner: Arc::new(Inner {
                 name,
-                client,
+                client: Arc::new(client),
                 policy,
             }),
         })
@@ -117,7 +119,7 @@ impl UnityCatalog {
 
     /// The client, for the calls a declared catalog makes per caller.
     #[cfg(feature = "unity-session")]
-    pub(crate) fn client(&self) -> &UnityClient {
+    pub(crate) fn client(&self) -> &Arc<UnityClient> {
         &self.inner.client
     }
 
@@ -440,5 +442,6 @@ fn convert(
         partition_columns,
         table_type: raw.table_type,
         properties: raw.properties,
+        table_id: raw.table_id,
     })
 }

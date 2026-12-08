@@ -3,8 +3,8 @@
 //! design `0.4-unity.md` §2, §3): a [`UnityCatalog`] per declared catalog, serving the UC catalog
 //! of the declared name, each call made for the session's caller.
 //!
-//! A scan opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) is refused at
-//! startup. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens
+//! A scan opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
+//! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens
 //! from Spark with Unity Catalog's connector say otherwise.
 
 use std::sync::Arc;
@@ -12,16 +12,20 @@ use std::sync::Arc;
 use krishiv_common::error::{KrishivCatalogFailure, KrishivError, KrishivInvalidConfigValue};
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
-use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage, CatalogType, DeclMode};
+use krishiv_session::catalog_decl::{
+    CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
+};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, LoadedDeclared,
+    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, IdentityKey, LoadedDeclared,
 };
 use krishiv_store::{PolicyConnector, Redirects};
 
 use super::unity_scan::UnityScan;
+use super::unity_vended::UnityRefetch;
+use super::vended::{Instance, VendedCache, VendedOp, VendedRead};
 use super::{key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported};
 use crate::location::{LocationPolicy, RemoteLocationPolicy};
-use crate::unity::{UnityCatalog, UnityConfig};
+use crate::unity::{UnityCatalog, UnityConfig, UnityTable};
 
 /// Builds `unity` catalogs over Krishiv's Unity Catalog client.
 #[derive(Debug, Default, Clone, Copy)]
@@ -45,12 +49,6 @@ impl UnityFactory {
     ) -> Result<UnityConfig, KrishivError> {
         // `warehouse` is accepted and ignored, as Spark's `UCSingleCatalog` (v0.7.0) never reads it: the UC catalog
         // is the declared name.
-        if decl.storage == CatalogStorage::Vended {
-            return Err(unsupported(format!(
-                "storage = vended for the Unity catalog `{}` (set storage = allowed-prefixes)",
-                decl.name
-            )));
-        }
         let uri = decl
             .uri
             .as_deref()
@@ -88,6 +86,17 @@ impl CatalogFactory for UnityFactory {
         decl: &CatalogDecl,
         deps: &CatalogDeps,
     ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
+        Self::build_with(decl, deps, VendedCache::global())
+    }
+}
+
+impl UnityFactory {
+    /// [`CatalogFactory::build`] keeping vended answers in `vended` (the process's cache, or a test's own).
+    pub(crate) fn build_with(
+        decl: &CatalogDecl,
+        deps: &CatalogDeps,
+        vended: Arc<VendedCache>,
+    ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
         let config = Self::config(decl, deps, true)?;
         // As for the Iceberg REST catalogs: only embedded use reads its own disk.
         let policy: Arc<dyn LocationPolicy + Send + Sync> = if deps.mode == DeclMode::Embedded {
@@ -95,18 +104,70 @@ impl CatalogFactory for UnityFactory {
         } else {
             Arc::new(RemoteLocationPolicy::default())
         };
+        let owner = Instance::register(&vended);
         Ok(Arc::new(UnityDeclared {
             name: decl.name.clone(),
             catalog: UnityCatalog::new(decl.name.clone(), config, policy)?,
+            storage: decl.storage,
+            delegated: matches!(decl.auth, CatalogAuth::Delegated { .. }),
+            vended,
+            instance: owner,
         }))
     }
 }
 
-/// One declared Unity catalog. Nothing is cached: every call asks the server.
+/// One declared Unity catalog. No table is cached: every call asks the server (vended answers are, §4.3).
 #[derive(Debug)]
 struct UnityDeclared {
     name: String,
     catalog: UnityCatalog,
+    storage: CatalogStorage,
+    delegated: bool,
+    /// The vended answers (one cache per process), keyed with `instance`.
+    vended: Arc<VendedCache>,
+    /// This catalog's part of every vended key; retired from the cache when the catalog drops.
+    instance: Arc<Instance>,
+}
+
+impl UnityDeclared {
+    /// The vended read of `table` for `caller` (`None` for `allowed-prefixes`). Nothing is fetched here.
+    fn vended_read(
+        &self,
+        caller: &CatalogCaller,
+        schema: &str,
+        relation: &str,
+        table: &UnityTable,
+    ) -> Option<VendedRead> {
+        (self.storage == CatalogStorage::Vended).then(|| {
+            // Per caller on a delegated catalog, per catalog otherwise (as Iceberg REST's, §3.5).
+            let identity = if self.delegated {
+                caller.identity.clone()
+            } else {
+                IdentityKey::server(self.name.clone())
+            };
+            VendedRead {
+                cache: Arc::clone(&self.vended),
+                key: (
+                    self.instance.id,
+                    identity,
+                    vec![schema.to_owned()],
+                    table.meta.ident.name.clone(),
+                    VendedOp::Read,
+                ),
+                identity: caller.identity.clone(),
+                delegated: self.delegated,
+                refetch: Arc::new(UnityRefetch {
+                    client: Arc::clone(self.catalog.client()),
+                    caller: rest_caller(caller),
+                    table_id: table.table_id.clone(),
+                    op: VendedOp::Read,
+                    catalog: self.name.clone(),
+                    relation: relation.to_owned(),
+                    location: table.location.clone(),
+                }),
+            }
+        })
+    }
 }
 
 impl UnityDeclared {
@@ -186,12 +247,22 @@ impl CallerCatalog for UnityDeclared {
                 quoted(&table)
             );
             let who = rest_caller(caller);
+            let asked = schema.clone();
             let loaded = self
-                .blocking(relation.clone(), move |c| c.load_as(&who, &schema, &table))
+                .blocking(relation.clone(), move |c| c.load_as(&who, &asked, &table))
                 .await?;
             Ok(loaded.map(|table| {
                 let meta = table.meta.clone();
-                LoadedDeclared::new(meta, Some(Arc::new(UnityScan { relation, table })))
+                let vended = self.vended_read(caller, &schema, &relation, &table);
+                LoadedDeclared::new(
+                    meta,
+                    Some(Arc::new(UnityScan {
+                        relation,
+                        table,
+                        vended,
+                        held: std::sync::Mutex::default(),
+                    })),
+                )
             }))
         })
     }

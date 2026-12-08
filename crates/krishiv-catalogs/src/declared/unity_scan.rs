@@ -3,12 +3,12 @@
 //! through `krishiv-connectors-delta`, or unpartitioned Parquet files as a [`FileTable`].
 //!
 //! Locations are placed by the query's [`ScanInputs::paths`], so the session's confinement
-//! applies to them. A catalog-managed Delta table is refused by the connector's feature gate.
+//! applies to them; with `storage = vended`, by the table's vended paths (`vended.rs`) instead. A catalog-managed Delta table is refused by the connector's feature gate.
 //! CSV and partitioned Parquet tables are refused until goldens from Spark with Unity Catalog's
 //! connector say how it reads their options and partitions.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::{
@@ -19,7 +19,7 @@ use krishiv_connectors_delta::engine::pool::LogPool;
 use krishiv_connectors_delta::engine::{DeltaEngine, DeltaLimits};
 use krishiv_connectors_delta::table::{DeltaTable, OpenOptions};
 use krishiv_exec::CancellationToken;
-use krishiv_exec::files::{FileReads, KnownPartitions, native_path};
+use krishiv_exec::files::{FileReads, KnownPartitions, PathLocator, native_path};
 use krishiv_exec::planner::{FileTable, TableProvider};
 use krishiv_io::FormatRegistry;
 use krishiv_plan::analyzer::{BoxFuture, TableColumn};
@@ -27,6 +27,7 @@ use krishiv_session::catalog_registry::{DeclaredTable, ScanInputs};
 use krishiv_types::DataType;
 use url::Url;
 
+use super::vended::VendedRead;
 use crate::unity::{UnityFormat, UnityTable};
 
 /// One Unity table as a query loaded it.
@@ -35,6 +36,11 @@ pub(super) struct UnityScan {
     /// The table's quoted three-part name, as errors print it.
     pub(super) relation: String,
     pub(super) table: UnityTable,
+    /// `storage = vended`: the table's `temporary-table-credentials` read (`None` for `allowed-prefixes`).
+    pub(super) vended: Option<VendedRead>,
+    /// The vended locators of the providers opened, kept while the query holds the table: each owns the query's
+    /// store registry, whose stores are unregistered when it drops.
+    pub(super) held: Mutex<Vec<Arc<dyn PathLocator>>>,
 }
 
 impl UnityScan {
@@ -143,6 +149,21 @@ impl DeclaredTable for UnityScan {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
+            let mut inputs = inputs;
+            // `storage = vended`: the first answer is asked for here, never at load or `DESCRIBE` (design §4.2); only
+            // its credentials and only under its prefix, refused before any storage request otherwise. UC's `file:`
+            // answer has no credential: the session's own (embedded) paths read it.
+            if let Some(v) = &self.vended
+                && let Some(paths) = v
+                    .paths(&inputs, None, &self.table.location, &self.relation)
+                    .await?
+            {
+                self.held
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(Arc::clone(&paths));
+                inputs.paths = paths;
+            }
             match self.table.format {
                 UnityFormat::Delta => self.delta(inputs).await,
                 UnityFormat::Parquet => self.parquet(inputs).await,

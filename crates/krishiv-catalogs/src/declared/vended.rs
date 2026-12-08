@@ -37,7 +37,7 @@ use async_trait::async_trait;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::SecretString;
 use krishiv_exec::files::{LocatedPath, PathLocator};
-use krishiv_session::catalog_registry::IdentityKey;
+use krishiv_session::catalog_registry::{IdentityKey, ScanInputs};
 use krishiv_store::{
     CacheScope, CredentialScope, CredentialSource, ObjectScheme, ParsedUrl, ScopedCredential,
     effective_skew, parse_object_url,
@@ -58,7 +58,7 @@ pub(crate) enum VendedOp {
     Read,
     /// Writes (Unity `READ_WRITE`, UC-6 and UC-7).
     #[cfg_attr(
-        not(all(test, feature = "unity")),
+        not(all(test, feature = "unity-session")),
         expect(dead_code, reason = "Unity writes (UC-6) ask for it")
     )]
     ReadWrite,
@@ -146,7 +146,7 @@ impl VendedAnswer {
     }
 
     /// The storage credentials it holds (tests of the catalogs that build answers).
-    #[cfg(all(test, feature = "unity"))]
+    #[cfg(all(test, feature = "unity-session"))]
     pub(crate) fn credentials(&self) -> &[StorageCredential] {
         &self.credentials
     }
@@ -766,6 +766,109 @@ pub(crate) fn cache_scope(identity: &IdentityKey, delegated: bool) -> CacheScope
         }
     }
     CacheScope::Principal(out)
+}
+
+/// A catalog's part of every vended key, shared by all its clones: retired from the vended cache when the last clone
+/// goes (a `CALL` clones the catalog; its clone's drop must not retire the live catalog's entries).
+#[derive(Debug)]
+pub(crate) struct Instance {
+    pub(crate) id: u64,
+    vended: Arc<VendedCache>,
+}
+
+impl Instance {
+    /// A new instance id, unique in the process, registered with `vended`.
+    pub(crate) fn register(vended: &Arc<VendedCache>) -> Arc<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        vended.register_instance(id);
+        Arc::new(Self {
+            id,
+            vended: Arc::clone(vended),
+        })
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        self.vended.drop_instance(self.id);
+    }
+}
+
+/// What a vended read of one table needs (module docs).
+#[derive(Debug)]
+pub(crate) struct VendedRead {
+    pub(crate) cache: Arc<VendedCache>,
+    pub(crate) key: Key,
+    pub(crate) identity: IdentityKey,
+    pub(crate) delegated: bool,
+    pub(crate) refetch: Arc<dyn VendedFetch>,
+}
+
+impl VendedRead {
+    /// The path locator of a vended read of `relation` (module docs): `own` is the answer the table load gave, if
+    /// any (Iceberg's `loadTable`; Unity has none, so its first answer is fetched here, at the first open, never at
+    /// a load or `DESCRIBE`). `None` when the answer holds no credential and names no object store (Unity's `file:`
+    /// answer); the caller decides what that means.
+    pub(crate) async fn paths(
+        &self,
+        inputs: &ScanInputs,
+        own: Option<Arc<VendedAnswer>>,
+        metadata_location: &str,
+        relation: &str,
+    ) -> Result<Option<Arc<dyn PathLocator>>, KrishivError> {
+        use krishiv_common::config::{
+            CATALOG_VENDED_DEFAULT_TTL, CATALOG_VENDED_MAX_ENTRIES, ConfigValue,
+            IO_CREDENTIALS_REFRESH_SKEW,
+        };
+        let config = &inputs.config;
+        let duration = |e| config.get(e).and_then(ConfigValue::as_duration);
+        let table = VendedTable {
+            cache: Arc::clone(&self.cache),
+            key: self.key.clone(),
+            max_entries: config
+                .get(&CATALOG_VENDED_MAX_ENTRIES)
+                .and_then(ConfigValue::as_int)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(10_000),
+            default_ttl: duration(&CATALOG_VENDED_DEFAULT_TTL).unwrap_or(Duration::from_secs(900)),
+            skew: duration(&IO_CREDENTIALS_REFRESH_SKEW)
+                .unwrap_or(krishiv_store::DEFAULT_REFRESH_SKEW),
+            refetch: Arc::clone(&self.refetch),
+        };
+        // The answer the load gave, kept unless the cache holds a newer one for this identity or a `REFRESH TABLE`
+        // came since its request; either way this query reads with it when the cache holds nothing.
+        if let Some(a) = &own {
+            table.offer(Arc::clone(a));
+        }
+        let answer = table.answer(own.as_ref()).await?;
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        let refuse = |rule| refused(table.refetch.catalog(), relation, rule);
+        let scopes = table.scopes(&answer, metadata_location)?;
+        let mut sources = Vec::new();
+        let mut prefixes = Vec::new();
+        for location in &scopes {
+            let scope = CredentialScope::new(location)
+                .map_err(|_| refuse(LocationRule::NoVendedCredential))?;
+            let source: Arc<dyn CredentialSource> = Arc::new(table.source(location, own.clone())?);
+            sources.push((scope, source));
+            prefixes.push(
+                VendedPrefix::parse(location)
+                    .map_err(|_| refuse(LocationRule::NoVendedCredential))?,
+            );
+        }
+        let inner = inputs
+            .stores
+            .paths(cache_scope(&self.identity, self.delegated), sources);
+        Ok(Some(Arc::new(VendedPaths {
+            inner,
+            prefixes,
+            catalog: table.refetch.catalog().to_owned(),
+            relation: relation.to_owned(),
+        })))
+    }
 }
 
 /// The locator of one vended table read: only locations under a registered scope, else refused (module docs).

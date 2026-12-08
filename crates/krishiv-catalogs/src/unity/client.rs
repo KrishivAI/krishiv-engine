@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, UnsupportedFeatureTableOperation};
 use krishiv_common::secret::wipe_bytes;
 use serde_json::Value;
 use url::Url;
@@ -420,7 +420,9 @@ impl UnityClient {
     ///
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE` (an unusable `table_id` included, before any request),
-    /// `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
+    /// `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`; a 400 `INVALID_ARGUMENT` (a server
+    /// with `server.managed-table.use-delta-api-only`, which vends a managed table's credentials only through the
+    /// Delta REST API, design `0.4-unity.md` §0.4, §4.3) is `UNSUPPORTED_FEATURE.TABLE_OPERATION` naming the table.
     pub fn temporary_table_credentials_as(
         &self,
         caller: &RestCaller,
@@ -442,7 +444,20 @@ impl UnityClient {
             let deadline = Instant::now() + self.config.limits.request_timeout;
             credentials::parse(self.send_json(caller, &request, deadline)?)
         };
-        run().map_err(|e| self.fail(e, relation))
+        run().map_err(|e| match e {
+            UnityError::Status {
+                status: 400,
+                code: Some(code),
+                ..
+            } if code == "INVALID_ARGUMENT" => UnsupportedFeatureTableOperation {
+                table_name: relation.to_owned(),
+                operation: "reading with temporary table credentials from a server that serves managed tables \
+                            only through the Delta REST API"
+                    .to_owned(),
+            }
+            .into(),
+            e => self.fail(e, relation),
+        })
     }
 
     fn fail(&self, e: UnityError, relation: &str) -> KrishivError {

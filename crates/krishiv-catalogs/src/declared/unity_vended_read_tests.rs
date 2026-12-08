@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Unity vended reads end to end (design `0.4-unity.md` §4.2-§4.4, UC-3 step 4): Parquet held at
+//! `s3://bucket/uc/t` on the loopback S3 stand-in, declared by a fake Unity Catalog server whose
+//! `temporary-table-credentials` vends another key, read by a session with `storage = vended` and no S3 key of its
+//! own. The stand-in records the access key id every request was signed with; time moves by the cache's
+//! `VendedClock`, never by sleeping.
+
+#![expect(clippy::unwrap_used, reason = "test helpers")]
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
+use futures::executor::block_on;
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
+use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
+use krishiv_session::{EngineRuntime, Session};
+
+use super::UnityFactory;
+use super::tests::path;
+use super::unity_read_tests::{PLAIN, write_log, write_rows};
+use super::vended::{VendedCache, VendedClock};
+use crate::http_test_server::{Reply, Server, serve};
+use crate::s3_test_server::{S3Server, serve_s3};
+
+const VENDED: &str = "AKIAVENDEDKEY";
+const LOCATION: &str = "s3://bucket/uc/t";
+const CREDENTIALS: &str = "/api/2.1/unity-catalog/temporary-table-credentials";
+const TABLE: &str = "/api/2.1/unity-catalog/tables/lake.db.t";
+const QUERY: &str = "SELECT id FROM lake.db.t";
+
+/// Every file under `dir`, put on `s3` under `bucket/uc/t` (directly: only the reader's requests count).
+fn upload(s3: &S3Server, dir: &std::path::Path, under: &str) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().into_string().unwrap();
+        let object = format!("{under}/{name}");
+        if e.file_type().unwrap().is_dir() {
+            upload(s3, &e.path(), &object);
+        } else if !name.starts_with('.') {
+            s3.put(&object, std::fs::read(e.path()).unwrap());
+        }
+    }
+}
+
+/// Two rows of Parquet at `s3://bucket/uc/t`, with a Delta log naming them when `delta`.
+fn write_s3_table(s3: &S3Server, delta: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let file = write_rows(&dir);
+    if delta {
+        write_log(&dir, &file, PLAIN, "{}");
+    }
+    upload(s3, &dir, "bucket/uc/t");
+    assert!(
+        s3.objects().iter().any(|o| o.ends_with(".parquet")),
+        "{:?}",
+        s3.objects()
+    );
+}
+
+/// How the fake server answers `temporary-table-credentials`.
+#[derive(Clone)]
+enum Vend {
+    /// An S3 key for the table location, with no `expiration_time` (UC's static per-bucket path).
+    NoExpiry,
+    /// 400 `INVALID_ARGUMENT`, as a server with `server.managed-table.use-delta-api-only` answers a managed table.
+    DeltaApiOnly,
+    /// No credential at all (UC's `file:` answer).
+    Nothing,
+}
+
+/// A UC server whose `lake.db.t` is a Parquet table at `location`, with `table_id` when given; `calls` counts the
+/// credential calls.
+fn uc_server_as(
+    format: &str,
+    location: &str,
+    table_id: Option<&str>,
+    vend: Vend,
+) -> (Server, Arc<AtomicUsize>) {
+    let id = table_id.map_or(String::new(), |id| format!(r#", "table_id": "{id}""#));
+    let table = format!(
+        r#"{{"name": "t", "catalog_name": "lake", "schema_name": "db", "table_type": "MANAGED",
+            "data_source_format": "{format}", "storage_location": "{location}"{id},
+            "columns": [{{"name": "id", "type_text": "bigint", "position": 0, "nullable": true}},
+                        {{"name": "name", "type_text": "string", "position": 1, "nullable": true}}]}}"#
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let location = location.to_owned();
+    let server = serve(move |r| match path(r) {
+        TABLE => Reply::Json(200, table.clone()),
+        CREDENTIALS => {
+            counted.fetch_add(1, Ordering::SeqCst);
+            match vend {
+                Vend::NoExpiry => Reply::Json(
+                    200,
+                    format!(
+                        r#"{{"aws_temp_credentials": {{"access_key_id": "{VENDED}", "secret_access_key": "vended-secret",
+                            "session_token": "vended-session"}}, "url": "{location}"}}"#
+                    ),
+                ),
+                Vend::DeltaApiOnly => Reply::Json(
+                    400,
+                    r#"{"error_code": "INVALID_ARGUMENT", "message": "use the Delta REST API"}"#
+                        .into(),
+                ),
+                Vend::Nothing => Reply::Json(200, "{}".into()),
+            }
+        }
+        _ => Reply::Json(
+            404,
+            r#"{"error_code": "TABLE_NOT_FOUND", "message": "no"}"#.into(),
+        ),
+    });
+    (server, calls)
+}
+
+/// [`uc_server_as`] for a Parquet table.
+fn uc_server(location: &str, table_id: Option<&str>, vend: Vend) -> (Server, Arc<AtomicUsize>) {
+    uc_server_as("PARQUET", location, table_id, vend)
+}
+
+/// The `unity` factory keeping vended answers in a cache of its own, whose clock the test moves.
+#[derive(Debug)]
+struct ClockedUnity(Arc<VendedCache>);
+
+impl CatalogFactory for ClockedUnity {
+    fn kind(&self) -> CatalogType {
+        CatalogType::Unity
+    }
+
+    fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
+        UnityFactory.validate(decl, deps)
+    }
+
+    fn build(
+        &self,
+        decl: &CatalogDecl,
+        deps: &CatalogDeps,
+    ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
+        UnityFactory::build_with(decl, deps, Arc::clone(&self.0))
+    }
+}
+
+/// An embedded session with the vended Unity catalog `lake` on `server`, `fs.s3a.endpoint` on `s3` (when given) and
+/// no S3 key of its own; the cache's clock.
+fn session(server: &Server, s3: Option<&S3Server>) -> (Session, Arc<VendedClock>) {
+    let clock = Arc::new(VendedClock::default());
+    let cache = Arc::new(VendedCache::with_clock(Arc::clone(&clock)));
+    let setup = CatalogSetup::new(DeclMode::Embedded)
+        .factory(Arc::new(ClockedUnity(cache)))
+        .setting("krishiv.catalog.lake.type", "unity")
+        .setting("krishiv.catalog.lake.uri", server.base.as_str())
+        .setting("krishiv.catalog.lake.storage", "vended");
+    let mut runtime = EngineRuntime::builder().catalogs(setup);
+    if let Some(s3) = s3 {
+        runtime = runtime
+            .config("fs.s3a.endpoint", s3.endpoint.as_str())
+            .config("fs.s3a.region", "us-east-1");
+    }
+    let session = Session::builder()
+        .runtime(runtime.build().unwrap())
+        .build()
+        .unwrap();
+    (session, clock)
+}
+
+fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+    block_on(async { s.sql(sql).await?.collect().await })
+}
+
+/// The sorted ids of [`QUERY`].
+fn ids(s: &Session) -> Vec<i64> {
+    let mut out: Vec<i64> = run(s, QUERY)
+        .unwrap()
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// §4.2, §4.4: the scan is signed with the vended key only (never unsigned, nothing ambient); loading the
+/// table asks for no credential, the first open does.
+#[test]
+fn a_vended_unity_read_signs_every_request_with_the_vended_key() {
+    let s3 = serve_s3();
+    write_s3_table(&s3, false);
+    let (server, calls) = uc_server(LOCATION, Some("id-1"), Vend::NoExpiry);
+    let (s, _clock) = session(&server, Some(&s3));
+    // Analyzing a query loads the table: no credential call until a scan opens.
+    let schema = block_on(async { s.sql(QUERY).await?.schema().await }).unwrap();
+    assert_eq!(schema.fields().len(), 1);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "no credential call at load"
+    );
+    s3.clear_seen();
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let signed: BTreeSet<Option<String>> = BTreeSet::from([Some(VENDED.to_owned())]);
+    assert_eq!(s3.key_ids(), signed);
+    let bodies: Vec<serde_json::Value> = server
+        .seen()
+        .iter()
+        .filter(|r| path(r) == CREDENTIALS)
+        .map(|r| serde_json::from_str(&r.body).unwrap())
+        .collect();
+    assert_eq!(bodies[0]["table_id"], "id-1");
+    assert_eq!(bodies[0]["operation"], "READ");
+}
+
+/// A Delta table: its log and data files are read with the vended key only.
+#[test]
+fn a_vended_delta_read_signs_every_request_with_the_vended_key() {
+    let s3 = serve_s3();
+    write_s3_table(&s3, true);
+    let (server, calls) = uc_server_as("DELTA", LOCATION, Some("id-1"), Vend::NoExpiry);
+    let (s, _clock) = session(&server, Some(&s3));
+    s3.clear_seen();
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(s3.seen().iter().any(|r| r.object.contains("_delta_log")));
+    let signed: BTreeSet<Option<String>> = BTreeSet::from([Some(VENDED.to_owned())]);
+    assert_eq!(s3.key_ids(), signed);
+}
+
+/// §4.3: an answer without `expiration_time` is kept for `vendedDefaultTtl`, then fetched again.
+#[test]
+fn an_answer_without_expiry_is_refetched_after_the_default_ttl() {
+    let s3 = serve_s3();
+    write_s3_table(&s3, false);
+    let (server, calls) = uc_server(LOCATION, Some("id-1"), Vend::NoExpiry);
+    let (s, clock) = session(&server, Some(&s3));
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "kept within the default TTL"
+    );
+    clock.advance(Duration::from_secs(901));
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "fetched again past it");
+}
+
+/// §0.4, §4.3: a delta-api-only server's 400 `INVALID_ARGUMENT` names the table and the reason, not a generic
+/// catalog failure.
+#[test]
+fn a_delta_api_only_refusal_is_named() {
+    let (server, _calls) = uc_server(LOCATION, Some("id-1"), Vend::DeltaApiOnly);
+    let (s, _clock) = session(&server, None);
+    let e = run(&s, QUERY).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+    let text = e.to_string();
+    assert!(text.contains("`lake`.`db`.`t`"), "{text}");
+    assert!(text.contains("Delta REST API"), "{text}");
+}
+
+/// §4.2: a table without a `table_id` has no vended credential: refused, no credential call; nothing ambient.
+#[test]
+fn a_table_without_table_id_is_refused_before_any_request() {
+    let (server, calls) = uc_server(LOCATION, None, Vend::NoExpiry);
+    let (s, _clock) = session(&server, None);
+    let e = run(&s, QUERY).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused,
+        "{e}"
+    );
+    assert!(!e.to_string().contains(LOCATION), "{e}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// §4.2: no credential for an object-store location is refused (no ambient fallback); for `file:` it is the empty
+/// answer and the embedded session's own paths read the table.
+#[test]
+fn no_credential_is_refused_on_s3_and_reads_file_locally() {
+    let (server, _calls) = uc_server(LOCATION, Some("id-1"), Vend::Nothing);
+    let (s, _clock) = session(&server, None);
+    let e = run(&s, QUERY).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused,
+        "{e}"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    write_rows(&dir);
+    let local = krishiv_exec::files::file_url(&dir);
+    let (server, calls) = uc_server(&local, Some("id-1"), Vend::Nothing);
+    let (s, _clock) = session(&server, None);
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}

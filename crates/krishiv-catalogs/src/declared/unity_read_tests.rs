@@ -23,7 +23,7 @@ fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivE
 }
 
 /// Two rows of Parquet under `dir`; the file's name.
-fn write_rows(dir: &Path) -> String {
+pub(super) fn write_rows(dir: &Path) -> String {
     let s = Session::builder().build().unwrap();
     block_on(async {
         s.sql("SELECT * FROM VALUES (CAST(1 AS BIGINT), 'a'), (CAST(2 AS BIGINT), 'b') AS v(id, name)")
@@ -41,7 +41,7 @@ fn write_rows(dir: &Path) -> String {
 }
 
 /// Commit 0 over `file`, with `protocol` (a JSON object) and the table `configuration`.
-fn write_log(dir: &Path, file: &str, protocol: &str, configuration: &str) {
+pub(super) fn write_log(dir: &Path, file: &str, protocol: &str, configuration: &str) {
     let size = std::fs::metadata(dir.join(file)).unwrap().len();
     let field = |name: &str, ty: &str| {
         format!(r#"{{"name":"{name}","type":"{ty}","nullable":true,"metadata":{{}}}}"#)
@@ -68,7 +68,7 @@ fn write_log(dir: &Path, file: &str, protocol: &str, configuration: &str) {
     std::fs::write(dir.join("_delta_log/00000000000000000000.json"), commit).unwrap();
 }
 
-const PLAIN: &str = r#"{"minReaderVersion":1,"minWriterVersion":2}"#;
+pub(super) const PLAIN: &str = r#"{"minReaderVersion":1,"minWriterVersion":2}"#;
 
 fn column(name: &str, ty: &str, position: u32, partition: Option<u32>) -> String {
     let partition = partition.map_or(String::new(), |p| format!(r#", "partition_index": {p}"#));
