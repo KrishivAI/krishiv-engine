@@ -58,7 +58,8 @@ fn data_type(e: &Expr) -> Option<DataType> {
     }
 }
 
-fn collated(e: &Expr) -> bool {
+/// Whether `e`'s type holds a collation: the pass groups such a key by `__collation_key`.
+pub(crate) fn collated(e: &Expr) -> bool {
     data_type(e).is_some_and(|t| t.contains_collation())
 }
 

@@ -1,0 +1,8 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+assertion_line: 99
+expression: "SELECT s COLLATE UTF8_LCASE AS k, any_value(s COLLATE UTF8_LCASE) AS v FROM n GROUP BY 1"
+---
+IncDistinct #1: Aggregate [__collation_key(krishiv_cse_0#4294967296, 'STRING COLLATE UTF8_LCASE')], [any_value(krishiv_cse_0#4294967296) AS k#14, CAST(any_value(krishiv_cse_0#4294967296) AS STRING COLLATE UTF8_LCASE) AS v#15]
++- Linear #2: Project [CAST(s#8 AS STRING COLLATE UTF8_LCASE) AS krishiv_cse_0#4294967296]
+   +- DeltaScan #3 (-, -]: Scan spark_catalog.default.n [s#8]

@@ -173,8 +173,10 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ),
     // A collated group key: the optimizer's collation pass groups by its key and emits
     // `any_value` of the value, the representative `IncAggregateOp`/`DistinctOp` store (design §3
-    // r6 R1), so it stays incremental before and after the pass subset. A user's `any_value` or
-    // `first` of a collated value that is no group key stays order-dependent.
+    // r6 R1), so it stays incremental before and after the pass subset. A user's `any_value` of the
+    // collated key value is that representative too (review 2f04f7dc1 F1: before the pass the key is
+    // the value, after it `__collation_key` of it). A user's `any_value` or `first` of a collated
+    // value that is no group key, or `first` of the key, stays order-dependent.
     (
         "SELECT s COLLATE UTF8_LCASE AS k, count(*) FROM n GROUP BY 1",
         INCREMENTAL,
@@ -186,6 +188,14 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     (
         "SELECT i, count(DISTINCT s COLLATE UTF8_LCASE) FROM n GROUP BY i",
         INCREMENTAL,
+    ),
+    (
+        "SELECT s COLLATE UTF8_LCASE AS k, any_value(s COLLATE UTF8_LCASE) AS v FROM n GROUP BY 1",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT s COLLATE UTF8_LCASE AS k, first(s COLLATE UTF8_LCASE) AS v FROM n GROUP BY 1",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
     ),
     (
         "SELECT i, any_value(s COLLATE UTF8_LCASE) FROM n GROUP BY i",

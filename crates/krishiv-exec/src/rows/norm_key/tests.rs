@@ -217,14 +217,17 @@ fn column_count_must_match_the_key_types() {
 }
 
 #[test]
-fn state_key_cap_is_one_mib() {
+fn state_key_cap_fits_the_s6_backend() {
+    // S6's backend caps its whole key at 65,535 bytes (u16 lengths); key group and window prefix come on top.
+    assert_eq!(MAX_STATE_KEY_BYTES, 64_512);
+    assert!(u16::try_from(MAX_STATE_KEY_BYTES + 2 + 16).is_ok());
     assert!(check_state_key_len(MAX_STATE_KEY_BYTES, 3, "agg_keys").is_ok());
     let error =
         check_state_key_len(MAX_STATE_KEY_BYTES + 1, 3, "agg_keys").expect_err("over the cap");
     assert_eq!(error.error_class(), ErrorClass::KrishivIvmStateKeyTooLarge);
     assert_eq!(error.sql_state(), Some("54000"));
     let message = error.to_string();
-    for part in ["1048577", "1048576", "agg_keys", "operator 3"] {
+    for part in ["64513", "64512", "agg_keys", "operator 3"] {
         assert!(message.contains(part), "{message} names {part}");
     }
 }

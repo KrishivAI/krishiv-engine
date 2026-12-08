@@ -344,26 +344,34 @@ pub(crate) fn aggregate_causes(
     linear.then_some(AggregateCalls { causes, has_call })
 }
 
-/// Whether `f` is `any_value(c)` and a group key is `__collation_key(c, _)`.
+/// Whether `f` is the representative of one of `group_keys` (see [`represents`]).
 fn is_key_representative(f: &ResolvedFunction, group_keys: &[&Expr]) -> bool {
     group_keys.iter().any(|k| represents(f, k))
 }
 
-/// Whether `f` is the representative of the collated group key `key`: `any_value(c)` with `key`
-/// = `__collation_key(c, _)` (see [`aggregate_causes`]). The output of that call is the group
-/// key's output column.
+/// Whether `f` is the representative of the collated group key `key`: `any_value(c)` with `key` =
+/// `__collation_key(c, _)` (after the optimizer's collation pass) or `key` = `c` with a collated type
+/// (before it). The output of that call is the group's stored representative, the value the group key's
+/// output column shows (design §3 r6 R1), so a user's `any_value` of the key value and the call the pass
+/// emits for the key's output classify alike before and after the pass subset (see [`aggregate_causes`]).
+/// A key without a collation is not matched: its `any_value` is not always the key (a float key is
+/// normalized, its input values are not).
 pub(crate) fn represents(f: &ResolvedFunction, key: &Expr) -> bool {
     let [arg] = f.args.as_slice() else {
         return false;
     };
+    let keyed = match &key.node {
+        ExprNode::Resolved(ResolvedExpr::Function(k)) if k.id.name() == "__collation_key" => {
+            k.args.first().is_some_and(|c| expr::same(c, arg))
+        }
+        _ => expr::same(key, arg) && crate::collation_keys::collated(key),
+    };
     f.kind == FunctionKind::Aggregate
-        && f.id.name().eq_ignore_ascii_case("any_value")
+        && f.id.name() == "any_value"
         && !f.distinct
         && f.filter.is_none()
         && f.within_group.is_empty()
-        && matches!(&key.node, ExprNode::Resolved(ResolvedExpr::Function(k))
-            if k.id.name() == "__collation_key"
-                && k.args.first().is_some_and(|c| expr::same(c, arg)))
+        && keyed
 }
 
 /// Every grouping expression of `grouping` (all of them for `ROLLUP`, `CUBE` and grouping sets); `None` for a

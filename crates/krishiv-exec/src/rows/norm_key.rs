@@ -83,8 +83,10 @@ pub const KEY_FORMAT: u8 = 1;
 /// bump and with any change to krishiv-kernels' collation keys (a `krishiv-dependency` checklist step).
 pub const COLLATION_DATA: u8 = 1;
 
-/// The largest IVM state key, in bytes (design §3 r6 R5): `norm(key) ‖ RowValue(row)` past this fails the refresh.
-pub const MAX_STATE_KEY_BYTES: usize = 1 << 20;
+/// The largest IVM state key, in bytes (design §3 r6 R5, r11): `norm(key) ‖ RowValue(row)` past this fails the
+/// refresh. 64 KiB less 1 KiB: the S6 backend caps its whole key (key group, window prefix and this) at 65,535
+/// bytes (u16 lengths in its SST rows), and the headroom covers the prefix.
+pub const MAX_STATE_KEY_BYTES: usize = 63 * 1024;
 
 /// The state name of state `base` (`agg`, `arr_0_1`, ..) whose key is written by this module:
 /// `<base>.k<KEY_FORMAT>`, then `.c<COLLATION_DATA>` when the key holds a collated string (design §3 r8 F1).
