@@ -1128,7 +1128,11 @@ fn release_publishing_is_manual_and_gated() {
     let mut files = Vec::new();
     for sub in ["workflows", "scripts"] {
         for entry in std::fs::read_dir(dir.join(sub)).unwrap() {
-            files.push(entry.unwrap().path());
+            let path = entry.unwrap().path();
+            // Local ruff/ty/Python runs leave cache directories (.ruff_cache, __pycache__) beside the scripts.
+            if path.is_file() {
+                files.push(path);
+            }
         }
     }
     let mut publishers = Vec::new();
