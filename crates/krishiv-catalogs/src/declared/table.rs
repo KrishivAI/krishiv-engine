@@ -58,7 +58,9 @@ use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
 };
 
-use super::vended::{Refetch, VendedAnswer, VendedCache, VendedPaths, VendedTable, cache_scope};
+use super::vended::{
+    Refetch, VendedAnswer, VendedCache, VendedFetch, VendedPaths, VendedTable, cache_scope,
+};
 use super::{quoted, rest_caller};
 use crate::iceberg_rest::vended::VendedPrefix;
 use crate::iceberg_rest::{LoadedTable, RestCaller, RestClient, RestError, RestLimits, Snapshots};
@@ -455,7 +457,7 @@ impl CallerCatalog for RestCatalog {
                 },
                 identity: caller.identity.clone(),
                 delegated: self.delegated,
-                refetch: Refetch {
+                refetch: Arc::new(Refetch {
                     client: Arc::clone(&self.client),
                     caller: rest_caller(caller),
                     namespace: id.namespace.clone(),
@@ -467,7 +469,7 @@ impl CallerCatalog for RestCatalog {
                         .as_ref()
                         .map(|a| a.location().to_owned())
                         .unwrap_or_default(),
-                },
+                }),
             });
             // Only the current version writes: its commits are based on this answer's metadata.
             let committer = (self.writes && !time_travel).then(|| RestCommitter {
@@ -735,7 +737,7 @@ struct VendedRead {
     key: super::vended::Key,
     identity: IdentityKey,
     delegated: bool,
-    refetch: Refetch,
+    refetch: Arc<dyn VendedFetch>,
 }
 
 impl RestTable {
@@ -762,7 +764,7 @@ impl RestTable {
             default_ttl: duration(&CATALOG_VENDED_DEFAULT_TTL).unwrap_or(Duration::from_secs(900)),
             skew: duration(&IO_CREDENTIALS_REFRESH_SKEW)
                 .unwrap_or(krishiv_store::DEFAULT_REFRESH_SKEW),
-            refetch: v.refetch.clone(),
+            refetch: Arc::clone(&v.refetch),
         };
         // The answer `loadTable` gave, kept unless the cache holds a newer one for this identity or a `REFRESH TABLE`
         // came since its request; either way this query reads with it when the cache holds nothing.
@@ -771,7 +773,7 @@ impl RestTable {
             table.offer(Arc::clone(a));
         }
         let answer = table.answer(own.as_ref()).await?;
-        let refuse = |rule| refused(&table.refetch.catalog, &self.relation, rule);
+        let refuse = |rule| refused(table.refetch.catalog(), &self.relation, rule);
         if answer.is_empty() {
             return Err(refuse(LocationRule::NoVendedCredential));
         }
@@ -795,7 +797,7 @@ impl RestTable {
         Ok(Arc::new(VendedPaths {
             inner,
             prefixes,
-            catalog: table.refetch.catalog.clone(),
+            catalog: table.refetch.catalog().to_owned(),
             relation: self.relation.clone(),
         }))
     }

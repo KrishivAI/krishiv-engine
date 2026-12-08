@@ -541,7 +541,7 @@ fn token_fixture_refreshing(
         max_entries,
         default_ttl: TTL,
         skew: Duration::from_secs(300),
-        refetch: super::Refetch {
+        refetch: Arc::new(super::Refetch {
             client: Arc::new(client),
             caller: crate::iceberg_rest::RestCaller::server(),
             namespace: vec!["db".to_owned()],
@@ -549,7 +549,7 @@ fn token_fixture_refreshing(
             catalog: "lake".to_owned(),
             relation: "`lake`.`db`.`t`".to_owned(),
             location: "s3://bucket/wh/db/t".to_owned(),
-        },
+        }),
     };
     // The `loadTable` answer, with the table's own token.
     let first: crate::iceberg_rest::types::StorageCredential =

@@ -413,7 +413,50 @@ impl VendedCache {
     }
 }
 
-/// How one table's credentials are asked for again, and how its faults are named.
+/// How one table's credentials are asked for again, and how its faults are named: the catalog's own call behind
+/// one seam, so the cache, scopes, paths and refresh above it serve every catalog kind (design 0.4-unity §4.2).
+pub(crate) trait VendedFetch: Send + Sync + std::fmt::Debug {
+    /// The declared catalog's name, for errors and logs.
+    fn catalog(&self) -> &str;
+    /// The table as the query named it, for errors and logs.
+    fn relation(&self) -> &str;
+    /// A new answer for this table and caller, stamped with `clock`; `token` is the table token the last answer
+    /// carried (catalogs without table tokens ignore it).
+    fn fetch_blocking(
+        &self,
+        token: Option<&SecretString>,
+        clock: &VendedClock,
+    ) -> Result<VendedAnswer, KrishivError>;
+}
+
+/// The location refusal `rule` for `fetch`'s table.
+fn refused_for(fetch: &dyn VendedFetch, rule: LocationRule) -> KrishivError {
+    refused(fetch.catalog(), fetch.relation(), rule)
+}
+
+/// [`VendedFetch::fetch_blocking`] off the compute workers.
+async fn fetch_off_workers(
+    fetch: Arc<dyn VendedFetch>,
+    token: Option<SecretString>,
+    clock: Arc<VendedClock>,
+) -> Result<VendedAnswer, KrishivError> {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let this = Arc::clone(&fetch);
+            handle
+                .spawn_blocking(move || this.fetch_blocking(token.as_ref(), &clock))
+                .await
+                .map_err(|e| {
+                    // A panic or cancellation of the blocking fetch: a Krishiv fault, logged as one (no secrets).
+                    tracing::warn!(target: "krishiv::catalog", catalog = fetch.catalog(), table = fetch.relation(), panicked = e.is_panic(), "the vended credential fetch did not finish");
+                    refused_for(&*fetch, LocationRule::NoVendedCredential)
+                })?
+        }
+        Err(_) => fetch.fetch_blocking(token.as_ref(), &clock),
+    }
+}
+
+/// [`VendedFetch`] of an Iceberg REST table: `loadCredentials`, else the table reloaded.
 #[derive(Clone)]
 pub(crate) struct Refetch {
     pub(crate) client: Arc<RestClient>,
@@ -433,9 +476,13 @@ impl std::fmt::Debug for Refetch {
     }
 }
 
-impl Refetch {
-    fn refused(&self, rule: LocationRule) -> KrishivError {
-        refused(&self.catalog, &self.relation, rule)
+impl VendedFetch for Refetch {
+    fn catalog(&self) -> &str {
+        &self.catalog
+    }
+
+    fn relation(&self) -> &str {
+        &self.relation
     }
 
     /// A new answer: `loadCredentials`, or the table reloaded when the catalog does not advertise it or answers it
@@ -458,7 +505,7 @@ impl Refetch {
         )? {
             // A refresh's answer: `publish` checks the drops it read.
             Some(table) => Ok(VendedAnswer::of_table(&table, 0, clock.now())),
-            None => Err(self.refused(LocationRule::NoVendedCredential)),
+            None => Err(refused_for(self, LocationRule::NoVendedCredential)),
         };
         match self
             .client
@@ -479,26 +526,6 @@ impl Refetch {
             Err(e) => Err(e),
         }
     }
-
-    /// [`Self::fetch_blocking`] off the compute workers.
-    pub(crate) async fn fetch(
-        &self,
-        token: Option<SecretString>,
-        clock: Arc<VendedClock>,
-    ) -> Result<VendedAnswer, KrishivError> {
-        let this = self.clone();
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => handle
-                .spawn_blocking(move || this.fetch_blocking(token.as_ref(), &clock))
-                .await
-                .map_err(|e| {
-                    // A panic or cancellation of the blocking fetch: a Krishiv fault, logged as one (no secrets).
-                    tracing::warn!(target: "krishiv::catalog", catalog = self.catalog.as_str(), table = self.relation.as_str(), panicked = e.is_panic(), "the vended credential fetch did not finish");
-                    self.refused(LocationRule::NoVendedCredential)
-                })?,
-            Err(_) => this.fetch_blocking(token.as_ref(), &clock),
-        }
-    }
 }
 
 /// What one table's vended reads share: the cache, its key and bound, the default TTL and the refresh skew.
@@ -509,7 +536,7 @@ pub(crate) struct VendedTable {
     pub(crate) max_entries: usize,
     pub(crate) default_ttl: Duration,
     pub(crate) skew: Duration,
-    pub(crate) refetch: Refetch,
+    pub(crate) refetch: Arc<dyn VendedFetch>,
 }
 
 impl VendedTable {
@@ -533,9 +560,12 @@ impl VendedTable {
         let token = previous.and_then(|p| p.table_token.clone());
         let drops = self.cache.drops();
         let fresh = Arc::new(
-            self.refetch
-                .fetch(token, Arc::clone(self.cache.clock()))
-                .await?,
+            fetch_off_workers(
+                Arc::clone(&self.refetch),
+                token,
+                Arc::clone(self.cache.clock()),
+            )
+            .await?,
         );
         Ok(self.cache.publish(
             self.key.clone(),
@@ -544,6 +574,11 @@ impl VendedTable {
             self.max_entries,
             drops,
         ))
+    }
+
+    /// "No vended credential" for this table.
+    pub(crate) fn refused(&self) -> KrishivError {
+        refused_for(&*self.refetch, LocationRule::NoVendedCredential)
     }
 
     /// Keeps the `loadTable` answer `answer` unless the cache holds a newer one.
@@ -560,8 +595,8 @@ impl VendedTable {
         url: &ParsedUrl,
     ) -> Result<Option<ScopedCredential>, KrishivError> {
         let fault = |detail: String| {
-            tracing::warn!(target: "krishiv::catalog", catalog = self.refetch.catalog.as_str(), table = self.refetch.relation.as_str(), detail, "an Iceberg REST catalog vended a credential Krishiv cannot use");
-            self.refetch.refused(LocationRule::NoVendedCredential)
+            tracing::warn!(target: "krishiv::catalog", catalog = self.refetch.catalog(), table = self.refetch.relation(), detail, "a catalog vended a credential Krishiv cannot use");
+            self.refused()
         };
         let covered = covering(&answer.credentials, &answer.config, &answer.location, url)
             .map_err(|f| fault(f.0))?
@@ -584,7 +619,7 @@ impl VendedTable {
         answer: &VendedAnswer,
         metadata_location: &str,
     ) -> Result<Vec<String>, KrishivError> {
-        let fault = || self.refetch.refused(LocationRule::NoVendedCredential);
+        let fault = || self.refused();
         let mut out = Vec::new();
         let mut add = |s: String| {
             if !out.contains(&s) {
@@ -618,8 +653,7 @@ impl VendedTable {
         location: &str,
         own: Option<Arc<VendedAnswer>>,
     ) -> Result<VendedSource, KrishivError> {
-        let url = parse_object_url(location)
-            .map_err(|_| self.refetch.refused(LocationRule::NoVendedCredential))?;
+        let url = parse_object_url(location).map_err(|_| self.refused())?;
         Ok(VendedSource {
             table: self.clone(),
             url,
@@ -680,9 +714,7 @@ impl VendedSource {
         }
         // The answer replaced carries the table token.
         let fresh = t.refreshed(candidate.as_deref()).await?;
-        let c = t
-            .pick(&fresh, &self.url)?
-            .ok_or_else(|| t.refetch.refused(LocationRule::NoVendedCredential))?;
+        let c = t.pick(&fresh, &self.url)?.ok_or_else(|| t.refused())?;
         self.serve(&fresh);
         Ok(c)
     }
