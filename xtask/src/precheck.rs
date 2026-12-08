@@ -224,6 +224,8 @@ pub struct Changes {
     pub bench_cov: bool,
     /// Something under `tests/scripts/` changed.
     pub scripts: bool,
+    /// A workflow helper script (`.github/scripts/*.py`) or its lint configuration changed.
+    pub workflow_scripts: bool,
 }
 
 /// Root files whose change can alter every package.
@@ -290,6 +292,10 @@ impl Changes {
                     || p == "bench/uv.lock"
             }),
             scripts: any(&|p| p.starts_with("tests/scripts/")),
+            workflow_scripts: any(&|p| {
+                p.starts_with(".github/scripts/")
+                    && (p.ends_with(".py") || p.ends_with("/pyproject.toml"))
+            }),
             paths,
         }
     }
@@ -979,6 +985,9 @@ fn python_dirs(ch: &Changes) -> Vec<(&'static str, &'static [&'static str])> {
     if ch.scripts {
         v.push(("tests/scripts", &["--project", "../../python"]));
     }
+    if ch.workflow_scripts {
+        v.push((".github/scripts", &["--project", "../../python"]));
+    }
     v
 }
 
@@ -987,7 +996,7 @@ fn python_quality(ch: &Changes, has: &dyn Fn(&str) -> bool) -> Step {
     if dirs.is_empty() {
         return skip(
             "python-quality",
-            "no python/, bench/ or tests/scripts/ change",
+            "no python/, bench/, tests/scripts/ or .github/scripts/*.py change",
         );
     }
     let mut cmds = Vec::new();
@@ -1003,7 +1012,7 @@ fn python_quality(ch: &Changes, has: &dyn Fn(&str) -> bool) -> Step {
         ] {
             let mut c = Cmd::new("uv", &["run", "--frozen", "--no-sync"]).dir(dir);
             c = proj(c).args_owned(tool.iter().map(|s| (*s).to_owned()));
-            if dir == "tests/scripts" {
+            if dir == "tests/scripts" || dir == ".github/scripts" {
                 c = c.arg(".");
             }
             cmds.push(c);

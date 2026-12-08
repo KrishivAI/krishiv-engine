@@ -497,6 +497,28 @@ fn python_checks_follow_python_and_bench_changes() {
         q.iter()
             .all(|c| c.args.contains(&"../../python".to_owned()))
     );
+
+    // The workflow helpers, from the same environment with their own configuration; a shell script there
+    // is not Python.
+    let helpers = make_plan(
+        &detect(&[".github/scripts/stage-args.py"]),
+        &opts(&[]),
+        true,
+    );
+    let Action::Run(q) = &step(&helpers, "python-quality").action else {
+        panic!()
+    };
+    assert!(
+        q.iter()
+            .all(|c| c.dir == ".github/scripts" && c.args.contains(&"../../python".to_owned()))
+    );
+    assert_eq!(q.len(), 4);
+    let shell = make_plan(
+        &detect(&[".github/scripts/wheel-test.sh"]),
+        &opts(&[]),
+        true,
+    );
+    assert!(skip_reason(&shell, "python-quality").is_some());
 }
 
 #[test]

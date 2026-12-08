@@ -203,7 +203,6 @@ fn build_args_list_reads_only_its_block() {
 /// test that needs feature `f`) and `core` (a library and a test).
 #[cfg(unix)]
 fn stage_args(stage: &str, scope: &str, tree: &str) -> String {
-    let dir = tempfile::tempdir().unwrap();
     let meta = r#"{"workspace_members": ["cli", "core"], "packages": [
         {"id": "cli", "name": "krishiv-cli", "manifest_path": "/w/cli/Cargo.toml", "targets": [
             {"name": "krishiv", "kind": ["bin"]},
@@ -216,21 +215,80 @@ fn stage_args(stage: &str, scope: &str, tree: &str) -> String {
             {"name": "dep", "kind": ["lib"]}, {"name": "dep_tests", "kind": ["test"]}]}],
         "resolve": {"nodes": [{"id": "cli", "features": ["f"]}, {"id": "core", "features": []},
             {"id": "dep", "features": []}]}}"#;
-    std::fs::write(dir.path().join("meta.json"), meta).unwrap();
-    std::fs::write(dir.path().join("tree.txt"), tree).unwrap();
-    let out = Command::new("python3")
-        .arg("-I")
-        .arg(root().join(".github/scripts/stage-args.py"))
-        .args([stage, "meta.json", "tree.txt", scope])
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let out = run_stage_args(meta, stage, scope, tree);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// Runs `.github/scripts/stage-args.py` for `stage` over the workspace `meta` and the `cargo tree` lines `tree`.
+#[cfg(unix)]
+fn run_stage_args(meta: &str, stage: &str, scope: &str, tree: &str) -> std::process::Output {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("meta.json"), meta).unwrap();
+    std::fs::write(dir.path().join("tree.txt"), tree).unwrap();
+    Command::new("python3")
+        .arg("-I")
+        .arg(root().join(".github/scripts/stage-args.py"))
+        .args([stage, "meta.json", "tree.txt", scope])
+        .current_dir(dir.path())
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[cfg(unix)] // runs python3 the way the CI step does
+fn the_staged_test_run_reads_proc_macro_members_and_refuses_a_split_test_name() {
+    // `macros` is a proc-macro with a test that needs `g`; `cli` and `core` both have a test `server`, and
+    // only cli's needs feature `f`.
+    let meta = r#"{"workspace_members": ["cli", "core", "pm"], "packages": [
+        {"id": "cli", "name": "krishiv-cli", "manifest_path": "/w/cli/Cargo.toml", "targets": [
+            {"name": "krishiv", "kind": ["bin"]},
+            {"name": "server", "kind": ["test"], "required-features": ["f"]}]},
+        {"id": "core", "name": "krishiv-core", "manifest_path": "/w/core/Cargo.toml", "targets": [
+            {"name": "krishiv_core", "kind": ["lib"]}, {"name": "server", "kind": ["test"]}]},
+        {"id": "pm", "name": "krishiv-macros", "manifest_path": "/w/pm/Cargo.toml", "targets": [
+            {"name": "krishiv_macros", "kind": ["proc-macro"]},
+            {"name": "macro_tests", "kind": ["test"], "required-features": ["g"]}]}],
+        "resolve": {"nodes": [{"id": "cli", "features": ["f"]}, {"id": "core", "features": []},
+            {"id": "pm", "features": ["g"]}]}}"#;
+    let stdout = |stage: &str, scope: &str, tree: &str| {
+        let out = run_stage_args(meta, stage, scope, tree);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    // cargo prints a proc-macro as `name vX (proc-macro) (/path)`: its features are read, so its test runs.
+    let pm = "krishiv-macros v0.3.1 (proc-macro) (/w/pm)|g\n";
+    assert_eq!(stdout("m-r", "-p krishiv-macros", pm), "--test macro_tests");
+    assert_eq!(stdout("units", "-p krishiv-macros", pm), "--lib");
+    // Both `server` targets on: named once (cargo runs it in both members).
+    let on = "krishiv-cli v0.3.1 (/w/cli)|f\nkrishiv-core v0.3.1 (/w/core)|\n";
+    assert_eq!(
+        stdout("s", "-p krishiv-cli -p krishiv-core", on),
+        "--test server"
+    );
+    assert_eq!(stdout("s", "", ""), "--test server");
+    // One on, one off: cargo would refuse `--test server`, so the helper fails and names both members.
+    let off = "krishiv-cli v0.3.1 (/w/cli)|\nkrishiv-core v0.3.1 (/w/core)|\n";
+    let out = run_stage_args(meta, "s", "-p krishiv-cli -p krishiv-core", off);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success()
+            && err.contains("`server` is in krishiv-cli (off), krishiv-core (on)"),
+        "{err}"
+    );
+    // Only cli in scope with `f` off: its `server` is simply not named.
+    assert_eq!(
+        stdout("s", "-p krishiv-cli", "krishiv-cli v0.3.1 (/w/cli)|\n"),
+        ""
+    );
 }
 
 #[test]
