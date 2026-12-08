@@ -574,7 +574,7 @@ jobs:
           fi
           # krishiv-python turns `delta` on for the workspace run of `test-shard`, so the build without it is tested alone.
           if in_scope krishiv-session; then
-            cargo nextest run -p krishiv-session --test delta_disabled --locked
+            cargo nextest run -p krishiv-session --test it -E 'test(/^delta_disabled::/)' --locked
             cargo nextest run -p krishiv-session --features telemetry-otlp --test otlp_collector --locked
             # Server TLS (`tls`) and OIDC (`oidc`), both off by default: the in-memory rustls handshakes,
             # and the JWT verifier against keys generated per run.
