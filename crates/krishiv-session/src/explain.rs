@@ -20,6 +20,7 @@ use crate::cache::CacheScan;
 use crate::dataframe::{Analysis, DataFrame, ExplainMode};
 use crate::session::Session;
 
+mod ordering;
 pub(crate) mod withheld;
 
 impl From<krishiv_sql::ast::ExplainMode> for ExplainMode {
@@ -465,7 +466,7 @@ impl DataFrame {
                             .collect();
                     let mut tree = physical.explain_all();
                     if substituted.is_some() {
-                        let relations = self.cache_relations(&analysis, &lease.scans).await;
+                        let relations = self.cache_relations(&analysis, &lease.scans, mode).await;
                         in_memory_scans(&mut tree, &relations);
                     }
                     (optimized, tree, scanned)
@@ -797,11 +798,12 @@ impl DataFrame {
         &'a self,
         analysis: &'a Analysis,
         scans: &'a [CacheScan],
+        mode: ExplainMode,
     ) -> BoxFuture<'a, Vec<CacheRelation>> {
         Box::pin(async move {
             let mut out = Vec::with_capacity(scans.len());
             for cached in scans {
-                let tree = self.cached_tree(analysis, cached).await;
+                let tree = self.cached_tree(analysis, cached, mode).await;
                 let columns: Vec<String> = cached
                     .output
                     .iter()
@@ -809,7 +811,13 @@ impl DataFrame {
                     .collect();
                 // Spark prints the cached plan's whole output before the level, whatever the
                 // query reads: `InMemoryRelation [a#0, b#1], StorageLevel(..)`.
-                let detail = format!("[{}], {}", columns.join(", "), cached.level.spark_text());
+                let mut detail = format!("[{}], {}", columns.join(", "), cached.level.spark_text());
+                // Only `FORMATTED`'s arguments list the order the cached rows are in.
+                let keys = ordering::output_ordering(&cached.node);
+                if mode == ExplainMode::Formatted && !keys.is_empty() {
+                    let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+                    let _ = write!(detail, ", [{}]", keys.join(", "));
+                }
                 out.push(CacheRelation {
                     hidden: cached.name.clone(),
                     columns,
@@ -834,7 +842,12 @@ impl DataFrame {
     }
 
     /// The physical plan of one cached subplan, reading the caches below it.
-    async fn cached_tree(&self, analysis: &Analysis, cached: &CacheScan) -> Option<ExplainNode> {
+    async fn cached_tree(
+        &self,
+        analysis: &Analysis,
+        cached: &CacheScan,
+        mode: ExplainMode,
+    ) -> Option<ExplainNode> {
         let plan = Plan::try_new(Arc::clone(&cached.node)).ok()?;
         let own = AnalyzedPlan {
             plan,
@@ -849,7 +862,7 @@ impl DataFrame {
             .ok()?;
         let mut tree = physical.explain_all();
         if substituted.is_some() {
-            let relations = self.cache_relations(analysis, &lease.scans).await;
+            let relations = self.cache_relations(analysis, &lease.scans, mode).await;
             in_memory_scans(&mut tree, &relations);
         }
         Some(tree)

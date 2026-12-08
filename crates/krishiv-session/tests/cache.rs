@@ -1447,3 +1447,84 @@ fn explain_keeps_a_join_over_cached_scans() {
         }
     }
 }
+
+/// Spark 4.2.0: `EXPLAIN FORMATTED` ends an `InMemoryRelation`'s arguments with the order the
+/// cached plan's rows are in, where it has one.
+#[test]
+fn formatted_explain_lists_a_cached_plans_ordering() {
+    let s = int_session(vec![1, 2]);
+    let run = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    run(
+        "CREATE TEMPORARY VIEW src AS SELECT c0 AS a, c0 + 1 AS b FROM \
+         (SELECT * FROM t AS t(c0))",
+    );
+    let cases: [(&str, &str); 14] = [
+        (
+            "SELECT a, b FROM src ORDER BY a DESC, b",
+            "a DESC NULLS LAST, b ASC NULLS FIRST",
+        ),
+        (
+            "SELECT a FROM src ORDER BY a NULLS LAST",
+            "a ASC NULLS LAST",
+        ),
+        (
+            "SELECT a FROM (SELECT a, b FROM src ORDER BY a, b)",
+            "a ASC NULLS FIRST",
+        ),
+        ("SELECT b FROM (SELECT a, b FROM src ORDER BY a, b)", ""),
+        (
+            "SELECT a AS z, a AS w FROM (SELECT a FROM src ORDER BY a)",
+            "w ASC NULLS FIRST",
+        ),
+        (
+            "SELECT a, a AS z FROM (SELECT a FROM src ORDER BY a) WHERE a > 0",
+            "z ASC NULLS FIRST",
+        ),
+        ("SELECT a FROM src SORT BY a", "a ASC NULLS FIRST"),
+        (
+            "SELECT a FROM src ORDER BY 1 + 0 > 0, a",
+            "a ASC NULLS FIRST",
+        ),
+        (
+            "WITH q AS (SELECT a FROM src ORDER BY a) SELECT * FROM q",
+            "a ASC NULLS FIRST",
+        ),
+        ("SELECT * FROM range(3)", "id ASC NULLS FIRST"),
+        (
+            "SELECT id AS k, id + 1 AS m FROM range(3, 0, -1)",
+            "k DESC NULLS LAST",
+        ),
+        ("SELECT a FROM src ORDER BY a LIMIT 1", ""),
+        (
+            "SELECT a, count(*) FROM (SELECT a FROM src ORDER BY a) GROUP BY a",
+            "",
+        ),
+        ("SELECT a FROM src", ""),
+    ];
+    for (i, (query, expected)) in cases.iter().enumerate() {
+        run(&format!("CACHE TABLE c{i} AS {query}"));
+        let df = block_on(s.sql(&format!("SELECT * FROM c{i}"))).unwrap();
+        let text = block_on(df.explain(krishiv_session::ExplainMode::Formatted)).unwrap();
+        let (_, arguments) = text
+            .split_once(") InMemoryRelation\nArguments: ")
+            .expect(&text);
+        let line = arguments.lines().next().unwrap();
+        let (_, keys) = line.split_once("1 replicas)").expect(&text);
+        let mut shown = keys.to_owned();
+        while let Some(at) = shown.find('#') {
+            let digits = shown[at + 1..]
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(shown.len() - at - 1);
+            shown.replace_range(at..=at + digits, "");
+        }
+        let expected = match *expected {
+            "" => String::new(),
+            keys => format!(", [{keys}]"),
+        };
+        assert_eq!(shown, expected, "{query}\n{text}");
+        let simple = block_on(df.explain(krishiv_session::ExplainMode::Simple)).unwrap();
+        let relation = line_with(&simple, "InMemoryRelation [", &simple);
+        assert!(relation.ends_with("1 replicas)"), "{simple}");
+        run(&format!("UNCACHE TABLE c{i}"));
+    }
+}
