@@ -31,6 +31,7 @@
 //! a window (a nested call, or a column a derived table took from an inner `window(..)`), `window_time(..)` over
 //! anything else and the DataFrame form stay unsupported.
 
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -1607,6 +1608,62 @@ fn single_window(
     ))
 }
 
+/// The last name part of every column the expressions of `p` (not its
+/// input) mention. Each shared expression node is visited once (expressions are DAGs).
+fn column_names(p: &LogicalPlan) -> Vec<String> {
+    fn visit(e: &Arc<Expr>, seen: &mut HashSet<*const Expr>, out: &mut Vec<String>) {
+        if !seen.insert(Arc::as_ptr(e)) {
+            return;
+        }
+        if let ExprNode::Column(c) = &e.node
+            && let Some(last) = c.name.last()
+        {
+            out.push(last.clone());
+        }
+        e.for_each_child(&mut |c| visit(c, seen, out));
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    p.for_each_expr(&mut |e| visit(e, &mut seen, &mut out));
+    out
+}
+
+/// Every column name the plan below an aggregate spells out: the names of a
+/// derived table (`t(a, b)`), the aliases and the columns its expressions read.
+/// A catalog table's own columns are not known before binding. Each shared plan
+/// and expression node is visited once (`df.union(&df)` repeated shares its inputs).
+fn input_names(p: &Arc<LogicalPlan>) -> Vec<String> {
+    fn visit(e: &Arc<Expr>, seen: &mut HashSet<*const Expr>, out: &mut Vec<String>) {
+        if !seen.insert(Arc::as_ptr(e)) {
+            return;
+        }
+        match &e.node {
+            ExprNode::Column(c) => out.extend(c.name.last().cloned()),
+            ExprNode::Alias { name, .. } => out.push(name.clone()),
+            _ => {}
+        }
+        e.for_each_child(&mut |c| visit(c, seen, out));
+    }
+    fn walk(
+        p: &Arc<LogicalPlan>,
+        plans: &mut HashSet<*const LogicalPlan>,
+        exprs: &mut HashSet<*const Expr>,
+        out: &mut Vec<String>,
+    ) {
+        if !plans.insert(Arc::as_ptr(p)) {
+            return;
+        }
+        if let PlanNode::SubqueryAlias { columns, .. } = &p.node {
+            out.extend(columns.iter().cloned());
+        }
+        p.for_each_expr(&mut |e| visit(e, exprs, out));
+        p.for_each_child(&mut |c| walk(c, plans, exprs, out));
+    }
+    let mut out = Vec::new();
+    walk(p, &mut HashSet::new(), &mut HashSet::new(), &mut out);
+    out
+}
+
 /// The input of `p` with the session window: see the module documentation.
 fn session_input(
     p: &Arc<LogicalPlan>,
@@ -1717,7 +1774,24 @@ fn session_input(
             origin,
         ));
     }
-    let (start, end_col, prev, id) = ("__sw_start", "__sw_end", "__sw_prev", "__sw_id");
+    // Names no column of the query already uses (a user column may be called
+    // `__sw_start`): each gets `_` until the aggregate reads none of that name.
+    let mut used = column_names(p);
+    used.extend(input_names(input));
+    let fresh_name = |base: &str| {
+        let mut name = base.to_owned();
+        while used.iter().any(|u| u.eq_ignore_ascii_case(&name)) {
+            name.push('_');
+        }
+        name
+    };
+    let (start, end_col, prev, id) = (
+        fresh_name("__sw_start"),
+        fresh_name("__sw_end"),
+        fresh_name("__sw_prev"),
+        fresh_name("__sw_id"),
+    );
+    let (start, end_col, prev, id) = (start.as_str(), end_col.as_str(), prev.as_str(), id.as_str());
     let ordered = vec![SortOrder {
         expr: col(start, origin),
         direction: SortDirection::Ascending,
@@ -1852,4 +1926,25 @@ fn session_input(
         vec![alias(range, SESSION, origin), star(origin)],
         origin,
     ))
+}
+
+#[cfg(test)]
+mod shared_walk_tests {
+    use super::*;
+
+    /// `df = df.union(&df)` repeated shares each child: the walks over the input visit each
+    /// distinct node once, so forty levels cost forty visits, not 2^40 (this test would not end).
+    #[test]
+    fn the_helper_name_walks_visit_a_shared_plan_once() {
+        let mut p = Arc::new(LogicalPlan::table(["t"]));
+        for _ in 0..40 {
+            p = Arc::new(LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::clone(&p), Arc::clone(&p)],
+                by_name: false,
+                allow_missing_columns: false,
+            }));
+        }
+        assert!(input_names(&p).is_empty());
+        assert!(column_names(&p).is_empty());
+    }
 }

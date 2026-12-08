@@ -39,7 +39,7 @@ use krishiv_types::batch::{Batch, Weights};
 use super::distinct::PairCounts;
 use super::rowtable::{Mode, PARTS, RowTable, WIDEN_GROUPS};
 use super::table::{AggCore, AggTable, Table};
-use super::{AggregateSpec, observes_order, unsupported};
+use super::{AggregateSpec, observes_order, shows_input_order, unsupported};
 use crate::ExchangeStats;
 use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, cancelled, internal};
@@ -1527,6 +1527,12 @@ impl Sink for HashAggregate {
 
     fn name(&self) -> &'static str {
         "HashAggregate"
+    }
+
+    /// `first`, `last` and the collected lists show the order of the input
+    /// rows, which Spark takes partition by partition.
+    fn keeps_source_order(&self) -> bool {
+        self.core.spec.aggregates.iter().any(shows_input_order)
     }
 
     /// Tables merge in driver-partition order whatever the combine order.

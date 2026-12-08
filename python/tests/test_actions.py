@@ -123,8 +123,8 @@ def test_lit_none(spark: SparkSession) -> None:
 
 
 def test_lit_rejects_other_types() -> None:
-    with pytest.raises(errors.PySparkTypeError, match="None, bool, int, float or str"):
-        F.lit(b"x")
+    with pytest.raises(errors.PySparkTypeError, match="None, bool, int, float, str, date"):
+        F.lit(object())
 
 
 def test_to_pandas_needs_pandas(df: DataFrame, monkeypatch: pytest.MonkeyPatch) -> None:

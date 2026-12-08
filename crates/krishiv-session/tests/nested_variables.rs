@@ -163,3 +163,87 @@ fn a_script_returns_and_row_assigns_nested_values() {
         7
     );
 }
+
+#[test]
+fn a_variable_default_keeps_its_string_collation() {
+    let s = Session::new().unwrap();
+    run(&s, "DECLARE v DEFAULT collate('A', 'UTF8_LCASE')");
+    assert_eq!(text(&s, "v = 'a'"), "true");
+    assert_eq!(text(&s, "typeof(v)"), "string collate UTF8_LCASE");
+}
+
+/// Spark 4.2.0: a `FOR` loop's variables have the query columns' types, a collation and an
+/// interval's fields included, also for a NULL.
+#[test]
+fn a_for_loop_variable_keeps_its_column_type() {
+    let s = Session::new().unwrap();
+    let row = |select: &str, query: &str| {
+        let out = run(
+            &s,
+            &format!(
+                "BEGIN FOR r AS SELECT {query} DO SELECT CAST(({select}) AS STRING); END FOR; END"
+            ),
+        );
+        out[0].column(0).as_string_view().value(0).to_owned()
+    };
+    let collated = "collate('A', 'UTF8_LCASE') AS c";
+    assert_eq!(row("typeof(c)", collated), "string collate UTF8_LCASE");
+    assert_eq!(row("c = 'a'", collated), "true");
+    assert_eq!(row("r.c = 'a'", collated), "true");
+    let null = "collate(CAST(NULL AS STRING), 'UTF8_LCASE') AS n";
+    assert_eq!(row("typeof(n)", null), "string collate UTF8_LCASE");
+    assert_eq!(row("typeof(i)", "INTERVAL '3' DAY AS i"), "interval day");
+}
+
+/// Spark 4.2.0 keeps a collation inside an `ARRAY`, `STRUCT` or `MAP` variable (maps are not
+/// covered here: `CAST` to a collated map is a separate fix). A struct field
+/// compares with it. Where Krishiv does not compute with a collation inside a nested value yet,
+/// reading is refused, never answered with the collation dropped (silently false).
+#[test]
+fn nested_variables_never_drop_their_collation() {
+    let s = Session::new().unwrap();
+    run(&s, "DECLARE w DEFAULT array(collate('A', 'UTF8_LCASE'))");
+    run(
+        &s,
+        "DECLARE st DEFAULT named_struct('f', collate('A', 'UTF8_LCASE'))",
+    );
+    run(&s, "DECLARE d ARRAY<STRING COLLATE UTF8_LCASE>");
+    run(&s, "DECLARE n INT");
+    run(&s, "SET VAR (d, n) = (SELECT array('Q'), 1)");
+    let outcome = |sql: &str| match block_on(async {
+        s.sql(&format!("SELECT CAST(({sql}) AS STRING)"))
+            .await?
+            .collect()
+            .await
+    }) {
+        Ok(out) => out[0].column(0).as_string_view().value(0).to_owned(),
+        Err(e) => e.error_class().name().to_owned(),
+    };
+    let got: Vec<String> = [
+        "array_contains(w, 'a')",
+        "st.f = 'a'",
+        "array_contains(d, 'q')",
+    ]
+    .iter()
+    .map(|sql| outcome(sql))
+    .collect();
+    let refused = "KRISHIV_UNSUPPORTED_FEATURE";
+    assert_eq!(got, [refused, "true", refused]);
+    assert_eq!(text(&s, "typeof(w)"), "array<string collate UTF8_LCASE>");
+    run(&s, "DECLARE x STRING COLLATE UTF8_LCASE");
+    run(&s, "SET VAR (x, n) = (SELECT 'Q', 2)");
+    assert_eq!(text(&s, "x = 'q'"), "true");
+}
+
+#[test]
+fn a_nested_null_child_next_to_a_collated_one_is_stored_and_read() {
+    let s = Session::new().unwrap();
+    run(&s, "DECLARE v ARRAY<STRUCT<f:STRING COLLATE UTF8_LCASE>>");
+    run(
+        &s,
+        "SET VAR (v) = (SELECT array(named_struct('f', 'A'), NULL))",
+    );
+    assert_eq!(text(&s, "v[0].f"), "A");
+    assert_eq!(text(&s, "v[0].f = 'a'"), "true");
+    assert_eq!(text(&s, "v[1]"), "NULL");
+}

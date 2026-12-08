@@ -55,14 +55,6 @@
     {
       "id": "eqnull/TINYINT/BOOLEAN/ansi_off",
       "reason": "SELECT typeof(CAST(NULL AS TINYINT) <=> CAST(NULL AS BOOLEAN)) | DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES {\"left\": \"\\\"TINYINT\\\"\", \"right\": \"\\\"BOOLEAN\\\"\", \"sqlExpr\": \"\\\"(CAST(NULL AS TINYINT) <=> CAST(NULL AS BOOLEAN))\\\"\"} where Spark resolves to boolean"
-    },
-    {
-      "id": "eqnull/VOID/MAP<STRING,INT>/ansi_off",
-      "reason": "SELECT typeof(CAST(NULL AS VOID) <=> CAST(NULL AS MAP<STRING,INT>)) | resolves to boolean where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE"
-    },
-    {
-      "id": "eqnull/VOID/MAP<STRING,INT>/ansi_on",
-      "reason": "SELECT typeof(CAST(NULL AS VOID) <=> CAST(NULL AS MAP<STRING,INT>)) | resolves to boolean where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE"
     }
   ],
   "form": "eqnull",

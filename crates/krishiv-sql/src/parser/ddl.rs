@@ -669,7 +669,7 @@ impl<'s> Parser<'s> {
             }
             return self.fail();
         }
-        if self.kw_at(0, "DEFAULT") && self.kw_at(1, "COLLATION") {
+        if self.default_collation_at() {
             self.pos += 2;
             let collation = self.table_name()?;
             return Ok(AlterNamespaceAction::DefaultCollation(collation));
@@ -870,7 +870,7 @@ impl<'s> Parser<'s> {
             let clause = if self.eat_kw("COMMENT") {
                 view.comment = Some(self.string_after()?);
                 0
-            } else if self.kw_at(0, "DEFAULT") && self.kw_at(1, "COLLATION") {
+            } else if self.default_collation_at() {
                 self.pos += 2;
                 view.collation = Some(self.table_name()?);
                 1
