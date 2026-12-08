@@ -845,8 +845,9 @@ mod scan {
         assert_eq!(cat(&vs).as_ref(), decode(&v, &req).unwrap().as_ref());
     }
 
-    /// The leaves read: `metadata`, the path's `value`s unless all NULL,
-    /// the end node whole; never the unrequested `b`.
+    /// The leaves read: `metadata` unless every field reads a typed leaf,
+    /// the path's `value`s unless all NULL, the end node whole; never the
+    /// unrequested `b`.
     #[test]
     fn only_needed_leaves_are_read() {
         let env = Env::new();
@@ -880,12 +881,38 @@ mod scan {
             .collect::<Vec<_>>()
         };
         let a = request(vec![field("$.a", SparkType::Long, true)]);
-        // Every value shredded: no residual is read.
+        // Every value shredded: the typed leaf alone, no residual and no
+        // `metadata`.
         let typed = rows(&[r#"{"a": 1, "b": "x"}"#, r#"{"a": 2}"#, "NULL"]);
+        assert_eq!(leaves_of(&typed, &a), ["v.typed_value.a.typed_value"]);
+        // A `try_` int from the bigint leaf too; a strict one may take the
+        // walk (a value past int), so it reads `metadata`.
+        let try_int = request(vec![field("$.a", SparkType::Integer, false)]);
+        assert_eq!(leaves_of(&typed, &try_int), ["v.typed_value.a.typed_value"]);
+        let strict_int = request(vec![field("$.a", SparkType::Integer, true)]);
         assert_eq!(
-            leaves_of(&typed, &a),
+            leaves_of(&typed, &strict_int),
             ["v.metadata", "v.typed_value.a.typed_value"]
         );
+        // A target the leaf does not give, or one field that walks (here the
+        // residual is all NULL, so not read): `metadata`.
+        let a_str = request(vec![field("$.a", SparkType::String, true)]);
+        assert_eq!(
+            leaves_of(&typed, &a_str),
+            ["v.metadata", "v.typed_value.a.typed_value"]
+        );
+        let a_and_c = request(vec![
+            field("$.a", SparkType::Long, true),
+            field("$.c", SparkType::Long, true),
+        ]);
+        assert_eq!(
+            leaves_of(&typed, &a_and_c),
+            ["v.metadata", "v.typed_value.a.typed_value"]
+        );
+        // The scans over those leaves equal decode of the whole group.
+        for req in [&a, &try_int, &strict_int, &a_str, &a_and_c] {
+            same(&env, &typed, &shape, req, 2);
+        }
         // A residual at the root and at `a`: both read.
         let mixed = rows(&[r#"{"a": "s", "c": 1}"#, r#"{"a": 2}"#]);
         assert_eq!(

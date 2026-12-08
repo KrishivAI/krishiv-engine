@@ -30,7 +30,9 @@
 //! (invalid files only). A `value` on the path whose column chunks are all
 //! `NULL` in every row group the decoder reads (exact null counts) is not
 //! read at all: an absent `value` reads as `NULL`, which is what lets
-//! [`typed_leaf`] apply.
+//! [`typed_leaf`] apply. When every field takes [`typed_leaf`] whatever the
+//! values (the leaf's type decides, and every `value` on the way is absent
+//! or all `NULL`), `metadata` is not read either.
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
@@ -85,8 +87,25 @@ pub(crate) fn needed_leaves(
     let Some(metadata) = exact(column, "metadata") else {
         return under(column);
     };
-    let mut picked = vec![metadata];
+    let all_null = |leaf: usize| {
+        !row_groups.is_empty()
+            && row_groups.iter().all(|&rg| {
+                let Some(chunk) = footer
+                    .row_groups()
+                    .get(rg)
+                    .and_then(|g| g.columns().get(leaf))
+                else {
+                    return false;
+                };
+                let nulls = chunk.statistics().and_then(Statistics::null_count_opt);
+                u64::try_from(chunk.num_values()).is_ok_and(|n| nulls == Some(n))
+            })
+    };
+    let mut picked = Vec::new();
     let mut residuals = Vec::new();
+    // Every field so far is read by `typed_leaf` (then `metadata` is not
+    // needed); a request with no field reads `metadata` for nullness.
+    let mut leaf_only = !req.fields.is_empty();
     for field in &req.fields {
         let Ok(path) = parse_path_or_raise(&field.path, "variant_get") else {
             return under(column);
@@ -94,9 +113,12 @@ pub(crate) fn needed_leaves(
         let mut node = column.clone();
         let mut node_type = group;
         let mut whole = true;
+        let mut keys_only = true;
+        let mut path_values = Vec::new();
         for step in &path {
             let value = exact(&node, "value");
             residuals.extend(value);
+            path_values.extend(value);
             let shredded = match (step, struct_child(node_type, "typed_value")) {
                 (PathSegment::Key(k), Some(DataType::Struct(keys))) => keys
                     .iter()
@@ -114,36 +136,55 @@ pub(crate) fn needed_leaves(
                 // residual alone.
                 (PathSegment::Key(_), None) => {
                     whole = false;
+                    keys_only = false;
                     break;
                 }
                 // An index step: the walk reads the node's elements.
-                (PathSegment::Index(_), None) => break,
+                (PathSegment::Index(_), None) => {
+                    keys_only = false;
+                    break;
+                }
             }
         }
         if whole {
             let value = exact(&node, "value");
             residuals.extend(value);
+            path_values.extend(value);
             picked.extend(under(&node).into_iter().filter(|&i| Some(i) != value));
         }
+        leaf_only = leaf_only
+            && keys_only
+            && path_values.iter().all(|&i| all_null(i))
+            && struct_child(node_type, "typed_value").is_some_and(|t| leaf_reads(t, field));
     }
-    let all_null = |leaf: usize| {
-        !row_groups.is_empty()
-            && row_groups.iter().all(|&rg| {
-                let Some(chunk) = footer
-                    .row_groups()
-                    .get(rg)
-                    .and_then(|g| g.columns().get(leaf))
-                else {
-                    return false;
-                };
-                let nulls = chunk.statistics().and_then(Statistics::null_count_opt);
-                u64::try_from(chunk.num_values()).is_ok_and(|n| nulls == Some(n))
-            })
-    };
+    if !leaf_only {
+        picked.push(metadata);
+    }
     picked.extend(residuals.into_iter().filter(|&i| !all_null(i)));
     picked.sort_unstable();
     picked.dedup();
     picked
+}
+
+/// Whether [`typed_leaf`] reads `field` from a leaf of file type `leaf`
+/// whatever the values (a strict `int` from a wider integer may take the
+/// walk, so it does not count).
+fn leaf_reads(leaf: &DataType, field: &VariantField) -> bool {
+    match field.data_type {
+        SparkType::String => matches!(
+            leaf,
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+        ),
+        SparkType::Long => matches!(
+            leaf,
+            DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
+        ),
+        SparkType::Integer => {
+            matches!(leaf, DataType::Int8 | DataType::Int16 | DataType::Int32)
+                || (*leaf == DataType::Int64 && !field.fail_on_error)
+        }
+        _ => false,
+    }
 }
 
 /// The Arrow type at `path` through structs of `fields`.
@@ -266,7 +307,6 @@ pub(crate) fn decode(group: &ArrayRef, req: &VariantRequest) -> FormatResult<Arr
         let placeholder: ArrayRef = Arc::new(BooleanArray::new_null(rows));
         return finish(out_fields, vec![placeholder], nulls);
     }
-    let metadata = child(s, "metadata").ok_or_else(|| corrupt("without metadata"))?;
     let root = |row| Node {
         value: child(s, "value"),
         typed: child(s, "typed_value"),
@@ -287,6 +327,8 @@ pub(crate) fn decode(group: &ArrayRef, req: &VariantRequest) -> FormatResult<Arr
             columns.push(column);
             continue;
         }
+        // Not read when every field takes `typed_leaf` (`needed_leaves`).
+        let metadata = child(s, "metadata").ok_or_else(|| corrupt("without metadata"))?;
         let mut owned: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let mut found = Vec::with_capacity(rows);
         for i in 0..rows {
