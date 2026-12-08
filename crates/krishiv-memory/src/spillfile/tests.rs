@@ -1456,13 +1456,10 @@ fn write_contexts_are_shared_by_writers_and_large_ones_dropped() {
     assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 2);
 }
 
-/// The contexts kept between writes stay under one process-wide total,
-/// whatever the core count: zstd contexts of 2 to 4 MiB fit at most 7 times.
-#[test]
-fn kept_contexts_stay_under_the_total_budget() {
-    let largest = 1 << 20;
-    let dir = TestDir::new();
-    let (manager, each) = (1..=22)
+/// A manager keeping zstd contexts of 2 to 4 MiB after a `largest`-byte
+/// frame, with the bytes one such context holds.
+fn zstd_manager(dir: &TestDir, largest: usize) -> (SpillManager, usize) {
+    (1..=22)
         .find_map(|zstd_level| {
             let manager = SpillManager::open(&SpillConfig {
                 zstd_level,
@@ -1472,15 +1469,113 @@ fn kept_contexts_stay_under_the_total_budget() {
             let each = manager.inner().context_bytes(largest);
             ((2 << 20) < each && each <= dir::KEEP_CONTEXT_MAX).then_some((manager, each))
         })
-        .unwrap();
-    for _ in 0..16 {
+        .unwrap()
+}
+
+fn offer_contexts(manager: &SpillManager, n: usize, largest: usize) {
+    for _ in 0..n {
         manager
             .inner()
             .keep_context(arrow_ipc::writer::IpcWriteContext::default(), largest);
     }
+}
+
+// The budget is process-wide and nextest runs each test in its own process,
+// so these tests start from an empty budget.
+
+/// The contexts kept between writes stay under one process-wide total,
+/// whatever the core count: zstd contexts of 2 to 4 MiB fit at most 7 times.
+#[test]
+fn kept_contexts_stay_under_the_total_budget() {
+    let largest = 1 << 20;
+    let dir = TestDir::new();
+    let (manager, each) = zstd_manager(&dir, largest);
+    offer_contexts(&manager, 16, largest);
     let fit = dir::KEEP_CONTEXTS_TOTAL / each;
     assert!(fit < 8, "{each}");
-    assert_eq!(manager.kept_contexts(), fit.min(manager.inner().keep));
+    let kept = fit.min(manager.inner().keep);
+    assert_eq!(manager.kept_contexts(), kept);
+    assert_eq!(dir::kept_context_bytes(), kept * each);
+    let _ = manager.inner().take_context();
+    assert_eq!(dir::kept_context_bytes(), (kept - 1) * each);
+    drop(manager);
+    assert_eq!(
+        dir::kept_context_bytes(),
+        0,
+        "a dropped manager gives its share back"
+    );
+}
+
+/// Managers share the one budget (a session's and each reliable
+/// checkpoint's): a second manager keeps only what the first left, and gets
+/// the first's share once that one is dropped.
+#[test]
+fn managers_share_the_total_budget() {
+    let largest = 1 << 20;
+    let (dir_a, dir_b) = (TestDir::new(), TestDir::new());
+    let (a, each) = zstd_manager(&dir_a, largest);
+    let (b, each_b) = zstd_manager(&dir_b, largest);
+    assert_eq!(each, each_b);
+    let fit = dir::KEEP_CONTEXTS_TOTAL / each;
+    offer_contexts(&a, 16, largest);
+    offer_contexts(&b, 16, largest);
+    let (keep_a, keep_b) = (a.kept_contexts(), b.kept_contexts());
+    assert_eq!(keep_a, fit.min(a.inner().keep));
+    assert_eq!(keep_b, (fit - keep_a).min(b.inner().keep));
+    assert_eq!(dir::kept_context_bytes(), (keep_a + keep_b) * each);
+    assert!(dir::kept_context_bytes() <= dir::KEEP_CONTEXTS_TOTAL);
+    drop(a);
+    assert_eq!(dir::kept_context_bytes(), keep_b * each);
+    offer_contexts(&b, 16, largest);
+    assert_eq!(b.kept_contexts(), fit.min(b.inner().keep));
+    drop(b);
+    assert_eq!(dir::kept_context_bytes(), 0);
+}
+
+/// Compressed writes running at once in several managers, each writer under
+/// a tight scratch limit, all finish and read back, and the kept contexts
+/// stay under the one total throughout.
+#[test]
+fn concurrent_compressed_writes_in_several_managers_stay_under_the_budget() {
+    let dirs: Vec<_> = (0..3).map(|_| TestDir::new()).collect();
+    let managers: Vec<_> = dirs
+        .iter()
+        .map(|d| {
+            SpillManager::open(&SpillConfig {
+                zstd_level: 3,
+                ..d.config(SpillCodec::Zstd)
+            })
+            .unwrap()
+        })
+        .collect();
+    std::thread::scope(|s| {
+        for manager in &managers {
+            for t in 0..4_i64 {
+                s.spawn(move || {
+                    let pool = Pool::new(Some(4 << 20));
+                    let scope = manager.scope().unwrap();
+                    for round in 0..4_i64 {
+                        let mut w = scope.writer(schema_i64(), pool.reservation()).unwrap();
+                        for i in 0..4_i64 {
+                            w.write(&int_batch(
+                                (t * 16 + round * 4 + i) * 50_000,
+                                50_000,
+                                Weights::Const(1),
+                            ))
+                            .unwrap();
+                            assert!(dir::kept_context_bytes() <= dir::KEEP_CONTEXTS_TOTAL);
+                        }
+                        let file = w.finish().unwrap();
+                        assert_eq!(read_all(&file, &pool).unwrap().len(), 4);
+                    }
+                    assert_eq!(pool.root.reserved(), 0);
+                });
+            }
+        }
+    });
+    assert!(dir::kept_context_bytes() <= dir::KEEP_CONTEXTS_TOTAL);
+    drop(managers);
+    assert_eq!(dir::kept_context_bytes(), 0);
 }
 
 #[test]

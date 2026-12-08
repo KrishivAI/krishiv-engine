@@ -65,8 +65,9 @@ const BUF_BYTES: usize = 64 << 10;
 /// costs no codec memory per writer (see `ManagerInner::contexts`). It is
 /// not charged to the reservation: a process-wide exception, bounded by the
 /// writes running at once (at most one context each) plus the idle set (at
-/// most 16 MiB). Charging it made spills fail at tight limits, where the
-/// memory needed to free memory was not there.
+/// most 16 MiB over all managers of the process). Charging it made spills
+/// fail at tight limits, where the memory needed to free memory was not
+/// there.
 ///
 /// The I/O is blocking: call it from `spawn_blocking`. Each writer holds one
 /// file descriptor until it finishes or drops. That includes waiting for the

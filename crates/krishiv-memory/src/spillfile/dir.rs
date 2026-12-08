@@ -28,7 +28,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -59,6 +59,35 @@ pub(crate) const KEEP_CONTEXT_MAX: usize = 4 << 20;
 /// together: a process-wide budget outside the memory pools (as a thread's
 /// stack is), so it is small and fixed, whatever the core count.
 pub(crate) const KEEP_CONTEXTS_TOTAL: usize = 16 << 20;
+/// The codec state kept between writes by every manager of the process
+/// together, held under [`KEEP_CONTEXTS_TOTAL`]: a session's spill manager
+/// and each reliable checkpoint's own manager share the one budget.
+static KEPT_CONTEXT_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Takes `bytes` of the process-wide kept-context budget, or refuses
+/// without taking any.
+fn reserve_kept(bytes: usize) -> bool {
+    KEPT_CONTEXT_BYTES
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+            held.checked_add(bytes)
+                .filter(|n| *n <= KEEP_CONTEXTS_TOTAL)
+        })
+        .is_ok()
+}
+
+/// Gives `bytes` back to the process-wide kept-context budget.
+fn release_kept(bytes: usize) {
+    // The closure always returns `Some`, so the update cannot fail.
+    let _ = KEPT_CONTEXT_BYTES.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+        Some(held.saturating_sub(bytes))
+    });
+}
+
+/// The codec state all managers of the process keep between writes.
+#[cfg(test)]
+pub(crate) fn kept_context_bytes() -> usize {
+    KEPT_CONTEXT_BYTES.load(Ordering::Acquire)
+}
 
 /// Where and how to spill.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,9 +163,10 @@ pub(crate) struct ManagerInner {
     /// it: what is kept follows the writes running at once, not the writers
     /// open (a grace join `scatter` or aggregate disk `split` opens 8 to 64
     /// per task). At most `keep` of them, each at most [`KEEP_CONTEXT_MAX`]
-    /// and all together at most [`KEEP_CONTEXTS_TOTAL`] (with LZ4 about
-    /// 0.56 MiB a core): outside the memory pools like a thread's stack, as
-    /// is a context in use (one per write running).
+    /// and those of every manager of the process together at most
+    /// [`KEEP_CONTEXTS_TOTAL`] (with LZ4 about 0.56 MiB a core): outside the
+    /// memory pools like a thread's stack, as is a context in use (one per
+    /// write running).
     contexts: Mutex<Vec<(IpcWriteContext, usize)>>,
     pub(crate) keep: usize,
     /// Holds the advisory lock; released by the kernel when dropped or when
@@ -187,24 +217,31 @@ impl ManagerInner {
     /// A write context for one write, with the largest buffer it has
     /// compressed (a fresh one: 0).
     pub(crate) fn take_context(&self) -> (IpcWriteContext, usize) {
-        self.contexts
+        let kept = self
+            .contexts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .pop()
-            .unwrap_or_default()
+            .pop();
+        match kept {
+            Some((ipc, largest)) => {
+                release_kept(self.context_bytes(largest));
+                (ipc, largest)
+            }
+            None => (IpcWriteContext::default(), 0),
+        }
     }
 
     /// Gives back a context after a write that compressed buffers of at
-    /// most `largest` bytes; it is dropped if the manager keeps enough or
-    /// its codec state is over [`KEEP_CONTEXT_MAX`].
+    /// most `largest` bytes; it is dropped if the manager keeps enough, its
+    /// codec state is over [`KEEP_CONTEXT_MAX`] or the process-wide
+    /// [`KEEP_CONTEXTS_TOTAL`] has no room for it.
     pub(crate) fn keep_context(&self, ipc: IpcWriteContext, largest: usize) {
         let bytes = self.context_bytes(largest);
         if bytes > KEEP_CONTEXT_MAX {
             return;
         }
         let mut kept = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
-        let held: usize = kept.iter().map(|(_, l)| self.context_bytes(*l)).sum();
-        if kept.len() < self.keep && held.saturating_add(bytes) <= KEEP_CONTEXTS_TOTAL {
+        if kept.len() < self.keep && reserve_kept(bytes) {
             kept.push((ipc, largest));
         }
     }
@@ -218,6 +255,16 @@ impl ManagerInner {
 
 impl Drop for ManagerInner {
     fn drop(&mut self) {
+        let kept = self
+            .contexts
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        let bytes: usize = kept
+            .iter()
+            .map(|(_, l)| self.codec.retained_scratch_bytes(self.zstd_level, *l))
+            .sum();
+        kept.clear();
+        release_kept(bytes);
         // Best effort: a failure leaves a stale session that the next start
         // reclaims once this process is gone and the lock is released.
         let _ = fs::remove_dir_all(&self.session_dir);
