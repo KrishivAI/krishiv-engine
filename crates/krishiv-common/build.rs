@@ -9,7 +9,10 @@
 //! `delta-error-classes.json` (the subset of delta-spark 4.4.1's
 //! `delta-error-classes.json` that Krishiv raises, each entry copied verbatim:
 //! `DELTA_`-prefixed, every one with a SQLSTATE) and
-//! `krishiv-error-classes.json` (`KRISHIV_`-prefixed classes only). Output is
+//! `krishiv-error-classes.json` (`KRISHIV_`-prefixed classes only), plus
+//! `error-extra-parameters.json`: the parameters Spark passes with a class
+//! although its message names none of them, each with the one value Spark
+//! always passes. Output is
 //! deterministic: `serde_json` without `preserve_order` keeps objects sorted
 //! by key, and the merged list is sorted by class name.
 
@@ -41,6 +44,9 @@ struct Leaf {
     params: Vec<String>,
     /// Whether only operators may see this class's details (`for_client`).
     operator_only: bool,
+    /// Parameters Spark passes that the message does not name, with their
+    /// fixed values (`error-extra-parameters.json`).
+    extra: Vec<(String, String)>,
     /// The class's text and parameters in Spark 4.2.1, when it exists there.
     in_4_2: Option<(String, Vec<String>)>,
     /// The class's text and parameters in Spark 4.3.0, when it exists there.
@@ -53,6 +59,7 @@ fn main() -> Result<(), BoxError> {
     println!("cargo::rerun-if-changed=vendored/delta-error-classes.json");
     println!("cargo::rerun-if-changed=krishiv-error-classes.json");
     println!("cargo::rerun-if-changed=error-audience.json");
+    println!("cargo::rerun-if-changed=error-extra-parameters.json");
     println!("cargo::rerun-if-changed=src/error/template.rs");
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
     let spark_4_3 = std::fs::read_to_string(manifest.join("vendored/spark-error-conditions.json"))?;
@@ -70,6 +77,8 @@ fn main() -> Result<(), BoxError> {
     check_unique(&leaves)?;
     let audience = std::fs::read_to_string(manifest.join("error-audience.json"))?;
     apply_audience(&mut leaves, &audience)?;
+    let extra = std::fs::read_to_string(manifest.join("error-extra-parameters.json"))?;
+    apply_extra_parameters(&mut leaves, &extra)?;
     let out = PathBuf::from(std::env::var("OUT_DIR")?).join("error_classes.rs");
     std::fs::write(out, generate(&leaves)?)?;
     Ok(())
@@ -231,6 +240,47 @@ fn apply_audience(leaves: &mut [Leaf], json: &str) -> Result<(), BoxError> {
     Ok(())
 }
 
+/// Adds the parameters of `error-extra-parameters.json` (`{"CLASS": {"param":
+/// "value"}}`), which Spark passes although the message names none of them
+/// (`CAST_INVALID_INPUT`'s `ansiConfig` in `QueryExecutionErrors`): a Spark
+/// Connect client reads them from the error's message parameters. A class that
+/// does not exist, or a parameter its message (in either release) already
+/// names, is an error, so a Spark refresh that brings the placeholder back
+/// cannot leave a duplicate.
+fn apply_extra_parameters(leaves: &mut [Leaf], json: &str) -> Result<(), BoxError> {
+    let root: Map<String, Value> = serde_json::from_str(json)?;
+    for (name, params) in root {
+        let params = params
+            .as_object()
+            .ok_or_else(|| format!("error-extra-parameters.json: {name} is not an object"))?;
+        let leaf = leaves
+            .iter_mut()
+            .find(|l| l.name == name)
+            .ok_or_else(|| format!("error-extra-parameters.json: no error class {name}"))?;
+        for (param, value) in params {
+            let value = value.as_str().ok_or_else(|| {
+                format!("error-extra-parameters.json: {name}.{param} is not a string")
+            })?;
+            let named = [
+                Some(&leaf.params),
+                leaf.in_4_2.as_ref().map(|r| &r.1),
+                leaf.in_4_3.as_ref().map(|r| &r.1),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|ps| ps.contains(param));
+            if named {
+                return Err(format!(
+                    "error-extra-parameters.json: {name}'s message names <{param}>"
+                )
+                .into());
+            }
+            leaf.extra.push((param.clone(), value.to_owned()));
+        }
+    }
+    Ok(())
+}
+
 fn check_unique(leaves: &[Leaf]) -> Result<(), BoxError> {
     let mut idents: Vec<&str> = leaves.iter().map(|l| l.ident.as_str()).collect();
     idents.sort_unstable();
@@ -296,6 +346,7 @@ fn leaf(name: String, sql_state: Option<&str>, template: String) -> Result<Leaf,
         template,
         params,
         operator_only: false,
+        extra: Vec::new(),
         in_4_2: None,
         in_4_3: None,
     })
@@ -507,6 +558,13 @@ fn generate(leaves: &[Leaf]) -> Result<String, BoxError> {
             writeln!(o, "#[doc = {:?}]", line)?;
         }
         writeln!(o, "/// ```")?;
+        for (p, v) in &l.extra {
+            writeln!(o, "///")?;
+            writeln!(
+                o,
+                "/// Spark also passes `{p}` = `{v}`, which the message does not name."
+            )?;
+        }
         writeln!(o, "#[derive(Debug, Clone, PartialEq, Eq)]")?;
         writeln!(o, "pub struct {} {{", l.ident)?;
         for p in &l.params {
@@ -527,6 +585,9 @@ fn generate(leaves: &[Leaf]) -> Result<String, BoxError> {
         writeln!(o, "            vec![")?;
         for p in &l.params {
             writeln!(o, "                ({p:?}, params.{}),", field_name(p))?;
+        }
+        for (p, v) in &l.extra {
+            writeln!(o, "                ({p:?}, {v:?}.to_owned()),")?;
         }
         writeln!(o, "            ],")?;
         writeln!(o, "        )")?;

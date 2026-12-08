@@ -127,10 +127,16 @@ pub(super) fn misplaced(
         WindowUse::Where => clause("WHERE"),
         WindowUse::Having => clause("HAVING"),
         WindowUse::Allowed | WindowUse::Other => {
-            let window = first_window(&b.shown()).map_or_else(String::new, |w| pretty(&w, None));
+            // Every aggregate and window expression, pre-order: a window's aggregate function
+            // follows it (Spark 4.2.0, `JOIN u ON sum(t.a) OVER () > 1`, #1195).
+            let calls = super::aggregate_text::aggregate_and_window_calls(&b.shown());
             UnsupportedExprForOperator {
                 operator: operator.to_owned(),
-                invalid_expr_sqls: format!("\"{window}\""),
+                invalid_expr_sqls: calls
+                    .iter()
+                    .map(|c| format!("\"{c}\""))
+                    .collect::<Vec<_>>()
+                    .join(", "),
             }
             .into()
         }
@@ -568,7 +574,7 @@ impl Resolver<'_> {
         };
         let below = self.aggregate_rel(Origin::UNKNOWN, bare, &[])?;
         let (bounds, grown, _) =
-            self.over_agg(&below, std::slice::from_ref(predicate), env, "Filter")?;
+            self.over_agg(&below, std::slice::from_ref(predicate), env, "Having")?;
         let b = bounds
             .into_iter()
             .next()

@@ -14,13 +14,17 @@ impl Resolver<'_> {
     /// aggregate does not compute yet, and grouping attributes it does not
     /// output, are added to it (and passed up through the projections of
     /// lateral aliases above it); the flag says whether its output grew.
+    /// `op` is `"Having"` for a SQL `HAVING` (Spark's `UnresolvedHaving`, which keeps a star) and `"Filter"` for
+    /// any other filter (a DataFrame `filter`, which expands stars as a `WHERE`, checked against Spark 4.2.0);
+    /// both are the operator `Filter` in errors.
     pub(in crate::analyzer) fn over_agg(
         &mut self,
         agg: &Rel,
         exprs: &[Arc<Expr>],
         env: &Arc<Env>,
-        op: &'static str,
+        clause: &'static str,
     ) -> Result<(Vec<Bound>, Rel, bool), AnalysisError> {
+        let op = if clause == "Having" { "Filter" } else { clause };
         let Some(info) = agg.agg.clone() else {
             return Err(unsupported("a plan shape", agg.plan.origin));
         };
@@ -30,7 +34,7 @@ impl Resolver<'_> {
         let mut pin = None;
         let exprs = match &info.metric {
             Some(m) if matches!(op, "Sort" | "Filter") && !info.has_windows() => {
-                deferred = self.deferred_measures(m, exprs, env, op)?;
+                deferred = self.deferred_measures(m, exprs, env, clause)?;
                 pin = m.pin.as_ref().map(|_| Arc::clone(m));
                 deferred.as_slice()
             }
@@ -47,6 +51,12 @@ impl Resolver<'_> {
         cx.lenient = true;
         cx.agg_scope = Some(&info.input.out);
         cx.grouping = info.analytics.is_some();
+        cx.stars = match clause {
+            "Filter" => super::super::exprs::StarUse::Expand,
+            "Having" => super::super::exprs::StarUse::Operator("UnresolvedHaving"),
+            "Qualify" => super::super::exprs::StarUse::Operator("UnresolvedQualify"),
+            other => super::super::exprs::StarUse::Operator(other),
+        };
         if op == "Filter" {
             cx.windows = WindowUse::Having;
         } else if op == "Qualify" {
@@ -526,6 +536,7 @@ impl Resolver<'_> {
             if slot.is_none() {
                 let mut cx = Self::cx(&c.out, &rels, env, "Aggregate");
                 cx.aliases = &aliases;
+                cx.stars = super::super::exprs::StarUse::Operator("Aggregate");
                 *slot = Some(self.bind(k, &cx)?);
             }
         }
