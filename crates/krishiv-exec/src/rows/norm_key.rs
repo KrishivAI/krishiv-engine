@@ -34,7 +34,7 @@
 //! such key, so the classifier refuses them first (`unroutable_key_type`) and no M1 state key holds them.
 //!
 //! A key of no columns (a global aggregate's `()`) is the empty byte string, in key group
-//! `key_group(FOLD_INIT)` = 579 (r8 F4).
+//! [`EMPTY_KEY_GROUP`] = `key_group(FOLD_INIT)` = 579 (r8 F4), where the stream exchange routes such rows.
 //!
 //! Every code is prefix-free, so a concatenation is too: no key's bytes are a prefix of another key's (`'a'` is
 //! not a prefix of `'ab'`, `''` = `01 00 01` differs from NULL = `00`), and byte order is the ascending,
@@ -69,7 +69,7 @@ use arrow_array::{
 };
 use arrow_schema::{DataType as ArrowType, IntervalUnit, TimeUnit};
 use krishiv_common::error::{KrishivError, KrishivIvmStateKeyTooLarge};
-use krishiv_kernels::hash::routing::{FOLD_INIT, hash_columns, key_group};
+use krishiv_kernels::hash::routing::{EMPTY_KEY_GROUP, hash_columns, key_group};
 use krishiv_kernels::string::collation_key;
 use krishiv_types::arrow::is_calendar_struct;
 use krishiv_types::{Collation, DataType};
@@ -173,7 +173,7 @@ impl NormKeyEncoder {
 
     /// `kg(k)` of each of the `num_rows` rows of `columns`: the exchange's routing function unchanged,
     /// `key_group(hash_columns(normalized columns))` (`H_kg` v1, design §3 r7 O2), below
-    /// [`krishiv_kernels::hash::routing::KEY_GROUPS`]. A key of no columns is in `key_group(FOLD_INIT)` = 579,
+    /// [`krishiv_kernels::hash::routing::KEY_GROUPS`]. A key of no columns is in [`EMPTY_KEY_GROUP`] = 579,
     /// the fold over no columns (r8 F4).
     ///
     /// # Errors
@@ -182,7 +182,7 @@ impl NormKeyEncoder {
     pub fn key_groups(&self, columns: &[ArrayRef], num_rows: usize) -> Result<Vec<u16>> {
         let normalized = self.normalize(columns, num_rows)?;
         if normalized.is_empty() {
-            let empty = u16::try_from(key_group(FOLD_INIT)).map_err(|e| internal(e.to_string()))?;
+            let empty = u16::try_from(EMPTY_KEY_GROUP).map_err(|e| internal(e.to_string()))?;
             return Ok(vec![empty; num_rows]);
         }
         let refs: Vec<&dyn Array> = normalized.iter().map(AsRef::as_ref).collect();

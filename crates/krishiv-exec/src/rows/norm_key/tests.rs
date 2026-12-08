@@ -19,7 +19,7 @@ use arrow_array::{
 };
 use arrow_schema::{DataType as A, Field, Fields};
 use krishiv_common::error::ErrorClass;
-use krishiv_kernels::hash::routing::{FOLD_INIT, KEY_GROUPS, key_group};
+use krishiv_kernels::hash::routing::{EMPTY_KEY_GROUP, FOLD_INIT, KEY_GROUPS, key_group};
 use krishiv_types::parse_data_type;
 
 use super::*;
@@ -510,6 +510,7 @@ fn the_empty_key_is_one_key_per_row_in_key_group_579() {
     );
     assert_eq!(encoder.key_groups(&[], 3).expect("routes"), [579; 3]);
     assert_eq!(key_group(FOLD_INIT), 579);
+    assert_eq!(EMPTY_KEY_GROUP, 579);
     assert!(encoder.encode(&[], 0).expect("encodes").is_empty());
 }
 
@@ -729,4 +730,42 @@ fn key_format_is_one() {
 fn variant_is_not_a_key_type() {
     let error = NormKeyEncoder::new(&[ty("variant")]).expect_err("variant");
     assert_eq!(error.error_class(), ErrorClass::InternalError);
+}
+
+/// The ICU crates whose data makes the collated keys, at the versions `COLLATION_DATA` 1 was pinned with. A bump of
+/// any of them (Renovate included) fails here until `COLLATION_DATA` is bumped and the collated goldens re-pinned,
+/// and then this list too (design §3 r8 F3, review d1b56b677 nit 1).
+const ICU_PINNED: [(&str, &str); 4] = [
+    ("icu_collator", "2.4.0"),
+    ("icu_collator_data", "2.4.0"),
+    ("icu_casemap", "2.4.0"),
+    ("icu_casemap_data", "2.4.0"),
+];
+
+#[test]
+fn collation_data_follows_the_icu_versions() {
+    // The workspace lockfile, read at compile time (a test of this repository, not of a packaged crate).
+    let lock = include_str!("../../../../../Cargo.lock");
+    let mut locked: Vec<(String, String)> = Vec::new();
+    let mut name: Option<&str> = None;
+    for line in lock.lines() {
+        if let Some(n) = line.strip_prefix("name = ") {
+            name = Some(n.trim_matches('"'));
+        } else if let (Some(n), Some(v)) = (name, line.strip_prefix("version = ")) {
+            locked.push((n.to_owned(), v.trim_matches('"').to_owned()));
+            name = None;
+        }
+    }
+    for (crate_name, version) in ICU_PINNED {
+        let found: Vec<&str> = locked
+            .iter()
+            .filter(|(n, _)| n == crate_name)
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(
+            found,
+            [version],
+            "{crate_name} moved: bump COLLATION_DATA ({COLLATION_DATA}) and re-pin the collated goldens"
+        );
+    }
 }

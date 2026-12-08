@@ -14,8 +14,8 @@ use arrow_array::{
     Int64Array, LargeBinaryArray, LargeStringArray, NullArray, StringArray, StringViewArray,
 };
 use krishiv_kernels::hash::routing::{
-    FOLD_INIT, KEY_GROUPS, NULL_HASH, fold_column, hash_columns, key_group, key_group_range,
-    partition_of, radix, routable, xxh64, xxh64_fixed,
+    EMPTY_KEY_GROUP, FOLD_INIT, KEY_GROUPS, NULL_HASH, fold_column, hash_columns, key_group,
+    key_group_range, partition_of, radix, routable, xxh64, xxh64_fixed,
 };
 use proptest::prelude::*;
 
@@ -580,4 +580,12 @@ fn the_seeded_xxh64_entry_points_agree_with_the_xxhash64_kernel() {
     for (i, want) in by_kernel(&ba).into_iter().enumerate() {
         assert_eq!(xxh64_seed(binaries.value(i), 42), want, "binary {i}");
     }
+}
+
+/// A key of no columns is in key group 579, `key_group(FOLD_INIT)`; the stream exchange and the IVM state key
+/// (krishiv-exec `rows/norm_key.rs`) both read this constant.
+#[test]
+fn the_empty_key_group_is_579() {
+    assert_eq!(EMPTY_KEY_GROUP, 579);
+    assert_eq!(EMPTY_KEY_GROUP, key_group(FOLD_INIT));
 }
