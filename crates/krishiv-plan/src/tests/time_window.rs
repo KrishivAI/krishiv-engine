@@ -654,6 +654,8 @@ fn a_window_inside_a_subquery_is_rewritten_there() {
 }
 
 /// `GROUP BY 1, session_window(..)` and `GROUP BY all, session_window(..)` are refused, not guessed.
+/// This is Krishiv's own refusal (a `KRISHIV_*` class), not a Spark answer, and no Spark run pins it: the
+/// session-window rewrite does not resolve positional or `ALL` keys.
 #[test]
 fn a_session_window_next_to_a_positional_or_all_key_is_refused() {
     for other in [int(1), c("all")] {
@@ -661,6 +663,12 @@ fn a_session_window_next_to_a_positional_or_all_key_is_refused() {
             vec![other, f("session_window", vec![c("ts"), s("5 minutes")])],
             vec![c("a"), count_star()],
         );
-        assert_eq!(class(&run(plan)), "KRISHIV_UNSUPPORTED_FEATURE");
+        let r = run(plan);
+        assert_eq!(class(&r), "KRISHIV_UNSUPPORTED_FEATURE");
+        let message = r.err().map(|e| e.error.to_string()).unwrap_or_default();
+        assert!(
+            message.contains("positional or ALL grouping key"),
+            "{message}"
+        );
     }
 }

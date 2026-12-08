@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! As-of joins built as Spark Connect builds them (`as_written: false`): operands
 //! already per side, so a match whose two values read one input is refused.
+//! That refusal is Krishiv's own (`KRISHIV_UNSUPPORTED_FEATURE`), not a Spark answer: Krishiv does not build
+//! an as-of join whose match reads one side only.
 
 use std::sync::Arc;
 
