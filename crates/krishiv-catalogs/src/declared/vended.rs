@@ -393,11 +393,12 @@ impl VendedCache {
         self.lock().drops
     }
 
-    /// Keeps the refreshed `answer` for `key` and returns it, under one lock, unless a live entry fetched later is
-    /// held (another query's newer answer: that one is returned and kept) or a `REFRESH TABLE` dropped answers
-    /// since `drops` was read (the answer is returned for this use only, so no later query reads credentials the
-    /// refresh discarded). Any `REFRESH TABLE` counts, not only this table's: a refresh across one is merely not
-    /// cached.
+    /// Keeps the refreshed `answer` for `key` and returns it, under one lock, unless a live entry fetched later that
+    /// `serves` accepts is held (another query's newer answer for this table: that one is returned and kept) or a
+    /// `REFRESH TABLE` dropped answers since `drops` was read (the answer is returned for this use only, so no later
+    /// query reads credentials the refresh discarded). A newer entry `serves` rejects (an answer for an earlier table
+    /// of this name) is replaced, so later opens do not refetch until it expires (review 32eba71b4 nit). Any
+    /// `REFRESH TABLE` counts, not only this table's: a refresh across one is merely not cached.
     pub(crate) fn publish(
         &self,
         key: Key,
@@ -405,6 +406,7 @@ impl VendedCache {
         default_ttl: Duration,
         max: usize,
         drops: u64,
+        serves: impl Fn(&VendedAnswer) -> bool,
     ) -> Arc<VendedAnswer> {
         let expires = answer.expires_at(default_ttl);
         let mut state = self.lock();
@@ -415,6 +417,7 @@ impl VendedCache {
         if let Some((held, _, held_expires)) = state.entries.get(&key)
             && *held_expires > now
             && held.received > answer.received
+            && serves(held)
         {
             return Arc::clone(held);
         }
@@ -609,18 +612,14 @@ impl VendedTable {
         );
         let kept = self.cache.publish(
             self.key.clone(),
-            Arc::clone(&fresh),
+            fresh,
             self.default_ttl,
             self.max_entries,
             drops,
+            // A held answer for an earlier table of this name never serves this one (review 7ab36697b F1).
+            |held| self.refetch.serves(held),
         );
-        // The held entry `publish` may keep (fetched later) can be an answer for an earlier table of this name: it
-        // never serves this one, the fresh answer does (review 7ab36697b F1).
-        Ok(if self.refetch.serves(&kept) {
-            kept
-        } else {
-            fresh
-        })
+        Ok(kept)
     }
 
     /// "No vended credential" for this table.

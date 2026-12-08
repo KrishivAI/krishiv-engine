@@ -59,7 +59,7 @@ fn field<'a>(form: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 /// A UC server and its IdP: `/idp/token` and the server's own `auth/tokens` issue `cc<n>` for client credentials
 /// and `x<n>` for an exchange (a `bad*` subject token is refused); the catalog refuses a bearer it was told to
-/// (`refuse_first` 401s to `cc0`) and answers every other request with an empty listing.
+/// (`refuse_first` 401s to `tok-cc0`) and answers every other request with an empty listing.
 fn uc_and_idp(refuse_first: usize) -> (Server, Arc<AtomicUsize>) {
     let issued = Arc::new(AtomicUsize::new(0));
     let n = Arc::clone(&issued);
@@ -79,7 +79,7 @@ fn uc_and_idp(refuse_first: usize) -> (Server, Arc<AtomicUsize>) {
                 Some("client_credentials") => Reply::Json(
                     200,
                     format!(
-                        r#"{{"access_token": "cc{i}", "token_type": "Bearer", "expires_in": 3600}}"#
+                        r#"{{"access_token": "tok-cc{i}", "token_type": "Bearer", "expires_in": 3600}}"#
                     ),
                 ),
                 Some(EXCHANGE) if path(r) == UC_TOKENS && uc_refuses(&f) => {
@@ -99,7 +99,7 @@ fn uc_and_idp(refuse_first: usize) -> (Server, Arc<AtomicUsize>) {
                 _ => Reply::Json(400, r#"{"error": "unsupported_grant_type"}"#.into()),
             }
         }
-        _ if r.header("authorization") == Some("Bearer cc0")
+        _ if r.header("authorization") == Some("Bearer tok-cc0")
             && refusals
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |c| c.checked_sub(1))
                 .is_ok() =>
@@ -165,7 +165,7 @@ fn client_credentials_take_the_declared_endpoint_and_all_apis_and_are_reused() {
     let c = client(&server, client_credentials(&server, "s3cret", None));
     c.list_schemas().unwrap();
     c.list_schemas().unwrap();
-    assert_eq!(bearers(&server), ["Bearer cc0", "Bearer cc0"]);
+    assert_eq!(bearers(&server), ["Bearer tok-cc0", "Bearer tok-cc0"]);
     let forms = token_forms(&server);
     assert_eq!(forms.len(), 1, "one grant, reused: {forms:?}");
     let (at, f) = &forms[0];
@@ -190,7 +190,7 @@ fn a_401_drops_the_client_credentials_token_and_retries_once() {
     let (server, _) = uc_and_idp(1);
     let c = client(&server, client_credentials(&server, "s", None));
     c.list_schemas().unwrap();
-    assert_eq!(bearers(&server), ["Bearer cc0", "Bearer cc1"]);
+    assert_eq!(bearers(&server), ["Bearer tok-cc0", "Bearer tok-cc1"]);
     assert_eq!(token_forms(&server).len(), 2);
 }
 
@@ -395,7 +395,7 @@ fn an_actor_is_taken_with_a_declared_endpoint() {
         .find(|(_, f)| field(f, "grant_type") == Some(EXCHANGE))
         .unwrap();
     assert_eq!(exchange.0, "/idp/token");
-    assert_eq!(field(&exchange.1, "actor_token"), Some("cc0"));
+    assert_eq!(field(&exchange.1, "actor_token"), Some("tok-cc0"));
 }
 
 #[test]
@@ -442,20 +442,10 @@ fn secrets_are_never_shown() {
     let (server, _) = uc_and_idp(0);
     let c = client(&server, client_credentials(&server, "hunter2", None));
     c.list_schemas().unwrap();
-    // Pointer addresses in the transport's `Debug` are hex and may hold `cc0` by chance: drop them first.
-    let shown: String = format!("{c:?}")
-        .split("0x")
-        .enumerate()
-        .map(|(i, part)| {
-            if i == 0 {
-                part
-            } else {
-                part.trim_start_matches(|ch: char| ch.is_ascii_hexdigit())
-            }
-        })
-        .collect();
+    // `tok-` is not hex, so no pointer address in the transport's `Debug` can hold the token by chance.
+    let shown = format!("{c:?}");
     assert!(
-        !shown.contains("hunter2") && !shown.contains("cc0"),
+        !shown.contains("hunter2") && !shown.contains("tok-cc0"),
         "{shown}"
     );
 }
