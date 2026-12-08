@@ -54,7 +54,11 @@ const ID_ATTEMPTS: u32 = 16;
 /// The largest codec state the manager keeps between writes
 /// ([`SpillCodec::retained_scratch_bytes`]); a larger one (zstd at a high
 /// level after a large buffer) is dropped after its write.
-const KEEP_CONTEXT_MAX: usize = 4 << 20;
+pub(crate) const KEEP_CONTEXT_MAX: usize = 4 << 20;
+/// The most codec state the manager keeps between writes, all contexts
+/// together: a process-wide budget outside the memory pools (as a thread's
+/// stack is), so it is small and fixed, whatever the core count.
+pub(crate) const KEEP_CONTEXTS_TOTAL: usize = 16 << 20;
 
 /// Where and how to spill.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,11 +133,12 @@ pub(crate) struct ManagerInner {
     /// it back, so the codec state outlives a frame without a writer owning
     /// it: what is kept follows the writes running at once, not the writers
     /// open (a grace join `scatter` or aggregate disk `split` opens 8 to 64
-    /// per task). At most `keep` of them, each at most [`KEEP_CONTEXT_MAX`]:
-    /// with LZ4 about 0.56 MiB a core, outside the memory pools like a
-    /// thread's stack.
+    /// per task). At most `keep` of them, each at most [`KEEP_CONTEXT_MAX`]
+    /// and all together at most [`KEEP_CONTEXTS_TOTAL`] (with LZ4 about
+    /// 0.56 MiB a core): outside the memory pools like a thread's stack, as
+    /// is a context in use (one per write running).
     contexts: Mutex<Vec<(IpcWriteContext, usize)>>,
-    keep: usize,
+    pub(crate) keep: usize,
     /// Holds the advisory lock; released by the kernel when dropped or when
     /// the process dies.
     _lock: File,
@@ -193,13 +198,21 @@ impl ManagerInner {
     /// most `largest` bytes; it is dropped if the manager keeps enough or
     /// its codec state is over [`KEEP_CONTEXT_MAX`].
     pub(crate) fn keep_context(&self, ipc: IpcWriteContext, largest: usize) {
-        if self.codec.retained_scratch_bytes(self.zstd_level, largest) > KEEP_CONTEXT_MAX {
+        let bytes = self.context_bytes(largest);
+        if bytes > KEEP_CONTEXT_MAX {
             return;
         }
         let mut kept = self.contexts.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.len() < self.keep {
+        let held: usize = kept.iter().map(|(_, l)| self.context_bytes(*l)).sum();
+        if kept.len() < self.keep && held.saturating_add(bytes) <= KEEP_CONTEXTS_TOTAL {
             kept.push((ipc, largest));
         }
+    }
+
+    /// The codec state a context holds after compressing buffers of at most
+    /// `largest` bytes ([`SpillCodec::retained_scratch_bytes`]).
+    pub(crate) fn context_bytes(&self, largest: usize) -> usize {
+        self.codec.retained_scratch_bytes(self.zstd_level, largest)
     }
 }
 
@@ -221,6 +234,12 @@ pub struct SpillManager {
 }
 
 impl SpillManager {
+    /// The manager's internals, for tests.
+    #[cfg(test)]
+    pub(crate) fn inner(&self) -> &ManagerInner {
+        &self.inner
+    }
+
     /// Write contexts kept for the next compressed writes.
     #[cfg(test)]
     pub(crate) fn kept_contexts(&self) -> usize {

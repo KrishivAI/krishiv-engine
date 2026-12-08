@@ -62,7 +62,11 @@ const BUF_BYTES: usize = 64 << 10;
 /// The codec state (the LZ4 encoder, about 0.56 MiB, or the zstd context)
 /// is not the writer's: each compressed write borrows one from the
 /// manager's small set and gives it back, so opening many writers at once
-/// costs no codec memory per writer (see `ManagerInner::contexts`).
+/// costs no codec memory per writer (see `ManagerInner::contexts`). It is
+/// not charged to the reservation: a process-wide exception, bounded by the
+/// writes running at once (at most one context each) plus the idle set (at
+/// most 16 MiB). Charging it made spills fail at tight limits, where the
+/// memory needed to free memory was not there.
 ///
 /// The I/O is blocking: call it from `spawn_blocking`. Each writer holds one
 /// file descriptor until it finishes or drops. That includes waiting for the

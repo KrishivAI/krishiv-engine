@@ -33,7 +33,7 @@ Paths are relative to this crate.
 - Spill files (`spillfile`): a finished `.spill` is complete (temp file + rename; not durable by design (the drop-behind's `fdatasync` is for memory): scratch data, deleted at the
   next start after a crash); every frame is checksummed, so damage is `SpillError::Corrupt`, never wrong data; all names are
   generated, never user-supplied; files go on drop, a query's directory on drop or `SpillScope::cancel`; crashed sessions are
-  reclaimed via a held advisory lock (not a pid); write/read scratch is accounted in the caller's `Reservation`; writers drop their written pages from the page cache as they go
+  reclaimed via a held advisory lock (not a pid); write/read scratch is accounted in the caller's `Reservation`, except the codec state a compressed write borrows (`spillfile/dir.rs` `ManagerInner::contexts`: one per write running plus an idle set of at most 16 MiB, outside the pools; charging it failed spills at tight limits); writers drop their written pages from the page cache as they go
   (`krishiv.spill.dropBehindBytes`, `spillfile/cache.rs` via `rustix`, no `unsafe`; advisory, failures are logged; a finished file is `fdatasync`ed before its pages are dropped), so dirty spill pages never pile up in a cgroup.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 

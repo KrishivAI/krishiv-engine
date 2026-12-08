@@ -594,6 +594,83 @@ async fn a_driver_whose_morsels_fall_back_with_no_run_leaves_the_run_path() {
     assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
 }
 
+/// Each driver's own transitions, with the morsels handed out by the test
+/// rather than a scheduler: every morsel falls back, so a driver falls back
+/// on its first morsel only, leaves at its second, and one given a single
+/// morsel never leaves. The totals of the scheduled test above cannot tell
+/// a driver that never left from one that had one morsel; this can.
+#[tokio::test]
+async fn each_driver_given_morsels_by_hand_leaves_at_its_second() {
+    let s = input_schema();
+    let ranges: Vec<(i64, i64)> = (0..6).map(|g| (8 * g, 8 * g + 7)).collect();
+    // Descending keys: no row group is sorted inside.
+    let batch = |g: i64| {
+        let k: Vec<_> = (8 * g..8 * g + 8).rev().map(Some).collect();
+        Batch::new(RecordBatch::try_new(Arc::clone(&s), vec![i64s(&k), i64s(&k)]).unwrap())
+    };
+    let assignments: [&[&[i64]]; 3] = [
+        &[&[0, 3, 4, 5], &[1, 2]],
+        &[&[0], &[1], &[2, 3, 4, 5]],
+        &[&[0, 1], &[2, 3], &[4, 5]],
+    ];
+    for drivers in assignments {
+        let root = byte_pool(1 << 30);
+        let q = QueryContext::new(
+            QueryId(14),
+            WorkloadClass::Batch,
+            ExecConfig::default(),
+            root.child("q", Some(1 << 30)),
+        );
+        let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+        let ctx = TaskContext::new(q, executor, SpillOwner::new(), OperatorId(0), "agg");
+        let agg = HashAggregate::with_sorted(
+            HashAggregate::new(sorted_spec(None)).unwrap(),
+            SortedRuns::new(cell(&ranges), 0),
+        );
+        let g = Sink::global_state(&*agg, &ctx).unwrap();
+        let mut locals: Vec<_> = drivers
+            .iter()
+            .map(|_| Sink::local_state(&*agg, &ctx, &g).unwrap())
+            .collect();
+        // Round robin over the drivers, each taking its next morsel.
+        let longest = drivers.iter().map(|d| d.len()).max().unwrap();
+        for turn in 0..longest {
+            for (morsels, l) in drivers.iter().zip(&mut locals) {
+                if let Some(&m) = morsels.get(turn) {
+                    Sink::position(&*agg, l, &g, u64::try_from(m).unwrap());
+                    agg.sink(batch(m), l, &g).unwrap();
+                }
+            }
+        }
+        for (morsels, l) in drivers.iter().zip(&locals) {
+            assert_eq!(
+                Sink::coalesce_input_now(&*agg, l),
+                morsels.len() >= 2,
+                "{drivers:?}: driver given {morsels:?}"
+            );
+        }
+        let leavers = drivers.iter().filter(|d| d.len() >= 2).count();
+        assert_eq!(
+            sink_metric(&agg, "sorted_drivers_left"),
+            u64::try_from(leavers).unwrap(),
+            "{drivers:?}"
+        );
+        for l in locals {
+            agg.combine(l, &g).unwrap();
+        }
+        agg.finalize(&g, &ctx).await.unwrap();
+        // One fallback per driver: its first morsel, whatever came after.
+        assert_eq!(
+            sink_metric(&agg, "sorted_fallback_morsels"),
+            u64::try_from(drivers.len()).unwrap(),
+            "{drivers:?}"
+        );
+        assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
+        drop(g);
+        assert_eq!(root.reserved(), 0, "{drivers:?}");
+    }
+}
+
 /// The two answers the driver reads to join a sink's input again
 /// (`Sink::may_coalesce_later`, `Sink::coalesce_input_now`): a driver on
 /// the run path refuses joined batches until the batch that leaves it, and

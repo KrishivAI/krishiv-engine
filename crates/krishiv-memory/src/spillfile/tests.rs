@@ -1456,6 +1456,33 @@ fn write_contexts_are_shared_by_writers_and_large_ones_dropped() {
     assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 2);
 }
 
+/// The contexts kept between writes stay under one process-wide total,
+/// whatever the core count: zstd contexts of 2 to 4 MiB fit at most 7 times.
+#[test]
+fn kept_contexts_stay_under_the_total_budget() {
+    let largest = 1 << 20;
+    let dir = TestDir::new();
+    let (manager, each) = (1..=22)
+        .find_map(|zstd_level| {
+            let manager = SpillManager::open(&SpillConfig {
+                zstd_level,
+                ..dir.config(SpillCodec::Zstd)
+            })
+            .unwrap();
+            let each = manager.inner().context_bytes(largest);
+            ((2 << 20) < each && each <= dir::KEEP_CONTEXT_MAX).then_some((manager, each))
+        })
+        .unwrap();
+    for _ in 0..16 {
+        manager
+            .inner()
+            .keep_context(arrow_ipc::writer::IpcWriteContext::default(), largest);
+    }
+    let fit = dir::KEEP_CONTEXTS_TOTAL / each;
+    assert!(fit < 8, "{each}");
+    assert_eq!(manager.kept_contexts(), fit.min(manager.inner().keep));
+}
+
 #[test]
 fn a_scope_reports_its_drop_behind_window() {
     let dir = TestDir::new();
