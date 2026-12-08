@@ -90,12 +90,12 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     ),
     // Invertible aggregates.
     (
-        "SELECT a, count(*), sum(c), avg(c) FROM t GROUP BY a",
+        "SELECT a, count(*), sum(c), try_sum(c) FROM t GROUP BY a",
         INCREMENTAL,
     ),
     ("SELECT count(*) FROM t", INCREMENTAL),
     (
-        "SELECT sum(dc), avg(i), count(DISTINCT s) FROM n",
+        "SELECT sum(dc), avg(dc), try_avg(dw), count(DISTINCT s) FROM n",
         INCREMENTAL,
     ),
     (
@@ -105,6 +105,11 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     // Recompute-touched-groups annotations.
     (
         "SELECT i, sum(d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    // A non-decimal AVG sums in double (Spark 4.2.0 `Average.sumDataType`).
+    (
+        "SELECT i, avg(l), try_avg(i), avg(ti) FROM n GROUP BY i",
         "incremental [recompute_touched_groups(float_aggregate)]",
     ),
     (

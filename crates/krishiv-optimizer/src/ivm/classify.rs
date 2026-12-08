@@ -431,15 +431,35 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
             .and_then(|a| expr::data_type(a))
             .is_none_or(|t| matches!(t, DataType::Float | DataType::Double))
     };
+    let decimal_arg = || {
+        f.args
+            .first()
+            .and_then(|a| expr::data_type(a))
+            .is_some_and(|t| matches!(t, DataType::Decimal(_)))
+    };
     match f.id {
         FunctionId::Registry { .. } | FunctionId::Builtin(_) => {
             match f.id.name().to_ascii_lowercase().as_str() {
                 "count" | "count_if" | "regr_count" => Rule::Linear,
-                "sum" | "avg" | "mean" | "try_sum" | "try_avg" => {
+                // Integral and decimal sums are exact; an intermediate overflow (an error, NULL or
+                // a wrap, depending on the input order and partitioning in Spark 4.2.0) is ruled
+                // out at run time by `IncAggregateOp`'s range guard, which recomputes a group whose
+                // positive or negative inputs alone leave the result type's range.
+                "sum" | "try_sum" => {
                     if float_arg() {
                         Rule::Recompute(RecomputeCause::FloatAggregate)
                     } else {
                         Rule::Linear
+                    }
+                }
+                // Spark sums a non-decimal AVG in double (`Average.sumDataType`), so its value
+                // depends on the input order (Spark 4.2.0: avg(bigint) over [2^53, 1, 1] and
+                // [1, 1, 2^53] differ in the last digit); only a decimal AVG is exact.
+                "avg" | "mean" | "try_avg" => {
+                    if decimal_arg() {
+                        Rule::Linear
+                    } else {
+                        Rule::Recompute(RecomputeCause::FloatAggregate)
                     }
                 }
                 "var_pop" | "var_samp" | "variance" | "stddev" | "stddev_pop" | "stddev_samp"
