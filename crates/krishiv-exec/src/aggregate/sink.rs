@@ -55,6 +55,7 @@ use held::{
 use runs::tasks_of;
 pub(crate) use sorted_runs::SortedRuns;
 
+mod chunking;
 mod combined;
 mod counting;
 mod disk;
@@ -64,6 +65,7 @@ mod parallel;
 mod parts;
 mod runs;
 mod sorted_runs;
+use chunking::{chunks, out_chunk, row_chunks, spill_chunk};
 #[cfg(test)]
 pub(super) use parts::{HANDBACKS, PANICS};
 
@@ -625,50 +627,6 @@ impl Spiller {
         bump(&self.counters.hash_buckets, table.buckets() as u64);
         Ok(())
     }
-}
-
-/// Groups per spilled batch, so that encoding one fits [`HEADROOM`]: a
-/// table's bytes per group bound its state's.
-fn spill_chunk(memory: usize, groups: usize) -> usize {
-    let per_group = memory / groups.max(1);
-    ((HEADROOM - (64 << 10)) / 3 / per_group.max(1)).clamp(16, CHUNK)
-}
-
-/// Group ids of `table` in chunks of at most `size`; a row table's chunks
-/// stay within one radix partition, whose states are one partition's
-/// arrays (no concatenation).
-fn chunks<'a>(
-    ids: &'a [u32],
-    size: usize,
-    table: &'a Table,
-) -> Box<dyn Iterator<Item = &'a [u32]> + 'a> {
-    match table {
-        Table::Rows(t) => Box::new(row_chunks(ids, size, t)),
-        Table::Keys(_) => Box::new(ids.chunks(size.max(1))),
-    }
-}
-
-/// Row references of `table` in chunks of at most `size`, each within one
-/// radix partition.
-fn row_chunks<'a>(
-    ids: &'a [u32],
-    size: usize,
-    table: &'a RowTable,
-) -> impl Iterator<Item = &'a [u32]> {
-    ids.chunk_by(move |a, b| table.same_part(*a, *b))
-        .flat_map(move |run| run.chunks(size.max(1)))
-}
-
-/// Bytes an output frame aims at: reading the output back reserves its
-/// largest frame (encoded and decoded), so frames stay well under small
-/// memory limits.
-const OUT_FRAME: usize = 256 << 10;
-
-/// Groups per output batch written to disk: the batch size, or fewer when
-/// a table's bytes per group say a batch would pass [`OUT_FRAME`].
-fn out_chunk(memory: usize, groups: usize, batch_size: usize) -> usize {
-    let per_group = memory / groups.max(1);
-    (OUT_FRAME / per_group.max(1)).clamp(16, batch_size.max(16))
 }
 
 /// One spill: a file per hash partition.
