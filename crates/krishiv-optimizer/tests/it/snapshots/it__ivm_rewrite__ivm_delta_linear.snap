@@ -1,0 +1,7 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT a, c + 1 AS c1 FROM t WHERE a > 1"
+---
+Linear #1: Project [a#0, (c#2 + 1L) AS c1#3]
++- Linear #2: Filter (a#0 > 1)
+   +- DeltaScan #3 (-, -]: Scan spark_catalog.default.t [a#0, c#2]

@@ -1,0 +1,6 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: SELECT DISTINCT a FROM t
+---
+IncDistinct #1: Aggregate [a#0], [a#0]
++- DeltaScan #2 (-, -]: Scan spark_catalog.default.t [a#0]

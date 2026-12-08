@@ -225,37 +225,48 @@ impl<'a> Walk<'a> {
     /// accumulator makes the plan `non_linear_aggregate`; float and order-dependent calls
     /// annotate the node.
     fn aggregate(&mut self, id: usize, aggregates: &'a [Arc<Expr>]) {
-        let mut causes: Vec<RecomputeCause> = Vec::new();
-        let mut stack: Vec<&'a Expr> = aggregates.iter().map(AsRef::as_ref).collect();
-        while let Some(x) = stack.pop() {
-            match &x.node {
-                ExprNode::Subquery { .. } => continue,
-                ExprNode::Resolved(ResolvedExpr::Function(f))
-                    if f.kind == FunctionKind::Aggregate =>
-                {
-                    match aggregate_rule(f) {
-                        Rule::Linear => {}
-                        Rule::Recompute(cause) => {
-                            if !causes.contains(&cause) {
-                                causes.push(cause);
-                            }
-                        }
-                        Rule::NonLinear => self.operator(NonIncrementalOp::NonLinearAggregate),
-                    }
-                    // An aggregate's arguments hold no aggregate call (the analyzer refuses one).
-                    continue;
-                }
-                _ => {}
+        match aggregate_causes(aggregates) {
+            Some(causes) => {
+                self.annotations
+                    .extend(causes.into_iter().map(|cause| AnnotatedNode {
+                        node: id,
+                        annotation: OperatorAnnotation::RecomputeTouchedGroups(cause),
+                    }));
             }
-            x.for_each_child(&mut |c| stack.push(c));
+            None => self.operator(NonIncrementalOp::NonLinearAggregate),
         }
-        causes.sort_by_key(|c| c.as_str());
-        self.annotations
-            .extend(causes.into_iter().map(|cause| AnnotatedNode {
-                node: id,
-                annotation: OperatorAnnotation::RecomputeTouchedGroups(cause),
-            }));
     }
+}
+
+/// The recompute causes of an aggregate node's calls, sorted by name and without repeats (empty:
+/// every call has an invertible accumulator), or `None` when a call has no retractable
+/// accumulator (`non_linear_aggregate`). The rule `incrementalize` also reads, so the two agree.
+pub(crate) fn aggregate_causes(aggregates: &[Arc<Expr>]) -> Option<Vec<RecomputeCause>> {
+    let mut causes: Vec<RecomputeCause> = Vec::new();
+    let mut linear = true;
+    let mut stack: Vec<&Expr> = aggregates.iter().map(AsRef::as_ref).collect();
+    while let Some(x) = stack.pop() {
+        match &x.node {
+            ExprNode::Subquery { .. } => continue,
+            ExprNode::Resolved(ResolvedExpr::Function(f)) if f.kind == FunctionKind::Aggregate => {
+                match aggregate_rule(f) {
+                    Rule::Linear => {}
+                    Rule::Recompute(cause) => {
+                        if !causes.contains(&cause) {
+                            causes.push(cause);
+                        }
+                    }
+                    Rule::NonLinear => linear = false,
+                }
+                // An aggregate's arguments hold no aggregate call (the analyzer refuses one).
+                continue;
+            }
+            _ => {}
+        }
+        x.for_each_child(&mut |c| stack.push(c));
+    }
+    causes.sort_by_key(|c| c.as_str());
+    linear.then_some(causes)
 }
 
 /// The reason a node that is neither a filter, a join nor an aggregate does not refresh

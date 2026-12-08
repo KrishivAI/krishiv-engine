@@ -22,7 +22,7 @@ fn class(sql: &str) -> String {
 }
 
 /// [`class`] of a resolved or optimized plan.
-fn class_of(plan: &Plan, sql: &str) -> String {
+pub(crate) fn class_of(plan: &Plan, sql: &str) -> String {
     match classify(plan) {
         Classification::Full(reason) => format!("full: {reason}"),
         Classification::Incremental {
@@ -39,10 +39,10 @@ fn class_of(plan: &Plan, sql: &str) -> String {
     }
 }
 
-const INCREMENTAL: &str = "incremental []";
+pub(crate) const INCREMENTAL: &str = "incremental []";
 
 /// The corpus: `(query, expected class)`.
-const CORPUS: &[(&str, &str)] = &[
+pub(crate) const CORPUS: &[(&str, &str)] = &[
     // Linear operators.
     ("SELECT a, c FROM t WHERE a > 1", INCREMENTAL),
     ("SELECT a, c + 1 AS c1 FROM t", INCREMENTAL),
@@ -53,6 +53,11 @@ const CORPUS: &[(&str, &str)] = &[
     ("SELECT 1 AS one", INCREMENTAL),
     ("SELECT a FROM t UNION ALL VALUES (1)", INCREMENTAL),
     ("SELECT id FROM range(3)", INCREMENTAL),
+    // A deterministic WITH definition read twice: the subset inlines it (review 00698d643 N1).
+    (
+        "WITH c AS (SELECT a, c FROM t WHERE c > 0) SELECT x.a FROM c x JOIN c y ON x.a = y.a",
+        INCREMENTAL,
+    ),
     (
         "SELECT a, b, sum(c) FROM t GROUP BY ROLLUP (a, b)",
         INCREMENTAL,
@@ -284,7 +289,7 @@ fn annotations_name_the_aggregate_node() {
 /// Row counts for the corpus tables (a fact table and dimensions), so the rules that need
 /// statistics run.
 #[derive(Debug)]
-struct Rows;
+pub(crate) struct Rows;
 
 impl Statistics for Rows {
     fn table(&self, scan: &Scan) -> Option<TableStats> {

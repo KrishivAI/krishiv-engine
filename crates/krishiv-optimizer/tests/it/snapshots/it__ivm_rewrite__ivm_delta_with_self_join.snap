@@ -1,0 +1,19 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "WITH c AS (SELECT a, c FROM t WHERE c > 0) SELECT x.a FROM c x JOIN c y ON x.a = y.a"
+---
+Linear #1: Project [a#3]
++- DeltaJoin #2: Join Inner, (a#3 == a#5)
+   :- Arrange #3 [a#3]: Project [a#7 AS a#3]
+   :  +- Linear #4: Project [a#7 AS a#3]
+   :     +- Linear #5: Shift +7
+   :        +- Linear #6: Project [a#0]
+   :           +- Linear #7: Filter ((c#2 > 0L) and isnotnull(a#0))
+   :              +- DeltaScan #8 (-, -]: Scan spark_catalog.default.t [a#0, c#2]
+   +- Arrange #9 [a#5]: Shift +2
+      +- Linear #10: Shift +2
+         +- Linear #11: Project [a#7 AS a#3]
+            +- Linear #12: Shift +7
+               +- Linear #13: Project [a#0]
+                  +- Linear #14: Filter ((c#2 > 0L) and isnotnull(a#0))
+                     +- DeltaScan #15 (-, -]: Scan spark_catalog.default.t [a#0, c#2]

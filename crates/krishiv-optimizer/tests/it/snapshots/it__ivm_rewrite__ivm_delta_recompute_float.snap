@@ -1,0 +1,6 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT i, sum(d) FROM n GROUP BY i"
+---
+RecomputeGroups #1 (float_aggregate): Aggregate [i#2], [i#2, sum(d#5) AS sum(d)#14]
++- DeltaScan #2 (-, -]: Scan spark_catalog.default.n [i#2, d#5]

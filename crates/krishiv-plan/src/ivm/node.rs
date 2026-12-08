@@ -265,9 +265,10 @@ impl Ids {
     }
 }
 
-/// The nodes design §2 maintains by applying them to their inputs' Δ unchanged (a sort without a limit is dropped:
-/// a table has no order).
-fn is_linear(node: &PlanNode) -> bool {
+/// Whether design §2 maintains `node` by applying it to its inputs' Δ unchanged, as an [`IvmOp::Linear`] (a sort
+/// without a limit is dropped: a table has no order).
+#[must_use]
+pub fn is_linear(node: &PlanNode) -> bool {
     matches!(
         node,
         PlanNode::Filter { .. }
