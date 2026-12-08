@@ -749,6 +749,7 @@ impl Resolver<'_> {
             .collect();
         for (name, tag) in ["l", "r"].into_iter().zip(&u.out[n..]) {
             let sum = Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: "sum".to_owned(),
                 qualifier: Vec::new(),
                 arg_names: Vec::new(),

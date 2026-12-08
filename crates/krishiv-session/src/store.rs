@@ -313,6 +313,15 @@ pub(crate) struct CatalogTable {
 }
 
 impl CatalogTable {
+    /// Whether `other` is this table as a command read it: the same incarnation (a write, `ANALYZE` or
+    /// `ALTER` replaces the entry and keeps it; a drop and create does not) at the same location, so an
+    /// access answer about its directory still holds.
+    pub(crate) fn is_same_entry(&self, other: &Self) -> bool {
+        self.incarnation == other.incarnation && self.location == other.location
+    }
+}
+
+impl CatalogTable {
     /// The table's version for `CatalogWrite::alter_table` (see [`stamp`](Self::stamp)).
     pub(crate) fn version(&self) -> krishiv_plan::TableVersion {
         krishiv_plan::TableVersion(i64::try_from(self.stamp).unwrap_or(i64::MAX))
@@ -518,22 +527,12 @@ pub(crate) trait CatalogStore: Send + Sync {
     /// Changes a namespace's metadata with `change`; `false` when it does not exist.
     fn alter_namespace(&self, namespace: &str, change: &dyn Fn(&mut NamespaceMeta)) -> bool;
     /// Removes a namespace; with `cascade` also its tables, which are returned so that the caller can delete
-    /// the managed ones' data after the metadata change.
+    /// the managed ones' data after the metadata change. Given the tables the caller checked before deleting
+    /// anything (`expected`), drops only if the namespace still holds exactly those entries.
     ///
     /// # Errors
-    /// [`DropNamespaceError`] for `default`, a missing namespace, or a `RESTRICT` of a namespace with tables.
-    fn drop_namespace(
-        &self,
-        namespace: &str,
-        cascade: bool,
-    ) -> Result<Vec<Arc<CatalogTable>>, DropNamespaceError> {
-        self.drop_namespace_matching(namespace, cascade, None)
-    }
-    /// [`drop_namespace`](Self::drop_namespace) that, given the tables the caller checked before deleting
-    /// anything, drops only if the namespace still holds exactly those entries.
-    ///
-    /// # Errors
-    /// As `drop_namespace`, and [`DropNamespaceError::Changed`] when its tables are not `expected`.
+    /// [`DropNamespaceError`] for `default`, a missing namespace, a `RESTRICT` of a namespace with tables, and
+    /// [`DropNamespaceError::Changed`] when its tables are not `expected`.
     fn drop_namespace_matching(
         &self,
         namespace: &str,
@@ -761,7 +760,7 @@ impl CatalogStore for InMemoryCatalogStore {
                     state
                         .tables
                         .get(&(e.namespace.clone(), e.name.clone()))
-                        .is_some_and(|t| Arc::ptr_eq(t, e))
+                        .is_some_and(|t| t.is_same_entry(e))
                 });
             if !same {
                 return Err(DropNamespaceError::Changed);
@@ -1099,7 +1098,7 @@ mod tests {
         assert!(s.table("nope", "t").is_none());
         // Dropped meanwhile: the namespace is checked where the insert happens.
         s.create_namespace("db", NamespaceMeta::default());
-        s.drop_namespace("db", false).unwrap();
+        s.drop_namespace_matching("db", false, None).unwrap();
         assert!(
             s.create_table(table("db", "t"), CreateMode::ErrorIfExists)
                 .is_err()
@@ -1153,7 +1152,7 @@ mod tests {
         s.create_table(table("db", "a"), CreateMode::ErrorIfExists)
             .unwrap();
         let checked = s.tables_in("db");
-        // A table appears (or is replaced) after the check: nothing is dropped.
+        // A table appears after the check: nothing is dropped.
         s.create_table(table("db", "b"), CreateMode::ErrorIfExists)
             .unwrap();
         assert!(matches!(
@@ -1161,14 +1160,29 @@ mod tests {
             Err(DropNamespaceError::Changed)
         ));
         assert!(s.has_namespace("db") && s.table("db", "b").is_some());
+        // Moved to another location, or dropped and created again: another answer would be needed.
+        let moved = s.tables_in("db");
+        let a = s.table("db", "a").unwrap();
+        let mut elsewhere = table("db", "a");
+        elsewhere.location = "/elsewhere".into();
+        assert!(s.replace_table(&a, elsewhere));
+        assert!(matches!(
+            s.drop_namespace_matching("db", true, Some(&moved)),
+            Err(DropNamespaceError::Changed)
+        ));
         let again = s.tables_in("db");
-        let replaced = s.table("db", "a").unwrap();
-        assert!(s.replace_table(&replaced, table("db", "a")));
+        let a = s.table("db", "a").unwrap();
+        assert!(s.drop_table_entry(&a).is_some());
+        s.create_table((*a).clone(), CreateMode::ErrorIfExists)
+            .unwrap();
         assert!(matches!(
             s.drop_namespace_matching("db", true, Some(&again)),
             Err(DropNamespaceError::Changed)
         ));
+        // Only replaced, as every write does: the same table, so the drop goes ahead.
         let fresh = s.tables_in("db");
+        let a = s.table("db", "a").unwrap();
+        assert!(s.replace_table(&a, (*a).clone()));
         let dropped = s.drop_namespace_matching("db", true, Some(&fresh)).unwrap();
         assert_eq!(dropped.len(), 2);
         assert!(!s.has_namespace("db"));

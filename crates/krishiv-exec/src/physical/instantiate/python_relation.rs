@@ -13,6 +13,7 @@ use krishiv_common::error::{KrishivError, KrishivUdfNotAvailable};
 use krishiv_plan::{ExprNode, PythonUdfRef, ResolvedExpr};
 use krishiv_types::arrow::client_arrow_type;
 
+use super::python_eval::udf_arg_types;
 use crate::operators::ScalarExpr;
 use crate::physical::{PythonCallPlan, PythonRelationPlan, PythonUdtfPlan};
 use crate::python_relation::{
@@ -133,7 +134,11 @@ impl Instantiation<'_> {
             },
             self.spill.clone(),
         )?;
-        let source = SharedSource::new(sink.schema());
+        let source = if sink.reads_in_order() {
+            SharedSource::ordered(sink.schema())
+        } else {
+            SharedSource::new(sink.schema())
+        };
         Ok(Built {
             schema: sink.schema(),
             node: Arc::new(BreakerNode {
@@ -453,7 +458,7 @@ impl Instantiation<'_> {
             },
             self.spill.clone(),
         )?;
-        let source = SharedSource::new(sink.schema());
+        let source = SharedSource::ordered(sink.schema());
         Ok(Built {
             schema: sink.schema(),
             node: Arc::new(BreakerNode {
@@ -520,15 +525,7 @@ impl Instantiation<'_> {
             };
             let args: Vec<&Expr> = f.args.iter().map(AsRef::as_ref).collect();
             let args = compile_all(&args, layout, input, &values)?;
-            let arg_types = f
-                .args
-                .iter()
-                .map(|a| {
-                    a.resolved_type().ok_or_else(|| {
-                        internal("a Python UDF argument has no resolved type".to_owned())
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let arg_types = udf_arg_types(&f.args)?;
             let canonical = f.data_type.to_arrow();
             let client = client_arrow_type(&canonical);
             let name = format!("{}{i}", prefix.unwrap_or("pythonUDAF"));

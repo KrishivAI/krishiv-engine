@@ -155,12 +155,6 @@ fn skip_reason(tag: &str) -> Option<&'static str> {
     ) {
         return Some("known gap");
     }
-    if tag == "r.range1_4slices_above" {
-        // Krishiv clamps a range's slices to its rows (one row is slice 0 of
-        // 1, Spark's slice 3 of 4); see
-        // `a_range_of_more_slices_than_rows_is_not_one_partition`.
-        return Some("range slice clamp");
-    }
     if tag == "f2.repartition3_both" {
         // `DISTRIBUTE BY` on both sides: AQE coalesced each shuffle to one
         // partition in that run (Spark's hash-partitioned union is
@@ -275,29 +269,6 @@ fn union_coalescing_matches_spark() {
 #[test]
 fn review_shapes_match_spark() {
     check(&[1, 2, 4, 8], |t| t.starts_with("r."));
-}
-
-/// `range(0, 1, 1, 4)` asks for four slices: Spark's `RangeExec` is not
-/// `SinglePartition` (`numSlices` 4), so its union with another such range
-/// stays plain (`r.range1_4slices_above`: 8 partitions, spid 3 and 7).
-/// Krishiv clamps the slices to the one row, so the plain numbering gives
-/// 0 and 1; coalescing would give 0 and 0.
-#[test]
-fn a_range_of_more_slices_than_rows_is_not_one_partition() {
-    let doc = fixture();
-    let dir = tempfile::tempdir().unwrap();
-    for threads in [1, 4] {
-        let s = session(&doc, "review-probe.scala", threads, dir.path());
-        assert_eq!(
-            rows(
-                &s,
-                "SELECT id, spark_partition_id() p FROM (SELECT id FROM range(0,1,1,4) \
-                 UNION ALL SELECT id FROM range(5,6,1,4))"
-            ),
-            ["0,0", "5,1"],
-            "{threads} threads"
-        );
-    }
 }
 
 /// `TABLESAMPLE ... REPEATABLE` below and above a union.

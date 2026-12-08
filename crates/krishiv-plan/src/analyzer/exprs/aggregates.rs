@@ -85,6 +85,7 @@ impl Resolver<'_> {
             ));
         }
         let collected = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: "collect_list".to_owned(),
             qualifier: Vec::new(),
             args: vec![Arc::clone(&kids[0].expr)],
@@ -107,6 +108,7 @@ impl Resolver<'_> {
         b.carry_markers(&kids[..1]);
         b.shown = Some(Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: "collect_union".to_owned(),
                 qualifier: Vec::new(),
                 args: vec![kids[0].shown()],
@@ -816,6 +818,7 @@ impl Resolver<'_> {
                 Err(m) => {
                     let lowered = Arc::new(
                         Expr::new(ExprNode::Function(FunctionCall {
+                            sql_operator: None,
                             name: name.to_owned(),
                             qualifier: Vec::new(),
                             args: vec![value.shown()],
@@ -1315,6 +1318,7 @@ impl Resolver<'_> {
             .collect();
         let shown_call = Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: f.name.clone(),
                 qualifier: f.qualifier.clone(),
                 args: shown,
