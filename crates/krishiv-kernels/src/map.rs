@@ -569,7 +569,8 @@ impl<'a> Deduped<'a> {
             let mut seen: HashMap<i32, Vec<usize>> = HashMap::with_capacity(entries.len());
             let mut kept: Vec<Entry<'a>> = Vec::with_capacity(entries.len());
             for e in entries {
-                if e.keys.is_null(e.key) {
+                // A `void` key column has no validity buffer: `is_null` is false there.
+                if e.keys.data_type() == &DataType::Null || e.keys.is_null(e.key) {
                     return Err(KernelError::with_row(Some(row), NullMapKey {}.into()));
                 }
                 let h = hash_at(hash, at)?;

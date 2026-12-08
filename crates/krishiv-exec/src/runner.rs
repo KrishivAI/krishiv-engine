@@ -648,7 +648,8 @@ fn start_group(
             .map(|i| i.as_ref().map(read).transpose())
             .collect::<Result<Vec<_>>>()?;
         let source_global = source.global_state(&source_ctx)?;
-        let lane_count = lane_count(query, &pipeline, source, &source_global);
+        let threads = executor.parallelism();
+        let lane_count = lane_count(query, threads, &pipeline, source, &source_global);
         prepared.push((pipeline, operator_deps, source_global, lane_count));
     }
     // A fan-in whose members do not all split keeps one driver per member (the baton
@@ -790,25 +791,30 @@ struct MemberStart {
 }
 
 /// The logical partitions of a pipeline under `krishiv.deterministicOrder`
-/// (T094 G1), or `None` for the one-driver mode: the source offers a split, the
-/// sink merges in lane order without help, and no operator waits for
-/// another driver (a flush barrier). The count is a property of the source,
-/// never of the executor's thread count.
+/// (T094 G1) or of one whose sink [keeps source order](crate::Sink::keeps_source_order),
+/// or `None` for the usual drivers (one under the setting): the source offers a
+/// split, the sink merges in lane order without help, and no operator waits for
+/// another driver (a flush barrier). Under the setting the count is a property
+/// of the source, never of the executor's thread count; without it there is at
+/// most a lane per worker, and one lane still keeps the order.
 fn lane_count(
     query: &QueryContext,
+    threads: usize,
     pipeline: &Pipeline,
     source: &Arc<dyn Source>,
     global: &GlobalState,
 ) -> Option<usize> {
-    if !query.config().deterministic_order || pipeline.preserve_order {
+    let deterministic = query.config().deterministic_order;
+    if !(deterministic || pipeline.sink.1.keeps_source_order()) || pipeline.preserve_order {
         return None;
     }
     // Spill decisions follow the shared pool, which the lanes' timing moves (G2: a private
     // per-query budget lifts this): under a small limit the one-driver mode keeps its guarantee.
-    if query
-        .pool()
-        .effective_limit()
-        .is_some_and(|l| l < LANES_MIN_MEMORY_LIMIT)
+    if deterministic
+        && query
+            .pool()
+            .effective_limit()
+            .is_some_and(|l| l < LANES_MIN_MEMORY_LIMIT)
     {
         return None;
     }
@@ -821,10 +827,12 @@ fn lane_count(
     {
         return None;
     }
-    let n = source
-        .deterministic_split(global)?
-        .min(DETERMINISTIC_LOGICAL_PARTITIONS);
-    (n > 1).then_some(n)
+    let split = source.deterministic_split(global)?;
+    if deterministic {
+        let n = split.min(DETERMINISTIC_LOGICAL_PARTITIONS);
+        return (n > 1).then_some(n);
+    }
+    Some(split.min(threads).max(1))
 }
 
 /// Below this pool limit a deterministic pipeline keeps one driver (see `lane_count`).

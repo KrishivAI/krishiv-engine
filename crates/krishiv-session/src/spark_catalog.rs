@@ -998,8 +998,12 @@ impl Catalog<'_> {
                 });
             }
         }
-        // Native UDFs and UDAFs registered on the session resolve in SQL, so they are listed as well.
-        for n in self.session.state.udfs.names() {
+        // Native UDFs and UDAFs and the Python UDFs and UDTFs registered on the session resolve in
+        // SQL, so they are listed as well (Spark 4.2.0 lists `spark.udf.register` and
+        // `spark.udtf.register` names, R1-E-4).
+        let registered = self.session.state.udfs.names();
+        let python = self.session.state.python_udfs.names();
+        for n in registered.into_iter().chain(python) {
             if keep(&n)
                 && !out[builtin..]
                     .iter()

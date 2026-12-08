@@ -425,6 +425,7 @@ fn parameterless_count_honours_the_legacy_flag() {
     let distinct = || {
         LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Function(
             crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),
@@ -440,6 +441,7 @@ fn parameterless_count_honours_the_legacy_flag() {
     let filtered = || {
         LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Function(
             crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),
@@ -457,6 +459,7 @@ fn parameterless_count_honours_the_legacy_flag() {
     let over = || {
         LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Window(crate::WindowExpr {
             function: Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),

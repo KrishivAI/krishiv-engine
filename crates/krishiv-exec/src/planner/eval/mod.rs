@@ -128,10 +128,31 @@ pub(crate) fn eval_where(
     if selected == 0 {
         return Ok(new_null_array(e.data_type(), rows));
     }
-    let chosen =
-        arrow_select::filter::filter_record_batch(batch, &BooleanArray::new(mask.clone(), None))
-            .map_err(|err| internal(&err.to_string()))?;
-    let values = e.eval(&chosen, partition)?.into_array(selected)?;
+    let chosen = select_rows(batch, mask)?;
+    eval_chosen(e, &chosen, mask, partition)
+}
+
+/// The rows of `batch` set in `mask`.
+pub(crate) fn select_rows(
+    batch: &RecordBatch,
+    mask: &arrow_buffer::BooleanBuffer,
+) -> Result<RecordBatch> {
+    arrow_select::filter::filter_record_batch(batch, &BooleanArray::new(mask.clone(), None))
+        .map_err(|err| internal(&err.to_string()))
+}
+
+/// `e` over `chosen`, the rows [`select_rows`] took by `mask`, spread back
+/// over the mask's rows (NULL where it is unset).
+pub(crate) fn eval_chosen(
+    e: &dyn PhysExpr,
+    chosen: &RecordBatch,
+    mask: &arrow_buffer::BooleanBuffer,
+    partition: u32,
+) -> Result<ArrayRef> {
+    if chosen.num_rows() == 0 {
+        return Ok(new_null_array(e.data_type(), mask.len()));
+    }
+    let values = e.eval(chosen, partition)?.into_array(chosen.num_rows())?;
     scatter(values.as_ref(), mask)
 }
 
@@ -653,12 +674,19 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 *first = nested_cast::interval_leaves(Arc::clone(first), from);
             }
             // Spark's `StringLocate.eval` reads `start` first and returns 0 at a NULL one without
-            // evaluating `substr` or `str` (an ANSI error there never shows).
+            // evaluating `substr` or `str` (an ANSI error there never shows). The constant is
+            // evaluated once here (a start that fails to evaluate keeps the per-row path).
             if let FunctionId::Registry { name, .. } = &f.id
                 && name == "locate"
                 && let Some(start) = args.get(2)
                 && start.is_constant()
-                && start.nullable()
+                && start
+                    .eval(
+                        &RecordBatch::new_empty(Arc::new(arrow_schema::Schema::empty())),
+                        0,
+                    )
+                    .ok()
+                    .is_some_and(|v| matches!(v, Value::Scalar(s) if s.len() == 1 && s.logical_null_count() == 1))
             {
                 return Ok(Arc::new(Lit {
                     value: Arc::new(arrow_array::Int32Array::from(vec![0])),
@@ -667,10 +695,18 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
             // Evaluated once, the operator then sees its arguments as the
             // columns of a batch of their values.
             let order = argument_order(f, &args, input.env.ansi);
-            // `IN` keeps its arguments: only its value is read outside it.
-            let value = args.first().cloned();
+            // `IN` keeps its list: only its value is evaluated outside it, once, and the operator
+            // reads it as a column appended to the input (`logic::where_value_set`).
             let held = match order {
-                Some(Order::ValueFirst) => value.map(|v| vec![v]),
+                Some(Order::ValueFirst) => args.first_mut().map(|value| {
+                    let held = Arc::clone(value);
+                    *value = Arc::new(Column {
+                        index: input.schema.fields().len(),
+                        data_type: held.data_type().clone(),
+                        nullable: held.nullable(),
+                    });
+                    vec![held]
+                }),
                 order => order.map(|order| placeholders(&mut args, order)),
             };
             let built = match &f.id {
@@ -713,7 +749,7 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 Order::LeftToRight => Ok(logic::in_order(held, op)),
                 Order::ValueFirst => {
                     let [value] = <[_; 1]>::try_from(held).map_err(|_| arity())?;
-                    Ok(logic::where_value_set(value, op))
+                    Ok(logic::where_value_set(value, op, input.schema))
                 }
             })
         }

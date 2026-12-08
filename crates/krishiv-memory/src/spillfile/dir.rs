@@ -690,11 +690,27 @@ pub(crate) fn unsuitable_fs(path: &Path) -> Option<String> {
     }
 }
 
+/// Whether `root` is `/proc/self/fd/<n>`: this process's own descriptor for a directory it opened
+/// itself (`krishiv_io::AnchoredDir`), a link nobody else can retarget. Linux only.
+fn is_own_descriptor(root: &Path) -> bool {
+    cfg!(target_os = "linux")
+        && root.strip_prefix("/proc/self/fd").is_ok_and(|n| {
+            n.to_str()
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
 /// Refuses a spill root that is not a real directory owned by this user and
 /// closed to group and others: they could plant look-alike entries, deny
-/// service or read spilled query data. Symlinks are not followed.
+/// service or read spilled query data. Symlinks are not followed, except
+/// this process's own descriptor of the directory (see [`is_own_descriptor`]),
+/// which stands for the directory it holds open.
 fn check_root_is_private(root: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(root)?;
+    let meta = if is_own_descriptor(root) {
+        fs::metadata(root)?
+    } else {
+        fs::symlink_metadata(root)?
+    };
     if meta.file_type().is_symlink() {
         return Err(io::Error::other("is a symbolic link"));
     }
