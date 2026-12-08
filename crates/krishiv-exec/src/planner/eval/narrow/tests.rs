@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+use arrow_array::{Array as _, ArrayRef, Int64Array, RecordBatch};
 use arrow_buffer::BooleanBuffer;
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
 use krishiv_common::config::Config;
@@ -14,7 +14,8 @@ use krishiv_plan::{AttrId, BoundColumn, Expr, ExprNode, Literal, ResolvedExpr};
 use krishiv_types::DataType;
 
 use super::{operand, selected_rows};
-use crate::planner::eval::{EvalEnv, Input, compile};
+use crate::error::Result;
+use crate::planner::eval::{EvalEnv, Input, PhysExpr, Value, compile, eval_where};
 
 fn col(id: u64) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
@@ -123,4 +124,46 @@ fn a_constant_operand_is_not_wrapped() {
             .columns_read()
             .is_none()
     );
+}
+
+/// Reads the first column only, and keeps the batch it was run over.
+#[derive(Debug, Default)]
+struct Spy(std::sync::Mutex<Option<RecordBatch>>);
+
+impl PhysExpr for Spy {
+    fn data_type(&self) -> &ArrowType {
+        &ArrowType::Int64
+    }
+
+    fn nullable(&self) -> bool {
+        true
+    }
+
+    fn eval(&self, batch: &RecordBatch, _partition: u32) -> Result<Value> {
+        if let Ok(mut seen) = self.0.lock() {
+            *seen = Some(batch.clone());
+        }
+        Ok(Value::Array(Arc::clone(batch.column(0))))
+    }
+
+    fn columns_read(&self) -> Option<&[bool]> {
+        Some(&[true, false, false])
+    }
+}
+
+#[test]
+fn eval_where_leaves_the_unread_columns_uncopied() {
+    let (_, batch) = batch();
+    let mask = BooleanBuffer::from(vec![false, true, false, true, false, false]);
+    let spy = Spy::default();
+    eval_where(&spy, &batch, &mask, 0).unwrap();
+    let seen = spy.0.into_inner().unwrap().unwrap();
+    assert_eq!(values(&seen, 0), [11, 13]);
+    for unread in 1..3 {
+        assert_eq!(
+            seen.column(unread).to_data().buffers()[0].as_ptr(),
+            batch.column(unread).to_data().buffers()[0].as_ptr(),
+            "column {unread}"
+        );
+    }
 }

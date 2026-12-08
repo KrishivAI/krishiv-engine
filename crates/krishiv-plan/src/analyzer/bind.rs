@@ -1213,14 +1213,14 @@ async fn load(
         };
         // What a table the catalog lacks may name as files: the name as written.
         let written = match name {
-            [mark, _, written @ ..] if mark == crate::VIEW_CATALOG_PART => written,
-            _ => parts,
+            [mark, _] if mark == crate::TEMPORARY_TABLE_PART => parts,
+            _ => crate::written_parts(name),
         };
         let search_path = b.search_path.clone();
         let not_found = || {
             AnalysisError::new(
                 TableOrViewNotFound {
-                    relation_name: quoted(parts),
+                    relation_name: quoted(written),
                     search_path: search_path.clone(),
                 },
                 origin,

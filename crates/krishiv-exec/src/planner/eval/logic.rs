@@ -1174,11 +1174,18 @@ mod tests {
             index: 0,
             data_type: ArrowType::Int32,
         }));
-        assert!(
-            in_order(vec![col(0), col(1)], op)
-                .null_on_overflow()
-                .is_some()
-        );
+        // The form that runs is the operator's own (its second argument here), not the operator.
+        let batch = RecordBatch::try_from_iter([
+            ("a", Arc::new(Int32Array::from(vec![1, 2])) as ArrayRef),
+            ("b", Arc::new(Int32Array::from(vec![3, 4])) as ArrayRef),
+        ])
+        .unwrap();
+        let form = in_order(vec![col(0), col(1)], op)
+            .null_on_overflow()
+            .unwrap();
+        let got = form.eval(&batch, 0).unwrap().into_array(2).unwrap();
+        let got = got.as_any().downcast_ref::<Int32Array>().unwrap();
+        assert_eq!(got.values().to_vec(), [3, 4]);
         assert!(
             in_order(vec![col(0), col(1)], col(0))
                 .null_on_overflow()

@@ -140,7 +140,7 @@ impl Resolver<'_> {
         let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name) else {
             return Err(AnalysisError::new(
                 TableOrViewNotFound {
-                    relation_name: quoted(crate::table_parts(name)),
+                    relation_name: quoted(crate::written_parts(name)),
                     search_path: self.b.search_path.clone(),
                 },
                 p.origin,

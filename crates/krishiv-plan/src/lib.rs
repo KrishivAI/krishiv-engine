@@ -181,6 +181,15 @@ pub(crate) fn table_parts(name: &[String]) -> &[String] {
     }
 }
 
+/// The parts of a table name as the query wrote them: [`table_parts`] without the catalog
+/// [`VIEW_CATALOG_PART`] added. Spark's errors name a table this way.
+pub(crate) fn written_parts(name: &[String]) -> &[String] {
+    match name {
+        [mark, _, written @ ..] if mark == VIEW_CATALOG_PART => written,
+        _ => name,
+    }
+}
+
 /// The option key under which a table reference's time-travel clause (`VERSION AS OF`, `@v1`, ...)
 /// rides on its read: no table reads an older version yet, so the session refuses it when the
 /// relation resolves.
