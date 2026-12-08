@@ -110,7 +110,9 @@ use krishiv_memory::SpillScope;
 
 #[cfg(all(test, not(loom)))]
 pub(crate) use accumulator::plain;
-pub(crate) use accumulator::{Accumulator, Running, avg_decimal_wide, wide_sum_value};
+pub(crate) use accumulator::{
+    Accumulator, Running, avg_decimal_wide, interval_mean, wide_sum_value,
+};
 pub(crate) use collect::{collect_set_supported, kept_bytes};
 pub(crate) use finalize::{FinalizeCall, FinalizeItem, FinalizeProject};
 pub(crate) use hll::precision_for;

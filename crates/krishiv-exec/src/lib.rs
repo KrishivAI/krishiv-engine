@@ -85,7 +85,10 @@ mod executor;
 pub mod files;
 pub mod hash;
 pub mod idle;
+// 0.4 M1 (design `0.4-M1-incrementalization` §2): incremental view maintenance state that exec owns
+// (the invertible aggregate state `IncAggregateOp` in krishiv-stream wraps).
 mod input_coalesce;
+pub mod ivm;
 mod join;
 mod loops;
 mod map_keys;

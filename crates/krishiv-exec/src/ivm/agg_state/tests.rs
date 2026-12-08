@@ -1,0 +1,556 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The invertible aggregate state against Spark 4.2.0 (`tests/fixtures/spark-4.2.0/ivm-sum-order.json`, from
+//! `tests/scripts/gen_ivm_sum_order.py`), retraction back into range, and the encoded form.
+
+use std::sync::Arc;
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::Decimal128Type;
+use arrow_array::{ArrayRef, Decimal128Array, Int32Array, Int64Array, IntervalYearMonthArray};
+use arrow_schema::{DataType, IntervalUnit, TimeUnit};
+use krishiv_common::error::ErrorClass;
+use serde_json::Value;
+
+use super::{AGG_STATE_V1, AggState, AggStateError, GroupState, IvmAggSpec, emit_array};
+use crate::aggregate::{AggregateExpr, AggregateFunction as F, plain};
+
+const FIXTURE: &str = include_str!("../../../../../tests/fixtures/spark-4.2.0/ivm-sum-order.json");
+
+const M: i128 = i64::MAX as i128;
+/// 38 nines: `decimal(38,0)`'s largest value.
+const D: i128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
+const ARITHMETIC_OVERFLOW: &str = "ARITHMETIC_OVERFLOW";
+const OUT_OF_RANGE: &str = "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION";
+
+const DEC38: DataType = DataType::Decimal128(38, 0);
+
+#[expect(clippy::expect_used, reason = "a test helper: a failure is the test's")]
+fn spec(function: F, arg: DataType, ansi: bool) -> IvmAggSpec {
+    IvmAggSpec::new(&AggregateExpr::new(function, 0, arg, "a"), ansi).expect("an incremental call")
+}
+
+#[expect(clippy::expect_used, reason = "a test helper: a failure is the test's")]
+fn state(rows: &[i128]) -> AggState {
+    let mut s = AggState::default();
+    for &x in rows {
+        s.apply(Some(x), 1).expect("in range");
+    }
+    s
+}
+
+/// What a call gives: a value as Spark's `CAST(.. AS STRING)` (NULL is `None`) or an error class.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Value(Option<String>),
+    Error(String),
+}
+
+fn outcome(spec: &IvmAggSpec, s: &AggState) -> Outcome {
+    match s.emit(spec) {
+        Ok(v) => Outcome::Value(v.map(|v| match spec.result_type() {
+            DataType::Decimal128(_, scale) | DataType::Decimal64(_, scale) => plain(v, *scale),
+            _ => v.to_string(),
+        })),
+        Err(e) => Outcome::Error(e.error_class().name().to_owned()),
+    }
+}
+
+#[expect(clippy::expect_used, reason = "a test helper: a failure is the test's")]
+fn spark(result: &Value) -> Outcome {
+    match result.get("error") {
+        Some(e) => Outcome::Error(e.as_str().expect("an error class").to_owned()),
+        None => Outcome::Value(result["value"].as_str().map(str::to_owned)),
+    }
+}
+
+/// One fixture case: its rows (all partitions, in order) and, when the range guard counts it, the case that
+/// holds the same rows in the prefix-safe order (every running sum in range), whose Spark answer the exact sum
+/// must give.
+struct Case {
+    section: &'static str,
+    name: &'static str,
+    arg: DataType,
+    rows: Vec<i128>,
+    safe: Option<&'static str>,
+}
+
+fn case(
+    section: &'static str,
+    name: &'static str,
+    arg: &DataType,
+    rows: &[i128],
+    safe: Option<&'static str>,
+) -> Case {
+    Case {
+        section,
+        name,
+        arg: arg.clone(),
+        rows: rows.to_vec(),
+        safe,
+    }
+}
+
+fn zeros(rows: &[i128]) -> Vec<i128> {
+    let mut v = rows.to_vec();
+    v.resize(rows.len() + 20_000, 0);
+    v
+}
+
+/// The generator's cases (`gen_ivm_sum_order.py`), partitions flattened.
+fn cases() -> Vec<Case> {
+    use DataType::{Int32, Int64};
+    let (o, p) = ("ordered", "partitioned");
+    let back = Some("long_back_then_overflow");
+    let dback = Some("dec38_back_then_overflow");
+    let zsafe = Some("dec38z_1p[D,-D,D,0..]");
+    vec![
+        case(o, "long_overflow_then_back", &Int64, &[M, 1, -1], back),
+        case(o, "long_back_then_overflow", &Int64, &[M, -1, 1], None),
+        case(o, "long_ends_overflowed", &Int64, &[M, 1], None),
+        case(
+            o,
+            "int_overflow_then_back",
+            &Int32,
+            &[2_147_483_647, 1, -1],
+            None,
+        ),
+        case(o, "dec38_overflow_then_back", &DEC38, &[D, 1, -1], dback),
+        case(o, "dec38_back_then_overflow", &DEC38, &[D, -1, 1], None),
+        case(
+            o,
+            "dec38_two_part_overflow_then_back",
+            &DEC38,
+            &[D, D, -D],
+            None,
+        ),
+        case(o, "dec38_ends_overflowed", &DEC38, &[D, 1], None),
+        case(p, "long_p[M,1][-1]", &Int64, &[M, 1, -1], back),
+        case(p, "long_p[M][1,-1]", &Int64, &[M, 1, -1], back),
+        case(p, "long_p[M][1][-1]", &Int64, &[M, 1, -1], back),
+        case(p, "long_p[M,-1][1]", &Int64, &[M, -1, 1], None),
+        case(p, "dec38_p[D,1][-1]", &DEC38, &[D, 1, -1], dback),
+        case(p, "dec38_p[D][1,-1]", &DEC38, &[D, 1, -1], dback),
+        case(p, "dec38_p[D][1][-1]", &DEC38, &[D, 1, -1], dback),
+        case(p, "dec38_p[D,D][-D]", &DEC38, &[D, D, -D], None),
+        case(p, "dec38_p[D][D][-D]", &DEC38, &[D, D, -D], None),
+        case(p, "dec38_p[D][1]", &DEC38, &[D, 1], None),
+        case(
+            p,
+            "dec38z_1p[D,D,-D,0..]",
+            &DEC38,
+            &zeros(&[D, D, -D]),
+            zsafe,
+        ),
+        case(
+            p,
+            "dec38z_1p[D,-D,D,0..]",
+            &DEC38,
+            &zeros(&[D, -D, D]),
+            None,
+        ),
+        case(
+            p,
+            "dec38z_p[D,D][-D,0..]",
+            &DEC38,
+            &zeros(&[D, D, -D]),
+            zsafe,
+        ),
+        case(
+            p,
+            "dec38z_p[D][D][-D,0..]",
+            &DEC38,
+            &zeros(&[D, D, -D]),
+            zsafe,
+        ),
+        case(p, "dec38z_1p[D,D,0..]", &DEC38, &zeros(&[D, D]), None),
+        case(
+            "avg_double",
+            "long_[2^53,1,1]",
+            &Int64,
+            &[1 << 53, 1, 1],
+            None,
+        ),
+        case(
+            "avg_double",
+            "long_[1,1,2^53]",
+            &Int64,
+            &[1, 1, 1 << 53],
+            None,
+        ),
+    ]
+}
+
+#[expect(
+    clippy::panic,
+    reason = "a test helper: an unknown fixture function fails the test"
+)]
+fn function(name: &str) -> F {
+    match name {
+        "sum(x)" => F::Sum,
+        "try_sum(x)" => F::TrySum,
+        "avg(x)" => F::Avg,
+        "try_avg(x)" => F::TryAvg,
+        other => panic!("fixture function {other}"),
+    }
+}
+
+/// Every fixture result: equal to Spark's where no partial sum leaves the range; where one does (the range
+/// guard), equal to Spark's answer for the prefix-safe order, or the exact sum when the fixture has no such
+/// order. A decimal sum past its type is the one-partition error (`ARITHMETIC_OVERFLOW`); a merged partitioned
+/// run gives `NUMERIC_VALUE_OUT_OF_RANGE` there.
+#[test]
+fn spark_4_2_0_sum_order_fixture() {
+    let fixture: Value = serde_json::from_str(FIXTURE).expect("fixture JSON");
+    assert_eq!(fixture["spark"], "4.2.0");
+    let sections = &fixture["sections"];
+    let mut checked = 0;
+    let mut guarded = 0;
+    for c in cases() {
+        for ansi in [false, true] {
+            let mode = format!("ansi={ansi}");
+            let results = sections[c.section][&mode][c.name]
+                .as_object()
+                .unwrap_or_else(|| panic!("{} {mode} {} in the fixture", c.section, c.name));
+            for (name, result) in results {
+                let f = function(name);
+                let integral = matches!(c.arg, DataType::Int32 | DataType::Int64);
+                if integral && matches!(f, F::Avg | F::TryAvg) {
+                    // AVG of an integral input sums in double: `float_aggregate`, never incremental.
+                    assert!(
+                        IvmAggSpec::new(&AggregateExpr::new(f, 0, c.arg.clone(), "a"), ansi)
+                            .is_err()
+                    );
+                    continue;
+                }
+                let s = spec(f.clone(), c.arg.clone(), ansi);
+                let st = state(&c.rows);
+                let ours = outcome(&s, &st);
+                let at = format!("{} {mode} {} {name}", c.section, c.name);
+                if st.range_guard_hit(&s) {
+                    guarded += 1;
+                    match c.safe {
+                        Some(safe) => {
+                            assert_eq!(
+                                ours,
+                                spark(
+                                    ["ordered", "partitioned"]
+                                        .iter()
+                                        .map(|sec| &sections[sec][&mode][safe][name])
+                                        .find(|r| !r.is_null())
+                                        .unwrap_or_else(|| panic!("{safe} in the fixture"))
+                                ),
+                                "{at}"
+                            );
+                        }
+                        None if matches!(f, F::Sum | F::TrySum) => {
+                            assert_eq!(
+                                ours,
+                                Outcome::Value(Some(plain(st.sum.as_i128(), 0))),
+                                "{at}"
+                            );
+                        }
+                        // The exact sum fits, so AVG can only fail on its mean.
+                        None => assert!(
+                            matches!(&ours, Outcome::Value(_))
+                                || ours == Outcome::Error(OUT_OF_RANGE.to_owned()),
+                            "{at}: {ours:?}"
+                        ),
+                    }
+                } else {
+                    let want = spark(result);
+                    match (&ours, &want) {
+                        (Outcome::Error(a), Outcome::Error(b))
+                            if c.section == "partitioned" && c.arg == DEC38 =>
+                        {
+                            for class in [a, b] {
+                                assert!(
+                                    [ARITHMETIC_OVERFLOW, OUT_OF_RANGE].contains(&class.as_str()),
+                                    "{at}: {class}"
+                                );
+                            }
+                        }
+                        _ => assert_eq!(ours, want, "{at}"),
+                    }
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 160, "every applicable fixture result is checked");
+    assert!(guarded > 0);
+}
+
+#[test]
+fn range_guard_counts_only_order_dependent_groups() {
+    let rows = [M, 1, -1];
+    // ANSI-off bigint `sum` wraps in every order: nothing to count.
+    assert!(!state(&rows).range_guard_hit(&spec(F::Sum, DataType::Int64, false)));
+    assert!(state(&rows).range_guard_hit(&spec(F::Sum, DataType::Int64, true)));
+    assert!(state(&rows).range_guard_hit(&spec(F::TrySum, DataType::Int64, false)));
+    // The guard reads the multiset (pos, neg), not the order: [M, -1, 1] counts as [M, 1, -1] does. Parts in
+    // range, or a sum past the range at the end: not a guard group.
+    assert!(state(&[M, -1, 1]).range_guard_hit(&spec(F::TrySum, DataType::Int64, false)));
+    assert!(!state(&[M, -1]).range_guard_hit(&spec(F::TrySum, DataType::Int64, false)));
+    assert!(!state(&[M, 1]).range_guard_hit(&spec(F::TrySum, DataType::Int64, false)));
+    assert!(!state(&rows).range_guard_hit(&spec(F::Count, DataType::Int64, true)));
+}
+
+#[test]
+fn retracting_the_only_value_is_null_again() {
+    let sum = spec(F::Sum, DataType::Int64, true);
+    let count = spec(F::Count, DataType::Int64, true);
+    let mut g = GroupState::new(2);
+    g.apply(&[Some(1), Some(0)], 1).unwrap();
+    g.apply(&[None, None], 1).unwrap();
+    g.apply(&[Some(1), Some(0)], -1).unwrap();
+    assert_eq!(g.rows(), 1, "the NULL row keeps the group");
+    assert_eq!(g.calls()[0].emit(&sum).unwrap(), None);
+    assert_eq!(g.calls()[1].emit(&count).unwrap(), Some(0));
+}
+
+#[test]
+fn an_overflow_then_its_retraction_gives_the_batch_answer() {
+    for (f, ansi, before) in [
+        (F::Sum, true, Outcome::Error(ARITHMETIC_OVERFLOW.to_owned())),
+        (F::Sum, false, Outcome::Value(Some(i64::MIN.to_string()))),
+        (F::TrySum, true, Outcome::Value(None)),
+        (F::TrySum, false, Outcome::Value(None)),
+    ] {
+        let s = spec(f.clone(), DataType::Int64, ansi);
+        let mut st = state(&[M, 1]);
+        assert_eq!(outcome(&s, &st), before, "{f:?} ansi={ansi}");
+        st.apply(Some(1), -1).unwrap();
+        assert_eq!(outcome(&s, &st), Outcome::Value(Some(M.to_string())));
+        assert!(!st.range_guard_hit(&s), "pos is back in range");
+    }
+    for (f, ansi, before) in [
+        (F::Sum, true, Outcome::Error(ARITHMETIC_OVERFLOW.to_owned())),
+        (F::Sum, false, Outcome::Value(None)),
+        (F::TrySum, true, Outcome::Value(None)),
+    ] {
+        let s = spec(f.clone(), DEC38, ansi);
+        let mut st = state(&[D, 1]);
+        assert_eq!(outcome(&s, &st), before, "{f:?} ansi={ansi}");
+        st.apply(Some(1), -1).unwrap();
+        assert_eq!(outcome(&s, &st), Outcome::Value(Some(D.to_string())));
+    }
+}
+
+#[test]
+fn weights_multiply_values_exactly() {
+    let s = spec(F::Sum, DEC38, true);
+    let mut st = AggState::default();
+    st.apply(Some(D), 3).unwrap();
+    assert_eq!(st.count(), 3);
+    assert_eq!(
+        outcome(&s, &st),
+        Outcome::Error(ARITHMETIC_OVERFLOW.to_owned())
+    );
+    st.apply(Some(D), -2).unwrap();
+    assert_eq!(outcome(&s, &st), Outcome::Value(Some(D.to_string())));
+}
+
+#[test]
+fn decimal_avg_divides_as_average_evaluate() {
+    // decimal(10,2) [1.00, 2.00, 2.00]: avg is decimal(14,6) 1.666667 (HALF_UP).
+    let s = spec(F::Avg, DataType::Decimal128(10, 2), true);
+    assert_eq!(s.result_type(), &DataType::Decimal128(14, 6));
+    assert_eq!(state(&[100, 200, 200]).emit(&s).unwrap(), Some(1_666_667));
+    assert_eq!(
+        state(&[-100, -200, -200]).emit(&s).unwrap(),
+        Some(-1_666_667)
+    );
+    // Its sum is decimal(20,2).
+    let sum = spec(F::Sum, DataType::Decimal128(10, 2), true);
+    assert_eq!(sum.result_type(), &DataType::Decimal128(20, 2));
+}
+
+#[test]
+fn interval_sums_check_ansi_on_or_off() {
+    let ym = DataType::Interval(IntervalUnit::YearMonth);
+    let max = i128::from(i32::MAX);
+    for ansi in [false, true] {
+        let sum = spec(F::Sum, ym.clone(), ansi);
+        let mut st = state(&[max, 1]);
+        let e = st.emit(&sum).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::IntervalArithmeticOverflowWithSuggestion,
+            "{e}"
+        );
+        assert_eq!(st.emit(&spec(F::TrySum, ym.clone(), ansi)).unwrap(), None);
+        assert!(!st.range_guard_hit(&spec(F::TrySum, ym.clone(), ansi)));
+        st.apply(Some(1), -1).unwrap();
+        assert_eq!(st.emit(&sum).unwrap(), Some(max));
+    }
+    // Interval avg rounds HALF_UP: 1.5 months -> 2, -1.5 -> -2.
+    let avg = spec(F::Avg, ym, true);
+    assert_eq!(state(&[1, 2]).emit(&avg).unwrap(), Some(2));
+    assert_eq!(state(&[-1, -2]).emit(&avg).unwrap(), Some(-2));
+    let dt = spec(F::Avg, DataType::Duration(TimeUnit::Microsecond), true);
+    assert_eq!(state(&[10, 20, 31]).emit(&dt).unwrap(), Some(20));
+}
+
+#[test]
+fn only_invertible_calls_have_a_spec() {
+    for (f, t) in [
+        (F::Avg, DataType::Int64),
+        (F::Avg, DataType::Float64),
+        (F::Sum, DataType::Float64),
+        (F::Min, DataType::Int64),
+    ] {
+        let e =
+            IvmAggSpec::new(&AggregateExpr::new(f.clone(), 0, t.clone(), "a"), true).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{f:?} {t}"
+        );
+    }
+}
+
+#[test]
+fn value_at_reads_each_argument_family() {
+    let s = spec(F::Sum, DataType::Int32, true);
+    let ints: ArrayRef = Arc::new(Int32Array::from(vec![Some(-7), None]));
+    assert_eq!(s.value_at(&ints, 0).unwrap(), Some(-7));
+    assert_eq!(s.value_at(&ints, 1).unwrap(), None);
+    let d = spec(F::Sum, DataType::Decimal128(10, 2), true);
+    let decs: ArrayRef = Arc::new(
+        Decimal128Array::from(vec![Some(123)])
+            .with_precision_and_scale(10, 2)
+            .unwrap(),
+    );
+    assert_eq!(d.value_at(&decs, 0).unwrap(), Some(123));
+    assert!(d.value_at(&ints, 0).is_err(), "a column of another type");
+    let c = spec(F::Count, DataType::Utf8, true);
+    assert_eq!(c.value_at(&ints, 0).unwrap(), Some(0));
+    assert!(!c.keeps_sum());
+}
+
+#[test]
+fn emit_array_builds_the_result_type() {
+    let d = spec(F::Sum, DataType::Decimal128(10, 2), true);
+    let a = emit_array(&d, &[Some(5), None]).unwrap();
+    assert_eq!(a.data_type(), &DataType::Decimal128(20, 2));
+    assert_eq!(a.as_primitive::<Decimal128Type>().value(0), 5);
+    let l = spec(F::Count, DataType::Int64, true);
+    let a = emit_array(&l, &[Some(3)]).unwrap();
+    assert_eq!(a.as_any().downcast_ref::<Int64Array>().unwrap().value(0), 3);
+    let ym = spec(F::Sum, DataType::Interval(IntervalUnit::YearMonth), true);
+    let a = emit_array(&ym, &[Some(-4)]).unwrap();
+    assert_eq!(
+        a.as_any()
+            .downcast_ref::<IntervalYearMonthArray>()
+            .unwrap()
+            .value(0),
+        -4
+    );
+    assert!(emit_array(&ym, &[Some(i128::from(i32::MAX) + 1)]).is_err());
+}
+
+#[test]
+fn a_failed_update_leaves_the_group_unchanged() {
+    let mut g = GroupState::new(2);
+    g.apply(&[Some(1), Some(1)], i64::MAX).unwrap();
+    let before = g.clone();
+    assert_eq!(
+        g.apply(&[None, Some(1)], 1),
+        Err(AggStateError::Overflow("row count"))
+    );
+    assert_eq!(g, before);
+    let mut one = GroupState::new(2);
+    one.apply(&[None, Some(1)], i64::MAX).unwrap();
+    one.apply(&[None, None], i64::MIN).unwrap();
+    let before = one.clone();
+    assert_eq!(
+        one.apply(&[None, Some(1)], 1),
+        Err(AggStateError::Overflow("count"))
+    );
+    assert_eq!(one, before);
+    assert!(matches!(
+        g.apply(&[None], 1),
+        Err(AggStateError::Calls { .. })
+    ));
+}
+
+fn specs() -> Vec<IvmAggSpec> {
+    vec![
+        spec(F::Count, DataType::Utf8, true),
+        spec(F::Sum, DataType::Int64, true),
+        spec(F::TryAvg, DEC38, false),
+        spec(F::Avg, DataType::Duration(TimeUnit::Microsecond), true),
+    ]
+}
+
+#[expect(clippy::expect_used, reason = "a test helper: a failure is the test's")]
+fn sample() -> GroupState {
+    let mut g = GroupState::new(4);
+    g.apply(&[Some(0), Some(M), Some(D), Some(-5)], 2)
+        .expect("in range");
+    g.apply(&[None, Some(-3), Some(-D), None], 1)
+        .expect("in range");
+    g
+}
+
+#[test]
+fn the_encoded_state_round_trips() {
+    let g = sample();
+    let mut bytes = Vec::new();
+    g.encode(&specs(), &mut bytes).unwrap();
+    assert_eq!(bytes[0], AGG_STATE_V1);
+    // rows, then count 8 | count 8 + 3 x 16 | count 8 + 3 x 32 | count 8 + 3 x 16.
+    assert_eq!(bytes.len(), 1 + 8 + 8 + 56 + 104 + 56);
+    assert_eq!(GroupState::decode(&specs(), &bytes).unwrap(), g);
+    let mut empty = Vec::new();
+    GroupState::new(4).encode(&specs(), &mut empty).unwrap();
+    assert_eq!(
+        GroupState::decode(&specs(), &empty).unwrap(),
+        GroupState::new(4)
+    );
+}
+
+/// The encoded form of [`sample`] is pinned: a change is a new format byte, not an edit (N reads N-1).
+#[test]
+fn the_encoded_state_v1_is_pinned() {
+    let mut bytes = Vec::new();
+    sample().encode(&specs(), &mut bytes).unwrap();
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    insta::assert_snapshot!(hex);
+}
+
+#[test]
+fn an_unreadable_state_is_state_corrupt() {
+    let mut bytes = Vec::new();
+    sample().encode(&specs(), &mut bytes).unwrap();
+    let mut v2 = bytes.clone();
+    v2[0] = 2;
+    assert_eq!(
+        GroupState::decode(&specs(), &v2),
+        Err(AggStateError::UnknownVersion(2))
+    );
+    assert_eq!(
+        GroupState::decode(&specs(), &bytes[..bytes.len() - 1]),
+        Err(AggStateError::Truncated)
+    );
+    let mut long = bytes.clone();
+    long.push(0);
+    assert_eq!(
+        GroupState::decode(&specs(), &long),
+        Err(AggStateError::Trailing(1))
+    );
+    assert_eq!(
+        GroupState::decode(&specs(), &[]),
+        Err(AggStateError::Truncated)
+    );
+    // The SUM call's `sum` (after the format byte, rows and the COUNT call's count, then its own count).
+    let mut torn = bytes.clone();
+    torn[1 + 8 + 8 + 8] ^= 1;
+    assert!(matches!(
+        GroupState::decode(&specs(), &torn),
+        Err(AggStateError::Corrupt(_))
+    ));
+    let e = AggStateError::Truncated.into_state_corrupt(4, "agg", 9);
+    assert_eq!(e.error_class(), ErrorClass::KrishivIvmStateCorrupt);
+    assert_eq!(e.sql_state(), Some("XX001"));
+}

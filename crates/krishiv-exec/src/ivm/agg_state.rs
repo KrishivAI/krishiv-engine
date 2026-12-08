@@ -1,0 +1,662 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The invertible aggregate state of `IncAggregateOp` (0.4 M1 design §2, "Invertible aggregate state" and
+//! "Range guard").
+//!
+//! The batch accumulators are one-way under retraction (an overflow is sticky, a `seen` flag stays set), so an
+//! incremental aggregate keeps its own state per group: the group's row count and, per call, an [`AggState`]:
+//! the non-NULL count and, for SUM and AVG, the **exact** sum with `pos` (the sum of the positive inputs) and
+//! `neg` (of the negative ones). Every value is a signed 256-bit integer in memory (integral and ANSI interval
+//! inputs, at most 2^63 in magnitude, keep within `i128` while the count is an `i64`; decimal inputs within
+//! 10^38 · 2^63 < 2^255), and every add is checked: a failed one can only come from corrupt state and is
+//! `KRISHIV_IVM_STATE_CORRUPT`. The stored sum never carries the result type's check, so a retraction back
+//! into range gives Spark's batch answer.
+//!
+//! [`AggState::emit`] computes the output from that state only: no non-NULL input is NULL; otherwise SUM is
+//! the exact sum in its result type with Spark's overflow for it (ANSI integral `ARITHMETIC_OVERFLOW`, ANSI-off
+//! integral wraps to `bigint`; decimal `ARITHMETIC_OVERFLOW` "Overflow in sum of decimals" with ANSI, NULL
+//! without; intervals `INTERVAL_ARITHMETIC_OVERFLOW` ANSI on or off; `try_sum` NULL), and AVG divides as
+//! Spark's `Average.evaluate` (decimal `NUMERIC_VALUE_OUT_OF_RANGE` with ANSI when the mean does not fit,
+//! intervals `HALF_UP`). A decimal sum past its type is the one-partition answer (`local[1]`): Spark gives
+//! `NUMERIC_VALUE_OUT_OF_RANGE` instead when every input partition's partial fits and only the merge
+//! overflows (fixture `ivm-sum-order.json`, section `partitioned`). AVG over an integral or floating-point
+//! input sums in `double` and is never incremental (`float_aggregate`), so [`IvmAggSpec::new`] refuses it.
+//!
+//! **Range guard.** Spark checks some sums at every addition (`try_sum`, ANSI integral `sum`, intervals) and
+//! decimal sums at partition ends and merges, so its answer depends on order and partitioning exactly when a
+//! partial sum leaves the result type's range. While `pos` and `neg` both fit, every prefix and partial fits,
+//! and the exact sum is Spark's answer in any order. When one of them does not but the exact sum fits,
+//! [`AggState::range_guard_hit`] is true: the exact sum is still emitted (a value Spark gives for the
+//! prefix-safe order) and the refresh counts the group in `ivm_range_guard_groups`.
+//!
+//! The encoded form ([`GroupState::encode`]) is a state value; the specs are not stored (the plan fingerprint
+//! pins them):
+//!
+//! ```text
+//! group = 0x01 ‖ rows: i64 LE ‖ call*
+//! call  = count: i64 LE                                   (COUNT)
+//!       | count: i64 LE ‖ sum ‖ pos ‖ neg                 (SUM, try_sum, AVG, try_avg)
+//! sum, pos, neg = i128 LE (integral, ANSI interval) | i256 LE (decimal)
+//! ```
+//!
+//! Readers accept `0x01` forever (ADR 0026, N reads N-1). An unknown version byte, a truncated or longer
+//! value, or a call whose `sum` is not `pos + neg` (or `pos < 0`, `neg > 0`) is an [`AggStateError`], which
+//! the operator reports as `KRISHIV_IVM_STATE_CORRUPT` ([`AggStateError::into_state_corrupt`]).
+
+use std::sync::Arc;
+
+use arrow_array::cast::AsArray;
+use arrow_array::types::{
+    Decimal64Type, Decimal128Type, DurationMicrosecondType, Int8Type, Int16Type, Int32Type,
+    Int64Type, IntervalYearMonthType,
+};
+use arrow_array::{Array, ArrayRef, PrimitiveArray};
+use arrow_buffer::i256;
+use arrow_schema::{DataType, IntervalUnit, TimeUnit};
+use krishiv_common::error::{KrishivError, KrishivIvmStateCorrupt};
+
+use crate::aggregate::{
+    AggregateExpr, AggregateFunction, avg_decimal_wide, decimal_sum_overflow, interval_mean,
+    interval_sum_overflow, long_overflow, out_of_range, unsupported,
+};
+use crate::error::{Result, internal};
+
+/// The format byte [`GroupState::encode`] writes.
+pub const AGG_STATE_V1: u8 = 0x01;
+
+/// A state that cannot be updated or a stored value that cannot be read.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum AggStateError {
+    /// The leading format byte is not one this build reads.
+    #[error("aggregate state format byte {0:#04x} is not one this build reads")]
+    UnknownVersion(u8),
+    /// The value ended early.
+    #[error("aggregate state ends early")]
+    Truncated,
+    /// Bytes follow the last call.
+    #[error("aggregate state has {0} trailing bytes")]
+    Trailing(usize),
+    /// The values contradict each other (`sum != pos + neg`, a negative `pos`, a positive `neg`, an integral
+    /// sum beyond `i128`).
+    #[error("aggregate state is corrupt: {0}")]
+    Corrupt(&'static str),
+    /// A count or sum left its stored range: only possible from corrupt state.
+    #[error("aggregate state overflows its {0}")]
+    Overflow(&'static str),
+    /// The number of calls does not match the specs.
+    #[error("aggregate state holds {found} calls, the plan {expected}")]
+    Calls {
+        /// The calls the plan has.
+        expected: usize,
+        /// The calls the state has.
+        found: usize,
+    },
+}
+
+impl AggStateError {
+    /// The stored value of `state_name` in operator `operator_id`, key group `key_group`, did not decode or
+    /// update: `KRISHIV_IVM_STATE_CORRUPT` (SQLSTATE XX001). Never a reason for a silent full refresh.
+    #[must_use]
+    pub fn into_state_corrupt(
+        self,
+        operator_id: u32,
+        state_name: &str,
+        key_group: u16,
+    ) -> KrishivError {
+        KrishivIvmStateCorrupt {
+            operator_id: operator_id.to_string(),
+            state_name: state_name.to_owned(),
+            key_group: key_group.to_string(),
+            reason: self.to_string(),
+        }
+        .into()
+    }
+}
+
+/// The aggregate an [`AggState`] serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Op {
+    Count,
+    Sum,
+    TrySum,
+    Avg,
+    TryAvg,
+}
+
+/// The argument family, with what emit needs of the types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Family {
+    /// COUNT's arguments (any type).
+    Any,
+    /// `tinyint` .. `bigint`; the result is `bigint`.
+    Integral,
+    /// `decimal(p, s)`: `in_scale` is the argument's scale, `buffer` the sum's precision (`min(38, p + 10)`),
+    /// `(out_p, out_s)` the result type's.
+    Decimal {
+        in_scale: i8,
+        buffer: u8,
+        out_p: u8,
+        out_s: i8,
+    },
+    /// `interval year to month` (months, an `int`).
+    YearMonth,
+    /// `interval day to second` (microseconds, a `bigint`).
+    DayTime,
+}
+
+/// One incrementally maintained aggregate call: the function, its argument family and the session's ANSI mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IvmAggSpec {
+    op: Op,
+    family: Family,
+    ansi: bool,
+    result_type: DataType,
+}
+
+impl IvmAggSpec {
+    /// The spec of `expr` (`count`, `sum`, `try_sum`, `avg`, `try_avg` over a raw input) under
+    /// `spark.sql.ansi.enabled = ansi`.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for any other function or argument type: classify routes those to a
+    /// recompute (`float_aggregate`, `order_dependent_aggregate`, ...), so the operator never builds them.
+    pub fn new(expr: &AggregateExpr, ansi: bool) -> Result<Self> {
+        use AggregateFunction as F;
+        let op = match &expr.function {
+            F::Count => Op::Count,
+            F::Sum => Op::Sum,
+            F::TrySum => Op::TrySum,
+            F::Avg => Op::Avg,
+            F::TryAvg => Op::TryAvg,
+            f => return Err(unsupported(format!("incremental aggregate {f:?}"))),
+        };
+        let result_type = expr.result_type()?;
+        let family = match (op, &expr.arg_type, &result_type) {
+            (Op::Count, _, _) => Family::Any,
+            (
+                Op::Sum | Op::TrySum,
+                DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64,
+                _,
+            ) => Family::Integral,
+            (
+                _,
+                DataType::Decimal64(p, s) | DataType::Decimal128(p, s),
+                DataType::Decimal64(out_p, out_s) | DataType::Decimal128(out_p, out_s),
+            ) if *s >= 0 => Family::Decimal {
+                in_scale: *s,
+                buffer: (*p + 10).min(38),
+                out_p: *out_p,
+                out_s: *out_s,
+            },
+            (_, DataType::Interval(IntervalUnit::YearMonth), _) => Family::YearMonth,
+            (_, DataType::Duration(TimeUnit::Microsecond), _) => Family::DayTime,
+            (_, t, _) => {
+                return Err(unsupported(format!(
+                    "incremental {:?} of {t}",
+                    expr.function
+                )));
+            }
+        };
+        Ok(Self {
+            op,
+            family,
+            ansi,
+            result_type,
+        })
+    }
+
+    /// The Spark result type (the batch aggregate's).
+    #[must_use]
+    pub fn result_type(&self) -> &DataType {
+        &self.result_type
+    }
+
+    /// Whether the call keeps a sum (SUM, `try_sum`, AVG, `try_avg`), not only a count.
+    #[must_use]
+    pub fn keeps_sum(&self) -> bool {
+        self.op != Op::Count
+    }
+
+    /// The argument value of row `row` of `column` as [`AggState::apply`] takes it: the integer, the unscaled
+    /// decimal, the months or the microseconds; `None` for NULL. COUNT reads only whether it is NULL (a
+    /// multi-argument `count(a, b)` passes `Some(0)` when every argument is non-NULL).
+    ///
+    /// # Errors
+    /// An internal error for a column of another type than the spec's argument.
+    pub fn value_at(&self, column: &ArrayRef, row: usize) -> Result<Option<i128>> {
+        if column.is_null(row) {
+            return Ok(None);
+        }
+        let v = match (self.family, column.data_type()) {
+            (Family::Any, _) => 0,
+            (Family::Integral, DataType::Int8) => {
+                column.as_primitive::<Int8Type>().value(row).into()
+            }
+            (Family::Integral, DataType::Int16) => {
+                column.as_primitive::<Int16Type>().value(row).into()
+            }
+            (Family::Integral, DataType::Int32) => {
+                column.as_primitive::<Int32Type>().value(row).into()
+            }
+            (Family::Integral, DataType::Int64) => {
+                column.as_primitive::<Int64Type>().value(row).into()
+            }
+            (Family::Decimal { .. }, DataType::Decimal64(..)) => {
+                column.as_primitive::<Decimal64Type>().value(row).into()
+            }
+            (Family::Decimal { .. }, DataType::Decimal128(..)) => {
+                column.as_primitive::<Decimal128Type>().value(row)
+            }
+            (Family::YearMonth, DataType::Interval(IntervalUnit::YearMonth)) => column
+                .as_primitive::<IntervalYearMonthType>()
+                .value(row)
+                .into(),
+            (Family::DayTime, DataType::Duration(TimeUnit::Microsecond)) => column
+                .as_primitive::<DurationMicrosecondType>()
+                .value(row)
+                .into(),
+            (_, t) => {
+                return Err(internal(format!(
+                    "incremental aggregate argument of type {t}"
+                )));
+            }
+        };
+        Ok(Some(v))
+    }
+
+    /// Whether `v` fits the sum's type: `bigint` (integral, day-time), `int` (year-month), or fewer than
+    /// `buffer` digits (decimal).
+    fn fits(&self, v: i256) -> bool {
+        match self.family {
+            Family::Any => true,
+            Family::Integral | Family::DayTime => {
+                v.to_i128().is_some_and(|v| i64::try_from(v).is_ok())
+            }
+            Family::YearMonth => v.to_i128().is_some_and(|v| i32::try_from(v).is_ok()),
+            Family::Decimal { buffer, .. } => {
+                let bound = i256::from_i128(pow10(buffer));
+                v < bound && v > bound.wrapping_neg()
+            }
+        }
+    }
+
+    /// The width of `sum`, `pos` and `neg` in the encoded state.
+    fn width(&self) -> usize {
+        match self.family {
+            Family::Any => 0,
+            Family::Decimal { .. } => 32,
+            Family::Integral | Family::YearMonth | Family::DayTime => 16,
+        }
+    }
+
+    /// Whether Spark's answer for this call can depend on input order and partitioning at all: every SUM and
+    /// AVG except ANSI-off integral `sum`, which wraps in any order.
+    fn order_sensitive(&self) -> bool {
+        match (self.op, self.family) {
+            (Op::Count, _) => false,
+            (Op::Sum, Family::Integral) => self.ansi,
+            _ => true,
+        }
+    }
+}
+
+/// `10^p` for `p ≤ 38`.
+fn pow10(p: u8) -> i128 {
+    10_i128.pow(u32::from(p.min(38)))
+}
+
+/// One call's state in one group: the non-NULL count and, for SUM and AVG, the exact sum with its positive and
+/// negative parts. Both parts are exact under retraction (`pos ≥ 0 ≥ neg`, `sum = pos + neg`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AggState {
+    count: i64,
+    sum: i256,
+    pos: i256,
+    neg: i256,
+}
+
+impl Default for AggState {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            sum: i256::ZERO,
+            pos: i256::ZERO,
+            neg: i256::ZERO,
+        }
+    }
+}
+
+impl AggState {
+    /// Applies one input row of weight `w` (positive inserts, negative retracts): `x` is
+    /// [`IvmAggSpec::value_at`]'s value, `None` for NULL (counted by nothing).
+    ///
+    /// # Errors
+    /// [`AggStateError::Overflow`] when the count or a sum leaves its stored range, which only corrupt state
+    /// or a corrupt weight can cause; the state is left unchanged then.
+    pub fn apply(&mut self, x: Option<i128>, w: i64) -> Result<(), AggStateError> {
+        let Some(x) = x else {
+            return Ok(());
+        };
+        let count = self
+            .count
+            .checked_add(w)
+            .ok_or(AggStateError::Overflow("count"))?;
+        let d = i256::from_i128(x)
+            .checked_mul(i256::from_i128(i128::from(w)))
+            .ok_or(AggStateError::Overflow("sum"))?;
+        let sum = self
+            .sum
+            .checked_add(d)
+            .ok_or(AggStateError::Overflow("sum"))?;
+        let (mut pos, mut neg) = (self.pos, self.neg);
+        if x > 0 {
+            pos = pos.checked_add(d).ok_or(AggStateError::Overflow("pos"))?;
+        } else {
+            neg = neg.checked_add(d).ok_or(AggStateError::Overflow("neg"))?;
+        }
+        *self = Self {
+            count,
+            sum,
+            pos,
+            neg,
+        };
+        Ok(())
+    }
+
+    /// The number of non-NULL inputs (COUNT's value).
+    #[must_use]
+    pub fn count(&self) -> i64 {
+        self.count
+    }
+
+    /// Whether the group is one the range guard counts (`ivm_range_guard_groups`): `pos` or `neg` leaves the
+    /// result type's range while the exact sum fits it, so Spark's own answer depends on order and the exact
+    /// sum is emitted as a value Spark gives for some order.
+    #[must_use]
+    pub fn range_guard_hit(&self, spec: &IvmAggSpec) -> bool {
+        spec.order_sensitive()
+            && self.count > 0
+            && spec.fits(self.sum)
+            && !(spec.fits(self.pos) && spec.fits(self.neg))
+    }
+
+    /// The output value in the result type's unit (COUNT and integral SUM: the `bigint`; decimal: the unscaled
+    /// value at the result scale; intervals: months or microseconds); `None` for NULL.
+    ///
+    /// # Errors
+    /// Spark's overflow of the call (see the module docs): `ARITHMETIC_OVERFLOW`,
+    /// `NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION` or `INTERVAL_ARITHMETIC_OVERFLOW.WITH_SUGGESTION`.
+    pub fn emit(&self, spec: &IvmAggSpec) -> Result<Option<i128>> {
+        if spec.op == Op::Count {
+            return Ok(Some(self.count.into()));
+        }
+        if self.count <= 0 {
+            return Ok(None);
+        }
+        let fits = spec.fits(self.sum);
+        let raises = spec.ansi && matches!(spec.op, Op::Sum | Op::Avg);
+        let exact = || {
+            self.sum
+                .to_i128()
+                .ok_or_else(|| internal("incremental sum beyond i128".to_owned()))
+        };
+        match spec.family {
+            Family::Any => Err(internal(
+                "incremental sum without an argument family".to_owned(),
+            )),
+            Family::Integral if fits => exact().map(Some),
+            Family::Integral => match spec.op {
+                Op::Sum if spec.ansi => Err(long_overflow()),
+                // ANSI-off `sum` wraps: the low 64 bits, the same in every order.
+                Op::Sum => {
+                    let low = self.sum.to_le_bytes();
+                    let low = low
+                        .first_chunk::<8>()
+                        .ok_or_else(|| internal("i256 has 32 bytes".to_owned()))?;
+                    Ok(Some(i64::from_le_bytes(*low).into()))
+                }
+                _ => Ok(None),
+            },
+            Family::Decimal { .. } if !fits => {
+                if raises {
+                    Err(decimal_sum_overflow(if spec.op == Op::Sum {
+                        "sum"
+                    } else {
+                        "avg"
+                    }))
+                } else {
+                    Ok(None)
+                }
+            }
+            Family::Decimal { .. } if matches!(spec.op, Op::Sum | Op::TrySum) => exact().map(Some),
+            Family::Decimal {
+                in_scale,
+                out_p,
+                out_s,
+                ..
+            } => match avg_decimal_wide(self.sum, in_scale, self.count, out_p, out_s) {
+                (Some(v), _) => Ok(Some(v)),
+                (None, text) if raises => Err(out_of_range(text, out_p, out_s)),
+                (None, _) => Ok(None),
+            },
+            Family::YearMonth | Family::DayTime if !fits => {
+                if matches!(spec.op, Op::Sum | Op::Avg) {
+                    Err(interval_sum_overflow())
+                } else {
+                    Ok(None)
+                }
+            }
+            Family::YearMonth | Family::DayTime if matches!(spec.op, Op::Sum | Op::TrySum) => {
+                exact().map(Some)
+            }
+            Family::YearMonth | Family::DayTime => {
+                let sum = i64::try_from(exact()?)
+                    .map_err(|_| internal("incremental interval sum beyond bigint".to_owned()))?;
+                Ok(Some(interval_mean(sum, self.count)))
+            }
+        }
+    }
+
+    fn check(&self) -> Result<(), AggStateError> {
+        if self.pos < i256::ZERO || self.neg > i256::ZERO {
+            return Err(AggStateError::Corrupt("a sum part has the wrong sign"));
+        }
+        if self.pos.checked_add(self.neg) != Some(self.sum) {
+            return Err(AggStateError::Corrupt("sum is not pos + neg"));
+        }
+        Ok(())
+    }
+}
+
+/// One group's state: its row count (weights of every row, NULLs included) and one [`AggState`] per call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupState {
+    rows: i64,
+    calls: Vec<AggState>,
+}
+
+impl GroupState {
+    /// An empty group of `calls` calls.
+    #[must_use]
+    pub fn new(calls: usize) -> Self {
+        Self {
+            rows: 0,
+            calls: vec![AggState::default(); calls],
+        }
+    }
+
+    /// The group's row count (the sum of its rows' weights).
+    #[must_use]
+    pub fn rows(&self) -> i64 {
+        self.rows
+    }
+
+    /// The calls' states, in plan order.
+    #[must_use]
+    pub fn calls(&self) -> &[AggState] {
+        &self.calls
+    }
+
+    /// Applies one input row of weight `w`: `values[i]` is call `i`'s argument value
+    /// ([`IvmAggSpec::value_at`]). All or nothing: on an error the group is unchanged.
+    ///
+    /// # Errors
+    /// [`AggStateError::Overflow`] (see [`AggState::apply`]); [`AggStateError::Calls`] when `values` does not
+    /// have one value per call.
+    pub fn apply(&mut self, values: &[Option<i128>], w: i64) -> Result<(), AggStateError> {
+        if values.len() != self.calls.len() {
+            return Err(AggStateError::Calls {
+                expected: self.calls.len(),
+                found: values.len(),
+            });
+        }
+        let rows = self
+            .rows
+            .checked_add(w)
+            .ok_or(AggStateError::Overflow("row count"))?;
+        let mut calls = self.calls.clone();
+        for (call, &x) in calls.iter_mut().zip(values) {
+            call.apply(x, w)?;
+        }
+        self.rows = rows;
+        self.calls = calls;
+        Ok(())
+    }
+
+    /// Appends the encoded state (format `0x01`, module docs) to `out`.
+    ///
+    /// # Errors
+    /// [`AggStateError::Calls`] when `specs` does not have one spec per call; [`AggStateError::Corrupt`] for
+    /// an integral or interval sum beyond `i128` (never from [`Self::apply`]).
+    pub fn encode(&self, specs: &[IvmAggSpec], out: &mut Vec<u8>) -> Result<(), AggStateError> {
+        if specs.len() != self.calls.len() {
+            return Err(AggStateError::Calls {
+                expected: specs.len(),
+                found: self.calls.len(),
+            });
+        }
+        out.push(AGG_STATE_V1);
+        out.extend_from_slice(&self.rows.to_le_bytes());
+        for (spec, call) in specs.iter().zip(&self.calls) {
+            out.extend_from_slice(&call.count.to_le_bytes());
+            match spec.width() {
+                0 => {}
+                32 => {
+                    for v in [call.sum, call.pos, call.neg] {
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                _ => {
+                    for v in [call.sum, call.pos, call.neg] {
+                        let v = v
+                            .to_i128()
+                            .ok_or(AggStateError::Corrupt("an integral sum beyond i128"))?;
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a state [`Self::encode`] wrote for `specs`.
+    ///
+    /// # Errors
+    /// [`AggStateError`] for an unknown version byte, a truncated or longer value, or contradicting values.
+    pub fn decode(specs: &[IvmAggSpec], bytes: &[u8]) -> Result<Self, AggStateError> {
+        let mut r = Reader { bytes };
+        match r.take::<1>()? {
+            [AGG_STATE_V1] => {}
+            [v] => return Err(AggStateError::UnknownVersion(v)),
+        }
+        let rows = i64::from_le_bytes(r.take()?);
+        let mut calls = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let count = i64::from_le_bytes(r.take()?);
+            let mut wide = || -> Result<i256, AggStateError> {
+                Ok(match spec.width() {
+                    32 => i256::from_le_bytes(r.take()?),
+                    _ => i256::from_i128(i128::from_le_bytes(r.take()?)),
+                })
+            };
+            let call = if spec.width() == 0 {
+                AggState {
+                    count,
+                    ..AggState::default()
+                }
+            } else {
+                let (sum, pos, neg) = (wide()?, wide()?, wide()?);
+                AggState {
+                    count,
+                    sum,
+                    pos,
+                    neg,
+                }
+            };
+            call.check()?;
+            calls.push(call);
+        }
+        if !r.bytes.is_empty() {
+            return Err(AggStateError::Trailing(r.bytes.len()));
+        }
+        Ok(Self { rows, calls })
+    }
+}
+
+/// A cursor over an encoded state.
+struct Reader<'a> {
+    bytes: &'a [u8],
+}
+
+impl Reader<'_> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], AggStateError> {
+        let (head, rest) = self
+            .bytes
+            .split_first_chunk::<N>()
+            .ok_or(AggStateError::Truncated)?;
+        self.bytes = rest;
+        Ok(*head)
+    }
+}
+
+/// A column of [`AggState::emit`] values of `spec`'s result type.
+///
+/// # Errors
+/// An internal error for a value outside the result type's carrier (never from `emit`).
+pub fn emit_array(spec: &IvmAggSpec, values: &[Option<i128>]) -> Result<ArrayRef> {
+    fn narrow<T: TryFrom<i128>>(values: &[Option<i128>]) -> Result<Vec<Option<T>>> {
+        values
+            .iter()
+            .map(|v| v.map(T::try_from).transpose())
+            .collect::<Result<_, _>>()
+            .map_err(|_| internal("incremental aggregate value beyond its type".to_owned()))
+    }
+    let t = spec.result_type.clone();
+    Ok(match &t {
+        DataType::Int64 => Arc::new(PrimitiveArray::<Int64Type>::from(narrow::<i64>(values)?)),
+        DataType::Decimal64(..) => Arc::new(
+            PrimitiveArray::<Decimal64Type>::from(narrow::<i64>(values)?).with_data_type(t),
+        ),
+        DataType::Decimal128(..) => {
+            Arc::new(PrimitiveArray::<Decimal128Type>::from(values.to_vec()).with_data_type(t))
+        }
+        DataType::Interval(IntervalUnit::YearMonth) => {
+            Arc::new(PrimitiveArray::<IntervalYearMonthType>::from(
+                narrow::<i32>(values)?,
+            ))
+        }
+        DataType::Duration(TimeUnit::Microsecond) => Arc::new(PrimitiveArray::<
+            DurationMicrosecondType,
+        >::from(narrow::<i64>(
+            values,
+        )?)),
+        t => {
+            return Err(internal(format!(
+                "incremental aggregate result of type {t}"
+            )));
+        }
+    })
+}
+
+#[cfg(all(test, not(loom)))]
+mod tests;
