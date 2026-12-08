@@ -113,8 +113,12 @@ input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it retur
 - `src/declared/unity.rs` (features `session` + `unity`, together `unity-session`; design `0.4-unity.md` §2, §3, UC-1) `UnityFactory`, the
   registry's `unity` factory (`krishiv-cli` feature `catalog-unity`): the UC catalog is the declared name, `warehouse` and (until UC-3)
   `storage = vended` are refused at startup, auth as `iceberg-rest` (`rest_auth`), `load_table` and the schema/table listings per caller with
-  no cache, time travel refused by name; a scan of a table is still refused. `declared/unity_tests.rs` against the fake server.
-- Not here yet: scans of declared Unity tables, Unity vended credentials, distributed reads of declared tables (refused by the session), a fuzz
+  no cache, time travel refused by name. `declared/unity_scan.rs` `UnityScan` (the `DeclaredTable`): `DELTA` through
+  `krishiv-connectors-delta` at the latest version (no snapshot cache; log columns other than UC's are refused; catalog-managed tables by
+  the connector's gate), unpartitioned `PARQUET` as a `FileTable`; CSV, partitioned Parquet and locations with glob characters are
+  `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Locations are placed by the query's (confined) paths. `declared/unity_tests.rs` against the fake
+  server, `declared/unity_read_tests.rs` end to end through a session.
+- Not here yet: scans of declared Unity CSV and partitioned Parquet tables (wait for Spark goldens), Unity vended credentials, distributed reads of declared tables (refused by the session), a fuzz
   target for the Unity Catalog response parsers (§5.6; the REST one is `fuzz/fuzz_targets/iceberg_rest_response.rs` over `iceberg_rest/fuzz_entry.rs`, seeds `fuzz/seeds/iceberg_rest_response/`), the T021 decision on `MANAGED` Delta tables of a UC server (they may be catalog-managed: UC-ratified commits not yet in `_delta_log`, so a by-path read can be stale; `UnityTable` says so), the write half of the
   Hive catalog, the Docker acceptance against a real metastore, a first run of the Unity Catalog one
   (the default port, transport and SASL are settings and unverified until then).

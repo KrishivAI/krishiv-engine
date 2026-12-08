@@ -3,8 +3,8 @@
 //! design `0.4-unity.md` §2, §3): a [`UnityCatalog`] per declared catalog, serving the UC catalog
 //! of the declared name, each call made for the session's caller.
 //!
-//! Names and listings only so far: a scan of a table is refused, and `storage = vended` (UC-3)
-//! is refused at startup. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens
+//! A scan opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) is refused at
+//! startup. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens
 //! from Spark with Unity Catalog's connector say otherwise.
 
 use std::sync::Arc;
@@ -14,10 +14,11 @@ use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory,
+    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, LoadedDeclared,
 };
 use krishiv_store::{PolicyConnector, Redirects};
 
+use super::unity_scan::UnityScan;
 use super::{key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported};
 use crate::location::{LocationPolicy, RemoteLocationPolicy};
 use crate::unity::{UnityCatalog, UnityConfig};
@@ -153,6 +154,21 @@ impl CallerCatalog for UnityDeclared {
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
+            Ok(self
+                .load_declared(caller, id, version, form)
+                .await?
+                .map(|l| l.meta))
+        })
+    }
+
+    fn load_declared<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        version: Option<TableVersion>,
+        form: NameForm,
+    ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
+        Box::pin(async move {
             // No temporary relation lives here, and a UC table has exactly one schema.
             let [schema] = id.namespace.as_slice() else {
                 return Ok(None);
@@ -175,10 +191,13 @@ impl CallerCatalog for UnityDeclared {
                 quoted(&table)
             );
             let who = rest_caller(caller);
-            self.blocking(relation, move |c| {
-                Ok(c.load_as(&who, &schema, &table)?.map(|t| t.meta))
-            })
-            .await
+            let loaded = self
+                .blocking(relation.clone(), move |c| c.load_as(&who, &schema, &table))
+                .await?;
+            Ok(loaded.map(|table| {
+                let meta = table.meta.clone();
+                LoadedDeclared::new(meta, Some(Arc::new(UnityScan { relation, table })))
+            }))
         })
     }
 

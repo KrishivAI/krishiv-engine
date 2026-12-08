@@ -272,12 +272,14 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
 }
 
 mod table;
-#[cfg(feature = "unity")]
+#[cfg(feature = "unity-session")]
 mod unity;
+#[cfg(feature = "unity-session")]
+mod unity_scan;
 mod vended;
 
 pub(crate) use table::RestCatalog;
-#[cfg(feature = "unity")]
+#[cfg(feature = "unity-session")]
 pub use unity::UnityFactory;
 
 #[cfg(test)]
@@ -286,7 +288,9 @@ mod call_tests;
 mod read_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(all(test, feature = "unity"))]
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_read_tests;
+#[cfg(all(test, feature = "unity-session"))]
 mod unity_tests;
 #[cfg(test)]
 mod vended_read_tests;

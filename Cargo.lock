@@ -3113,11 +3113,14 @@ name = "krishiv-catalogs"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-schema 60.2.0",
  "async-trait",
  "futures",
  "krishiv-common",
+ "krishiv-connectors-delta",
  "krishiv-connectors-iceberg",
  "krishiv-exec",
+ "krishiv-io",
  "krishiv-plan",
  "krishiv-session",
  "krishiv-sql",

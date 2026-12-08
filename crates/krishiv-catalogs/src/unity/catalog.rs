@@ -116,7 +116,7 @@ impl UnityCatalog {
     }
 
     /// The client, for the calls a declared catalog makes per caller.
-    #[cfg(feature = "session")]
+    #[cfg(feature = "unity-session")]
     pub(crate) fn client(&self) -> &UnityClient {
         &self.inner.client
     }
