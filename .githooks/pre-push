@@ -7,9 +7,11 @@
 # files a push changes (format --check + check), as CI does; skipped with a
 # message when uv is not installed (KRISHIV_UVX overrides the command).
 # Scoped checks (merge pipeline): `cargo xtask workflow-lint` when .github changed, and
-# `cargo nextest` for the crates the branch touches since it left origin/main (scope.sh; the workspace for a root
-# Cargo.toml/Cargo.lock, toolchain, .cargo/ change). A change only under tests/ or
-# .config/nextest.toml runs no tests locally. KRISHIV_HOOKS_FULL=1 runs the whole workspace;
+# `cargo nextest` for the crates the branch touches since it left its base, origin/main or an origin/release/*
+# branch, whichever is nearest (scope.sh; the workspace for a root Cargo.toml/Cargo.lock, toolchain, .cargo/
+# change). When Cargo.lock is the only Rust input changed, `cargo build` and `cargo deny check` run instead of
+# the tests. A change only under tests/, scripts, workflows or .config/nextest.toml runs no tests locally.
+# KRISHIV_HOOKS_FULL=1 runs the whole workspace;
 # KRISHIV_SKIP_TESTS=1 skips the tests; a missing cargo-nextest skips them with a message.
 # CI always runs everything.
 # Install with `cargo xtask setup`.
@@ -49,6 +51,27 @@ ruff_check() {
     return 1
   fi
 }
+# nearest_base <local sha>: where the branch left origin/main or an origin/release/* branch, whichever merge
+# base has the fewest commits up to <local sha>, so a branch cut from a release branch is not scoped from main.
+nearest_base() {
+  best=
+  best_count=
+  for ref in refs/remotes/origin/main $(git for-each-ref --format='%(refname)' refs/remotes/origin/release); do
+    mb=$(git merge-base "$1" "$ref" 2>/dev/null) || continue
+    count=$(git rev-list --count "$mb..$1" 2>/dev/null) || continue
+    if [ -z "$best" ] || [ "$count" -lt "$best_count" ]; then
+      best=$mb
+      best_count=$count
+    fi
+  done
+  printf '%s' "$best"
+}
+# lock_checks: a changed Cargo.lock alone changes no source, so build it and check the dependency gates.
+lock_checks() {
+  ( unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; cargo build --workspace --locked --quiet </dev/null ) || return 1
+  command -v cargo-deny >/dev/null 2>&1 || { echo "pre-push: cargo-deny not installed, skipping cargo deny check (CI still runs it)" >&2; return 0; }
+  ( unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; cargo deny check </dev/null ) || return 1
+}
 # scoped_checks <base> <local sha>: tests only for the crates the push changes
 # (merge pipeline; CI runs the whole workspace) and the lint of a changed
 # .github tree. KRISHIV_HOOKS_FULL=1 runs the whole workspace; KRISHIV_SKIP_TESTS=1
@@ -66,6 +89,12 @@ scoped_checks() {
   fi
   [ "${KRISHIV_SKIP_TESTS:-0}" = "1" ] && return 0
   if [ "${KRISHIV_HOOKS_FULL:-0}" = "1" ]; then pkgs=WORKSPACE; else pkgs=$(printf '%s\n' "$changed" | scope_packages); fi
+  if [ "$pkgs" = "WORKSPACE" ] && [ "${KRISHIV_HOOKS_FULL:-0}" != "1" ] &&
+    printf '%s\n' "$changed" | command grep -qx 'Cargo\.lock' &&
+    [ -z "$(printf '%s\n' "$changed" | command grep -vx 'Cargo\.lock' | scope_packages)" ]; then
+    lock_checks
+    return
+  fi
   command -v cargo-nextest >/dev/null 2>&1 || { echo "pre-push: cargo-nextest not installed, skipping tests (CI still runs them)" >&2; return 0; }
   if [ "$pkgs" = "WORKSPACE" ]; then
     # git exports GIT_DIR into hooks; tests that run git in scratch repos need a clean environment (a subshell keeps it for the hook)
@@ -85,8 +114,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       ;;
   esac
   if [ "$local_sha" != "$zero" ]; then
-    # The branch's own changes: from where it left main, so a merge of main does not lint main's files.
-    base=$(git merge-base "$local_sha" origin/main 2>/dev/null || true)
+    # The branch's own changes: from where it left its base, so a merge of that base does not lint its files.
+    base=$(nearest_base "$local_sha")
     if [ -z "$base" ] && [ "$remote_sha" != "$zero" ]; then
       base="$remote_sha"
     fi
@@ -94,7 +123,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       status=1
     fi
     if [ -z "$base" ]; then
-      echo "pre-push: no merge base with origin/main (not fetched, or an orphan branch), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
+      echo "pre-push: no merge base with origin/main or a release branch (not fetched, or an orphan branch), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
     fi
     if [ -n "$base" ] && [ "$status" = 0 ] && ! scoped_checks "$base" "$local_sha"; then
       echo "pre-push: scoped checks failed (KRISHIV_SKIP_TESTS=1 skips the tests only, not workflow-lint; CI runs everything)" >&2
