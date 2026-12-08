@@ -8,8 +8,8 @@
 #![expect(clippy::unwrap_used, reason = "test helpers")]
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arrow_array::cast::AsArray;
@@ -49,13 +49,18 @@ fn upload(s3: &S3Server, dir: &std::path::Path, under: &str) {
 
 /// Two rows of Parquet at `s3://bucket/uc/t`, with a Delta log naming them when `delta`.
 fn write_s3_table(s3: &S3Server, delta: bool) {
+    write_s3_table_at(s3, delta, "bucket/uc/t");
+}
+
+/// [`write_s3_table`] under `under` (`bucket/<path>`).
+fn write_s3_table_at(s3: &S3Server, delta: bool, under: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("t");
     let file = write_rows(&dir);
     if delta {
         write_log(&dir, &file, PLAIN, "{}");
     }
-    upload(s3, &dir, "bucket/uc/t");
+    upload(s3, &dir, under);
     assert!(
         s3.objects().iter().any(|o| o.ends_with(".parquet")),
         "{:?}",
@@ -303,4 +308,101 @@ fn no_credential_is_refused_on_s3_and_reads_file_locally() {
     let (s, _clock) = session(&server, None);
     assert_eq!(ids(&s), vec![1, 2]);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// A UC server whose Parquet table `lake.db.t` is whatever `current` says (`table_id`, location), so a test can drop
+/// and create it again; the credential answer covers the current location. The second value counts the credential
+/// calls.
+fn moving_uc_server(
+    current: Arc<Mutex<(&'static str, &'static str)>>,
+) -> (Server, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let server = serve(move |r| {
+        let (id, location) = *current.lock().unwrap();
+        match path(r) {
+            TABLE => Reply::Json(
+                200,
+                format!(
+                    r#"{{"name": "t", "catalog_name": "lake", "schema_name": "db", "table_type": "EXTERNAL",
+                    "data_source_format": "PARQUET", "storage_location": "{location}", "table_id": "{id}",
+                    "columns": [{{"name": "id", "type_text": "bigint", "position": 0, "nullable": true}},
+                                {{"name": "name", "type_text": "string", "position": 1, "nullable": true}}]}}"#
+                ),
+            ),
+            CREDENTIALS => {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Reply::Json(
+                    200,
+                    format!(
+                        r#"{{"aws_temp_credentials": {{"access_key_id": "{VENDED}", "secret_access_key": "s",
+                        "session_token": "t"}}, "url": "{location}"}}"#
+                    ),
+                )
+            }
+            _ => Reply::Json(
+                404,
+                r#"{"error_code": "TABLE_NOT_FOUND", "message": "no"}"#.into(),
+            ),
+        }
+    });
+    (server, calls)
+}
+
+/// The `table_id`s of the credential calls `server` saw, in order.
+fn credential_table_ids(server: &Server) -> Vec<String> {
+    server
+        .seen()
+        .iter()
+        .filter(|r| path(r) == CREDENTIALS)
+        .map(|r| {
+            let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            body["table_id"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+/// Review f0a0a3e2c F1: an answer serves only the table it was fetched for. A name dropped and created again in UC
+/// (new `table_id`, new location) within the default TTL fetches anew instead of reading with the old `url`.
+#[test]
+fn a_name_created_again_fetches_a_new_answer_within_the_ttl() {
+    let s3 = serve_s3();
+    write_s3_table_at(&s3, false, "bucket/uc/t");
+    write_s3_table_at(&s3, false, "bucket/uc/t2");
+    let current = Arc::new(Mutex::new(("id-1", LOCATION)));
+    let (server, calls) = moving_uc_server(Arc::clone(&current));
+    let (s, _clock) = session(&server, Some(&s3));
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    *current.lock().unwrap() = ("id-2", "s3://bucket/uc/t2");
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "one new credential call");
+    assert_eq!(credential_table_ids(&server), vec!["id-1", "id-2"]);
+    // The new answer is kept: the next read asks nothing.
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+/// Review f0a0a3e2c F1: `REFRESH TABLE` drops the table's vended answer, so the next read asks again.
+#[test]
+fn refresh_table_drops_the_vended_answer() {
+    let s3 = serve_s3();
+    write_s3_table(&s3, false);
+    let current = Arc::new(Mutex::new(("id-1", LOCATION)));
+    let (server, calls) = moving_uc_server(current);
+    let (s, _clock) = session(&server, Some(&s3));
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "kept between reads");
+    run(&s, "REFRESH TABLE lake.db.t").unwrap();
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "fetched again after REFRESH TABLE"
+    );
+    // Another spelling of the name drops it too (the key holds the folded one).
+    run(&s, "REFRESH TABLE lake.DB.T").unwrap();
+    assert_eq!(ids(&s), vec![1, 2]);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
 }

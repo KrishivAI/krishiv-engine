@@ -6,7 +6,8 @@
 //! The answer carries at most one of `aws_temp_credentials`, `azure_user_delegation_sas` and `gcp_oauth_token`, plus
 //! `expiration_time` (epoch milliseconds) and `url` (the normalized storage path the credential covers). A table on
 //! `file:` gets an answer with none of them ([`UcCredential::None`]). Every secret is moved out of the parsed document
-//! into a [`SecretString`] (no copy is made) and the caller wipes the body bytes, so a vended key is never a plain
+//! into a [`SecretString`] (no copy is made), every string left in the document when the parse ends (a fault midway
+//! included) is wiped as it drops ([`Wiped`]), and the caller wipes the body bytes, so a vended key is never a plain
 //! `String` that outlives the parse; `Debug` shows none of them.
 
 use krishiv_common::secret::SecretString;
@@ -101,19 +102,43 @@ fn take_secret(
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) if s.is_empty() => Ok(None),
         Some(Value::String(s)) => Ok(Some(SecretString::from(s))),
-        Some(_) => Err(protocol("a credential value that is not a string")),
+        Some(other) => {
+            wipe(other);
+            Err(protocol("a credential value that is not a string"))
+        }
+    }
+}
+
+/// Drops `v`, wiping every string in it (each becomes a [`SecretString`] that wipes itself as it drops).
+fn wipe(v: Value) {
+    match v {
+        Value::String(s) => drop(SecretString::from(s)),
+        Value::Array(a) => a.into_iter().for_each(wipe),
+        Value::Object(o) => o.into_iter().for_each(|(_, v)| wipe(v)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// A part of the answer whose remaining strings are wiped when it drops, on every path out of [`parse`].
+struct Wiped(Map<String, Value>);
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        for (_, v) in std::mem::take(&mut self.0) {
+            wipe(v);
+        }
     }
 }
 
 /// Takes the object `key` out of `answer`; absent or null is `None`.
-fn take_kind(
-    answer: &mut Map<String, Value>,
-    key: &str,
-) -> Result<Option<Map<String, Value>>, UnityError> {
+fn take_kind(answer: &mut Map<String, Value>, key: &str) -> Result<Option<Wiped>, UnityError> {
     match answer.remove(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(o)) => Ok(Some(o)),
-        Some(_) => Err(protocol("a credential that is not an object")),
+        Some(Value::Object(o)) => Ok(Some(Wiped(o))),
+        Some(other) => {
+            wipe(other);
+            Err(protocol("a credential that is not an object"))
+        }
     }
 }
 
@@ -124,14 +149,19 @@ fn required(v: Option<SecretString>) -> Result<SecretString, UnityError> {
 /// Parses a `TemporaryCredentials` answer, consuming it. More than one credential kind is a fault; a kind present
 /// with every value empty counts as absent (UC's empty `TemporaryCredentials()` may serialize its members).
 pub(crate) fn parse(answer: Value) -> Result<UcTemporaryCredentials, UnityError> {
-    let Value::Object(mut answer) = answer else {
-        return Err(protocol("credentials that are not an object"));
+    let mut answer = match answer {
+        Value::Object(o) => Wiped(o),
+        other => {
+            wipe(other);
+            return Err(protocol("credentials that are not an object"));
+        }
     };
+    let answer = &mut answer.0;
     let mut kinds = Vec::new();
-    if let Some(mut aws) = take_kind(&mut answer, "aws_temp_credentials")? {
-        let access_key_id = take_secret(&mut aws, "access_key_id")?;
-        let secret_access_key = take_secret(&mut aws, "secret_access_key")?;
-        let session_token = take_secret(&mut aws, "session_token")?;
+    if let Some(mut aws) = take_kind(answer, "aws_temp_credentials")? {
+        let access_key_id = take_secret(&mut aws.0, "access_key_id")?;
+        let secret_access_key = take_secret(&mut aws.0, "secret_access_key")?;
+        let session_token = take_secret(&mut aws.0, "session_token")?;
         if access_key_id.is_some() || secret_access_key.is_some() || session_token.is_some() {
             kinds.push(UcCredential::Aws {
                 access_key_id: required(access_key_id)?,
@@ -140,13 +170,13 @@ pub(crate) fn parse(answer: Value) -> Result<UcTemporaryCredentials, UnityError>
             });
         }
     }
-    if let Some(mut azure) = take_kind(&mut answer, "azure_user_delegation_sas")?
-        && let Some(sas_token) = take_secret(&mut azure, "sas_token")?
+    if let Some(mut azure) = take_kind(answer, "azure_user_delegation_sas")?
+        && let Some(sas_token) = take_secret(&mut azure.0, "sas_token")?
     {
         kinds.push(UcCredential::AzureSas { sas_token });
     }
-    if let Some(mut gcp) = take_kind(&mut answer, "gcp_oauth_token")?
-        && let Some(oauth_token) = take_secret(&mut gcp, "oauth_token")?
+    if let Some(mut gcp) = take_kind(answer, "gcp_oauth_token")?
+        && let Some(oauth_token) = take_secret(&mut gcp.0, "oauth_token")?
     {
         kinds.push(UcCredential::GcpOauth { oauth_token });
     }

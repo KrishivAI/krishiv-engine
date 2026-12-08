@@ -447,6 +447,13 @@ pub(crate) trait VendedFetch: Send + Sync + std::fmt::Debug {
         token: Option<&SecretString>,
         clock: &VendedClock,
     ) -> Result<VendedAnswer, KrishivError>;
+
+    /// Whether a held `answer` was fetched for this table, so it may serve this read. The key names the table by its
+    /// name only; a catalog whose answers are not replaced at each load (Unity's) checks that the name still names
+    /// the same table (review f0a0a3e2c F1). The default serves every held answer.
+    fn serves(&self, _answer: &VendedAnswer) -> bool {
+        true
+    }
 }
 
 /// The location refusal `rule` for `fetch`'s table.
@@ -566,10 +573,16 @@ impl VendedTable {
         &self,
         own: Option<&Arc<VendedAnswer>>,
     ) -> Result<Arc<VendedAnswer>, KrishivError> {
-        if let Some(a) = self.cache.get(&self.key).or_else(|| own.cloned()) {
+        if let Some(a) = self.held().or_else(|| own.cloned()) {
             return Ok(a);
         }
         self.refreshed(None).await
+    }
+
+    /// The cached answer, when it was fetched for this table ([`VendedFetch::serves`]); one that was not is
+    /// replaced by the next refresh, which publishes under the same key.
+    fn held(&self) -> Option<Arc<VendedAnswer>> {
+        self.cache.get(&self.key).filter(|a| self.refetch.serves(a))
     }
 
     /// A new answer, kept; `previous` is the answer it replaces (its table token is sent with the refresh).
@@ -716,8 +729,7 @@ impl VendedSource {
         let (served_before, candidate) = {
             let served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
             let candidate = t
-                .cache
-                .get(&t.key)
+                .held()
                 .or_else(|| served.clone())
                 .or_else(|| self.own.clone());
             let before = matches!((&*served, &candidate), (Some(s), Some(c)) if Arc::ptr_eq(s, c));

@@ -5,7 +5,8 @@
 //!
 //! - **Mapping.** One answer becomes one storage credential whose prefix is the answer's `url`, under the keys the
 //!   Iceberg path keeps: S3 `s3.access-key-id`, `s3.secret-access-key`, `s3.session-token`; ADLS
-//!   `adls.sas-token.<host>` (the host of the table location, the one a read looks the token up by); GCS
+//!   `adls.sas-token.<host>` (the host of the answer's `url`, the scope a read looks the token up by; a `url` without
+//!   one is refused); GCS
 //!   `gcs.oauth2.token`. `expiration_time` is each kind's expiry key (`s3.session-token-expires-at-ms`,
 //!   `adls.sas-token-expires-at-ms.<host>`, `gcs.oauth2.token-expires-at`); an answer without one lives the default
 //!   TTL. Unity has no table token.
@@ -13,9 +14,12 @@
 //!   request is sent); a `url` that is not the table location or a prefix of it (a bare scheme included); no
 //!   credential for an object-store location. A credential Krishiv cannot use (no `url`, a cloud other than the
 //!   location's, a negative expiry, a credential for a location that is no object store) is the same refusal with the
-//!   detail in the `krishiv::catalog` log, keys only, never a value.
+//!   detail in the `krishiv::catalog` log, keys only, never a value. No credential is accepted only for `file:`: any
+//!   other location without one is refused here, whatever another crate's parser would make of it.
 //! - **`file:`.** UC answers a `file:` table with no credential at all: that is the empty answer, and the read uses
 //!   the embedded session's own paths.
+//! - **One table per answer.** The cache key names a table by its name; an answer serves only the location it was
+//!   fetched for ([`VendedFetch::serves`]), so a name dropped and created again in UC fetches anew.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -41,6 +45,8 @@ pub(crate) struct UnityRefetch {
     /// `None`: the table has no usable `table_id`, so no vended credential.
     pub(crate) table_id: Option<String>,
     pub(crate) op: VendedOp,
+    /// A `MANAGED` table: only its 400 `INVALID_ARGUMENT` is the delta-api-only refusal.
+    pub(crate) managed: bool,
     pub(crate) catalog: String,
     pub(crate) relation: String,
     pub(crate) location: String,
@@ -81,6 +87,7 @@ impl VendedFetch for UnityRefetch {
             &self.caller,
             table_id,
             op,
+            self.managed,
             &self.relation,
         )?;
         vended_answer(answer, &self.location, clock.now()).map_err(|u| match u {
@@ -91,6 +98,11 @@ impl VendedFetch for UnityRefetch {
                 refused_for(self, LocationRule::NoVendedCredential)
             }
         })
+    }
+
+    /// An answer fetched for this table's location (one fetched for an earlier table of the same name is not).
+    fn serves(&self, answer: &VendedAnswer) -> bool {
+        answer.location() == self.location
     }
 }
 
@@ -120,7 +132,8 @@ pub(crate) fn vended_answer(
     let none = || VendedAnswer::at(Vec::new(), BTreeMap::new(), location.to_owned(), fetched);
     let Some(table) = table else {
         return match answer.credential {
-            UcCredential::None => Ok(none()),
+            UcCredential::None if is_file(location) => Ok(none()),
+            UcCredential::None => Err(Unusable::NoCredential),
             _ => Err(Unusable::Fault(
                 "a credential for a location that is not an object store",
             )),
@@ -135,6 +148,9 @@ pub(crate) fn vended_answer(
     let url = answer
         .url
         .ok_or(Unusable::Fault("a temporary credential without its url"))?;
+    // The SAS is keyed by the host a read looks it up by: the scope's, which is this `url` (not the table location,
+    // whose `blob`/`dfs` spelling may differ for one account).
+    let url_host = parse_object_url(&url).ok().and_then(|u| u.host);
     match VendedPrefix::parse(&url) {
         Ok(VendedPrefix::Scheme(_)) | Err(_) => return Err(Unusable::Outside),
         Ok(prefix) if !prefix.covers(&table) => return Err(Unusable::Outside),
@@ -174,8 +190,8 @@ pub(crate) fn vended_answer(
             }
         }
         UcCredential::AzureSas { sas_token } => {
-            let host = table.host.as_deref().ok_or(Unusable::Fault(
-                "an Azure location without its account host",
+            let host = url_host.as_deref().ok_or(Unusable::Fault(
+                "an Azure credential whose url has no account host",
             ))?;
             put(format!("{ADLS_SAS}{host}"), sas_token);
             if let Some(e) = expires {
@@ -198,4 +214,11 @@ pub(crate) fn vended_answer(
         location.to_owned(),
         fetched,
     ))
+}
+
+/// Whether `location` is a `file:` URL (scheme case ignored).
+fn is_file(location: &str) -> bool {
+    location
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
 }

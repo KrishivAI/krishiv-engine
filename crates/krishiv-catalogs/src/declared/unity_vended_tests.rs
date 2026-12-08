@@ -155,6 +155,14 @@ fn no_credential_is_refused_on_an_object_store_and_empty_on_file() {
     let a = map("file:/tmp/wh/t", answer_of(UcCredential::None, None, None)).unwrap();
     assert!(a.is_empty());
     assert_eq!(a.location(), "file:/tmp/wh/t");
+    // Only `file:` takes the empty answer: a location no object-store parser accepts (an Azure one with an empty
+    // host, which the location policy lets through) is refused here, not left to another crate's locator.
+    for location in ["abfss://c@/t", "hdfs://nn/wh/t", "FILEX:/tmp/t"] {
+        let e = map(location, answer_of(UcCredential::None, None, None)).unwrap_err();
+        assert_eq!(e, Unusable::NoCredential, "{location}");
+    }
+    let a = map("FILE:/tmp/wh/t", answer_of(UcCredential::None, None, None)).unwrap();
+    assert!(a.is_empty());
 }
 
 #[test]
@@ -246,6 +254,7 @@ fn table(
             caller: RestCaller::server(),
             table_id: table_id.map(str::to_owned),
             op,
+            managed: true,
             catalog: "uc".to_owned(),
             relation: "`uc`.`default`.`marksheet`".to_owned(),
             location: LOCATION.to_owned(),
@@ -377,4 +386,63 @@ fn an_answer_outside_the_table_is_a_location_refusal() {
         "{e}"
     );
     assert!(!e.to_string().contains("AKID-v"), "{e}");
+}
+
+/// Review f0a0a3e2c F3: the SAS is keyed by the host of the answer's `url` (the scope a read looks it up by), so a
+/// table location spelled with the account's `blob` host and a `url` with its `dfs` host still read.
+#[test]
+fn an_azure_sas_is_keyed_by_the_host_of_its_url() {
+    const BLOB: &str = "abfss://lake@acct.blob.core.windows.net/warehouse/marksheet";
+    let server = serve(move |r| match path(r) {
+        CREDENTIALS => Reply::Json(
+            200,
+            format!(
+                r#"{{"azure_user_delegation_sas": {{"sas_token": "sv=x&sig=y"}}, "expiration_time": {EXPIRY_MS},
+                "url": "{AZURE}"}}"#
+            ),
+        ),
+        _ => Reply::Json(404, "{}".into()),
+    });
+    let cache = cache();
+    let client = client(&server);
+    let mut t = table(&cache, &client, VendedOp::Read, Some("id-1"));
+    t.refetch = Arc::new(UnityRefetch {
+        client: Arc::clone(&client),
+        caller: RestCaller::server(),
+        table_id: Some("id-1".to_owned()),
+        op: VendedOp::Read,
+        managed: false,
+        catalog: "uc".to_owned(),
+        relation: "`uc`.`default`.`marksheet`".to_owned(),
+        location: BLOB.to_owned(),
+    });
+    let source = t.source(AZURE, None).unwrap();
+    let c = futures::executor::block_on(source.current()).unwrap();
+    let expiry = UNIX_EPOCH + Duration::from_millis(u64::try_from(EXPIRY_MS).unwrap());
+    assert_eq!(c.expires_at(), Some(expiry), "{c:?}");
+    assert_eq!(credential_calls(&server), 1);
+    let a = map(
+        BLOB,
+        answer_of(
+            UcCredential::AzureSas {
+                sas_token: s("sv=x&sig=y"),
+            },
+            Some(AZURE),
+            None,
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        keys(&a).1,
+        owned(&[("adls.sas-token.acct.dfs.core.windows.net", "sv=x&sig=y")])
+    );
+}
+
+/// The credential calls `server` saw.
+fn credential_calls(server: &Server) -> usize {
+    server
+        .seen()
+        .iter()
+        .filter(|r| path(r) == CREDENTIALS)
+        .count()
 }

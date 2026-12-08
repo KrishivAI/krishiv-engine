@@ -420,14 +420,17 @@ impl UnityClient {
     ///
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE` (an unusable `table_id` included, before any request),
-    /// `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`; a 400 `INVALID_ARGUMENT` (a server
-    /// with `server.managed-table.use-delta-api-only`, which vends a managed table's credentials only through the
-    /// Delta REST API, design `0.4-unity.md` §0.4, §4.3) is `UNSUPPORTED_FEATURE.TABLE_OPERATION` naming the table.
+    /// `KRISHIV_CATALOG_LIMIT_EXCEEDED` or `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`. For a `managed` table only, a 400
+    /// `INVALID_ARGUMENT` (a server with `server.managed-table.use-delta-api-only`, which vends a managed table's
+    /// credentials only through the Delta REST API, design `0.4-unity.md` §0.4, §4.3) is
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` naming the table; for any other table it is the failure with its status
+    /// and code, as every other status.
     pub fn temporary_table_credentials_as(
         &self,
         caller: &RestCaller,
         table_id: &str,
         op: UcOperation,
+        managed: bool,
         relation: &str,
     ) -> Result<UcTemporaryCredentials, KrishivError> {
         let run = || -> Result<UcTemporaryCredentials, UnityError> {
@@ -449,7 +452,7 @@ impl UnityClient {
                 status: 400,
                 code: Some(code),
                 ..
-            } if code == "INVALID_ARGUMENT" => UnsupportedFeatureTableOperation {
+            } if managed && code == "INVALID_ARGUMENT" => UnsupportedFeatureTableOperation {
                 table_name: relation.to_owned(),
                 operation: "reading with temporary table credentials from a server that serves managed tables \
                             only through the Delta REST API"

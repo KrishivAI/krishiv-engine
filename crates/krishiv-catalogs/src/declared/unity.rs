@@ -4,8 +4,9 @@
 //! of the declared name, each call made for the session's caller.
 //!
 //! A scan opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
-//! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens
-//! from Spark with Unity Catalog's connector say otherwise.
+//! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open; `REFRESH
+//! TABLE` drops them. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
+//! with Unity Catalog's connector say otherwise.
 
 use std::sync::Arc;
 
@@ -161,6 +162,7 @@ impl UnityDeclared {
                     caller: rest_caller(caller),
                     table_id: table.table_id.clone(),
                     op: VendedOp::Read,
+                    managed: table.table_type.as_deref() == Some("MANAGED"),
                     catalog: self.name.clone(),
                     relation: relation.to_owned(),
                     location: table.location.clone(),
@@ -202,6 +204,39 @@ fn folded(part: &str, case_sensitive: bool) -> String {
 }
 
 impl CallerCatalog for UnityDeclared {
+    fn invalidate(&self, _caller: &CatalogCaller, id: &TableIdent) {
+        // The vended key spells the schema and name as UC was asked (folded unless the session is case sensitive,
+        // which `invalidate` is not told): both spellings are dropped. Nothing else is cached here.
+        for case_sensitive in [true, false] {
+            let namespace: Vec<String> = id
+                .namespace
+                .iter()
+                .map(|p| folded(p, case_sensitive))
+                .collect();
+            self.vended.drop_table(
+                self.instance.id,
+                &namespace,
+                &folded(&id.name, case_sensitive),
+            );
+        }
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            self.invalidate(caller, id);
+            let form = NameForm {
+                case_sensitive: false,
+                qualified: true,
+                temporary_only: false,
+            };
+            Ok(self.load_table(caller, id, None, form).await?.is_some())
+        })
+    }
+
     fn load_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,

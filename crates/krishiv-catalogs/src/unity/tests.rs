@@ -643,7 +643,7 @@ fn temporary_table_credentials_post_the_table_id_and_operation_with_the_bearer()
     let caller = super::RestCaller::server();
     for op in [super::UcOperation::Read, super::UcOperation::ReadWrite] {
         let answer = client
-            .temporary_table_credentials_as(&caller, "id-1", op, "`uc`.`default`.`marksheet`")
+            .temporary_table_credentials_as(&caller, "id-1", op, true, "`uc`.`default`.`marksheet`")
             .unwrap();
         assert!(matches!(answer.credential, super::UcCredential::Aws { .. }));
         assert_eq!(answer.expiration_time_ms, Some(1_700_000_000_000));
@@ -686,13 +686,25 @@ fn temporary_table_credentials_refusals_name_no_server_text_and_bad_ids_send_not
     let client = super::UnityClient::new("uc", config_for(&server)).unwrap();
     let caller = super::RestCaller::server();
     let e = client
-        .temporary_table_credentials_as(&caller, "id-1", super::UcOperation::Read, "`uc`.`s`.`t`")
+        .temporary_table_credentials_as(
+            &caller,
+            "id-1",
+            super::UcOperation::Read,
+            true,
+            "`uc`.`s`.`t`",
+        )
         .unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure, "{e}");
     assert!(!e.to_string().contains("user-secret-detail"), "{e}");
     let before = server.seen().len();
     let e = client
-        .temporary_table_credentials_as(&caller, "a\nb", super::UcOperation::Read, "`uc`.`s`.`t`")
+        .temporary_table_credentials_as(
+            &caller,
+            "a\nb",
+            super::UcOperation::Read,
+            true,
+            "`uc`.`s`.`t`",
+        )
         .unwrap_err();
     assert_eq!(class(&e), ErrorClass::KrishivCatalogFailure, "{e}");
     assert_eq!(
@@ -700,4 +712,41 @@ fn temporary_table_credentials_refusals_name_no_server_text_and_bad_ids_send_not
         before,
         "an unusable table_id never reaches a request"
     );
+}
+
+/// Review f0a0a3e2c F4: a 400 `INVALID_ARGUMENT` on the credential call is the delta-api-only refusal only for a
+/// managed table; for an external one it is the generic failure (its status and code in the `krishiv::catalog` log,
+/// as for every other status), with no false reason.
+#[test]
+fn invalid_argument_is_the_delta_api_refusal_only_for_a_managed_table() {
+    let server = serve(|r| match path(r) {
+        "/api/2.1/unity-catalog/temporary-table-credentials" => Reply::Json(
+            400,
+            r#"{"error_code": "INVALID_ARGUMENT", "message": "user-secret-detail"}"#.into(),
+        ),
+        _ => Reply::Json(404, "{}".into()),
+    });
+    let client = super::UnityClient::new("uc", config_for(&server)).unwrap();
+    let caller = super::RestCaller::server();
+    let read = super::UcOperation::Read;
+    let managed = client
+        .temporary_table_credentials_as(&caller, "id-1", read, true, "`uc`.`s`.`t`")
+        .unwrap_err();
+    assert_eq!(
+        class(&managed),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{managed}"
+    );
+    assert!(managed.to_string().contains("Delta REST API"), "{managed}");
+    let external = client
+        .temporary_table_credentials_as(&caller, "id-1", read, false, "`uc`.`s`.`t`")
+        .unwrap_err();
+    assert_eq!(
+        class(&external),
+        ErrorClass::KrishivCatalogFailure,
+        "{external}"
+    );
+    let text = external.to_string();
+    assert!(!text.contains("Delta REST API"), "{text}");
+    assert!(!text.contains("user-secret-detail"), "{text}");
 }
