@@ -430,6 +430,29 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
 
+## Parquet `VARIANT` annotation settings
+
+Krishiv follows Spark 4.1 and later for the Parquet `VARIANT(1)` annotation: writes annotate every variant group
+(`spark.sql.parquet.variant.annotateLogicalType.enabled`, off under the 4.0 profile, whose readers cannot open an
+annotated file), and a read that asks for anything but a `variant` over an annotated group fails with
+`FAILED_READ_FILE.NO_HINT` unless `spark.sql.parquet.ignoreVariantAnnotation` is set. Where Krishiv differs:
+
+- Spark 4.0 accepts any text for either key at `SET` (they are not its settings); Krishiv refuses a value that is not
+  a boolean under every profile.
+- With `ignoreVariantAnnotation` on, a struct read of a **shredded** variant column gives the variant's bytes rebuilt
+  from `value` and `typed_value`; Spark returns the stored `value` column as it is (null where `typed_value` holds the
+  value).
+- A `string` read of a variant group with no annotation, or of an annotated one with `ignoreVariantAnnotation` on,
+  fails in Spark with an internal `ClassCastException` or `NullPointerException`; Krishiv fails with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
+- An `array` or `map` read of a variant group (no annotation, or annotated with `ignoreVariantAnnotation` on) fails in
+  Spark with an internal `ClassCastException`, `NullPointerException` or `AssertionError`; Krishiv fails with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`. An `array` of structs over an annotated group with the key off
+  fails in Spark with an internal `AssertionError`; Krishiv fails with `_LEGACY_ERROR_TEMP_3071`, as Spark does for an
+  `array` of binary or a `map` there.
+- In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
+  of the printed group; Spark prints it as its Parquet form.
+
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 
 Spark's `schema_of_variant` merges two objects of the same size whose sorted field names match under the session's
@@ -597,6 +620,13 @@ A SQL function, scalar or table, evaluates in the `spark.sql.ansi.enabled` mode 
 - A table function's body is pinned in its projections and filters only. Joins, grouping and aggregate arguments, and sort keys inside the body follow the caller's mode (`SELECT max(1 / x)` as a body raises or not by the caller's setting).
 - An aggregate or window call in a scalar function argument reads its operator's mode.
 - Only `spark.sql.ansi.enabled` is captured; Spark captures every SQL configuration.
+
+## `EXPLAIN` of a cached relation
+
+Krishiv names a cached scan and shows the cached plan under `InMemoryRelation` as Spark does, with two
+differences in the details. The formatted form's `Arguments:` of `InMemoryRelation` does not end with the
+cached plan's output ordering (`[a#1 ASC NULLS FIRST]`), and a second read of one cache repeats the
+relation's column ids of the first, where Spark shows fresh ones.
 
 ## The relation cache is per session
 
