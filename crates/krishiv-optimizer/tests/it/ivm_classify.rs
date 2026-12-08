@@ -37,6 +37,10 @@ const CORPUS: &[(&str, &str)] = &[
     ("SELECT a, c FROM t ORDER BY a", INCREMENTAL),
     ("SELECT a FROM t UNION ALL SELECT a FROM u", INCREMENTAL),
     ("SELECT a, explode(array(c, c)) FROM t", INCREMENTAL),
+    // Constant relations: their rows at epoch 0, no change after.
+    ("SELECT 1 AS one", INCREMENTAL),
+    ("SELECT a FROM t UNION ALL VALUES (1)", INCREMENTAL),
+    ("SELECT id FROM range(3)", INCREMENTAL),
     (
         "SELECT a, b, sum(c) FROM t GROUP BY ROLLUP (a, b)",
         INCREMENTAL,
@@ -155,6 +159,12 @@ const CORPUS: &[(&str, &str)] = &[
     (
         "SELECT a FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE u.a = t.a)",
         "full: non_incremental_operator(anti_join)",
+    ),
+    // A subquery inside a larger predicate: the analyzer's existence join (a semi join that
+    // outputs a flag).
+    (
+        "SELECT a FROM t WHERE NOT (a IN (SELECT a FROM u) AND c > 0)",
+        "full: non_incremental_operator(semi_join)",
     ),
     (
         "SELECT a FROM t WHERE c > (SELECT count(*) FROM u WHERE u.a = t.a)",

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::ivm::reason::RecomputeCause;
-use crate::ivm::{IvmOp, IvmPlan};
+use crate::ivm::{IvmOp, IvmPlan, SERVE_INDEX_ID};
 use crate::{Builtin, Expr, JoinCondition, JoinKind, LogicalPlan, TableVersion};
 
 fn col(name: &str) -> Expr {
@@ -80,32 +80,85 @@ fn join_aggregate() -> IvmPlan {
 }
 
 #[test]
-fn walk_is_pre_order_and_ids_are_positions() {
+fn walk_is_pre_order_and_ids_are_positions_from_one() {
     let plan = join_aggregate();
     let names: Vec<_> = plan
         .operator_ids()
+        .expect("ids")
         .into_iter()
         .map(|(id, node)| format!("{id}:{}", node.op().name()))
         .collect();
     assert_eq!(
         names,
         [
-            "0:IncAggregate",
-            "1:Linear",
-            "2:DeltaJoin",
-            "3:Arrange",
-            "4:DeltaScan",
-            "5:Arrange",
-            "6:DeltaScan"
+            "1:IncAggregate",
+            "2:Linear",
+            "3:DeltaJoin",
+            "4:Arrange",
+            "5:DeltaScan",
+            "6:Arrange",
+            "7:DeltaScan"
         ]
     );
-    let stateful: Vec<_> = plan
-        .operator_ids()
+    assert_eq!(stateful_ids(&plan), [1, 4, 6]);
+}
+
+fn stateful_ids(plan: &IvmPlan) -> Vec<u32> {
+    plan.operator_ids()
+        .expect("ids")
         .into_iter()
         .filter(|(_, n)| n.op().is_stateful())
         .map(|(id, _)| id)
-        .collect();
-    assert_eq!(stateful, [0, 3, 5]);
+        .collect()
+}
+
+/// Design §2.1: the serving index takes the reserved id, so adding it (M5) renumbers no operator of ΔQ.
+#[test]
+fn a_serve_index_root_renumbers_nothing() {
+    let plan = join_aggregate();
+    let of = Arc::clone(plan.of());
+    let served =
+        IvmPlan::try_new(IvmOp::ServeIndex { pk: vec![0] }, of, vec![plan.clone()]).expect("serve");
+    let mut with = stateful_ids(&served);
+    assert_eq!(with.remove(0), SERVE_INDEX_ID);
+    assert_eq!(with, stateful_ids(&plan));
+}
+
+/// A constant relation is a leaf of ΔQ: `SELECT a FROM t UNION ALL VALUES (1)`.
+#[test]
+fn constant_relations_are_leaves() {
+    for of in [
+        LogicalPlan::new(crate::PlanNode::OneRowRelation),
+        LogicalPlan::new(crate::PlanNode::Range {
+            start: 0,
+            end: 3,
+            step: 1,
+            num_slices: None,
+            output: crate::BoundColumn {
+                id: crate::AttrId(1),
+                name: "id".to_owned(),
+                data_type: krishiv_types::DataType::Long,
+                nullable: false,
+            },
+        }),
+    ] {
+        let of = Arc::new(of);
+        let constant =
+            IvmPlan::try_new(IvmOp::Constant, Arc::clone(&of), Vec::new()).expect("constant");
+        assert!(!constant.op().is_stateful());
+        let union = Arc::new(LogicalPlan::new(crate::PlanNode::Union {
+            inputs: vec![scan("t"), of],
+            by_name: false,
+            allow_missing_columns: false,
+        }));
+        let plan = IvmPlan::try_new(
+            IvmOp::Linear,
+            union,
+            vec![delta_scan("t", Some(1), 2), constant],
+        )
+        .expect("union");
+        assert!(plan.to_string().contains("+- Constant #3: "), "{plan}");
+    }
 }
 
 #[test]
@@ -202,7 +255,46 @@ fn shapes_the_operators_do_not_take_are_internal_errors() {
             Arc::clone(&agg),
             Vec::new(),
         ),
-        (IvmOp::ServeIndex { pk: vec![0] }, agg, Vec::new()),
+        (
+            IvmOp::ServeIndex { pk: vec![0] },
+            Arc::clone(&agg),
+            Vec::new(),
+        ),
+        // Linear over a node design §2 does not call linear.
+        (
+            IvmOp::Linear,
+            Arc::clone(&agg),
+            vec![delta_scan("t", None, 1)],
+        ),
+        // DeltaJoin over an outer join.
+        (
+            IvmOp::DeltaJoin,
+            Arc::new(table("r").join(table("s"), JoinKind::LeftOuter, JoinCondition::None)),
+            vec![
+                arrange(delta_scan("r", None, 1), "k"),
+                arrange(delta_scan("s", None, 1), "k"),
+            ],
+        ),
+        // Constant over a scan, and with an input.
+        (IvmOp::Constant, scan("t"), Vec::new()),
+        (
+            IvmOp::Constant,
+            Arc::new(LogicalPlan::new(crate::PlanNode::OneRowRelation)),
+            vec![delta_scan("t", None, 1)],
+        ),
+        // ServeIndex below another node.
+        (
+            IvmOp::IncDistinct,
+            Arc::clone(&agg),
+            vec![
+                IvmPlan::try_new(
+                    IvmOp::ServeIndex { pk: vec![0] },
+                    Arc::clone(&agg),
+                    vec![delta_scan("t", None, 1)],
+                )
+                .expect("serve"),
+            ],
+        ),
     ];
     for (op, of, inputs) in cases {
         let name = op.name();

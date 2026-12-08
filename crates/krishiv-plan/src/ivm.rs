@@ -7,4 +7,4 @@
 mod node;
 pub mod reason;
 
-pub use node::{IvmOp, IvmPlan};
+pub use node::{IvmOp, IvmPlan, SERVE_INDEX_ID};

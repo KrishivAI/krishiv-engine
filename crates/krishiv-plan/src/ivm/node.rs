@@ -7,8 +7,11 @@
 //! batch planner, the analyzer and the optimizer passes never see it; `incrementalize` (krishiv-optimizer) builds it
 //! and the krishiv-stream operators run it.
 //!
-//! Operator ids are pre-order positions ([`IvmPlan::operator_ids`]); a plan is rebuilt only from a changed definition,
-//! which refreshes fully into a new checkpoint root, so the ids never have to survive a change of shape.
+//! Operator ids ([`IvmPlan::operator_ids`]) are pre-order positions from 1; id 0 is reserved for the
+//! [`IvmOp::ServeIndex`] slot whether the plan has one or not (design §2.1), so adding the serving index (M5) renumbers
+//! nothing. A new build rebuilds the plan from an unchanged definition, so a change of shape between builds can still
+//! renumber operators: the restore check refuses a renumbered plan (S0 §4) and the refresh recomputes fully with
+//! `missing_operator_state` (ADR 0018 update item 5(c)).
 
 use std::fmt::{self, Display, Formatter};
 use std::sync::Arc;
@@ -17,7 +20,10 @@ use krishiv_common::error::{InternalError, KrishivError};
 
 use crate::display::NodeLine;
 use crate::ivm::reason::RecomputeCause;
-use crate::{Expr, LogicalPlan, PlanNode, TableVersion};
+use crate::{Expr, JoinKind, LogicalPlan, PlanNode, TableVersion};
+
+/// The operator id of the [`IvmOp::ServeIndex`] slot, reserved in every plan; the other operators number from 1.
+pub const SERVE_INDEX_ID: u32 = 0;
 
 /// What one node of ΔQ does with its inputs' change batches (design §2, the operator rule table).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +37,9 @@ pub enum IvmOp {
         /// The version this refresh reads up to (inclusive).
         to: Option<TableVersion>,
     },
+    /// A constant relation (`VALUES`, `range`, a `SELECT` without `FROM`): its rows at epoch 0, an empty Δ at every
+    /// later epoch.
+    Constant,
     /// A stateless operator applied to its inputs' Δ unchanged: deterministic filter and project, `UNION ALL`,
     /// generate/explode, Expand, aliases. `of` is the analysed node; its children are replaced by the inputs, in order.
     Linear,
@@ -62,6 +71,7 @@ impl IvmOp {
     pub fn name(&self) -> &'static str {
         match self {
             Self::DeltaScan { .. } => "DeltaScan",
+            Self::Constant => "Constant",
             Self::Linear => "Linear",
             Self::Arrange { .. } => "Arrange",
             Self::DeltaJoin => "DeltaJoin",
@@ -99,9 +109,11 @@ impl IvmPlan {
     ///
     /// # Errors
     /// An internal error when the shape is not one the operator takes: a `DeltaScan` of anything but a scan or with
-    /// inputs, a `Linear` whose input count differs from `of`'s child count, a `DeltaJoin` with fewer than two inputs
-    /// or an input that is not an `Arrange`, an aggregate operator over a non-aggregate, or a unary operator with
-    /// other than one input.
+    /// inputs, a `Constant` of anything but a constant relation or with inputs, a `Linear` over a node design §2
+    /// does not call linear or whose input count differs from `of`'s child count, a `DeltaJoin` of anything but an
+    /// inner or cross join, with fewer than two inputs or an input that is not an `Arrange`, an aggregate operator
+    /// over a non-aggregate, a unary operator with other than one input, or a `ServeIndex` below another node (it is
+    /// only ever the root).
     pub fn try_new(
         op: IvmOp,
         of: Arc<LogicalPlan>,
@@ -117,7 +129,26 @@ impl IvmPlan {
                 )))
             }
         };
+        if inputs
+            .iter()
+            .any(|i| matches!(i.op, IvmOp::ServeIndex { .. }))
+        {
+            return Err(shape("ServeIndex is only the root"));
+        }
         match &op {
+            IvmOp::Constant => {
+                if !matches!(
+                    of.node,
+                    PlanNode::OneRowRelation
+                        | PlanNode::InlineTable { .. }
+                        | PlanNode::Range { .. }
+                ) || !inputs.is_empty()
+                {
+                    return Err(shape(
+                        "Constant maintains a constant relation and has no inputs",
+                    ));
+                }
+            }
             IvmOp::DeltaScan { .. } => {
                 if !matches!(of.node, PlanNode::Scan(_)) || !inputs.is_empty() {
                     return Err(shape(
@@ -126,6 +157,9 @@ impl IvmPlan {
                 }
             }
             IvmOp::Linear => {
+                if !is_linear(&of.node) {
+                    return Err(shape("Linear maintains a linear node (design §2)"));
+                }
                 let mut children = 0;
                 of.for_each_child(&mut |_| children += 1);
                 if children == 0 || children != inputs.len() {
@@ -136,9 +170,16 @@ impl IvmPlan {
                 }
             }
             IvmOp::DeltaJoin => {
-                if !matches!(of.node, PlanNode::Join { .. }) || inputs.len() < 2 {
+                if !matches!(
+                    of.node,
+                    PlanNode::Join {
+                        kind: JoinKind::Inner | JoinKind::Cross,
+                        ..
+                    }
+                ) || inputs.len() < 2
+                {
                     return Err(shape(
-                        "DeltaJoin maintains a join of two or more inputs".to_owned(),
+                        "DeltaJoin maintains an inner join of two or more inputs".to_owned(),
                     ));
                 }
                 if inputs
@@ -188,16 +229,62 @@ impl IvmPlan {
         }
     }
 
-    /// The operator id of every node: its pre-order position, in [`IvmPlan::walk`] order.
-    #[must_use]
-    pub fn operator_ids(&self) -> Vec<(u32, &Self)> {
+    /// The operator id of every node, in [`IvmPlan::walk`] order: [`SERVE_INDEX_ID`] for the `ServeIndex` slot, else
+    /// the node's pre-order position among the other nodes, from 1.
+    ///
+    /// # Errors
+    /// An internal error for a plan of more than `u32::MAX - 1` nodes.
+    pub fn operator_ids(&self) -> Result<Vec<(u32, &Self)>, KrishivError> {
         let mut out = Vec::new();
-        self.walk(&mut |node| {
-            let id = u32::try_from(out.len()).unwrap_or(u32::MAX);
-            out.push((id, node));
+        let mut ids = Ids::default();
+        let mut overflow = false;
+        self.walk(&mut |node| match ids.next(node) {
+            Some(id) => out.push((id, node)),
+            None => overflow = true,
         });
-        out
+        if overflow {
+            return Err(shape("more operators than ids"));
+        }
+        Ok(out)
     }
+}
+
+/// Hands out operator ids in pre-order: `SERVE_INDEX_ID` to the `ServeIndex` slot, the others from 1.
+#[derive(Default)]
+struct Ids {
+    last: u32,
+}
+
+impl Ids {
+    fn next(&mut self, node: &IvmPlan) -> Option<u32> {
+        if matches!(node.op, IvmOp::ServeIndex { .. }) {
+            return Some(SERVE_INDEX_ID);
+        }
+        self.last = self.last.checked_add(1)?;
+        Some(self.last)
+    }
+}
+
+/// The nodes design §2 maintains by applying them to their inputs' Δ unchanged (a sort without a limit is dropped:
+/// a table has no order).
+fn is_linear(node: &PlanNode) -> bool {
+    matches!(
+        node,
+        PlanNode::Filter { .. }
+            | PlanNode::Project { .. }
+            | PlanNode::Union { .. }
+            | PlanNode::Generate { .. }
+            | PlanNode::Expand { .. }
+            | PlanNode::ReplicateRows { .. }
+            | PlanNode::Sort { .. }
+            | PlanNode::SubqueryAlias { .. }
+            | PlanNode::Shift { .. }
+            | PlanNode::Hint { .. }
+            | PlanNode::JoinHint { .. }
+            | PlanNode::ColumnNames { .. }
+            | PlanNode::Repartition { .. }
+            | PlanNode::SecurityBarrier { .. }
+    )
 }
 
 fn shape(message: impl fmt::Display) -> KrishivError {
@@ -211,11 +298,11 @@ fn shape(message: impl fmt::Display) -> KrishivError {
 /// inputs below on the same rails as the batch plan printer.
 impl Display for IvmPlan {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let mut id = 0_u32;
+        let mut ids = Ids::default();
         let mut stack: Vec<(&Self, String, String)> = vec![(self, String::new(), String::new())];
         while let Some((node, first, rest)) = stack.pop() {
+            let id = ids.next(node).ok_or(fmt::Error)?;
             write!(f, "{first}{} #{id}", node.op.name())?;
-            id = id.saturating_add(1);
             match &node.op {
                 IvmOp::DeltaScan { from, to } => {
                     let v = |v: &Option<TableVersion>| {
@@ -232,7 +319,11 @@ impl Display for IvmPlan {
                 }
                 IvmOp::RecomputeGroups(cause) => write!(f, " ({})", cause.as_str())?,
                 IvmOp::ServeIndex { pk } => write!(f, " pk={pk:?}")?,
-                IvmOp::Linear | IvmOp::DeltaJoin | IvmOp::IncAggregate | IvmOp::IncDistinct => {}
+                IvmOp::Constant
+                | IvmOp::Linear
+                | IvmOp::DeltaJoin
+                | IvmOp::IncAggregate
+                | IvmOp::IncDistinct => {}
             }
             writeln!(f, ": {}", NodeLine(&node.of))?;
             let last = node.inputs.len().saturating_sub(1);

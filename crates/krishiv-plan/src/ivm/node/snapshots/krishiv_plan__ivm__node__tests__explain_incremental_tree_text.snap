@@ -2,10 +2,10 @@
 source: crates/krishiv-plan/src/ivm/node/tests.rs
 expression: join_aggregate().to_string()
 ---
-IncAggregate #0: Aggregate [k], [k]
-+- Linear #1: Filter (v > 1)
-   +- DeltaJoin #2: Join Inner, (k == k2)
-      :- Arrange #3 [k]: Scan r []
-      :  +- DeltaScan #4 (3, 5]: Scan r []
-      +- Arrange #5 [k2]: Scan s []
-         +- DeltaScan #6 (-, 7]: Scan s []
+IncAggregate #1: Aggregate [k], [k]
++- Linear #2: Filter (v > 1)
+   +- DeltaJoin #3: Join Inner, (k == k2)
+      :- Arrange #4 [k]: Scan r []
+      :  +- DeltaScan #5 (3, 5]: Scan r []
+      +- Arrange #6 [k2]: Scan s []
+         +- DeltaScan #7 (-, 7]: Scan s []

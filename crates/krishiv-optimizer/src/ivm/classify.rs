@@ -166,7 +166,8 @@ impl<'a> Walk<'a> {
     /// subqueries (whose plans go to `subqueries`). `in_filter`: the expression decides which
     /// rows pass (a filter or join condition), so a clock call is a temporal filter.
     fn expression(&mut self, e: &'a Expr, in_filter: bool, subqueries: &mut Vec<&'a LogicalPlan>) {
-        // (expression, directly under NOT)
+        // (expression, under an odd number of NOTs through AND/OR only: De Morgan keeps an
+        // operand's polarity, so `NOT (x IN (q) AND y)` holds `NOT x IN (q)`)
         let mut stack: Vec<(&'a Expr, bool)> = vec![(e, false)];
         while let Some((x, negated)) = stack.pop() {
             match &x.node {
@@ -206,10 +207,16 @@ impl<'a> Walk<'a> {
                 ExprNode::Function(_) => self.found(RefreshReason::NonDeterministicExpression),
                 _ => {}
             }
-            let not = matches!(&x.node, ExprNode::Resolved(ResolvedExpr::Function(f))
-                if f.id == FunctionId::Builtin(Builtin::Not));
+            let polarity = match &x.node {
+                ExprNode::Resolved(ResolvedExpr::Function(f)) => match f.id {
+                    FunctionId::Builtin(Builtin::Not) => !negated,
+                    FunctionId::Builtin(Builtin::And | Builtin::Or) => negated,
+                    _ => false,
+                },
+                _ => false,
+            };
             if !matches!(x.node, ExprNode::Subquery { .. }) {
-                x.for_each_child(&mut |c| stack.push((c, not)));
+                x.for_each_child(&mut |c| stack.push((c, polarity)));
             }
         }
     }
@@ -406,11 +413,12 @@ enum Rule {
 /// Design §2's aggregate rows. Anything not named (MIN, MAX, percentiles, sketches, UDAFs, ...)
 /// has no retractable accumulator.
 fn aggregate_rule(f: &ResolvedFunction) -> Rule {
+    // An argument of unknown type counts as a float: recomputing is always exact.
     let float_arg = || {
         f.args
             .first()
             .and_then(|a| expr::data_type(a))
-            .is_some_and(|t| matches!(t, DataType::Float | DataType::Double))
+            .is_none_or(|t| matches!(t, DataType::Float | DataType::Double))
     };
     match f.id {
         FunctionId::Registry { .. } | FunctionId::Builtin(_) => {
@@ -439,5 +447,63 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
             }
         }
         _ => Rule::NonLinear,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use krishiv_plan::ivm::reason::{NonIncrementalOp, RefreshReason};
+    use krishiv_plan::{Builtin, Expr, Literal, LogicalPlan, Plan, PlanNode, SubqueryKind};
+    use krishiv_types::DataType;
+
+    use super::{Classification, classify};
+    use crate::expr::{call, lit};
+
+    fn exists() -> Arc<Expr> {
+        Arc::new(Expr::subquery(
+            SubqueryKind::Exists,
+            LogicalPlan::new(PlanNode::OneRowRelation),
+        ))
+    }
+
+    fn not(e: Arc<Expr>) -> Arc<Expr> {
+        call(Builtin::Not, vec![e], DataType::Boolean)
+    }
+
+    fn both(op: Builtin, e: Arc<Expr>) -> Arc<Expr> {
+        call(op, vec![e, lit(Literal::Boolean(true))], DataType::Boolean)
+    }
+
+    fn reason(predicate: Arc<Expr>) -> Classification {
+        let filter = LogicalPlan::new(PlanNode::Filter {
+            input: Arc::new(LogicalPlan::new(PlanNode::OneRowRelation)),
+            predicate,
+        });
+        classify(&Plan::try_new(filter).expect("plan"))
+    }
+
+    /// A subquery the analyzer left in a predicate (review b71015fac N5): `NOT` flips its join
+    /// through `AND`/`OR` (De Morgan) and through nothing else.
+    #[test]
+    fn negation_reaches_a_subquery_through_and_or() {
+        let full = |op| Classification::Full(RefreshReason::NonIncrementalOperator(op));
+        let (semi, anti) = (NonIncrementalOp::SemiJoin, NonIncrementalOp::AntiJoin);
+        let cases = [
+            (exists(), full(semi.clone())),
+            (not(exists()), full(anti.clone())),
+            (not(both(Builtin::And, exists())), full(anti.clone())),
+            (not(both(Builtin::Or, not(exists()))), full(semi.clone())),
+            (both(Builtin::And, not(exists())), full(anti)),
+            (not(not(exists())), full(semi.clone())),
+            (
+                not(call(Builtin::IsNull, vec![exists()], DataType::Boolean)),
+                full(semi),
+            ),
+        ];
+        for (i, (predicate, want)) in cases.into_iter().enumerate() {
+            assert_eq!(reason(predicate), want, "case {i}");
+        }
     }
 }
