@@ -43,7 +43,8 @@ const BUF_BYTES: usize = 64 << 10;
 ///
 /// # Accounting
 /// The IPC bytes stream through a checksum into a 64 KiB buffer and the
-/// file; no frame is ever held in memory. Each write charges the spill cap as
+/// file; an uncompressed frame streams, while a compressed one has its body
+/// built in one buffer first (within the scratch below). Each write charges the spill cap as
 /// the bytes go out; the charge is returned when the finished [`SpillFile`]
 /// is dropped, or at once when the writer fails or is dropped unfinished.
 /// Arrow encodes one batch at a time, so a write needs scratch memory of up

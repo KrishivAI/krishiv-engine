@@ -79,6 +79,7 @@ fn reserve_kept(bytes: usize) -> bool {
 fn release_kept(bytes: usize) {
     // The closure always returns `Some`, so the update cannot fail.
     let _ = KEPT_CONTEXT_BYTES.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+        debug_assert!(held >= bytes, "released {bytes} kept bytes, {held} held");
         Some(held.saturating_sub(bytes))
     });
 }
@@ -198,7 +199,8 @@ pub(crate) struct ManagerInner {
     /// open (a grace join `scatter` or aggregate disk `split` opens 8 to 64
     /// per task). At most `keep` of them, each at most [`KEEP_CONTEXT_MAX`]
     /// and those of every manager of the process together at most
-    /// [`KEEP_CONTEXTS_TOTAL`] (with LZ4 about 0.56 MiB a core): outside the
+    /// [`KEEP_CONTEXTS_TOTAL`] (with LZ4 about 0.56 MiB each, so past 28
+    /// cores the total, not the core count, bounds the idle set): outside the
     /// memory pools like a thread's stack, as is a context in use (one per
     /// write running).
     contexts: Mutex<Vec<(IpcWriteContext, ContextUse)>>,

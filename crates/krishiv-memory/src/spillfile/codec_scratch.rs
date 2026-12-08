@@ -33,9 +33,12 @@ const SLACK: usize = 64 << 10;
 /// The largest buffer of each size class, as a power of two.
 const CLASS_LOG: [u32; 4] = [16, 20, 22, 24];
 
-/// `CCtx::sizeof` at levels up to 0 (zstd's fast levels, down to -131072),
+/// `CCtx::sizeof` at levels below 0 (zstd's fast levels, down to -131072),
 /// for a largest buffer of at most 64 KiB, 1 MiB, 4 MiB and 16 MiB.
 const ZSTD_FAST: [usize; 4] = [287_776, 549_920, 549_920, 549_920];
+
+/// The level zstd compresses at when asked for level 0.
+const ZSTD_CLEVEL_DEFAULT: usize = 3;
 
 /// `CCtx::sizeof` at levels 1 to 22 (zstd caps a higher level at 22), by
 /// size class as [`ZSTD_FAST`].
@@ -83,7 +86,9 @@ impl SpillCodec {
 /// The zstd context's size at `level` after a buffer of `largest` bytes.
 fn zstd_context(level: i64, largest: usize) -> usize {
     let row = match usize::try_from(level) {
-        Ok(0) | Err(_) => &ZSTD_FAST,
+        Err(_) => &ZSTD_FAST,
+        // zstd reads level 0 as its default, `ZSTD_CLEVEL_DEFAULT` (3).
+        Ok(0) => &ZSTD_LEVELS[ZSTD_CLEVEL_DEFAULT - 1],
         Ok(l) => &ZSTD_LEVELS[l.min(ZSTD_LEVELS.len()) - 1],
     };
     let class = CLASS_LOG
@@ -117,7 +122,8 @@ mod tests {
         assert_eq!(zstd(1, 1000), 304_160);
         assert_eq!(zstd(1, 1 << 30), 582_688);
         assert_eq!(zstd(-131_072, 1 << 20), 549_920);
-        assert_eq!(zstd(0, 1 << 16), 287_776);
+        assert_eq!(zstd(0, 1 << 16), 664_608, "level 0 is zstd's default, 3");
+        assert_eq!(zstd(0, 1 << 20), zstd(3, 1 << 20));
         assert_eq!(zstd(3, (1 << 20) + 1), 1_303_584);
         assert_eq!(zstd(40, 1 << 24), 269_746_334, "a level past 22 is 22");
         // Past 16 MiB a level with a larger window scales; a saturated one stays.
@@ -159,7 +165,7 @@ mod tests {
         // Every level at the two small classes; the large classes at the
         // fast levels and the defaults (the high levels take seconds there;
         // their figures are from the same measurement).
-        for level in [-131_072, -5, -1].into_iter().chain(1..=22) {
+        for level in [-131_072, -5, -1].into_iter().chain(0..=22) {
             for n in [1 << 16, 1 << 20] {
                 let got = measured(level, n, &data);
                 assert!(
