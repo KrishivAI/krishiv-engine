@@ -458,9 +458,6 @@ NO_ANSI_CONF = {"spark.sql.ansi.enabled": "false"}
 # Analyzer fixes (U-an3): a name two select items output, SELECT without FROM,
 # bare current_date, the void type, coalesce's common type, extract's errors
 # and div.
-# spark.sql.ansi.enabled off (the legacy type coercion).
-LEGACY = {"spark.sql.ansi.enabled": "false"}
-
 ANALYZER_FIXES = [
     (sql, conf)
     for sql, conf in [
@@ -535,17 +532,17 @@ ANALYZER_FIXES = [
         ("SELECT nullifzero(map('a', 1))", {}),
         ("SELECT nullifzero(array(1))", {}),
         # BooleanEqualityTypeCoercion (ANSI off): casts, and folds of a numeric literal 1 or 0.
-        ("SELECT true = a, c <=> false, a <> true, (a > 0) = 1, 0 <=> (c < 2) FROM t", LEGACY),
-        ("SELECT true = 1, false = 0, true = 2, 1 = false, true <=> 1, 0 <=> false, true = -1", LEGACY),
-        ("SELECT true = 1.0D, true = 1.0F, false = -0.0D, true = 1.00BD, false = 0.00, true <> 1", LEGACY),
-        ("SELECT true = 1Y, true = 1S, true = 1L, CAST(1 AS INT) = true", LEGACY),
-        ("SELECT true > 1", LEGACY),
+        ("SELECT true = a, c <=> false, a <> true, (a > 0) = 1, 0 <=> (c < 2) FROM t", NO_ANSI_CONF),
+        ("SELECT true = 1, false = 0, true = 2, 1 = false, true <=> 1, 0 <=> false, true = -1", NO_ANSI_CONF),
+        ("SELECT true = 1.0D, true = 1.0F, false = -0.0D, true = 1.00BD, false = 0.00, true <> 1", NO_ANSI_CONF),
+        ("SELECT true = 1Y, true = 1S, true = 1L, CAST(1 AS INT) = true", NO_ANSI_CONF),
+        ("SELECT true > 1", NO_ANSI_CONF),
         ("SELECT true = 1", {}),
         # The orderable check reads the coerced type: NULL meets the map.
         ("SELECT NULL = map('a', 1)", {}),
         ("SELECT map('a', 1) <=> NULL", {}),
         ("SELECT NULL IN (map('a', 1))", {}),
-        ("SELECT NULL < map('a', 1)", LEGACY),
+        ("SELECT NULL < map('a', 1)", NO_ANSI_CONF),
     ]
 ]
 
