@@ -590,10 +590,14 @@ fn file_reads_follow_the_time_parser_policy() {
                 if policy == "EXCEPTION" && !options.is_empty() {
                     continue;
                 }
-                assert_eq!(
-                    read_text(&s, path, format, ty, options),
-                    want,
-                    "{policy} {format} {ty} {options}"
+                let got = read_text(&s, path, format, ty, options);
+                // A bare time reads as today in the session zone, taken by the reader itself:
+                // a Los Angeles midnight between `today` and the read gives the next date.
+                let now = run(&s, "SELECT cast(current_date() as string)");
+                let want_now = want.replace(&format!("{today} 10:"), &format!("{now} 10:"));
+                assert!(
+                    got == want || got == want_now,
+                    "{policy} {format} {ty} {options}: {got:?} is neither {want:?} nor {want_now:?}"
                 );
             }
         }

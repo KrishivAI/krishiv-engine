@@ -44,6 +44,21 @@ fn generator_call(item: &Expr, builtin_qualifiers: bool) -> Option<Call> {
         return None;
     }
     let (kind, outer) = GeneratorKind::of_name(&call.name.to_ascii_lowercase())?;
+    // A name other than the generator's one parameter is the analyzer's
+    // UNRECOGNIZED_PARAMETER_NAME, so such a call is not lifted here.
+    let param = if matches!(kind, GeneratorKind::Inline) {
+        "input"
+    } else {
+        "collection"
+    };
+    if call
+        .arg_names
+        .iter()
+        .flatten()
+        .any(|n| !n.eq_ignore_ascii_case(param))
+    {
+        return None;
+    }
     let [arg] = &call.args[..] else {
         return None;
     };

@@ -1045,12 +1045,7 @@ impl Lowerer {
         let ExprKind::Function(f) = &e.kind else {
             return None;
         };
-        // `builtin.explode(..)` / `system.builtin.explode(..)` from Spark 4.2 on.
-        let name = match &f.name.parts[..] {
-            [name] => name,
-            [.., name] if f.builtin => name,
-            _ => return None,
-        };
+        let name = Self::builtin_call_name(f)?;
         let lower = name.value.to_ascii_lowercase();
         // `stack` is `inline` over an array of structs ([`Self::generator_arg`]).
         let (kind, outer) = match lower.as_str() {
@@ -1066,12 +1061,22 @@ impl Lowerer {
         ))
     }
 
+    /// The name of a call that may be a built-in: unqualified, or qualified `builtin.` /
+    /// `system.builtin.` from Spark 4.2 on (`f.builtin`).
+    fn builtin_call_name(f: &crate::ast::Function) -> Option<&Ident> {
+        match &f.name.parts[..] {
+            [name] => Some(name),
+            [.., name] if f.builtin => Some(name),
+            _ => None,
+        }
+    }
+
     /// Whether `e` calls a built-in aggregate function outside a window
     /// (so a select list holding it aggregates even without `GROUP BY`).
     fn has_aggregate_call(e: &Expr) -> bool {
         if let ExprKind::Function(f) = &e.kind
             && f.over.is_none()
-            && let [name] = &f.name.parts[..]
+            && let Some(name) = Self::builtin_call_name(f)
             && krishiv_plan::analyzer::BuiltinFunctions::is_aggregate(&name.value)
         {
             return true;

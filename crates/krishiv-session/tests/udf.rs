@@ -2145,8 +2145,26 @@ fn a_builtin_qualified_call_does_not_reach_a_temporary_sql_function() {
     );
 }
 
-/// What one statement gives on `profile`: its rows as text, or the error class with its
-/// parameters.
+/// The cells of `batches`: a row's values joined by `,`, rows by `|` (NULL as `null`).
+fn cells(batches: &[RecordBatch]) -> String {
+    let opts = arrow_cast::display::FormatOptions::new().with_null("null");
+    let mut rows = Vec::new();
+    for b in batches {
+        let fmts: Vec<_> = b
+            .columns()
+            .iter()
+            .map(|c| arrow_cast::display::ArrayFormatter::try_new(c.as_ref(), &opts).unwrap())
+            .collect();
+        for r in 0..b.num_rows() {
+            let row: Vec<String> = fmts.iter().map(|f| f.value(r).to_string()).collect();
+            rows.push(row.join(","));
+        }
+    }
+    rows.join("|")
+}
+
+/// What one statement gives on `profile`: its rows and their cells as text, or the error
+/// class with its parameters.
 fn outcome_on(profile: krishiv_plan::analyzer::SparkProfile, sql: &str) -> String {
     let s = Session::builder().profile(profile).build().unwrap();
     block_on(async {
@@ -2159,8 +2177,9 @@ fn outcome_on(profile: krishiv_plan::analyzer::SparkProfile, sql: &str) -> Strin
         match s.sql(sql).await {
             Ok(df) => match df.collect().await {
                 Ok(b) => format!(
-                    "rows {}",
-                    b.iter().map(RecordBatch::num_rows).sum::<usize>()
+                    "rows {}: {}",
+                    b.iter().map(RecordBatch::num_rows).sum::<usize>(),
+                    cells(&b)
                 ),
                 Err(e) => format!("{} {:?}", e.error_class().name(), e.message_parameters()),
             },
@@ -2232,10 +2251,16 @@ fn builtin_qualifiers_are_spark_4_2_forms() {
         "SELECT builtin.count(*) FROM t",
         "SELECT builtin.sum(n) FROM t",
         "SELECT builtin.row_number() OVER (ORDER BY n) FROM t",
-        "SELECT builtin.current_date() IS NOT NULL",
     ] {
-        assert_eq!(outcome_on(SparkProfile::V4_2, sql), "rows 1", "{sql}");
+        assert_eq!(outcome_on(SparkProfile::V4_2, sql), "rows 1: 1", "{sql}");
     }
+    assert_eq!(
+        outcome_on(
+            SparkProfile::V4_2,
+            "SELECT builtin.current_date() IS NOT NULL"
+        ),
+        "rows 1: true"
+    );
     assert_eq!(
         outcome_on(SparkProfile::V4_2, "SELECT builtin.nosuch(1)"),
         unresolved("`builtin`.`nosuch`")
@@ -2280,36 +2305,39 @@ fn builtin_qualified_generators_keep_spark_column_names() {
 fn builtin_qualified_generators_and_table_functions() {
     use krishiv_plan::analyzer::SparkProfile;
     let on_4_2 = [
-        ("SELECT builtin.explode(array(1, 2))", "rows 2"),
-        ("SELECT system.builtin.explode(array(1, 2))", "rows 2"),
-        ("SELECT builtin.posexplode(array(1, 2))", "rows 2"),
-        ("SELECT builtin.stack(2, 1, 2)", "rows 2"),
-        ("SELECT builtin.json_tuple('{\"a\":1}', 'a')", "rows 1"),
-        ("SELECT builtin.explode(array(1, 2)) AS x", "rows 2"),
-        ("SELECT builtin.inline(array(struct(1, 2)))", "rows 1"),
-        ("SELECT builtin.explode_outer(array())", "rows 1"),
+        ("SELECT builtin.explode(array(1, 2))", "rows 2: 1|2"),
+        ("SELECT system.builtin.explode(array(1, 2))", "rows 2: 1|2"),
+        ("SELECT builtin.posexplode(array(1, 2))", "rows 2: 0,1|1,2"),
+        ("SELECT builtin.stack(2, 1, 2)", "rows 2: 1|2"),
+        ("SELECT builtin.json_tuple('{\"a\":1}', 'a')", "rows 1: 1"),
+        ("SELECT builtin.explode(array(1, 2)) AS x", "rows 2: 1|2"),
+        ("SELECT builtin.inline(array(struct(1, 2)))", "rows 1: 1,2"),
+        ("SELECT builtin.explode_outer(array())", "rows 1: null"),
         (
             "SELECT n, builtin.explode(array(n, n)) FROM t GROUP BY n",
-            "rows 2",
+            "rows 2: 1,1|1,1",
         ),
-        ("SELECT * FROM builtin.range(2)", "rows 2"),
-        ("SELECT * FROM system.builtin.range(2)", "rows 2"),
-        ("SELECT * FROM BUILTIN.RANGE(1)", "rows 1"),
-        ("SELECT * FROM builtin.range(2) AS r(id2)", "rows 2"),
-        ("SELECT * FROM builtin.explode(array(1, 2))", "rows 2"),
-        ("SELECT * FROM builtin.explode(array(1, 2)) AS x", "rows 2"),
+        ("SELECT * FROM builtin.range(2)", "rows 2: 0|1"),
+        ("SELECT * FROM system.builtin.range(2)", "rows 2: 0|1"),
+        ("SELECT * FROM BUILTIN.RANGE(1)", "rows 1: 0"),
+        ("SELECT * FROM builtin.range(2) AS r(id2)", "rows 2: 0|1"),
+        ("SELECT * FROM builtin.explode(array(1, 2))", "rows 2: 1|2"),
+        (
+            "SELECT * FROM builtin.explode(array(1, 2)) AS x",
+            "rows 2: 1|2",
+        ),
         (
             "SELECT * FROM builtin.inline(array(struct(1, 2)))",
-            "rows 1",
+            "rows 1: 1,2",
         ),
         (
             "SELECT * FROM builtin.json_tuple('{\"a\":1}', 'a')",
-            "rows 1",
+            "rows 1: 1",
         ),
-        ("SELECT * FROM builtin.stack(2, 1, 2)", "rows 2"),
+        ("SELECT * FROM builtin.stack(2, 1, 2)", "rows 2: 1|2"),
         (
             "SELECT * FROM t, LATERAL builtin.explode(array(n, n))",
-            "rows 2",
+            "rows 2: 1,1|1,1",
         ),
         (
             "SELECT * FROM builtin.nosuch(1)",
@@ -2335,6 +2363,18 @@ fn builtin_qualified_generators_and_table_functions() {
     for (sql, want) in on_4_2 {
         assert_eq!(outcome_on(SparkProfile::V4_2, sql), want, "{sql}");
     }
+    // A `builtin.` aggregate beside a `builtin.` generator aggregates as the unqualified
+    // spelling does (the same built-ins from 4.2 on; #1198 review thread).
+    assert_eq!(
+        outcome_on(
+            SparkProfile::V4_2,
+            "SELECT builtin.sum(n), builtin.explode(array(1, 2)) AS x FROM t"
+        ),
+        outcome_on(
+            SparkProfile::V4_2,
+            "SELECT sum(n), explode(array(1, 2)) AS x FROM t"
+        ),
+    );
     let qualified_tvfs = [
         ("SELECT * FROM builtin.range(2)", "`builtin`.`range`"),
         (
@@ -2409,7 +2449,7 @@ fn dataframe_builtin_qualified_generators_by_profile() {
                             .map(|f| f.name().clone())
                             .collect();
                         let rows: usize = b.iter().map(RecordBatch::num_rows).sum();
-                        format!("rows {rows} {names:?}")
+                        format!("rows {rows} {names:?}: {}", cells(&b))
                     }
                     Err(e) => e.error_class().name().to_owned(),
                 }
@@ -2417,6 +2457,8 @@ fn dataframe_builtin_qualified_generators_by_profile() {
             [
                 shape(df.select_expr(["builtin.explode(array(1, 2)) AS x"])).await,
                 shape(df.select_expr(["system.builtin.posexplode(array(1, 2))"])).await,
+                shape(df.select_expr(["builtin.explode(wrong => array(1, 2))"])).await,
+                shape(df.select_expr(["builtin.explode(collection => array(1, 2))"])).await,
                 shape(
                     krishiv_session::functions::expr("builtin.explode(array(1, 2))")
                         .map(|c| df.with_column("x", c)),
@@ -2428,9 +2470,11 @@ fn dataframe_builtin_qualified_generators_by_profile() {
     assert_eq!(
         run(SparkProfile::V4_2),
         [
-            "rows 2 [\"x\"]",
-            "rows 2 [\"pos\", \"col\"]",
-            "rows 2 [\"n\", \"x\"]"
+            "rows 2 [\"x\"]: 1|2",
+            "rows 2 [\"pos\", \"col\"]: 0,1|1,2",
+            "UNRECOGNIZED_PARAMETER_NAME",
+            "rows 2 [\"col\"]: 1|2",
+            "rows 2 [\"n\", \"x\"]: 1,1|1,2"
         ]
     );
     assert_eq!(
@@ -2438,6 +2482,8 @@ fn dataframe_builtin_qualified_generators_by_profile() {
         [
             "UNRESOLVED_ROUTINE",
             "REQUIRES_SINGLE_PART_NAMESPACE",
+            "UNRESOLVED_ROUTINE",
+            "UNRESOLVED_ROUTINE",
             "UNRESOLVED_ROUTINE"
         ]
     );

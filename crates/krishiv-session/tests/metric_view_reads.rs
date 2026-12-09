@@ -643,6 +643,30 @@ fn a_qualified_function_named_measure_is_not_the_built_in() {
     assert_eq!(longs(&out, 1), vec![3, 5]);
 }
 
+/// A metric view read from a session on a profile before 4.2 (one runtime, so one catalog):
+/// there `builtin` is an ordinary namespace, so `builtin.measure(m)` is no built-in and is never
+/// rewritten to the measure (#1198 review thread); it fails as any such qualified call does on
+/// those profiles (`udf.rs`: `builtin.` an unresolved routine, `system.builtin.` a namespace of
+/// two parts).
+#[test]
+fn a_builtin_qualified_measure_before_4_2_is_not_the_measure() {
+    let (s, _dir) = session();
+    let old = s.new_session_with_profile(krishiv_plan::analyzer::SparkProfile::V4_1);
+    for (q, want) in [
+        (
+            "SELECT region, builtin.measure(total) FROM mv GROUP BY region",
+            "UNRESOLVED_ROUTINE",
+        ),
+        (
+            "SELECT region, system.builtin.measure(total) FROM mv GROUP BY region",
+            "REQUIRES_SINGLE_PART_NAMESPACE",
+        ),
+    ] {
+        let e = run(&old, q).unwrap_err();
+        assert_eq!(class(&e), want, "{q}: {e}");
+    }
+}
+
 /// An asset source followed by a line comment (`source: "src -- note"`) is the table it names:
 /// the comment never swallows the clauses built after it (#941 review thread; Spark 4.2.1 reads
 /// both views, the filtered one `('b', 5)` here).
