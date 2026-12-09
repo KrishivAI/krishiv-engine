@@ -122,6 +122,7 @@ fn run_cli() -> Result<(), String> {
         // The manifest is written against the default tag; an older tag may lack a listed file.
         manifest.validate(&set).map_err(|e| e.to_string())?;
     }
+    let st = spark_tag.unwrap_or_else(|| tag.clone());
     let result = match engine_name.as_str() {
         "sql-parse" => run_with(
             &mut ParseOnlyEngine::default(),
@@ -130,9 +131,7 @@ fn run_cli() -> Result<(), String> {
             &in_dql_scope,
         ),
         "session" => {
-            let mut engine = SessionEngine::new()
-                .map_err(|e| e.message)?
-                .with_tag(spark_tag.as_deref().unwrap_or(&tag));
+            let mut engine = SessionEngine::new().map_err(|e| e.message)?.with_tag(&st);
             run_with(&mut engine as &mut dyn Engine, &set, &manifest, &|_| true)
         }
         _ => run_with(&mut RejectAllEngine, &set, &manifest, &|_| true),
