@@ -32,10 +32,12 @@
 //! many as the headroom already held covers (`external_narrowed` in the
 //! metrics): the query slows down instead of failing, and fails only when
 //! one row's evaluation does not fit. Rows read back and a whole batch's
-//! evaluation cannot spill, so the window takes them only while it holds at
-//! most three quarters of the pool's limit (`optional_room`): past that, a
+//! evaluation cannot spill, so the window's drivers in their flush phase take
+//! them only while together they hold at most three quarters of the pool's
+//! limit (`Window::optional_room`, each driver its share): past that, a
 //! partition is evaluated from its own file, and a quarter stays for the
-//! operators after the window.
+//! operators after the window. A plan with a function that cannot be
+//! evaluated from a file (a frame over a growing state) is not bounded so.
 //!
 //! # Failure and cancellation
 //! Rows handed to a blocking step are owned by that step. Until it returns
@@ -46,7 +48,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use arrow_array::RecordBatch;
 use krishiv_common::error::{ErrorClass, KrishivError};
@@ -71,6 +73,24 @@ pub(super) struct Counters {
     /// External partitions evaluated in fewer rows per step than a batch, because the headroom for a whole
     /// batch's evaluation was refused.
     pub(super) narrowed: AtomicU64,
+    /// Drivers of this window in their flush phase (see [`Window::optional_room`]): they share its room.
+    replaying: AtomicUsize,
+}
+
+/// One driver of the window in its flush phase, counted in [`Counters::replaying`] while held.
+struct Replaying(Arc<Counters>);
+
+impl Replaying {
+    fn new(counters: &Arc<Counters>) -> Self {
+        counters.replaying.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(counters))
+    }
+}
+
+impl Drop for Replaying {
+    fn drop(&mut self) {
+        self.0.replaying.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// The spilled rows being read back, in order.
@@ -106,20 +126,6 @@ impl Cursor {
             self.reader = Some(f.reader(self.consumer.reservation().releasing_to_credit())?);
         }
     }
-}
-
-/// How much more the flush phase may hold by choice (rows read back, a whole batch's evaluation): its memory cannot
-/// spill, so the window holds at most three quarters of the pool's limit by choice and a quarter stays for the
-/// operators after it (as a nested loop's chunks leave a quarter, `join/nested/probe.rs` `leaves_room`). Past it, a
-/// partition is evaluated from its own file, in fewer rows per step if need be. Unbounded without a limit.
-fn optional_room(ctx: &TaskContext) -> usize {
-    let consumer = ctx.consumer().consumer();
-    consumer
-        .pool()
-        .effective_limit()
-        .map_or(usize::MAX, |limit| {
-            (limit - limit / 4).saturating_sub(consumer.held())
-        })
 }
 
 /// The bytes a refused reservation asked for (0 if the error does not say).
@@ -176,6 +182,8 @@ pub(super) struct Replay {
     headroom: Reservation,
     /// What `headroom` holds outside an external partition.
     base: usize,
+    /// Counts this driver among the window's drivers in their flush phase until it is done.
+    seat: Option<Replaying>,
 }
 
 /// Runs `f` on the blocking pool with `headroom` lent as grant credit;
@@ -358,6 +366,7 @@ impl Window {
             emit: None,
             headroom,
             base,
+            seat: Some(Replaying::new(&self.counters)),
         }));
         l.publish();
         Ok(())
@@ -440,6 +449,8 @@ impl Window {
             return self.replay_flush(l);
         }
         if l.finished {
+            // Done: the other drivers' share of the room grows.
+            r.seat = None;
             return Ok(FlushOutput::Done);
         }
         let batch = match r.carry.take() {
@@ -487,7 +498,7 @@ impl Window {
         // partition is evaluated from its own file instead, without asking the driver for memory that would fill
         // the pool. A window that took the pool whole left the operator above another window driver refused its
         // first batch (the `udaf` window read-back flake).
-        let room = optional_room(ctx);
+        let room = self.optional_room(ctx)?;
         match self.append(l, batch.clone(), false, room)? {
             Ok(()) => {
                 r.asked = false;
@@ -532,25 +543,54 @@ impl Window {
         }
     }
 
+    /// How much more this driver's flush phase may hold by choice (rows read back, a whole batch's evaluation).
+    /// That memory cannot spill, so the window's drivers in their flush phase share three quarters of the pool's
+    /// limit, each holding at most its share (`3/4 · limit / drivers`, on the window's own held bytes, not on the
+    /// pool's free bytes: other consumers' memory does not push a partition to disk), and a quarter stays for the
+    /// operators after the window, as a nested loop's chunks share a quarter between its drivers
+    /// (`join/nested/probe.rs` `chunk_budget`). Past it, a partition is evaluated from its own file, in fewer rows
+    /// per step if need be. Unbounded without a limit, and when the plan has a function [`Self::external`] cannot
+    /// evaluate from a file: for it the bound would be a failure, not a slower path, so the pool alone decides.
+    fn optional_room(&self, ctx: &TaskContext) -> Result<usize> {
+        if self.growing()?.is_some() {
+            return Ok(usize::MAX);
+        }
+        let consumer = ctx.consumer().consumer();
+        let sharing = self.counters.replaying.load(Ordering::Acquire).max(1);
+        Ok(consumer
+            .pool()
+            .effective_limit()
+            .map_or(usize::MAX, |limit| {
+                ((limit - limit / 4) / sharing).saturating_sub(consumer.held())
+            }))
+    }
+
+    /// The first function whose frame runs over a growing state (`collect_list`, `mode`, `listagg`): it snapshots
+    /// a copy per row, quadratic in the partition, which no per-partition headroom covers, so
+    /// [`Self::external`] refuses it.
+    fn growing(&self) -> Result<Option<&super::WindowFunctionPlan>> {
+        for f in &self.env.plan.functions {
+            if let super::WindowFunction::Aggregate(a) = &f.function
+                && super::eval::snapshots_grow(a, f.shape()?)
+            {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
+    }
+
     /// The buffered partition and `r.carry` do not fit: copies the
     /// partition to a file of its own and starts evaluating it from there.
     async fn external(&self, l: &mut Local, r: &mut Replay, ctx: &TaskContext) -> Result<()> {
+        if let Some(f) = self.growing()? {
+            return Err(crate::aggregate::unsupported(format!(
+                "the window function {} ({:?}) over a partition larger than memory",
+                f.name, f.frame
+            )));
+        }
         let mut readers = 3_usize;
         for f in &self.env.plan.functions {
             readers += super::disk::readers(f)?;
-            // A frame over a growing state (`collect_list`, `mode`,
-            // `listagg`) snapshots a copy per row, quadratic in the
-            // partition, which no per-partition headroom covers.
-            let grows = match &f.function {
-                super::WindowFunction::Aggregate(a) => super::eval::snapshots_grow(a, f.shape()?),
-                _ => false,
-            };
-            if grows {
-                return Err(crate::aggregate::unsupported(format!(
-                    "the window function {} ({:?}) over a partition larger than memory",
-                    f.name, f.frame
-                )));
-            }
         }
         let carry = r
             .carry
@@ -646,7 +686,7 @@ impl Window {
         let short = full.saturating_sub(r.headroom.size());
         // A whole batch's evaluation is optional (fewer rows per step is the fallback): it is taken only within the
         // window's room (see `optional_room`).
-        let room = optional_room(ctx);
+        let room = self.optional_room(ctx)?;
         if short > 0 && (short > room || r.headroom.grow_without_abort(short).await.is_err()) {
             // Refused (without aborting any query: this request has a
             // fallback, ADR 0007), or past the room left: evaluate fewer rows per step, as many as the headroom
@@ -654,6 +694,7 @@ impl Window {
             // What the room allows is taken first. Only when one row's evaluation does not fit is the refusal the
             // query's error.
             if short > room && room > 0 {
+                // A refusal is no error here: the search below works from whatever the headroom holds.
                 let _ = r.headroom.try_grow(room);
             }
             let held = r.headroom.size();
