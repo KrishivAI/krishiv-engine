@@ -762,6 +762,7 @@ impl Session {
         let plan =
             krishiv_plan::LogicalPlan::new(krishiv_plan::PlanNode::Scan(krishiv_plan::Scan {
                 source: krishiv_plan::ReadSource::Table {
+                    time_travel: None,
                     name: vec![name.to_owned()],
                     options: std::collections::BTreeMap::new(),
                 },

@@ -174,6 +174,7 @@ impl Resolver<'_> {
         }
         let node = PlanNode::Scan(Scan {
             source: ReadSource::Table {
+                time_travel: None,
                 name: parts,
                 options: options.clone(),
             },

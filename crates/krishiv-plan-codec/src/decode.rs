@@ -1590,6 +1590,7 @@ fn read_source(m: &pb::ReadSource) -> Result<ReadSource> {
     };
     Ok(match required(&m.kind, "a source kind")? {
         Kind::Table(t) => ReadSource::Table {
+            time_travel: None,
             name: t.name.clone(),
             options: options(&t.options)?,
         },

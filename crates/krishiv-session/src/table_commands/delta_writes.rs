@@ -159,6 +159,7 @@ impl Session {
                     .put_hidden_provider(columns.clone(), Arc::new(new) as Arc<dyn TableProvider>);
                 let scan = Scan {
                     source: ReadSource::Table {
+                        time_travel: None,
                         name: vec![hidden],
                         options: BTreeMap::new(),
                     },

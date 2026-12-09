@@ -100,6 +100,7 @@ fn ctx(policy: &Arc<NoTables>, trusted: &[&Arc<LogicalPlan>]) -> AnalysisContext
 fn read(source: SourceId, start: u32) -> Arc<LogicalPlan> {
     Arc::new(
         LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options: std::collections::BTreeMap::new(),
         }))
@@ -156,6 +157,7 @@ fn a_definer_texts_reads_are_not_asked_of_the_principal() {
         // A DataFrame node (no SQL origin) is never trusted.
         let df = Arc::new(
             LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
             }))

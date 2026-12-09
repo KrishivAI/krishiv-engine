@@ -2,6 +2,8 @@
 //! Lowering the select list, GROUP BY and the FROM clause: relations, joins, PIVOT, UNPIVOT and sampling.
 
 use super::*;
+use crate::ast::{TemporalClause, TemporalKind};
+use krishiv_plan::{TableVersionSpec, TimeTravel};
 
 impl Lowerer {
     pub(super) fn select_list(&mut self, s: &Select, input: LogicalPlan) -> R<LogicalPlan> {
@@ -765,6 +767,23 @@ impl Lowerer {
         })
     }
 
+    /// A table reference's time-travel clause, typed: a version as its text (an integer
+    /// literal stringified, as Spark's `TimeTravelSpec`), a timestamp as its lowered
+    /// expression, which analysis evaluates. A timestamp expression the lowering cannot
+    /// represent stays [`TimeTravel::Unlowered`]: the read is refused all the same.
+    fn time_travel(&mut self, t: &TemporalClause) -> TimeTravel {
+        match (t.kind, &t.value.kind) {
+            (
+                TemporalKind::Version,
+                ExprKind::Literal(Literal::Number { text, .. } | Literal::String(text)),
+            ) => TimeTravel::Spec(TableVersionSpec::Version(text.clone())),
+            _ => match self.expr(&t.value) {
+                Ok(e) => TimeTravel::Timestamp(arc(e)),
+                Err(_) => TimeTravel::Unlowered,
+            },
+        }
+    }
+
     /// The relation of `tf`, before its sample and alias.
     pub(super) fn factor_relation(&mut self, tf: &TableFactor) -> R<LogicalPlan> {
         let plan = match &tf.kind {
@@ -774,18 +793,10 @@ impl Lowerer {
                 options,
             } => {
                 let mut opts = BTreeMap::new();
-                if let Some(t) = temporal {
-                    // No table reads an older version yet. Spark raises the error where the
-                    // relation resolves (a missing table is `TABLE_OR_VIEW_NOT_FOUND` first), so
-                    // the clause rides on the read for the session to refuse then.
-                    opts.insert(
-                        krishiv_plan::TIME_TRAVEL_OPTION.to_owned(),
-                        OptionValue::from_user(
-                            krishiv_plan::TIME_TRAVEL_OPTION,
-                            format!("{:?}", t.kind),
-                        ),
-                    );
-                }
+                // No table reads an older version yet. Spark raises the error where the
+                // relation resolves (a missing table is `TABLE_OR_VIEW_NOT_FOUND` first), so
+                // the clause rides on the read for the session to refuse then.
+                let travel = temporal.as_ref().map(|t| self.time_travel(t));
                 for o in options {
                     let key: Vec<&str> = o.key.parts.iter().map(|p| p.value.as_str()).collect();
                     let key = key.join(".");
@@ -808,10 +819,11 @@ impl Lowerer {
                         vec![OptionValue::from_user("path", path.value.clone())],
                         opts,
                     ),
-                    _ => ReadSource::Table {
-                        name: parts,
-                        options: opts,
-                    },
+                    _ => ReadSource::table(parts, opts),
+                };
+                let source = match travel {
+                    Some(t) => source.with_time_travel(t),
+                    None => source,
                 };
                 self.node(PlanNode::Read(source), name.span)
             }

@@ -152,7 +152,11 @@ struct Checker<'a> {
 
 impl Checker<'_> {
     fn check(&mut self, plan: &Arc<LogicalPlan>) -> Result<(), KrishivError> {
-        if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+        if let PlanNode::Read(ReadSource::Table {
+            time_travel: _,
+            name,
+            options,
+        }) = &plan.node
             && options.is_empty()
             && let Some(view) = match name.as_slice() {
                 // A `WITH` definition does not shadow a qualified name.

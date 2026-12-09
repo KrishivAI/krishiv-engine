@@ -17,6 +17,7 @@ fn scan(id: u64) -> PhysNode {
         id: ScanId(id),
         scan: Scan {
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: BTreeMap::new(),
             },

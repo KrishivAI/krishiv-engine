@@ -1571,7 +1571,11 @@ fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSourc
             .collect::<Result<_>>()
     };
     let kind = match source {
-        ReadSource::Table { name, options: o } => Kind::Table(pb::TableSource {
+        ReadSource::Table {
+            time_travel: _,
+            name,
+            options: o,
+        } => Kind::Table(pb::TableSource {
             name: name.clone(),
             options: options(o)?,
         }),

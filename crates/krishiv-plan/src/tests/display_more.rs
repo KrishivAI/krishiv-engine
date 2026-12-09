@@ -58,6 +58,7 @@ fn every_relation_prints_its_fields() {
         (
             PlanNode::Scan(Scan {
                 source: crate::ReadSource::Table {
+                    time_travel: None,
                     name: vec!["db".to_owned(), "t".to_owned()],
                     options: BTreeMap::new(),
                 },
@@ -121,6 +122,7 @@ fn every_relation_prints_its_fields() {
         ),
         (
             PlanNode::Read(crate::ReadSource::Table {
+                time_travel: None,
                 name: vec!["we`ird".to_owned(), "t".to_owned()],
                 options: BTreeMap::new(),
             }),

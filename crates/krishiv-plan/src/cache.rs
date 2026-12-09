@@ -272,9 +272,13 @@ impl Encoder {
         }
     }
 
-    fn source(&mut self, s: &ReadSource, _bias: u64) {
+    fn source(&mut self, s: &ReadSource, bias: u64) {
         match s {
-            ReadSource::Table { name, options } => {
+            ReadSource::Table {
+                name,
+                options,
+                time_travel,
+            } => {
                 self.tag("table");
                 self.num(name.len() as u64);
                 for part in name {
@@ -285,6 +289,7 @@ impl Encoder {
                     self.text(key);
                     self.option_value(value);
                 }
+                self.time_travel(time_travel.as_ref(), bias);
             }
             ReadSource::Local(l) => {
                 self.tag("local");
@@ -298,6 +303,7 @@ impl Encoder {
                 paths,
                 options,
                 schema,
+                time_travel,
             } => {
                 self.tag("files");
                 self.text(format);
@@ -315,7 +321,25 @@ impl Encoder {
                     self.tag("schema");
                     self.debug(schema);
                 }
+                self.time_travel(time_travel.as_ref(), bias);
             }
+        }
+    }
+
+    /// A read's time-travel clause; nothing for a read of the current
+    /// version, so its key is unchanged.
+    fn time_travel(&mut self, t: Option<&crate::TimeTravel>, bias: u64) {
+        match t {
+            None => {}
+            Some(crate::TimeTravel::Spec(spec)) => {
+                self.tag("time_travel");
+                self.debug(spec);
+            }
+            Some(crate::TimeTravel::Timestamp(e)) => {
+                self.tag("time_travel_expr");
+                self.expr(e, bias);
+            }
+            Some(crate::TimeTravel::Unlowered) => self.tag("time_travel_unlowered"),
         }
     }
 

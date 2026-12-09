@@ -1240,6 +1240,7 @@ fn run_big(
     let v = bound(2, "v", DataType::Long);
     let scan = LogicalPlan::new(PlanNode::Scan(krishiv_plan::Scan {
         source: krishiv_plan::ReadSource::Table {
+            time_travel: None,
             name: vec![
                 "spark_catalog".to_owned(),
                 "default".to_owned(),

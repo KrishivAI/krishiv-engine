@@ -181,6 +181,7 @@ impl DataFrame {
         // A leaf, not the source's plan: the lineage stays with `LazyCheckpoint::source` until the
         // rows are taken, so frames built on this one (a loop of joins) do not carry it along.
         let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+            time_travel: None,
             name: vec![LAZY_LEAF.to_owned()],
             options: std::collections::BTreeMap::new(),
         }))

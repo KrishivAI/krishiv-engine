@@ -157,6 +157,7 @@ pub(crate) fn table_scan() -> ScanNode {
         id: ScanId(7),
         scan: Scan {
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["spark_catalog".into(), "default".into(), "t".into()],
                 options,
             },

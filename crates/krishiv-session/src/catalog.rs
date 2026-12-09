@@ -673,7 +673,11 @@ impl QueryCatalog {
         }
         for scan in scans {
             match &scan.scan.source {
-                ReadSource::Table { name, options } => {
+                ReadSource::Table {
+                    time_travel: _,
+                    name,
+                    options,
+                } => {
                     let last = name.last().map_or("", String::as_str);
                     // A declared catalog's table is opened on the driver with the session's
                     // stores; a worker cannot open it yet (design P3-T067 PR-58b).
@@ -1273,7 +1277,11 @@ impl TableProviderResolver for QueryCatalog {
                         .into()
                     })
             }
-            ReadSource::Table { name, options } => {
+            ReadSource::Table {
+                time_travel: _,
+                name,
+                options,
+            } => {
                 let last = name.last().map_or("", String::as_str);
                 // Analysis loaded every table a scan names.
                 let Some(table) = self.loaded_for(name) else {

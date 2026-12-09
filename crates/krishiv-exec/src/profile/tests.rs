@@ -958,6 +958,7 @@ fn scan_of(table: &str, cols: &[(u64, &str)], filter: Option<Expr>) -> PhysNode 
         id: ScanId(0),
         scan: krishiv_plan::Scan {
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: table.split('.').map(str::to_owned).collect(),
                 options: std::collections::BTreeMap::new(),
             },
@@ -1135,6 +1136,7 @@ fn a_scanned_table_keeps_the_boundaries_of_its_name() {
             unreachable!()
         };
         s.scan.source = krishiv_plan::ReadSource::Table {
+            time_travel: None,
             name: parts.iter().map(|p| (*p).to_owned()).collect(),
             options: std::collections::BTreeMap::new(),
         };

@@ -346,6 +346,7 @@ fn a_deep_expression_is_not_encoded_recursively() {
 fn scan_with(options: BTreeMap<String, OptionValue>) -> PhysicalPlan {
     let mut scan = inventory::table_scan();
     scan.scan.source = ReadSource::Table {
+        time_travel: None,
         name: vec!["t".to_owned()],
         options,
     };

@@ -867,6 +867,7 @@ fn split_scan_plan(source: ReadSource) -> PhysicalPlan {
 /// A table scan source over `name`.
 fn table_source(name: &str) -> ReadSource {
     ReadSource::Table {
+        time_travel: None,
         name: vec![
             "spark_catalog".to_owned(),
             "default".to_owned(),

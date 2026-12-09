@@ -70,6 +70,7 @@ mod tests {
         let table: Arc<dyn TableProvider> = Arc::new(MemoryTable::new(schema, Vec::new()));
         let scan = Scan {
             source: krishiv_plan::ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
             },

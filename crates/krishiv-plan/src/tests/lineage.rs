@@ -159,6 +159,7 @@ fn nodes_an_analyzed_plan_never_holds_are_internal_errors() {
     });
     let unresolved = with_root(&a, |_| {
         LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+            time_travel: None,
             name: vec!["t".to_owned()],
             options: std::collections::BTreeMap::new(),
         }))

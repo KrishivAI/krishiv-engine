@@ -46,6 +46,7 @@ impl FileSchemaResolver for Files {
 
 fn read(path: &str) -> LogicalPlan {
     LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        time_travel: None,
         format: "parquet".to_owned(),
         paths: vec![OptionValue::from_user("path", path)],
         options: BTreeMap::new(),
@@ -408,6 +409,7 @@ fn a_nested_with_counts_its_query_and_a_self_join_of_a_cte_binds_each_side() {
 #[test]
 fn a_user_schema_is_refused_by_a_resolver_without_one() {
     let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        time_travel: None,
         format: "parquet".to_owned(),
         paths: vec![OptionValue::from_user("path", "/a")],
         options: BTreeMap::new(),

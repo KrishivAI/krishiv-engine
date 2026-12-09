@@ -158,6 +158,7 @@ fn filtered_scan(id: u64) -> PhysNode {
         id: ScanId(0),
         scan: Scan {
             source: ReadSource::Table {
+                time_travel: None,
                 name: vec!["t".to_owned()],
                 options: std::collections::BTreeMap::new(),
             },
