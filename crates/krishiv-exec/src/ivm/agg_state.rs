@@ -32,13 +32,16 @@
 //! pins them):
 //!
 //! ```text
-//! group = 0x01 ‖ rows: i64 LE ‖ call*
+//! group = 0x02 ‖ rows: i64 LE ‖ call* ‖ rep_len: u32 LE ‖ rep     (rep: the emitted RowValue(group key))
+//!       | 0x01 ‖ rows: i64 LE ‖ call*                            (read only: no representative)
 //! call  = count: i64 LE                                   (COUNT)
 //!       | count: i64 LE ‖ sum ‖ pos ‖ neg                 (SUM, try_sum, AVG, try_avg)
 //! sum, pos, neg = i128 LE (integral, ANSI interval) | i256 LE (decimal)
 //! ```
 //!
-//! Readers accept `0x01` forever (ADR 0026, N reads N-1). An unknown version byte, a truncated or longer
+//! The representative is the group key `IncAggregateOp` last emitted (r6 R1, kept by
+//! [`super::variants::KeyVariants`] over `agg_keys`), empty for a global aggregate and in a `0x01` value.
+//! Readers accept `0x01` and `0x02` forever (ADR 0026, N reads N-1). An unknown version byte, a truncated or longer
 //! value, a negative row count, a call whose `sum` is not `pos + neg` (or `pos < 0`, `neg > 0`), or whose
 //! non-NULL `count` is negative or above the row count is an [`AggStateError`], which
 //! the operator reports as `KRISHIV_IVM_STATE_CORRUPT` ([`AggStateError::into_error`]). An **update** that
@@ -63,8 +66,11 @@ use crate::aggregate::{
 };
 use crate::error::{Result, internal};
 
-/// The format byte [`GroupState::encode`] writes.
+/// The first format byte: no representative (read only).
 pub const AGG_STATE_V1: u8 = 0x01;
+
+/// The format byte [`GroupState::encode`] writes: `0x01`'s layout followed by the representative.
+pub const AGG_STATE_V2: u8 = 0x02;
 
 /// A state that cannot be updated or a stored value that cannot be read.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -76,7 +82,7 @@ pub enum AggStateError {
     /// The value ended early.
     #[error("aggregate state ends early")]
     Truncated,
-    /// Bytes follow the last call.
+    /// Bytes follow the last call (`0x01`) or the representative (`0x02`).
     #[error("aggregate state has {0} trailing bytes")]
     Trailing(usize),
     /// The values contradict each other (`sum != pos + neg`, a negative `pos`, a positive `neg`, an integral
@@ -351,7 +357,8 @@ impl AggState {
     /// # Errors
     /// [`AggStateError::Overflow`] when the count or a sum leaves its stored range, which only corrupt state
     /// or a corrupt weight can cause; [`AggStateError::Invalid`] when the result would have a negative count,
-    /// `pos < 0` or `neg > 0` (a value [`GroupState::decode`] refuses). The state is left unchanged then.
+    /// `pos < 0`, `neg > 0` or a nonzero `pos` / `neg` at a non-NULL count of zero (`+5` then `-3` into an
+    /// empty group: a value [`GroupState::decode`] refuses). The state is left unchanged then.
     pub fn apply(&mut self, x: Option<i128>, w: i64) -> Result<(), AggStateError> {
         let Some(x) = x else {
             return Ok(());
@@ -491,6 +498,9 @@ impl AggState {
         if self.pos.checked_add(self.neg) != Some(self.sum) {
             return Err(AggStateError::Corrupt("sum is not pos + neg"));
         }
+        if self.count == 0 && (self.pos != i256::ZERO || self.neg != i256::ZERO) {
+            return Err(AggStateError::Corrupt("a sum part without a non-NULL row"));
+        }
         Ok(())
     }
 }
@@ -500,6 +510,7 @@ impl AggState {
 pub struct GroupState {
     rows: i64,
     calls: Vec<AggState>,
+    rep: Vec<u8>,
 }
 
 impl GroupState {
@@ -509,7 +520,20 @@ impl GroupState {
         Self {
             rows: 0,
             calls: vec![AggState::default(); calls],
+            rep: Vec::new(),
         }
+    }
+
+    /// The emitted representative of the group key, `RowValue(group key)` (empty for a global aggregate): the key
+    /// columns of the group's output row, so its `-1` retracts exactly the row downstream received.
+    #[must_use]
+    pub fn rep(&self) -> &[u8] {
+        &self.rep
+    }
+
+    /// Stores the representative [`super::variants::KeyVariants::apply`] gave the group after a Δ.
+    pub fn set_rep(&mut self, rep: Vec<u8>) {
+        self.rep = rep;
     }
 
     /// The group's row count (the sum of its rows' weights).
@@ -525,7 +549,9 @@ impl GroupState {
     }
 
     /// Applies one input row of weight `w`: `values[i]` is call `i`'s argument value
-    /// ([`IvmAggSpec::value_at`]). All or nothing: on an error the group is unchanged.
+    /// ([`IvmAggSpec::value_at`]). All or nothing: on an error the group is unchanged. Apply a Δ's insertions
+    /// before its retractions: every prefix then holds a superset of the retracted rows, while a retraction applied
+    /// first can break an invariant the whole Δ keeps (`-(3)` then `+(3)` into an empty group).
     ///
     /// # Errors
     /// [`AggStateError::Overflow`] (see [`AggState::apply`]); [`AggStateError::Calls`] when `values` does not
@@ -555,11 +581,12 @@ impl GroupState {
         Ok(())
     }
 
-    /// Appends the encoded state (format `0x01`, module docs) to `out`.
+    /// Appends the encoded state (format `0x02`, module docs) to `out`.
     ///
     /// # Errors
     /// [`AggStateError::Calls`] when `specs` does not have one spec per call; [`AggStateError::Corrupt`] for
-    /// an integral or interval sum beyond `i128` (never from [`Self::apply`]).
+    /// an integral or interval sum beyond `i128` (never from [`Self::apply`]) or a representative longer than
+    /// `u32::MAX` bytes (a state key is capped far below).
     pub fn encode(&self, specs: &[IvmAggSpec], out: &mut Vec<u8>) -> Result<(), AggStateError> {
         if specs.len() != self.calls.len() {
             return Err(AggStateError::Calls {
@@ -567,7 +594,7 @@ impl GroupState {
                 found: self.calls.len(),
             });
         }
-        out.push(AGG_STATE_V1);
+        out.push(AGG_STATE_V2);
         out.extend_from_slice(&self.rows.to_le_bytes());
         for (spec, call) in specs.iter().zip(&self.calls) {
             out.extend_from_slice(&call.count.to_le_bytes());
@@ -588,6 +615,10 @@ impl GroupState {
                 }
             }
         }
+        let rep_len = u32::try_from(self.rep.len())
+            .map_err(|_| AggStateError::Corrupt("a representative longer than u32::MAX bytes"))?;
+        out.extend_from_slice(&rep_len.to_le_bytes());
+        out.extend_from_slice(&self.rep);
         Ok(())
     }
 
@@ -597,10 +628,11 @@ impl GroupState {
     /// [`AggStateError`] for an unknown version byte, a truncated or longer value, or contradicting values.
     pub fn decode(specs: &[IvmAggSpec], bytes: &[u8]) -> Result<Self, AggStateError> {
         let mut r = Reader { bytes };
-        match r.take::<1>()? {
-            [AGG_STATE_V1] => {}
+        let with_rep = match r.take::<1>()? {
+            [AGG_STATE_V1] => false,
+            [AGG_STATE_V2] => true,
             [v] => return Err(AggStateError::UnknownVersion(v)),
-        }
+        };
         let rows = i64::from_le_bytes(r.take()?);
         let mut calls = Vec::with_capacity(specs.len());
         for spec in specs {
@@ -628,11 +660,18 @@ impl GroupState {
             call.check()?;
             calls.push(call);
         }
+        let rep = if with_rep {
+            let len = usize::try_from(u32::from_le_bytes(r.take()?))
+                .map_err(|_| AggStateError::Truncated)?;
+            r.take_slice(len)?.to_vec()
+        } else {
+            Vec::new()
+        };
         if !r.bytes.is_empty() {
             return Err(AggStateError::Trailing(r.bytes.len()));
         }
         check_rows(rows, &calls)?;
-        Ok(Self { rows, calls })
+        Ok(Self { rows, calls, rep })
     }
 }
 
@@ -662,6 +701,15 @@ impl Reader<'_> {
             .ok_or(AggStateError::Truncated)?;
         self.bytes = rest;
         Ok(*head)
+    }
+
+    fn take_slice(&mut self, len: usize) -> Result<&[u8], AggStateError> {
+        let (head, rest) = self
+            .bytes
+            .split_at_checked(len)
+            .ok_or(AggStateError::Truncated)?;
+        self.bytes = rest;
+        Ok(head)
     }
 }
 
