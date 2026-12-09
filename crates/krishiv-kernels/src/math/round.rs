@@ -484,6 +484,60 @@ pub fn round_decimal_any(
     }
 }
 
+/// The digits Scala's `BigDecimal` keeps (`MathContext.DECIMAL128`).
+const DECIMAL128_DIGITS: u32 = 34;
+
+/// `-x` (and `abs` of a negative) on a decimal of precision over 34, as Spark's `Decimal.unary_-`
+/// computes it: the negation goes through a Scala `BigDecimal`, which keeps 34 significant digits
+/// (half even), and the result must then fit the type (`NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION`,
+/// ANSI or not). `negated` is the exact negation of the stored value.
+///
+/// # Errors
+/// The rounded value needs more than `precision` digits.
+pub(crate) fn negation_rounded(
+    negated: i128,
+    precision: u8,
+    scale: i8,
+    row: usize,
+) -> Result<i128, KernelError> {
+    let mag = negated.unsigned_abs();
+    let digits = mag.checked_ilog10().map_or(1, |d| d.saturating_add(1));
+    if digits <= DECIMAL128_DIGITS {
+        return Ok(negated);
+    }
+    let sign: i128 = if negated < 0 { -1 } else { 1 };
+    let mut drop = digits.saturating_sub(DECIMAL128_DIGITS);
+    let div = 10_u128.saturating_pow(drop);
+    let mut q = mag.checked_div(div).unwrap_or(0);
+    let r = mag.checked_rem(div).unwrap_or(0);
+    let half = div / 2;
+    if r > half || (r == half && q % 2 == 1) {
+        q = q.saturating_add(1);
+    }
+    // A carry into a 35th digit is kept as 34 digits one place further out, as `BigDecimal` does.
+    let carry = q == 10_u128.saturating_pow(DECIMAL128_DIGITS);
+    let width = digits.saturating_add(u32::from(carry));
+    let rounded = i128::try_from(q.saturating_mul(div)).unwrap_or(i128::MAX);
+    if width <= u32::from(precision) {
+        return Ok(rounded.saturating_mul(sign));
+    }
+    if carry {
+        q /= 10;
+        drop = drop.saturating_add(1);
+    }
+    let q_signed = i128::try_from(q).unwrap_or(i128::MAX).saturating_mul(sign);
+    Err(KernelError::decimal_round_out_of_range(
+        row,
+        plain_string(rounded.saturating_mul(sign), i32::from(scale)),
+        java_decimal_string(
+            q_signed,
+            i32::from(scale).saturating_sub(i32::try_from(drop).unwrap_or(0)),
+        ),
+        precision,
+        scale,
+    ))
+}
+
 /// `BigDecimal.toPlainString` of `unscaled * 10^-scale`.
 pub(super) fn plain_string(unscaled: i128, scale: i32) -> String {
     let digits = unscaled.unsigned_abs().to_string();
@@ -591,5 +645,46 @@ mod ceil_floor_checked_tests {
                 "{bad}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod negation_rounded_tests {
+    use super::negation_rounded;
+
+    #[test]
+    fn rounds_to_34_digits_half_even_and_names_spark_s_texts() {
+        // 35 digits, a tie: an even kept digit stays, an odd one goes up.
+        let even: i128 = "55555555555555555555555555555555565".parse().unwrap();
+        assert_eq!(
+            negation_rounded(even, 38, 0, 0).unwrap(),
+            "55555555555555555555555555555555560"
+                .parse::<i128>()
+                .unwrap()
+        );
+        let odd: i128 = "55555555555555555555555555555555555".parse().unwrap();
+        assert_eq!(
+            negation_rounded(odd, 38, 0, 0).unwrap(),
+            "55555555555555555555555555555555560"
+                .parse::<i128>()
+                .unwrap()
+        );
+        let max = 99_999_999_999_999_999_999_999_999_999_999_999_999_i128;
+        let e = negation_rounded(max, 38, 0, 3).unwrap_err().to_string();
+        assert!(
+            e.contains(
+                "The 100000000000000000000000000000000000000 rounded half up from \
+                 1.000000000000000000000000000000000E+38 cannot be represented as Decimal(38, 0)"
+            ),
+            "{e}"
+        );
+        let e = negation_rounded(max, 38, 10, 0).unwrap_err().to_string();
+        assert!(
+            e.contains(
+                "The 10000000000000000000000000000.0000000000 rounded half up from \
+                 10000000000000000000000000000.00000 cannot be represented as Decimal(38, 10)"
+            ),
+            "{e}"
+        );
     }
 }

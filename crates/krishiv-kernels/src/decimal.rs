@@ -1389,10 +1389,12 @@ impl LaneOp<i128> for DivLane {
 }
 
 /// `-a` or `abs(a)` on decimals of either carrier: the type is unchanged
-/// and the range is symmetric, so nothing can fail.
+/// and the range is symmetric. Over 34 digits of precision Spark rounds the result to 34
+/// significant digits (`negation_rounded`).
 ///
 /// # Errors
-/// `UNABLE_TO_ACQUIRE_MEMORY` if the output cannot be allocated.
+/// `UNABLE_TO_ACQUIRE_MEMORY` if the output cannot be allocated; `NUMERIC_VALUE_OUT_OF_RANGE`
+/// when that rounding leaves the value too wide for the type.
 pub fn decimal_unary<T>(
     op: UnaryOp,
     a: &PrimitiveArray<T>,
@@ -1401,10 +1403,31 @@ where
     T: arrow_array::types::DecimalType<Native: DecimalNative>,
 {
     let mut out = with_capacity::<T::Native>(a.len())?;
-    out.extend(a.values().iter().map(|&v| match op {
-        UnaryOp::Negate => v.negate(),
-        UnaryOp::Abs => v.abs(),
-    }));
+    if a.precision() > 34 {
+        // Spark negates through a 34-digit `BigDecimal`: see `negation_rounded`.
+        for (row, &v) in a.values().iter().enumerate() {
+            let wide = v.wide();
+            let negated = match op {
+                UnaryOp::Negate => Some(wide.wrapping_neg()),
+                UnaryOp::Abs if wide < 0 => Some(wide.wrapping_neg()),
+                UnaryOp::Abs => None,
+            };
+            out.push(match negated {
+                Some(n) if a.is_valid(row) => T::Native::from_wide(crate::math::negation_rounded(
+                    n,
+                    a.precision(),
+                    a.scale(),
+                    row,
+                )?),
+                Some(_) | None => v.abs(),
+            });
+        }
+    } else {
+        out.extend(a.values().iter().map(|&v| match op {
+            UnaryOp::Negate => v.negate(),
+            UnaryOp::Abs => v.abs(),
+        }));
+    }
     PrimitiveArray::<T>::try_new(ScalarBuffer::from(out), a.nulls().cloned())
         .and_then(|d| d.with_precision_and_scale(a.precision(), a.scale()))
         .map_err(|e| KernelError::internal(e.to_string()))

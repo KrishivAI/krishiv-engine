@@ -39,6 +39,7 @@ pub use extremum::{
     Extremum, extremum_bool, extremum_bytes, extremum_float, extremum_nested, extremum_primitive,
 };
 pub use pmod::{pmod_decimal, pmod_float, pmod_integral};
+pub(crate) use round::negation_rounded;
 pub use round::{
     DecimalRounding, RoundMode, ceil_floor_to_long, ceil_floor_to_long_checked, round_decimal,
     round_decimal_any, round_decimal_type, round_f32, round_f64, round_integral,

@@ -106,6 +106,22 @@ const ROWS: &[(&str, &str)] = &[
         "array_remove(array(double('nan'), 1.0D, 0.0D, double('-0.0')), 0.0D)",
         "[NaN, 1.0]",
     ),
+    (
+        "abs(cast('-55555555555555555555555555555555565' as decimal(38,0)))",
+        "55555555555555555555555555555555560",
+    ),
+    (
+        "abs(cast('55555555555555555555555555555555565' as decimal(38,0)))",
+        "55555555555555555555555555555555565",
+    ),
+    (
+        "abs(cast('-55555555555555555555555555555555565.5' as decimal(38,1)))",
+        "55555555555555555555555555555555570.0",
+    ),
+    (
+        "-cast('-12345678901234567890123456789012' as decimal(38,0))",
+        "12345678901234567890123456789012",
+    ),
     ("array_repeat(1, 3)", "[1, 1, 1]"),
     ("array_repeat('a', 0)", "[]"),
     ("array_repeat(1, -1)", "[]"),
@@ -129,6 +145,20 @@ fn rows_follow_spark() {
 }
 
 const ERRORS: &[(&str, &str)] = &[
+    // Spark 4.2.0 and 4.3.0: a negation over 34 digits goes through a 34-digit `BigDecimal` and the
+    // rounded value must fit the type (the same with ANSI off).
+    (
+        "abs(cast('-99999999999999999999999999999999999999' as decimal(38,0)))",
+        "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+    ),
+    (
+        "abs(cast('-9999999999999999999999999999.9999999999' as decimal(38,10)))",
+        "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+    ),
+    (
+        "-cast('99999999999999999999999999999999999998' as decimal(38,0))",
+        "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+    ),
     // Spark 4.2.0 and 4.3.0: `greatest`/`least` order their arguments, a map does not.
     (
         "greatest(map(1,2), map(1,3))",

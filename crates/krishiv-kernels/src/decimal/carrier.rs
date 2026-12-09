@@ -40,6 +40,8 @@ pub trait DecimalNative:
     fn or_magnitudes(v: &[Self]) -> u128 {
         v.iter().fold(0_u128, |m, &x| m | x.ones_magnitude())
     }
+    /// The value of an `i128` that fits this carrier (the low bits otherwise).
+    fn from_wide(v: i128) -> Self;
     /// `-v`, wrapping.
     fn negate(self) -> Self;
     /// `|v|`, wrapping.
@@ -47,6 +49,10 @@ pub trait DecimalNative:
 }
 
 impl DecimalNative for i64 {
+    #[inline(always)]
+    fn from_wide(v: i128) -> Self {
+        i64::try_from(v).unwrap_or_default()
+    }
     #[inline(always)]
     fn wide(self) -> i128 {
         i128::from(self)
@@ -77,6 +83,10 @@ impl DecimalNative for i64 {
 }
 
 impl DecimalNative for i128 {
+    #[inline(always)]
+    fn from_wide(v: i128) -> Self {
+        v
+    }
     #[inline(always)]
     fn wide(self) -> i128 {
         self
