@@ -7,4 +7,9 @@
     dead_code,
     reason = "WIP on p3/perf4-cli-first-slice: `login`/`whoami`/`logout` use it in the next commit"
 )]
+pub(crate) mod http;
+#[expect(
+    dead_code,
+    reason = "WIP on p3/perf4-cli-first-slice: `login`/`whoami`/`logout` use it in the next commit"
+)]
 pub(crate) mod token_store;

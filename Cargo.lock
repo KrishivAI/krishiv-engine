@@ -3165,6 +3165,7 @@ dependencies = [
  "rcgen",
  "reedline",
  "rustls",
+ "rustls-platform-verifier",
  "serde_json",
  "tempfile",
  "thiserror",

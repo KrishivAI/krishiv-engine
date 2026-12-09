@@ -47,6 +47,7 @@ rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"], optional 
 getrandom = { workspace = true, optional = true }
 jiff = { workspace = true, features = ["std"], optional = true }
 mimalloc = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
 
 [dev-dependencies]
 arrow-array.workspace = true
@@ -56,6 +57,7 @@ futures = { workspace = true, features = ["std"] }
 tonic = { workspace = true, features = ["channel"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile.workspace = true
+rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"] }
 libmimalloc-sys = { workspace = true, features = ["extended"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
@@ -66,7 +68,7 @@ workspace = true
 # The binary links mimalloc by default (P2-T012); libraries never do.
 default = ["mimalloc", "collations-icu", "platform"]
 # `krishiv login`/`whoami`/`logout`, `sql --compute` and `krishiv platform` (engine 0.3.2 CLI first slice).
-platform = ["dep:thiserror"]
+platform = ["dep:thiserror", "dep:rustls", "dep:rustls-platform-verifier"]
 # Strictly additive (ADR 0027); each forwards to the facade crate.
 kafka = ["krishiv/kafka"]
 iceberg = ["krishiv/iceberg"]
