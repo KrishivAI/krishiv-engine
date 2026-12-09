@@ -56,6 +56,13 @@ use super::variant::{bytes, child, corrupt, other, rebuild, to_usize};
 use crate::error::{FormatError, FormatResult};
 use crate::request::{VariantField, VariantFieldKind, VariantRequest};
 
+/// An error of a pushed extraction on a value (a strict cast, a malformed
+/// variant): Spark raises it from the reader, so the file scan wraps it in
+/// `FAILED_READ_FILE.NO_HINT` with the file's path.
+fn failed(e: krishiv_common::error::KrishivError) -> FormatError {
+    FormatError::Failed(e)
+}
+
 /// The leaf indices of the file's Parquet schema that `req` needs, given
 /// the row groups `row_groups` the decoder reads (module docs). `leaves`
 /// holds every leaf's path, `file` the reader's Arrow fields (before engine
@@ -107,7 +114,14 @@ pub(crate) fn needed_leaves(
     // needed); a request with no field reads `metadata` for nullness.
     let mut leaf_only = !req.fields.is_empty();
     for field in &req.fields {
-        let Ok(path) = parse_path_or_raise(&field.path, "variant_get") else {
+        let Ok(path) = parse_path_or_raise(
+            &field.path,
+            if field.fail_on_error {
+                "variant_get"
+            } else {
+                "try_variant_get"
+            },
+        ) else {
             return under(column);
         };
         let mut node = column.clone();
@@ -364,13 +378,13 @@ fn decode_fields(group: &ArrayRef, req: &VariantRequest) -> FormatResult<ArrayRe
                 Found::Stored(v) => Ok(Some(*v)),
                 Found::Rebuilt(k) => owned
                     .get(*k)
-                    .map(|(m, v)| VariantRef::new(m, v).map(Some).map_err(other))
+                    .map(|(m, v)| VariantRef::new(m, v).map(Some).map_err(failed))
                     .unwrap_or_else(|| Err(corrupt("rebuild index out of range"))),
             })
             .collect::<FormatResult<Vec<_>>>()?;
         let zone = resolve_zone(&field.time_zone).map_err(other)?;
         columns.push(
-            cast_values(&values, &field.data_type, field.fail_on_error, &zone).map_err(other)?,
+            cast_values(&values, &field.data_type, field.fail_on_error, &zone).map_err(failed)?,
         );
     }
     finish(out_fields, columns, nulls)
@@ -507,7 +521,7 @@ fn walk<'a>(
     let residual = residual
         .map(|v| VariantRef::new(metadata, v))
         .transpose()
-        .map_err(other)?;
+        .map_err(failed)?;
     let typed = node.typed.filter(|t| t.is_valid(i));
     let Some((step, rest)) = path.split_first() else {
         // The path's end: rebuild this node.
@@ -518,14 +532,14 @@ fn walk<'a>(
             }
             w.null();
         }
-        owned.push(w.finish().map_err(other)?);
+        owned.push(w.finish().map_err(failed)?);
         return Ok(Found::Rebuilt(owned.len() - 1));
     };
     let Some(typed) = typed else {
         // Not shredded in this row: the rest of the path is in the residual.
         return Ok(match residual {
             Some(r) => extract(r, path)
-                .map_err(other)?
+                .map_err(failed)?
                 .map_or(Found::Missing, Found::Stored),
             None => Found::Missing,
         });
@@ -536,7 +550,7 @@ fn walk<'a>(
             if let Some(pair) = fields.column_by_name(k) {
                 if let Some(r) = &residual
                     && r.kind() == VariantKind::Object
-                    && r.get_field(k).map_err(other)?.is_some()
+                    && r.get_field(k).map_err(failed)?.is_some()
                 {
                     return Err(corrupt("with a field both shredded and in its value"));
                 }
@@ -553,7 +567,7 @@ fn walk<'a>(
             match residual {
                 None => Ok(Found::Missing),
                 Some(r) if r.kind() == VariantKind::Object => Ok(extract(r, path)
-                    .map_err(other)?
+                    .map_err(failed)?
                     .map_or(Found::Missing, Found::Stored)),
                 Some(_) => Err(corrupt("with a residual value that is not an object")),
             }

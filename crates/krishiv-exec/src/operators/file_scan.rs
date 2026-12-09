@@ -859,7 +859,19 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
         1 => exprs.into_iter().next(),
         _ => Some(PushdownExpr::And(exprs)),
     };
-    request.row_level = scan_row_level(&p.filters, usable.len());
+    // A pushed strict `variant_get` that may raise is evaluated on every row
+    // the scan reads, as Spark's reader does: no row stage, late
+    // materialisation or runtime filter keeps a row from it. Static
+    // row-group and page pruning and partition filters still apply.
+    request.row_level = if p
+        .variant_requests
+        .iter()
+        .any(krishiv_io::VariantRequest::may_raise)
+    {
+        RowLevel::Prefix(None)
+    } else {
+        scan_row_level(&p.filters, usable.len())
+    };
     request.limit = p.limit.filter(|_| p.filters.is_empty());
     request.metadata_cols = p.metadata;
     request.variant_requests.clone_from(&p.variant_requests);

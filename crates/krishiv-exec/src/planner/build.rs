@@ -1403,6 +1403,13 @@ impl<'a> Planner<'a> {
         if let Some(predicate) = whole {
             self.no_runtime_filters_before(&mut planned, predicate);
         }
+        if scan
+            .variant_requests
+            .iter()
+            .any(krishiv_io::VariantRequest::may_raise)
+        {
+            no_runtime_filters_under(&mut planned);
+        }
         if let (true, Some(predicate)) = (again, whole) {
             return self.filter(planned, predicate);
         }

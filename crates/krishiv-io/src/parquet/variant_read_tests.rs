@@ -325,7 +325,9 @@ fn check(rows: &[Option<Json>], shape: &Shape, req: &VariantRequest) {
                 assert_eq!(got.is_null(r), row.is_none());
             }
         }
-        (Err(FormatError::Other(e)), Some(w)) => assert_eq!(&e.to_string(), w),
+        (Err(FormatError::Other(e) | FormatError::Failed(e)), Some(w)) => {
+            assert_eq!(&e.to_string(), w);
+        }
         (got, want) => panic!("got {got:?}, want {want:?}"),
     }
 }
@@ -403,10 +405,10 @@ fn strict_casts_raise_and_try_casts_read_null() {
     );
     let strict = request(vec![field("$.a", SparkType::Integer, true)]);
     check(&data, &shape, &strict);
-    let Err(FormatError::Other(e)) = decode(&group(&data, &shape), &strict) else {
+    let Err(FormatError::Failed(e)) = decode(&group(&data, &shape), &strict) else {
         panic!("a strict int cast of 3e9 must raise");
     };
-    assert!(e.to_string().contains("INVALID_VARIANT_CAST"), "{e}");
+    assert_eq!(e.error_class().name(), "INVALID_VARIANT_CAST", "{e}");
 }
 
 #[test]
@@ -701,7 +703,15 @@ mod scan {
             .map_err(|e| e.to_string())?;
         let mut sr = ScanRequest::all(meta.schema());
         sr.variant_requests = vec![req.clone()];
-        let batches = env.scan(&f, &sr, &o).map_err(|e| e.to_string())?;
+        // A value error is wrapped in `FAILED_READ_FILE.NO_HINT`: compare
+        // the whole chain.
+        let batches = env.scan(&f, &sr, &o).map_err(|e| {
+            std::iter::once(&e)
+                .chain(e.causes())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" <- ")
+        })?;
         let mut out = Vec::new();
         for b in &batches {
             assert_eq!(b.schema().field(1).data_type(), &req.output_type());
@@ -717,7 +727,7 @@ mod scan {
     fn same(env: &Env, rows: &[Option<Json>], shape: &Shape, req: &VariantRequest, g: usize) {
         let (bytes, v) = file(rows, shape, g);
         let want = decode(&v, req).map_err(|e| match e {
-            FormatError::Other(e) => e.to_string(),
+            FormatError::Other(e) | FormatError::Failed(e) => e.to_string(),
             e => e.to_string(),
         });
         let got = scan(env, bytes, req);

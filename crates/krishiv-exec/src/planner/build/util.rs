@@ -432,6 +432,18 @@ pub(super) fn narrow_scan(
     })
 }
 
+/// Keeps only a scan's partition-column sites, each for Spark's dynamic
+/// partition pruning filter alone: the scan reads every row of a partition
+/// it reads, so no runtime filter keeps a row from a conjunct (or a pushed
+/// strict `variant_get`, which Spark's reader evaluates on every row it
+/// reads) that may raise on it.
+pub(in crate::planner) fn no_runtime_filters_under(scan: &mut Planned) {
+    scan.sites.retain(|s| s.partition);
+    for s in &mut scan.sites {
+        s.dpp_only = true;
+    }
+}
+
 impl Planner<'_> {
     /// A scan whose filter has a conjunct that may raise gets no runtime
     /// filter: Spark evaluates its runtime filter as the last conjunct of
@@ -449,10 +461,7 @@ impl Planner<'_> {
         predicate: &Expr,
     ) {
         if krishiv_plan::may_raise(predicate, self.env.ansi) {
-            scan.sites.retain(|s| s.partition);
-            for s in &mut scan.sites {
-                s.dpp_only = true;
-            }
+            no_runtime_filters_under(scan);
         }
     }
 

@@ -663,7 +663,31 @@ pub struct VariantRequest {
 /// `PushVariantIntoScan` placeholder).
 pub const VARIANT_PLACEHOLDER_FIELD: &str = "__placeholder_field__";
 
+impl VariantField {
+    /// Whether extracting this field can raise on some row: a strict cast
+    /// to a type other than `VARIANT` or `STRING` (every variant value has
+    /// one of those). A scan that reads such a field evaluates it on every
+    /// row it reads, as Spark's reader does, so it may drop no row that a
+    /// plan above could not drop (no late materialisation, no runtime
+    /// filter at row or row-group level).
+    #[must_use]
+    pub fn may_raise(&self) -> bool {
+        self.fail_on_error
+            && !matches!(
+                self.data_type,
+                krishiv_types::DataType::Variant | krishiv_types::DataType::String
+            )
+    }
+}
+
 impl VariantRequest {
+    /// Whether any extraction of this column can raise
+    /// ([`VariantField::may_raise`]).
+    #[must_use]
+    pub fn may_raise(&self) -> bool {
+        self.fields.iter().any(VariantField::may_raise)
+    }
+
     /// The Arrow type the scan returns for this column: a struct of the
     /// fields `"0"`, `"1"`, ... (or the placeholder), each nullable.
     #[must_use]

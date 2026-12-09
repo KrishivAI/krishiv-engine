@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+//! When a strict `variant_get` raises (VS1a review finding 2): with
+//! `spark.sql.variant.pushVariantIntoScan` on, Spark evaluates the cast in the
+//! Parquet reader on every row it reads, so a row a later filter or join drops
+//! still raises (wrapped in `FAILED_READ_FILE.NO_HINT`); with it off, only the
+//! rows the plan evaluates the projection on do. Fixtures and Spark 4.2.0's
+//! answers: `tests/fixtures/parquet/variant-error-timing/`, written by
+//! `tests/scripts/variant_error_timing.scala`.
+#![cfg(test)]
+
+use std::path::{Path, PathBuf};
+
+use arrow_array::RecordBatch;
+use arrow_cast::display::{ArrayFormatter, FormatOptions};
+use futures::executor::block_on;
+use krishiv_common::error::KrishivError;
+use krishiv_session::Session;
+use serde_json::Value;
+
+const TABLES: &[&str] = &["t1", "t2", "t3", "u"];
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/parquet/variant-error-timing")
+}
+
+fn session() -> Session {
+    let s = Session::new().unwrap();
+    for t in TABLES {
+        let path = fixtures().join(t);
+        let df = s.read().parquet([path.to_str().unwrap().to_owned()]);
+        block_on(df.create_or_replace_temp_view(t)).unwrap();
+    }
+    s
+}
+
+/// The last column of every row as Spark's `toString` prints it, sorted.
+fn last_column(batches: &[RecordBatch]) -> Vec<String> {
+    let options = FormatOptions::default().with_null("null");
+    let mut out = vec![];
+    for b in batches {
+        let column = b.column(b.num_columns() - 1);
+        let f = ArrayFormatter::try_new(column.as_ref(), &options).unwrap();
+        out.extend((0..b.num_rows()).map(|i| f.value(i).to_string()));
+    }
+    out.sort();
+    out
+}
+
+/// The error's class and its causes' classes, outermost first.
+fn chain(e: &KrishivError) -> Vec<String> {
+    std::iter::once(e)
+        .chain(e.causes())
+        .map(|e| e.error_class().name().to_owned())
+        .collect()
+}
+
+#[test]
+fn strict_variant_get_raises_where_spark_raises() {
+    let text = std::fs::read_to_string(fixtures().join("expected-4.2.0.json")).unwrap();
+    let golden: Value = serde_json::from_str(&text).unwrap();
+    let s = session();
+    let mut failures = vec![];
+    for case in golden["cases"].as_array().unwrap() {
+        let push = case["push"].as_bool().unwrap();
+        let sql = case["sql"].as_str().unwrap();
+        block_on(s.sql(&format!(
+            "SET spark.sql.variant.pushVariantIntoScan = {push}"
+        )))
+        .unwrap();
+        let got = block_on(async { s.sql(sql).await?.collect().await });
+        let want = case.get("error").map_or_else(
+            || {
+                let rows: Vec<String> = case["last_column"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_owned())
+                    .collect();
+                format!("rows {rows:?}")
+            },
+            |e| format!("error {e}"),
+        );
+        let got = match got {
+            Ok(b) => format!("rows {:?}", last_column(&b)),
+            Err(e) => format!("error {}", serde_json::json!(chain(&e))),
+        };
+        if got != want {
+            failures.push(format!("push={push} {sql}\n  want {want}\n  got  {got}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
