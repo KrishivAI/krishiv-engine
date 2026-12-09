@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The 2-way delta join (`krishiv_exec::ivm::arrangement`) against a batch inner join: after every epoch the
-//! consolidated `Σ` of the delta-join outputs equals `L ⋈ R` over `Σ` of each input, with `=` and `<=>` key
-//! columns and NULL keys; and late retractions under each `krishiv.ivm.lateRetraction` value.
+//! The n-way delta join (`krishiv_exec::ivm::arrangement`) against a batch inner join: after every epoch the
+//! consolidated `Σ` of the delta-join outputs equals `t0 ⋈ t1` (2 inputs) or `t0 ⋈ t1 ⋈ t2` (3) over `Σ` of
+//! each input, with `=` and `<=>` key columns and NULL keys; and late retractions under each
+//! `krishiv.ivm.lateRetraction` value.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -17,8 +18,8 @@ use krishiv_types::DataType;
 use crate::changes::{Bag, Changes, Epoch, Rng, Row, apply, seeds};
 use crate::reference::{Batch, Col, Table, Ty};
 
-/// The left input `l(k1 INT, k2 BIGINT, a INT)` and the right `r(k1, k2, b)`, keyed by `(k1, k2)`.
-const LEFT: [Col; 3] = [
+/// Every input `t<i>(k1 INT, k2 BIGINT, p INT)`, keyed by `(k1, k2)`.
+const COLS: [Col; 3] = [
     Col {
         name: "k1",
         ty: Ty::Int,
@@ -28,24 +29,13 @@ const LEFT: [Col; 3] = [
         ty: Ty::BigInt,
     },
     Col {
-        name: "a",
+        name: "p",
         ty: Ty::Int,
     },
 ];
-const RIGHT: [Col; 3] = [
-    Col {
-        name: "k1",
-        ty: Ty::Int,
-    },
-    Col {
-        name: "k2",
-        ty: Ty::BigInt,
-    },
-    Col {
-        name: "b",
-        ty: Ty::Int,
-    },
-];
+
+/// The input names: the batch query's table `NAMES[i]` is input `i`.
+const NAMES: [&str; 3] = ["t0", "t1", "t2"];
 
 /// A payload no generated row carries: the late-retraction rows the test manages itself.
 const LATE_PAYLOAD: i128 = 99;
@@ -70,13 +60,23 @@ impl Shape {
         ]
     }
 
-    fn select(self) -> String {
+    /// The batch inner join of `n` inputs, each joined to the one before it on both key columns.
+    fn select(self, n: usize) -> String {
         let op = |ns: bool| if ns { "<=>" } else { "=" };
-        format!(
-            "SELECT l.k1, l.k2, l.a, r.k1, r.k2, r.b FROM l JOIN r ON l.k1 {} r.k1 AND l.k2 {} r.k2",
-            op(self.null_safe[0]),
-            op(self.null_safe[1])
-        )
+        let cols: Vec<String> = NAMES[..n]
+            .iter()
+            .flat_map(|t| COLS.iter().map(move |c| format!("{t}.{}", c.name)))
+            .collect();
+        let mut sql = format!("SELECT {} FROM {}", cols.join(", "), NAMES[0]);
+        for w in NAMES[..n].windows(2) {
+            let (a, b) = (w[0], w[1]);
+            sql.push_str(&format!(
+                " JOIN {b} ON {a}.k1 {} {b}.k1 AND {a}.k2 {} {b}.k2",
+                op(self.null_safe[0]),
+                op(self.null_safe[1])
+            ));
+        }
+        sql
     }
 }
 
@@ -150,75 +150,90 @@ impl Side {
     }
 }
 
-/// The incremental join of one shape and seed: two sides and the consolidated `Σ` of the outputs.
+/// The incremental join of one shape and seed: `n` sides and the consolidated `Σ` of the outputs.
 struct Join {
-    left: Side,
-    right: Side,
-    out: BTreeMap<(Row, Row), i64>,
+    shape: Shape,
+    sides: Vec<Side>,
+    out: BTreeMap<Vec<Row>, i64>,
     /// Rows the arrangements dropped for a NULL `=` key, and output rows matched on a NULL `<=>` key.
     null_dropped: u64,
     null_matched: usize,
 }
 
 impl Join {
-    fn new(shape: Shape) -> Self {
+    fn new(shape: Shape, n: usize) -> Self {
         Self {
-            left: Side::new(0, shape),
-            right: Side::new(1, shape),
+            shape,
+            sides: (0..n).map(|i| Side::new(i, shape)).collect(),
             out: BTreeMap::new(),
             null_dropped: 0,
             null_matched: 0,
         }
     }
 
-    /// Runs the delta join of two prepared Δs (probe order reversed or not) and integrates the epochs into
-    /// the sides' bags.
-    fn step(
+    /// Prepares each side's epoch under `policy`.
+    fn prepare(
         &mut self,
-        (dl, dr): (&PreparedDelta, &PreparedDelta),
-        el: &Epoch,
-        er: &Epoch,
-        reversed: bool,
-    ) {
-        self.null_dropped += dl.null_keys_dropped() + dr.null_keys_dropped();
-        // The probe order changes the work, never the output: both orders are exercised.
-        let order: &[usize] = if reversed { &[1, 0] } else { &[0, 1] };
-        let joined = delta_join(
-            &mut [&mut self.left.arrangement, &mut self.right.arrangement],
-            &[dl, dr],
-            order,
-        )
-        .expect("a prepared delta join");
+        epochs: &[Epoch],
+        policy: LateRetraction,
+        (seed, epoch): (u64, usize),
+    ) -> Vec<PreparedDelta> {
+        self.sides
+            .iter_mut()
+            .zip(epochs)
+            .enumerate()
+            .map(|(i, (side, e))| {
+                side.prepare(e, policy).unwrap_or_else(|err| {
+                    panic!("seed {seed} epoch {epoch}: Δ of input {i}: {err}")
+                })
+            })
+            .collect()
+    }
+
+    /// Runs the delta join of the prepared Δs in `order` and integrates the epochs into the sides' bags.
+    fn step(&mut self, deltas: &[PreparedDelta], epochs: &[Epoch], order: &[usize]) {
+        self.null_dropped += deltas
+            .iter()
+            .map(PreparedDelta::null_keys_dropped)
+            .sum::<u64>();
+        let refs: Vec<&PreparedDelta> = deltas.iter().collect();
+        let mut arrangements: Vec<&mut Arrangement> =
+            self.sides.iter_mut().map(|s| &mut s.arrangement).collect();
+        let joined = delta_join(&mut arrangements, &refs, order).expect("a prepared delta join");
         for j in joined {
-            let key = (self.left.row(&j.rows[0]), self.right.row(&j.rows[1]));
+            let key: Vec<Row> = self
+                .sides
+                .iter()
+                .zip(&j.rows)
+                .map(|(side, bytes)| side.row(bytes))
+                .collect();
             let e = self.out.entry(key.clone()).or_insert(0);
             *e += j.weight;
             if *e == 0 {
                 self.out.remove(&key);
             }
         }
-        for (row, w) in el {
-            apply(&mut self.left.bag, row, *w);
-        }
-        for (row, w) in er {
-            apply(&mut self.right.bag, row, *w);
+        for (side, e) in self.sides.iter_mut().zip(epochs) {
+            for (row, w) in e {
+                apply(&mut side.bag, row, *w);
+            }
         }
     }
 
     /// The consolidated output as the session prints it, sorted; every weight must be positive.
     fn rendered(&mut self, seed: u64, epoch: usize) -> Vec<Vec<String>> {
         let mut rows = Vec::new();
-        for ((l, r), &w) in &self.out {
+        for (key, &w) in &self.out {
             assert!(
                 w > 0,
-                "seed {seed} epoch {epoch}: output row {l:?} {r:?} has weight {w}"
+                "seed {seed} epoch {epoch}: output row {key:?} has weight {w}"
             );
-            if l[0].is_none() || l[1].is_none() {
+            if key[0][0].is_none() || key[0][1].is_none() {
                 self.null_matched += 1;
             }
-            let text: Vec<String> = l
+            let text: Vec<String> = key
                 .iter()
-                .chain(r)
+                .flatten()
                 .map(|v| v.map_or_else(|| "NULL".to_owned(), |v| v.to_string()))
                 .collect();
             for _ in 0..w {
@@ -229,35 +244,28 @@ impl Join {
         rows
     }
 
-    /// Asserts the output equals the batch join of the two bags.
-    fn check(&mut self, shape: Shape, batch: &mut Batch, seed: u64, epoch: usize) {
-        let expected = batch
-            .run_tables(
-                &[
-                    Table {
-                        name: "l",
-                        cols: &LEFT,
-                        bag: &self.left.bag,
-                    },
-                    Table {
-                        name: "r",
-                        cols: &RIGHT,
-                        bag: &self.right.bag,
-                    },
-                ],
-                &shape.select(),
-            )
-            .unwrap_or_else(|class| {
-                panic!("seed {seed} epoch {epoch}: batch join failed: {class}")
-            });
+    /// Asserts the output equals the batch join of the sides' bags.
+    fn check(&mut self, batch: &mut Batch, seed: u64, epoch: usize) {
+        let n = self.sides.len();
+        let select = self.shape.select(n);
+        let tables: Vec<Table<'_>> = self
+            .sides
+            .iter()
+            .zip(NAMES)
+            .map(|(side, name)| Table {
+                name,
+                cols: &COLS,
+                bag: &side.bag,
+            })
+            .collect();
+        let expected = batch.run_tables(&tables, &select).unwrap_or_else(|class| {
+            panic!("seed {seed} epoch {epoch}: batch join failed: {class}")
+        });
+        let bags: Vec<Bag> = self.sides.iter().map(|s| s.bag.clone()).collect();
         let got = self.rendered(seed, epoch);
         assert_eq!(
-            got,
-            expected,
-            "seed {seed} epoch {epoch} ({}): delta join != batch join\nleft {:?}\nright {:?}",
-            shape.select(),
-            self.left.bag,
-            self.right.bag
+            got, expected,
+            "seed {seed} epoch {epoch} ({select}): delta join != batch join\ninputs {bags:?}"
         );
     }
 }
@@ -274,33 +282,50 @@ const SHAPES: [Shape; 3] = [
     },
 ];
 
-/// The other side's generator seed, so the two inputs differ.
-fn right_seed(seed: u64) -> u64 {
-    seed ^ 0x0a5a_5a5a_5a5a_5a5a
+/// Input `i`'s generator seed, so the inputs differ.
+fn input_seed(seed: u64, i: usize) -> u64 {
+    if i == 0 {
+        seed
+    } else {
+        seed ^ 0x0a5a_5a5a_5a5a_5a5a_u64.rotate_left(u32::try_from(i).unwrap_or(0) * 7)
+    }
 }
 
-#[test]
-fn ivm_oracle_join_2way() {
+/// The probe orders of `n` inputs: every permutation.
+fn probe_orders(n: usize) -> Vec<Vec<usize>> {
+    if n == 1 {
+        return vec![vec![0]];
+    }
+    let mut out = Vec::new();
+    for rest in probe_orders(n - 1) {
+        for at in 0..=rest.len() {
+            let mut order = rest.clone();
+            order.insert(at, n - 1);
+            out.push(order);
+        }
+    }
+    out
+}
+
+/// `n` inputs on one key tuple in every shape and seed, 10 epochs each, the probe order cycling through
+/// every permutation (it changes the work, never the output). Returns the NULL `=` drops and the NULL `<=>`
+/// matches seen, so the callers can assert both paths ran.
+fn join_nway(n: usize, max_changes: usize) -> (u64, usize) {
     let mut batch = Batch::new();
     let domains = domains();
+    let orders = probe_orders(n);
     let (mut null_dropped, mut null_matched) = (0, 0);
     for shape in SHAPES {
         for seed in seeds() {
-            let mut join = Join::new(shape);
-            let mut gl = Changes::new(seed, &domains);
-            let mut gr = Changes::new(right_seed(seed), &domains);
+            let mut join = Join::new(shape, n);
+            let mut gens: Vec<Changes<'_>> = (0..n)
+                .map(|i| Changes::new(input_seed(seed, i), &domains))
+                .collect();
             for epoch in 0..10 {
-                let (el, er) = (gl.epoch(6), gr.epoch(6));
-                let dl = join
-                    .left
-                    .prepare(&el, LateRetraction::Error)
-                    .unwrap_or_else(|e| panic!("seed {seed} epoch {epoch}: left Δ: {e}"));
-                let dr = join
-                    .right
-                    .prepare(&er, LateRetraction::Error)
-                    .unwrap_or_else(|e| panic!("seed {seed} epoch {epoch}: right Δ: {e}"));
-                join.step((&dl, &dr), &el, &er, epoch % 2 == 1);
-                join.check(shape, &mut batch, seed, epoch);
+                let epochs: Vec<Epoch> = gens.iter_mut().map(|g| g.epoch(max_changes)).collect();
+                let deltas = join.prepare(&epochs, LateRetraction::Error, (seed, epoch));
+                join.step(&deltas, &epochs, &orders[epoch % orders.len()]);
+                join.check(&mut batch, seed, epoch);
             }
             null_dropped += join.null_dropped;
             if shape.null_safe[1] {
@@ -308,6 +333,24 @@ fn ivm_oracle_join_2way() {
             }
         }
     }
+    (null_dropped, null_matched)
+}
+
+#[test]
+fn ivm_oracle_join_2way() {
+    let (null_dropped, null_matched) = join_nway(2, 6);
+    assert!(null_dropped > 0, "no row was dropped for a NULL `=` key");
+    assert!(
+        null_matched > 0,
+        "no output row matched on a NULL `<=>` key"
+    );
+}
+
+/// Three inputs on one key tuple: each term `ΔR_i` probes the others integrated or as they stood, and the
+/// `Σ` of the outputs is `t0 ⋈ t1 ⋈ t2` after every epoch, in all six probe orders.
+#[test]
+fn ivm_oracle_join_3way() {
+    let (null_dropped, null_matched) = join_nway(3, 5);
     assert!(null_dropped > 0, "no row was dropped for a NULL `=` key");
     assert!(
         null_matched > 0,
@@ -333,9 +376,9 @@ fn ivm_oracle_late_retraction() {
     ] {
         let (mut lates, mut dropped, mut injected) = (0, 0_u64, 0_u64);
         for seed in seeds() {
-            let mut join = Join::new(shape);
-            let mut gl = Changes::new(seed, &domains);
-            let mut gr = Changes::new(right_seed(seed), &domains);
+            let mut join = Join::new(shape, 2);
+            let mut gl = Changes::new(input_seed(seed, 0), &domains);
+            let mut gr = Changes::new(input_seed(seed, 1), &domains);
             let mut rng = Rng(seed.rotate_left(17) ^ 0x1a7e);
             // The test's own rows per side, with their stored weights.
             let mut own: [Bag; 2] = [Bag::new(), Bag::new()];
@@ -364,12 +407,7 @@ fn ivm_oracle_late_retraction() {
                 if let Some((row, w, excess)) = &late {
                     let mut with_late = epochs[side].clone();
                     with_late.push((row.clone(), *w));
-                    let target = if side == 0 {
-                        &mut join.left
-                    } else {
-                        &mut join.right
-                    };
-                    let result = target.prepare(&with_late, policy);
+                    let result = join.sides[side].prepare(&with_late, policy);
                     lates += 1;
                     match policy {
                         LateRetraction::WarnDrop => {
@@ -399,17 +437,10 @@ fn ivm_oracle_late_retraction() {
                         }
                     }
                 }
-                let [el, er] = epochs;
-                let dl = join
-                    .left
-                    .prepare(&el, policy)
-                    .unwrap_or_else(|e| panic!("seed {seed} epoch {epoch}: left Δ: {e}"));
-                let dr = join
-                    .right
-                    .prepare(&er, policy)
-                    .unwrap_or_else(|e| panic!("seed {seed} epoch {epoch}: right Δ: {e}"));
-                join.step((&dl, &dr), &el, &er, epoch % 2 == 1);
-                join.check(shape, &mut batch, seed, epoch);
+                let deltas = join.prepare(&epochs, policy, (seed, epoch));
+                let order: &[usize] = if epoch % 2 == 1 { &[1, 0] } else { &[0, 1] };
+                join.step(&deltas, &epochs, order);
+                join.check(&mut batch, seed, epoch);
             }
         }
         assert!(lates > 0, "{policy:?}: no late retraction was reached");
