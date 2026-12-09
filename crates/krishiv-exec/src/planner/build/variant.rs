@@ -52,7 +52,8 @@ pub(in crate::planner) fn split(
     (and_all(pushed).map(Arc::new), !all)
 }
 
-/// The requests of `scan` as `EXPLAIN` shows them: `v: $.a bigint, try $.b string`.
+/// The requests of `scan` as `EXPLAIN` shows them: `v: $.a bigint, try $.b string` (a variant
+/// inside a struct by its path, `s.x: ...`; one read only for its nullness: `v: (null test)`).
 pub(in crate::planner) fn shown(scan: &Scan) -> Option<String> {
     if scan.variant_requests.is_empty() {
         return None;
@@ -69,7 +70,12 @@ pub(in crate::planner) fn shown(scan: &Scan) -> Option<String> {
                     format!("{strict}{} {}", f.path, f.data_type.simple_string())
                 })
                 .collect();
-            format!("{}: {}", r.column.root(), fields.join(", "))
+            let fields = if fields.is_empty() {
+                "(null test)".to_owned()
+            } else {
+                fields.join(", ")
+            };
+            format!("{}: {fields}", r.column.0.join("."))
         })
         .collect();
     Some(format!("VariantRequests: [{}]", parts.join("; ")))

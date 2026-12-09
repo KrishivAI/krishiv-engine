@@ -42,3 +42,23 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `timestampNanosTypes` | boolean | `false` | `spark.sql.timestampNanosTypes.enabled` | Read: infer INT64 TIMESTAMP(NANOS) columns as Spark 4.3's nanosecond timestamp types (off: such a file's schema is refused, as Spark refuses it). |
 
 <!-- docs-io:options:end -->
+
+## Variant columns
+
+A query that reads fields of a `VARIANT` column through `variant_get`, `try_variant_get` or a cast reads only those
+fields from the file, as Spark 4.1 and later do (`spark.sql.variant.pushVariantIntoScan`, on by default; off under
+the Spark 4.0 profile, whose default it is). When the file shreds a requested path, the scan reads the typed column
+for it and skips the rest of the variant. A variant inside a struct column is read the same way, unless the query
+also reads the struct itself; one inside an array or map is read whole. This applies to Parquet files read by path
+and to tables and views over them. `EXPLAIN` shows the fields a scan reads, for example
+`VariantRequests: [v: $.a bigint, try $.b string]`.
+
+```sql
+SELECT variant_get(v, '$.user.id', 'bigint') AS id
+FROM events
+WHERE try_variant_get(v, '$.kind', 'string') = 'click'
+```
+
+A strict extraction (`variant_get`, or a cast) that fails raises when the scan decodes the row, as in Spark: on the
+rows of every row group the scan does not skip, including rows a filter would drop. Set
+`spark.sql.variant.pushVariantIntoScan` to `false` to evaluate extractions above the scan instead.

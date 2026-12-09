@@ -454,3 +454,147 @@ fn a_null_test_of_another_column_is_not_an_arm() {
     let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert!(Arc::ptr_eq(&out, &root));
 }
+
+// Variants inside struct columns (Spark's `StructPath` keys).
+
+/// `s: struct<a: int, x: variant>`.
+fn s_type(x: DataType) -> DataType {
+    DataType::Struct(StructType::new([
+        StructField::new("a", DataType::Integer, true),
+        StructField::new("x", x, true),
+    ]))
+}
+
+fn s_col(x: DataType) -> BoundColumn {
+    col(3, "s", s_type(x))
+}
+
+fn nested_scan() -> Arc<LogicalPlan> {
+    node(PlanNode::Scan(Scan {
+        source: ReadSource::files("parquet", Vec::new(), BTreeMap::new()),
+        output: vec![s_col(DataType::Variant), k()],
+        version: None,
+        variant_requests: Vec::new(),
+    }))
+}
+
+/// Field `ordinal` (`name`, of type `data_type`) of `base`.
+fn get_field(base: Arc<Expr>, ordinal: usize, name: &str, data_type: DataType) -> Arc<Expr> {
+    Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Field {
+        base,
+        ordinal,
+        name: name.to_owned(),
+        data_type,
+        nullable: true,
+    })))
+}
+
+/// `s.x` over `s` typed with `x` as `x`.
+fn s_x(x: DataType) -> Arc<Expr> {
+    get_field(column(&s_col(x.clone())), 1, "x", x)
+}
+
+/// `variant_get(s.x, '$.a', 'int')`.
+fn get_s_x() -> Arc<Expr> {
+    let ExprNode::Resolved(ResolvedExpr::Function(mut f)) =
+        get("variant_get", "$.a", DataType::Integer).node.clone()
+    else {
+        unreachable!("get builds a function")
+    };
+    f.args[0] = s_x(DataType::Variant);
+    Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(f))))
+}
+
+#[test]
+fn a_variant_inside_a_struct_reads_requested_fields() {
+    let s_a = get_field(column(&s_col(DataType::Variant)), 0, "a", DataType::Integer);
+    let root = project(
+        filter(nested_scan(), gt(get_s_x(), 1)),
+        vec![alias(Arc::clone(&s_a), 10, "a", DataType::Integer)],
+    );
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+    let scan = the_scan(&out);
+    assert_eq!(
+        scan.variant_requests,
+        vec![VariantRequest {
+            column: ColumnPath(vec!["s".to_owned(), "x".to_owned()]),
+            fields: vec![field("$.a", DataType::Integer, true, ZONE)],
+        }]
+    );
+    let st = struct_of(&[DataType::Integer]);
+    assert_eq!(scan.output[0], s_col(st.clone()));
+    // Every step of a path over `s` is typed as the scan now returns it.
+    let new_a = get_field(column(&s_col(st.clone())), 0, "a", DataType::Integer);
+    let expected = project(
+        filter(
+            node(PlanNode::Scan(scan)),
+            gt(get_field(s_x(st), 0, "0", DataType::Integer), 1),
+        ),
+        vec![alias(new_a, 10, "a", DataType::Integer)],
+    );
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn a_struct_read_whole_keeps_its_variants() {
+    // Spark drops a variant whose struct is used directly: the struct's
+    // value would have to be rebuilt around the rewritten variant.
+    for read_whole in [column(&s_col(DataType::Variant)), s_x(DataType::Variant)] {
+        let is_column = matches!(read_whole.node, ExprNode::Resolved(ResolvedExpr::Column(_)));
+        let root = project(
+            filter(nested_scan(), gt(get_s_x(), 1)),
+            vec![alias(read_whole, 10, "w", DataType::Integer)],
+        );
+        let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+        if is_column {
+            assert!(Arc::ptr_eq(&out, &root));
+        } else {
+            // `s.x` read whole is the whole variant, still pushed (project
+            // items are read before filters).
+            assert_eq!(
+                the_scan(&out).variant_requests[0].fields,
+                vec![whole(), field("$.a", DataType::Integer, true, ZONE)]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_null_test_of_a_struct_keeps_its_variants_and_tests_the_new_struct() {
+    let test = call(
+        Builtin::IsNull,
+        vec![column(&s_col(DataType::Variant))],
+        DataType::Boolean,
+    );
+    let root = project(
+        filter(nested_scan(), test),
+        vec![alias(get_s_x(), 10, "a", DataType::Integer)],
+    );
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+    let st = struct_of(&[DataType::Integer]);
+    let expected = project(
+        filter(
+            node(PlanNode::Scan(the_scan(&out))),
+            call(
+                Builtin::IsNull,
+                vec![column(&s_col(st.clone()))],
+                DataType::Boolean,
+            ),
+        ),
+        vec![alias(
+            get_field(s_x(st), 0, "0", DataType::Integer),
+            10,
+            "a",
+            DataType::Integer,
+        )],
+    );
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn filters_alone_push_no_variant_inside_a_struct() {
+    // The scan's columns are the output: `s` is read whole.
+    let root = filter(nested_scan(), gt(get_s_x(), 1));
+    let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(Arc::ptr_eq(&out, &root));
+}

@@ -147,3 +147,16 @@ fn explain_lists_the_requests() {
         Some("VariantRequests: [v: $.a bigint, try $.b string]")
     );
 }
+
+#[test]
+fn explain_names_a_nested_variant_by_its_path_and_a_null_test_by_itself() {
+    let mut s = scan(true);
+    s.variant_requests.push(VariantRequest {
+        column: ColumnPath(vec!["s".to_owned(), "x".to_owned()]),
+        fields: Vec::new(),
+    });
+    assert_eq!(
+        shown(&s).as_deref(),
+        Some("VariantRequests: [v: $.a bigint, try $.b string; s.x: (null test)]")
+    );
+}
