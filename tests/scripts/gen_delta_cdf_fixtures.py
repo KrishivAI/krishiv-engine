@@ -2,10 +2,11 @@
 """Change-data-feed oracle for the Delta CDF reader (P4-T026, bundle S11).
 
 Writes ``cdf/CDF.json`` and the tables it reads under ``$OUT/cdf/``, with Spark + delta-spark
-(4.2.0 + 4.4.1 for the default profile; 3.5.9 + 3.2.0 for the 3.5 profile, ``cdf-3.5/``, copied to ``tests/fixtures/delta-3.2.0/cdf``). Each
-table is built by a list of SQL steps; each query is ``table_changes`` / ``table_changes_by_path``
-or a ``readChangeFeed`` read with its options, and its record is the output schema and rows (by
-``_commit_version``, ``id``, ``_change_type``) or the oracle's error (``oracle_error``).
+(4.2.0 + 4.4.1 for the default profile; 3.5.9 + 3.2.0 for the 3.5 profile, ``cdf-3.5/``,
+copied to ``tests/fixtures/delta-3.2.0/cdf``). Each table is built by a list of SQL steps; each
+query is ``table_changes`` / ``table_changes_by_path`` or a ``readChangeFeed`` read with its
+options, and its record is the output schema and rows (by ``_commit_version``, ``id``,
+``_change_type``) or the oracle's error (``oracle_error``).
 
 ``_commit_timestamp`` is the commit file's modification time unless the table has in-commit
 timestamps, and a checkout does not keep modification times. So rows carry it only for the
