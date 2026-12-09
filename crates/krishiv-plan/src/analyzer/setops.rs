@@ -1108,7 +1108,7 @@ fn no_map_columns(k: &Rel, origin: Origin) -> Result<(), AnalysisError> {
     // As `CheckAnalysis`: a map in any column, then a variant in any
     // column, then any other type that cannot be ordered.
     let find = |holds: fn(&DataType) -> bool| k.out.iter().find(|a| holds(&a.col.data_type));
-    let (found, variant) = if let Some(a) = find(holds_map) {
+    let (found, variant) = if let Some(a) = find(super::holds_map) {
         (a, false)
     } else if let Some(a) = find(holds_variant) {
         (a, true)
@@ -1136,16 +1136,6 @@ fn no_map_columns(k: &Rel, origin: Origin) -> Result<(), AnalysisError> {
             origin,
         )
     })
-}
-
-/// Whether `t` is, or nests, a map.
-fn holds_map(t: &DataType) -> bool {
-    match t {
-        DataType::Map(_) => true,
-        DataType::Array(a) => holds_map(a.element_type()),
-        DataType::Struct(s) => s.fields().iter().any(|f| holds_map(f.data_type())),
-        _ => false,
-    }
 }
 
 /// Whether `t` is, or nests, a variant.

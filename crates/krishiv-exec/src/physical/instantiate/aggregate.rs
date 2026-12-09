@@ -51,8 +51,8 @@ pub(crate) fn aggregate_spec(
 /// The aggregate of `spec` over `input` (two for `DISTINCT` aggregates, or
 /// one counting at the merge with `count_at_merge`: see
 /// [`crate::aggregate::distinct_plan_with`]); the distinct arguments keep
-/// their map entry order with `keep_map_order` (Spark up to 4.2), else their
-/// entries are sorted (4.3, `crate::planner::distinct_sorts_maps`).
+/// their map entry order with `keep_map_order` (the plan's
+/// `unsorted_map_keys_from`, set by the planner), else their entries are sorted.
 pub(crate) fn aggregate_node(
     input: Arc<dyn ExecNode>,
     spec: AggregateSpec,
@@ -374,6 +374,9 @@ impl Instantiation<'_> {
         sorted: Option<SortedRuns>,
     ) -> Result<Arc<dyn ExecNode>> {
         let addr = std::ptr::from_ref(n).addr();
+        // The plan carries whether distinct arguments keep map entry order (the planner decided
+        // from the profile and `insertMapSortInDistinctAggregates`).
+        let keep_map_order = spec.unsorted_map_keys_from != usize::MAX;
         if distinct.iter().any(|d| *d)
             || !(self.output_filters.contains_key(&addr)
                 || self.output_bounds.contains_key(&addr)
@@ -384,7 +387,7 @@ impl Instantiation<'_> {
                 spec,
                 distinct,
                 self.worker.distinct_count_at_merge(),
-                !crate::planner::distinct_sorts_maps(&self.env),
+                keep_map_order,
             );
         }
         let schema = spec.output_schema()?;

@@ -161,9 +161,24 @@ impl Resolver<'_> {
                 }
             }
         }
+        // A distinct argument that is a grouping column compares as the key, sorted (Spark's
+        // `InsertMapSortInAggregate` puts the key's sorted alias in its place; a computed key is
+        // pulled out first, so only a plain column matches): only a map argument that is no
+        // such key can keep its entry order.
+        let column_keys: HashSet<u128> = group
+            .iter()
+            .filter(|b| matches!(b.expr.node, ExprNode::Resolved(ResolvedExpr::Column(_))))
+            .map(|b| semantic_key(&b.expr, &mut memo))
+            .collect();
+        let mut map_arg_off_key = false;
         let mut child_cols: Vec<Attr> = Vec::with_capacity(child_exprs.len());
-        for a in &child_exprs {
+        for (a, k) in child_exprs.iter().zip(&child_keys) {
             let ty = self.bind(a, &empty)?.ty;
+            map_arg_off_key |= !column_keys.contains(k)
+                && ty
+                    .data_type
+                    .as_ref()
+                    .is_some_and(crate::analyzer::holds_map);
             let col = self.attr(
                 &pretty(a, zone),
                 &ArgType {
@@ -491,8 +506,12 @@ impl Resolver<'_> {
         // Before 4.3 Spark compares map values by their entries in order, so
         // the distinct arguments this aggregate groups by (after the query's
         // own keys) keep entry order; 4.3 normalizes them (sorted entries)
-        // like every grouping key.
-        if self.ctx.profile < crate::analyzer::SparkProfile::V4_3 {
+        // like every grouping key, unless
+        // `spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled` is off.
+        if map_arg_off_key
+            && (self.ctx.profile < crate::analyzer::SparkProfile::V4_3
+                || !self.ctx.conf.insert_map_sort_in_distinct)
+        {
             r1 = self.with_unsorted_map_keys(origin, r1, key_attrs.len())?;
         }
         // The second aggregate's calls, keyed by the originals' text.
@@ -628,6 +647,53 @@ impl Resolver<'_> {
     /// ([`PlanNode::Aggregate::unsorted_map_keys_from`]): the first
     /// aggregate of the distinct rewrite under profiles before 4.3, and that
     /// aggregate analysed again. Any other relation is returned unchanged.
+    /// Whether a `DISTINCT` call of `aggregates` keeps the entry order of a map argument, so
+    /// the aggregate's distinct arguments group after its keys unsorted
+    /// ([`PlanNode::Aggregate::unsorted_map_keys_from`]): only where maps keep their order
+    /// (before 4.3, or with `spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled`
+    /// off), and only for an argument that is not a plain grouping column. Spark's
+    /// `InsertMapSortInAggregate` puts a grouping key's sorted alias in place of an argument
+    /// equal to it; a computed key is pulled out before that rule, so it never matches (Spark
+    /// 4.2.1 and 4.3.0: `count(DISTINCT m) ... GROUP BY m` is 1 per group,
+    /// `count(DISTINCT map('k', m)) ... GROUP BY map('k', m)` keeps the entry order). Decided
+    /// here, before the optimizer can make a computed key and an equal argument one column.
+    pub(in crate::analyzer) fn distinct_keeps_map_order(
+        &self,
+        grouping: &[Arc<Expr>],
+        aggregates: &[Arc<Expr>],
+    ) -> bool {
+        if self.ctx.profile >= crate::analyzer::SparkProfile::V4_3
+            && self.ctx.conf.insert_map_sort_in_distinct
+        {
+            return false;
+        }
+        let column = |e: &Expr| match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
+            _ => None,
+        };
+        let keys: HashSet<AttrId> = grouping.iter().filter_map(|g| column(g)).collect();
+        let mut keeps = false;
+        for e in aggregates {
+            let _ = crate::walk::visit_distinct(crate::walk::Node::Expr(e), |n| {
+                if let crate::walk::Node::Expr(x) = n
+                    && let ExprNode::Resolved(ResolvedExpr::Function(f)) = &x.node
+                    && f.kind == FunctionKind::Aggregate
+                    && f.distinct
+                    && f.args.iter().any(|a| {
+                        !column(a).is_some_and(|id| keys.contains(&id))
+                            && a.resolved_type()
+                                .is_some_and(|t| crate::analyzer::holds_map(&t))
+                    })
+                {
+                    keeps = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+        }
+        keeps
+    }
+
     pub(in crate::analyzer) fn with_unsorted_map_keys(
         &mut self,
         origin: Origin,

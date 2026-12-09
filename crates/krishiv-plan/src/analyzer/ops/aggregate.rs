@@ -323,7 +323,10 @@ impl Resolver<'_> {
             input,
             grouping: Grouping::GroupBy(info.grouping.clone()),
             aggregates: info.aggregates.clone(),
-            unsorted_map_keys_from: info.unsorted_map_keys_from,
+            unsorted_map_keys_from: info.unsorted_map_keys_from.or_else(|| {
+                self.distinct_keeps_map_order(&info.grouping, &info.aggregates)
+                    .then_some(info.grouping.len())
+            }),
         };
         let mut r = match &info.top {
             None => self.make(origin, node, info.out.clone(), &[&info.input]),

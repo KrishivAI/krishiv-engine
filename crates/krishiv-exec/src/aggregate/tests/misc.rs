@@ -716,7 +716,7 @@ async fn distinct_dedups_before_the_accumulator() {
 /// `spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled` off: goldens
 /// `distinct-map-aggregates` 21), `map('a',1,'b',2)` and `map('b',2,'a',1)` are
 /// two `DISTINCT` values, though a grouping key sorts the entries. Spark 4.3's
-/// default sorts them (`planner::distinct_sorts_maps`).
+/// default sorts them (the analyzer sets no boundary).
 #[tokio::test]
 async fn distinct_keeps_the_entry_order_of_map_arguments() {
     use arrow_array::builder::{Int32Builder, MapBuilder, StringBuilder};
@@ -854,7 +854,6 @@ async fn unfused_distinct_phases_keep_map_entry_order() {
         unsorted_map_keys_from: None,
         sorted_key: None,
     };
-    assert!(crate::planner::distinct_holds_map(&s, &single));
     let env =
         crate::planner::eval::EvalEnv::new(&krishiv_common::config::Config::new(), "t".into());
     let mut input = scan(&s, b);

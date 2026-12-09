@@ -291,7 +291,12 @@ impl Resolver<'_> {
         // `sort_array` orders the whole `(y, x)` struct (ties by
         // `x`), which needs `x` orderable; a value holding a map
         // sorts through a comparator on `y` instead.
-        let sorted = if kids[0].ty.data_type.as_ref().is_some_and(holds_map) {
+        let sorted = if kids[0]
+            .ty
+            .data_type
+            .as_ref()
+            .is_some_and(crate::analyzer::holds_map)
+        {
             let var = |name: &str| {
                 Arc::new(
                     Expr::new(ExprNode::Column(crate::ColumnRef::new(vec![
@@ -382,15 +387,5 @@ impl Resolver<'_> {
             }))
             .with_origin(original.origin),
         ))
-    }
-}
-
-/// Whether `t` is or holds a map at any depth (Spark does not order it).
-fn holds_map(t: &DataType) -> bool {
-    match t {
-        DataType::Map(_) => true,
-        DataType::Array(a) => holds_map(a.element_type()),
-        DataType::Struct(s) => s.fields().iter().any(|f| holds_map(f.data_type())),
-        _ => false,
     }
 }

@@ -91,6 +91,18 @@ pub(crate) fn pretty_sql(e: &crate::Expr) -> String {
     exprs::pretty(e, None)
 }
 
+/// Whether `t` is, or nests at any depth, a map (Spark does not order one; its entry order is
+/// part of the value unless a rule sorts it).
+pub(crate) fn holds_map(t: &krishiv_types::DataType) -> bool {
+    use krishiv_types::DataType;
+    match t {
+        DataType::Map(_) => true,
+        DataType::Array(a) => holds_map(a.element_type()),
+        DataType::Struct(s) => s.fields().iter().any(|f| holds_map(f.data_type())),
+        _ => false,
+    }
+}
+
 /// Whether `name` is an AES function, in any letter case: the key is the
 /// second argument and must not reach a name, a plan or an error (ADR 0042).
 pub(crate) fn is_aes_function(name: &str) -> bool {
@@ -475,6 +487,11 @@ pub struct ResolutionConf {
     /// `spark.sql.optimizer.optimizeOneRowRelationSubquery`: a lateral subquery that is a
     /// Python table function over arguments may be nondeterministic beside any outer side.
     pub optimize_one_row_subquery: bool,
+    /// `spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled`
+    /// (Spark 4.3, default on): a `DISTINCT` aggregate compares map
+    /// arguments with their entries sorted. Off, or under a profile before
+    /// 4.3, they keep their entry order.
+    pub insert_map_sort_in_distinct: bool,
 }
 
 impl Default for ResolutionConf {
@@ -519,13 +536,14 @@ impl Default for ResolutionConf {
             default_collation: krishiv_types::Collation::UTF8_BINARY,
             prioritize_ordinal_in_sort: true,
             optimize_one_row_subquery: true,
+            insert_map_sort_in_distinct: true,
         }
     }
 }
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 37] = [
+    pub const KEYS: [&'static str; 38] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -563,6 +581,7 @@ impl ResolutionConf {
         "spark.sql.timestampNanosTypes.enabled",
         "spark.sql.prioritizeOrdinalResolutionInSort.enabled",
         "spark.sql.optimizer.optimizeOneRowRelationSubquery",
+        "spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -641,6 +660,8 @@ impl ResolutionConf {
             prioritize_ordinal_in_sort: conf(Self::KEYS[35])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             optimize_one_row_subquery: conf(Self::KEYS[36])
+                .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
+            insert_map_sort_in_distinct: conf(Self::KEYS[37])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
         }
     }
@@ -827,6 +848,7 @@ impl ContextFingerprint {
             c.timestamp_nanos_types,
             c.prioritize_ordinal_in_sort,
             c.optimize_one_row_subquery,
+            c.insert_map_sort_in_distinct,
         ];
         num(
             &mut b,

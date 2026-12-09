@@ -380,8 +380,14 @@ fn legacy_flag_confs_follow_session_confs() {
     // booleans are not registry entries, so `SET` does not validate them).
     let odd_bool = conf(&[("spark.sql.legacy.allowParameterlessCount", "sometimes")]);
     assert!(!odd_bool.allow_parameterless_count);
-    assert_eq!(ResolutionConf::KEYS.len(), 37);
+    assert_eq!(ResolutionConf::KEYS.len(), 38);
     assert!(d.optimize_one_row_subquery);
+    assert!(d.insert_map_sort_in_distinct);
+    let map_sort_off = conf(&[(
+        "spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled",
+        "false",
+    )]);
+    assert!(!map_sort_off.insert_map_sort_in_distinct);
     let off = conf(&[(
         "spark.sql.optimizer.optimizeOneRowRelationSubquery",
         "false",
