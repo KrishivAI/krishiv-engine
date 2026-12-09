@@ -111,6 +111,10 @@ impl WeightedSet {
         &self.state_name
     }
 
+    pub(super) fn operator_id(&self) -> u32 {
+        self.operator_id
+    }
+
     /// The stored entries: (`norm(key)` ‖ `RowValue(row)`, weight), in key order.
     pub(super) fn entries(&self) -> impl Iterator<Item = (&[u8], i64)> {
         self.entries.iter().map(|(k, &w)| (k.as_slice(), w))
