@@ -186,13 +186,8 @@ impl SpillWriter {
         };
         let batch = compacted.as_ref().unwrap_or(batch);
         let decoded = decoded_bytes(batch);
-        let mut scratch = usize::try_from(decoded)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(2)
-            .saturating_add(BUF_BYTES);
-        if self.scope.manager().codec() != SpillCodec::None {
-            scratch = scratch.saturating_add(body_overhead(batch));
-        }
+        let compressed = self.scope.manager().codec() != SpillCodec::None;
+        let scratch = scratch_bytes(batch, decoded, compressed);
         if let Err(e) = self.reservation.try_grow(scratch) {
             self.reservation.shrink(copy);
             return Err(e.into());
@@ -537,25 +532,34 @@ fn weight_bytes(batch: &Batch) -> usize {
     }
 }
 
-/// Bytes a compressed write's IPC body (built in one `Vec` by
-/// `IpcDataGenerator::encode`) takes beyond `batch`'s decoded bytes: each
-/// buffer gets an 8-byte length prefix and up to 63 bytes of padding to the
-/// 64-byte alignment (a buffer the codec would grow is stored raw), and the
-/// one buffer being compressed at a time may grow by the codec's worst-case
-/// expansion (a 1/128 share plus a constant) before Arrow stores it raw.
-fn body_overhead(batch: &Batch) -> usize {
+/// Bytes a write of `batch` (`decoded` bytes, from [`decoded_bytes`]) holds
+/// besides the batch: twice the decoded bytes plus the write buffer.
+///
+/// A compressed write builds its IPC body in one `Vec`
+/// (`IpcDataGenerator::encode`) that starts empty and grows by doubling, so
+/// its capacity, not its length, is what is held. The body's length is at
+/// most `decoded` plus [`BODY_BYTES_PER_BUFFER`] per buffer (an 8-byte length
+/// prefix and up to 63 bytes of padding to the 64-byte alignment; a buffer the
+/// codec would grow is stored raw), so its capacity is at most twice that.
+/// Each buffer is compressed into its own new `Vec` before Arrow copies it
+/// into the body; that copy may exceed the buffer by the codec's worst-case
+/// expansion (a 1/128 share plus [`CODEC_SLACK_BYTES`]). An uncompressed
+/// write streams through `StreamWriter` and keeps the plain bound.
+fn scratch_bytes(batch: &Batch, decoded: u64, compressed: bool) -> usize {
+    let decoded = usize::try_from(decoded).unwrap_or(usize::MAX);
+    if !compressed {
+        return decoded.saturating_mul(2).saturating_add(BUF_BYTES);
+    }
     let columns = batch.data().columns().iter();
     let mut buffers = columns.fold(0_usize, |n, c| n.saturating_add(buffer_count(&c.to_data())));
     if matches!(batch.weights(), Weights::Column(_)) {
         buffers = buffers.saturating_add(2);
     }
-    let expansion = usize::try_from(decoded_bytes(batch))
-        .unwrap_or(usize::MAX)
-        .div_ceil(128);
-    buffers
-        .saturating_mul(BODY_BYTES_PER_BUFFER)
-        .saturating_add(expansion)
+    let body = decoded.saturating_add(buffers.saturating_mul(BODY_BYTES_PER_BUFFER));
+    body.saturating_mul(2)
+        .saturating_add(decoded.div_ceil(128))
         .saturating_add(CODEC_SLACK_BYTES)
+        .saturating_add(BUF_BYTES)
 }
 
 /// Length prefix (8) plus the most padding to the 64-byte alignment (63).
@@ -756,6 +760,115 @@ mod write_stream_tests {
                 );
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+    use arrow_array::{Int64Array, StringArray};
+    use arrow_ipc::CompressionType;
+
+    fn wide(columns: usize, nullable: bool) -> Batch {
+        let fields: Vec<_> = (0..columns)
+            .map(|i| Field::new(format!("c{i}"), DataType::Int64, nullable))
+            .collect();
+        let value = if nullable { None } else { Some(7_i64) };
+        let column: ArrayRef = Arc::new(Int64Array::from(vec![value]));
+        let record = RecordBatch::try_new(Arc::new(Schema::new(fields)), vec![column; columns])
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        Batch::with_weights(record, Weights::Const(1)).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    fn strings() -> Batch {
+        let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, true)]));
+        let column: StringArray = (0..5_000)
+            .map(|i| (i % 11 != 0).then(|| format!("value-{i}")))
+            .collect();
+        let record = RecordBatch::try_new(schema, vec![Arc::new(column)])
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        Batch::with_weights(record, Weights::Const(1)).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    fn weighted() -> Batch {
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, false)]));
+        let record = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![1, 2, 3]))])
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        Batch::with_weights(record, Weights::Column(Int64Array::from(vec![1, -1, 2])))
+            .unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    /// The record a write encodes: the weights become the last column.
+    fn encoded_record(batch: &Batch) -> RecordBatch {
+        let Weights::Column(weights) = batch.weights() else {
+            return batch.data().clone();
+        };
+        let mut fields: Vec<_> = batch.schema().fields().iter().cloned().collect();
+        fields.push(Arc::new(Field::new(WEIGHT_COLUMN, DataType::Int64, false)));
+        let mut columns = batch.data().columns().to_vec();
+        columns.push(Arc::new(weights.clone()));
+        RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)
+            .unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    /// A compressed write reserves at least the capacity of the `Vec` Arrow
+    /// builds the body in: wide frames of raw, padded short buffers (with and
+    /// without validity), a string column and a weighted batch.
+    #[test]
+    fn a_compressed_write_reserves_its_body_capacity() -> Result<(), ArrowError> {
+        let shapes = [
+            ("non-null", wide(20_000, false)),
+            ("nullable", wide(20_000, true)),
+            ("strings", strings()),
+            ("weighted", weighted()),
+        ];
+        for codec in [CompressionType::LZ4_FRAME, CompressionType::ZSTD] {
+            let options = IpcWriteOptions::default().try_with_compression(Some(codec))?;
+            for (name, batch) in &shapes {
+                let record = encoded_record(batch);
+                let mut tracker = DictionaryTracker::new(false);
+                let mut ctx = IpcWriteContext::default();
+                let (_, data) = IpcDataGenerator::default().encode(
+                    &record,
+                    &mut tracker,
+                    &options,
+                    &mut ctx,
+                )?;
+                let reserved = scratch_bytes(batch, decoded_bytes(batch), true);
+                assert!(
+                    reserved >= data.arrow_data.capacity(),
+                    "{codec:?} {name}: reserved {reserved}, body capacity {}",
+                    data.arrow_data.capacity()
+                );
+            }
+        }
+        // The bound by the body's length alone (each buffer counted once) is
+        // short of the nullable frame's capacity: the doubling is what counts.
+        let nullable = &shapes[1].1;
+        let mut tracker = DictionaryTracker::new(false);
+        let mut ctx = IpcWriteContext::default();
+        let options =
+            IpcWriteOptions::default().try_with_compression(Some(CompressionType::LZ4_FRAME))?;
+        let (_, data) = IpcDataGenerator::default().encode(
+            &encoded_record(nullable),
+            &mut tracker,
+            &options,
+            &mut ctx,
+        )?;
+        let decoded = usize::try_from(decoded_bytes(nullable)).unwrap_or(usize::MAX);
+        let buffers: usize = nullable
+            .data()
+            .columns()
+            .iter()
+            .map(|c| buffer_count(&c.to_data()))
+            .sum();
+        let by_length = 2 * decoded
+            + BUF_BYTES
+            + buffers * BODY_BYTES_PER_BUFFER
+            + decoded.div_ceil(128)
+            + CODEC_SLACK_BYTES;
+        assert!(by_length < data.arrow_data.capacity(), "{by_length}");
         Ok(())
     }
 }

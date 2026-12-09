@@ -1830,7 +1830,7 @@ fn a_compressed_write_reserves_its_padded_body() {
         drop(w);
 
         // With room for the body the write goes through and reads back.
-        let pool = Pool::new(Some(limit + (4 << 20)));
+        let pool = Pool::new(Some(limit + (8 << 20)));
         let mut w = scope.writer(batch.schema(), pool.reservation()).unwrap();
         w.write(&batch).unwrap();
         assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
