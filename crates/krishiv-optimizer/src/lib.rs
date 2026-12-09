@@ -1400,7 +1400,8 @@ fn has_false_filter(root: &Arc<LogicalPlan>) -> bool {
 }
 
 /// Whether `spark.sql.variant.pushVariantIntoScan` is on (unset: on, the
-/// Spark 4.1+ default).
+/// Spark 4.1+ default; a Spark 4.0 session sets it to its own default, false,
+/// in each query's configuration).
 fn variant_pushdown_enabled(config: &Config) -> bool {
     config
         .get_unregistered("spark.sql.variant.pushVariantIntoScan")

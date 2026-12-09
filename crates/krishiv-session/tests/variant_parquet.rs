@@ -432,3 +432,26 @@ fn pushed_variant_extractions_return_the_same_rows() {
         }
     }
 }
+
+/// Spark 4.0 registers `spark.sql.variant.pushVariantIntoScan` with the
+/// default false (4.1 turned it on): a session of that profile pushes nothing
+/// until the key is set, and one of the default profile pushes unset.
+#[test]
+fn spark_4_0_sessions_push_variant_reads_only_when_set() {
+    use krishiv_plan::analyzer::SparkProfile;
+    const Q: &str = "EXPLAIN SELECT try_variant_get(v, '$.a', 'bigint') FROM t";
+    let path = fixtures().join(format!("{}.parquet", FILES[0]));
+    let plan = |s: &Session| -> String {
+        let df = s.read().parquet([path.to_str().unwrap().to_owned()]);
+        block_on(df.create_or_replace_temp_view("t")).unwrap();
+        texts(s, Q).into_iter().flatten().collect()
+    };
+    let old = Session::builder()
+        .profile(SparkProfile::V4_0)
+        .build()
+        .unwrap();
+    assert!(!plan(&old).contains("VariantRequests"));
+    block_on(old.sql("SET spark.sql.variant.pushVariantIntoScan = true")).unwrap();
+    assert!(plan(&old).contains("VariantRequests: [v: "));
+    assert!(plan(&session()).contains("VariantRequests: [v: "));
+}

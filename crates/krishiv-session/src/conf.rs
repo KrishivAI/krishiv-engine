@@ -48,6 +48,22 @@ pub(crate) struct ConfStore {
     profile: SparkProfile,
 }
 
+/// Spark keys Krishiv does not register but reads unset as the newest release's default, whose default
+/// differs by release ([`profile_spark_default`]): `spark.sql.variant.pushVariantIntoScan` is false in 4.0.
+static PROFILE_SPARK_KEYS: [&str; 1] = ["spark.sql.variant.pushVariantIntoScan"];
+
+/// The value of the unregistered Spark key `key` unset under `profile`, where it differs from the newest
+/// release's (the one a reader of the unset key assumes).
+fn profile_spark_default(key: &'static str, profile: SparkProfile) -> Option<&'static str> {
+    use krishiv_common::config::{SparkDefault, spark_default};
+    let value = |line| match spark_default(line, key)?.default {
+        SparkDefault::Value(v) => Some(v),
+        _ => None,
+    };
+    let own = value(profile.line())?;
+    (value("4.3") != Some(own)).then_some(own)
+}
+
 /// The entries whose Spark default differs by release ([`profile_default`]).
 static PROFILE_KEYS: [&ConfigEntry; 12] = [
     &ANSI_ENABLED,
@@ -244,7 +260,12 @@ impl ConfStore {
             .filter(|entry| !config.is_set(entry))
             .filter_map(|entry| Some((entry, profile_default(entry, self.profile)?)))
             .collect();
-        if !zone_unset && profile_keys.is_empty() {
+        let spark_keys: Vec<(&str, &str)> = PROFILE_SPARK_KEYS
+            .into_iter()
+            .filter(|key| config.get_unregistered(key).is_none())
+            .filter_map(|key| Some((key, profile_spark_default(key, self.profile)?)))
+            .collect();
+        if !zone_unset && profile_keys.is_empty() && spark_keys.is_empty() {
             return (config, version);
         }
         let mut effective = Config::clone(&config);
@@ -252,6 +273,11 @@ impl ConfStore {
         // `value` (review R2-2 of PR-26c-4).
         for (entry, value) in &profile_keys {
             if effective.set(entry.key, &value.to_string()).is_err() {
+                return (config, version);
+            }
+        }
+        for (key, value) in &spark_keys {
+            if effective.set(key, value).is_err() {
                 return (config, version);
             }
         }
