@@ -693,10 +693,10 @@ impl Resolver<'_> {
                     self.nondeterministic_arguments(e, &kids[..n]);
                 }
                 if is_builtin_entry(&entry) && entry.id.name() == "mode" {
-                    return self.mode_call(&entry, e, f, &kids, window_fn);
+                    return self.mode_call(&entry, e, f, &kids, window_fn, cx.windows);
                 }
                 if is_builtin_entry(&entry) && entry.id.name() == "listagg" {
-                    let mut b = self.listagg_call(&entry, e, f, &kids, window_fn)?;
+                    let mut b = self.listagg_call(&entry, e, f, &kids, window_fn, cx.windows)?;
                     if let Some(alias) = written_alias {
                         b.shown = Some(renamed(&b.shown(), alias));
                     }
@@ -714,10 +714,17 @@ impl Resolver<'_> {
                             | "approx_count_distinct"
                     )
                 {
-                    return self.quantile_call(&entry, e, f, &kids, n, window_fn);
+                    return self.quantile_call(
+                        &entry,
+                        e,
+                        f,
+                        &kids,
+                        n,
+                        (!window_fn).then_some(cx.windows),
+                    );
                 }
                 if !window_fn {
-                    call_checks(&entry, e, &kids, n, self.observing)?;
+                    call_checks(&entry, e, &kids, n, self.observing, cx.windows)?;
                 }
                 // `struct(a, ...)`: children with names keep them (a column
                 // contributes its name, a struct field its field name), so a
