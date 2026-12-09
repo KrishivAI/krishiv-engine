@@ -899,7 +899,7 @@ fn run(
                     .unwrap_or("UTC")
                     .to_owned();
                 t.once("VariantPushdown", &root, |p| {
-                    variant_pushdown::push(Arc::clone(p), &zone)
+                    variant_pushdown::push(Arc::clone(p), &zone, stats)
                 })?
             }
             _ => root,

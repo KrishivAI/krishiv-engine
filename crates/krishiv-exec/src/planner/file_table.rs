@@ -230,6 +230,12 @@ impl TableProvider for FileTable {
     fn reads_rows_without_columns(&self) -> bool {
         self.scan.format().name() == "parquet"
     }
+
+    /// The format says whether its decoder reads variant extractions
+    /// (Parquet's does).
+    fn reads_variant_requests(&self) -> bool {
+        crate::operators::ScanPushdown::supports_variant_requests(&self.scan)
+    }
 }
 
 impl FileTable {

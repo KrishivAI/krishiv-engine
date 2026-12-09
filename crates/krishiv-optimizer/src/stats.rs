@@ -211,6 +211,15 @@ pub trait Statistics: Send + Sync + fmt::Debug {
         let _ = scan;
         false
     }
+
+    /// Whether the reader of the table `scan` reads can decode variant
+    /// extractions in place of a variant column (`Scan::variant_requests`,
+    /// Spark's `PushVariantIntoScan`): a table of Parquet files. The default
+    /// says no, and the extractions stay above the scan.
+    fn reads_variant_requests(&self, scan: &Scan) -> bool {
+        let _ = scan;
+        false
+    }
 }
 
 /// No statistics: every table is estimated by default.

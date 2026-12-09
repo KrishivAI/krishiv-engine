@@ -23,27 +23,38 @@ use krishiv_plan::{
 };
 use krishiv_types::{DataType, StructField, StructType};
 
+use crate::Statistics;
 use crate::dag;
 
 /// The time zone of a whole-variant request (Spark's `fullVariant`).
 const FULL_VARIANT_ZONE: &str = "UTC";
 
 /// Rewrites every eligible operation of `root`; `time_zone` is the session
-/// time zone the casts run in.
+/// time zone the casts run in, `stats` says which tables read requests
+/// ([`Statistics::reads_variant_requests`]).
 pub(crate) fn push(
     root: Arc<LogicalPlan>,
     time_zone: &str,
+    stats: Option<&dyn Statistics>,
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
-    let root = dag::rewrite_up(root, &mut |p| Ok(at_project(&p, time_zone).unwrap_or(p)))?;
-    dag::rewrite_up(root, &mut |p| Ok(at_filter(&p, time_zone).unwrap_or(p)))
+    let root = dag::rewrite_up(root, &mut |p| {
+        Ok(at_project(&p, time_zone, stats).unwrap_or(p))
+    })?;
+    dag::rewrite_up(root, &mut |p| {
+        Ok(at_filter(&p, time_zone, stats).unwrap_or(p))
+    })
 }
 
 /// `Project` over `Filter`s over an eligible scan, rewritten.
-fn at_project(p: &Arc<LogicalPlan>, time_zone: &str) -> Option<Arc<LogicalPlan>> {
+fn at_project(
+    p: &Arc<LogicalPlan>,
+    time_zone: &str,
+    stats: Option<&dyn Statistics>,
+) -> Option<Arc<LogicalPlan>> {
     let PlanNode::Project { input, exprs } = &p.node else {
         return None;
     };
-    let (filters, scan) = chain(input)?;
+    let (filters, scan) = chain(input, stats)?;
     let mut requests = Requests::new(scan, time_zone)?;
     for e in exprs.iter().chain(&filters) {
         requests.collect(e);
@@ -74,11 +85,15 @@ fn at_project(p: &Arc<LogicalPlan>, time_zone: &str) -> Option<Arc<LogicalPlan>>
 
 /// `Filter`s over an eligible scan with no `Project` above, rewritten under a
 /// `Project` that returns the variant columns as they were.
-fn at_filter(p: &Arc<LogicalPlan>, time_zone: &str) -> Option<Arc<LogicalPlan>> {
+fn at_filter(
+    p: &Arc<LogicalPlan>,
+    time_zone: &str,
+    stats: Option<&dyn Statistics>,
+) -> Option<Arc<LogicalPlan>> {
     if !matches!(p.node, PlanNode::Filter { .. }) {
         return None;
     }
-    let (filters, scan) = chain(p)?;
+    let (filters, scan) = chain(p, stats)?;
     let mut requests = Requests::new(scan, time_zone)?;
     let whole: Vec<BoundColumn> = scan
         .output
@@ -119,7 +134,10 @@ fn at_filter(p: &Arc<LogicalPlan>, time_zone: &str) -> Option<Arc<LogicalPlan>> 
 
 /// The predicates of the `Filter`s from `p` down to an eligible scan, and the
 /// scan.
-fn chain(p: &Arc<LogicalPlan>) -> Option<(Vec<Arc<Expr>>, &Scan)> {
+fn chain<'a>(
+    p: &'a Arc<LogicalPlan>,
+    stats: Option<&dyn Statistics>,
+) -> Option<(Vec<Arc<Expr>>, &'a Scan)> {
     let mut filters = Vec::new();
     let mut at = p;
     loop {
@@ -128,15 +146,20 @@ fn chain(p: &Arc<LogicalPlan>) -> Option<(Vec<Arc<Expr>>, &Scan)> {
                 filters.push(Arc::clone(predicate));
                 at = input;
             }
-            PlanNode::Scan(scan) if eligible(scan) => return Some((filters, scan)),
+            PlanNode::Scan(scan) if eligible(scan, stats) => return Some((filters, scan)),
             _ => return None,
         }
     }
 }
 
-/// A Parquet file scan with a top-level variant column and no requests yet.
-fn eligible(scan: &Scan) -> bool {
-    matches!(&scan.source, ReadSource::Files { format, .. } if format.eq_ignore_ascii_case("parquet"))
+/// A scan of Parquet files (read by path, or a table whose provider reads
+/// requests) with a top-level variant column and no requests yet.
+fn eligible(scan: &Scan, stats: Option<&dyn Statistics>) -> bool {
+    let reads = match &scan.source {
+        ReadSource::Files { format, .. } => format.eq_ignore_ascii_case("parquet"),
+        _ => stats.is_some_and(|s| s.reads_variant_requests(scan)),
+    };
+    reads
         && scan.variant_requests.is_empty()
         && scan.output.iter().any(|c| c.data_type == DataType::Variant)
 }

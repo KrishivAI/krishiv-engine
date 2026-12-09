@@ -417,8 +417,16 @@ pub(super) fn narrow_scan(
         .filter(|c| demand.contains(&c.id))
         .cloned()
         .collect();
+    // A request for a column the instance does not read is dropped with it (VS1a).
+    let variant_requests = scan
+        .variant_requests
+        .iter()
+        .filter(|r| output.iter().any(|c| r.column.root() == c.name))
+        .cloned()
+        .collect();
     (!output.is_empty() && output.len() < scan.output.len()).then(|| krishiv_plan::Scan {
         output,
+        variant_requests,
         ..scan.clone()
     })
 }

@@ -378,3 +378,57 @@ fn required_nested_fields_read_nullable() {
         .collect();
     assert_eq!(got, ["1|{{1} -> 10}|[{5}]", "2|{}|[]"]);
 }
+
+/// Rows of a query whose one column is a string, in order.
+fn texts(s: &Session, sql: &str) -> Vec<Option<String>> {
+    let out = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+    out.iter()
+        .flat_map(|b| {
+            let a = b.column(0).as_string_view();
+            (0..b.num_rows())
+                .map(|i| (!a.is_null(i)).then(|| a.value(i).to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// With `spark.sql.variant.pushVariantIntoScan` on (the default), the scan
+/// reads the extracted fields in place of the variant (VS1a): every query
+/// shape the rule rewrites (extractions in a projection, in a filter only,
+/// casts, the whole variant beside its fields, `IS NULL`) returns what it
+/// returns with the rule off, over every Spark-written layout.
+#[test]
+fn pushed_variant_extractions_return_the_same_rows() {
+    const QUERIES: &[&str] = &[
+        "SELECT to_json(named_struct('id', id, 'a', try_variant_get(v, '$.a', 'bigint'), \
+         'b', try_variant_get(v, '$.b', 'string'))) FROM t \
+         WHERE try_variant_get(v, '$.a', 'bigint') > 1 ORDER BY id",
+        "SELECT CAST(id AS STRING) FROM t \
+         WHERE try_variant_get(v, '$.b', 'string') IS NOT NULL ORDER BY id",
+        "SELECT to_json(named_struct('id', id, 'v', to_json(v), \
+         'a', try_variant_get(v, '$.a', 'int'))) FROM t \
+         WHERE v IS NULL OR try_variant_get(v, '$.a', 'int') = 1 ORDER BY id",
+        "SELECT CAST(count(*) AS STRING) FROM t \
+         WHERE try_variant_get(v, '$.a', 'bigint') IS NULL",
+        "SELECT to_json(named_struct('id', id, 's', try_cast(v AS STRING), \
+         'c', try_variant_get(v, '$.a', 'string'))) FROM t ORDER BY id",
+    ];
+    let s = session();
+    for name in FILES {
+        let path = fixtures().join(format!("{name}.parquet"));
+        let df = s.read().parquet([path.to_str().unwrap().to_owned()]);
+        block_on(df.create_or_replace_temp_view("t")).unwrap();
+        for q in QUERIES {
+            let explain = format!("EXPLAIN {q}");
+            block_on(s.sql("SET spark.sql.variant.pushVariantIntoScan = false")).unwrap();
+            let off = texts(&s, q);
+            let plan: String = texts(&s, &explain).into_iter().flatten().collect();
+            assert!(!plan.contains("VariantRequests"), "{plan}");
+            block_on(s.sql("SET spark.sql.variant.pushVariantIntoScan = true")).unwrap();
+            let on = texts(&s, q);
+            let plan: String = texts(&s, &explain).into_iter().flatten().collect();
+            assert!(plan.contains("VariantRequests: [v: "), "{plan}");
+            assert_eq!(on, off, "{name}: {q}");
+        }
+    }
+}

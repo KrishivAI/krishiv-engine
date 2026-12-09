@@ -156,7 +156,7 @@ fn a_project_over_a_filter_reads_requested_fields() {
         filter(scan(), gt(Arc::clone(&a), 1)),
         vec![alias(b, 10, "b", DataType::String), column(&k())],
     );
-    let out = push(root, ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     // Project items first, then the filter's: `try_variant_get` is lenient.
     assert_eq!(
         requested(&out),
@@ -188,7 +188,7 @@ fn repeated_extractions_share_one_field() {
         filter(scan(), gt(a(), 1)),
         vec![alias(a(), 10, "a", DataType::Integer)],
     );
-    let out = push(root, ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         requested(&out),
         vec![field("$.a", DataType::Integer, true, ZONE)]
@@ -214,7 +214,7 @@ fn casts_are_strict_unless_try() {
             ),
         ],
     );
-    let out = push(root, ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         requested(&out),
         vec![
@@ -231,7 +231,7 @@ fn a_bare_column_item_keeps_its_attribute() {
         scan(),
         vec![alias(a, 10, "a", DataType::Integer), column(&v())],
     );
-    let out = push(root, ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         requested(&out),
         vec![field("$.a", DataType::Integer, true, ZONE), whole()]
@@ -247,7 +247,7 @@ fn a_bare_column_item_keeps_its_attribute() {
 fn filters_alone_restore_the_variant_above() {
     let a = get("variant_get", "$.a", DataType::Integer);
     let root = filter(scan(), gt(a, 1));
-    let out = push(root, ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         requested(&out),
         vec![whole(), field("$.a", DataType::Integer, true, ZONE)]
@@ -269,7 +269,7 @@ fn filters_alone_restore_the_variant_above() {
 #[test]
 fn a_filter_reading_no_field_is_left_alone() {
     let root = filter(scan(), gt(column(&k()), 1));
-    let out = push(Arc::clone(&root), ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert!(Arc::ptr_eq(&out, &root), "{out:?}");
 }
 
@@ -280,8 +280,8 @@ fn a_second_run_changes_nothing() {
         filter(scan(), gt(Arc::clone(&a), 1)),
         vec![alias(a, 10, "a", DataType::Integer)],
     );
-    let once = push(root, ZONE).unwrap_or_else(|e| panic!("{e}"));
-    let twice = push(Arc::clone(&once), ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let once = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+    let twice = push(Arc::clone(&once), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert!(Arc::ptr_eq(&once, &twice), "{twice:?}");
 }
 
@@ -289,14 +289,49 @@ fn a_second_run_changes_nothing() {
 fn other_formats_and_other_functions_are_left_alone() {
     let a = get("variant_get", "$.a", DataType::Integer);
     let root = project(scan_of("json"), vec![alias(a, 10, "a", DataType::Integer)]);
-    let out = push(Arc::clone(&root), ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert!(Arc::ptr_eq(&out, &root), "{out:?}");
 
     let other = get("schema_of_variant", "$.a", DataType::String);
     let root = project(scan(), vec![alias(other, 10, "s", DataType::String)]);
-    let out = push(Arc::clone(&root), ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     // The call is no arm; its variant argument is the whole variant.
     assert_eq!(requested(&out), vec![whole()]);
+}
+
+/// Tables whose provider reads requests or not.
+#[derive(Debug)]
+struct Reads(bool);
+
+impl crate::Statistics for Reads {
+    fn table(&self, _: &Scan) -> Option<crate::TableStats> {
+        None
+    }
+
+    fn reads_variant_requests(&self, _: &Scan) -> bool {
+        self.0
+    }
+}
+
+#[test]
+fn a_table_scan_is_rewritten_when_its_provider_reads_requests() {
+    let table = Arc::new(LogicalPlan::new(PlanNode::Scan(Scan {
+        source: ReadSource::Table {
+            name: vec!["t".to_owned()],
+            options: BTreeMap::new(),
+        },
+        output: vec![v(), k()],
+        version: None,
+        variant_requests: Vec::new(),
+    })));
+    let a = get("variant_get", "$.a", DataType::Integer);
+    let root = project(table, vec![alias(a, 10, "a", DataType::Integer)]);
+    for stats in [None, Some(&Reads(false) as &dyn crate::Statistics)] {
+        let out = push(Arc::clone(&root), ZONE, stats).unwrap_or_else(|e| panic!("{e}"));
+        assert!(Arc::ptr_eq(&out, &root), "{out:?}");
+    }
+    let out = push(root, ZONE, Some(&Reads(true))).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(requested(&out).len(), 1, "{out:?}");
 }
 
 #[test]
@@ -306,7 +341,7 @@ fn a_path_that_is_not_a_literal_reads_the_whole_variant() {
         f.args[1] = column(&col(2, "k", DataType::String));
     }
     let root = project(scan(), vec![alias(call, 10, "a", DataType::Integer)]);
-    let out = push(root, ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(requested(&out), vec![whole()]);
 }
 
@@ -315,7 +350,7 @@ fn an_item_that_is_no_column_or_alias_stops_the_rewrite() {
     // Not a shape the analyzer leaves, but the rule must not lose the
     // item's attribute.
     let root = project(scan(), vec![get("variant_get", "$.a", DataType::Integer)]);
-    let out = push(Arc::clone(&root), ZONE).unwrap_or_else(|e| panic!("{e}"));
+    let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert!(Arc::ptr_eq(&out, &root), "{out:?}");
 }
 
