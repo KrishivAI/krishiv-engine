@@ -795,6 +795,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &IO_TEXT_SECOND_OFFSETS,
     ),
     (
+        "spark.sql.parquet.ignoreVariantAnnotation",
+        &IO_PARQUET_IGNORE_VARIANT_ANNOTATION,
+    ),
+    (
         "krishiv.advisor.runtimeFilter.minProbeRows",
         &ADVISOR_RUNTIME_FILTER_MIN_PROBE_ROWS,
     ),
@@ -805,6 +809,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.connect.http2.maxConcurrentStreams",
         &CONNECT_HTTP2_MAX_CONCURRENT_STREAMS,
+    ),
+    (
+        "krishiv.io.parquet.ignoreVariantAnnotation",
+        &IO_PARQUET_IGNORE_VARIANT_ANNOTATION,
     ),
     (
         "krishiv.sql.join.sortMergeAsOfJoin.enabled",
@@ -907,6 +915,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &LOCAL_RELATION_CHUNK_SIZE_BYTES,
     ),
     (
+        "krishiv.io.parquet.variant.annotateLogicalType",
+        &IO_PARQUET_VARIANT_ANNOTATE,
+    ),
+    (
         "krishiv.runtimeFilter.bloom.minApplicationRows",
         &RUNTIME_FILTER_BLOOM_MIN_APPLICATION_ROWS,
     ),
@@ -993,6 +1005,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "spark.connect.execute.manager.abandonedTombstonesSize",
         &CONNECT_EXECUTE_ABANDONED_TOMBSTONES,
+    ),
+    (
+        "spark.sql.parquet.variant.annotateLogicalType.enabled",
+        &IO_PARQUET_VARIANT_ANNOTATE,
     ),
     (
         "spark.sql.session.localRelationBatchOfChunksSizeBytes",

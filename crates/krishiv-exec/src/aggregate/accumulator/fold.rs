@@ -1093,12 +1093,14 @@ impl Accumulator {
                             .to_owned(),
                     ));
                 }
-                let nested = hll::nested_hashes(a)?;
+                let hashed = hll::column_hashes(a)?;
+                // A `NullArray` has no validity buffer, so ask for the logical one.
+                let nulls = a.logical_nulls();
                 for (i, &g) in groups.iter().enumerate() {
-                    // A row the `FILTER` mask drops is skipped like a NULL, before it is hashed.
-                    if valid(i) {
-                        let x = match &nested {
-                            Some(h) => (!a.is_null(i)).then(|| h.value(i).cast_unsigned()),
+                    // A row the `FILTER` mask drops is skipped like a NULL.
+                    if valid(i) && nulls.as_ref().is_none_or(|n| n.is_valid(i)) {
+                        let x = match &hashed {
+                            Some(hashes) => Some(hashes.value(i).cast_unsigned()),
                             None => hll::hash_of(a, i)?,
                         };
                         if let Some(x) = x {

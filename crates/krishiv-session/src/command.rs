@@ -48,7 +48,7 @@ use self::cache_level::quoted_name;
 use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
-use crate::catalog::TempTable;
+use crate::catalog::{TempTable, ViewBinding};
 use crate::catalog::{is_reserved_view_name, reserved_temp_view_name};
 use crate::column::Column;
 use crate::conf::{RuntimeConf, shown};
@@ -309,6 +309,15 @@ impl Session {
             env.analysis.conf.case_sensitive,
             self.session_qualifier(),
         )?;
+        // Taken before the analysis: what the view's names mean is what they mean now.
+        let binding = ViewBinding::capture(
+            &self.state.catalog,
+            plan.root(),
+            env.analysis.conf.case_sensitive,
+            env.sql_functions
+                .called_temporaries(plan.root(), self.state.profile),
+            self.catalog_names(),
+        );
         let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
         let case_sensitive = env.analysis.conf.case_sensitive;
         let analysis = df.analyzed_in(env.clone()).await?;
@@ -390,7 +399,8 @@ impl Session {
                 .and_then(|o| o.get(v.query.span.start..v.query.span.end))
                 .map(str::to_owned),
             collation,
-        );
+        )
+        .bound(binding);
         if v.or_replace {
             self.state.catalog.put(&key, table);
         } else if !self.state.catalog.put_new(&key, table, case_sensitive) {
@@ -1394,8 +1404,9 @@ impl Session {
     }
 
     /// The first temporary SQL function or session UDF (Spark: a temporary function too) the body
-    /// or a default of `def` calls by a bare or session-qualified name (built-ins rank first).
-    fn reads_temporary_function(&self, def: &SqlFunction) -> Option<String> {
+    /// or a default of `def` calls by a bare or session-qualified name (built-ins rank first):
+    /// the qualifier and name as the call wrote them.
+    fn reads_temporary_function(&self, def: &SqlFunction) -> Option<(Vec<String>, String)> {
         let temporary = self.state.sql_functions.snapshot();
         let mut stack: Vec<&PlanExpr> = std::iter::once(&*def.body)
             .chain(def.params.iter().filter_map(|p| p.default.as_deref()))
@@ -1427,7 +1438,7 @@ impl Session {
                     )
                 };
                 if (bare || session) && !builtin && (temporary.get(&call.name).is_some() || udf()) {
-                    return Some(call.name.to_lowercase());
+                    return Some((call.qualifier.clone(), call.name.clone()));
                 }
             }
             if let ExprNode::Subquery { plan, .. } = &e.node {
@@ -1454,7 +1465,11 @@ impl Session {
                                 .get(f)
                                 .is_some_and(|t| t.def.returns_table.is_some())
                         {
-                            return Some(f.to_lowercase());
+                            let qualifier = &parts[..parts.len() - 1];
+                            return Some((
+                                qualifier.iter().map(|q| (*q).to_owned()).collect(),
+                                f.to_owned(),
+                            ));
                         }
                     }
                     p.for_each_expr(&mut |x| stack.push(x));
@@ -1525,12 +1540,13 @@ impl Session {
             return Err(krishiv_common::error::InvalidTempObjReference {
                 obj_name: object,
                 obj: "FUNCTION".to_owned(),
-                temp_obj_name: format!("`{temp}`"),
+                temp_obj_name: temp.in_function(),
                 temp_obj: "VIEW".to_owned(),
             }
             .into());
         }
-        if let Some(temp) = self.reads_temporary_function(&entry.def) {
+        if let Some((qualifier, temp)) = self.reads_temporary_function(&entry.def) {
+            self.refuse_qualified_session_call(&qualifier, &temp)?;
             return Err(krishiv_common::error::InvalidTempObjReference {
                 obj_name: object,
                 obj: "FUNCTION".to_owned(),

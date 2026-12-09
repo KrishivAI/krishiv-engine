@@ -531,3 +531,24 @@ fn a_temporary_functions_body_may_not_time_travel_on_the_temporary_view() {
     // The temporary view's refusal, not the database table's.
     assert_eq!(e.message_parameters(), [("relationId", "`t`".to_owned())]);
 }
+
+/// Spark 4.2.0: the full view statement (a view-level `COMMENT`, a qualified name) keeps its
+/// `DEFAULT COLLATION`.
+#[test]
+fn the_full_form_of_a_temporary_view_keeps_its_default_collation() {
+    let (s, _dir) = session(SparkProfile::V4_2);
+    for (name, clause) in [
+        ("v", "DEFAULT COLLATION UTF8_LCASE COMMENT 'c'"),
+        ("system.session.q", "DEFAULT COLLATION UTF8_LCASE"),
+    ] {
+        let create = format!("CREATE TEMPORARY VIEW {name} {clause} AS SELECT 'A' = 'a' AS eq");
+        block_on(s.sql(&create)).unwrap();
+        assert_eq!(
+            first_text(&s, &format!("SELECT * FROM {name}")),
+            ["true"],
+            "{name}"
+        );
+    }
+    let bad = "CREATE TEMPORARY VIEW w DEFAULT COLLATION nope COMMENT 'c' AS SELECT 1";
+    assert_eq!(class(&s, bad), "COLLATION_INVALID_NAME");
+}
