@@ -61,7 +61,7 @@ use krishiv_io::{
     ByteRange, ColumnPath, FileConstants, FileFormat, FileMetadata, FileRef, FormatOptions,
     IoContext, MetadataCols, PushdownExpr, ROW_INDEX_COLUMN, RowFile, RowLevel, ScanOptions,
     ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
-    decode_store_path, uri_path,
+    uri_path,
 };
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
@@ -76,6 +76,7 @@ use super::scan::{
 use super::{global_ref, local_mut};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
+use crate::morsel::Lane;
 use crate::morsel::MorselCursor;
 use crate::operator::{GlobalState, LocalState, Source};
 
@@ -688,7 +689,7 @@ struct FileScanLocal {
     /// The footer read in flight for a file this driver opens next.
     ahead: Option<(usize, MetadataFuture)>,
     claimed: u64,
-    lane: Option<(usize, usize)>,
+    lane: Option<Lane>,
     taken: usize,
     /// The claim ordinal of the claimed morsel.
     position: Option<u64>,
@@ -1071,10 +1072,12 @@ impl FileScanSource {
     /// file stays one morsel, so the first row in file order that raises
     /// is the one reported.
     ///
-    /// The weights use the table-level predicate, as the planner's
-    /// statistics do; a file whose columns map differently prunes less here
-    /// than in its reader (pruning answers Unknown), so its weight is a
-    /// superset of what it reads. A file a partition filter drops keeps
+    /// Each file's units are weighed with the file-level request its reader
+    /// uses (`SchemaMapper::file_request`): with the table-level one a
+    /// field-id read of a file whose names are swapped weighs another
+    /// column's units (rows are never lost: pruned units stay in the pieces,
+    /// `split::pruned_morsels`). A file that does not map (its reader fails)
+    /// gives up pruning. A file a partition filter drops keeps
     /// nothing. When nothing is kept, each partition is one morsel.
     ///
     /// A `small` scan (its byte morsels are at the floor) needs neither a
@@ -1133,7 +1136,25 @@ impl FileScanSource {
                     &self.format_options,
                 )?;
                 meta.unit_count()?;
-                let plan = self.format.plan_units(meta.as_ref(), &s.range, &req).ok()?;
+                // The file-level request, mapped as the reader maps it
+                // (`ScanStream`): by the table's names, a field-id mapping
+                // could prune by another column of the file.
+                let file_schema = if self
+                    .format
+                    .capabilities(&self.format_options)
+                    .self_describing
+                {
+                    meta.schema()
+                } else {
+                    Arc::clone(&req.table_schema)
+                };
+                let file_req = SchemaMapper::new(&req, file_schema, "")
+                    .ok()?
+                    .file_request(&req);
+                let plan = self
+                    .format
+                    .plan_units(meta.as_ref(), &s.range, &file_req)
+                    .ok()?;
                 let units: Vec<KeptUnit> = plan
                     .units
                     .iter()
@@ -1703,17 +1724,17 @@ fn spark_file_path(file: &FileRef, roots: &PathRoots) -> String {
         &file.store,
         &file.path,
         roots,
-        &uri_path(&decode_store_path(file.path.as_ref())),
+        &uri_path(file.path.as_ref()),
     )
 }
 
 /// The directory `dir` of `store` as Spark's errors print a Hadoop `Path` (`Path.toString`): as
 /// [`spark_file_path`] prints a file, the path not quoted (`file:/tmp/données x/k=1`).
 pub(crate) fn spark_dir_text(store: &StoreId, dir: &Path, roots: &PathRoots) -> String {
-    spark_location(store, dir, roots, &decode_store_path(dir.as_ref()))
+    spark_location(store, dir, roots, dir.as_ref())
 }
 
-/// `path` (the key `key` of `store`, decoded) under the root Spark prints it with.
+/// `path` (the key `key` of `store`, as the store names it) under the root Spark prints it with.
 fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) -> String {
     let store = roots
         .root(store, key)
@@ -1732,7 +1753,7 @@ fn spark_location(store: &StoreId, key: &Path, roots: &PathRoots, path: &str) ->
 /// `FileFormat`: `filePath.toUri.getRawPath` split on `/`; a run prints `with%20space%25.parquet`
 /// for the key `with space%.parquet`).
 fn spark_file_name(file: &FileRef) -> String {
-    uri_path(&decode_store_path(file.path.filename().unwrap_or("")))
+    uri_path(file.path.filename().unwrap_or(""))
 }
 
 impl Source for FileScanSource {

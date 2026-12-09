@@ -35,6 +35,10 @@ const SPARK: &[(&str, &str)] = &[
     ("d in (d, cast(s as int))", "NULL"),
     ("1 in (1,cast(s as int))", "true"),
     ("1 in (d,2,cast(s as int))", "ERR:CAST_INVALID_INPUT"),
+    ("(s = 'x') in ((d in (cast(s as int))), true)", "true"),
+    ("(s = 'x') not in ((d not in (cast(s as int))), false)", "NULL"),
+    ("(s = 'x') in ((d in (cast(s as int))), false)", "NULL"),
+    ("(s = 'x') in (true, (d in (1, cast(s as int))))", "true"),
     ("d between cast(s as int) and 2", "NULL"),
     ("d between 1 and cast(s as int)", "NULL"),
     ("1 between 2 and cast(s as int)", "false"),
@@ -116,15 +120,18 @@ const SPARK: &[(&str, &str)] = &[
     ("to_date(n,cast(cast(s as int) as string))", "NULL"),
     ("substring_index(n,cast(cast(s as int) as string),1)", "NULL"),
     ("substring_index('a',n,cast(s as int))", "NULL"),
+    // Spark 4.2.0 run: a NULL literal value is NULL without its list.
+    ("cast(null as int) in (cast(s as int))", "NULL"),
 ];
 
-/// Expectations from Spark 4.2.0's source (`StringLocate.eval`), not yet from a run (CodeRabbit on
-/// #1128; the run is owed, `ops/scripts/spark-local.sh`): `locate` reads its start first and returns
-/// 0 at a NULL one without evaluating `substr` or `str`.
+/// From a Spark 4.2.0 run (`StringLocate.eval`; CodeRabbit on #1128): `locate` reads its start first
+/// and returns 0 at a NULL one without evaluating `substr` or `str`; a non-NULL start does not stop
+/// them.
 #[rustfmt::skip]
-const SPARK_SOURCE: &[(&str, &str)] = &[
+const LOCATE_START: &[(&str, &str)] = &[
     ("locate(cast(cast(s as int) as string), 'a', null)", "0"),
     ("locate('a', cast(cast(s as int) as string), cast(null as int))", "0"),
+    ("locate(cast(cast(s as int) as string), 'a', 1)", "ERR:CAST_INVALID_INPUT"),
 ];
 
 fn session() -> Session {
@@ -206,12 +213,66 @@ fn a_null_row_does_not_skip_the_other_rows_of_its_batch() {
     assert_eq!(got, vec![None, Some("ab".to_owned())]);
 }
 
+/// The rows of a batch as display strings (`None` for NULL), first column.
+fn column_of(s: &Session, sql: &str) -> Vec<Option<String>> {
+    let batches = block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    batches
+        .iter()
+        .flat_map(|b| {
+            let c = b.column(0);
+            (0..b.num_rows())
+                .map(|i| {
+                    (!c.is_null(i))
+                        .then(|| arrow_cast::display::array_value_to_string(c, i).unwrap())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Several rows in one batch (Spark 4.2.0 run, ANSI on): an IN's NULL value rows skip the list
+/// while the others evaluate it, and a second argument NULL on other rows than the first narrows
+/// the rows the third is evaluated on.
+#[test]
+fn null_rows_of_a_batch_narrow_the_later_arguments() {
+    let s = Session::new().unwrap();
+    s.conf().set("spark.sql.ansi.enabled", "true").unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("d", DataType::Int32, true),
+        Field::new("y", DataType::Int32, true),
+        Field::new("mo", DataType::Int32, true),
+        Field::new("s", DataType::Utf8, true),
+    ]));
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int32Array::from(vec![None, Some(1), Some(2)])),
+        Arc::new(Int32Array::from(vec![None, Some(2000), Some(2000)])),
+        Arc::new(Int32Array::from(vec![Some(1), None, Some(1)])),
+        Arc::new(StringArray::from(vec![Some("x"), Some("1"), Some("1")])),
+    ];
+    let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+    s.register_batches("m", schema, vec![batch]).unwrap();
+    let some = |v: &str| Some(v.to_owned());
+    assert_eq!(
+        column_of(&s, "select d in (cast(s as int)) from m"),
+        vec![None, some("true"), some("false")]
+    );
+    assert_eq!(
+        column_of(&s, "select d not in (cast(s as int)) from m"),
+        vec![None, some("false"), some("true")]
+    );
+    // Row 0: `y` NULL; row 1: `mo` NULL; only row 2 casts `s` ('1').
+    assert_eq!(
+        column_of(&s, "select make_date(y, mo, cast(s as int) + 1) from m"),
+        vec![None, None, some("2000-01-02")]
+    );
+}
+
 #[test]
 fn a_null_argument_stops_the_later_ones() {
     let s = session();
     let different: Vec<String> = SPARK
         .iter()
-        .chain(SPARK_SOURCE)
+        .chain(LOCATE_START)
         .filter_map(|(expr, spark)| {
             let ours = answer(&s, expr);
             (ours != *spark).then(|| format!("{expr}: Spark {spark}, Krishiv {ours}"))
@@ -221,8 +282,8 @@ fn a_null_argument_stops_the_later_ones() {
 }
 
 /// A nondeterministic first argument that is NULL on a row still stops the later arguments there
-/// (Spark 4.2.0's `Substring` is null-intolerant and code-generated left to right; from source, the run
-/// is owed; CodeRabbit on #1128). Selected once: two copies would share `CAST(s AS INT)` as a common
+/// (Spark 4.2.0's `Substring` is null-intolerant and code-generated left to right; a Spark 4.2.0 run
+/// gives NULL; CodeRabbit on #1128). Selected once: two copies would share `CAST(s AS INT)` as a common
 /// subexpression, which `rand` keeps out of the whole call.
 #[test]
 fn a_nondeterministic_null_first_argument_stops_the_later_ones() {

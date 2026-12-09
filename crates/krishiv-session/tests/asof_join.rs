@@ -64,6 +64,61 @@ fn rows(s: &Session, sql: &str) -> Vec<String> {
     out
 }
 
+/// A golden's tables as Spark's generator read them: each written to Parquet and read back as a
+/// temporary view, so their columns are nullable as Spark's are.
+fn parquet_views<'a>(
+    s: &Session,
+    dir: &std::path::Path,
+    tables: impl Iterator<Item = (&'a String, &'a str)>,
+) {
+    for (name, sql) in tables {
+        let path = dir.join(name);
+        let path = path.to_str().unwrap();
+        block_on(async { s.sql(sql).await?.write().parquet(path).await })
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        block_on(async {
+            s.sql(&format!(
+                "CREATE TEMPORARY VIEW {name} USING parquet OPTIONS (path '{path}')"
+            ))
+            .await?
+            .collect()
+            .await
+        })
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// A result's columns as the goldens record them: name, `simpleString` type, nullability.
+fn columns(s: &Session, sql: &str) -> serde_json::Value {
+    let schema = block_on(async { s.sql(sql).await?.schema().await })
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    schema
+        .fields()
+        .iter()
+        .map(|f| {
+            serde_json::json!({
+                "name": f.name(),
+                "type": krishiv_types::DataType::from_arrow(f.data_type())
+                    .map(|t| t.simple_string())
+                    .unwrap_or_default(),
+                "nullable": f.is_nullable(),
+            })
+        })
+        .collect()
+}
+
+/// Whether an error is the golden case's: class, SQLSTATE and message parameters.
+fn same_error(case: &serde_json::Value, e: &krishiv_common::error::KrishivError) -> bool {
+    let params: serde_json::Map<String, serde_json::Value> = e
+        .message_parameters()
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), serde_json::Value::from(v.as_str())))
+        .collect();
+    case["error"] == e.error_class().name()
+        && case["sql_state"] == e.sql_state().unwrap_or_default()
+        && case["parameters"] == serde_json::Value::Object(params)
+}
+
 fn error(s: &Session, sql: &str) -> String {
     match block_on(async { s.sql(sql).await?.collect().await }) {
         Ok(_) => panic!("{sql} ran"),
@@ -145,12 +200,11 @@ fn a_residual_raising_on_sparks_stopping_row_raises() {
     }
 }
 
-/// Known divergence: forward, a residual that raises only on a right row past the one that ends
-/// Spark's scan. Spark 4.3.0 (`local[1]`, 2026-12-03) never evaluates it there and returns `1|2`
-/// (`l.id`, the match's `r.t`) for all three; Krishiv evaluates the residual a batch of pairs at a
-/// time and raises. When the merge stops at Spark's row, these assertions flip to `["1|2"]`.
+/// Forward, a residual that raises only on a right row past the one that ends Spark's scan:
+/// Spark 4.3.0 (`local[1]`, 2026-12-03 and 2026-12-05) never evaluates it there and returns `1|2`
+/// (`l.id`, the match's `r.t`) for all three; the merge evaluates no pair past that row either.
 #[test]
-fn a_residual_raising_past_sparks_stopping_row_diverges() {
+fn a_residual_raising_past_sparks_stopping_row_does_not_raise() {
     let s = session();
     for (cmp, right) in [
         ("<=", "(2, 1), (3, 1), (4, 0)"),
@@ -162,8 +216,70 @@ fn a_residual_raising_past_sparks_stopping_row_diverges() {
              ASOF JOIN VALUES {right} AS r(t, v) \
              MATCH_CONDITION (l.t {cmp} r.t) ON 10 / (r.v * l.id) > 0"
         );
-        assert_eq!(error(&s, &sql), "DIVIDE_BY_ZERO", "{sql}");
+        assert_eq!(rows(&s, &sql), ["1|2"], "{sql}");
     }
+}
+
+/// The match is the last pair of a batch of residual pairs (1,024: right rows 2 to 1025), so
+/// Spark's stopping row (1026) is in the next batch: a `v = 0` there raises, one row later it
+/// does not. Spark 4.3.0 (`local[1]`, 2026-12-05): `DIVIDE_BY_ZERO` for 1026 (`<=` and `<`),
+/// `1|1025` for 1027 and 2500.
+#[test]
+fn sparks_stopping_row_in_the_next_pair_batch() {
+    let s = session();
+    let sql = |zero: u32, cmp: &str| {
+        format!(
+            "SELECT l.id, r.t FROM VALUES (1, 1) AS l(id, t) ASOF JOIN \
+             (SELECT CAST(id AS INT) AS t, CASE WHEN id = {zero} THEN 0 ELSE 1 END AS v \
+             FROM range(2, 3000)) r \
+             MATCH_CONDITION (l.t {cmp} r.t) ON r.t + l.id >= 1026 AND 10 / (r.v * l.id) > 0"
+        )
+    };
+    for cmp in ["<=", "<"] {
+        assert_eq!(error(&s, &sql(1026, cmp)), "DIVIDE_BY_ZERO", "{cmp}");
+    }
+    for zero in [1027, 2500] {
+        assert_eq!(rows(&s, &sql(zero, "<=")), ["1|1025"], "{zero}");
+    }
+}
+
+/// Several left rows through the rounds that follow a raising batch: each row stops at its own
+/// stopping row, a row done early takes no more pairs, and an error is raised only when a row
+/// still open reaches it. `v = 0` at `t = 5` is past every stop in A, A3 and C, so the first
+/// batch's error is not Spark's. C and D have an equi key, so the slice of key 1 starts at left
+/// row 1, not 0. Spark 4.3.0 (`local[1]`, 2026-12-06): A `1|2, 2|3`; A3 adds `3|2`; B and D
+/// `DIVIDE_BY_ZERO`; C `0|1|2, 1|1|2, 1|2|3`.
+#[test]
+fn rounds_after_a_raising_batch_follow_each_left_row() {
+    let s = session();
+    let one = |left: &str| {
+        format!(
+            "SELECT l.id, r.t FROM VALUES {left} AS l(id, t) ASOF JOIN \
+             VALUES (2, 1), (3, 1), (4, 1), (5, 0) AS r(t, v) \
+             MATCH_CONDITION (l.t <= r.t) ON 10 / (r.v * l.id) > 0"
+        )
+    };
+    assert_eq!(rows(&s, &one("(1, 1), (2, 3)")), ["1|2", "2|3"]);
+    assert_eq!(
+        rows(&s, &one("(1, 1), (2, 3), (3, 2)")),
+        ["1|2", "2|3", "3|2"]
+    );
+    assert_eq!(error(&s, &one("(1, 1), (2, 4)")), "DIVIDE_BY_ZERO");
+    let keyed = |left: &str| {
+        format!(
+            "SELECT l.g, l.id, r.t FROM VALUES {left} AS l(g, id, t) ASOF JOIN \
+             VALUES (0, 2, 1), (1, 2, 1), (1, 3, 1), (1, 4, 1), (1, 5, 0) AS r(g, t, v) \
+             MATCH_CONDITION (l.t <= r.t) ON l.g = r.g AND 10 / (r.v * l.id) > 0"
+        )
+    };
+    assert_eq!(
+        rows(&s, &keyed("(0, 1, 1), (1, 1, 1), (1, 2, 3)")),
+        ["0|1|2", "1|1|2", "1|2|3"]
+    );
+    assert_eq!(
+        error(&s, &keyed("(0, 1, 1), (1, 1, 1), (1, 2, 4)")),
+        "DIVIDE_BY_ZERO"
+    );
 }
 
 /// Two interval types of one family meet at the wider range (`INTERVAL HOUR` against
@@ -1517,4 +1633,325 @@ fn a_forward_as_of_join_in_a_daylight_saving_zone_matches_spark_4_3_0() {
         ),
         ["1|14", "2|14"]
     );
+}
+
+/// Collated as-of values compare by their collation, as Spark 4.3.0 does (a real run, both sides
+/// collated alike): under `UTF8_LCASE` `a` meets `A` and `Ä` (lower case `ä`) sorts after `c`;
+/// bytes would give `a` the row `C`. An array or struct of collated strings is refused, as every
+/// comparison of one is in Krishiv (Spark 4.3.0 orders it by the collation; known differences).
+#[test]
+fn collated_values_compare_by_their_collation() {
+    let s = session();
+    for sql in [
+        "CREATE TEMPORARY VIEW ct AS SELECT * FROM VALUES (1, 'a'), (1, 'B'), (1, 'c'), (1, 'Ä'), \
+         (1, NULL) AS v(k, s)",
+        "CREATE TEMPORARY VIEW cq AS SELECT * FROM VALUES (1, 'A', 'qA'), (1, 'b', 'qb'), \
+         (1, 'C', 'qC'), (1, NULL, 'qN') AS v(k, s, tag)",
+        "CREATE TEMPORARY VIEW cqt AS SELECT * FROM VALUES (1, 'A', 'qA'), (1, 'b', 'qb'), \
+         (1, 'B', 'qB'), (1, 'C', 'qC') AS v(k, s, tag)",
+    ] {
+        block_on(async { s.sql(sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let run = |kind: &str, cond: &str, on: &str| {
+        rows(
+            &s,
+            &format!(
+                "SELECT t.s, q.tag FROM ct t {kind} ASOF JOIN cq q MATCH_CONDITION ({cond}) {on}"
+            ),
+        )
+    };
+    let l = |op: &str| format!("t.s COLLATE UTF8_LCASE {op} q.s COLLATE UTF8_LCASE");
+    let on = "ON t.k = q.k";
+    assert_eq!(run("", &l(">="), on), ["B|qb", "a|qA", "c|qC", "Ä|qC"]);
+    assert_eq!(run("", &l("<="), on), ["B|qb", "a|qA", "c|qC"]);
+    assert_eq!(run("", &l(">"), on), ["B|qA", "c|qb", "Ä|qC"]);
+    assert_eq!(run("", &l("<"), on), ["B|qC", "a|qb"]);
+    assert_eq!(
+        run("LEFT", &l(">"), on),
+        ["B|qA", "NULL|NULL", "a|NULL", "c|qb", "Ä|qC"]
+    );
+    assert_eq!(run("", &l(">="), ""), ["B|qb", "a|qA", "c|qC", "Ä|qC"]);
+    // Bytes, for contrast: the uncollated values.
+    assert_eq!(run("", "t.s >= q.s", on), ["B|qA", "a|qC", "c|qb", "Ä|qb"]);
+    for (left, right) in [
+        (
+            "array(t.s COLLATE UTF8_LCASE)",
+            "array(q.s COLLATE UTF8_LCASE)",
+        ),
+        (
+            "named_struct('x', t.s COLLATE UTF8_LCASE)",
+            "named_struct('x', q.s COLLATE UTF8_LCASE)",
+        ),
+    ] {
+        let asof =
+            format!("SELECT t.s FROM ct t ASOF JOIN cq q MATCH_CONDITION ({left} >= {right}) {on}");
+        let filter = format!("SELECT t.s FROM ct t JOIN cq q {on} WHERE {left} >= {right}");
+        for sql in [asof, filter] {
+            assert_eq!(error(&s, &sql), "KRISHIV_UNSUPPORTED_FEATURE", "{sql}");
+        }
+    }
+    // Values equal under the collation: either row of the tie, never another value.
+    let tie = |op: &str| {
+        rows(
+            &s,
+            &format!(
+                "SELECT t.s, lower(q.tag) FROM ct t ASOF JOIN cqt q MATCH_CONDITION ({}) ON t.k = q.k",
+                l(op)
+            ),
+        )
+    };
+    assert_eq!(tie(">="), ["B|qb", "a|qa", "c|qc", "Ä|qc"]);
+    assert_eq!(tie("<="), ["B|qb", "a|qa", "c|qc"]);
+}
+
+/// `UNICODE_CI` (ICU): `Ä` sorts between `a` and `b`, case aside (Spark 4.3.0, a real run).
+#[cfg(feature = "collations-icu")]
+#[test]
+fn icu_collated_values_compare_by_their_collation() {
+    let s = session();
+    let sql = |op: &str| {
+        format!(
+            "SELECT t.s, q.tag FROM VALUES (1, 'a'), (1, 'B'), (1, 'c'), (1, 'Ä') AS t(k, s) \
+             ASOF JOIN VALUES (1, 'A', 'qA'), (1, 'b', 'qb'), (1, 'C', 'qC') AS q(k, s, tag) \
+             MATCH_CONDITION (t.s COLLATE UNICODE_CI {op} q.s COLLATE UNICODE_CI) ON t.k = q.k"
+        )
+    };
+    assert_eq!(rows(&s, &sql(">=")), ["B|qb", "a|qA", "c|qC", "Ä|qA"]);
+    assert_eq!(rows(&s, &sql("<=")), ["B|qb", "a|qA", "c|qC", "Ä|qb"]);
+    assert_eq!(rows(&s, &sql("<")), ["B|qC", "a|qb", "Ä|qb"]);
+}
+
+/// Values of two collations (or a collated against a plain STRING) have no as-of order: Spark
+/// 4.3.0 raises `ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE` for each (a real run).
+#[test]
+fn values_of_two_collations_are_refused() {
+    let s = session();
+    for cond in [
+        "t.k >= q.k COLLATE UTF8_LCASE",
+        "t.k COLLATE UTF8_LCASE >= q.k",
+        "t.k COLLATE UTF8_LCASE_RTRIM >= q.k COLLATE UTF8_LCASE",
+        "t.k COLLATE UTF8_LCASE >= q.k COLLATE UNICODE_CI",
+    ] {
+        let sql =
+            format!("SELECT t.id FROM t ASOF JOIN q MATCH_CONDITION ({cond}) ON t.id = q.qid");
+        assert_eq!(
+            error(&s, &sql),
+            "ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE",
+            "{cond}"
+        );
+    }
+}
+
+/// As-of values of different types in the SQL form against Spark 4.3.0
+/// (`tests/fixtures/spark-4.3.0/asof-types.json`, `tests/scripts/gen_asof_type_goldens.py`):
+/// INT vs STRUCT or ARRAY and DATE vs STRING are `ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE` in
+/// either ANSI mode; INT vs STRING runs, and under ANSI only the pairs the scan reaches are cast
+/// (backward stops before `'abc'`; forward evaluates the stop pair's distance and raises).
+#[test]
+fn as_of_values_of_different_types_are_sparks() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/spark-4.3.0/asof-types.json"
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(doc["spark"], "4.3.0");
+    let s = Session::new().unwrap();
+    let run = |sql: &str| {
+        block_on(async { s.sql(sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+    };
+    run("SET spark.sql.join.asofJoin.enabled=true");
+    run("SET spark.sql.session.timeZone=UTC");
+    let dir = tempfile::tempdir().unwrap();
+    parquet_views(
+        &s,
+        dir.path(),
+        doc["tables"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, t)| (name, t["sql"].as_str().unwrap())),
+    );
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for case in doc["cases"].as_array().unwrap() {
+        if case["form"] != "sql" {
+            continue;
+        }
+        let ansi = case["ansi"].as_bool().unwrap();
+        let op = match case["direction"].as_str().unwrap() {
+            "backward" => ">=",
+            "forward" => "<=",
+            other => panic!("{other}"),
+        };
+        let (left, right) = (
+            case["left"].as_str().unwrap(),
+            case["right"].as_str().unwrap(),
+        );
+        run(&format!("SET spark.sql.ansi.enabled={ansi}"));
+        let sql = format!(
+            "SELECT CAST(t.v AS STRING), CAST(q.w AS STRING) FROM {left} t LEFT ASOF JOIN {right} q \
+             MATCH_CONDITION (t.v {op} q.w)"
+        );
+        checked += 1;
+        let got = block_on(async { s.sql(&sql).await?.collect().await });
+        let outcome = match &got {
+            Ok(_) => format!("rows {:?}", rows(&s, &sql)),
+            Err(e) => format!("error {}: {e}", e.error_class().name()),
+        };
+        let ok = match (case["error"].as_str(), &got) {
+            // Refused for now, never answered differently: a forward join whose comparison casts
+            // out of the values' order (design unit 2), and an implicit string cast without ANSI
+            // (refused by every Krishiv operator, not only this join).
+            (_, Err(e))
+                if e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE"
+                    && right == "r_str_int"
+                    && (op == "<=" || !ansi) =>
+            {
+                true
+            }
+            (Some(_), Err(e)) => same_error(case, e),
+            (None, Ok(_)) => {
+                let want: Vec<String> = case["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.as_str().unwrap().to_owned())
+                    .collect();
+                let all = format!(
+                    "SELECT * FROM {left} t LEFT ASOF JOIN {right} q MATCH_CONDITION (t.v {op} q.w)"
+                );
+                rows(&s, &sql) == want && columns(&s, &all) == case["schema"]
+            }
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "ansi {ansi} {op} {left} {right}: Spark {} {} {} {} {}, Krishiv {outcome}",
+                case["error"], case["sql_state"], case["parameters"], case["schema"], case["rows"]
+            ));
+        }
+    }
+    assert!(checked >= 24, "the fixture's SQL cases");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// SQL as-of joins on tuples, arrays and structs against Spark 4.3.0
+/// (`tests/fixtures/spark-4.3.0/asof-composite.json`, `tests/scripts/gen_asof_composite_goldens.py`):
+/// forward picks by Spark's composite distance (NULL leaves, ties, overflow before and past the
+/// stop, NaN and infinite leaves), backward evaluates none.
+#[test]
+fn composite_as_of_values_are_sparks() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/spark-4.3.0/asof-composite.json"
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(doc["spark"], "4.3.0");
+    let s = Session::new().unwrap();
+    let run = |sql: &str| {
+        block_on(async { s.sql(sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+    };
+    run("SET spark.sql.join.asofJoin.enabled=true");
+    run("SET spark.sql.session.timeZone=UTC");
+    let dir = tempfile::tempdir().unwrap();
+    parquet_views(
+        &s,
+        dir.path(),
+        doc["tables"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, sql)| (name, sql.as_str().unwrap())),
+    );
+    let mut failures = Vec::new();
+    let mut refused = 0;
+    let cases = doc["cases"].as_array().unwrap();
+    assert!(cases.len() >= 20, "the fixture's cases");
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let ansi = case["ansi"].as_bool().unwrap();
+        run(&format!("SET spark.sql.ansi.enabled={ansi}"));
+        let sql = case["query"].as_str().unwrap();
+        let got = block_on(async { s.sql(sql).await?.collect().await });
+        let outcome = match &got {
+            Ok(_) => format!("rows {:?}", rows(&s, sql)),
+            Err(e) => format!("error {}: {e}", e.error_class().name()),
+        };
+        // Until Spark's ranked forward distance lands (4.3-C unit 2) a forward join on composite
+        // values (a tuple, an array or a struct) is refused; every backward case and every
+        // scalar case must already match Spark. A composite case is told by its SQL text: a tuple
+        // condition, or a `t_` table built with `array(` or `named_struct(`; a new composite case
+        // built any other way falls to the strict scalar path (and fails there).
+        let condition = sql.split("MATCH_CONDITION").nth(1).unwrap_or_default();
+        let left = doc["tables"][format!("t_{}", name.to_lowercase())]
+            .as_str()
+            .unwrap_or_default();
+        let composite =
+            condition.contains("((t.") || left.contains("array(") || left.contains("named_struct(");
+        let forward = condition.contains(" <= ") || condition.contains(" < ");
+        let ok = match (case["error"].as_str(), &got) {
+            (_, Err(e))
+                if forward
+                    && composite
+                    && e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" =>
+            {
+                refused += 1;
+                true
+            }
+            (Some(_), Err(e)) => same_error(case, e),
+            (None, Ok(_)) => {
+                let want: Vec<String> = case["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.as_str().unwrap().to_owned())
+                    .collect();
+                rows(&s, sql) == want && columns(&s, sql) == case["schema"]
+            }
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "{name} ({}): Spark {} {} {} {} {}, Krishiv {outcome}",
+                case["note"],
+                case["error"],
+                case["sql_state"],
+                case["parameters"],
+                case["schema"],
+                case["rows"]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(refused < cases.len(), "the backward cases run");
+}
+
+/// Backward with a residual, 2,000 left rows pick one 64 KiB right row (a list, which a gather
+/// copies; a string view would share its buffer): the compaction of their
+/// best rows copies that row once and reserves the copy before it makes it, so a 16 MB limit
+/// holds (one copy per left row was 125 MiB, allocated before the pool was asked).
+#[test]
+fn open_rows_sharing_one_best_row_copy_it_once() {
+    let s = Session::builder()
+        .config("krishiv.memory.limit", "16MB")
+        .build()
+        .unwrap();
+    let sql = "SELECT count(*), sum(size(r.p)) FROM \
+               (SELECT id, 100 AS t FROM range(0, 2000)) l \
+               ASOF JOIN (SELECT CAST(id AS INT) AS k, 1 AS t, array_repeat(1L, 8192) AS p \
+               FROM range(0, 1)) r \
+               MATCH_CONDITION (l.t >= r.t) ON r.k + l.id >= 0";
+    block_on(async {
+        s.sql("SET spark.sql.join.asofJoin.enabled=true")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap();
+    assert_eq!(rows(&s, sql), ["2000|16384000"]);
 }

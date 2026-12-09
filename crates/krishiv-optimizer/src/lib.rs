@@ -434,6 +434,14 @@ struct Trace {
 }
 
 impl Trace {
+    /// A trace that records nothing, for a step that may be discarded.
+    fn off() -> Self {
+        Self {
+            on: false,
+            steps: Vec::new(),
+        }
+    }
+
     fn step(
         &mut self,
         batch: &'static str,
@@ -1320,11 +1328,27 @@ fn order_and_restrict(
             if same_plan(&tidied, &input) {
                 done = true;
                 handed_back = true;
-                input
+                Arc::clone(&input)
             } else {
                 tidied
             }
         };
+        // Ordering can leave a filter above a leaf that the tidy after this loop pushes into it,
+        // where it is estimated by what it then reads (`c1 = c2` over a computed `c2` becomes
+        // `a = a + 1`) and a second optimization would order the join the other way. So the last
+        // round looks ahead: when ordering the tidied plan would move a join, it goes on from
+        // there; otherwise the plan stays as it is.
+        if done && !handed_back && !Arc::ptr_eq(&root, &unordered) {
+            let tidied = batch(Arc::clone(&root), "Tidy", &mut Trace::off())?;
+            if !same_plan(&tidied, &root) && !same_plan(&tidied, &input) {
+                let (again, _) = join_order::reorder(&tidied, stats, propagate, joins, &mut memo);
+                if !same_plan(&again, &tidied) {
+                    t.step("JoinOrder", round, "Tidy", &root, &tidied);
+                    done = false;
+                    root = tidied;
+                }
+            }
+        }
         // Ordering can form the tree a semi or anti join moves through (`(A x B) join C` ordered
         // into `A x (B join C)` gives the join an input holding every column it reads): the round
         // is then not the last, or a second optimization would make the move. Not when tidying

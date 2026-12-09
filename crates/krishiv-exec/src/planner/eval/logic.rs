@@ -179,6 +179,17 @@ pub(super) fn in_order(args: Vec<Arc<dyn PhysExpr>>, op: Arc<dyn PhysExpr>) -> A
 }
 
 impl PhysExpr for InOrder {
+    /// `op` with its overflow as NULL; the arguments still raise. `TryEval` turns any row failure into NULL, an
+    /// argument's too, by going row by row; this form saves that pass when only the operator overflows.
+    fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
+        let op = self.op.null_on_overflow()?;
+        Some(Arc::new(InOrder {
+            args: self.args.clone(),
+            op,
+            schema: Arc::clone(&self.schema),
+        }))
+    }
+
     fn data_type(&self) -> &ArrowType {
         self.op.data_type()
     }
@@ -191,11 +202,21 @@ impl PhysExpr for InOrder {
         let rows = batch.num_rows();
         // The rows no earlier argument has made NULL; `None` is all of them.
         let mut set: Option<BooleanBuffer> = None;
+        // The rows of `set`, taken once and kept while the set does not shrink.
+        let mut chosen: Option<RecordBatch> = None;
         let mut columns = Vec::with_capacity(self.args.len());
         for arg in &self.args {
             let value = match &set {
                 None => arg.eval(batch, partition)?,
-                Some(set) => Value::Array(super::eval_where(arg.as_ref(), batch, set, partition)?),
+                Some(set) => {
+                    let rows_of_set = match chosen.take() {
+                        Some(c) => c,
+                        None => super::select_rows(batch, set)?,
+                    };
+                    let v = super::eval_chosen(arg.as_ref(), &rows_of_set, set, partition)?;
+                    chosen = Some(rows_of_set);
+                    Value::Array(v)
+                }
             };
             let nulls = value.array().logical_nulls().filter(|n| n.null_count() > 0);
             if let Some(nulls) = nulls {
@@ -205,10 +226,17 @@ impl PhysExpr for InOrder {
                 } else {
                     nulls.inner().clone()
                 };
-                set = Some(match set {
-                    Some(set) => &set & &valid,
+                let next = match set.take() {
+                    Some(set) => {
+                        let next = &set & &valid;
+                        if next.count_set_bits() != set.count_set_bits() {
+                            chosen = None;
+                        }
+                        next
+                    }
                     None => valid,
-                });
+                };
+                set = Some(next);
             }
             columns.push(value.into_array(rows)?);
         }
@@ -225,18 +253,26 @@ impl PhysExpr for InOrder {
 /// `op` (an `IN` over its own value and list) only where `value` is not
 /// NULL: Spark's `In.eval` returns NULL without evaluating the list. The list
 /// stays inside `op`, which evaluates an item only while a row has no match.
+/// `value` is evaluated once: `op` reads it as the column after the input's.
+/// A batch wider than the input (this IN inside another IN's list) is cut back
+/// to the input's columns first.
 #[derive(Debug)]
 struct WhereValueSet {
     value: Arc<dyn PhysExpr>,
     op: Arc<dyn PhysExpr>,
+    /// The input's width: the value's column index in `op`.
+    width: usize,
 }
 
-/// `op` over the rows where `value`, its own first argument, is not NULL.
+/// `op` over the rows where `value` is not NULL; `op` reads `value` as the
+/// column after `input`'s.
 pub(super) fn where_value_set(
     value: Arc<dyn PhysExpr>,
     op: Arc<dyn PhysExpr>,
+    input: &SchemaRef,
 ) -> Arc<dyn PhysExpr> {
-    Arc::new(WhereValueSet { value, op })
+    let width = input.fields().len();
+    Arc::new(WhereValueSet { value, op, width })
 }
 
 impl PhysExpr for WhereValueSet {
@@ -249,22 +285,65 @@ impl PhysExpr for WhereValueSet {
     }
 
     fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
-        let value = self.value.eval(batch, partition)?;
-        let nulls = value.array().logical_nulls().filter(|n| n.null_count() > 0);
-        let Some(nulls) = nulls else {
-            return self.op.eval(batch, partition);
-        };
-        let set = if value.is_scalar() {
-            BooleanBuffer::new_unset(batch.num_rows())
+        let rows = batch.num_rows();
+        // An IN inside another IN's list sees the outer value appended after the input: the
+        // columns past the input's are not this op's, so its own value goes at `width`.
+        if batch.num_columns() < self.width {
+            return Err(internal(
+                "an IN evaluated over a batch narrower than its input",
+            ));
+        }
+        let narrowed;
+        let batch = if batch.num_columns() == self.width {
+            batch
         } else {
-            nulls.inner().clone()
+            narrowed = batch
+                .project(&(0..self.width).collect::<Vec<_>>())
+                .map_err(|e| internal(&e.to_string()))?;
+            &narrowed
         };
-        Ok(Value::Array(super::eval_where(
-            self.op.as_ref(),
-            batch,
-            &set,
-            partition,
-        )?))
+        let value = self.value.eval(batch, partition)?;
+        let set = value
+            .array()
+            .logical_nulls()
+            .filter(|n| n.null_count() > 0)
+            .map(|nulls| {
+                if value.is_scalar() {
+                    BooleanBuffer::new_unset(rows)
+                } else {
+                    nulls.inner().clone()
+                }
+            });
+        if set.as_ref().is_some_and(|set| set.count_set_bits() == 0) {
+            return Ok(Value::Array(arrow_array::new_null_array(
+                self.op.data_type(),
+                rows,
+            )));
+        }
+        let values = value.into_array(rows)?;
+        let mut fields: Vec<Arc<Field>> = batch.schema_ref().fields().iter().cloned().collect();
+        fields.push(Arc::new(Field::new(
+            "in_value",
+            values.data_type().clone(),
+            true,
+        )));
+        let mut columns = batch.columns().to_vec();
+        columns.push(values);
+        let with_value = RecordBatch::try_new_with_options(
+            Arc::new(Schema::new(fields)),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(rows)),
+        )
+        .map_err(|e| internal(&e.to_string()))?;
+        match set {
+            None => self.op.eval(&with_value, partition),
+            Some(set) => Ok(Value::Array(super::eval_where(
+                self.op.as_ref(),
+                &with_value,
+                &set,
+                partition,
+            )?)),
+        }
     }
 }
 
@@ -1056,6 +1135,62 @@ mod tests {
 
     fn env() -> EvalEnv {
         EvalEnv::new(&Config::new(), Arc::from("test"))
+    }
+
+    /// An operator with a form that is NULL on overflow.
+    #[derive(Debug)]
+    struct Overflowing(Col);
+
+    impl PhysExpr for Overflowing {
+        fn data_type(&self) -> &ArrowType {
+            self.0.data_type()
+        }
+
+        fn nullable(&self) -> bool {
+            true
+        }
+
+        fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
+            self.0.eval(batch, partition)
+        }
+
+        fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
+            Some(col(1))
+        }
+    }
+
+    fn col(index: usize) -> Arc<dyn PhysExpr> {
+        Arc::new(Col {
+            index,
+            data_type: ArrowType::Int32,
+        })
+    }
+
+    /// The ordered operands keep their operator's NULL-on-overflow form, so
+    /// `try_*` needs no row-by-row pass for the operator's own overflow.
+    #[test]
+    fn ordered_operands_forward_null_on_overflow() {
+        let op = Arc::new(Overflowing(Col {
+            index: 0,
+            data_type: ArrowType::Int32,
+        }));
+        // The form that runs is the operator's own (its second argument here), not the operator.
+        let batch = RecordBatch::try_from_iter([
+            ("a", Arc::new(Int32Array::from(vec![1, 2])) as ArrayRef),
+            ("b", Arc::new(Int32Array::from(vec![3, 4])) as ArrayRef),
+        ])
+        .unwrap();
+        let form = in_order(vec![col(0), col(1)], op)
+            .null_on_overflow()
+            .unwrap();
+        let got = form.eval(&batch, 0).unwrap().into_array(2).unwrap();
+        let got = got.as_any().downcast_ref::<Int32Array>().unwrap();
+        assert_eq!(got.values().to_vec(), [3, 4]);
+        assert!(
+            in_order(vec![col(0), col(1)], col(0))
+                .null_on_overflow()
+                .is_none()
+        );
     }
 
     /// Operands of one Spark `STRING` in different Arrow encodings compare

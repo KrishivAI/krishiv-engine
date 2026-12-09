@@ -946,3 +946,56 @@ fn tpch_over_iceberg_equals_tpch_over_parquet() {
     // `tpch-sf0.01-parquet/spark-answers.json`).
     assert_eq!(rows_seen, 932);
 }
+
+/// A file whose columns carry each other's names (`a` holds id 2, `b` id 1,
+/// as after a swap rename) in two row groups: the filter on table column `a`
+/// (the file's `b`) keeps the first row group, whose file column `a` is
+/// below the bound. Weighed by the table's names, the morsels would keep only
+/// the second row group; they are weighed by the file's mapping, and every
+/// row group stays in a morsel's pieces either way.
+#[test]
+fn a_swap_renamed_file_keeps_every_matching_row_group() {
+    let env = env();
+    let schema = iceberg::spec::Schema::builder()
+        .with_fields(vec![
+            NestedField::optional(1, "a", Type::Primitive(PrimitiveType::Int)).into(),
+            NestedField::optional(2, "b", Type::Primitive(PrimitiveType::Int)).into(),
+        ])
+        .build()
+        .unwrap();
+    let t = env.create("t", schema, None);
+    // Row group 1: file `a` 0..10, file `b` (table `a`) 100..110; row group 2:
+    // file `a` 200..210, file `b` 0..10.
+    let file_a: Vec<i32> = (0..10).chain(200..210).collect();
+    let file_b: Vec<i32> = (100..110).chain(0..10).collect();
+    let swapped = batch(
+        vec![id_field("a", A::Int32, 2), id_field("b", A::Int32, 1)],
+        vec![
+            Arc::new(Int32Array::from(file_a)),
+            Arc::new(Int32Array::from(file_b)),
+        ],
+    );
+    let path = env.at("swapped.parquet");
+    let local = super::sink_tests::local_path(&path);
+    let props = parquet::file::properties::WriterProperties::builder()
+        .set_max_row_group_row_count(Some(10))
+        .build();
+    let mut w = parquet::arrow::ArrowWriter::try_new(
+        std::fs::File::create(&local).unwrap(),
+        swapped.schema(),
+        Some(props),
+    )
+    .unwrap();
+    w.write(&swapped).unwrap();
+    w.close().unwrap();
+    let size = std::fs::metadata(&local).unwrap().len();
+    let t = env.append(&t, vec![data_file(&path, size, 20, Struct::empty())]);
+    let table = env.load(&t);
+    let s = provider_session(env.provider(&table, &VersionSpec::Current).unwrap());
+    // The first scan reads the footer; morsels are weighed only from a cached
+    // one.
+    assert_eq!(s.rows("SELECT count(*) FROM t"), ["20"]);
+    let want: Vec<String> = (100..110).map(|v| format!("{v}|{}", v - 100)).collect();
+    assert_eq!(s.rows("SELECT a, b FROM t WHERE a >= 100 ORDER BY a"), want);
+    assert_eq!(s.rows("SELECT count(*) FROM t WHERE b >= 200"), ["10"]);
+}
