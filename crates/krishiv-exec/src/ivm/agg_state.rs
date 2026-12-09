@@ -39,7 +39,8 @@
 //! ```
 //!
 //! Readers accept `0x01` forever (ADR 0026, N reads N-1). An unknown version byte, a truncated or longer
-//! value, or a call whose `sum` is not `pos + neg` (or `pos < 0`, `neg > 0`) is an [`AggStateError`], which
+//! value, a negative row count, a call whose `sum` is not `pos + neg` (or `pos < 0`, `neg > 0`), or whose
+//! non-NULL `count` is negative or above the row count is an [`AggStateError`], which
 //! the operator reports as `KRISHIV_IVM_STATE_CORRUPT` ([`AggStateError::into_state_corrupt`]).
 
 use std::sync::Arc;
@@ -83,6 +84,11 @@ pub enum AggStateError {
     /// A count or sum left its stored range: only possible from corrupt state.
     #[error("aggregate state overflows its {0}")]
     Overflow(&'static str),
+    /// An update would break an invariant `decode` checks (a count below zero, a non-NULL count above the
+    /// row count, `pos < 0` or `neg > 0`): a retraction of a row the group never held. The operator's
+    /// late-retraction check (`KRISHIV_IVM_LATE_RETRACTION`) runs first, so here it is corrupt state.
+    #[error("aggregate state update leaves an invalid {0}")]
+    Invalid(&'static str),
     /// The number of calls does not match the specs.
     #[error("aggregate state holds {found} calls, the plan {expected}")]
     Calls {
@@ -332,7 +338,8 @@ impl AggState {
     ///
     /// # Errors
     /// [`AggStateError::Overflow`] when the count or a sum leaves its stored range, which only corrupt state
-    /// or a corrupt weight can cause; the state is left unchanged then.
+    /// or a corrupt weight can cause; [`AggStateError::Invalid`] when the result would have a negative count,
+    /// `pos < 0` or `neg > 0` (a value [`GroupState::decode`] refuses). The state is left unchanged then.
     pub fn apply(&mut self, x: Option<i128>, w: i64) -> Result<(), AggStateError> {
         let Some(x) = x else {
             return Ok(());
@@ -354,12 +361,17 @@ impl AggState {
         } else {
             neg = neg.checked_add(d).ok_or(AggStateError::Overflow("neg"))?;
         }
-        *self = Self {
+        let next = Self {
             count,
             sum,
             pos,
             neg,
         };
+        next.check().map_err(|e| match e {
+            AggStateError::Corrupt(what) => AggStateError::Invalid(what),
+            other => other,
+        })?;
+        *self = next;
         Ok(())
     }
 
@@ -458,6 +470,9 @@ impl AggState {
     }
 
     fn check(&self) -> Result<(), AggStateError> {
+        if self.count < 0 {
+            return Err(AggStateError::Corrupt("a non-NULL count is negative"));
+        }
         if self.pos < i256::ZERO || self.neg > i256::ZERO {
             return Err(AggStateError::Corrupt("a sum part has the wrong sign"));
         }
@@ -502,7 +517,8 @@ impl GroupState {
     ///
     /// # Errors
     /// [`AggStateError::Overflow`] (see [`AggState::apply`]); [`AggStateError::Calls`] when `values` does not
-    /// have one value per call.
+    /// have one value per call; [`AggStateError::Invalid`] when the row count would go below zero or below a
+    /// call's non-NULL count.
     pub fn apply(&mut self, values: &[Option<i128>], w: i64) -> Result<(), AggStateError> {
         if values.len() != self.calls.len() {
             return Err(AggStateError::Calls {
@@ -518,6 +534,10 @@ impl GroupState {
         for (call, &x) in calls.iter_mut().zip(values) {
             call.apply(x, w)?;
         }
+        check_rows(rows, &calls).map_err(|e| match e {
+            AggStateError::Corrupt(what) => AggStateError::Invalid(what),
+            other => other,
+        })?;
         self.rows = rows;
         self.calls = calls;
         Ok(())
@@ -599,8 +619,22 @@ impl GroupState {
         if !r.bytes.is_empty() {
             return Err(AggStateError::Trailing(r.bytes.len()));
         }
+        check_rows(rows, &calls)?;
         Ok(Self { rows, calls })
     }
+}
+
+/// The group-level invariants: `rows >= 0` and no call's non-NULL count above `rows`.
+fn check_rows(rows: i64, calls: &[AggState]) -> Result<(), AggStateError> {
+    if rows < 0 {
+        return Err(AggStateError::Corrupt("the row count is negative"));
+    }
+    if calls.iter().any(|c| c.count > rows) {
+        return Err(AggStateError::Corrupt(
+            "a non-NULL count exceeds the row count",
+        ));
+    }
+    Ok(())
 }
 
 /// A cursor over an encoded state.

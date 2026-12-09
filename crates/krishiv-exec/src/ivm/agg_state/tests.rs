@@ -205,6 +205,7 @@ fn spark_4_2_0_sum_order_fixture() {
     let sections = &fixture["sections"];
     let mut checked = 0;
     let mut guarded = 0;
+    let mut pinned_guarded = 0;
     for c in cases() {
         for ansi in [false, true] {
             let mode = format!("ansi={ansi}");
@@ -248,6 +249,12 @@ fn spark_4_2_0_sum_order_fixture() {
                                 Outcome::Value(Some(plain(st.sum.as_i128(), 0))),
                                 "{at}"
                             );
+                            // Where Spark's own pin for this order is a non-NULL value, it is that value
+                            // too (a NULL or an error there is the partial-sum overflow the guard counts).
+                            if let want @ Outcome::Value(Some(_)) = spark(result) {
+                                assert_eq!(ours, want, "{at}: Spark's pin");
+                                pinned_guarded += 1;
+                            }
                         }
                         // The exact sum fits, so AVG can only fail on its mean.
                         None => assert!(
@@ -278,6 +285,10 @@ fn spark_4_2_0_sum_order_fixture() {
     }
     assert_eq!(checked, 160, "every applicable fixture result is checked");
     assert!(guarded > 0);
+    assert!(
+        pinned_guarded > 0,
+        "a guarded case without a safe twin is checked against its own pin"
+    );
 }
 
 #[test]
@@ -459,14 +470,12 @@ fn a_failed_update_leaves_the_group_unchanged() {
         Err(AggStateError::Overflow("row count"))
     );
     assert_eq!(g, before);
-    let mut one = GroupState::new(2);
-    one.apply(&[None, Some(1)], i64::MAX).unwrap();
-    one.apply(&[None, None], i64::MIN).unwrap();
-    let before = one.clone();
-    assert_eq!(
-        one.apply(&[None, Some(1)], 1),
-        Err(AggStateError::Overflow("count"))
-    );
+    // A call's count past i64 (a group cannot reach it: its row count overflows first, and a count above
+    // the row count is refused).
+    let mut one = AggState::default();
+    one.apply(Some(1), i64::MAX).unwrap();
+    let before = one;
+    assert_eq!(one.apply(Some(1), 1), Err(AggStateError::Overflow("count")));
     assert_eq!(one, before);
     assert!(matches!(
         g.apply(&[None], 1),
@@ -553,4 +562,87 @@ fn an_unreadable_state_is_state_corrupt() {
     let e = AggStateError::Truncated.into_state_corrupt(4, "agg", 9);
     assert_eq!(e.error_class(), ErrorClass::KrishivIvmStateCorrupt);
     assert_eq!(e.sql_state(), Some("XX001"));
+}
+
+/// Review 4ca467cd3 F1: an update that would leave a value `decode` refuses is refused, and the state is
+/// unchanged.
+#[test]
+fn apply_refuses_invalid_results_and_keeps_the_state() {
+    // pos below zero: retract 5 from a group holding 3.
+    let mut st = state(&[3]);
+    let before = st;
+    assert_eq!(
+        st.apply(Some(5), -1),
+        Err(AggStateError::Invalid("a sum part has the wrong sign"))
+    );
+    assert_eq!(st, before);
+    // neg above zero.
+    let mut st = state(&[-3]);
+    assert!(matches!(
+        st.apply(Some(-5), -1),
+        Err(AggStateError::Invalid(_))
+    ));
+    assert_eq!(st, state(&[-3]));
+    // count below zero: a lone retraction on an empty group.
+    let mut st = AggState::default();
+    assert_eq!(
+        st.apply(Some(0), -1),
+        Err(AggStateError::Invalid("a non-NULL count is negative"))
+    );
+    assert_eq!(st, AggState::default());
+
+    let specs = [spec(F::Sum, DataType::Int64, true)];
+    // rows below zero (a NULL retracted from an empty group).
+    let mut g = GroupState::new(1);
+    assert_eq!(
+        g.apply(&[None], -1),
+        Err(AggStateError::Invalid("the row count is negative"))
+    );
+    assert_eq!(g, GroupState::new(1));
+    // a non-NULL count above the row count: insert 3, retract a NULL row.
+    let mut g = GroupState::new(1);
+    g.apply(&[Some(3)], 1).expect("insert");
+    let before = g.clone();
+    assert_eq!(
+        g.apply(&[None], -1),
+        Err(AggStateError::Invalid(
+            "a non-NULL count exceeds the row count"
+        ))
+    );
+    assert_eq!(g, before);
+    // The reviewer's probe: +3 then -5 is refused, so encode never writes what decode refuses.
+    let mut g = GroupState::new(1);
+    g.apply(&[Some(3)], 1).expect("insert");
+    assert!(g.apply(&[Some(5)], -1).is_err());
+    let mut out = Vec::new();
+    g.encode(&specs, &mut out).expect("encode");
+    assert_eq!(GroupState::decode(&specs, &out), Ok(g));
+}
+
+/// Review 4ca467cd3 F1: decode refuses a negative row count, a negative non-NULL count and a non-NULL count
+/// above the row count.
+#[test]
+fn decode_refuses_bad_counts() {
+    let specs = [spec(F::Count, DataType::Int64, true)];
+    let value = |rows: i64, count: i64| {
+        let mut v = vec![0x01];
+        v.extend_from_slice(&rows.to_le_bytes());
+        v.extend_from_slice(&count.to_le_bytes());
+        v
+    };
+    assert!(GroupState::decode(&specs, &value(2, 1)).is_ok());
+    assert_eq!(
+        GroupState::decode(&specs, &value(-1, 0)),
+        Err(AggStateError::Corrupt("the row count is negative"))
+    );
+    assert_eq!(
+        GroupState::decode(&specs, &value(1, -1)),
+        Err(AggStateError::Corrupt("a non-NULL count is negative"))
+    );
+    assert_eq!(
+        GroupState::decode(&specs, &value(1, 2)),
+        Err(AggStateError::Corrupt(
+            "a non-NULL count exceeds the row count"
+        ))
+    );
 }
