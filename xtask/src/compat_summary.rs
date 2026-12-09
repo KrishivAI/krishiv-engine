@@ -4,6 +4,7 @@
 //! from the committed known-failures files (`known-failures-cases/` for how many statements,
 //! `known-failures-categories/` for the kind of each category); the statement total and the
 //! excluded statements come from a golden report (`cargo xtask golden --out FILE`).
+#![expect(clippy::print_stdout, reason = "command output is the interface")]
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
