@@ -104,9 +104,17 @@ impl GlueFactory {
         if let Some(endpoint) = option("endpoint") {
             config.endpoint = Url::parse(endpoint)
                 .map_err(|_| invalid(decl, "option.endpoint", "it is not a URL"))?;
-            // The declarations allow `http://` only in embedded mode or with `allowInsecure`.
-            config.allow_http =
-                decl.allow_insecure || endpoint.to_ascii_lowercase().starts_with("http://");
+            // `http://` only in embedded mode or with `allowInsecure` (the declaration parse refuses
+            // it in server mode first; this holds for a declaration built any other way).
+            let is_http = endpoint.to_ascii_lowercase().starts_with("http://");
+            if is_http && deps.mode != DeclMode::Embedded && !decl.allow_insecure {
+                return Err(invalid(
+                    decl,
+                    "option.endpoint",
+                    "an http:// Glue endpoint needs allowInsecure = true in server mode",
+                ));
+            }
+            config.allow_http = is_http;
         }
         config.limits.request_timeout = deps.request_timeout;
         config.limits.max_response_bytes =

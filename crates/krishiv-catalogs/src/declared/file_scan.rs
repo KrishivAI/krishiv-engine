@@ -38,15 +38,16 @@ pub(super) fn refused(relation: &str, operation: &str) -> KrishivError {
     .into()
 }
 
-/// The Delta table at `location`, at its latest version. The query was analyzed with `columns`
-/// (the catalog's): a log with others is refused.
+/// The Delta table at `location`, at its latest version. When the query was analyzed with
+/// `columns` (the catalog's), a log with others is refused; `None` when its columns come from the
+/// log itself. Returns the table and its log's schema.
 pub(super) async fn open_delta(
     relation: &str,
     location: &str,
-    columns: &[TableColumn],
+    columns: Option<&[TableColumn]>,
     source: &str,
     inputs: ScanInputs,
-) -> Result<Arc<dyn TableProvider>, KrishivError> {
+) -> Result<(Arc<dyn TableProvider>, SchemaRef), KrishivError> {
     let at = inputs.paths.locate(location)?;
     // The messages name the table only: a catalog's location stays out of the user's error.
     let bad_root = || refused(relation, "reading the Delta table at its storage location");
@@ -75,7 +76,7 @@ pub(super) async fn open_delta(
     };
     let table = DeltaTable::open_with(engine, options, &inputs.config).await?;
     cancel.disarm();
-    if !same_columns(columns, &table.schema()) {
+    if columns.is_some_and(|c| !same_columns(c, &table.schema())) {
         return Err(refused(
             relation,
             &format!(
@@ -83,7 +84,8 @@ pub(super) async fn open_delta(
             ),
         ));
     }
-    Ok(Arc::new(table))
+    let schema = table.schema();
+    Ok((Arc::new(table), schema))
 }
 
 /// Whether `log` has exactly `columns`, by name and type (nullability aside: a catalog's columns

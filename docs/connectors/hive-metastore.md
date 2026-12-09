@@ -11,23 +11,25 @@ declared `hive` catalogs; no release artifact enables it yet, and a server or se
 
 ```text
 krishiv.catalog.hms.type                = hive
-krishiv.catalog.hms.uri                 = thrift://metastore.example.com:9083   (the port is required)
+krishiv.catalog.hms.uri                 = thrift://metastore.example.com:9083   (one metastore; the port is required)
 krishiv.catalog.hms.option.requestTimeout = 30s                                 (default: krishiv.catalog.requestTimeout)
 ```
 
-`auth` must be `none` (there is no SASL or Kerberos), and `option.write = true` is refused at startup: writes come later. The other common keys are
+`uri` names one metastore: Spark's comma-separated `hive.metastore.uris` form (`thrift://a:9083,thrift://b:9083`) is refused at startup; declare
+one of them. `auth` must be `none` (there is no SASL or Kerberos), and `option.write = true` is refused at startup: writes come later. The other common keys are
 in [Iceberg REST catalog](iceberg-rest-catalog.md#iceberg-rest-catalog).
 
 What a query reads, by what the metastore says of the table:
 
 | Table | Read |
 |---|---|
-| `table_type=ICEBERG` | through the Iceberg connector from its `metadata_location`, at the current snapshot; refused when the metadata's current schema differs from the metastore's columns by name or type |
-| Spark `delta` table | through the Delta connector at the table's `path` |
+| `table_type=ICEBERG` | through the Iceberg connector from its `metadata_location`, at the current snapshot; the columns are the metadata file's current schema (names as written, Iceberg types), as Spark reads them, not the metastore's lower-cased copy |
+| Spark `delta` table | through the Delta connector at the table's `path`; the columns come from the transaction log (Spark registers a Delta table without them) |
 | Parquet (Spark `parquet`, or the Hive Parquet input format) | unpartitioned only |
 | CSV, partitioned Parquet, ORC, views, anything else | refused, naming the table |
 
-One answer per table is kept for 30 seconds; `REFRESH TABLE` drops it. Time travel is refused. Writes and DDL are refused with
+An Iceberg table's metadata file and a Delta table's log are read when a query loads the table; a catalog lookup outside a query shows the
+metastore's columns. One metastore answer per table is kept for 30 seconds; `REFRESH TABLE` drops it. Time travel is refused. Writes and DDL are refused with
 `UNSUPPORTED_FEATURE.CATALOG_OPERATION`.
 
 **What to do instead** where a table is refused: for an ordinary Parquet table, read its files directly (`spark.read.parquet("s3://warehouse/db/table/")`,

@@ -367,6 +367,14 @@ fn parse_columns(v: Option<&Value>, max: usize) -> Result<Vec<GlueColumn>, GlueE
         return Err(GlueError::Limit(GlueLimit::Columns));
     }
     raw.iter()
+        // Java's `IcebergToGlueConverter` also writes the columns of an Iceberg table's earlier
+        // schemas, marked `iceberg.field.current = false`: they are not the table's.
+        .filter(|c| {
+            c.get("Parameters")
+                .and_then(|p| p.get("iceberg.field.current"))
+                .and_then(Value::as_str)
+                != Some("false")
+        })
         .map(|c| {
             let name = opt_str(c, "Name")
                 .filter(|n| {

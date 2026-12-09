@@ -6,15 +6,17 @@
 //!   opened from its `metadata_location` through the Iceberg connector at its current snapshot; Delta and
 //!   unpartitioned Parquet tables through the shared file scans (`file_scan.rs`); CSV and partitioned Parquet
 //!   are refused by name, as for Unity Catalog, until goldens say how Spark reads their options.
-//! - **Columns.** A catalog load has no storage I/O, so the analyzer gets the metastore's columns. An Iceberg
-//!   table's metadata file is read when the scan opens, and a current schema that differs from them by name or
-//!   type is refused there (`UNSUPPORTED_FEATURE.TABLE_OPERATION`), never read under the wrong columns.
+//! - **Columns.** As Spark reads them: a load inside a query (`load_declared_with`, the query's inputs) reads an
+//!   Iceberg table's metadata file and a Delta table's log, and their schema is the analyzer's columns (the
+//!   metastore's mirror lower-cases names and loses Iceberg types; Spark registers a Delta table without
+//!   columns). A load outside a query gives the metastore's columns; a scan opened from such a load re-reads the
+//!   Iceberg schema and refuses one that differs (`UNSUPPORTED_FEATURE.TABLE_OPERATION`).
 //! - **Cache.** Every caller is the server (no delegation here), so one answer per table is kept for
 //!   [`table::METADATA_TTL`](super::table::METADATA_TTL); `REFRESH TABLE` drops it and moves the epoch.
 //! - **Writes.** None yet (IF-2 PR 2): the catalog's write half is absent, so writes and DDL are refused by
 //!   the capability check, and `option.write = true` is refused at startup.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -30,6 +32,8 @@ use krishiv_plan::analyzer::{BoxFuture, NameForm, TableColumn, TableIdent, Table
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, LoadedDeclared, ScanInputs,
 };
+
+use krishiv_types::DataType;
 
 use super::file_scan::{open_delta, open_parquet, refused, unsupported};
 use super::quoted;
@@ -214,13 +218,13 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
         let [database] = id.namespace.as_slice() else {
             return;
         };
-        // `invalidate` is not told the session's case rule: both spellings are dropped.
+        // `invalidate` is not told the session's case rule: both spellings are dropped, folded as
+        // `load_declared` folds them (Unicode lower case, not ASCII only).
+        let (database, name) = (database.to_lowercase(), id.name.to_lowercase());
         self.cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(d, t), _| {
-                !(d.eq_ignore_ascii_case(database) && t.eq_ignore_ascii_case(&id.name))
-            });
+            .retain(|(d, t), _| !(d.to_lowercase() == database && t.to_lowercase() == name));
         self.epoch.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -257,10 +261,21 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
 
     fn load_declared<'a>(
         &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        version: Option<TableVersion>,
+        form: NameForm,
+    ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
+        self.load_declared_with(caller, id, version, form, None)
+    }
+
+    fn load_declared_with<'a>(
+        &'a self,
         _caller: &'a CatalogCaller,
         id: &'a TableIdent,
         version: Option<TableVersion>,
         form: NameForm,
+        inputs: Option<ScanInputs>,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
             // A metastore has one level of databases and no temporary relation.
@@ -283,7 +298,9 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
             let Some(table) = self.table(database.clone(), name.clone()).await? else {
                 return Ok(None);
             };
-            let meta = table.meta.clone();
+            let (meta, preloaded, registrations) = self
+                .preload(&relation, &database, &name, &table, inputs)
+                .await?;
             Ok(Some(LoadedDeclared::new(
                 meta,
                 Some(Arc::new(MetastoreScan::<M> {
@@ -291,7 +308,8 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
                     namespace: vec![database],
                     name,
                     table,
-                    registrations: Mutex::default(),
+                    preloaded,
+                    registrations: Mutex::new(registrations),
                     source: std::marker::PhantomData,
                 })),
             )))
@@ -329,6 +347,9 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
                 return Ok(None);
             };
             let relation = format!("{}.{}", quoted(&self.name), quoted(database));
+            // Folded whatever the session's case rule (a listing is not told it): both metastores
+            // store database names folded, so a case-sensitive `load_declared` of a name with
+            // upper case finds nothing either way.
             let asked = database.to_lowercase();
             let databases = self.blocking(relation.clone(), |m| m.databases()).await?;
             if !databases.iter().any(|d| d.eq_ignore_ascii_case(&asked)) {
@@ -341,88 +362,227 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
     }
 }
 
+/// What a load inside a query read already: the analyzer got its columns.
+enum Preloaded {
+    /// An Iceberg table's metadata, opened into a provider when the scan opens.
+    Iceberg(Arc<IcebergTable>),
+    /// A provider opened at load (a Delta table: its log is its schema).
+    Provider(Arc<dyn TableProvider>),
+}
+
 /// One metastore table as a query loaded it.
-#[derive(Debug)]
 struct MetastoreScan<M> {
     relation: String,
     namespace: Vec<String>,
     name: String,
     table: Arc<MetastoreTable>,
-    /// The storage registrations of the Iceberg providers opened, kept while the query holds the table.
+    /// What the load read with the query's inputs; `None` when it had none.
+    preloaded: Option<Preloaded>,
+    /// The storage registrations of the Iceberg tables loaded, kept while the query holds the table.
     registrations: Mutex<Vec<StorageRegistration>>,
     source: std::marker::PhantomData<fn() -> M>,
 }
 
+impl<M> std::fmt::Debug for MetastoreScan<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetastoreScan")
+            .field("relation", &self.relation)
+            .field("format", &self.table.format)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Runs `work` on a blocking thread of the query's I/O runtime (the connectors' futures are not
+/// provably `Send`, so they are driven there with `block_on` on the handle `work` is given), else
+/// on the current runtime's, else here.
+async fn on_io<T: Send + 'static>(
+    inputs: &ScanInputs,
+    work: impl FnOnce(Option<tokio::runtime::Handle>) -> Result<T, KrishivError> + Send + 'static,
+) -> Result<T, KrishivError> {
+    let handle = inputs
+        .io
+        .scheduler()
+        .runtime()
+        .cloned()
+        .or_else(|| tokio::runtime::Handle::try_current().ok());
+    match handle {
+        Some(h) => {
+            let inner = h.clone();
+            h.spawn_blocking(move || work(Some(inner)))
+                .await
+                .map_err(|_| unsupported("reading the table (the read did not finish)"))?
+        }
+        None => work(None),
+    }
+}
+
+/// `open` driven to its end on `handle`, or on a runtime of its own.
+fn block_on<T>(
+    handle: Option<tokio::runtime::Handle>,
+    open: impl std::future::Future<Output = Result<T, KrishivError>>,
+) -> Result<T, KrishivError> {
+    match handle {
+        Some(h) => h.block_on(open),
+        None => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| unsupported(&format!("reading the table ({e})")))?
+            .block_on(open),
+    }
+}
+
+/// The Iceberg table whose metadata file is `location`, read through `inputs`.
+async fn load_iceberg(
+    location: String,
+    namespace: String,
+    name: String,
+    inputs: &ScanInputs,
+) -> Result<(Arc<IcebergTable>, StorageRegistration), KrishivError> {
+    let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
+    let config = Arc::clone(&inputs.config);
+    on_io(inputs, move |h| {
+        let table = block_on(
+            h,
+            IcebergTable::load_with_config(&registration, &location, &namespace, &name, &config),
+        )?;
+        Ok((Arc::new(table), registration))
+    })
+    .await
+}
+
+/// An Iceberg table's columns as Spark reads it: its current schema, names and types as the
+/// metadata file has them (the metastore's mirror lower-cases names and loses types), `doc` as
+/// the comment.
+fn iceberg_columns(
+    table: &IcebergTable,
+) -> Result<(Vec<TableColumn>, BTreeMap<String, String>), KrishivError> {
+    let current = table.snapshot(&VersionSpec::Current)?;
+    let mut columns = Vec::new();
+    let mut comments = BTreeMap::new();
+    for f in current.schema.fields() {
+        columns.push(TableColumn::new(
+            f.name(),
+            f.data_type().clone(),
+            f.nullable(),
+        ));
+        if let Some(c) = f.metadata().comment() {
+            comments.insert(f.name().to_owned(), c.to_owned());
+        }
+    }
+    Ok((columns, comments))
+}
+
+/// A Delta table's columns from its log, as Spark reads a Delta table a metastore names (Spark
+/// registers one with an empty column list).
+fn delta_columns(log: &arrow_schema::SchemaRef) -> Result<Vec<TableColumn>, KrishivError> {
+    log.fields()
+        .iter()
+        .map(|f| {
+            Ok(TableColumn::new(
+                f.name(),
+                DataType::from_arrow_field(f)?,
+                f.is_nullable(),
+            ))
+        })
+        .collect()
+}
+
+impl<M: Metastore> MetastoreDeclared<M> {
+    /// `meta` and what the scan opens, the table's own schema read first when the load runs
+    /// inside a query (`inputs`): an Iceberg table's metadata file, a Delta table's log.
+    async fn preload(
+        &self,
+        relation: &str,
+        database: &str,
+        name: &str,
+        table: &MetastoreTable,
+        inputs: Option<ScanInputs>,
+    ) -> Result<(TableMeta, Option<Preloaded>, Vec<StorageRegistration>), KrishivError> {
+        let mut meta = table.meta.clone();
+        let mut registrations = Vec::new();
+        let Some(inputs) = inputs else {
+            return Ok((meta, None, registrations));
+        };
+        let preloaded = match table.format {
+            MetastoreFormat::Iceberg => {
+                let (iceberg, registration) = load_iceberg(
+                    table.location.clone(),
+                    database.to_owned(),
+                    name.to_owned(),
+                    &inputs,
+                )
+                .await?;
+                let (columns, comments) = iceberg_columns(&iceberg)?;
+                meta.columns = columns;
+                meta.column_comments = comments;
+                // The table reads its files through it: kept with the scan the query holds.
+                registrations.push(registration);
+                Preloaded::Iceberg(iceberg)
+            }
+            MetastoreFormat::Delta => {
+                let (relation, location) = (relation.to_owned(), table.location.clone());
+                let (provider, log) = on_io(&inputs.clone(), move |h| {
+                    block_on(h, open_delta(&relation, &location, None, M::SOURCE, inputs))
+                })
+                .await?;
+                meta.columns = delta_columns(&log)?;
+                meta.column_comments
+                    .retain(|k, _| meta.columns.iter().any(|c| c.name == *k));
+                Preloaded::Provider(provider)
+            }
+            MetastoreFormat::Parquet | MetastoreFormat::Csv => {
+                return Ok((meta, None, registrations));
+            }
+        };
+        Ok((meta, Some(preloaded), registrations))
+    }
+}
+
 impl<M: Metastore> MetastoreScan<M> {
-    /// The Iceberg table whose metadata file the metastore names, at its current snapshot.
+    /// The Iceberg table whose metadata file the metastore names, at its current snapshot: the
+    /// one the load read, else read now (a load outside a query), whose columns must then be the
+    /// ones the analyzer got.
     async fn iceberg(
         self: Arc<Self>,
         inputs: ScanInputs,
     ) -> Result<Arc<dyn TableProvider>, KrishivError> {
-        let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
-        let this = Arc::clone(&self);
+        let table = match &self.preloaded {
+            Some(Preloaded::Iceberg(t)) => Arc::clone(t),
+            _ => {
+                let (table, registration) = load_iceberg(
+                    self.table.location.clone(),
+                    self.namespace.first().cloned().unwrap_or_default(),
+                    self.name.clone(),
+                    &inputs,
+                )
+                .await?;
+                self.registrations
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(registration);
+                if iceberg_columns(&table)?.0 != self.table.meta.columns {
+                    return Err(refused(
+                        &self.relation,
+                        &format!(
+                            "reading an Iceberg table whose current schema differs from its columns in {}",
+                            M::SOURCE
+                        ),
+                    ));
+                }
+                table
+            }
+        };
         let config = Arc::clone(&inputs.config);
         let slots = inputs.worker_slots;
-        // As for the Iceberg REST tables: the connector's futures are not provably `Send`, so the
-        // load and the open run on one blocking-pool thread.
-        let handle = tokio::runtime::Handle::try_current().ok();
-        let work = move || -> Result<(IcebergTableProvider, StorageRegistration), KrishivError> {
-            let run = |h: Option<tokio::runtime::Handle>| -> Result<_, KrishivError> {
-                let open = async {
-                    let table = IcebergTable::load_with_config(
-                        &registration,
-                        &this.table.location,
-                        this.namespace.first().map_or("", String::as_str),
-                        &this.name,
-                        &config,
-                    )
-                    .await?;
-                    let current = table.snapshot(&VersionSpec::Current)?;
-                    let fields = current.schema.fields();
-                    let same = fields.len() == this.table.meta.columns.len()
-                        && fields
-                            .iter()
-                            .zip(&this.table.meta.columns)
-                            .all(|(f, c)| same_column(c, f.name(), f.data_type()));
-                    if !same {
-                        return Err(refused(
-                            &this.relation,
-                            &format!(
-                                "reading an Iceberg table whose current schema differs from its columns in {}",
-                                M::SOURCE
-                            ),
-                        ));
-                    }
-                    IcebergTableProvider::open(&table, &VersionSpec::Current, &config, slots).await
-                };
-                match h {
-                    Some(h) => h.block_on(open),
-                    None => tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|e| unsupported(&format!("reading the Iceberg table ({e})")))?
-                        .block_on(open),
-                }
-            };
-            Ok((run(handle)?, registration))
-        };
-        let (provider, registration) = match tokio::runtime::Handle::try_current() {
-            Ok(h) => h.spawn_blocking(work).await.map_err(|_| {
-                unsupported("reading the Iceberg table (the open did not finish)")
-            })??,
-            Err(_) => work()?,
-        };
-        self.registrations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(registration);
+        let provider = on_io(&inputs, move |h| {
+            block_on(
+                h,
+                IcebergTableProvider::open(&table, &VersionSpec::Current, &config, slots),
+            )
+        })
+        .await?;
         Ok(Arc::new(provider))
     }
-}
-
-/// Whether the metastore's column `c` is the Iceberg field `name` of type `data_type`.
-fn same_column(c: &TableColumn, name: &str, data_type: &krishiv_types::DataType) -> bool {
-    c.name == name && c.data_type == *data_type
 }
 
 impl<M: Metastore> DeclaredTable for MetastoreScan<M> {
@@ -431,19 +591,21 @@ impl<M: Metastore> DeclaredTable for MetastoreScan<M> {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
+            if let Some(Preloaded::Provider(p)) = &self.preloaded {
+                return Ok(Arc::clone(p));
+            }
             let t = &self.table;
             match t.format {
                 MetastoreFormat::Iceberg => Arc::clone(&self).iceberg(inputs).await,
-                MetastoreFormat::Delta => {
-                    open_delta(
-                        &self.relation,
-                        &t.location,
-                        &t.meta.columns,
-                        M::SOURCE,
-                        inputs,
-                    )
-                    .await
-                }
+                MetastoreFormat::Delta => open_delta(
+                    &self.relation,
+                    &t.location,
+                    Some(&t.meta.columns),
+                    M::SOURCE,
+                    inputs,
+                )
+                .await
+                .map(|(table, _)| table),
                 MetastoreFormat::Parquet => {
                     open_parquet(
                         &self.relation,
@@ -461,5 +623,90 @@ impl<M: Metastore> DeclaredTable for MetastoreScan<M> {
                 )),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use krishiv_plan::analyzer::{FileMetadata, TableKind};
+
+    use super::*;
+
+    /// A metastore that counts its loads; every table is the same Parquet table.
+    #[derive(Debug, Clone, Default)]
+    struct Counting(Arc<AtomicUsize>);
+
+    impl Metastore for Counting {
+        const SOURCE: &'static str = "a test metastore";
+
+        fn load(
+            &self,
+            database: &str,
+            table: &str,
+        ) -> Result<Option<MetastoreTable>, KrishivError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(MetastoreTable {
+                meta: TableMeta {
+                    ident: TableIdent {
+                        catalog: "m".to_owned(),
+                        namespace: vec![database.to_owned()],
+                        name: table.to_owned(),
+                    },
+                    columns: Vec::new(),
+                    version: None,
+                    kind: TableKind::Table,
+                    file_metadata: FileMetadata::None,
+                    column_comments: BTreeMap::new(),
+                },
+                format: MetastoreFormat::Parquet,
+                location: "file:///unused".to_owned(),
+                partition_columns: Vec::new(),
+            }))
+        }
+
+        fn databases(&self) -> Result<Vec<String>, KrishivError> {
+            Ok(Vec::new())
+        }
+
+        fn tables(&self, _database: &str) -> Result<Vec<String>, KrishivError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Keys are folded with Unicode lower case, so `REFRESH TABLE` of a non-ASCII upper-case name
+    /// must drop the entry its case-insensitive read cached (`café`, asked as `CAFÉ`).
+    #[test]
+    fn a_refresh_of_a_non_ascii_name_drops_its_cached_answer() {
+        let store = Counting::default();
+        let catalog =
+            MetastoreDeclared::new("m".to_owned(), store.clone(), Duration::from_secs(600));
+        let caller = CatalogCaller::server("m");
+        let id = TableIdent {
+            catalog: "m".to_owned(),
+            namespace: vec!["DB".to_owned()],
+            name: "CAFÉ".to_owned(),
+        };
+        let form = NameForm {
+            case_sensitive: false,
+            qualified: true,
+            temporary_only: false,
+        };
+        let load = || futures::executor::block_on(catalog.load_table(&caller, &id, None, form));
+        load().unwrap().unwrap();
+        load().unwrap().unwrap();
+        assert_eq!(
+            store.0.load(Ordering::SeqCst),
+            1,
+            "the second load is cached"
+        );
+        catalog.invalidate(&caller, &id);
+        load().unwrap().unwrap();
+        assert_eq!(
+            store.0.load(Ordering::SeqCst),
+            2,
+            "the refresh dropped `café`"
+        );
     }
 }

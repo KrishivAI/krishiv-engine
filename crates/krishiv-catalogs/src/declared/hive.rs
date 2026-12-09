@@ -123,9 +123,19 @@ fn thrift_address(uri: &str) -> Option<String> {
     }
     let rest = uri.get(9..)?.trim_end_matches('/');
     let (host, port) = rest.rsplit_once(':')?;
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':');
-    (!host.is_empty() && host.chars().all(plain) && port.parse::<u16>().is_ok_and(|p| p > 0))
-        .then(|| rest.to_owned())
+    let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+    // A `:` belongs only inside an IPv6 literal's brackets (`[::1]`), never in a host name:
+    // `thrift://hms:9083:9083` is no address.
+    let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => {
+            !v6.is_empty()
+                && v6
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
+        }
+        None => !host.is_empty() && host.chars().all(name),
+    };
+    (host_ok && port.parse::<u16>().is_ok_and(|p| p > 0)).then(|| rest.to_owned())
 }
 
 impl CatalogFactory for HiveFactory {
@@ -269,6 +279,10 @@ mod tests {
             thrift_address("THRIFT://10.0.0.1:9083/").as_deref(),
             Some("10.0.0.1:9083")
         );
+        assert_eq!(
+            thrift_address("thrift://[::1]:9083").as_deref(),
+            Some("[::1]:9083")
+        );
         for bad in [
             "thrift://hms",
             "thrift://:9083",
@@ -276,6 +290,9 @@ mod tests {
             "thrift://hms:x",
             "thrift://u@hms:9083",
             "thrift://hms:9083/db",
+            "thrift://hms:9083:9083",
+            "thrift://[]:9083",
+            "thrift://a:9083,thrift://b:9083",
             "http://hms:9083",
             "",
         ] {

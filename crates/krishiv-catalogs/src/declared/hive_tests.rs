@@ -18,6 +18,9 @@ use krishiv_store::egress::PrivateAddresses;
 use thrift::protocol::{TListIdentifier, TOutputProtocol, TStructIdentifier, TType};
 
 use super::HiveFactory;
+use super::metastore_test_tables::{
+    EVOLVED_QUERY, delta_table, evolved_iceberg, evolved_result, evolved_rows,
+};
 use super::read_tests::{pairs, rows};
 use super::tests::deps;
 use crate::hive::test_server::fake::{
@@ -30,6 +33,8 @@ struct Table {
     location: String,
     input_format: &'static str,
     serde: &'static str,
+    /// The serde's parameters (Spark's `path` of a data source table).
+    serde_params: Vec<(&'static str, String)>,
     params: Vec<(&'static str, String)>,
 }
 
@@ -53,7 +58,15 @@ fn write(o: &mut dyn TOutputProtocol, t: &Table) -> thrift::Result<()> {
         o.write_field_end()?;
         string_field(o, 2, &t.location)?;
         string_field(o, 3, t.input_format)?;
-        struct_field(o, 7, |o| string_field(o, 2, t.serde))
+        struct_field(o, 7, |o| {
+            string_field(o, 2, t.serde)?;
+            let serde_params: Vec<(&str, &str)> = t
+                .serde_params
+                .iter()
+                .map(|(k, v)| (*k, v.as_str()))
+                .collect();
+            map_field(o, 3, &serde_params)
+        })
     })?;
     let params: Vec<(&str, &str)> = t.params.iter().map(|(k, v)| (*k, v.as_str())).collect();
     map_field(o, 9, &params)?;
@@ -74,6 +87,7 @@ fn iceberg(dir: &Path, cols: Vec<(&'static str, &'static str)>) -> Table {
         location: written.location,
         input_format: "org.apache.hadoop.mapred.FileInputFormat",
         serde: "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        serde_params: Vec::new(),
         params: vec![
             ("table_type", "ICEBERG".to_owned()),
             ("metadata_location", written.metadata_location),
@@ -141,20 +155,54 @@ fn refresh_table_asks_the_metastore_again() {
     server.join().unwrap();
 }
 
+/// The metastore mirrors an Iceberg table's columns lower-cased in Hive type strings, which lose
+/// `timestamp` (no zone) and a struct field's `NOT NULL`. Spark reads the metadata file's schema,
+/// and so does the load.
 #[test]
-fn an_iceberg_schema_other_than_the_metastore_columns_is_refused() {
+fn an_iceberg_table_reads_with_the_schema_of_its_metadata_file() {
     let dir = tempfile::tempdir().unwrap();
-    let (address, _server) = metastore(
-        1,
-        iceberg(dir.path(), vec![("id", "bigint"), ("name", "int")]),
+    let mut t = iceberg(
+        dir.path(),
+        vec![
+            ("id", "bigint"),
+            ("username", "string"),
+            ("seenat", "timestamp"),
+            ("point", "struct<x:int>"),
+        ],
     );
-    let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
+    t.params = vec![
+        ("table_type", "ICEBERG".to_owned()),
+        ("metadata_location", evolved_iceberg(dir.path())),
+    ];
+    let (address, server) = metastore(1, t);
+    let s = session(&address);
+    let (names, rows) = evolved_result(&s, &format!("{EVOLVED_QUERY}hms.db.t"));
+    assert_eq!(names[..2], ["id".to_owned(), "userName".to_owned()]);
+    assert_eq!(rows, evolved_rows());
+    drop(s);
+    server.join().unwrap();
+}
+
+/// Spark registers a Delta table with no usable columns and its directory as the serde `path`;
+/// the location is a placeholder. The load reads the columns from the log.
+#[test]
+fn a_spark_delta_table_reads_its_log_at_the_serde_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("t");
+    delta_table(&data);
+    let t = Table {
+        cols: vec![("col", "array<string>")],
+        location: krishiv_exec::files::file_url(&dir.path().join("t-__PLACEHOLDER__")),
+        input_format: "org.apache.hadoop.mapred.SequenceFileInputFormat",
+        serde: "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        serde_params: vec![("path", krishiv_exec::files::file_url(&data))],
+        params: vec![("spark.sql.sources.provider", "delta".to_owned())],
+    };
+    let (address, _server) = metastore(1, t);
     assert_eq!(
-        e.error_class(),
-        ErrorClass::UnsupportedFeatureTableOperation,
-        "{e}"
+        rows(&session(&address), "SELECT id, name FROM hms.db.t"),
+        pairs(&[(1, "a"), (2, "b")])
     );
-    assert!(e.to_string().contains("current schema differs"), "{e}");
 }
 
 #[test]
@@ -191,6 +239,7 @@ fn hive_table(dir: &Path, serde: &'static str) -> Table {
         location: krishiv_exec::files::file_url(dir),
         input_format: "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
         serde,
+        serde_params: Vec::new(),
         params: vec![("EXTERNAL", "TRUE".to_owned())],
     }
 }

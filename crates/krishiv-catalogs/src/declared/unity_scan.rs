@@ -64,16 +64,15 @@ impl DeclaredTable for UnityScan {
                 inputs.paths = paths;
             }
             match self.table.format {
-                UnityFormat::Delta => {
-                    open_delta(
-                        &self.relation,
-                        &self.table.location,
-                        &self.table.meta.columns,
-                        SOURCE,
-                        inputs,
-                    )
-                    .await
-                }
+                UnityFormat::Delta => open_delta(
+                    &self.relation,
+                    &self.table.location,
+                    Some(&self.table.meta.columns),
+                    SOURCE,
+                    inputs,
+                )
+                .await
+                .map(|(table, _)| table),
                 UnityFormat::Parquet => {
                     open_parquet(
                         &self.relation,

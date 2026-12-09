@@ -75,17 +75,7 @@ impl QueryCatalog {
             let (Some(table), Some(query)) = (loads.loaded(&key), loads.inputs()) else {
                 continue;
             };
-            let mut inputs: ScanInputs = query.inputs.clone();
-            if query.confine {
-                inputs.paths = Arc::new(ConfinedPaths::new(
-                    Arc::clone(&inputs.paths),
-                    PathPrefixPolicy::from_config(
-                        &inputs.config,
-                        Arc::new(krishiv_plan::analyzer::AllowAll),
-                    )?,
-                    name,
-                ));
-            }
+            let inputs: ScanInputs = query.scan_inputs(name)?;
             let provider = run_on(&self.scans.runtime, table.open(inputs)).await?;
             loads.put_opened(key, provider);
         }

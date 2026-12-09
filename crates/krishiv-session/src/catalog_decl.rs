@@ -1018,6 +1018,30 @@ fn decl(
             ));
         }
     }
+    // A Glue endpoint carries the request signature and the session token: the same transport rule
+    // as a catalog uri.
+    if kind == CatalogType::Glue
+        && let Some(endpoint) = options.get("endpoint")
+    {
+        let k =
+            get("option.endpoint").map_or_else(|| key_of("option.endpoint"), |(k, _)| k.to_owned());
+        let lower = endpoint.to_ascii_lowercase();
+        if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+            return Err(invalid(&k, &shown_uri(endpoint), "expected an http(s) URL"));
+        }
+        if lower.starts_with("http://") && mode == DeclMode::Server && !allow_insecure {
+            return Err(invalid(
+                &k,
+                &shown_uri(endpoint),
+                "an http:// Glue endpoint needs allowInsecure = true in server mode",
+            ));
+        }
+        if lower.starts_with("http://") && allow_insecure {
+            warnings.push(format!(
+                "catalog `{name}` is reached over plain http (allowInsecure)"
+            ));
+        }
+    }
     let warehouse = get("warehouse").map(|(_, v)| v.to_owned());
     if kind == CatalogType::IcebergRest
         && warehouse

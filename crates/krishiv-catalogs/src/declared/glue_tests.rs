@@ -10,7 +10,6 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 
-use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::write_table;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
@@ -19,6 +18,7 @@ use krishiv_session::{EngineRuntime, Session};
 use krishiv_store::egress::PrivateAddresses;
 
 use super::GlueFactory;
+use super::metastore_test_tables::{EVOLVED_QUERY, evolved_iceberg, evolved_result, evolved_rows};
 use super::read_tests::{pairs, rows};
 use super::tests::deps;
 use crate::http_test_server::{Reply, Seen, Server, serve};
@@ -70,10 +70,6 @@ fn session(server: &Server, secret: &str) -> Session {
     Session::builder().runtime(runtime).build().unwrap()
 }
 
-fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
-    block_on(async { s.sql(sql).await?.collect().await })
-}
-
 #[test]
 fn an_iceberg_table_reads_through_its_metadata_location_with_signed_requests() {
     let dir = tempfile::tempdir().unwrap();
@@ -93,25 +89,25 @@ fn an_iceberg_table_reads_through_its_metadata_location_with_signed_requests() {
     }
 }
 
+/// Glue mirrors an Iceberg table's columns lower-cased, and keeps the columns of earlier schemas
+/// marked `iceberg.field.current = false`. Spark reads the metadata file's schema, and so does
+/// the load.
 #[test]
-fn an_iceberg_schema_other_than_the_glue_columns_is_refused() {
+fn an_iceberg_table_reads_with_the_schema_of_its_metadata_file() {
     let dir = tempfile::tempdir().unwrap();
-    let table = write_table(dir.path()).unwrap();
+    let location = evolved_iceberg(dir.path());
     let server = glue(
-        &table.metadata_location,
-        r#"{"Name": "id", "Type": "int"}, {"Name": "name", "Type": "string"}"#,
+        &location,
+        r#"{"Name": "id", "Type": "bigint"},
+           {"Name": "username", "Type": "string"},
+           {"Name": "name", "Type": "string", "Parameters": {"iceberg.field.current": "false"}},
+           {"Name": "seenat", "Type": "timestamp"},
+           {"Name": "point", "Type": "struct<x:int>"}"#,
     );
-    let e = run(
-        &session(&server, &secret_file(dir.path())),
-        "SELECT * FROM gl.db.t",
-    )
-    .unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::UnsupportedFeatureTableOperation,
-        "{e}"
-    );
-    assert!(e.to_string().contains("AWS Glue"), "{e}");
+    let s = session(&server, &secret_file(dir.path()));
+    let (names, rows) = evolved_result(&s, &format!("{EVOLVED_QUERY}gl.db.t"));
+    assert_eq!(names[..2], ["id".to_owned(), "userName".to_owned()]);
+    assert_eq!(rows, evolved_rows());
 }
 
 fn declaration(pairs: &[(&str, &str)]) -> Result<CatalogDecl, KrishivError> {
@@ -214,6 +210,68 @@ fn the_factory_refuses_what_it_cannot_serve() {
     );
     assert!(e.to_string().contains("region"), "{e}");
     let e = with(("krishiv.catalog.gl.option.region", "Not A Region")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInvalidConfigValue,
+        "{e}"
+    );
+}
+
+/// An `http://` endpoint would send the signed requests and the session token in clear: in server
+/// mode the declaration needs `allowInsecure`, and the factory holds the same rule.
+#[test]
+fn an_http_endpoint_needs_allow_insecure_in_server_mode() {
+    let base = [
+        ("krishiv.catalog.gl.type", "glue"),
+        ("krishiv.catalog.gl.option.region", "eu-west-1"),
+        (
+            "krishiv.catalog.gl.option.endpoint",
+            "http://glue.internal:80",
+        ),
+        ("krishiv.catalog.gl.option.accessKeyId", "AKIDEXAMPLE"),
+        (
+            "krishiv.catalog.gl.option.secretAccessKey",
+            "env:GLUE_SECRET",
+        ),
+    ];
+    let parse = |pairs: &[(&str, &str)], mode| {
+        CatalogDeclarations::parse(pairs.iter().copied(), mode, &[CatalogType::Glue], None)
+    };
+    let e = parse(&base, DeclMode::Server).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInvalidConfigValue,
+        "{e}"
+    );
+    assert!(e.to_string().contains("option.endpoint"), "{e}");
+    let mut insecure = base.to_vec();
+    insecure.push(("krishiv.catalog.gl.allowInsecure", "true"));
+    let d = parse(&insecure, DeclMode::Server).unwrap();
+    assert!(!d.warnings.is_empty());
+    let server = deps(DeclMode::Server, PrivateAddresses::Allow);
+    GlueFactory.validate(&d.catalogs[0], &server).unwrap();
+    // Embedded use may reach a local endpoint over http without the flag.
+    let d = parse(&base, DeclMode::Embedded).unwrap();
+    GlueFactory
+        .validate(
+            &d.catalogs[0],
+            &deps(DeclMode::Embedded, PrivateAddresses::Allow),
+        )
+        .unwrap();
+    // A declaration that reached the factory some other way is still refused.
+    let mut decl = d.catalogs[0].clone();
+    decl.allow_insecure = false;
+    let e = GlueFactory.validate(&decl, &server).unwrap_err();
+    assert!(e.to_string().contains("option.endpoint"), "{e}");
+    let e = parse(
+        &[
+            ("krishiv.catalog.gl.type", "glue"),
+            ("krishiv.catalog.gl.option.region", "eu-west-1"),
+            ("krishiv.catalog.gl.option.endpoint", "ftp://glue.internal"),
+        ],
+        DeclMode::Embedded,
+    )
+    .unwrap_err();
     assert_eq!(
         e.error_class(),
         ErrorClass::KrishivInvalidConfigValue,
