@@ -12,6 +12,11 @@ publish = false
 workspace = true
 
 [dependencies]
+bytes.workspace = true
+futures = { workspace = true, features = ["alloc"] }
 krishiv-common = { path = "../krishiv-common" }
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-types = { path = "../krishiv-types" }
+
+[dev-dependencies]
+futures = { workspace = true, features = ["executor"] }

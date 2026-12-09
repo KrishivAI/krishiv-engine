@@ -3796,6 +3796,8 @@ dependencies = [
 name = "krishiv-state"
 version = "0.3.0"
 dependencies = [
+ "bytes",
+ "futures",
  "krishiv-common",
  "krishiv-kernels",
  "krishiv-types",
