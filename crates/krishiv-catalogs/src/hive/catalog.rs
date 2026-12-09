@@ -48,6 +48,9 @@ pub struct HiveTable {
     pub location: String,
     /// The partition columns, in order.
     pub partition_columns: Vec<String>,
+    /// Where Spark reads a data source table from (the serde's `path`, after the location rules), when it records
+    /// one: Spark's `HiveExternalCatalog` takes it over `sd.location`, which may be a placeholder.
+    pub data_path: Option<String>,
     /// The Spark data source (`spark.sql.sources.provider`), for a table Spark wrote.
     pub provider: Option<String>,
     /// The Hadoop input format class, for a Hive table.
@@ -585,11 +588,12 @@ fn convert(
     check_location(catalog, relation, &location, policy)?;
     // Spark also records where a data source table reads from as the serde's `path`: it is a location a reader may
     // use, so it is checked the same way.
-    if let Some(path) = sd
+    let data_path = sd
         .serde_info
         .as_ref()
         .and_then(|s| s.parameters.get("path"))
-    {
+        .cloned();
+    if let Some(path) = &data_path {
         check_location(catalog, relation, path, policy)?;
     }
 
@@ -640,6 +644,7 @@ fn convert(
         meta,
         location,
         partition_columns,
+        data_path,
         provider,
         input_format: sd.input_format,
         serde: sd.serde_info.and_then(|s| s.serialization_lib),

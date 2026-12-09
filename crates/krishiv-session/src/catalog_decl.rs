@@ -21,7 +21,10 @@
 //! krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+//! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, hive, glue; default false: read-only)
+//! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
+//! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+//! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!
@@ -142,8 +145,16 @@ impl CatalogType {
     fn options(self) -> &'static [&'static str] {
         match self {
             Self::IcebergRest => &["prefix", "write"],
-            Self::Hive => &["requestTimeout"],
-            Self::Glue => &["region", "endpoint", "catalogId"],
+            Self::Hive => &["requestTimeout", "write"],
+            Self::Glue => &[
+                "region",
+                "endpoint",
+                "catalogId",
+                "accessKeyId",
+                "secretAccessKey",
+                "sessionToken",
+                "write",
+            ],
             Self::Unity | Self::Sqlite | Self::Memory => &[],
         }
     }

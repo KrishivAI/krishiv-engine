@@ -109,6 +109,11 @@ ui = ["krishiv/ui", "server"]
 catalog-iceberg-rest = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/session"]
 # `krishiv server` builds declared `unity` catalogs (Delta and unpartitioned Parquet scans).
 catalog-unity = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
+# `krishiv server` builds declared `hive` catalogs (Iceberg tables by their metadata file, Delta and unpartitioned
+# Parquet; read-only until IF-2 PR 2).
+catalog-hive = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/hive-session"]
+# `krishiv server` builds declared `glue` catalogs, as `catalog-hive`.
+catalog-glue = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/glue-session"]
 # `krishiv server` keeps persisted Python UDFs in a SQLite catalog file (`krishiv.connect.pythonFunctions.catalog`, P3-T072c);
 # a C build (bundled SQLite). Without it the setting fails startup naming the feature.
 python-function-catalog = ["server", "dep:krishiv-catalogs", "krishiv-catalogs/sqlite", "krishiv-connect-server/function-catalog"]

@@ -22,7 +22,7 @@
 //! Declared catalogs (design P3-T067 §2.2, §2.3): the `krishiv.catalog.<name>.*` and
 //! `spark.sql.catalog.*` settings are read here, never stored as engine configuration, and handed
 //! to the runtime in server mode with the factories this build carries (`iceberg-rest` with the
-//! `catalog-iceberg-rest` feature, `unity` with `catalog-unity`). The runtime parses and checks them before either listener
+//! `catalog-iceberg-rest` feature, `unity` with `catalog-unity`, `hive` with `catalog-hive`, `glue` with `catalog-glue`). The runtime parses and checks them before either listener
 //! binds (types without a factory, literal secrets, endpoint addresses the egress rule refuses,
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
@@ -481,6 +481,10 @@ fn catalog_setup() -> CatalogSetup {
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::IcebergRestFactory));
     #[cfg(feature = "catalog-unity")]
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::UnityFactory));
+    #[cfg(feature = "catalog-hive")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::HiveFactory));
+    #[cfg(feature = "catalog-glue")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::GlueFactory));
     setup
 }
 

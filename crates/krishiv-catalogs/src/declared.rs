@@ -9,7 +9,8 @@
 //! declared hosts with no redirect followed (§5.2). `table` maps a loaded table to the
 //! analyzer's metadata and opens its scans through the Iceberg connector (PR-58b), and, with
 //! `option.write = true` (default `false`), commits its writes through the catalog (PR-36c
-//! part 2).
+//! part 2). [`UnityFactory`] (`unity-session`), [`HiveFactory`] (`hive-session`) and [`GlueFactory`]
+//! (`glue-session`) build the other declared types.
 
 use std::sync::Arc;
 
@@ -271,6 +272,18 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     )
 }
 
+#[cfg(any(
+    feature = "unity-session",
+    feature = "hive-session",
+    feature = "glue-session"
+))]
+mod file_scan;
+#[cfg(feature = "glue-session")]
+mod glue;
+#[cfg(feature = "hive-session")]
+mod hive;
+#[cfg(any(feature = "hive-session", feature = "glue-session"))]
+mod metastore;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -280,12 +293,20 @@ mod unity_scan;
 mod unity_vended;
 mod vended;
 
+#[cfg(feature = "glue-session")]
+pub use glue::GlueFactory;
+#[cfg(feature = "hive-session")]
+pub use hive::HiveFactory;
 pub(crate) use table::RestCatalog;
 #[cfg(feature = "unity-session")]
 pub use unity::UnityFactory;
 
 #[cfg(test)]
 mod call_tests;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_tests;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

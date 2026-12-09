@@ -40,6 +40,11 @@ session = [
 ]
 # Declared `unity` catalogs on the session's registry (design 0.4-unity §3).
 unity-session = ["session", "unity", "dep:krishiv-connectors-delta", "dep:krishiv-io", "dep:arrow-schema"]
+# Declared `hive` catalogs on the session's registry (design 0.4-hms-glue §2): Iceberg tables by their metadata file,
+# Delta and unpartitioned Parquet through the shared file scans.
+hive-session = ["session", "hive", "dep:krishiv-connectors-delta", "dep:krishiv-io", "dep:arrow-schema"]
+# Declared `glue` catalogs on the session's registry (design 0.4-hms-glue §2), as `hive-session`.
+glue-session = ["session", "glue", "dep:krishiv-connectors-delta", "dep:krishiv-io", "dep:arrow-schema"]
 # The Unity Catalog read-only client (async reqwest over rustls on a thread of its own, every request on krishiv-store's
 # egress policy client). Off by default; shares the crate's `http` client with
 # `iceberg-rest`, and either feature builds without the other.

@@ -29,7 +29,7 @@ spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 
 | Key (`krishiv.catalog.<name>.`) | Default | Meaning |
 |---|---|---|
-| `type` | required | `iceberg-rest` (`hive`, `unity`, `glue`, `sqlite`, `memory` are recognised and not served; see [Hive](hive-metastore.md), [Unity](unity-catalog.md)) |
+| `type` | required | `iceberg-rest` (`hive`, `unity`, `glue`, `sqlite`, `memory` are recognised and not served; see [Hive](hive-metastore.md), [Unity](unity-catalog.md), [Glue](aws-glue.md)) |
 | `uri`, `warehouse` | required, none | the endpoint and the warehouse |
 | `auth` | `none` | `none`, `token`, `client-credentials` or `delegated` |
 | `token`, `clientSecret` | none | a secret by reference: `env:NAME` or `file:/path`, never the value |

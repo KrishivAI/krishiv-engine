@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Declared `hive` catalogs (design `0.4-hms-glue.md` §2): the factory's startup refusals, and tables
+//! a fake thrift metastore names read through a session: an Iceberg table the connector wrote (by its
+//! `metadata_location`), Parquet files, and the refusals of a schema that differs and a CSV table.
+
+#![expect(clippy::unwrap_used, reason = "test helpers")]
+
+use std::path::Path;
+use std::sync::Arc;
+
+use futures::executor::block_on;
+use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_connectors_iceberg::testing::write_table;
+use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
+use krishiv_session::catalog_registry::{CatalogFactory, CatalogSetup};
+use krishiv_session::{EngineRuntime, Session};
+use krishiv_store::egress::PrivateAddresses;
+use thrift::protocol::{TListIdentifier, TOutputProtocol, TStructIdentifier, TType};
+
+use super::HiveFactory;
+use super::read_tests::{pairs, rows};
+use super::tests::deps;
+use crate::hive::test_server::fake::{
+    field, map_field, reply_with, serve_connections, string_field, struct_field,
+};
+
+/// A Hive table as the fake metastore sends it.
+struct Table {
+    cols: Vec<(&'static str, &'static str)>,
+    location: String,
+    input_format: &'static str,
+    serde: &'static str,
+    params: Vec<(&'static str, String)>,
+}
+
+fn write(o: &mut dyn TOutputProtocol, t: &Table) -> thrift::Result<()> {
+    string_field(o, 1, "t")?;
+    string_field(o, 2, "db")?;
+    struct_field(o, 7, |o| {
+        field(o, TType::List, 1)?;
+        o.write_list_begin(&TListIdentifier::new(
+            TType::Struct,
+            i32::try_from(t.cols.len()).unwrap(),
+        ))?;
+        for (name, ty) in &t.cols {
+            o.write_struct_begin(&TStructIdentifier::new("FieldSchema"))?;
+            string_field(o, 1, name)?;
+            string_field(o, 2, ty)?;
+            o.write_field_stop()?;
+            o.write_struct_end()?;
+        }
+        o.write_list_end()?;
+        o.write_field_end()?;
+        string_field(o, 2, &t.location)?;
+        string_field(o, 3, t.input_format)?;
+        struct_field(o, 7, |o| string_field(o, 2, t.serde))
+    })?;
+    let params: Vec<(&str, &str)> = t.params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    map_field(o, 9, &params)?;
+    string_field(o, 12, "EXTERNAL_TABLE")
+}
+
+/// A metastore answering `calls` `get_table` calls on one connection with `t`.
+fn metastore(calls: usize, t: Table) -> (String, std::thread::JoinHandle<()>) {
+    serve_connections(1, calls, move |method, seq, o| {
+        reply_with(o, method, seq, |o| struct_field(o, 0, |o| write(o, &t)))
+    })
+}
+
+fn iceberg(dir: &Path, cols: Vec<(&'static str, &'static str)>) -> Table {
+    let written = write_table(dir).unwrap();
+    Table {
+        cols,
+        location: written.location,
+        input_format: "org.apache.hadoop.mapred.FileInputFormat",
+        serde: "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+        params: vec![
+            ("table_type", "ICEBERG".to_owned()),
+            ("metadata_location", written.metadata_location),
+        ],
+    }
+}
+
+fn declaration(pairs: &[(&str, &str)]) -> Result<CatalogDecl, KrishivError> {
+    let mut d = CatalogDeclarations::parse(
+        pairs.iter().copied(),
+        DeclMode::Embedded,
+        &[CatalogType::Hive],
+        None,
+    )?;
+    Ok(d.catalogs.remove(0))
+}
+
+fn session(address: &str) -> Session {
+    let uri = format!("thrift://{address}");
+    let setup = CatalogSetup::new(DeclMode::Embedded)
+        .factory(Arc::new(HiveFactory))
+        .setting("krishiv.catalog.hms.type", "hive")
+        .setting("krishiv.catalog.hms.uri", uri.as_str());
+    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    Session::builder().runtime(runtime).build().unwrap()
+}
+
+fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+    block_on(async { s.sql(sql).await?.collect().await })
+}
+
+#[test]
+fn an_iceberg_table_reads_through_its_metadata_location_and_its_answer_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    // One call only: the second query is answered from the table cache.
+    let (address, server) = metastore(
+        1,
+        iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]),
+    );
+    let s = session(&address);
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM hms.db.t"),
+        pairs(&[(1, "a"), (2, "b"), (3, "c")])
+    );
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM hms.db.t WHERE id > 2"),
+        pairs(&[(3, "c")])
+    );
+    drop(s);
+    server.join().unwrap();
+}
+
+#[test]
+fn refresh_table_asks_the_metastore_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, server) = metastore(
+        2,
+        iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]),
+    );
+    let s = session(&address);
+    assert_eq!(rows(&s, "SELECT id, name FROM hms.db.t").len(), 3);
+    run(&s, "REFRESH TABLE hms.db.t").unwrap();
+    assert_eq!(rows(&s, "SELECT id, name FROM hms.db.t").len(), 3);
+    drop(s);
+    server.join().unwrap();
+}
+
+#[test]
+fn an_iceberg_schema_other_than_the_metastore_columns_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, _server) = metastore(
+        1,
+        iceberg(dir.path(), vec![("id", "bigint"), ("name", "int")]),
+    );
+    let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+    assert!(e.to_string().contains("current schema differs"), "{e}");
+}
+
+#[test]
+fn an_iceberg_table_without_a_metadata_location_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut t = iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]);
+    t.params.retain(|(k, _)| *k != "metadata_location");
+    let (address, _server) = metastore(1, t);
+    let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogTableUnsupported,
+        "{e}"
+    );
+}
+
+/// Two rows of Parquet under `dir`.
+fn write_rows(dir: &Path) {
+    let s = Session::builder().build().unwrap();
+    block_on(async {
+        s.sql("SELECT * FROM VALUES (CAST(1 AS BIGINT), 'a'), (CAST(2 AS BIGINT), 'b') AS v(id, name)")
+            .await?
+            .write()
+            .mode("overwrite")
+            .parquet(dir.to_str().unwrap())
+            .await
+    })
+    .unwrap();
+}
+
+fn hive_table(dir: &Path, serde: &'static str) -> Table {
+    Table {
+        cols: vec![("id", "bigint"), ("name", "string")],
+        location: krishiv_exec::files::file_url(dir),
+        input_format: "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+        serde,
+        params: vec![("EXTERNAL", "TRUE".to_owned())],
+    }
+}
+
+#[test]
+fn a_hive_parquet_table_reads_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    write_rows(dir.path());
+    let (address, _server) = metastore(
+        1,
+        hive_table(
+            dir.path(),
+            "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
+        ),
+    );
+    assert_eq!(
+        rows(&session(&address), "SELECT id, name FROM hms.db.t"),
+        pairs(&[(1, "a"), (2, "b")])
+    );
+}
+
+#[test]
+fn a_csv_table_and_an_unknown_format_are_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut csv = hive_table(dir.path(), "org.apache.hadoop.hive.serde2.OpenCSVSerde");
+    csv.input_format = "org.apache.hadoop.mapred.TextInputFormat";
+    let (address, _server) = metastore(1, csv);
+    let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+    assert!(
+        e.to_string().contains("CSV table of the Hive metastore"),
+        "{e}"
+    );
+
+    let mut orc = hive_table(dir.path(), "org.apache.hadoop.hive.ql.io.orc.OrcSerde");
+    orc.input_format = "org.apache.hadoop.hive.ql.io.orc.OrcInputFormat";
+    let (address, _server) = metastore(1, orc);
+    let e = run(&session(&address), "SELECT * FROM hms.db.t").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogTableUnsupported,
+        "{e}"
+    );
+    assert!(
+        e.to_string().contains("whose format Krishiv does not read"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_write_and_dml_are_refused_by_the_capability_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, _server) = metastore(
+        1,
+        iceberg(dir.path(), vec![("id", "bigint"), ("name", "string")]),
+    );
+    let e = run(&session(&address), "INSERT INTO hms.db.t VALUES (4, 'd')").unwrap_err();
+    assert!(
+        matches!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureCatalogOperation | ErrorClass::KrishivUnsupportedFeature
+        ),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_factory_refuses_what_it_cannot_serve() {
+    let deps = deps(DeclMode::Embedded, PrivateAddresses::Allow);
+    let base = [
+        ("krishiv.catalog.hms.type", "hive"),
+        ("krishiv.catalog.hms.uri", "thrift://hms.example.com:9083"),
+    ];
+    HiveFactory
+        .validate(&declaration(&base).unwrap(), &deps)
+        .unwrap();
+    let with = |extra: (&'static str, &'static str)| {
+        let mut pairs = base.to_vec();
+        pairs.push(extra);
+        declaration(&pairs).and_then(|d| HiveFactory.validate(&d, &deps))
+    };
+    let e = with(("krishiv.catalog.hms.option.write", "true")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    assert!(e.to_string().contains("option.write"), "{e}");
+    with(("krishiv.catalog.hms.option.write", "false")).unwrap();
+    let e = with(("krishiv.catalog.hms.option.write", "yes")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInvalidConfigValue,
+        "{e}"
+    );
+    with(("krishiv.catalog.hms.option.requestTimeout", "5s")).unwrap();
+    let e = with(("krishiv.catalog.hms.option.requestTimeout", "soon")).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInvalidConfigValue,
+        "{e}"
+    );
+    let e = with(("krishiv.catalog.hms.auth", "token"))
+        .or_else(|_| {
+            declaration(&[
+                ("krishiv.catalog.hms.type", "hive"),
+                ("krishiv.catalog.hms.uri", "thrift://hms.example.com:9083"),
+                ("krishiv.catalog.hms.auth", "token"),
+                ("krishiv.catalog.hms.token", "env:HMS_TOKEN"),
+            ])
+            .and_then(|d| HiveFactory.validate(&d, &deps))
+        })
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature,
+        "{e}"
+    );
+    let e = declaration(&[
+        ("krishiv.catalog.hms.type", "hive"),
+        ("krishiv.catalog.hms.uri", "thrift://hms.example.com"),
+    ])
+    .and_then(|d| HiveFactory.validate(&d, &deps))
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInvalidConfigValue,
+        "{e}"
+    );
+}

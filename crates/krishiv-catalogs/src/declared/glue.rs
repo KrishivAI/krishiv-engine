@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+//! [`GlueFactory`], the session registry's `glue` factory (features `session` and `glue`, together
+//! `glue-session`; design `0.4-hms-glue.md` §2): a [`GlueCatalog`] per declared catalog, every
+//! request on the egress policy client scoped to the declared `endpoint`'s host.
+//!
+//! The declaration: `option.region` (required), `option.endpoint` (a VPC endpoint or a test
+//! server; `http://` only with `allowInsecure`), `option.catalogId`, and the static keys
+//! `option.accessKeyId`, `option.secretAccessKey`, `option.sessionToken`. The secret key and the
+//! session token are references (`env:NAME`, `file:/path`), resolved when the catalog is built,
+//! as the REST `token` is; the key id may be written as it is. Krishiv has no AWS SDK, so there is
+//! no default credential chain: no keys is refused at startup.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
+use krishiv_common::secret::SecretString;
+use krishiv_session::auth::SecretRef;
+use krishiv_session::catalog_decl::{CatalogAuth, CatalogDecl, CatalogType, DeclMode};
+use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory};
+use krishiv_store::{PolicyConnector, Redirects};
+use url::Url;
+
+use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable};
+use super::table::{EmbeddedLocations, METADATA_TTL};
+use super::{key_of, unsupported, writes};
+use crate::glue::{GlueCatalog, GlueConfig, GlueFormat};
+use crate::location::{LocationPolicy, RemoteLocationPolicy};
+
+/// Builds `glue` catalogs over Krishiv's Glue client.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GlueFactory;
+
+fn invalid(decl: &CatalogDecl, field: &str, reason: &str) -> KrishivError {
+    KrishivInvalidConfigValue {
+        value: "(not shown)".to_owned(),
+        key: format!("\"{}\"", key_of(decl, field)),
+        reason: reason.to_owned(),
+    }
+    .into()
+}
+
+impl GlueFactory {
+    /// The client configuration `decl` declares; secrets are resolved only with `resolve`.
+    fn config(
+        decl: &CatalogDecl,
+        deps: &CatalogDeps,
+        resolve: bool,
+    ) -> Result<GlueConfig, KrishivError> {
+        if writes(decl)? {
+            return Err(unsupported(format!(
+                "option.write = true for the AWS Glue catalog `{}` (its writes are not built yet)",
+                decl.name
+            )));
+        }
+        if decl.auth != CatalogAuth::None {
+            // Glue requests are signed with the declared keys; a bearer token has nowhere to go.
+            return Err(unsupported(format!(
+                "auth other than none for the AWS Glue catalog `{}` (it signs with option.accessKeyId and \
+                 option.secretAccessKey)",
+                decl.name
+            )));
+        }
+        let option = |field: &str| decl.options.get(field).map(|v| v.trim());
+        let region = option("region")
+            .ok_or_else(|| invalid(decl, "option.region", "this catalog type needs a region"))?;
+        let reference = |field: &str| -> Result<Option<SecretRef>, KrishivError> {
+            option(field)
+                .map(|raw| SecretRef::parse(&key_of(decl, &format!("option.{field}")), raw, false))
+                .transpose()
+        };
+        let resolved = |r: &SecretRef, field: &str| -> Result<SecretString, KrishivError> {
+            if resolve {
+                r.resolve(&key_of(decl, &format!("option.{field}")))
+            } else {
+                Ok(SecretString::new("placeholder"))
+            }
+        };
+        let (Some(key_id), Some(secret)) = (option("accessKeyId"), reference("secretAccessKey")?)
+        else {
+            return Err(invalid(
+                decl,
+                "option.accessKeyId",
+                "this catalog type needs option.accessKeyId and option.secretAccessKey (no AWS default \
+                 credential chain)",
+            ));
+        };
+        // The key id is not secret, but may be kept beside the secret key and referenced the same way.
+        let key_id = if key_id.starts_with("env:") || key_id.starts_with("file:") {
+            let r = SecretRef::parse(&key_of(decl, "option.accessKeyId"), key_id, false)?;
+            if resolve {
+                resolved(&r, "accessKeyId")?.expose_secret().to_owned()
+            } else {
+                "AKIDPLACEHOLDER".to_owned()
+            }
+        } else {
+            key_id.to_owned()
+        };
+        let mut config = GlueConfig::new(region, &key_id, resolved(&secret, "secretAccessKey")?)?;
+        config.session_token = reference("sessionToken")?
+            .map(|r| resolved(&r, "sessionToken"))
+            .transpose()?;
+        config.catalog_id = option("catalogId").map(str::to_owned);
+        if let Some(endpoint) = option("endpoint") {
+            config.endpoint = Url::parse(endpoint)
+                .map_err(|_| invalid(decl, "option.endpoint", "it is not a URL"))?;
+            // The declarations allow `http://` only in embedded mode or with `allowInsecure`.
+            config.allow_http =
+                decl.allow_insecure || endpoint.to_ascii_lowercase().starts_with("http://");
+        }
+        config.limits.request_timeout = deps.request_timeout;
+        config.limits.max_response_bytes =
+            usize::try_from(deps.max_response_bytes).unwrap_or(usize::MAX);
+        config.egress = Some(
+            PolicyConnector::new(
+                deps.egress.scope(decl.declared_hosts()),
+                Redirects::None,
+                deps.proxy.clone(),
+            )
+            .without_provider_literals(),
+        );
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// [`CatalogFactory::build`] with `ttl` as the table cache lifetime.
+    pub(crate) fn build_with_ttl(
+        decl: &CatalogDecl,
+        deps: &CatalogDeps,
+        ttl: Duration,
+    ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
+        let config = Self::config(decl, deps, true)?;
+        // As for the REST catalogs: only embedded use reads its own disk.
+        let policy: Arc<dyn LocationPolicy + Send + Sync> = if deps.mode == DeclMode::Embedded {
+            Arc::new(EmbeddedLocations::default())
+        } else {
+            Arc::new(RemoteLocationPolicy::default())
+        };
+        let store = GlueStore(GlueCatalog::new(decl.name.clone(), config, policy)?);
+        Ok(Arc::new(MetastoreDeclared::new(
+            decl.name.clone(),
+            store,
+            ttl,
+        )))
+    }
+}
+
+impl CatalogFactory for GlueFactory {
+    fn kind(&self) -> CatalogType {
+        CatalogType::Glue
+    }
+
+    fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
+        Self::config(decl, deps, false).map(|_| ())
+    }
+
+    fn build(
+        &self,
+        decl: &CatalogDecl,
+        deps: &CatalogDeps,
+    ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
+        Self::build_with_ttl(decl, deps, METADATA_TTL)
+    }
+}
+
+/// The Glue client as a [`Metastore`].
+#[derive(Debug, Clone)]
+struct GlueStore(GlueCatalog);
+
+impl Metastore for GlueStore {
+    const SOURCE: &'static str = "AWS Glue";
+
+    fn load(&self, database: &str, table: &str) -> Result<Option<MetastoreTable>, KrishivError> {
+        Ok(self.0.load(database, table)?.map(|t| MetastoreTable {
+            meta: t.meta,
+            format: match t.format {
+                GlueFormat::Iceberg => MetastoreFormat::Iceberg,
+                GlueFormat::Delta => MetastoreFormat::Delta,
+                GlueFormat::Parquet => MetastoreFormat::Parquet,
+                GlueFormat::Csv => MetastoreFormat::Csv,
+            },
+            location: t.location,
+            partition_columns: t.partition_columns,
+        }))
+    }
+
+    fn databases(&self) -> Result<Vec<String>, KrishivError> {
+        self.0.list_databases()
+    }
+
+    fn tables(&self, database: &str) -> Result<Vec<String>, KrishivError> {
+        self.0.list_tables(database)
+    }
+}
