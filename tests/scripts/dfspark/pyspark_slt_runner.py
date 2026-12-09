@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
-# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements  # noqa: E501
 
 """Run the datafusion-spark sqllogictest files against Apache Spark 4.2.
 
@@ -17,6 +17,7 @@ Running Spark is manual; only the unit tests run in CI. See README.md for setup.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import math
 import os
@@ -28,9 +29,8 @@ import time
 import traceback
 from collections import Counter
 from dataclasses import dataclass, field
-from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+from decimal import Decimal, localcontext
 from pathlib import Path
-from typing import Optional
 
 SPARK_VERSION = "4.2"
 
@@ -116,9 +116,9 @@ class Record:
     types: str = ""
     sort_mode: str = "nosort"
     expected: list[str] = field(default_factory=list)
-    skip_reason: Optional[str] = None
+    skip_reason: str | None = None
     # Why Spark is expected to disagree, from an `# xfail spark:` comment.
-    xfail_reason: Optional[str] = None
+    xfail_reason: str | None = None
 
     @property
     def location(self) -> str:
@@ -130,7 +130,7 @@ def parse_slt(path: Path) -> list[Record]:
     lines = path.read_text().split("\n")
     records: list[Record] = []
     conditions: list[tuple[str, str]] = []
-    xfail_reason: Optional[str] = None
+    xfail_reason: str | None = None
     i = 0
     while i < len(lines):
         words = lines[i].split()
@@ -243,9 +243,8 @@ def _translate_type(tokens: list[tuple[str, str]], i: int) -> str:
         return "STRING"
     if upper in ("DECIMAL", "DEC", "NUMERIC") and has_args:
         k = _next_significant(tokens, j + 1)
-        if k < len(tokens) and tokens[k][0] == "number":
-            if int(tokens[k][1]) > MAX_DECIMAL_PRECISION:
-                raise Skip(f"DECIMAL precision above {MAX_DECIMAL_PRECISION}")
+        if k < len(tokens) and tokens[k][0] == "number" and int(tokens[k][1]) > MAX_DECIMAL_PRECISION:
+            raise Skip(f"DECIMAL precision above {MAX_DECIMAL_PRECISION}")
     return text
 
 
@@ -303,7 +302,7 @@ def parse_arrow_type(text: str):
         pos = m.end()
     i = 0
 
-    def peek() -> Optional[str]:
+    def peek() -> str | None:
         return tokens[i][1] if i < len(tokens) else None
 
     def expect(value: str) -> None:
@@ -398,7 +397,7 @@ def _arrow_unit(t: ArrowType) -> str:
     return _ARROW_UNITS[t.args[0].name]
 
 
-def _arrow_time_zone(t: ArrowType) -> Optional[str]:
+def _arrow_time_zone(t: ArrowType) -> str | None:
     """The time zone of an Arrow Timestamp: `None`, `Some("UTC")` or `"UTC"`."""
     if len(t.args) < 2:
         return None
@@ -590,8 +589,8 @@ _INTEGER_TYPES = ("TINYINT", "SMALLINT", "INT", "BIGINT")
 _TIMESTAMP_TYPES = ("TIMESTAMP", "TIMESTAMP_NTZ", "TIMESTAMP_LTZ")
 
 
-def _visible_type(sql: str) -> Optional[str]:
-    """"DATE" or "TIMESTAMP" if a translated expression is visibly one: a typed
+def _visible_type(sql: str) -> str | None:
+    """ "DATE" or "TIMESTAMP" if a translated expression is visibly one: a typed
     literal, a cast, or a call to a function that returns a DATE. Otherwise None."""
     tokens = _strip_parens(_tokenize(sql))
     if len(tokens) == 2 and tokens[1][0] == "string":
@@ -613,7 +612,7 @@ def _visible_type(sql: str) -> Optional[str]:
     return "DATE" if name in _DATE_FUNCTIONS else None
 
 
-def _temporal_name(type_name: str) -> Optional[str]:
+def _temporal_name(type_name: str) -> str | None:
     type_name = type_name.upper()
     if type_name == "DATE":
         return "DATE"
@@ -676,7 +675,7 @@ def _arrow_cast(arg: list, arg_sql: str, type_string: str, time_zone: str) -> st
     try:
         arrow_type = parse_arrow_type(type_string)
     except _ARROW_TYPE_ERRORS:
-        raise Skip("arrow_cast to a type this runner cannot parse")
+        raise Skip("arrow_cast to a type this runner cannot parse") from None
     if arrow_type.name in _ARROW_TEMPORAL_TYPES:
         return _temporal_cast(arrow_type, arg, arg_sql, time_zone)
     if _contains_temporal(arrow_type) and _literal(arg)[0] != "null":
@@ -686,7 +685,7 @@ def _arrow_cast(arg: list, arg_sql: str, type_string: str, time_zone: str) -> st
     try:
         spark_type = spark_type_for_arrow(arrow_type)
     except _ARROW_TYPE_ERRORS:
-        raise Skip("arrow_cast to a type this runner cannot parse")
+        raise Skip("arrow_cast to a type this runner cannot parse") from None
     source = _visible_type(arg_sql) if spark_type in _INTEGER_TYPES else None
     if source == "DATE":
         # Arrow casts a date to an integer as days since the epoch.
@@ -741,15 +740,12 @@ def translate(sql: str, time_zone: str = "UTC") -> str:
     tokens = _tokenize(rewrite_casts(sql, time_zone))
     out = []
     # The function name before each open parenthesis, to find CAST(x AS type).
-    calls: list[Optional[str]] = []
-    last: Optional[tuple[str, str]] = None
+    calls: list[str | None] = []
+    last: tuple[str, str] | None = None
     expect_type = False
     for i, (kind, text) in enumerate(tokens):
         if kind == "string" and "\\" in text:
-            raise Skip(
-                "a string literal contains a backslash, which Spark reads as an "
-                "escape and DataFusion does not"
-            )
+            raise Skip("a string literal contains a backslash, which Spark reads as an escape and DataFusion does not")
         if kind in ("space", "comment"):
             out.append(text)
             continue
@@ -764,9 +760,14 @@ def translate(sql: str, time_zone: str = "UTC") -> str:
                 if m:
                     # Spark names VALUES columns col1, col2, ...
                     text = f"col{m.group(1)}"
-            expect_type = text.upper() == "AS" and bool(calls) and calls[-1] in (
-                "CAST",
-                "TRY_CAST",
+            expect_type = (
+                text.upper() == "AS"
+                and bool(calls)
+                and calls[-1]
+                in (
+                    "CAST",
+                    "TRY_CAST",
+                )
             )
         else:
             expect_type = False
@@ -826,8 +827,7 @@ def translate_statement(sql: str, time_zone: str = "UTC") -> str:
         names.append(parts[0])
         casts.append(f"CAST({parts[0]} AS {parts[1]}) AS {parts[0]}")
     return translate(
-        f"{create} {name} AS SELECT {', '.join(casts)} "
-        f"FROM ({query}{end_comment}) AS __slt_values({', '.join(names)})",
+        f"{create} {name} AS SELECT {', '.join(casts)} FROM ({query}{end_comment}) AS __slt_values({', '.join(names)})",
         time_zone,
     )
 
@@ -839,7 +839,7 @@ _SET_RE = re.compile(
 _RESET_RE = re.compile(r"\s*RESET\s+([A-Za-z0-9_.]+)\s*;?\s*$", re.IGNORECASE)
 
 
-def parse_setting(sql: str) -> Optional[tuple[str, Optional[str]]]:
+def parse_setting(sql: str) -> tuple[str, str | None] | None:
     """Parse `SET key = value` or `RESET key`. A reset has the value None."""
     m = _SET_RE.match(sql)
     if m:
@@ -964,7 +964,7 @@ def _ryu(value: float, single: bool) -> str:
     length = len(digits)
     kk = length + exponent
     limit, low = (13, -6) if single else (16, -5)
-    if 0 <= exponent and kk <= limit:
+    if exponent >= 0 and kk <= limit:
         text = digits + "0" * exponent + ".0"
     elif 0 < kk <= limit:
         text = digits[:kk] + "." + digits[kk:]
@@ -1003,7 +1003,7 @@ def _naive_timestamp(value: datetime.datetime) -> str:
 def zone(name: str) -> datetime.tzinfo:
     """Resolve a Spark/DataFusion time zone name or offset such as +05:30."""
     if _is_utc(name):
-        return datetime.timezone.utc
+        return datetime.UTC
     m = re.fullmatch(r"([+-])(\d{1,2})(?::?(\d{2}))?", name)
     if m:
         offset = datetime.timedelta(hours=int(m.group(2)), minutes=int(m.group(3) or 0))
@@ -1013,12 +1013,12 @@ def zone(name: str) -> datetime.tzinfo:
     try:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError):
-        raise Unsupported(f"time zone {name}")
+        raise Unsupported(f"time zone {name}") from None
 
 
 def _local_timestamp(value: datetime.datetime, time_zone: str) -> str:
     """Spark TIMESTAMP values, which PySpark returns as naive UTC (TZ=UTC)."""
-    return _wall_clock(value.replace(tzinfo=datetime.timezone.utc), time_zone)
+    return _wall_clock(value.replace(tzinfo=datetime.UTC), time_zone)
 
 
 def _wall_clock(value: datetime.datetime, time_zone: str) -> str:
@@ -1050,24 +1050,15 @@ def format_nested(value, tree: tuple, time_zone: str) -> str:
     if kind == "timestamp_ntz":
         return _naive_timestamp(value)
     if kind == "time":
-        return (
-            f"{value.hour:02d}:{value.minute:02d}:{value.second:02d}"
-            f"{_fraction(value.microsecond)}"
-        )
+        return f"{value.hour:02d}:{value.minute:02d}:{value.second:02d}{_fraction(value.microsecond)}"
     if kind == "array":
         return "[" + ", ".join(format_nested(v, tree[1], time_zone) for v in value) + "]"
     if kind == "map":
         # _maps_as_entries collects each map as a list of (key, value) rows.
-        entries = (
-            f"{format_nested(k, tree[1], time_zone)}: {format_nested(v, tree[2], time_zone)}"
-            for k, v in value
-        )
+        entries = (f"{format_nested(k, tree[1], time_zone)}: {format_nested(v, tree[2], time_zone)}" for k, v in value)
         return "{" + ", ".join(entries) + "}"
     if kind == "struct":
-        entries = (
-            f"{name}: {format_nested(value[i], t, time_zone)}"
-            for i, (name, t) in enumerate(tree[1])
-        )
+        entries = (f"{name}: {format_nested(value[i], t, time_zone)}" for i, (name, t) in enumerate(tree[1]))
         return "{" + ", ".join(entries) + "}"
     if kind == "null":
         return "NULL"
@@ -1093,7 +1084,7 @@ def format_rows(rows, trees: list[tuple], time_zone: str) -> list[str]:
     """Format rows as result lines, splitting a multi-line last cell like the engine."""
     lines = []
     for row in rows:
-        cells = [format_cell(value, tree, time_zone) for value, tree in zip(row, trees)]
+        cells = [format_cell(value, tree, time_zone) for value, tree in zip(row, trees, strict=False)]
         parts = cells[-1].split("\n") if cells else []
         if len(parts) < 2:
             lines.append(" ".join(cells).rstrip())
@@ -1106,9 +1097,7 @@ def format_rows(rows, trees: list[tuple], time_zone: str) -> list[str]:
     return lines
 
 
-_ZONED_TIMESTAMP_RE = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})"
-)
+_ZONED_TIMESTAMP_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})")
 
 
 def localize_timestamps(line: str, time_zone: str) -> str:
@@ -1124,7 +1113,7 @@ def localize_timestamps(line: str, time_zone: str) -> str:
         if len(fraction) > 6 and int(fraction[6:]):
             return m.group(0)
         micro = int(fraction[:6].ljust(6, "0")) if fraction else 0
-        offset = datetime.timezone.utc if m.group(8) == "Z" else zone(m.group(8))
+        offset = datetime.UTC if m.group(8) == "Z" else zone(m.group(8))
         parts = [int(m.group(g)) for g in range(1, 7)]
         return _wall_clock(datetime.datetime(*parts, micro, tzinfo=offset), time_zone)
 
@@ -1139,7 +1128,7 @@ def _localize_expected(lines: list[str], trees: list, time_zone: str) -> list[st
     for line in lines:
         cells = line.split(" ")
         if len(cells) == len(trees):
-            cells = [localize_timestamps(c, time_zone) if ts else c for c, ts in zip(cells, is_timestamp)]
+            cells = [localize_timestamps(c, time_zone) if ts else c for c, ts in zip(cells, is_timestamp, strict=False)]
             result.append(" ".join(cells))
         else:
             result.append(localize_timestamps(line, time_zone))
@@ -1169,7 +1158,7 @@ def results_match(expected: list[str], actual: list[str], sort_mode: str) -> boo
 _NUMBER_RE = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?|NaN|-?Infinity")
 
 
-def numeric_difference(expected: list[str], actual: list[str], sort_mode: str) -> Optional[str]:
+def numeric_difference(expected: list[str], actual: list[str], sort_mode: str) -> str | None:
     """Classify results that differ only in their numbers.
 
     Returns "scale" if the numbers are equal but printed differently (`7` and
@@ -1180,11 +1169,11 @@ def numeric_difference(expected: list[str], actual: list[str], sort_mode: str) -
     if len(expected) != len(actual):
         return None
     kind = "scale"
-    for e_line, a_line in zip(expected, actual):
+    for e_line, a_line in zip(expected, actual, strict=False):
         e_values, a_values = e_line.split(" "), a_line.split(" ")
         if len(e_values) != len(a_values):
             return None
-        for e, a in zip(e_values, a_values):
+        for e, a in zip(e_values, a_values, strict=False):
             if e == a:
                 continue
             if not (_NUMBER_RE.fullmatch(e) and _NUMBER_RE.fullmatch(a)):
@@ -1231,7 +1220,7 @@ class SparkRunner:
         try:
             import pyspark
         except ImportError:
-            raise SystemExit(f"error: PySpark is not installed. Install it with `{install}`.")
+            raise SystemExit(f"error: PySpark is not installed. Install it with `{install}`.") from None
 
         if not pyspark.__version__.startswith(SPARK_VERSION + "."):
             raise SystemExit(
@@ -1299,7 +1288,7 @@ class SparkRunner:
             if table.isTemporary:
                 self.spark.catalog.dropTempView(table.name)
 
-    def set(self, key: str, value: Optional[str]) -> None:
+    def set(self, key: str, value: str | None) -> None:
         from pyspark.errors import PySparkException
 
         if value is None:
@@ -1309,7 +1298,7 @@ class SparkRunner:
         try:
             self.spark.conf.set(key, value)
         except PySparkException as e:
-            raise SparkError("error", _first_line(e))
+            raise SparkError("error", _first_line(e)) from None
         if key == "spark.sql.session.timeZone":
             self.time_zone = value
 
@@ -1329,25 +1318,25 @@ class SparkRunner:
             except (TypeError, ValueError, OverflowError) as e:
                 # For example a MAP with array keys, which a dict cannot hold, or
                 # a date outside the years 1 to 9999 that Python supports.
-                raise SparkError("convert", f"PySpark cannot convert the result ({e})")
+                raise SparkError("convert", f"PySpark cannot convert the result ({e})") from None
             return schema, rows
         except ParseException as e:
-            raise SparkError("parse", f"Spark cannot parse it ({_condition(e)})")
+            raise SparkError("parse", f"Spark cannot parse it ({_condition(e)})") from None
         except PySparkException as e:
             self._check_memory(str(e))
             m = re.search(r"(\w+Type)\.fromInternal is not implemented", str(e))
             if m:
-                raise SparkError("convert", f"Spark returned a {m.group(1)} value")
+                raise SparkError("convert", f"Spark returned a {m.group(1)} value") from None
             condition = _condition(e)
             if condition == "UNRESOLVED_ROUTINE":
                 name = _parameter(e, "routineName") or "?"
-                raise SparkError("function", f"Spark has no function {name}")
+                raise SparkError("function", f"Spark has no function {name}") from None
             if condition == "TABLE_OR_VIEW_NOT_FOUND":
-                raise SparkError("table", "needs a table that Spark could not create")
-            raise SparkError("error", _first_line(e))
+                raise SparkError("table", "needs a table that Spark could not create") from None
+            raise SparkError("error", _first_line(e)) from None
         except Py4JJavaError as e:
             self._check_memory(str(e.java_exception))
-            raise SparkError("error", _first_line(e.java_exception))
+            raise SparkError("error", _first_line(e.java_exception)) from None
 
     def _check_memory(self, message: str) -> None:
         if "OutOfMemoryError" in message:
@@ -1366,9 +1355,7 @@ def _maps_as_entries(df, schema):
     from pyspark.sql import functions as F
 
     names = [f"_c{i}" for i in range(len(schema.fields))]
-    columns = [
-        _entries(F.col(n), f.dataType).alias(n) for n, f in zip(names, schema.fields)
-    ]
+    columns = [_entries(F.col(n), f.dataType).alias(n) for n, f in zip(names, schema.fields, strict=False)]
     return df.toDF(*names).select(columns)
 
 
@@ -1393,10 +1380,7 @@ def _entries(column, data_type):
     if kind == "ArrayType":
         return F.transform(column, lambda x: _entries(x, data_type.elementType))
     if kind == "StructType":
-        fields = [
-            _entries(column.getField(f.name), f.dataType).alias(f.name)
-            for f in data_type.fields
-        ]
+        fields = [_entries(column.getField(f.name), f.dataType).alias(f.name) for f in data_type.fields]
         return F.when(column.isNotNull(), F.struct(*fields))
     entries = F.map_entries(column)
     if not (_has_map(data_type.keyType) or _has_map(data_type.valueType)):
@@ -1410,12 +1394,12 @@ def _entries(column, data_type):
     )
 
 
-def _condition(e) -> Optional[str]:
+def _condition(e) -> str | None:
     getter = getattr(e, "getCondition", None) or getattr(e, "getErrorClass", None)
     return getter() if getter else None
 
 
-def _parameter(e, name: str) -> Optional[str]:
+def _parameter(e, name: str) -> str | None:
     getter = getattr(e, "getMessageParameters", None)
     parameters = (getter() if getter else None) or {}
     return parameters.get(name)
@@ -1426,7 +1410,7 @@ class Outcome:
     record: Record
     status: str
     detail: str = ""
-    spark_sql: Optional[str] = None
+    spark_sql: str | None = None
     actual: list[str] = field(default_factory=list)
 
 
@@ -1532,9 +1516,7 @@ def _run_record(runner: SparkRunner, record: Record) -> Outcome:
         return Outcome(record, "pass", spark_sql=spark_sql)
 
     expected = record.expected
-    if not results_match(expected, actual, record.sort_mode) and any(
-        _contains_timestamp(t) for t in trees
-    ):
+    if not results_match(expected, actual, record.sort_mode) and any(_contains_timestamp(t) for t in trees):
         expected = _localize_expected(expected, trees, runner.time_zone)
     if results_match(expected, actual, record.sort_mode):
         letters = "".join(type_letter(t) for t in trees)
@@ -1564,7 +1546,7 @@ def _indent(lines, prefix: str = "    ") -> str:
     lines = list(lines) or ["(no rows)"]
     if len(lines) > MAX_REPORT_LINES:
         more = len(lines) - MAX_REPORT_LINES
-        lines = lines[:MAX_REPORT_LINES] + [f"... {more} more line(s)"]
+        lines = [*lines[:MAX_REPORT_LINES], f"... {more} more line(s)"]
     return "\n".join(prefix + line for line in lines)
 
 
@@ -1605,7 +1587,7 @@ def discover(paths: list[str]) -> list[Path]:
     return files
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             f"Run the datafusion-spark .slt files on Spark {SPARK_VERSION} and "
@@ -1672,7 +1654,7 @@ def run_files(runner, files: list[Path], verbose: bool = False):
     skip_reasons: Counter = Counter()
     restarts = 0
 
-    def new_session(path: Path, reason: str) -> Optional[str]:
+    def new_session(path: Path, reason: str) -> str | None:
         """Replace a session that failed, returning why the run must stop, if it must."""
         nonlocal restarts
         if restarts == MAX_RESTARTS:
@@ -1743,10 +1725,8 @@ def _session_died(e: BaseException) -> bool:
         return True
     messages = []
     for c in chain:
-        try:
+        with contextlib.suppress(Exception):
             messages.append(str(c))
-        except Exception:
-            pass
     text = " ".join(messages)
     return "Answer from Java side is empty" in text or "Error while sending or receiving" in text
 
