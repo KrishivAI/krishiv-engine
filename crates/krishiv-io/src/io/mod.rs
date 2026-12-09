@@ -83,8 +83,9 @@ pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
 use self::query_memory::MemorySlot;
 pub use self::query_memory::QueryIoMemory;
+use self::read_pool::ReadBufferPool;
+pub use self::read_pool::ReadPoolCounters;
 use self::read_pool::ReadPoolRef;
-pub use self::read_pool::{ReadBufferPool, ReadPoolCounters};
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
@@ -1315,7 +1316,9 @@ impl IoContext {
                 let started = std::time::Instant::now();
                 let mut extensions = ScheduledRequest.into_extensions();
                 extensions.insert(ObjectSize(file.size));
-                if !file.store.is_remote()
+                // The key is checked first: with the pool off a read takes no lock for it.
+                if self.sched.config.local_read_pool_bytes > 0
+                    && !file.store.is_remote()
                     && let Some(pool) = self.memory.read_pool()
                 {
                     extensions.insert(ReadPoolRef(pool));

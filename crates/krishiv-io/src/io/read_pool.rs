@@ -11,7 +11,8 @@
 //!   Requests under the floor never touch the pool.
 //! - **Give-back.** The bytes of a read leave as a [`Bytes`] that owns the buffer. The buffer
 //!   comes back when the last clone or slice of it is dropped, so it is never reused while
-//!   anything can still read it. A buffer whose read failed is freed, not kept.
+//!   anything can still read it. A buffer whose read failed is freed, not kept, and so is one
+//!   dropped after its query's pool is gone.
 //! - **Scope.** One pool per running query ([`IoContext::bind_query_memory`]), carried to the
 //!   store in the request's extensions ([`ReadPoolRef`]). It dies with the query: nothing is
 //!   kept between queries.
@@ -46,9 +47,31 @@ pub struct ReadPoolCounters {
     pub reused: AtomicU64,
     /// Bytes asked for by the reads a kept buffer served.
     pub reused_bytes: AtomicU64,
-    /// Buffers that came back from a finished read (kept or freed). `reads` minus this, at
-    /// the end of a scan, is the number of buffers something still holds.
+    /// Buffers that came back to their pool from a finished read (kept or freed).
     pub returned: AtomicU64,
+    /// Buffers freed because their read failed.
+    pub failed: AtomicU64,
+    /// Buffers of a finished read dropped after their query's pool was gone (something kept
+    /// the bytes past the query's end, or was still dropping them when it ended).
+    pub outlived: AtomicU64,
+}
+
+impl ReadPoolCounters {
+    /// Buffers something still holds: every read ends as exactly one of `returned`, `failed`
+    /// and `outlived`, so this is `reads` minus the three. Read while reads run it is a
+    /// moment's value.
+    #[must_use]
+    pub fn in_use(&self) -> u64 {
+        let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        n(&self.reads).saturating_sub(n(&self.returned) + n(&self.failed) + n(&self.outlived))
+    }
+}
+
+/// Adds `n` to one counter of every set.
+fn count_in(sets: &[Arc<ReadPoolCounters>], f: impl Fn(&ReadPoolCounters) -> &AtomicU64, n: u64) {
+    for c in sets {
+        f(c).fetch_add(n, Ordering::Relaxed);
+    }
 }
 
 #[derive(Debug, Default)]
@@ -81,15 +104,16 @@ impl Memory {
 }
 
 /// See the module docs.
-pub struct ReadBufferPool {
+pub(crate) struct ReadBufferPool {
     cap: usize,
     floor: usize,
     state: Mutex<State>,
     /// `State::kept`, for the spill hook.
     kept: AtomicUsize,
     memory: Option<Memory>,
-    /// Every set this pool counts into: the query's and the process totals.
-    counters: Vec<Arc<ReadPoolCounters>>,
+    /// Every set this pool counts into: the query's and the process totals. Shared with the
+    /// buffers, which count their own end when the pool is gone.
+    counters: Arc<[Arc<ReadPoolCounters>]>,
 }
 
 impl std::fmt::Debug for ReadBufferPool {
@@ -153,7 +177,7 @@ impl ReadBufferPool {
                 state: Mutex::default(),
                 kept: AtomicUsize::new(0),
                 memory,
-                counters,
+                counters: counters.into(),
             }
         })
     }
@@ -163,9 +187,7 @@ impl ReadBufferPool {
     }
 
     fn count(&self, f: impl Fn(&ReadPoolCounters) -> &AtomicU64, n: u64) {
-        for c in &self.counters {
-            bump(f(c), n);
-        }
+        count_in(&self.counters, f, n);
     }
 
     fn set_kept(&self, st: &State) {
@@ -179,8 +201,7 @@ impl ReadBufferPool {
     }
 
     /// Bytes of free buffers kept now.
-    #[must_use]
-    pub fn kept_bytes(&self) -> usize {
+    pub(crate) fn kept_bytes(&self) -> usize {
         self.kept.load(Ordering::Acquire)
     }
 
@@ -221,6 +242,7 @@ impl ReadBufferPool {
         Some(Taken {
             buf,
             slack,
+            frozen: false,
             pool: Arc::clone(self),
         })
     }
@@ -231,7 +253,10 @@ impl ReadBufferPool {
         self.count(|c| &c.returned, 1);
         let capacity = buf.capacity();
         let more = capacity.saturating_sub(slack);
-        if capacity > self.cap || !self.memory.as_ref().is_none_or(|m| m.try_reserve(more)) {
+        // A pool seen full frees the buffer without asking the memory pool; the cap is
+        // checked again under the lock.
+        let full = self.kept_bytes().saturating_add(capacity) > self.cap;
+        if full || !self.memory.as_ref().is_none_or(|m| m.try_reserve(more)) {
             self.release(slack);
             return;
         }
@@ -281,15 +306,13 @@ impl Drop for ReadBufferPool {
     }
 }
 
-fn bump(c: &AtomicU64, n: u64) {
-    c.fetch_add(n, Ordering::Relaxed);
-}
-
 /// A buffer taken for one read. Dropped before [`Taken::freeze`] (the read failed), it is
 /// freed and never kept.
 pub(crate) struct Taken {
     buf: Vec<u8>,
     slack: usize,
+    /// Set by [`Taken::freeze`]: the buffer left as the read's bytes.
+    frozen: bool,
     pool: Arc<ReadBufferPool>,
 }
 
@@ -304,17 +327,22 @@ impl Taken {
     pub(crate) fn freeze(mut self) -> Bytes {
         let buf = std::mem::take(&mut self.buf);
         let slack = std::mem::take(&mut self.slack);
+        self.frozen = true;
         Bytes::from_owner(Pooled {
             buf,
             slack,
             pool: Arc::downgrade(&self.pool),
+            counters: Arc::clone(&self.pool.counters),
         })
     }
 }
 
 impl Drop for Taken {
     fn drop(&mut self) {
-        self.pool.release(self.slack);
+        if !self.frozen {
+            self.pool.count(|c| &c.failed, 1);
+            self.pool.release(self.slack);
+        }
     }
 }
 
@@ -323,6 +351,8 @@ struct Pooled {
     buf: Vec<u8>,
     slack: usize,
     pool: Weak<ReadBufferPool>,
+    /// The pool's sets, for a buffer that outlives it.
+    counters: Arc<[Arc<ReadPoolCounters>]>,
 }
 
 impl AsRef<[u8]> for Pooled {
@@ -333,9 +363,10 @@ impl AsRef<[u8]> for Pooled {
 
 impl Drop for Pooled {
     fn drop(&mut self) {
-        // A pool that is gone returned its reservations when it was dropped.
-        if let Some(pool) = self.pool.upgrade() {
-            pool.give_back(std::mem::take(&mut self.buf), self.slack);
+        match self.pool.upgrade() {
+            Some(pool) => pool.give_back(std::mem::take(&mut self.buf), self.slack),
+            // A pool that is gone returned its reservations when it was dropped.
+            None => count_in(&self.counters, |c| &c.outlived, 1),
         }
     }
 }

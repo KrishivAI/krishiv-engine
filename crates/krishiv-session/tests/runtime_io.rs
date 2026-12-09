@@ -114,7 +114,8 @@ fn a_write_counts_its_bytes_written() {
 
 /// With `krishiv.io.localReadBufferPoolBytes` set, a Parquet scan takes the buffers of its
 /// range reads from the query's pool and reuses them; the answer is the one without the
-/// pool, and every buffer is back when the query has ended.
+/// pool, and every buffer has ended (back in its pool, or dropped after it) once the query is
+/// over.
 #[test]
 fn a_scan_reuses_its_read_buffers_when_the_pool_is_on() {
     use std::sync::atomic::Ordering;
@@ -151,16 +152,37 @@ fn a_scan_reuses_its_read_buffers_when_the_pool_is_on() {
     let want = run(&plain, &sql);
     let pool = |rt: &EngineRuntime| {
         let c = &rt.io_totals().read_pool;
-        [&c.reads, &c.reused, &c.reused_bytes, &c.returned].map(|n| n.load(Ordering::Relaxed))
+        [
+            &c.reads,
+            &c.reused,
+            &c.reused_bytes,
+            &c.returned,
+            &c.failed,
+            &c.outlived,
+        ]
+        .map(|n| n.load(Ordering::Relaxed))
     };
     assert_eq!(pool(&off)[0], 0);
     // Twice: the second query starts with an empty pool of its own.
     for _ in 0..2 {
         assert_eq!(run(&pooled, &sql), want);
     }
-    let [reads, reused, reused_bytes, returned] = pool(&on);
+    // A scan task may still be dropping its reader when the result is complete, so the last
+    // buffers end a moment after the query: wait for them, then every read has ended. One
+    // dropped after its query's pool is `outlived`, not `returned`; either order is right.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while on.io_totals().read_pool.in_use() > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let [reads, reused, reused_bytes, returned, failed, outlived] = pool(&on);
     assert!(reads > 0, "the scan's reads went through the pool");
     assert!(reused > 0, "{reused} of {reads} reads reused a buffer");
-    assert_eq!(returned, reads, "every buffer came back");
+    assert_eq!(
+        returned + outlived,
+        reads,
+        "every buffer ended: {returned} returned, {outlived} outlived their pool"
+    );
+    assert_eq!(failed, 0, "no read failed");
+    assert!(returned >= reused, "a reused buffer had come back first");
     assert!(reused_bytes >= reused);
 }

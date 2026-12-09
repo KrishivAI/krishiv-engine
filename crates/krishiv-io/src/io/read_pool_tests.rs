@@ -174,7 +174,81 @@ fn a_buffer_whose_read_failed_is_freed_not_kept() {
     t.buf().extend_from_slice(&[1, 2, 3]);
     drop(t);
     assert_eq!(p.kept_bytes(), 0);
-    assert_eq!(n(&c.returned), 0);
+    assert_eq!((n(&c.returned), n(&c.failed), n(&c.outlived)), (0, 1, 0));
+    assert_eq!(c.in_use(), 0);
+}
+
+#[test]
+fn every_read_ends_as_returned_failed_or_outlived() {
+    let (p, c) = pool(64 * KB, KB);
+    let (a, b, kept) = (
+        read(&p, 8 * KB, 1),
+        read(&p, 8 * KB, 2),
+        read(&p, 4 * KB, 3),
+    );
+    let failed = p.take(2 * KB).unwrap();
+    assert_eq!((n(&c.reads), c.in_use()), (4, 4));
+    drop(a);
+    assert_eq!((n(&c.returned), c.in_use()), (1, 3));
+    drop(failed);
+    assert_eq!((n(&c.failed), c.in_use()), (1, 2));
+    // A slice does not end the buffer.
+    let slice = b.slice(1..3);
+    drop(b);
+    assert_eq!(c.in_use(), 2);
+    drop(slice);
+    assert_eq!((n(&c.returned), c.in_use()), (2, 1));
+    // The pool goes first: the last buffer counts where it is dropped.
+    drop(p);
+    assert_eq!((n(&c.outlived), c.in_use()), (0, 1));
+    assert!(kept.iter().all(|x| *x == 3));
+    drop(kept);
+    assert_eq!(
+        (n(&c.reads), n(&c.returned), n(&c.failed), n(&c.outlived)),
+        (4, 2, 1, 1)
+    );
+    assert_eq!(c.in_use(), 0);
+}
+
+#[test]
+fn a_full_pool_frees_a_returned_buffer_without_reserving_it() {
+    // The limit has room for one kept buffer and no more: a second reservation would be
+    // refused, and a full pool does not try one.
+    let (p, query, c) = accounted(10 * KB, 1 << 20);
+    let (a, b) = (read(&p, 8 * KB, 1), read(&p, 8 * KB, 2));
+    drop(a);
+    drop(b);
+    assert_eq!((p.kept_bytes(), query.reserved()), (8 * KB, 8 * KB));
+    assert_eq!((n(&c.returned), c.in_use()), (2, 0));
+    // A reused buffer that comes back to a pool filled meanwhile gives up its spare room.
+    let reused = read(&p, 5 * KB, 3);
+    drop(read(&p, 8 * KB, 4));
+    assert_eq!(query.reserved(), 3 * KB + 8 * KB);
+    drop(reused);
+    assert_eq!((p.kept_bytes(), query.reserved()), (8 * KB, 8 * KB));
+}
+
+/// The path production takes: another consumer of the query needs memory, the arbitrator
+/// asks the pool's registered hook, and the kept buffers go.
+#[tokio::test]
+async fn another_consumers_reservation_frees_the_kept_buffers() {
+    let (p, query, _) = accounted(64 * KB, 32 * KB);
+    let held = read(&p, 2 * KB, 9);
+    drop((read(&p, 16 * KB, 1), read(&p, 8 * KB, 2)));
+    assert_eq!((p.kept_bytes(), query.reserved()), (24 * KB, 24 * KB));
+    let other = query.register("other", None);
+    assert!(
+        query.try_reserve(other, 20 * KB).is_err(),
+        "the fast path frees nothing"
+    );
+    query.reserve(other, 20 * KB).await.unwrap();
+    assert_eq!(p.kept_bytes(), 8 * KB, "the largest buffer went, no more");
+    assert_eq!(query.reserved(), 28 * KB);
+    query.reserve(other, 12 * KB).await.unwrap();
+    assert_eq!((p.kept_bytes(), query.reserved()), (0, 32 * KB));
+    assert!(held.iter().all(|b| *b == 9));
+    query.release(other, 32 * KB);
+    query.unregister(other);
 }
 
 #[test]
