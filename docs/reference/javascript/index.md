@@ -93,11 +93,20 @@ constructor(message: string, opts?: { errorClass?: string; sqlState?: string; me
 
 ### `Reader`
 
+The DataFrameReader of PySpark: `format`, `option`, `options`, `schema`, then `load(path)` or one of `csv`/`json`/`parquet`. Each `spark.read` is a new reader; its setters return it.
+
 ```ts
-parquet(path: string): DataFrame
-csv(path: string): DataFrame
-json(path: string): DataFrame
+format(source: string): this
+option(key: string, value: string | number | boolean): this
+options(opts: ReadOptions): this
+schema(ddl: string): this
+load(path: string): DataFrame
+parquet(path: string, opts?: ReadOptions): DataFrame
+csv(path: string, opts?: ReadOptions): DataFrame
+json(path: string, opts?: ReadOptions): DataFrame
 ```
+
+- `schema`: The schema as a DDL string, such as `"id INT, name STRING"`; without it the source infers or defaults it.
 
 ### `RemoteBackend`
 
@@ -118,11 +127,13 @@ close(): Promise<void>
 
 ```ts
 readonly conf: Conf
-readonly read: Reader
+read: Reader
 sql(text: string): DataFrame
 close(): Promise<void>
 static builder(): SessionBuilder
 ```
+
+- `read`: A new reader on each access, as PySpark's `spark.read`, so options never carry over to the next read.
 
 ### `SessionBuilder`
 
@@ -302,6 +313,14 @@ What a comparison or arithmetic method takes: a column, or a value used as a lit
 
 ```ts
 type Operand = Column | string | number | boolean | bigint | null
+```
+
+### `ReadOptions`
+
+Options of a file read: values are sent as the strings Spark takes (`true`, `1`, ...).
+
+```ts
+type ReadOptions = Record<string, string | number | boolean>
 ```
 
 ### `Row`

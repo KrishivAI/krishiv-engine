@@ -81,6 +81,33 @@ function fake(
 const ipc = tableToIPC(tableFromArrays({ id: BigInt64Array.from([1n, 2n, 3n]), name: ["a", "b", null] }), "stream");
 
 describe("embedded backend (fake addon)", () => {
+  it("spark.read options, schema and format().load() create a temporary view before the query", async () => {
+    const { addon, log } = fake({ ipc });
+    const spark = new Session(await embeddedBackend({}, addon));
+    await spark.read.format("csv").option("header", true).options({ sep: ";", "it's": 1 }).schema("id BIGINT, name STRING").load("/d/a`b.csv").toArrow();
+    expect(log.sql).toHaveLength(2);
+    expect(log.sql[0]).toMatch(
+      /^CREATE OR REPLACE TEMPORARY VIEW __krishiv_read_\d+ \(id BIGINT, name STRING\) USING csv OPTIONS \('header' 'true', 'sep' ';', 'it\\'s' '1', 'path' '\/d\/a`b.csv'\)$/,
+    );
+    expect(log.sql[1]).toMatch(/^SELECT \* FROM __krishiv_read_\d+$/);
+  });
+
+  it("a read without options keeps the plain path read, and each spark.read is a new reader", async () => {
+    const { addon, log } = fake({ ipc });
+    const spark = new Session(await embeddedBackend({}, addon));
+    spark.read.option("header", true);
+    await spark.read.csv("/d/a.csv").toArrow();
+    expect(log.sql).toEqual(["SELECT * FROM csv.`/d/a.csv`"]);
+    await spark.read.json("/d/a.json", { multiLine: true }).filter("id > 1").count();
+    expect(log.sql[1]).toMatch(/USING json OPTIONS \('multiLine' 'true', 'path' '\/d\/a.json'\)$/);
+    expect(log.sql[2]).toMatch(/^SELECT COUNT\(\*\) AS n FROM \(SELECT \* FROM \(SELECT \* FROM __krishiv_read_\d+\)/);
+  });
+
+  it("format() refuses a name that is not a data source identifier", () => {
+    const spark = new Session(null as never);
+    expect(() => spark.read.format("csv; DROP")).toThrow(RangeError);
+  });
+
   it("streams IPC chunks into Arrow batches", async () => {
     const { addon, log } = fake({ ipc });
     const b = await embeddedBackend({ "spark.sql.session.timeZone": "UTC" }, addon);

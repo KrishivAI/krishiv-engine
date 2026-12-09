@@ -5,16 +5,58 @@ import { embeddedBackend } from "./embedded.js";
 import { KrishivError } from "./errors.js";
 import { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
 
+let viewSeq = 0;
+const sqlString = (v: string): string => "'" + v.replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "'";
+
+/** Options of a file read: values are sent as the strings Spark takes (`true`, `1`, ...). */
+export type ReadOptions = Record<string, string | number | boolean>;
+
+/**
+ * The DataFrameReader of PySpark: `format`, `option`, `options`, `schema`, then `load(path)` or one of
+ * `csv`/`json`/`parquet`. Each `spark.read` is a new reader; its setters return it.
+ */
 export class Reader {
+  private fmt: string | undefined;
+  private readonly opts: Record<string, string> = {};
+  private ddl: string | undefined;
   /** @internal */
   constructor(private readonly backend: Backend) {}
-  /** `SELECT * FROM <format>.`path``, which Spark SQL reads straight from files. */
-  private from(format: "parquet" | "csv" | "json", path: string): DataFrame {
-    return new DataFrame(this.backend, `SELECT * FROM ${format}.\`${path.replaceAll("`", "``")}\``);
+
+  format(source: string): this {
+    if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(source)) throw new RangeError(`not a data source name: ${source}`);
+    this.fmt = source;
+    return this;
   }
-  parquet(path: string): DataFrame { return this.from("parquet", path); }
-  csv(path: string): DataFrame { return this.from("csv", path); }
-  json(path: string): DataFrame { return this.from("json", path); }
+  option(key: string, value: string | number | boolean): this {
+    this.opts[key] = String(value);
+    return this;
+  }
+  options(opts: ReadOptions): this {
+    for (const [k, v] of Object.entries(opts)) this.option(k, v);
+    return this;
+  }
+  /** The schema as a DDL string, such as `"id INT, name STRING"`; without it the source infers or defaults it. */
+  schema(ddl: string): this {
+    this.ddl = ddl;
+    return this;
+  }
+  load(path: string): DataFrame {
+    const format = this.fmt ?? "parquet";
+    if (this.ddl === undefined && Object.keys(this.opts).length === 0) {
+      return new DataFrame(this.backend, `SELECT * FROM ${format}.\`${path.replaceAll("`", "``")}\``);
+    }
+    const view = `__krishiv_read_${++viewSeq}`;
+    const entries = Object.entries({ ...this.opts, path }).map(([k, v]) => `${sqlString(k)} ${sqlString(v)}`);
+    const columns = this.ddl === undefined ? "" : ` (${this.ddl})`;
+    const create = `CREATE OR REPLACE TEMPORARY VIEW ${view}${columns} USING ${format} OPTIONS (${entries.join(", ")})`;
+    return new DataFrame(this.backend, `SELECT * FROM ${view}`, [create]);
+  }
+  private as(format: string, path: string, opts?: ReadOptions): DataFrame {
+    return this.format(format).options(opts ?? {}).load(path);
+  }
+  parquet(path: string, opts?: ReadOptions): DataFrame { return this.as("parquet", path, opts); }
+  csv(path: string, opts?: ReadOptions): DataFrame { return this.as("csv", path, opts); }
+  json(path: string, opts?: ReadOptions): DataFrame { return this.as("json", path, opts); }
 }
 
 export class Conf {
@@ -26,12 +68,13 @@ export class Conf {
 
 export class Session {
   readonly conf: Conf;
-  readonly read: Reader;
   /** @internal use `Session.builder()` */
   constructor(private readonly backend: Backend) {
     this.conf = new Conf(backend);
-    this.read = new Reader(backend);
   }
+
+  /** A new reader on each access, as PySpark's `spark.read`, so options never carry over to the next read. */
+  get read(): Reader { return new Reader(this.backend); }
 
   static builder(): SessionBuilder { return new SessionBuilder(); }
 

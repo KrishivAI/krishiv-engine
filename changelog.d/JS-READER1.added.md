@@ -1,0 +1,1 @@
+js: `spark.read` takes PySpark's reader calls: `format`, `option`, `options`, `schema` (DDL string) and `load(path)`, and `csv`, `json` and `parquet` take an options object (a CSV with `header` no longer comes back as `_c0..`).

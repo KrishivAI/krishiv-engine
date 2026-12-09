@@ -64,13 +64,18 @@ let aliasSeq = 0;
 /** A lazy query. Builds SQL text, so it runs on every backend; nothing runs until an action. */
 export class DataFrame {
   /** @internal use `Session.sql` or `Session.read` */
-  constructor(private readonly backend: Backend, private readonly text: string) {}
+  constructor(
+    private readonly backend: Backend,
+    private readonly text: string,
+    /** Statements run (in order) before the query: the temporary views a reader with options reads through. */
+    private readonly setup: readonly string[] = [],
+  ) {}
 
   /** The SQL this DataFrame stands for. */
   toSQL(): string { return this.text; }
 
   private wrap(select: string, tail = ""): DataFrame {
-    return new DataFrame(this.backend, `SELECT ${select} FROM (${this.text}) AS _t${++aliasSeq}${tail}`);
+    return new DataFrame(this.backend, `SELECT ${select} FROM (${this.text}) AS _t${++aliasSeq}${tail}`, this.setup);
   }
 
   select(...cols: Cols): DataFrame { return this.wrap(cols.length ? cols.map(sql).join(", ") : "*"); }
@@ -90,7 +95,7 @@ export class DataFrame {
     const kind = how === "full" ? "FULL OUTER" : how.toUpperCase();
     const a = `_l${++aliasSeq}`, b = `_r${aliasSeq}`;
     const cond = how === "cross" ? "" : Array.isArray(on) ? ` USING (${on.map(q).join(", ")})` : ` ON ${on.sql}`;
-    return new DataFrame(this.backend, `SELECT * FROM (${this.text}) AS ${a} ${kind} JOIN (${other.text}) AS ${b}${cond}`);
+    return new DataFrame(this.backend, `SELECT * FROM (${this.text}) AS ${a} ${kind} JOIN (${other.text}) AS ${b}${cond}`, [...this.setup, ...other.setup]);
   }
 
   /** @internal */ grouped(keys: string[], aggs: Column[]): DataFrame {
@@ -99,7 +104,10 @@ export class DataFrame {
   }
 
   // actions
-  private run(): Promise<ResultStream> { return this.backend.execute(this.text); }
+  private async run(): Promise<ResultStream> {
+    for (const stmt of this.setup) for await (const _ of (await this.backend.execute(stmt)).batches()) void _;
+    return this.backend.execute(this.text);
+  }
   async toArrow(): Promise<Table> { return collectTable(await this.run()); }
   async collect(options?: ObjectOptions): Promise<Row[]> { return toObjects(await this.toArrow(), options); }
   async schema(): Promise<Schema> { return (await this.limit(0).run()).schema; }
@@ -109,7 +117,7 @@ export class DataFrame {
     return Number(r?.["n"] ?? 0);
   }
   async explain(): Promise<string> {
-    const rows = await new DataFrame(this.backend, `EXPLAIN ${this.text}`).collect();
+    const rows = await new DataFrame(this.backend, `EXPLAIN ${this.text}`, this.setup).collect();
     return rows.map((r) => Object.values(r).join(" ")).join("\n");
   }
   async show(n = 20): Promise<string> {
