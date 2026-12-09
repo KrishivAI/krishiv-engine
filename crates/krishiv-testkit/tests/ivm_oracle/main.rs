@@ -14,5 +14,6 @@
 
 mod agg;
 mod changes;
+mod distinct;
 mod join;
 mod reference;

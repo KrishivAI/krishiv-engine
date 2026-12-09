@@ -26,6 +26,7 @@ fn arrow(t: Ty) -> DataType {
         Ty::Int => DataType::Int32,
         Ty::BigInt => DataType::Int64,
         Ty::Decimal(p, s) => DataType::Decimal128(p, s),
+        Ty::Double => DataType::Float64,
     }
 }
 

@@ -19,6 +19,8 @@ pub(crate) enum Ty {
     Int,
     BigInt,
     Decimal(u8, i8),
+    /// DOUBLE; the row value is the `f64`'s bits (`f64::to_bits`), so a NaN payload and `-0.0` survive.
+    Double,
 }
 
 impl Ty {
@@ -27,6 +29,7 @@ impl Ty {
             Self::Int => "INT".into(),
             Self::BigInt => "BIGINT".into(),
             Self::Decimal(p, s) => format!("DECIMAL({p},{s})"),
+            Self::Double => "DOUBLE".into(),
         }
     }
 
@@ -37,9 +40,34 @@ impl Ty {
             Some(v) => match self {
                 Self::Int | Self::BigInt => format!("CAST({v} AS {})", self.sql()),
                 Self::Decimal(_, s) => format!("CAST('{}' AS {})", decimal(v, s), self.sql()),
+                // Every NaN is `'NaN'`: SQL has no NaN payload, which is the point (the batch side sees the
+                // canonical NaN, the incremental side the payload).
+                Self::Double => format!("CAST('{}' AS DOUBLE)", double_text(double(v))),
             },
         }
     }
+}
+
+/// The `f64` whose bits are `v`.
+pub(crate) fn double(v: i128) -> f64 {
+    f64::from_bits(u64::try_from(v).expect("f64 bits"))
+}
+
+/// `x` as the session prints a DOUBLE (and as a DOUBLE string literal reads back): `NaN`, `Infinity`,
+/// `-0.0`, `1.5`. Only for the small magnitudes the generators use (no exponent form).
+pub(crate) fn double_text(x: f64) -> String {
+    if x.is_nan() {
+        "NaN".into()
+    } else if x.is_infinite() {
+        if x > 0.0 { "Infinity" } else { "-Infinity" }.into()
+    } else {
+        format!("{x:?}")
+    }
+}
+
+/// `x` as a generated row value (its bits).
+pub(crate) fn double_value(x: f64) -> i128 {
+    i128::from(x.to_bits())
 }
 
 /// The unscaled `v` at scale `s` as plain text: `-1234`, 2 → `-12.34`.

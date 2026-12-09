@@ -586,8 +586,8 @@ impl GroupState {
     /// Applies one group's Δ (`(values, w)` per consolidated row, as [`Self::apply`]) with every insertion before
     /// every retraction, whatever their order in `rows`, so a Δ that is a valid multiset change passes (design §3
     /// r18, Δ order per group); a row of weight 0 is skipped. All or nothing: it applies to a copy of the group, so
-    /// on an error the group is unchanged (`IncAggregateOp` holds the decoded old value for its `-1` row anyway, so
-    /// it applies to a fresh decode rather than paying a second copy).
+    /// on an error the group is unchanged (callers that already hold a decoded copy, as `IncAggregateOp` does for
+    /// its `-1` row, can apply to a fresh decode rather than paying a second copy).
     ///
     /// # Errors
     /// As [`Self::apply`], for the first row that fails.
