@@ -40,6 +40,7 @@ krishiv-catalogs = { path = "../krishiv-catalogs", version = "=0.3.0", optional 
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"], optional = true }
 serde_json = { workspace = true }
+krishiv-client = { workspace = true, features = ["commands"], optional = true }
 # `krishiv health` and the container entrypoint (feature `server`).
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"], optional = true }
 rcgen = { workspace = true, features = ["aws_lc_rs", "crypto", "pem"], optional = true }
@@ -63,7 +64,10 @@ workspace = true
 
 [features]
 # The binary links mimalloc by default (P2-T012); libraries never do.
-default = ["mimalloc", "collations-icu"]
+default = ["mimalloc", "collations-icu", "platform"]
+# `krishiv login`, `whoami` and `logout` against a Krishiv platform (the krishiv-client crate). On by default; a
+# slim engine-only build (`--no-default-features`) leaves it out.
+platform = ["dep:krishiv-client"]
 # Strictly additive (ADR 0027); each forwards to the facade crate.
 kafka = ["krishiv/kafka"]
 iceberg = ["krishiv/iceberg"]

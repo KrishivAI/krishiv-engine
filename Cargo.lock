@@ -3149,6 +3149,7 @@ dependencies = [
  "krishiv",
  "krishiv-alloc",
  "krishiv-catalogs",
+ "krishiv-client",
  "krishiv-common",
  "krishiv-connect-server",
  "krishiv-flight-sql",
@@ -3169,6 +3170,18 @@ dependencies = [
  "tempfile",
  "tokio",
  "tonic",
+]
+
+[[package]]
+name = "krishiv-client"
+version = "0.1.0"
+source = "git+https://github.com/KrishivAI/krishiv-cli?rev=454a10c19861988d34412758c69fbf7297ef30fa#454a10c19861988d34412758c69fbf7297ef30fa"
+dependencies = [
+ "clap",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
