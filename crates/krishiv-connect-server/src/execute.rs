@@ -15,8 +15,8 @@
 //! response the operation is admitted: it reserves its worst case
 //! (`aheadBytes` plus, reattachable, the retry buffer) of the server's
 //! response budget (`krishiv.connect.maxResponseBytes`) once, and holds it
-//! until it is closed; only a new operation waits there, never a running
-//! one. The encoder then pushes into the operation's replay buffer
+//! while it produces (once finished, only the bytes still buffered, until it
+//! is closed); only a new operation waits there, never a running one. The encoder then pushes into the operation's replay buffer
 //! (`crate::operation::replay`), each response holding its bytes of the
 //! operation's ahead budget until a sender takes it
 //! (`krishiv.connect.execute.aheadBytes`) and of the memory pool (consumer
@@ -54,6 +54,7 @@ mod pivot_values;
 pub mod schema;
 mod show_string;
 mod sql_command;
+mod statistics;
 mod write_command;
 
 use std::collections::BTreeMap;
@@ -138,9 +139,10 @@ fn options(request: &pb::ExecutePlanRequest) -> Options {
 
 /// The server's budget of response bytes held by all operations
 /// (`krishiv.connect.maxResponseBytes`, design P3-T011a §3.8): each
-/// operation reserves its worst case once, before its first response, and
-/// returns it when it is closed (released, abandoned, its session closed,
-/// or a non-reattachable operation's stream ended). Past the cap a new
+/// operation reserves its worst case once, before its first response, keeps
+/// only its buffered bytes once its result is complete, and returns those
+/// when it is closed (released, abandoned, its session closed, or a
+/// non-reattachable operation's stream ended). Past the cap a new
 /// operation waits, cancellably, until one is closed; a running one never
 /// waits on it.
 #[derive(Debug, Clone)]
@@ -387,6 +389,33 @@ pub async fn execute_plan(
                     }
                     .into());
                 };
+                // `spark.sql(.., t=df)`: analyzed through the whole pre-pass, as its
+                // DataFrames may hold local relations or UDFs, and answered as it is.
+                if let Some(relation) = sql_command::referencing(&command) {
+                    let root = pb::Plan {
+                        op_type: Some(OpType::Root(Box::new(relation.clone()))),
+                    };
+                    let Executed::Relation(requested) = Box::pin(execution_plan(
+                        entry,
+                        &root,
+                        limits,
+                        &query_options,
+                        &helper_options,
+                    ))
+                    .await?
+                    else {
+                        return Err(InternalError {
+                            message: "a WithRelations command is not a relation".to_owned(),
+                        }
+                        .into());
+                    };
+                    let df = requested.frame(session, query_options.clone()).await?;
+                    df.schema_boxed().await?;
+                    return Ok(Prepared::Command(sql_command::Answer {
+                        relation,
+                        is_command: false,
+                    }));
+                }
                 let answer = sql_command::run(
                     session,
                     &command,
@@ -801,6 +830,12 @@ pub(crate) async fn load_persisted_udfs(entry: &SessionEntry) {
         return;
     }
     let session = entry.session();
+    // A read-only session runs no client code (ON-E1), so it loads none and asks nothing: asking
+    // would write a `krishiv::audit` refusal for a request that was not refused.
+    if session.is_read_only() {
+        entry.python().skip_load();
+        return;
+    }
     if crate::auth::enforce(&crate::auth::client_code(), session)
         .await
         .is_ok()
@@ -1032,6 +1067,9 @@ async fn translate_locals_memo(
             LocalRequest::PivotValues { input, column } => Built::PivotValues(
                 pivot_values::collect(entry, &input, &column, options, memo).await?,
             ),
+            LocalRequest::Statistics { input, call } => {
+                Built::Relation(statistics::run(entry, &input, &call, options, memo).await?)
+            }
             request => Built::Relation(build_local_relation(entry, request).await?),
         });
     }
@@ -1103,10 +1141,22 @@ async fn build_local_relation(
             };
             cached_request(&bytes, &entry.session().parser_options())?
         }
-        LocalRequest::Catalog(call) => return catalog_call::run(entry.session(), call).await,
-        LocalRequest::PivotValues { .. } => {
+        // A boxed future of a named type: a catalog call runs whole statements, and the
+        // compiler's proof that this future is `Send` would otherwise run through all of them.
+        LocalRequest::Catalog(call) => {
+            let run: std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<krishiv_plan::LocalRelation, KrishivError>,
+                        > + Send
+                        + '_,
+                >,
+            > = Box::pin(catalog_call::run(entry.session(), call));
+            return run.await;
+        }
+        LocalRequest::PivotValues { .. } | LocalRequest::Statistics { .. } => {
             return Err(krishiv_common::error::InternalError {
-                message: "a pivot request reached the relation builder".to_owned(),
+                message: "a pivot or statistics request reached the relation builder".to_owned(),
             }
             .into());
         }

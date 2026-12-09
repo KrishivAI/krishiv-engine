@@ -55,6 +55,20 @@ fn the_constructors_type_their_result() {
     assert_eq!(text("typeof(ST_Srid(NULL))"), "int");
 }
 
+/// A string argument is its bytes (Spark 4.3.0 run); another type is refused.
+#[test]
+fn the_constructors_read_a_string_as_wkb_bytes() {
+    for call in ["ST_GeomFromWKB('x')", "ST_GeogFromWKB('x')"] {
+        let e = error(&format!("ST_AsBinary({call})"));
+        assert!(e.contains("WKB_PARSE_ERROR"), "{call}: {e}");
+    }
+    let e = error("ST_AsBinary(ST_GeomFromWKB(1))");
+    assert!(
+        e.contains("DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE") && e.contains("\"BINARY\""),
+        "{e}"
+    );
+}
+
 #[test]
 fn srid_and_binary_round_trip() {
     assert_eq!(text(&format!("ST_Srid(ST_GeomFromWKB({POINT}))")), "0");
@@ -405,4 +419,34 @@ fn a_null_struct_hides_its_invalid_geography() {
           FROM range(1) t(i))"
     );
     assert_eq!(text(&format!("(SELECT {sql})")), "true");
+}
+
+/// QA3-10: `st_*` over a geometry column stored in a table, read back from its files.
+#[test]
+fn spatial_functions_read_a_stored_geometry_column() {
+    let dir = tempfile::tempdir().unwrap();
+    // The warehouse is a static key (as in Spark): set it when the session is built.
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+        .build()
+        .unwrap();
+    let exec = |sql: &str| {
+        let df = block_on(s.sql(sql)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        block_on(df.collect()).unwrap_or_else(|e| panic!("{sql}: {e}"))
+    };
+    let one = |sql: &str| {
+        let b = exec(&format!("SELECT CAST(({sql}) AS STRING) FROM g"));
+        b[0].columns()[0].as_string_view().value(0).to_owned()
+    };
+    exec("CREATE TABLE g (g GEOMETRY(4326)) USING parquet");
+    exec(&format!(
+        "INSERT INTO g SELECT ST_SetSrid(ST_GeomFromWKB({POINT}), 4326)"
+    ));
+    assert_eq!(one("ST_Srid(g)"), "4326");
+    assert_eq!(
+        one("hex(ST_AsBinary(g))"),
+        "0101000000000000000000F03F0000000000000040"
+    );
+    assert_eq!(one("ST_Srid(ST_SetSrid(g, 3857))"), "3857");
+    assert_eq!(one("typeof(g)"), "geometry(4326)");
 }

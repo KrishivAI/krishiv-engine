@@ -4,12 +4,12 @@ build-backend = "maturin"
 
 [project]
 name = "krishiv"
-description = "Spark alternative in Rust: PySpark and Spark SQL without the JVM"
+description = "The compute engine for machine-generated data: PySpark and Spark SQL without the JVM"
 readme = "PYPI.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 keywords = ["spark", "pyspark", "spark-alternative", "sql", "dataframe", "arrow", "rust", "etl", "big-data"]
-dependencies = ["pyarrow>=16", "tzdata; sys_platform == 'win32'"]
+dependencies = ["pyarrow>=18", "tzdata; sys_platform == 'win32'"]
 dynamic = ["version"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -38,14 +38,14 @@ Source = "https://github.com/KrishivAI/krishiv-engine"
 # pyarrow is a required dependency since 0.2.1; this extra stays so `krishiv[pyarrow]` install lines still work.
 # `toPandas` needs the `pandas` extra (pandas and numpy; not bundled in the wheel).
 pyarrow = []
-pandas = ["pandas>=2.2", "numpy>=1.26", "pyarrow>=16"]
+pandas = ["pandas>=2.2", "numpy>=1.26", "pyarrow>=18"]
 
 [dependency-groups]
 dev = [
     # Arrow PyCapsule consumers/producers the bridge tests run against.
     "duckdb>=1.1",
     "polars>=1.0",
-    "pyarrow>=16",
+    "pyarrow>=18",
     "pytest>=8",
     "pytest-cov>=6",
     "ruff==0.17.1",
@@ -133,6 +133,7 @@ exclude = [
     "tests/pyspark_udf/window_iter/gen_goldens.py",
     "tests/pyspark_udf/udtf/gen_goldens.py",
     "tests/pyspark_udf/udtf/export_cases.py",
+    "tests/pyspark_udf/udtf/export_suite.py",
 ]
 
 [tool.ty.analysis]
@@ -147,6 +148,7 @@ include = [
     "tests/test_pyspark_relation_arms.py",
     "tests/pyspark_udf/relation/cases.py",
     "tests/pyspark_udf/relation/gen_goldens.py",
+    "tests/test_connect_plot.py",
 ]
 
 [tool.ty.overrides.rules]

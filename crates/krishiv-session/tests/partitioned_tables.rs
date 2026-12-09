@@ -5,8 +5,8 @@
 //! `describe`, `describe-part-after-analyze`, `change-column`, `explain`, `identifier-clause` and
 //! `show-create-table` (rows as `SQLQueryTestSuite` prints them, cells joined by a tab and trimmed).
 #![cfg(test)]
-mod file_url;
-mod literal_path;
+use crate::file_url;
+use crate::literal_path;
 use file_url::file_url;
 use literal_path::sql_path;
 
@@ -19,11 +19,10 @@ use krishiv_session::Session;
 
 /// A session whose warehouse is `dir`.
 fn session(dir: &std::path::Path) -> Session {
-    let s = Session::new().unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.to_str().unwrap())
-        .unwrap();
-    s
+    Session::builder()
+        .config("spark.sql.warehouse.dir", dir.to_str().unwrap())
+        .build()
+        .unwrap()
 }
 
 fn run(s: &Session, sql: &str) {
@@ -60,6 +59,9 @@ fn cell(c: &dyn Array, i: usize) -> String {
         other => panic!("unexpected type {other}"),
     }
 }
+
+/// Every row of the `(a, p, q)` table `t`, in `a` order.
+const ALL_ROWS: &str = "SELECT CAST(a AS STRING), p, CAST(q AS STRING) FROM t ORDER BY a";
 
 /// Every row of `sql`, its cells joined by a tab and the trailing blanks trimmed.
 fn rows(s: &Session, sql: &str) -> Vec<String> {
@@ -980,6 +982,74 @@ fn msck_repair_of_a_denied_partition_directory_is_denied() {
 }
 
 #[test]
+fn static_partition_overwrites_replace_what_spark_replaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(
+        &s,
+        "CREATE TABLE t (a INT, p STRING, q INT) USING parquet PARTITIONED BY (p, q)",
+    );
+    run(
+        &s,
+        "INSERT INTO t VALUES (1, 'w', 1), (2, 'x', 2), (3, 'x', 3), (4, 'y', 4)",
+    );
+    // A query with no rows empties a fully named partition and keeps it (Spark 4.2.0).
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q = 2) SELECT 1 WHERE false",
+    );
+    assert_eq!(rows(&s, ALL_ROWS), ["1\tw\t1", "3\tx\t3", "4\ty\t4"]);
+    assert!(rows(&s, "SHOW PARTITIONS t").contains(&"p=x/q=2".to_owned()));
+    // In the default static mode everything under the named values is replaced.
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q = 2) VALUES (9)",
+    );
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q) VALUES (7, 5)",
+    );
+    assert_eq!(
+        rows(&s, "SELECT CAST(a AS STRING) FROM t WHERE p = 'x'"),
+        ["7"]
+    );
+    assert!(!rows(&s, "SHOW PARTITIONS t").contains(&"p=x/q=2".to_owned()));
+    // In dynamic mode only the partitions written are replaced.
+    run(&s, "INSERT INTO t PARTITION (p = 'x', q = 2) VALUES (9)");
+    run(&s, "SET spark.sql.sources.partitionOverwriteMode=dynamic");
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q) VALUES (8, 5)",
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT CAST(a AS STRING) FROM t WHERE p = 'x' ORDER BY a"
+        ),
+        ["8", "9"]
+    );
+    run(&s, "SET spark.sql.sources.partitionOverwriteMode=static");
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q) SELECT 1, 1 WHERE false",
+    );
+    assert!(rows(&s, "SELECT CAST(a AS STRING) FROM t WHERE p = 'x'").is_empty());
+    assert!(
+        !rows(&s, "SHOW PARTITIONS t")
+            .iter()
+            .any(|p| p.starts_with("p=x/"))
+    );
+    // A column without a value cannot come before one with a value.
+    assert_eq!(
+        class(&s, "INSERT INTO t PARTITION (p, q = 2) SELECT 1, 'x'"),
+        "_LEGACY_ERROR_TEMP_1147"
+    );
+    // A static overwrite of the whole table forgets the partitions it did not write.
+    run(&s, "INSERT OVERWRITE t SELECT 1, 'z', 1 WHERE false");
+    assert!(rows(&s, "SHOW PARTITIONS t").is_empty());
+}
+
+#[test]
 fn partition_values_are_escaped_and_filtered() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(dir.path());
@@ -1021,12 +1091,25 @@ fn partition_values_are_escaped_and_filtered() {
             .unwrap(),
         "Partition Values\t[p=a/b=c%d, q=1]"
     );
+    // R1-D-5: an overwrite with a static partition replaces that partition only.
+    run(
+        &s,
+        "INSERT OVERWRITE t PARTITION (p = 'x', q = 2) VALUES (9)",
+    );
     assert_eq!(
-        class(
+        rows(
             &s,
-            "INSERT OVERWRITE t PARTITION (p = 'x', q = 2) VALUES (1)"
+            "SELECT CAST(a AS STRING) FROM t WHERE p = 'x' AND q = 2"
         ),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+        ["9"]
+    );
+    assert_eq!(
+        rows(&s, "SELECT CAST(a AS STRING) FROM t WHERE q = 5"),
+        ["4"]
+    );
+    assert_eq!(
+        rows(&s, ALL_ROWS),
+        ["1\ta/b=c%d\t1", "3\t\t3", "4\tx\t5", "9\tx\t2"]
     );
     // A failed insert registers nothing.
     assert_eq!(
@@ -1362,6 +1445,34 @@ fn reading_a_partitioned_table_returns_its_partition_values() {
         "INSERT INTO z VALUES (1, TIMESTAMP'2024-01-02 03:04:05')",
     );
     assert_eq!(class(&s, "SELECT a FROM z"), "KRISHIV_UNSUPPORTED_FEATURE");
+    // A timestamp without a zone is the same wall-clock text in every zone: read as written, and filtered on
+    // (golden timestamp-ntz#32).
+    run(
+        &s,
+        "CREATE TABLE n (b INT, a TIMESTAMP_NTZ) USING parquet PARTITIONED BY (a)",
+    );
+    run(
+        &s,
+        "INSERT INTO n PARTITION (a = TIMESTAMP_NTZ'2018-11-17 13:33:33') VALUES (1)",
+    );
+    run(
+        &s,
+        "INSERT INTO n VALUES (2, TIMESTAMP_NTZ'2020-01-01 00:00:00')",
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT CAST(b AS STRING), CAST(a AS STRING) FROM n ORDER BY b"
+        ),
+        ["1\t2018-11-17 13:33:33", "2\t2020-01-01 00:00:00"]
+    );
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT CAST(b AS STRING) FROM n WHERE a > TIMESTAMP_NTZ'2019-01-01 00:00:00'"
+        ),
+        ["2"]
+    );
 }
 
 /// Spark reads a catalog table's registered partitions (`CatalogFileIndex`), not every directory under its root:
@@ -2061,10 +2172,8 @@ fn by_name_columns_report_arity_then_ambiguity_then_extra_columns() {
     let old = tempfile::tempdir().unwrap();
     let s = Session::builder()
         .profile(krishiv_plan::analyzer::SparkProfile::V4_2)
+        .config("spark.sql.warehouse.dir", old.path().to_str().unwrap())
         .build()
-        .unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", old.path().to_str().unwrap())
         .unwrap();
     run(&s, "create table bt(a int, b int, c int) using parquet");
     let sql = "insert into bt by name select 1 as a, 2 as zz, 3 as `y``y`";
@@ -3442,4 +3551,29 @@ fn shown_location(path: &std::path::Path) -> String {
     } else {
         format!("file:{text}")
     }
+}
+
+/// A writer's `partitionOverwriteMode` wins over the session's for the files and for the partitions the
+/// catalog keeps alike: a static overwrite through `insertInto` under a dynamic session replaces the whole
+/// table and forgets the partitions it did not write.
+#[test]
+fn a_writer_overwrite_mode_decides_the_files_and_the_partitions_alike() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(
+        &s,
+        "CREATE TABLE t (a INT, p STRING, q INT) USING parquet PARTITIONED BY (p, q)",
+    );
+    run(&s, "INSERT INTO t VALUES (1, 'w', 1), (2, 'x', 2)");
+    run(&s, "SET spark.sql.sources.partitionOverwriteMode=dynamic");
+    let df = block_on(s.sql("SELECT 3 AS a, 'x' AS p, 2 AS q")).unwrap();
+    block_on(
+        df.write()
+            .mode("overwrite")
+            .option("partitionOverwriteMode", "static")
+            .insert_into("t"),
+    )
+    .unwrap();
+    assert_eq!(rows(&s, ALL_ROWS), ["3\tx\t2"]);
+    assert_eq!(rows(&s, "SHOW PARTITIONS t"), ["p=x/q=2"]);
 }

@@ -15,6 +15,7 @@ use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
+use crate::text::Charset;
 use crate::text::reader::{LineReader, ReadChunk, WholeReader};
 use crate::text::{BATCH_ROWS, TextMetadata};
 
@@ -45,7 +46,6 @@ enum Next {
 
 pub(crate) struct TextDecoder {
     source: Source,
-    o: TextOptions,
     outs: Vec<Out>,
     column: Column,
     schema: SchemaRef,
@@ -121,7 +121,6 @@ impl TextDecoder {
             });
         Ok(Self {
             source,
-            o: opts,
             outs,
             column,
             schema,
@@ -165,7 +164,9 @@ impl TextDecoder {
                         } else {
                             &bytes[..]
                         };
-                        let line = self.o.charset.decode(bytes).into_owned();
+                        // Malformed bytes become U+FFFD as Java's decoder
+                        // makes them (Spark's UTF8String.toString).
+                        let line = Charset::Utf8.decode(bytes).into_owned();
                         return Ok(Next::Row(line));
                     }
                 },
@@ -179,7 +180,11 @@ impl TextDecoder {
                         }
                         match reader.take() {
                             Some(bytes) => {
-                                *text = Some(self.o.charset.decode(&bytes).into_owned());
+                                // Malformed bytes become U+FFFD as Java's decoder
+                                // makes them (Spark's UTF8String.toString).
+                                *text = Some(String::from_utf8(bytes).unwrap_or_else(|e| {
+                                    Charset::Utf8.decode(e.as_bytes()).into_owned()
+                                }));
                                 *pos = 0;
                             }
                             None => return Ok(Next::End),

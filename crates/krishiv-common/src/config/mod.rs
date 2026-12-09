@@ -25,6 +25,7 @@ use crate::error::{
 };
 
 mod agg_output_filter;
+mod agg_sorted_runs;
 mod agg_top_n_bound;
 mod build_projection;
 mod direct_keys;
@@ -35,10 +36,15 @@ mod partition_types;
 mod registry;
 mod registry_join;
 mod scan_instance;
+mod spark_defaults;
+mod spark_errors;
+#[cfg(test)]
+mod text_charsets_tests;
 #[cfg(test)]
 mod ui_hosts_tests;
 
 pub use agg_output_filter::EXEC_AGG_OUTPUT_FILTER;
+pub use agg_sorted_runs::EXEC_AGG_SORTED_RUNS;
 pub use agg_top_n_bound::EXEC_AGG_TOP_N_BOUND;
 pub use build_projection::EXEC_JOIN_BUILD_PROJECTION;
 pub use direct_keys::EXEC_AGG_DIRECT_KEYS;
@@ -48,6 +54,9 @@ pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
 pub use registry::*;
 pub use registry_join::*;
 pub use scan_instance::EXEC_SCAN_INSTANCE_PROJECTION;
+pub use spark_defaults::{
+    CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
+};
 
 /// Spark's `TIME` gate, `spark.sql.timeType.enabled` (default off): the
 /// analyzer and the CSV / JSON sources read it under this one name.
@@ -481,15 +490,18 @@ pub struct ConfigEntry {
 
 impl ConfigEntry {
     /// Parses `raw` as this entry's type. `key` is the key as the user
-    /// wrote it, used in the error message.
+    /// wrote it, used in the error message; a Spark key's error is Spark's
+    /// `INVALID_CONF_VALUE`.
     pub fn parse(&self, key: &str, raw: &str) -> Result<ConfigValue, KrishivError> {
         self.value_type.parse(raw).map_err(|reason| {
-            KrishivInvalidConfigValue {
-                value: format!("'{raw}'"),
-                key: format!("\"{key}\""),
-                reason,
-            }
-            .into()
+            spark_errors::spark_error(key, raw, self.value_type).unwrap_or_else(|| {
+                KrishivInvalidConfigValue {
+                    value: format!("'{raw}'"),
+                    key: format!("\"{key}\""),
+                    reason,
+                }
+                .into()
+            })
         })
     }
 }
@@ -605,7 +617,23 @@ impl Config {
                         self.unregistered.insert(key.to_owned(), value.to_owned());
                         return Ok(None);
                     }
-                    legacy::Verdict::Handled | legacy::Verdict::Unknown => {}
+                    legacy::Verdict::Handled => {
+                        // The engine reads these as booleans; Spark refuses another text when it is set.
+                        if legacy::BOOLEAN_HANDLED.contains(&key)
+                            && !matches!(
+                                value.trim().to_ascii_lowercase().as_str(),
+                                "true" | "false"
+                            )
+                        {
+                            return Err(crate::error::InvalidConfValueTypeMismatch {
+                                conf_value: value.to_owned(),
+                                conf_name: key.to_owned(),
+                                conf_type: "boolean".to_owned(),
+                            }
+                            .into());
+                        }
+                    }
+                    legacy::Verdict::Unknown => {}
                 }
             }
             // One warning per key: re-setting a key already seen stays silent.

@@ -488,6 +488,8 @@ impl Teardown {
                     self.exprs.extend([m.left, m.right]);
                     self.exprs.extend(m.tolerance);
                     self.exprs.extend(m.distance);
+                    self.exprs
+                        .extend(m.sort.into_iter().flat_map(|(l, r)| [l, r]));
                 }
             }
             PlanNode::Sort { input, order, .. } => {
@@ -610,7 +612,10 @@ impl Teardown {
                 self.exprs
                     .extend(within_group.into_iter().map(|SortOrder { expr, .. }| expr));
             }
-            ExprNode::Resolved(ResolvedExpr::StateInput { columns, .. }) => {
+            ExprNode::Resolved(
+                ResolvedExpr::StateInput { columns, .. }
+                | ResolvedExpr::FinalizeState { columns, .. },
+            ) => {
                 self.exprs.extend(columns);
             }
             ExprNode::Cast { expr, .. }

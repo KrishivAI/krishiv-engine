@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use super::{
     ConfigEntry, ConfigValue, Scope, SettableBy, ValueType,
-    agg_output_filter::EXEC_AGG_OUTPUT_FILTER, agg_top_n_bound::EXEC_AGG_TOP_N_BOUND,
-    build_projection::EXEC_JOIN_BUILD_PROJECTION, direct_keys::EXEC_AGG_DIRECT_KEYS,
-    distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE, join_cost::JOIN_COST,
-    partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    agg_output_filter::EXEC_AGG_OUTPUT_FILTER, agg_sorted_runs::EXEC_AGG_SORTED_RUNS,
+    agg_top_n_bound::EXEC_AGG_TOP_N_BOUND, build_projection::EXEC_JOIN_BUILD_PROJECTION,
+    direct_keys::EXEC_AGG_DIRECT_KEYS, distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
+    join_cost::JOIN_COST, partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
     scan_instance::EXEC_SCAN_INSTANCE_PROJECTION,
 };
 
@@ -56,8 +56,8 @@ pub use connect_client::{
     LOCAL_RELATION_CHUNK_SIZE_BYTES, LOCAL_RELATION_CHUNK_SIZE_ROWS, LOCAL_RELATION_SIZE_LIMIT,
     PANDAS_CONVERT_TO_ARROW_ARRAY_SAFELY, PANDAS_INFER_DICT_AS_MAP, PANDAS_STRUCT_HANDLING_MODE,
     PYSPARK_INFER_NESTED_DICT_AS_STRUCT, PYSPARK_LEGACY_INFER_ARRAY_FROM_FIRST,
-    PYSPARK_LEGACY_INFER_MAP_FROM_FIRST, REPL_EAGER_EVAL_ENABLED, REPL_EAGER_EVAL_MAX_NUM_ROWS,
-    REPL_EAGER_EVAL_TRUNCATE, SQL_TIMESTAMP_TYPE,
+    PYSPARK_LEGACY_INFER_MAP_FROM_FIRST, PYSPARK_PLOTTING_MAX_ROWS, REPL_EAGER_EVAL_ENABLED,
+    REPL_EAGER_EVAL_MAX_NUM_ROWS, REPL_EAGER_EVAL_TRUNCATE, SQL_TIMESTAMP_TYPE,
 };
 pub use lakehouse::{
     CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
@@ -70,8 +70,9 @@ pub use lakehouse::{
 pub use optimizer::{
     DERIVED_KEYS_ABOVE, DISCOVER_KEYS, DISCOVER_KEYS_TIMEOUT, EXPERIMENTAL_GROUP_KEY_CODE_FORCE,
     GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
-    PAYLOAD_ABOVE_AGGREGATE, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER,
-    SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    PAYLOAD_ABOVE_AGGREGATE, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FINALIZE_PER_SET, ROLLUP_FROM_PARENT,
+    SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN, SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES,
+    SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
 };
 pub use result_cache::{RESULT_CACHE_ENABLED, RESULT_CACHE_MAX_BYTES, RESULT_CACHE_TTL};
 pub use runtime_filter::{
@@ -87,10 +88,12 @@ pub use runtime_filter_bloom::{
 // Every public item of `server` is a config entry (Connect, Flight SQL, server).
 pub use server::*;
 pub use sql_session::{
-    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_PARQUET_INFER_EMPTY_FILES,
-    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
-    MAP_KEY_DEDUP_POLICY, SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH,
-    SQL_PATH_ENABLED, STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED,
+    ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_JSON_EXACT_STRINGS, IO_JSON_SURROGATES,
+    IO_PARQUET_IGNORE_VARIANT_ANNOTATION, IO_PARQUET_INFER_EMPTY_FILES,
+    IO_PARQUET_VARIANT_ANNOTATE, IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME,
+    IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, MAP_KEY_DEDUP_POLICY,
+    SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH, SQL_PATH_ENABLED,
+    STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
 };
 pub use ui_embed::{
     UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS, UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL,
@@ -106,6 +109,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &REPL_EAGER_EVAL_ENABLED,
     &REPL_EAGER_EVAL_MAX_NUM_ROWS,
     &REPL_EAGER_EVAL_TRUNCATE,
+    &PYSPARK_PLOTTING_MAX_ROWS,
     &LOCAL_RELATION_CACHE_THRESHOLD,
     &LOCAL_RELATION_SIZE_LIMIT,
     &LOCAL_RELATION_CHUNK_SIZE_ROWS,
@@ -121,8 +125,14 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SESSION_TIME_ZONE,
     &IO_TEXT_TIME_NANOS,
     &IO_TEXT_INFER_TIME,
+    &TIME_TYPE,
     &IO_TEXT_COMPRESSION_SUFFIXES,
+    &IO_TEXT_JAVA_CHARSETS,
+    &IO_JSON_EXACT_STRINGS,
+    &IO_JSON_SURROGATES,
     &IO_PARQUET_INFER_EMPTY_FILES,
+    &IO_PARQUET_VARIANT_ANNOTATE,
+    &IO_PARQUET_IGNORE_VARIANT_ANNOTATION,
     &IO_TEXT_SECOND_OFFSETS,
     &SQL_PATH_ENABLED,
     &SCHEMA_LEVEL_COLLATIONS_ENABLED,
@@ -138,6 +148,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &EXEC_AGG_DIRECT_KEYS,
     &EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
     &EXEC_AGG_OUTPUT_FILTER,
+    &EXEC_AGG_SORTED_RUNS,
     &EXEC_AGG_TOP_N_BOUND,
     &EXEC_DEBUG_PLAN_ROUND_TRIP,
     &EXEC_JOIN_ROW_LAYOUT,
@@ -218,8 +229,10 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SHARE_REPEATED_SUBTREES,
     &SHARE_FILTERED_SCANS,
     &ROLLUP_FROM_PARENT,
+    &ROLLUP_FINALIZE_PER_SET,
     &SHARE_LITERAL_INSTANCES,
     &SEMI_ANTI_JOIN_ORDER,
+    &SEMI_JOIN_THROUGH_JOIN,
     &PRESERVED_SIDE_SEMI_JOIN,
     &JOIN_PRUNE_FIRST,
     &SPILL_DIR,
@@ -381,6 +394,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SERVER_ALLOW_CORE_DUMPS,
     &SERVER_METRICS_PUBLIC,
     &SERVER_ALLOWED_HOSTS,
+    &SERVER_ROLE,
     &FLIGHT_SQL_ENABLED,
     &FLIGHT_SQL_HANDLE_TTL,
     &FLIGHT_SQL_MAX_HANDLES_PER_SESSION,
@@ -546,7 +560,7 @@ pub static EXEC_SEED: ConfigEntry = ConfigEntry {
 /// `spark.sql.shuffle.partitions`, accepted as a hint only.
 pub static SHUFFLE_PARTITIONS_HINT: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.shuffle.partitionsHint",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: 1 },
     default: None,
     doc: "Shuffle partition count requested by the user. Treated as a hint: partitioning \
           is driven by `krishiv.exec.targetPartitionBytes`.",
@@ -977,7 +991,8 @@ pub static DETERMINISTIC_ORDER: ConfigEntry = ConfigEntry {
           float sum under a window, a sort-merge join or a very large grouping can still differ, \
           because those size their buckets by the thread count). A scan \
           pipeline whose source can be split deterministically runs one driver per logical \
-          partition (up to 16), morsels are dealt to them by ordinal, and their partial states \
+          partition (up to 16), morsels are dealt to them by ordinal (a block of consecutive morsels each for a sink that \
+          keeps the source order), and their partial states \
           are combined in partition order, so partial states (a decimal `sum` or `avg`, whose \
           overflow can depend on the order of the merges) merge the same way and a query \
           without `ORDER BY` returns its rows in the same order on every run, byte for byte, \
@@ -1007,9 +1022,12 @@ pub static SPILL_DIR: ConfigEntry = ConfigEntry {
           pressure). Each process creates its own subdirectory and removes it on exit; \
           subdirectories left behind by crashed processes are removed at the next start. \
           When unset: the first of `$XDG_CACHE_HOME` (or `~/.cache`) `/krishiv/spill`, \
-          `/var/tmp/krishiv-spill-<uid>` and `<temp dir>/krishiv-spill-<uid>` that is not on a \
-          RAM file system (tmpfs). Prefer a local SSD; network and FUSE file systems are \
-          refused.",
+          `/var/tmp/krishiv-spill-<uid>` and `<temp dir>/krishiv-spill-<uid>` that this process \
+          can write and that is not on a RAM file system (tmpfs); with none on disk (a read-only \
+          root), the first writable one. Prefer a local SSD; network and FUSE file systems are \
+          refused, and so is a directory owned by another user or writable by group or others \
+          (`chmod go-w` it; for a shared sticky directory such as `/tmp`, use a private \
+          subdirectory instead: `mkdir -m 700 /tmp/krishiv-spill`).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
@@ -1533,7 +1551,7 @@ pub static IO_CREDENTIALS_REFRESH_SKEW: ConfigEntry = ConfigEntry {
 /// `spark.sql.optimizer.windowGroupLimitThreshold`.
 pub static WINDOW_GROUP_LIMIT_THRESHOLD: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.optimizer.windowGroupLimitThreshold",
-    value_type: ValueType::Int,
+    value_type: ValueType::Int32 { min: -1 },
     default: Some(ConfigValue::Int(1000)),
     doc: "Highest rank a filter on row_number, rank or dense_rank may keep for the rows past it \
           in each window partition to be dropped before the window is evaluated (Spark's window \
@@ -1626,7 +1644,8 @@ pub static LEGACY_CODING_ERROR_ACTION: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Bool(false)),
     doc: "When true, `encode` writes `?` for a character the charset cannot hold and `decode` \
           reads malformed input as U+FFFD; when false both raise \
-          `MALFORMED_CHARACTER_CODING`.",
+          `MALFORMED_CHARACTER_CODING`. The session sets it from its Spark profile: `true` under \
+          the 3.5 profile.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
@@ -1640,7 +1659,8 @@ pub static LEGACY_JAVA_CHARSETS: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Bool(false)),
     doc: "When true, `encode` and `decode` also accept `windows-1252` and the ISO-8859 family \
           under Java's names; other Java charsets are not supported. When false they accept \
-          only Spark's default seven.",
+          only Spark's default seven. The session sets it from its Spark profile: `true` under \
+          the 3.5 profile.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
@@ -1665,7 +1685,7 @@ pub static BINARY_OUTPUT_STYLE: ConfigEntry = ConfigEntry {
 /// `spark.sql.legacy.timeParserPolicy`.
 pub static LEGACY_TIME_PARSER_POLICY: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.legacy.timeParserPolicy",
-    value_type: ValueType::Enum(&["EXCEPTION", "CORRECTED", "LEGACY"]),
+    value_type: ValueType::Enum(&["EXCEPTION", "LEGACY", "CORRECTED"]),
     default: Some(ConfigValue::String(Cow::Borrowed("EXCEPTION"))),
     doc: "How the datetime pattern functions (`date_format`, `to_date`, `to_timestamp`, \
           `unix_timestamp`, `from_unixtime`) and the JSON, CSV and XML functions read and print \
@@ -1742,12 +1762,13 @@ pub static METRICS_ENABLED: ConfigEntry = ConfigEntry {
 /// `spark.sql.avro.compression.codec`.
 pub static AVRO_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.avro.compression.codec",
+    // The order Spark prints (a Scala `Set` of six, so hash order), which the error text shows.
     value_type: ValueType::Enum(&[
-        "uncompressed",
-        "deflate",
-        "snappy",
         "bzip2",
+        "deflate",
+        "uncompressed",
         "xz",
+        "snappy",
         "zstandard",
     ]),
     default: Some(ConfigValue::String(Cow::Borrowed("snappy"))),
@@ -1762,7 +1783,7 @@ pub static AVRO_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
 /// `spark.sql.avro.datetimeRebaseModeInRead`.
 pub static AVRO_DATETIME_REBASE_MODE_IN_READ: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.avro.datetimeRebaseModeInRead",
-    value_type: ValueType::Enum(&["EXCEPTION", "CORRECTED", "LEGACY"]),
+    value_type: ValueType::Enum(&["EXCEPTION", "LEGACY", "CORRECTED"]),
     default: Some(ConfigValue::String(Cow::Borrowed("EXCEPTION"))),
     doc: "How an Avro read treats dates and timestamps before 1582-10-15 in files whose writer \
           is unknown (files written by Spark 3.0 or later say how they were written): \

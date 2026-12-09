@@ -61,9 +61,19 @@ Extra conditions in `ON` are applied before the nearest row is chosen, so a righ
 
 ## Limits
 
-- A forward join (`<=` or `<`) refuses a floating-point match column (`DOUBLE`, `FLOAT`), an integral or non-exact
-  decimal one when ANSI mode is off, and a `TIMESTAMP` in a session time zone whose UTC offset can decrease. A backward
-  join does not apply these checks.
+- A forward join (`<=` or `<`) refuses a floating-point match column (`DOUBLE`, `FLOAT`), and an integral or non-exact
+  decimal one when ANSI mode is off. A backward join does not apply these checks.
+- A forward join also refuses a match column of a tuple, array or struct type, and a comparison whose implicit cast
+  changes the sort order of an operand (`INT <= STRING` compares the string as a number but sorts it as text), with
+  `KRISHIV_UNSUPPORTED_FEATURE`. A backward join runs both.
+- A forward SQL join on `TIMESTAMP` values ranks the right rows by their local time in the session time zone, as Spark
+  4.3.0 does: across a daylight-saving fallback, where local times repeat, a left row moves on from its first passing
+  right row while the next passing row's local time is strictly earlier.
+- A Spark Connect (DataFrame) as-of join on `TIMESTAMP` values runs in any session time zone, but Spark takes the right
+  row of the smallest local-time distance there, which across a daylight-saving fallback can be another row than the
+  nearest instant. Krishiv returns the nearest instant and fails the query with `KRISHIV_UNSUPPORTED_FEATURE` when a
+  match lies within the hour a fallback repeats (the offset drop), where another instant could read as near in local
+  time, even when no right row lies there. Use UTC or another fixed offset, `TIMESTAMP_NTZ` values, or the SQL form to avoid it.
 - Only inner and `LEFT` (`LEFT OUTER`) as-of joins exist. `RIGHT`, `FULL`, `CROSS`, `NATURAL`, `SEMI` and `ANTI`
   before `ASOF` are a `PARSE_SYNTAX_ERROR`, as in Spark.
 - `MATCH_CONDITION` is required: an as-of join without one is a `PARSE_SYNTAX_ERROR`.

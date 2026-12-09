@@ -186,11 +186,9 @@ fn inline_table_of_unevaluable_expressions_fails() {
             frame: None,
         }),
     }));
+    // The window binds first: an unordered `row_number` is its own error (a Spark 4.3.0 run).
     let r = run(inline_table(vec![vec![window]], &["a"]), &ctx);
-    assert_eq!(
-        class(&r),
-        "INVALID_INLINE_TABLE.CANNOT_EVALUATE_EXPRESSION_IN_INLINE_TABLE"
-    );
+    assert_eq!(class(&r), "WINDOW_FUNCTION_FRAME_NOT_ORDERED");
     let subquery = Expr::new(ExprNode::Subquery {
         kind: crate::SubqueryKind::Scalar,
         plan: Arc::new(LogicalPlan::new(PlanNode::OneRowRelation)),
@@ -380,7 +378,13 @@ fn legacy_flag_confs_follow_session_confs() {
     // booleans are not registry entries, so `SET` does not validate them).
     let odd_bool = conf(&[("spark.sql.legacy.allowParameterlessCount", "sometimes")]);
     assert!(!odd_bool.allow_parameterless_count);
-    assert_eq!(ResolutionConf::KEYS.len(), 35);
+    assert_eq!(ResolutionConf::KEYS.len(), 37);
+    assert!(d.optimize_one_row_subquery);
+    let off = conf(&[(
+        "spark.sql.optimizer.optimizeOneRowRelationSubquery",
+        "false",
+    )]);
+    assert!(!off.optimize_one_row_subquery);
     let charsets = conf(&[
         ("spark.sql.legacy.javaCharsets", "true"),
         ("spark.sql.legacy.codingErrorAction", "TRUE"),
@@ -419,6 +423,7 @@ fn parameterless_count_honours_the_legacy_flag() {
     let distinct = || {
         LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Function(
             crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),
@@ -434,6 +439,7 @@ fn parameterless_count_honours_the_legacy_flag() {
     let filtered = || {
         LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Function(
             crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),
@@ -451,6 +457,7 @@ fn parameterless_count_honours_the_legacy_flag() {
     let over = || {
         LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Window(crate::WindowExpr {
             function: Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),
@@ -572,12 +579,12 @@ fn legacy_cte_inlining_prefers_outer_definitions() {
     let nested = with(
         "t",
         LogicalPlan::table(["v"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
     let outer = with(
         "t2",
         nested,
-        LogicalPlan::table(["t2"]).project(vec![star()]),
+        LogicalPlan::table(["t2"]).project(vec![star_of(None)]),
     );
     let outer = with("t", LogicalPlan::table(["u"]), outer);
     let gone = eliminate(&Arc::new(outer), policy()).unwrap();
@@ -587,12 +594,12 @@ fn legacy_cte_inlining_prefers_outer_definitions() {
     let nested = with(
         "t3",
         LogicalPlan::table(["t1"]),
-        LogicalPlan::table(["t3"]).project(vec![star()]),
+        LogicalPlan::table(["t3"]).project(vec![star_of(None)]),
     );
     let outer = with(
         "t2",
         nested,
-        LogicalPlan::table(["t2"]).project(vec![star()]),
+        LogicalPlan::table(["t2"]).project(vec![star_of(None)]),
     );
     let outer = with("t1", LogicalPlan::table(["u"]), outer);
     let gone = eliminate(&Arc::new(outer), policy()).unwrap();
@@ -623,7 +630,7 @@ fn legacy_cte_self_reference_reads_the_outer_name_or_the_table() {
     let alone = with(
         "t",
         LogicalPlan::table(["t"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
     let gone = eliminate(&Arc::new(alone), policy).unwrap();
     assert_eq!(single_reads(&gone), ["t"]);
@@ -632,9 +639,13 @@ fn legacy_cte_self_reference_reads_the_outer_name_or_the_table() {
     let inner = with(
         "t",
         LogicalPlan::table(["t"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
-    let outer = with("t", LogicalPlan::table(["u"]), inner.project(vec![star()]));
+    let outer = with(
+        "t",
+        LogicalPlan::table(["u"]),
+        inner.project(vec![star_of(None)]),
+    );
     let gone = eliminate(&Arc::new(outer), policy).unwrap();
     assert_eq!(single_reads(&gone), ["u"]);
 }
@@ -700,7 +711,7 @@ fn exception_conflict_check_is_linear_on_shared_plans() {
 fn legacy_analysis_keeps_the_input_key_of_the_callers_plan() {
     use crate::analyzer::CtePrecedencePolicy;
     let plan = LogicalPlan::new(PlanNode::WithCte {
-        input: Arc::new(LogicalPlan::table(["t"]).project(vec![star()])),
+        input: Arc::new(LogicalPlan::table(["t"]).project(vec![star_of(None)])),
         ctes: vec![Cte {
             name: "t".to_owned(),
             plan: Arc::new(LogicalPlan::table(["u"])),
@@ -736,12 +747,12 @@ fn exception_cte_conflicts_follow_spark() {
     let nested = with(
         "t",
         LogicalPlan::table(["u"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
     let outer = with(
         "t2",
         nested,
-        LogicalPlan::table(["t2"]).project(vec![star()]),
+        LogicalPlan::table(["t2"]).project(vec![star_of(None)]),
     );
     let outer = with("t", LogicalPlan::table(["u"]), outer);
     let err = run(outer, &exc).unwrap_err();
@@ -760,12 +771,12 @@ fn exception_cte_conflicts_follow_spark() {
     let nested = with(
         "t",
         LogicalPlan::table(["u"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
     let outer = with(
         "t2",
         nested,
-        LogicalPlan::table(["t2"]).project(vec![star()]),
+        LogicalPlan::table(["t2"]).project(vec![star_of(None)]),
     );
     let outer = with("t", LogicalPlan::table(["u"]), outer);
     assert_eq!(class(&run(outer, &ctx())), "OK");
@@ -774,7 +785,7 @@ fn exception_cte_conflicts_follow_spark() {
     let inner = with(
         "t",
         LogicalPlan::table(["u"]),
-        LogicalPlan::table(["t"]).project(vec![star()]),
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
     );
     let outer = with("t", LogicalPlan::table(["t"]), inner);
     assert_eq!(class(&run(outer, &exc)), "OK");
@@ -783,9 +794,13 @@ fn exception_cte_conflicts_follow_spark() {
     let inner = with(
         "aBc",
         LogicalPlan::table(["u"]),
-        LogicalPlan::table(["aBC"]).project(vec![star()]),
+        LogicalPlan::table(["aBC"]).project(vec![star_of(None)]),
     );
-    let mid = with("t", inner, LogicalPlan::table(["t"]).project(vec![star()]));
+    let mid = with(
+        "t",
+        inner,
+        LogicalPlan::table(["t"]).project(vec![star_of(None)]),
+    );
     let outer = with("abc", LogicalPlan::table(["t"]), mid);
     let err = run(outer, &exc).unwrap_err();
     assert_eq!(
@@ -1181,4 +1196,372 @@ fn having_and_order_by_prefer_grouping_over_duplicate_outputs() {
         .collect();
     assert_eq!(params.get("objectName").map(String::as_str), Some("`a`"));
     assert_eq!(params.get("proposal").map(String::as_str), Some("`a`, `a`"));
+}
+
+/// From Spark 4.0 plan-id resolution treats `Union` as a leaf (v4.0.0 source; Connect runs of
+/// 4.1.0 and 4.2.0: `a.union(b).select(a.c)` and `.filter(a.c > 0)` raise, the union's own and a
+/// later `select`'s references resolve). Spark 3.5 searches below it: a 3.5.7 Connect run
+/// resolves the first input's reference ([`dataframe_reference_below_a_union_on_3_5`]).
+#[test]
+fn dataframe_reference_below_a_union_does_not_resolve() {
+    let ctx = ctx();
+    let union = |by_name| {
+        with_id(
+            LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::new(df("t", 1)), Arc::new(df("t", 2))],
+                by_name,
+                allow_missing_columns: false,
+            }),
+            3,
+        )
+    };
+    for by_name in [false, true] {
+        for below in [1, 2] {
+            let r = run(union(by_name).project(vec![col("a", below)]), &ctx);
+            assert_eq!(
+                class(&r),
+                "CANNOT_RESOLVE_DATAFRAME_COLUMN",
+                "{by_name} {below}"
+            );
+        }
+        // The union's own reference resolves to the union's column: the same output (name, type,
+        // attribute id) as the bare name `a` over the union.
+        let own = run(union(by_name).project(vec![col("a", 3)]), &ctx).unwrap();
+        let bare = run(
+            union(by_name).project(vec![Expr::new(ExprNode::Column(ColumnRef::new(vec![
+                "a".to_owned(),
+            ])))]),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(own.output.len(), 1, "{by_name}");
+        assert_eq!(own.output[0].name, "a", "{by_name}");
+        assert_eq!(own.output, bare.output, "{by_name}");
+        assert_eq!(
+            own.plan.root().to_string(),
+            bare.plan.root().to_string(),
+            "{by_name}"
+        );
+    }
+}
+
+/// `df["*"]` with a plan id, or a bare `*`.
+fn star_of(id: Option<i64>) -> Expr {
+    Expr::new(ExprNode::Star(Star {
+        regex: None,
+        replace: Vec::new(),
+        position: None,
+        qualifier: Vec::new(),
+        except: Vec::new(),
+        plan_id: id.map(PlanId),
+    }))
+}
+
+/// A star still descends below a `Union` from Spark 4.0, though a column reference does not
+/// (`ColumnResolutionHelper`, v4.2.0 l. 712-724 against l. 630-635). Spark 4.0.5 and 4.2.1 Connect
+/// runs, `a = spark.range(1)`, `b = spark.range(1, 2)`: `a.union(b).select(a["*"])` is
+/// `['id'] [0, 1]` (the first input's columns are the union's), `select(b["*"])` is
+/// `CANNOT_RESOLVE_DATAFRAME_COLUMN`, and `u.select(u["*"])` is `['id'] [0, 1]`.
+#[test]
+fn dataframe_star_below_a_union_expands_the_first_input() {
+    let ctx = ctx();
+    let union = |by_name| {
+        with_id(
+            LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::new(df("t", 1)), Arc::new(df("t", 2))],
+                by_name,
+                allow_missing_columns: false,
+            }),
+            3,
+        )
+    };
+    for by_name in [false, true] {
+        let all = run(union(by_name).project(vec![star_of(None)]), &ctx).unwrap();
+        let names = |a: &AnalyzedPlan| a.output.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&all), ["a", "b", "c"], "{by_name}");
+        for id in [1, 3] {
+            let r = run(union(by_name).project(vec![star_of(Some(id))]), &ctx).unwrap();
+            assert_eq!(r.output, all.output, "{by_name} {id}");
+        }
+        let second = run(union(by_name).project(vec![star_of(Some(2))]), &ctx);
+        assert_eq!(
+            class(&second),
+            "CANNOT_RESOLVE_DATAFRAME_COLUMN",
+            "{by_name}"
+        );
+    }
+}
+
+/// Spark 3.5 has no union leaf rule: on the 3.5 profile a reference to the first input below a
+/// union resolves to the union's column (3.5.7 Connect run: `a.union(b).select(a.c)` is
+/// `[1, 5, 7]`), exactly as the bare name does.
+#[test]
+fn dataframe_reference_below_a_union_on_3_5() {
+    let mut ctx = ctx();
+    ctx.profile = SparkProfile::V3_5;
+    let union = with_id(
+        LogicalPlan::new(PlanNode::Union {
+            inputs: vec![Arc::new(df("t", 1)), Arc::new(df("t", 2))],
+            by_name: false,
+            allow_missing_columns: false,
+        }),
+        3,
+    );
+    let c = |n: &str| Expr::new(ExprNode::Column(ColumnRef::new(vec![n.to_owned()])));
+    let bare = run(union.clone().project(vec![c("a")]), &ctx).unwrap();
+    for id in [1, 3] {
+        let r = run(union.clone().project(vec![col("a", id)]), &ctx).unwrap();
+        assert_eq!(r.output, bare.output, "{id}");
+    }
+    // The second input's column, and the first input's once widening cast it, do not reach
+    // the projection: Spark 3.5.7 resolves the reference to the input's own attribute and
+    // `CheckAnalysis` refuses the operator (Connect run: `a.union(b).select(b["id"])`,
+    // `a.union(c).select(a["id"])` with `c`'s `id` a double).
+    let r = run(union.project(vec![col("a", 2)]), &ctx);
+    assert_eq!(
+        class(&r),
+        "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION"
+    );
+    let widened = with_id(
+        LogicalPlan::new(PlanNode::Union {
+            inputs: vec![
+                Arc::new(with_id(df("t", 1).project(vec![c("a")]), 5)),
+                Arc::new(with_id(df("t", 2).project(vec![c("c")]), 6)),
+            ],
+            by_name: false,
+            allow_missing_columns: false,
+        }),
+        9,
+    );
+    let r = run(widened.project(vec![col("a", 5)]), &ctx);
+    assert_eq!(
+        class(&r),
+        "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION"
+    );
+    // A column of no input of that name: the other class.
+    let r = run(
+        with_id(df("t", 1), 7)
+            .project(vec![c("b")])
+            .project(vec![col("a", 7)]),
+        &ctx,
+    );
+    assert_eq!(
+        class(&r),
+        "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
+    );
+}
+
+/// A filter or sort that reads a DataFrame column a projection below dropped gets it back, as a
+/// name does (`ResolveMissingReferences`), and the result keeps the projection's columns. Spark
+/// 3.5.7 Connect: `a.select(a["id"]).filter(a["x"] > 10)` and `.select(a["id"])` over it are
+/// `[(1,)]`, `.sort(a["x"])` orders by it; `.select(a["x"])` is still
+/// `MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT`. Spark 4.0.5 Connect: the filter
+/// also `[(1)]`.
+#[test]
+fn a_filter_or_sort_widens_for_a_dataframe_column() {
+    for profile in [SparkProfile::V3_5, SparkProfile::V4_2] {
+        let mut ctx = ctx();
+        ctx.profile = profile;
+        let kept = || with_id(df("t", 7).project(vec![col("a", 7)]), 8);
+        let filtered = kept().filter(gt(col("b", 7), int(10)));
+        let r = run(filtered.clone(), &ctx).unwrap();
+        let names: Vec<_> = r.output.iter().map(|c| c.name.clone()).collect();
+        assert_eq!(names, ["a"], "{profile:?}");
+        let r = run(filtered.project(vec![col("a", 7)]), &ctx).unwrap();
+        assert_eq!(r.output.len(), 1, "{profile:?}");
+        let sorted = kept().sort(vec![crate::SortOrder::asc(col("b", 7))]);
+        let r = run(sorted, &ctx).unwrap();
+        let names: Vec<_> = r.output.iter().map(|c| c.name.clone()).collect();
+        assert_eq!(names, ["a"], "{profile:?}");
+        // A projection does not widen.
+        let r = run(kept().project(vec![col("b", 7)]), &ctx);
+        let want = if profile == SparkProfile::V3_5 {
+            "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
+        } else {
+            "CANNOT_RESOLVE_DATAFRAME_COLUMN"
+        };
+        assert_eq!(class(&r), want, "{profile:?}");
+        // A column the DataFrame never had stays unresolved.
+        let r = run(kept().filter(gt(col("zz", 7), int(10))), &ctx);
+        assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN", "{profile:?}");
+        // Over an aggregate only its grouping columns come back: Spark 3.5.7 Connect
+        // `a.groupBy(a["id"]).count().filter(a["x"] > 1)` is `MISSING_ATTRIBUTES`. Spark 4.2.1
+        // finds the DataFrame but the aggregate drops `x`, so the reference stays unresolved and
+        // resolves by name in the aggregate's input (`resolveColWithAgg`); not a grouping or
+        // aggregate input there, it is an untagged name again (`RemoveTempResolvedColumn`) and
+        // `CheckAnalysis` proposes the aggregate's output: `UNRESOLVED_COLUMN.WITH_SUGGESTION`.
+        // A sort over the aggregate reads it the same way (`ResolveReferencesInSort`).
+        let grouped = || df("t", 7).aggregate(vec![col("a", 7)], vec![col("a", 7)]);
+        let want = if profile == SparkProfile::V3_5 {
+            "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
+        } else {
+            "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+        };
+        let r = run(grouped().filter(gt(col("b", 7), int(1))), &ctx);
+        assert_eq!(class(&r), want, "{profile:?}");
+        if profile != SparkProfile::V3_5 {
+            let r = run(
+                grouped().sort(vec![crate::SortOrder::asc(col("b", 7))]),
+                &ctx,
+            );
+            assert_eq!(class(&r), want, "{profile:?}");
+            // Inside an aggregate call it reads the aggregate's input, as a name does.
+            let r = run(
+                grouped().filter(gt(f("max", vec![col("b", 7)]), int(1))),
+                &ctx,
+            );
+            assert!(
+                r.is_ok(),
+                "{profile:?} {:?}",
+                r.as_ref().err().map(|e| e.error.error_class().name())
+            );
+            // A name the aggregate's input lacks keeps its DataFrame: no fallback.
+            let r = run(grouped().filter(gt(col("zz", 7), int(1))), &ctx);
+            assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN", "{profile:?}");
+            // A DataFrame not below at all is refused before any fallback.
+            let r = run(grouped().filter(gt(col("b", 77), int(1))), &ctx);
+            assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN", "{profile:?}");
+        }
+    }
+}
+
+/// A DataFrame star is all or nothing, and two inputs keeping it are ambiguous, from Spark 4.0
+/// (`resolveDataFrameStarRecursively` / `resolveDataFrameStarByPlanId`, v4.2.0 l. 698-724).
+/// Spark 4.0.5 Connect run: `df.select("id").select(df["*"])` and a union whose projection keeps
+/// part of an input are `CANNOT_RESOLVE_DATAFRAME_COLUMN`, a projection keeping every column
+/// expands in the DataFrame's order, `a.union(a).select(a["*"])` is `AMBIGUOUS_COLUMN_REFERENCE`
+/// (also when a projection above drops the columns again), and a union input that widening
+/// rewrites no longer carries its columns while the first input's own type does.
+#[test]
+fn dataframe_star_is_all_or_nothing() {
+    let ctx = ctx();
+    let un = |l: LogicalPlan, r: LogicalPlan| {
+        with_id(
+            LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::new(l), Arc::new(r)],
+                by_name: false,
+                allow_missing_columns: false,
+            }),
+            9,
+        )
+    };
+    let c = |n: &str| Expr::new(ExprNode::Column(ColumnRef::new(vec![n.to_owned()])));
+    let using = |kind: JoinKind| {
+        df("t", 1).join(df("u", 2), kind, JoinCondition::Using(vec!["a".to_owned()]))
+    };
+    // (case, plan, Spark's columns or error class)
+    type Case = (
+        &'static str,
+        LogicalPlan,
+        Result<Vec<&'static str>, &'static str>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "partial_project",
+            with_id(df("t", 1).project(vec![c("a")]), 2).project(vec![star_of(Some(1))]),
+            Err("CANNOT_RESOLVE_DATAFRAME_COLUMN"),
+        ),
+        (
+            "full_project",
+            with_id(df("t", 1).project(vec![c("c"), c("a"), c("b")]), 2)
+                .project(vec![star_of(Some(1))]),
+            Ok(vec!["a", "b", "c"]),
+        ),
+        (
+            "other_dataframe",
+            df("t", 1).project(vec![star_of(Some(77))]),
+            Err("CANNOT_RESOLVE_DATAFRAME_COLUMN"),
+        ),
+        (
+            "self_union",
+            un(df("t", 1), df("t", 1)).project(vec![star_of(Some(1))]),
+            Err("AMBIGUOUS_COLUMN_REFERENCE"),
+        ),
+        (
+            "self_union_partial_above",
+            with_id(un(df("t", 1), df("t", 1)).project(vec![c("a")]), 10)
+                .project(vec![star_of(Some(1))]),
+            Err("AMBIGUOUS_COLUMN_REFERENCE"),
+        ),
+        (
+            "union_partial_above",
+            with_id(un(df("t", 1), df("t", 2)).project(vec![c("a")]), 10)
+                .project(vec![star_of(Some(1))]),
+            Err("CANNOT_RESOLVE_DATAFRAME_COLUMN"),
+        ),
+        (
+            "widen_first",
+            un(
+                with_id(df("t", 1).project(vec![c("a")]), 5),
+                with_id(df("t", 2).project(vec![c("c")]), 6),
+            )
+            .project(vec![star_of(Some(5))]),
+            Err("CANNOT_RESOLVE_DATAFRAME_COLUMN"),
+        ),
+        (
+            "widen_second",
+            un(
+                with_id(df("t", 2).project(vec![c("c")]), 6),
+                with_id(df("t", 1).project(vec![c("a")]), 5),
+            )
+            .project(vec![star_of(Some(6))]),
+            Ok(vec!["c"]),
+        ),
+        // Spark 4.0.5: `a.join(b, "id").select(b["*"])` is `id, y`, the key the join merged
+        // read from the hidden list (inner, left outer, through a filter).
+        (
+            "using_right_star",
+            with_id(using(JoinKind::Inner), 20).project(vec![star_of(Some(2))]),
+            Ok(vec!["a", "d"]),
+        ),
+        (
+            "using_left_outer_right_star",
+            with_id(using(JoinKind::LeftOuter), 20).project(vec![star_of(Some(2))]),
+            Ok(vec!["a", "d"]),
+        ),
+        (
+            "using_filter_right_star",
+            with_id(
+                with_id(using(JoinKind::Inner), 20)
+                    .filter(Expr::new(ExprNode::Literal(crate::Literal::Boolean(true)))),
+                21,
+            )
+            .project(vec![star_of(Some(2))]),
+            Ok(vec!["a", "d"]),
+        ),
+        (
+            "using_left_star",
+            with_id(using(JoinKind::Inner), 20).project(vec![star_of(Some(1))]),
+            Ok(vec!["a", "b", "c"]),
+        ),
+    ];
+    for (name, plan, want) in cases {
+        let got = run(plan, &ctx);
+        match want {
+            Ok(cols) => {
+                let out: Vec<&str> = got
+                    .as_ref()
+                    .map(|a| a.output.iter().map(|o| o.name.as_str()).collect())
+                    .unwrap_or_default();
+                assert_eq!(out, cols, "{name}: {}", class(&got));
+            }
+            Err(cls) => assert_eq!(class(&got), cls, "{name}"),
+        }
+    }
+}
+
+/// The 3.5 profile keeps its star as before: Spark 3.5 Connect has no DataFrame star, and the native
+/// APIs' star there gives the DataFrame's columns that reach the operator.
+#[test]
+fn dataframe_star_on_3_5_gives_the_columns_left() {
+    let mut ctx = ctx();
+    ctx.profile = SparkProfile::V3_5;
+    let c = |n: &str| Expr::new(ExprNode::Column(ColumnRef::new(vec![n.to_owned()])));
+    let r = run(
+        with_id(df("t", 1).project(vec![c("a")]), 2).project(vec![star_of(Some(1))]),
+        &ctx,
+    )
+    .unwrap();
+    let out: Vec<&str> = r.output.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(out, ["a"]);
 }

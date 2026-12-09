@@ -239,9 +239,10 @@ pub static CONNECT_MAX_RESPONSE_BYTES: ConfigEntry = startup(
     ConfigValue::Size(1024 * MIB),
     "Most bytes of encoded `ExecutePlan` responses all operations of the server may hold at \
      once. Each operation reserves its worst case (`krishiv.connect.execute.aheadBytes` plus, \
-     reattachable, `krishiv.connect.execute.retryBufferSize`) before its first response and \
-     returns it when released, abandoned or ended; past the cap a new operation waits for one \
-     to end, a running one never waits. Must be at least that worst case (checked at startup). \
+     reattachable, `krishiv.connect.execute.retryBufferSize`) before its first response. Once \
+     its result is complete it keeps the lesser of that reservation and the bytes it buffers \
+     at that moment, and that amount stays reserved until the operation is released, abandoned \
+     or ended (releasing buffered responses earlier does not shrink it); past the cap a new operation waits, a running one never waits. Must be at least that worst case (checked at startup). \
      The reservation assumes responses smaller than the ahead budget: a reattachable operation \
      can hold up to two responses more (the one being sent and the one crossing the retry \
      window), each at most `spark.connect.grpc.arrow.maxBatchSize`; every held response is also \
@@ -438,6 +439,18 @@ pub static SERVER_ALLOWED_HOSTS: ConfigEntry = startup(
      when it is bound to a loopback address, besides `localhost`, `127.0.0.1` and `[::1]`. A \
      request with any other `Host` is refused with 421, which stops a web page from reaching the \
      admin API through DNS rebinding. Unset: only the loopback names.",
+    None,
+);
+
+/// The part this process plays in a cluster (reserved for distributed mode, design P2-T171).
+pub static SERVER_ROLE: ConfigEntry = startup(
+    "krishiv.server.role",
+    ValueType::Enum(&["standalone", "coordinator", "worker"]),
+    ConfigValue::String(std::borrow::Cow::Borrowed("standalone")),
+    "The part `krishiv server` plays in a cluster. `standalone` (the default and, in this release, \
+     the only one that runs) plans and executes every query in this process. `coordinator` and \
+     `worker` are reserved for distributed mode, where a coordinator plans queries and workers run \
+     their tasks; the server refuses to start with either.",
     None,
 );
 

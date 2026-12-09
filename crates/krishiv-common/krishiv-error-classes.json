@@ -332,6 +332,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_INVALID_STORAGE_LEVEL" : {
+    "message" : [
+      "Invalid StorageLevel: <level>"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
     "message" : [
       "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."
@@ -367,6 +373,12 @@
       "The read-only MCP server runs one read statement; this statement is of class <statementClass>."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
+    "message" : [
+      "The embedded engine could not be loaded: <reason>."
+    ],
+    "sqlState" : "58030"
   },
   "KRISHIV_NO_OBSERVE_BEFORE_GET" : {
     "message" : [
@@ -547,6 +559,12 @@
     ],
     "sqlState" : "58030",
     "audience" : "operator"
+  },
+  "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
+    "message" : [
+      "requirement failed: Percentiles must be in the range [0, 1]"
+    ],
+    "sqlState" : "22023"
   },
   "KRISHIV_TIME_TRAVEL_NOT_FOUND" : {
     "message" : [

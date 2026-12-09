@@ -996,6 +996,16 @@ pub struct AggregateNode {
     pub distinct: ::prost::alloc::vec::Vec<bool>,
     #[prost(enumeration = "AggregateOutput", tag = "5")]
     pub output: i32,
+    /// One output row per key over the whole input (a merged partial aggregate,
+    /// F-C2b); only a hash aggregate breaker runs such a plan.
+    /// feature: finalize_state
+    #[prost(bool, tag = "6")]
+    pub unique_keys: bool,
+    /// ignorable: the input column of the one grouping key that may run as
+    /// sorted runs (a hint; the scan proves it at run time, and a reader that
+    /// skips it runs the hash aggregate with the same result).
+    #[prost(uint64, optional, tag = "7")]
+    pub sorted_key: ::core::option::Option<u64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AggregateExpr {
@@ -1066,6 +1076,15 @@ pub struct AggregateExpr {
     /// bins, at least 2).
     #[prost(int32, tag = "19")]
     pub histogram_bins: i32,
+    /// feature: count_min_sketch_aggregate (`count_min_sketch` only: the rows of counters).
+    #[prost(uint32, tag = "20")]
+    pub count_min_depth: u32,
+    /// feature: count_min_sketch_aggregate (`count_min_sketch` only: the counters a row).
+    #[prost(uint32, tag = "21")]
+    pub count_min_width: u32,
+    /// feature: count_min_sketch_aggregate (`count_min_sketch` only: the seed of the row hashes).
+    #[prost(int32, tag = "22")]
+    pub count_min_seed: i32,
 }
 /// The call of a session aggregate UDF: its implementation by name and
 /// version, and the columns the planner fixed for it. A worker must hold
@@ -1235,6 +1254,45 @@ pub struct AsOfMerge {
     /// The distance counts on every passing pair, in both directions (Spark's Connect form).
     #[prost(bool, tag = "6")]
     pub distance_on_every_pair: bool,
+    /// feature: as_of_join_sort_operands
+    /// The columns the inputs sort by when they are not the as-of columns.
+    #[prost(message, optional, tag = "7")]
+    pub sort: ::core::option::Option<AsOfSortColumns>,
+    /// feature: as_of_join_sort_operands
+    /// Out of sort order: the left value's ANSI cast, raised on a left row whose try-mode value failed
+    /// when it meets its first right row.
+    #[prost(message, optional, tag = "8")]
+    pub left_cast: ::core::option::Option<Residual>,
+    /// feature: as_of_join_sort_operands
+    /// Out of sort order: the right value's ANSI cast, raised on a right row whose try-mode value
+    /// failed when the scan reaches it with a left row open.
+    #[prost(message, optional, tag = "9")]
+    pub right_cast: ::core::option::Option<Residual>,
+    /// feature: as_of_join_local_descent
+    /// Forward on TIMESTAMP values in a session time zone whose local time runs backwards: the zone's
+    /// id. A left row moves on from its first passing right row while the next passing row's local
+    /// date-time is strictly smaller (Spark 4.3.0's forward scan by `R - L` over local date-times).
+    /// With `distance_on_every_pair` (the Connect form, either direction; feature
+    /// as_of_join_local_check) the merge instead raises on a match an instant beyond a DST fallback
+    /// could undercut, where Spark's `min_by` ranks by local date-times.
+    #[prost(string, optional, tag = "10")]
+    pub local_zone: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// feature: as_of_join_sort_operands
+/// The columns an as-of join's inputs sort by: Spark sorts by the operands before the comparison's
+/// coercion, and the merge compares the coerced as-of columns.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AsOfSortColumns {
+    /// feature: as_of_join_sort_operands
+    #[prost(uint64, tag = "1")]
+    pub left: u64,
+    /// feature: as_of_join_sort_operands
+    #[prost(uint64, tag = "2")]
+    pub right: u64,
+    /// feature: as_of_join_sort_operands
+    /// The as-of columns are in this sort's order (each an order-keeping cast of its sort column).
+    #[prost(bool, tag = "3")]
+    pub monotone: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NestedLoopJoinNode {
@@ -1600,7 +1658,7 @@ pub struct BoundColumn {
 pub struct Expr {
     #[prost(message, optional, tag = "1")]
     pub origin: ::core::option::Option<Origin>,
-    #[prost(oneof = "expr::Kind", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11")]
+    #[prost(oneof = "expr::Kind", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12")]
     pub kind: ::core::option::Option<expr::Kind>,
 }
 /// Nested message and enum types in `Expr`.
@@ -1631,7 +1689,24 @@ pub mod expr {
         /// feature: captured_eval_mode
         #[prost(message, tag = "11")]
         EvalMode(super::EvalModeExpr),
+        /// feature: finalize_state
+        #[prost(message, tag = "12")]
+        FinalizeState(super::FinalizeStateExpr),
     }
+}
+/// An aggregate call's final step over one row's state columns (F-C2b): the
+/// call with no arguments, its state columns (entries of the expression table)
+/// and the raw argument type the states were built from. Only a whole `Project`
+/// item.
+/// feature: finalize_state
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FinalizeStateExpr {
+    #[prost(message, optional, tag = "1")]
+    pub function: ::core::option::Option<Function>,
+    #[prost(uint32, repeated, tag = "2")]
+    pub columns: ::prost::alloc::vec::Vec<u32>,
+    #[prost(message, optional, tag = "3")]
+    pub raw_type: ::core::option::Option<DataType>,
 }
 /// An expression evaluated in ANSI mode `ansi` whatever the query's mode is: the body
 /// of a SQL function created under the other mode (T184).
@@ -2498,6 +2573,45 @@ pub enum AggregateFunction {
     /// `theta_intersection_agg(sketch)`.
     /// feature: theta_sketch_aggregates
     ThetaIntersectionAgg = 57,
+    /// `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+    /// feature: kll_sketch_aggregates
+    KllSketchAggBigint = 58,
+    /// `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+    /// feature: kll_sketch_aggregates
+    KllSketchAggFloat = 59,
+    /// `kll_sketch_agg_*(x, k)`: the folded `k` is `hll_precision` (8 to 65535).
+    /// feature: kll_sketch_aggregates
+    KllSketchAggDouble = 60,
+    /// `kll_merge_agg_*(sketch\[, k\])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+    /// feature: kll_sketch_aggregates
+    KllMergeAggBigint = 61,
+    /// `kll_merge_agg_*(sketch\[, k\])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+    /// feature: kll_sketch_aggregates
+    KllMergeAggFloat = 62,
+    /// `kll_merge_agg_*(sketch\[, k\])`: `hll_precision` is the folded `k` (8 to 65535), 0 when omitted.
+    /// feature: kll_sketch_aggregates
+    KllMergeAggDouble = 63,
+    /// `tuple_sketch_agg_double(key, summary\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleSketchAggDouble = 64,
+    /// `tuple_sketch_agg_integer(key, summary\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleSketchAggInteger = 65,
+    /// `tuple_union_agg_double(sketch\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleUnionAggDouble = 66,
+    /// `tuple_union_agg_integer(sketch\[, lgNomEntries[, mode]\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleUnionAggInteger = 67,
+    /// `tuple_intersection_agg_double(sketch\[, mode\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleIntersectionAggDouble = 68,
+    /// `tuple_intersection_agg_integer(sketch\[, mode\])`: `hll_precision` is the folded lgNomEntries (4 to 26, 0 for an intersection) plus 256 times the mode (0 sum, 1 min, 2 max, 3 alwaysone).
+    /// feature: tuple_sketch_aggregates
+    TupleIntersectionAggInteger = 69,
+    /// `count_min_sketch(x, eps, confidence, seed)`: its folded shape and seed are `count_min_*`.
+    /// feature: count_min_sketch_aggregate
+    CountMinSketch = 70,
 }
 impl AggregateFunction {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2564,6 +2678,23 @@ impl AggregateFunction {
             Self::ThetaSketchAgg => "AGGREGATE_FUNCTION_THETA_SKETCH_AGG",
             Self::ThetaUnionAgg => "AGGREGATE_FUNCTION_THETA_UNION_AGG",
             Self::ThetaIntersectionAgg => "AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG",
+            Self::KllSketchAggBigint => "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_BIGINT",
+            Self::KllSketchAggFloat => "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_FLOAT",
+            Self::KllSketchAggDouble => "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_DOUBLE",
+            Self::KllMergeAggBigint => "AGGREGATE_FUNCTION_KLL_MERGE_AGG_BIGINT",
+            Self::KllMergeAggFloat => "AGGREGATE_FUNCTION_KLL_MERGE_AGG_FLOAT",
+            Self::KllMergeAggDouble => "AGGREGATE_FUNCTION_KLL_MERGE_AGG_DOUBLE",
+            Self::TupleSketchAggDouble => "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_DOUBLE",
+            Self::TupleSketchAggInteger => "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER",
+            Self::TupleUnionAggDouble => "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE",
+            Self::TupleUnionAggInteger => "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER",
+            Self::TupleIntersectionAggDouble => {
+                "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE"
+            }
+            Self::TupleIntersectionAggInteger => {
+                "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER"
+            }
+            Self::CountMinSketch => "AGGREGATE_FUNCTION_COUNT_MIN_SKETCH",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2629,6 +2760,31 @@ impl AggregateFunction {
             "AGGREGATE_FUNCTION_THETA_INTERSECTION_AGG" => {
                 Some(Self::ThetaIntersectionAgg)
             }
+            "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_BIGINT" => Some(Self::KllSketchAggBigint),
+            "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_FLOAT" => Some(Self::KllSketchAggFloat),
+            "AGGREGATE_FUNCTION_KLL_SKETCH_AGG_DOUBLE" => Some(Self::KllSketchAggDouble),
+            "AGGREGATE_FUNCTION_KLL_MERGE_AGG_BIGINT" => Some(Self::KllMergeAggBigint),
+            "AGGREGATE_FUNCTION_KLL_MERGE_AGG_FLOAT" => Some(Self::KllMergeAggFloat),
+            "AGGREGATE_FUNCTION_KLL_MERGE_AGG_DOUBLE" => Some(Self::KllMergeAggDouble),
+            "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_DOUBLE" => {
+                Some(Self::TupleSketchAggDouble)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_SKETCH_AGG_INTEGER" => {
+                Some(Self::TupleSketchAggInteger)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_DOUBLE" => {
+                Some(Self::TupleUnionAggDouble)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_UNION_AGG_INTEGER" => {
+                Some(Self::TupleUnionAggInteger)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_DOUBLE" => {
+                Some(Self::TupleIntersectionAggDouble)
+            }
+            "AGGREGATE_FUNCTION_TUPLE_INTERSECTION_AGG_INTEGER" => {
+                Some(Self::TupleIntersectionAggInteger)
+            }
+            "AGGREGATE_FUNCTION_COUNT_MIN_SKETCH" => Some(Self::CountMinSketch),
             _ => None,
         }
     }

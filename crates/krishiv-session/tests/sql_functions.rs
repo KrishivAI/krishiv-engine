@@ -475,14 +475,17 @@ fn create_replace_and_drop_lifecycle() {
     assert_eq!(class, "ROUTINE_NOT_FOUND");
     assert_eq!(params["routineName"], "`one`");
     ok(&s, "DROP TEMPORARY FUNCTION IF EXISTS one");
-    // A qualified name is never a temporary function.
-    ok(&s, "DROP TEMPORARY FUNCTION IF EXISTS db.one");
-    assert_eq!(
-        fails(&s, "DROP TEMPORARY FUNCTION db.one")
-            .error_class()
-            .name(),
-        "ROUTINE_NOT_FOUND"
-    );
+    // A database never qualifies a temporary function.
+    for sql in [
+        "DROP TEMPORARY FUNCTION IF EXISTS db.one",
+        "DROP TEMPORARY FUNCTION db.one",
+    ] {
+        assert_eq!(
+            fails(&s, sql).error_class().name(),
+            "INVALID_TEMP_OBJ_QUALIFIER",
+            "{sql}"
+        );
+    }
     // A function calling a dropped one fails when used.
     ok(&s, "CREATE TEMPORARY FUNCTION base1() RETURNS INT RETURN 1");
     ok(
@@ -1105,11 +1108,12 @@ fn a_table_function_takes_deterministic_arguments_and_no_temporary_ones() {
     assert_eq!(class, "INVALID_TEMP_OBJ_REFERENCE");
     assert_eq!(params["tempObj"], "FUNCTION");
     assert_eq!(params["tempObjName"], "`tmp_t`");
+    // A stored function's body reads a written `session` as a database (Spark 4.2.0 run).
     let (class, _) = class_and_params(&fails(
         &s,
         "CREATE FUNCTION calls_tmp_q() RETURNS TABLE (a INT) RETURN SELECT * FROM session.tmp_t()",
     ));
-    assert_eq!(class, "INVALID_TEMP_OBJ_REFERENCE");
+    assert_eq!(class, "SCHEMA_NOT_FOUND");
     // A quoted name with a dot is one name.
     ok(
         &s,

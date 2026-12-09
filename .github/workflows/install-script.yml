@@ -1,0 +1,94 @@
+name: Install script
+
+# scripts/install.sh (served as https://krishiv.ai/install.sh) against a fake release directory, on
+# Linux and macOS, with dash (Debian's sh) as well as the platform sh. Nothing is downloaded from or
+# published to a real release.
+on:
+  workflow_dispatch:
+  # Nightly, so the macOS job also runs without the pull request label.
+  schedule:
+    - cron: "41 1 * * *"
+  pull_request:
+    paths:
+      - scripts/install.sh
+      - tests/scripts/install_test.sh
+      - scripts/install.ps1
+      - tests/scripts/install_test.ps1
+      - .github/workflows/install-script.yml
+      - .github/workflows/install-release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: install script (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests (platform sh)
+        run: sh tests/scripts/install_test.sh
+      - name: Tests (bash, POSIX mode)
+        run: bash --posix tests/scripts/install_test.sh
+      - name: Tests (dash)
+        run: dash tests/scripts/install_test.sh
+      - name: shellcheck
+        run: shellcheck scripts/install.sh tests/scripts/install_test.sh
+      - name: Tests (install.ps1, PowerShell)
+        run: pwsh -NoProfile -File tests/scripts/install_test.ps1
+  containers:
+    name: install script (${{ matrix.image }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:22.04", pre: "apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null" }
+          - { image: "ubuntu:24.04", pre: "apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null" }
+          - { image: "debian:12", pre: "apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null" }
+          - { image: "fedora:41", pre: "command -v curl >/dev/null || dnf install -y -q curl >/dev/null" }
+          - { image: "alpine:3.21", pre: "apk add --no-cache curl bash >/dev/null" }
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "Tests in the container (Alpine must refuse: no musl binary)"
+        env:
+          IMAGE: ${{ matrix.image }}
+          PRE: ${{ matrix.pre }}
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -e IMAGE "$IMAGE" sh -c "$PRE && cp -r /src /work && cd /work && sh tests/scripts/install_test.sh"
+  macos:
+    name: install script (macos-15)
+    # On a pull request only with the `ci:macos` label (see macos-arm64 in wheels.yml).
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests (platform sh)
+        run: sh tests/scripts/install_test.sh
+      - name: Tests (bash, POSIX mode)
+        run: bash --posix tests/scripts/install_test.sh
+      - name: shellcheck
+        run: |
+          command -v shellcheck >/dev/null || brew install shellcheck
+          shellcheck scripts/install.sh tests/scripts/install_test.sh

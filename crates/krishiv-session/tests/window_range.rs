@@ -191,6 +191,21 @@ fn range_frame_checks() {
             "ORDER BY cast(w AS binary) RANGE BETWEEN CURRENT ROW AND 1 FOLLOWING",
             "DATATYPE_MISMATCH.RANGE_FRAME_INVALID_TYPE",
         ),
+        // A string, boolean or binary FOLLOWING bound over a datetime key is rejected by its type, like
+        // any bound that is neither numeric nor an interval (Spark 4.2.0). A PRECEDING string is negated
+        // first, which casts it to a double: `RANGE_FRAME_INVALID_TYPE`.
+        (
+            "ORDER BY current_date() RANGE BETWEEN CURRENT ROW AND '1' FOLLOWING",
+            "DATATYPE_MISMATCH.SPECIFIED_WINDOW_FRAME_UNACCEPTED_TYPE",
+        ),
+        (
+            "ORDER BY current_date() RANGE BETWEEN CURRENT ROW AND true FOLLOWING",
+            "DATATYPE_MISMATCH.SPECIFIED_WINDOW_FRAME_UNACCEPTED_TYPE",
+        ),
+        (
+            "ORDER BY current_date() RANGE BETWEEN '1' PRECEDING AND CURRENT ROW",
+            "DATATYPE_MISMATCH.RANGE_FRAME_INVALID_TYPE",
+        ),
     ] {
         assert_eq!(class(&s, &q(over)), expected, "{over}");
     }
@@ -333,4 +348,56 @@ fn a_wide_decimal_bound_on_a_double_key_is_correctly_rounded() {
          FROM VALUES (0.0D),(0.49741166850405866D) AS m(x)",
     );
     assert_eq!(got, ["0.0,2,0", "0.49741166850405866,1,0"]);
+}
+
+/// A constant map key that cannot be cast to the key type raises at analysis, but not under a
+/// conditional: Spark's constant folding keeps a throwing branch unfolded, so it is the row's error.
+#[test]
+fn a_bad_constant_map_key_raises_only_outside_a_conditional() {
+    let s = session();
+    let lookup = "map(1L, 'x')['abc']";
+    let bare = format!("SELECT {lookup} FROM VALUES (1) AS t(v) WHERE v > 5");
+    assert_eq!(class(&s, &bare), "CAST_INVALID_INPUT");
+    for wrapped in [
+        format!("CASE WHEN v > 5 THEN {lookup} END"),
+        format!("if(v > 5, {lookup}, 'y')"),
+        format!("coalesce(CASE WHEN v > 5 THEN 'z' END, nvl(NULL, 'q'), {lookup})"),
+    ] {
+        let sql = format!("SELECT {wrapped} FROM VALUES (1) AS t(v) WHERE v > 5");
+        assert!(rows(&s, &sql).is_empty(), "{wrapped}");
+    }
+}
+
+/// Spark's column name keeps `n PRECEDING` unless the bound is cast to the key's type: a date or
+/// timestamp key casts nothing, a numeric key casts a bound of another type.
+#[test]
+fn a_range_bound_names_preceding_unless_cast_to_the_key() {
+    let s = session();
+    for (key, bound, shown) in [
+        (
+            "date'2024-01-01'",
+            "INTERVAL '400' DAY PRECEDING",
+            "INTERVAL '400' DAY PRECEDING",
+        ),
+        (
+            "timestamp'2024-01-01 00:00:00'",
+            "INTERVAL '400' DAY PRECEDING",
+            "INTERVAL '400' DAY PRECEDING",
+        ),
+        ("date'2024-01-01'", "2 PRECEDING", "2 PRECEDING"),
+        ("1L", "2 PRECEDING", "(- 2) FOLLOWING"),
+    ] {
+        let sql = format!(
+            "SELECT count(*) OVER (ORDER BY k RANGE BETWEEN {bound} AND CURRENT ROW) \
+             FROM (SELECT {key} AS k)"
+        );
+        let batches = block_on(async { s.sql(&sql).await?.collect().await }).unwrap();
+        assert_eq!(
+            batches[0].schema().field(0).name(),
+            &format!(
+                "count(1) OVER (ORDER BY k ASC NULLS FIRST RANGE BETWEEN {shown} AND CURRENT ROW)"
+            ),
+            "{sql}"
+        );
+    }
 }

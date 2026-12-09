@@ -1,0 +1,17 @@
+{
+  "cases": {
+    "sql-commands": [
+      5,
+      10,
+      15,
+      21,
+      27,
+      31,
+      35,
+      40,
+      46
+    ]
+  },
+  "file": "view-schema-compensation",
+  "format_version": 1
+}

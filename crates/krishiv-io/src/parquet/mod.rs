@@ -50,6 +50,7 @@ mod page_stage;
 mod row_filter;
 mod thrift_guard;
 mod variant;
+mod variant_check;
 mod write;
 
 use std::sync::Arc;
@@ -68,14 +69,21 @@ use crate::format::{
 };
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::{FormatOptions, OptionDefault, OptionKind, OptionSchema, OptionSpec};
-use crate::request::ScanRequest;
+use crate::request::{FieldMapping, ScanRequest};
 use crate::stats::{TriState, prune};
+
+/// The session conf that lets a read take a group annotated `VARIANT` as the
+/// struct its schema asks for ([`variant_check`]); Spark reads it from the
+/// session only.
+const IGNORE_VARIANT_ANNOTATION: &str = "spark.sql.parquet.ignoreVariantAnnotation";
 
 static OPTIONS: OptionSchema = OptionSchema {
     format: "parquet",
     options: &[
         OptionSpec {
-            name: "binaryAsString",
+            // Spark reads the session conf only and ignores a read option
+            // `binaryAsString` (Spark 4.2.1 and 4.3.0 runs, `file-bool-options.json`).
+            name: "spark.sql.parquet.binaryAsString",
             kind: OptionKind::Bool,
             default: OptionDefault::Bool(false),
             conf_fallback: Some("spark.sql.parquet.binaryAsString"),
@@ -83,7 +91,9 @@ static OPTIONS: OptionSchema = OptionSchema {
             doc: "Read BINARY columns without a STRING annotation as strings.",
         },
         OptionSpec {
-            name: "int96AsTimestamp",
+            // Spark reads the session conf only and ignores a read option
+            // `int96AsTimestamp` (Spark 4.2.1 and 4.3.0 runs, `file-bool-options.json`).
+            name: "spark.sql.parquet.int96AsTimestamp",
             kind: OptionKind::Bool,
             default: OptionDefault::Bool(true),
             conf_fallback: Some("spark.sql.parquet.int96AsTimestamp"),
@@ -91,7 +101,9 @@ static OPTIONS: OptionSchema = OptionSchema {
             doc: "Read INT96 columns as timestamps.",
         },
         OptionSpec {
-            name: "nanosAsLong",
+            // Spark reads the session conf only and ignores a read option
+            // `nanosAsLong` (Spark 4.2.1 and 4.3.0 runs, `file-bool-options.json`).
+            name: "spark.sql.legacy.parquet.nanosAsLong",
             kind: OptionKind::Bool,
             default: OptionDefault::Bool(false),
             conf_fallback: Some("spark.sql.legacy.parquet.nanosAsLong"),
@@ -235,6 +247,28 @@ static OPTIONS: OptionSchema = OptionSchema {
             doc: "Write: physical type of timestamps (INT96 cannot be written).",
         },
         OptionSpec {
+            name: IGNORE_VARIANT_ANNOTATION,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(false),
+            // Its own conf: Spark reads it from the session only, so a read
+            // option of this name is dropped (`without_session_confs`).
+            conf_fallback: Some(IGNORE_VARIANT_ANNOTATION),
+            metadata_key: false,
+            doc: "Read (session only): read a group annotated `VARIANT` as the struct the read \
+                  schema asks for there (off: such a read fails, as in Spark 4.1 and later).",
+        },
+        OptionSpec {
+            name: write::ANNOTATE_VARIANT,
+            kind: OptionKind::Bool,
+            default: OptionDefault::Bool(true),
+            conf_fallback: Some("krishiv.io.parquet.variant.annotateLogicalType"),
+            metadata_key: false,
+            doc: "Write: annotate VARIANT groups with the Parquet `VARIANT(1)` logical type. \
+                  The default follows the Spark profile, not the reader: off under the 4.0 \
+                  profile, on from 4.1. Spark 4.0 fails on an annotated file, so turn it off \
+                  when a later profile writes for Spark 4.0 readers.",
+        },
+        OptionSpec {
             name: "datetimeRebaseModeInWrite",
             kind: OptionKind::Enum(REBASE_MODES),
             default: OptionDefault::Str("CORRECTED"),
@@ -254,12 +288,14 @@ pub struct ParquetFormat;
 impl ParquetFormat {
     fn schema_options(o: &FormatOptions) -> SchemaOptions {
         SchemaOptions {
-            binary_as_string: o.bool("binaryAsString").unwrap_or(false),
-            int96_as_timestamp: o.bool("int96AsTimestamp").unwrap_or(true),
+            binary_as_string: o.bool("spark.sql.parquet.binaryAsString").unwrap_or(false),
+            int96_as_timestamp: o.bool("spark.sql.parquet.int96AsTimestamp").unwrap_or(true),
             legacy_rebase: o
                 .str("datetimeRebaseMode")
                 .is_some_and(|m| m.eq_ignore_ascii_case("LEGACY")),
-            nanos_as_long: o.bool("nanosAsLong").unwrap_or(false),
+            nanos_as_long: o
+                .bool("spark.sql.legacy.parquet.nanosAsLong")
+                .unwrap_or(false),
             nanos_types_known: o.bool("nanosTypesKnown").unwrap_or(true),
         }
     }
@@ -288,7 +324,9 @@ impl ParquetFormat {
                 .into(),
             ));
         }
-        if o.bool("nanosAsLong").unwrap_or(false) {
+        if o.bool("spark.sql.legacy.parquet.nanosAsLong")
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         let descr = m.reader.metadata().file_metadata().schema_descr();
@@ -500,6 +538,30 @@ impl FileFormat for ParquetFormat {
             let d = decode::ParquetDecoder::new(&meta, &units, req, o)?;
             Ok(Box::new(d) as Box<dyn Decoder>)
         })
+    }
+
+    fn check_read(
+        &self,
+        m: &dyn FileMetadata,
+        req: &ScanRequest,
+        o: &FormatOptions,
+    ) -> FormatResult<()> {
+        let FieldMapping::ByName { case_sensitive } = req.mapping else {
+            return Ok(());
+        };
+        if req.projection.is_empty() || o.bool(IGNORE_VARIANT_ANNOTATION).unwrap_or(false) {
+            return Ok(());
+        }
+        let any: &dyn std::any::Any = m;
+        let Some(meta) = any.downcast_ref::<ParquetMetadata>() else {
+            return Ok(());
+        };
+        if meta.variants.annotated.is_empty() {
+            return Ok(());
+        }
+        let requested = crate::request::project_schema(&req.table_schema, &req.projection)
+            .map_err(FormatError::Other)?;
+        variant_check::check(&meta.variants.annotated, &requested, case_sensitive)
     }
 
     fn writer<'a>(

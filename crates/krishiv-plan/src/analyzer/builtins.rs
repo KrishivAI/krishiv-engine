@@ -52,6 +52,15 @@ impl FunctionRegistry for BuiltinFunctions {
         } else {
             name.as_str()
         };
+        // Spark 3.5 builds `percentile_cont` / `percentile_disc` only from its grammar
+        // (`percentile_cont(p) WITHIN GROUP (ORDER BY x)`, `SqlBaseParser.g4` rule `percentile`),
+        // so its catalog lists them from 4.0; Bind refuses every other call of them on 3.5
+        // (`bind::check_function`).
+        let profile = if is_grammar_percentile(name, profile) {
+            SparkProfile::V4_0
+        } else {
+            profile
+        };
         match self.0.lookup(name, profile) {
             Lookup::Found(def) => FunctionLookup::Found(FunctionEntry {
                 id: FunctionId::Registry {
@@ -80,6 +89,14 @@ impl FunctionRegistry for BuiltinFunctions {
     }
 }
 
+/// Whether `name` is `percentile_cont` or `percentile_disc` (any case) in a profile whose
+/// catalog lacks them: Spark 3.5, where only the `WITHIN GROUP` grammar builds them.
+pub(super) fn is_grammar_percentile(name: &str, profile: SparkProfile) -> bool {
+    profile < SparkProfile::V4_0
+        && (name.eq_ignore_ascii_case("percentile_cont")
+            || name.eq_ignore_ascii_case("percentile_disc"))
+}
+
 /// One named parameter of a function Spark documents with named
 /// parameters: its name and default.
 pub(super) struct NamedParam {
@@ -100,15 +117,16 @@ pub(super) enum NamedDefault {
     Text(&'static str),
     /// A boolean literal default (as `variant_set`'s `create_if_missing` does).
     Bool(bool),
+    /// An `INT` literal default (as the Tuple sketches' `lgNomEntries` does).
+    Int(i32),
 }
 
 /// The named-parameter signature of the functions Spark 4.2 documents with
-/// named parameters that the engine accepts named arguments for: `mask`
-/// (implemented) and `count_min_sketch` (known but unimplemented, so its
-/// calls reorder and then fail as unsupported). Any other function rejects
+/// named parameters that the engine accepts named arguments for, such as `mask`
+/// and `count_min_sketch`. Any other function rejects
 /// named arguments with `NAMED_PARAMETERS_NOT_SUPPORTED`.
 pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
-    use NamedDefault::{Bool, Null, Required, Text};
+    use NamedDefault::{Bool, Int, Null, Required, Text};
     const MASK: &[NamedParam] = &[
         NamedParam {
             name: "str",
@@ -189,12 +207,79 @@ pub(super) fn named_signature(name: &str) -> Option<&'static [NamedParam]> {
             default: Bool(true),
         },
     ];
+    const TUPLE_SKETCH_AGG: &[NamedParam] = &[
+        NamedParam {
+            name: "key",
+            default: Required,
+        },
+        NamedParam {
+            name: "summary",
+            default: Required,
+        },
+        NamedParam {
+            name: "lgNomEntries",
+            default: Int(12),
+        },
+        NamedParam {
+            name: "mode",
+            default: Text("sum"),
+        },
+    ];
+    const TUPLE_UNION_AGG: &[NamedParam] = &[
+        NamedParam {
+            name: "child",
+            default: Required,
+        },
+        NamedParam {
+            name: "lgNomEntries",
+            default: Int(12),
+        },
+        NamedParam {
+            name: "mode",
+            default: Text("sum"),
+        },
+    ];
+    const TUPLE_BINARY: &[NamedParam] = &[
+        NamedParam {
+            name: "first",
+            default: Required,
+        },
+        NamedParam {
+            name: "second",
+            default: Required,
+        },
+        NamedParam {
+            name: "lgNomEntries",
+            default: Int(12),
+        },
+        NamedParam {
+            name: "mode",
+            default: Text("sum"),
+        },
+    ];
+    // Spark's generator builders declare their one parameter, in a select list as in `FROM`.
+    const COLLECTION: &[NamedParam] = &[NamedParam {
+        name: "collection",
+        default: Required,
+    }];
+    const INPUT: &[NamedParam] = &[NamedParam {
+        name: "input",
+        default: Required,
+    }];
     match name.to_ascii_lowercase().as_str() {
+        "explode" | "explode_outer" | "posexplode" | "posexplode_outer" => Some(COLLECTION),
+        "inline" | "inline_outer" => Some(INPUT),
         "variant_set" | "try_variant_set" => Some(VARIANT_SET),
         "variant_strip_nulls" => Some(VARIANT_STRIP_NULLS),
         "mask" => Some(MASK),
         "counter_diff" => Some(COUNTER_DIFF),
         "count_min_sketch" => Some(COUNT_MIN_SKETCH),
+        "tuple_sketch_agg_double" | "tuple_sketch_agg_integer" => Some(TUPLE_SKETCH_AGG),
+        "tuple_union_agg_double" | "tuple_union_agg_integer" => Some(TUPLE_UNION_AGG),
+        "tuple_union_double"
+        | "tuple_union_integer"
+        | "tuple_union_theta_double"
+        | "tuple_union_theta_integer" => Some(TUPLE_BINARY),
         _ => None,
     }
 }

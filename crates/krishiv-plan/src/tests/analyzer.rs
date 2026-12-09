@@ -496,6 +496,7 @@ fn corpus() -> Vec<(&'static str, ResolutionConf, LogicalPlan)> {
             "SELECT count(a) FILTER (WHERE b = 'x') FROM t",
             default,
             t().project(vec![Expr::new(ExprNode::Function(crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),

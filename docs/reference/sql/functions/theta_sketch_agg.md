@@ -10,7 +10,7 @@ Returns the ThetaSketch compact binary representation.
 `lgNomEntries` (optional) is the log-base-2 of nominal entries, with nominal entries deciding
 the number buckets or slots for the ThetaSketch.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.1 and later.
+**Applies to:** Krishiv 0.3.0 and above. Spark: 4.1 and later.
 
 ## Syntax
 
@@ -41,7 +41,7 @@ theta_sketch_agg(expr, lgNomEntries)
 ## Version history
 
 - Added in Spark 4.1.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.0.
 
 ## Related
 

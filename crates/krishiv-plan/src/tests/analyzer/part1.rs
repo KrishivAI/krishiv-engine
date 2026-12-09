@@ -134,6 +134,7 @@ fn shared_expressions_stay_linear() {
     let doubled = || {
         (0..30).fold(Arc::new(c("a")), |e, _| {
             Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "+".to_owned(),
                 qualifier: Vec::new(),
@@ -835,6 +836,9 @@ fn every_context_input_changes_the_key() {
     v("groupByAliases", &|c| c.conf.group_by_aliases ^= true);
     v("groupByOrdinal", &|c| c.conf.group_by_ordinal ^= true);
     v("orderByOrdinal", &|c| c.conf.order_by_ordinal ^= true);
+    v("prioritizeOrdinalInSort", &|c| {
+        c.conf.prioritize_ordinal_in_sort ^= true;
+    });
     v("lateralColumnAlias", &|c| {
         c.conf.lateral_column_alias ^= true;
     });
@@ -1244,6 +1248,7 @@ fn cast_named_functions_fail_like_casts() {
 fn cast_named_functions_reject_distinct_and_filter() {
     let ctx = ctx();
     let distinct = Expr::new(ExprNode::Function(crate::FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: "float".to_owned(),
         qualifier: Vec::new(),
@@ -1261,6 +1266,7 @@ fn cast_named_functions_reject_distinct_and_filter() {
         ])
     );
     let filtered = Expr::new(ExprNode::Function(crate::FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: "float".to_owned(),
         qualifier: Vec::new(),

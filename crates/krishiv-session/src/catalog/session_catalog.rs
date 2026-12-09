@@ -3,14 +3,30 @@
 
 use super::*;
 
+/// What renaming a temporary entry did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TempRename {
+    /// Renamed.
+    Renamed,
+    /// There is no entry of the old name.
+    Missing,
+    /// The new name is taken.
+    Taken,
+}
+
 impl SessionCatalog {
     /// A session's catalog over the runtime's permanent `store` and
-    /// `warehouse`.
-    pub(crate) fn over(store: Arc<InMemoryCatalogStore>, warehouse: Arc<Warehouse>) -> Self {
+    /// `warehouse`, with its principal's `global` temporary views.
+    pub(crate) fn over(
+        store: Arc<InMemoryCatalogStore>,
+        warehouse: Arc<Warehouse>,
+        global: Arc<GlobalViews>,
+    ) -> Self {
         Self {
             tables: RwLock::default(),
             epoch: AtomicU64::new(0),
             hidden: AtomicU64::new(0),
+            global,
             store,
             warehouse,
             position: RwLock::default(),
@@ -22,7 +38,8 @@ impl SessionCatalog {
     /// one's temporary tables and views, current catalog, namespace and
     /// path; later changes to either do not reach the other. Script
     /// results no copied view pins are left out: their frames belong to
-    /// this catalog's session.
+    /// this catalog's session. The global temporary views are shared, not
+    /// copied, as Spark's `cloneSession` shares them.
     pub(crate) fn copy(&self) -> Self {
         let mut tables = self
             .tables
@@ -44,6 +61,7 @@ impl SessionCatalog {
             tables: RwLock::new(tables),
             epoch: AtomicU64::new(0),
             hidden: AtomicU64::new(self.hidden.load(Ordering::Acquire)),
+            global: Arc::clone(&self.global),
             store: Arc::clone(&self.store),
             warehouse: Arc::clone(&self.warehouse),
             position: RwLock::new(position),
@@ -57,6 +75,16 @@ impl SessionCatalog {
         self.put_with_pins(name, table, Vec::new(), None);
     }
 
+    /// The map and epoch `name` lives in: the shared global views for a global key or a global
+    /// view's pin, else the session's own.
+    fn map_of(&self, name: &str) -> (&RwLock<super::global_views::Entries>, &AtomicU64) {
+        if is_shared_name(name) {
+            (&self.global.tables, &self.global.epoch)
+        } else {
+            (&self.tables, &self.epoch)
+        }
+    }
+
     /// [`put`](Self::put) for a create that must not replace: false, with nothing changed, when
     /// `name` [`exists`](Self::exists).
     pub(crate) fn put_new(&self, name: &str, table: TempTable, case_sensitive: bool) -> bool {
@@ -68,6 +96,8 @@ impl SessionCatalog {
     /// its insert and the view's, which would leave the view reading a missing entry. With
     /// `only_new` (the session's case sensitivity), an existing `name` is kept and the answer is
     /// false; the test and the insert share that critical section, so of two creates one fails.
+    /// A global view goes into the shared map with its pins, which are global pins
+    /// ([`pin_temp_tables`] with `global`).
     pub(crate) fn put_with_pins(
         &self,
         name: &str,
@@ -75,7 +105,8 @@ impl SessionCatalog {
         new_pins: Vec<(String, Arc<TempTable>)>,
         only_new: Option<bool>,
     ) -> bool {
-        let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
+        let (map, epoch) = self.map_of(name);
+        let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
         if only_new.is_some_and(|case_sensitive| Self::holds(&tables, name, case_sensitive)) {
             return false;
         }
@@ -84,7 +115,7 @@ impl SessionCatalog {
         }
         tables.insert(name.to_lowercase(), (name.to_owned(), Arc::new(table)));
         Self::collect_garbage(&mut tables);
-        self.epoch.fetch_add(1, Ordering::AcqRel);
+        epoch.fetch_add(1, Ordering::AcqRel);
         true
     }
 
@@ -115,8 +146,12 @@ impl SessionCatalog {
     /// spells it, so snapshot views read it however the session's names
     /// change afterwards. The caller inserts the entry with
     /// [`SessionCatalog::put_with_pins`], which stores the pins and the owning
-    /// view atomically.
-    pub(super) fn next_hidden_name(&self) -> String {
+    /// view atomically. A `global` view's pins take names of the shared set's
+    /// counter, so two sessions never hand out the same one.
+    pub(super) fn next_hidden_name(&self, global: bool) -> String {
+        if global {
+            return self.global.next_pin_name();
+        }
         format!(
             "{HIDDEN_PREFIX}{}",
             self.hidden.fetch_add(1, Ordering::AcqRel)
@@ -130,13 +165,41 @@ impl SessionCatalog {
         if is_hidden_name(name) {
             return false;
         }
-        let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
+        let (map, epoch) = self.map_of(name);
+        let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
         let removed = tables.remove(&name.to_lowercase()).is_some();
         if removed {
             Self::collect_garbage(&mut tables);
-            self.epoch.fetch_add(1, Ordering::AcqRel);
+            epoch.fetch_add(1, Ordering::AcqRel);
         }
         removed
+    }
+
+    /// Renames the temporary entry `from` to `to` (`SessionCatalog.renameTempView`): the entry keeps its
+    /// definition and pins; nothing changes unless it is [`TempRename::Renamed`]. Hidden names never exist for
+    /// this call.
+    pub(crate) fn rename_table(&self, from: &str, to: &str, case_sensitive: bool) -> TempRename {
+        // A global view moves within the shared set and a local one within the session's: an entry never
+        // crosses between them.
+        if is_hidden_name(from) || is_hidden_name(to) || is_shared_name(from) != is_shared_name(to)
+        {
+            return TempRename::Missing;
+        }
+        let (map, epoch) = self.map_of(from);
+        let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
+        if !Self::holds(&tables, from, case_sensitive) {
+            return TempRename::Missing;
+        }
+        if Self::holds(&tables, to, case_sensitive) {
+            return TempRename::Taken;
+        }
+        let Some((_, table)) = tables.remove(&from.to_lowercase()) else {
+            // `holds` said it exists and the write lock is held: unreachable, but the honest answer.
+            return TempRename::Missing;
+        };
+        tables.insert(to.to_lowercase(), (to.to_owned(), table));
+        epoch.fetch_add(1, Ordering::AcqRel);
+        TempRename::Renamed
     }
 
     /// The names, as registered, in order, without snapshot pins.
@@ -146,13 +209,15 @@ impl SessionCatalog {
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .map(|(n, _)| n.clone())
-            .filter(|n| !n.starts_with(HIDDEN_PREFIX) && !n.starts_with(GLOBAL_PREFIX))
+            .filter(|n| !n.starts_with(HIDDEN_PREFIX))
             .collect()
     }
 
-    /// The names of the global temporary views, as registered, in order.
+    /// The names of the global temporary views, as registered, in order: the principal's, made
+    /// in any of its sessions.
     pub(crate) fn global_names(&self) -> Vec<String> {
-        self.tables
+        self.global
+            .tables
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
@@ -246,10 +311,12 @@ impl SessionCatalog {
         self.epoch.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// What a cached analysis depends on: temporary views and permanent
-    /// tables both bump it.
+    /// What a cached analysis depends on: temporary views, global ones
+    /// (another session's change too) and permanent tables all bump it.
     pub(crate) fn epoch(&self) -> u64 {
-        self.epoch.load(Ordering::Acquire) + self.store.epoch()
+        self.epoch.load(Ordering::Acquire)
+            + self.global.epoch.load(Ordering::Acquire)
+            + self.store.epoch()
     }
 
     /// The entry `name`: case-insensitively unless `case_sensitive`, when
@@ -259,7 +326,11 @@ impl SessionCatalog {
     /// reports a read of one as a missing table before analysis loads
     /// anything, and creating or dropping one behaves as missing too.
     pub(crate) fn get(&self, name: &str, case_sensitive: bool) -> Option<Arc<TempTable>> {
-        let tables = self.tables.read().unwrap_or_else(PoisonError::into_inner);
+        let tables = self
+            .map_of(name)
+            .0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         let (registered, table) = tables.get(&name.to_lowercase())?;
         (!case_sensitive || registered == name).then(|| Arc::clone(table))
     }
@@ -268,17 +339,43 @@ impl SessionCatalog {
     /// `case_sensitive`, when the name must be as registered. Hidden
     /// names never exist for user input, however they are spelled.
     pub(crate) fn exists(&self, name: &str, case_sensitive: bool) -> bool {
-        let tables = self.tables.read().unwrap_or_else(PoisonError::into_inner);
+        let tables = self
+            .map_of(name)
+            .0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         Self::holds(&tables, name, case_sensitive)
+    }
+
+    /// The name `name` was registered under, when an entry it names [`exists`](Self::exists).
+    pub(crate) fn registered_name(&self, name: &str, case_sensitive: bool) -> Option<String> {
+        let tables = self
+            .map_of(name)
+            .0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !Self::holds(&tables, name, case_sensitive) {
+            return None;
+        }
+        tables.get(&name.to_lowercase()).map(|(n, _)| n.clone())
     }
 
     /// The number of catalog entries, snapshot pins included: tests only.
     /// [`names`](Self::names) stays the user-visible count.
     #[cfg(test)]
     pub(crate) fn entry_count(&self) -> usize {
-        self.tables
+        // One lock at a time: the session's map, then the shared one.
+        let own = self
+            .tables
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .len()
+            .len();
+        let shared = self
+            .global
+            .tables
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        own + shared
     }
 }

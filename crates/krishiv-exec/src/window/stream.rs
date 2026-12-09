@@ -36,6 +36,7 @@ use super::eval::{
     Slice, arguments, count_f64, decimal_array, decimal_value, decimals, exact_decimal,
     filter_mask, keeps_values, ntile, passes, picks_bytes, replaces, to_view, too_large, view_type,
 };
+use super::frames::sketches;
 use super::spill::Counters;
 use super::{Env, Shape, WindowFunction};
 use crate::aggregate::{Accumulator, AggInput, AggregateExpr, AggregateFunction, Running};
@@ -97,11 +98,19 @@ fn reconcile(kept: &mut Kept, size: usize, shed: &mut Shed<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Whether a [`Fold::Rows`] state of `a` grows with its rows: an exact
+/// percentile's value map, a `percentile_approx` summary, or the
+/// HyperLogLog registers `approx_count_distinct` allocates at its first
+/// value. [`Fold::charged`] charges them.
+fn grows(a: &AggregateExpr) -> bool {
+    keeps_values(a) || sketches(a)
+}
+
 impl Fold {
     pub(super) fn new(
         a: &AggregateExpr,
         ansi: bool,
-        legacy: bool,
+        moments: crate::aggregate::MomentRules,
         udafs: Option<&crate::aggregate::UdafEnv>,
     ) -> Result<Self> {
         if super::udaf::is_udf(a) {
@@ -142,7 +151,7 @@ impl Fold {
             mask: None,
             ..a.clone()
         };
-        let mut acc = Accumulator::new(&local, ansi)?.legacy_statistical(legacy);
+        let mut acc = Accumulator::new(&local, ansi)?.moment_rules(moments);
         acc.resize(2);
         Ok(Self::Rows {
             acc: Box::new(acc),
@@ -169,7 +178,7 @@ impl Fold {
             })
         };
         match &mut self {
-            Self::Rows { charge, .. } if keeps_values(a) => *charge = kept(),
+            Self::Rows { charge, .. } if grows(a) => *charge = kept(),
             Self::Udf { charge, .. } => *charge = kept(),
             _ => {}
         }
@@ -179,14 +188,14 @@ impl Fold {
     /// The bytes [`charged`](Self::charged) takes from the credit for a
     /// fold of `a` as it opens (0 if it charges nothing).
     pub(super) fn opened_bytes(a: &AggregateExpr, env: &Env) -> Result<usize> {
-        Ok(Self::new(a, env.ansi, env.legacy, env.udafs.as_ref())?.charged_bytes(a))
+        Ok(Self::new(a, env.ansi, env.moments, env.udafs.as_ref())?.charged_bytes(a))
     }
 
     /// The size of the state [`charged`](Self::charged) charges, 0 if it
     /// charges none.
     fn charged_bytes(&self, a: &AggregateExpr) -> usize {
         match self {
-            Self::Rows { acc, .. } if keeps_values(a) => acc.size(),
+            Self::Rows { acc, .. } if grows(a) => acc.held_bytes(),
             Self::Udf { acc, .. } => acc.size(),
             _ => 0,
         }
@@ -244,7 +253,7 @@ impl Fold {
                 // What the batch's rows add while they fold is in a batch's
                 // evaluation cost (`eval::cost`); what stays is charged here.
                 if let Some(charge) = charge {
-                    reconcile(charge, acc.size(), shed)?;
+                    reconcile(charge, acc.held_bytes(), shed)?;
                 }
                 let ids: Vec<u32> = (2..next).collect();
                 acc.evaluate(&ids)
@@ -483,7 +492,7 @@ pub(super) fn copy_partition(
     for f in &env.plan.functions {
         whole.push(match &f.function {
             WindowFunction::Aggregate(a) if f.shape()? == Shape::Whole => Some(
-                Fold::new(a, env.ansi, env.legacy, env.udafs.as_ref())?.charged(a, consumer, true),
+                Fold::new(a, env.ansi, env.moments, env.udafs.as_ref())?.charged(a, consumer, true),
             ),
             _ => None,
         });
@@ -707,7 +716,7 @@ impl Emit {
                     Shape::Whole | Shape::Frame => (None, None),
                     Shape::RunningRows => (
                         Some(
-                            Fold::new(a, env.ansi, env.legacy, env.udafs.as_ref())?
+                            Fold::new(a, env.ansi, env.moments, env.udafs.as_ref())?
                                 .charged(a, consumer, true),
                         ),
                         None,
@@ -715,7 +724,7 @@ impl Emit {
                     Shape::RunningPeers => (
                         None,
                         Some(
-                            Fold::new(a, env.ansi, env.legacy, env.udafs.as_ref())?
+                            Fold::new(a, env.ansi, env.moments, env.udafs.as_ref())?
                                 .charged(a, consumer, true),
                         ),
                     ),

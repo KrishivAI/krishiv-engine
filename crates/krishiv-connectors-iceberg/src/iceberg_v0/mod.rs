@@ -77,6 +77,8 @@ mod oracle_tests;
 #[cfg(test)]
 mod overwrite_tests;
 #[cfg(test)]
+mod procedure_golden_tests;
+#[cfg(test)]
 mod provider_tests;
 #[cfg(test)]
 mod puffin_stats_tests;
@@ -84,6 +86,8 @@ mod puffin_stats_tests;
 mod rest_commit_tests;
 #[cfg(test)]
 mod rewrite_group_tests;
+#[cfg(test)]
+mod rewrite_manifests_tests;
 #[cfg(test)]
 mod rolling_tests;
 #[cfg(test)]

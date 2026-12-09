@@ -100,29 +100,6 @@ _RELATION_RUNNABLE = frozenset(
 )
 
 
-#: The grouped-aggregate kinds: they run in ``groupBy().agg``; over a window (PR-48b) they are not run yet.
-_AGG_EVAL_TYPES = frozenset(
-    {
-        PythonEvalType.SQL_GROUPED_AGG_PANDAS_UDF,
-        PythonEvalType.SQL_GROUPED_AGG_PANDAS_ITER_UDF,
-        PythonEvalType.SQL_GROUPED_AGG_ARROW_UDF,
-        PythonEvalType.SQL_GROUPED_AGG_ARROW_ITER_UDF,
-    }
-)
-
-
-class _AggregateCall(Column):
-    """A grouped-aggregate UDF's call: ``agg`` runs it, ``over`` refuses until window aggregates run (PR-48b)."""
-
-    __slots__ = ()
-
-    def over(self, window: Any) -> Column:
-        raise PySparkNotImplementedError(
-            errorClass="NOT_IMPLEMENTED",
-            messageParameters={"feature": "Python UDFs of eval type 203 (window aggregates)"},
-        )
-
-
 def _engine_ddl(dt: DataType, *, not_null: bool = False) -> str:
     """``dt`` as a DDL string the engine parses (struct field names backquoted). ``not_null`` keeps ``NOT NULL`` on the
     top-level struct's fields (a relation's result columns) only: nested fields stay nullable, as Spark's
@@ -166,7 +143,9 @@ def _engine_registration(
             messageParameters={"feature": f"Python UDFs of eval type {eval_type}"},
         )
     ddl = _engine_ddl(return_type)
-    return run, ddl, make_wrapper(func, run, _parse_datatype_string(ddl))
+    # The wrapper is built for the declared kind: a SQL_BATCHED_UDF (useArrow=False) runs Arrow-batched but
+    # keeps off the legacy pandas conversion, which Spark applies to SQL_ARROW_BATCHED_UDF only.
+    return run, ddl, make_wrapper(func, eval_type, _parse_datatype_string(ddl))
 
 
 # --- pyspark/sql/udf.py:73-85 ---
@@ -375,8 +354,6 @@ class UserDefinedFunction:
                 messageParameters={"feature": "keyword arguments of Python UDFs"},
             )
         call = self._handle_for_call().call([_named(arg, "col") for arg in args])
-        if self.evalType in _AGG_EVAL_TYPES:
-            return _AggregateCall(call)
         return Column(call)
 
     def _handle_for_call(self) -> Any:
@@ -519,3 +496,39 @@ class UDFRegistration:
             name, run, ddl, register_udf.deterministic, register_udf._thread_safe, wrapper
         )
         return return_udf
+
+    # --- pyspark/sql/udf.py:729-782 (`registerJavaFunction`) ---
+    def registerJavaFunction(
+        self,
+        name: str,
+        javaClassName: str,
+        returnType: DataType | str | None = None,
+    ) -> None:
+        """Register a Java user-defined function as a SQL function.
+
+        Krishiv runs no JVM, so no Java class can be loaded: as Spark does for a class missing from its
+        classpath, this fails with ``_LEGACY_ERROR_TEMP_1329`` (after checking ``returnType``, as Spark does).
+        """
+        if returnType is not None and not isinstance(returnType, DataType):
+            _parse_datatype_string(returnType)
+        raise _java_class_not_loaded(javaClassName)
+
+    # --- pyspark/sql/udf.py:784-805 (`registerJavaUDAF`) ---
+    def registerJavaUDAF(self, name: str, javaClassName: str) -> None:
+        """Register a Java user-defined aggregate function as a SQL function.
+
+        Krishiv runs no JVM: this fails with ``_LEGACY_ERROR_TEMP_1329``, Spark's error for a class missing from
+        its classpath.
+        """
+        raise _java_class_not_loaded(javaClassName)
+
+
+def _java_class_not_loaded(java_class_name: str) -> Exception:
+    """Spark's ``QueryCompilationErrors.cannotLoadClassWhenRegisteringFunctionError`` (no JVM, no class)."""
+    from krishiv.errors import AnalysisException
+
+    return AnalysisException(
+        f"Can not load class {java_class_name}, please make sure it is on the classpath.",
+        errorClass="_LEGACY_ERROR_TEMP_1329",
+        messageParameters={"className": java_class_name},
+    )

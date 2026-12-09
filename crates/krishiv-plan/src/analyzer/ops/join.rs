@@ -58,25 +58,12 @@ impl Resolver<'_> {
             let inner = self.env(env.ctes.clone(), env.ctes_id, outer);
             let mut r = self.rel(right, &inner)?;
             r.outer = r.outer.filter(|k| *k < env.outer.len());
-            // Spark's `CheckAnalysis`: a lateral subquery holds no
-            // nondeterministic expression.
-            let mut nondeterministic = false;
-            let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(&r.plan), |n| {
-                if let crate::walk::Node::Expr(e) = n
-                    && matches!(
-                        &e.node,
-                        ExprNode::Resolved(ResolvedExpr::Function(ResolvedFunction {
-                            deterministic: false,
-                            ..
-                        }))
-                    )
-                {
-                    nondeterministic = true;
-                    return std::ops::ControlFlow::Break(());
-                }
-                std::ops::ControlFlow::<()>::Continue(())
-            });
-            if nondeterministic && !at_most_one_row(&l.plan) {
+            // Spark's `CheckAnalysis`: beside an outer side of more than one row, a
+            // lateral subquery holds nothing nondeterministic (4.2.0 runs).
+            if !at_most_one_row(&l.plan)
+                && !(self.ctx.conf.optimize_one_row_subquery && is_python_udtf_call(&r.plan))
+                && holds_nondeterminism(&r.plan)
+            {
                 return Err(AnalysisError::new(
                     UnsupportedSubqueryExpressionCategoryNonDeterministicLateralSubqueries {
                         tree_node: r.plan.to_string(),
@@ -129,7 +116,13 @@ impl Resolver<'_> {
         let rels = [&l, &r];
         // Spark binds the match before its `CheckAnalysis` checks the condition.
         let as_of = match as_of {
-            Some(m) => Some(Arc::new(self.as_of_match(p.origin, m, &l, &r, env)?)),
+            Some(m) => {
+                let on = match condition {
+                    JoinCondition::On(e) => Some(e),
+                    _ => None,
+                };
+                Some(Arc::new(self.as_of_match(p.origin, m, &l, &r, on, env)?))
+            }
             None => None,
         };
         let mut keys = None;
@@ -167,7 +160,9 @@ impl Resolver<'_> {
             }
             JoinCondition::On(e) => {
                 let scope: Vec<Attr> = l.out.iter().chain(r.out.iter()).cloned().collect();
-                let b = self.bind(e, &Self::cx(&scope, &rels, env, "Join"))?;
+                let mut cx = Self::cx(&scope, &rels, env, "Join");
+                cx.stars = super::super::exprs::StarUse::Operator("Join");
+                let b = self.bind(e, &cx)?;
                 if b.ty.data_type != Some(krishiv_types::DataType::Boolean) {
                     return Err(AnalysisError::new(
                         JoinConditionIsNotBooleanType {
@@ -207,6 +202,22 @@ impl Resolver<'_> {
                                 "\"{}\"",
                                 pretty(&b.shown(), self.ctx.conf.session_zone)
                             ),
+                        },
+                        p.origin,
+                    ));
+                }
+                // Spark's `CheckAnalysis`, after the nondeterminism check: a join may hold no
+                // aggregate or window expression (Spark 4.2.0, #1195).
+                let special = super::super::aggregate_text::aggregate_and_window_calls(&b.shown());
+                if !special.is_empty() {
+                    return Err(AnalysisError::new(
+                        UnsupportedExprForOperator {
+                            operator: "Join".to_owned(),
+                            invalid_expr_sqls: special
+                                .iter()
+                                .map(|c| format!("\"{c}\""))
+                                .collect::<Vec<_>>()
+                                .join(", "),
                         },
                         p.origin,
                     ));
@@ -494,6 +505,7 @@ impl Resolver<'_> {
     ) -> Result<Arc<Expr>, AnalysisError> {
         let call = Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: name.to_owned(),
                 qualifier: Vec::new(),
                 arg_names: Vec::new(),
@@ -712,7 +724,8 @@ impl Resolver<'_> {
         let mut r = self.column_names(p, input, op, env)?;
         if let Some(id) = p.origin.plan_id {
             let out = Arc::clone(&r.out);
-            Arc::make_mut(&mut r.carriers).insert(id, vec![out]);
+            Arc::make_mut(&mut r.carriers)
+                .insert(id, vec![super::super::resolve::Carrier::own(out)]);
         }
         Ok(r)
     }
@@ -824,6 +837,7 @@ impl Resolver<'_> {
                         } else {
                             Arc::new(Expr::new(ExprNode::Alias {
                                 expr: Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                                    sql_operator: None,
                                     name: "first".to_owned(),
                                     qualifier: Vec::new(),
                                     args: vec![col],
@@ -847,4 +861,43 @@ impl Resolver<'_> {
             ColumnNamesOp::Replace { cols, pairs } => self.replace_na(p, c, cols, pairs, env),
         }
     }
+}
+
+/// Whether `p`, below any projections, aliases and join hints, is a call of a Python table
+/// function over arguments, no `TABLE` among them: Spark's exception to the lateral rule (its
+/// `Generate` of a `PythonUDTF` over a one-row relation, which needs no decorrelation).
+fn is_python_udtf_call(p: &LogicalPlan) -> bool {
+    match &p.node {
+        PlanNode::Project { input, .. }
+        | PlanNode::SubqueryAlias { input, .. }
+        | PlanNode::JoinHint { input, .. }
+        | PlanNode::Shift { input, .. } => is_python_udtf_call(input),
+        PlanNode::PythonTableFunction { table_arg, .. } => table_arg.is_none(),
+        _ => false,
+    }
+}
+
+/// Whether `p` holds a nondeterministic function or Python table function.
+fn holds_nondeterminism(p: &LogicalPlan) -> bool {
+    crate::walk::visit_distinct(crate::walk::Node::Plan(p), |n| {
+        let found = match n {
+            crate::walk::Node::Plan(p) => matches!(
+                &p.node,
+                PlanNode::PythonTableFunction { udf, .. } if !udf.deterministic
+            ),
+            crate::walk::Node::Expr(e) => matches!(
+                &e.node,
+                ExprNode::Resolved(ResolvedExpr::Function(ResolvedFunction {
+                    deterministic: false,
+                    ..
+                }))
+            ),
+        };
+        if found {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })
+    .is_break()
 }

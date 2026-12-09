@@ -22,6 +22,10 @@ libmimalloc-sys = { workspace = true, features = ["extended"] }
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 rustix.workspace = true
 
+# Large blocks as their own mappings, grown by mremap (`krishiv_alloc::remap`).
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["mm"] }
+
 [features]
 # Live-heap counting for memory measurements (`krishiv_alloc::heap`).
 heap-stats = []

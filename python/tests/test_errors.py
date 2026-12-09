@@ -28,6 +28,7 @@ def test_hierarchy_matches_pyspark_4_2() -> None:
         errors.IllegalArgumentException,
         errors.UnsupportedOperationException,
         errors.SparkRuntimeException,
+        errors.PythonException,
         errors.SparkUpgradeException,
         errors.SparkNoSuchElementException,
         errors.QueryExecutionException,
@@ -60,6 +61,7 @@ def test_hierarchy_matches_pyspark_4_2() -> None:
         ("KRISHIV_UNSUPPORTED_FEATURE", "0A000", errors.UnsupportedOperationException),
         ("KRISHIV_INVALID_ARROW_DATA", "22000", errors.SparkRuntimeException),
         ("INTERNAL_ERROR", None, errors.SparkRuntimeException),
+        ("PYTHON_EXCEPTION", "38000", errors.PythonException),
     ],
 )
 def test_native_errors_map_by_class_and_sqlstate(error_class: str, sql_state: str | None, expected: type) -> None:
@@ -72,6 +74,33 @@ def test_native_errors_map_by_class_and_sqlstate(error_class: str, sql_state: st
     assert e.getMessage() == str(e) == f"[{error_class}] m"
     assert e.getMessageParameters() == {"p": "v"}
     assert e.getQueryContext() == []
+
+
+@pytest.mark.parametrize(
+    ("error_class", "sql_state", "parameters", "expected"),
+    [
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"INT"'}, errors.NumberFormatException),
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"DECIMAL(10,2)"'}, errors.NumberFormatException),
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"BOOLEAN"'}, errors.SparkRuntimeException),
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"DATE"'}, errors.DateTimeException),
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"TIMESTAMP_NTZ"'}, errors.DateTimeException),
+        ("CAST_INVALID_INPUT", "22018", {"targetType": '"TIME(6)"'}, errors.DateTimeException),
+        ("INVALID_PARAMETER_VALUE.REGEX_GROUP_INDEX", "22023", {}, errors.SparkRuntimeException),
+        ("INVALID_INTERVAL_FORMAT.UNMATCHED_FORMAT_STRING", "22006", {}, errors.IllegalArgumentException),
+        ("INVALID_TIMEZONE", "22009", {}, errors.DateTimeException),
+        ("INVALID_CONF_VALUE.TYPE_MISMATCH", "22022", {}, errors.IllegalArgumentException),
+        ("INVALID_CONF_VALUE.OUT_OF_RANGE_OF_OPTIONS", "22022", {}, errors.IllegalArgumentException),
+        ("INVALID_CONF_VALUE.REQUIREMENT", "22022", {}, errors.IllegalArgumentException),
+        ("STAR_GROUP_BY_POS", "0A000", {}, errors.AnalysisException),
+        ("UNSUPPORTED_TIME_TYPE", "0A000", {}, errors.AnalysisException),
+        ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", "42601", {}, errors.AnalysisException),
+    ],
+)
+def test_native_errors_with_their_own_spark_exception(
+    error_class: str, sql_state: str, parameters: dict[str, str], expected: type
+) -> None:
+    e = errors._from_native(error_class, sql_state, f"[{error_class}] m", parameters)
+    assert type(e) is expected
 
 
 def test_rendered_text_is_only_the_str() -> None:

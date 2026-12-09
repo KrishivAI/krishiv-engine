@@ -153,10 +153,6 @@ fn error_matches(e: &KrishivError, want: &Value, by_class: bool) -> Result<(), S
         .as_object()
         .map(|m| {
             m.iter()
-                // Spark 4.2's cast errors still pass `ansiConfig`, which their message no longer
-                // names (`CAST_INVALID_INPUT` in `spark-error-conditions-4.2.1.json`): not shown,
-                // so not compared.
-                .filter(|(k, _)| !(condition == "CAST_INVALID_INPUT" && k.as_str() == "ansiConfig"))
                 .filter_map(|(k, v)| Some((k.as_str(), v.as_str()?)))
                 .collect()
         })
@@ -228,9 +224,10 @@ fn run_step(s: &Session, step: &Value) -> Result<(), String> {
 /// The first step of `case` that does not match, if any.
 fn run_case(case: &Value, profile: SparkProfile) -> Option<String> {
     let dir = tempfile::tempdir().unwrap();
-    let s = Session::builder().profile(profile).build().unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", &dir.path().display().to_string())
+    let s = Session::builder()
+        .profile(profile)
+        .config("spark.sql.warehouse.dir", dir.path().display().to_string())
+        .build()
         .unwrap();
     s.conf().set("spark.sql.session.timeZone", "UTC").unwrap();
     let db = case["database"].as_str().unwrap_or_default();

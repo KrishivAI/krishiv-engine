@@ -151,7 +151,13 @@ impl FileFormat for CsvFormat {
 }
 
 #[cfg(test)]
+pub(crate) mod charset_tests;
+#[cfg(test)]
 mod corrupt_tests;
+#[cfg(test)]
+mod memory_tests;
+#[cfg(test)]
+mod spark_text_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

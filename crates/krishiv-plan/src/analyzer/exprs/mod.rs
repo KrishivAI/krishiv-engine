@@ -59,10 +59,12 @@ use crate::{
     ResolvedExpr, ResolvedFunction, SortDirection, SortOrder, Star, SubqueryKind, TypedLiteralKind,
 };
 
+mod agg_constants;
 mod aggregates;
 mod by_k;
 mod calls;
 mod collation;
+pub(in crate::analyzer) use calls::check_argument_order;
 pub(in crate::analyzer) use collation::has_key;
 mod columns;
 mod conditionals;
@@ -73,8 +75,11 @@ mod node;
 mod operators;
 mod patterns;
 mod pretty;
+mod regr;
+pub(in crate::analyzer) use pretty::outer_names;
 mod semantic;
-mod star;
+mod shortcircuit;
+pub(in crate::analyzer) mod star;
 mod time;
 
 use calls::*;
@@ -84,6 +89,7 @@ pub(super) use literals::*;
 use operators::*;
 pub(super) use pretty::*;
 pub(super) use semantic::*;
+use shortcircuit::Decided;
 
 /// Where an operator's expressions resolve.
 #[derive(Clone, Copy)]
@@ -113,6 +119,11 @@ pub(super) struct Cx<'s> {
     /// attributes); when nothing further holds it either, the duplicates
     /// stay ambiguous rather than unresolved.
     pub(super) lenient: bool,
+    /// A filter's or sort's first try, before the retry that searches the
+    /// columns a projection below dropped ([`Self::extra`]): a `df["x"]`
+    /// found nowhere is `CANNOT_RESOLVE_DATAFRAME_COLUMN`, which retries,
+    /// even on Spark 3.5 (where the last try's answer is `MISSING_ATTRIBUTES`).
+    pub(super) widens: bool,
     /// Whether names may resolve in enclosing queries.
     pub(super) outer: bool,
     /// Where window expressions may appear.
@@ -120,6 +131,23 @@ pub(super) struct Cx<'s> {
     pub(super) env: &'s Arc<Env>,
     /// The operator, as Spark names it in errors.
     pub(super) op: &'static str,
+    /// What a star inside an expression of this clause does.
+    pub(super) stars: StarUse,
+}
+
+/// What a star inside an expression does, by clause (Spark's `ResolveReferences`, 4.2.0): only a select
+/// list, a `WHERE` and the expressions it rewrites itself run `expandStarExpression`; elsewhere the star
+/// stays, and `CheckAnalysis` names the operator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StarUse {
+    /// Expanded (`WHERE`, and every clause not listed below).
+    Expand,
+    /// Expanded in a select-list item, whose alias (`unresolvedalias`, `alias`) is the top node.
+    SelectItem,
+    /// Not expanded (`ORDER BY`, `GROUP BY` keys, `JOIN ... ON`, `HAVING`, `QUALIFY`): a star is
+    /// `INVALID_USAGE_OF_STAR_OR_REGEX` naming this operator, at the star. Only `count(*)` counts rows:
+    /// Spark's parser makes it `count(1)`.
+    Operator(&'static str),
 }
 
 /// Where an operator's expressions may hold window expressions, and the
@@ -128,6 +156,9 @@ pub(super) struct Cx<'s> {
 pub(super) enum WindowUse {
     /// A select list (`Project`, `Aggregate`): windows are extracted.
     Allowed,
+    /// A `GROUP BY` key: as `Allowed`, and an aggregate over a window binds so
+    /// `check_grouping` reports `GROUP_BY_AGGREGATE`.
+    GroupKey,
     /// `WHERE`: `WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE`.
     Where,
     /// `HAVING`: `WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE`.
@@ -364,6 +395,9 @@ fn column(c: &BoundColumn) -> ArgType {
 pub(super) struct Ctx {
     pub(super) agg: bool,
     pub(super) window_fn: bool,
+    /// Under a conditional (`CASE`, `if`, `coalesce`, ...): Spark's constant folding keeps a
+    /// branch that throws when folded unfolded, so an error there is the row's, not analysis's.
+    pub(super) cond: bool,
 }
 
 enum Step {
@@ -371,6 +405,8 @@ enum Step {
     Exit(Arc<Expr>, Ctx),
     /// The first expression's result is the second's (a rewritten call).
     Link(usize, Arc<Expr>, Ctx),
+    /// The first operand of an `AND` / `OR` is bound: enters the others.
+    Operands(Arc<Expr>, Ctx),
 }
 
 /// `err` with its message parameters masked when raised under an AES key.
@@ -388,6 +424,8 @@ impl Resolver<'_> {
         let top = Ctx {
             agg: false,
             window_fn: false,
+            // A rewrite made while binding a conditional's branch stays under that conditional.
+            cond: self.in_cond,
         };
         self.expr_in(top, e, cx)
     }
@@ -406,7 +444,21 @@ impl Resolver<'_> {
         if self.secret_scope {
             self.secret.insert(addr(&**e));
         }
+        if self.expr_depth == 0
+            && !matches!(cx.stars, StarUse::Operator(_))
+            && let Some(pretty) = star::misused_star(e, cx.stars == StarUse::SelectItem)
+        {
+            // Spark raises it without a query context.
+            return Err(AnalysisError::new(
+                InvalidUsageOfStarOrRegex {
+                    elem: "'*'".to_owned(),
+                    pretty_name: format!("expression `{pretty}`"),
+                },
+                Origin::UNKNOWN,
+            ));
+        }
         self.expr_depth += 1;
+        let outer_cond = self.in_cond;
         let r = if self.expr_depth.is_multiple_of(RESOLVE_STEP) {
             on_big_stack(|| self.expr_in_on_stack(top, e, cx))
                 .unwrap_or_else(|| Err(AnalysisError::new(FailedToParseTooComplex {}, e.origin)))
@@ -414,6 +466,7 @@ impl Resolver<'_> {
             self.expr_in_on_stack(top, e, cx)
         };
         self.expr_depth -= 1;
+        self.in_cond = outer_cond;
         if self.expr_depth == 0 {
             self.secret.clear();
         }
@@ -438,6 +491,8 @@ impl Resolver<'_> {
         // never shows the key (ADR 0042), so its message parameters are
         // masked.
         let mut stack = vec![Step::Enter(Arc::clone(e), top)];
+        // The `AND` / `OR` calls whose first operand decides them.
+        let mut decided = Decided::default();
         while let Some(step) = stack.pop() {
             match step {
                 Step::Enter(x, ctx) => {
@@ -517,7 +572,7 @@ impl Resolver<'_> {
                         let Some(h) = hof(f) else {
                             return Err(mask(super::hof::not_higher_order(&f.name, x.origin)));
                         };
-                        let kids = self.child_ctx(&x, ctx);
+                        let kids = self.child_ctx(&x, ctx, false);
                         let prev = std::mem::replace(&mut self.secret_scope, is_secret);
                         let bound_kids = self.hof_children(f, h, &kids, cx, x.origin);
                         self.secret_scope = prev;
@@ -546,8 +601,10 @@ impl Resolver<'_> {
                     }
                     self.unknown_routine_first(&x).map_err(mask)?;
                     stack.push(Step::Exit(Arc::clone(&x), ctx));
-                    let kids = self.child_ctx(&x, ctx);
-                    stack.extend(kids.into_iter().rev().map(|(c, k)| Step::Enter(c, k)));
+                    self.enter_children(&x, ctx, &mut stack);
+                }
+                Step::Operands(x, ctx) => {
+                    self.enter_operands(&mut decided, &x, ctx, &done, &mut stack);
                 }
                 Step::Link(from, to, ctx) => {
                     if let Some(mut b) = done.get(&(addr(&*to), ctx)).cloned() {
@@ -561,12 +618,13 @@ impl Resolver<'_> {
                 }
                 Step::Exit(x, ctx) => {
                     let kids: Vec<Bound> = self
-                        .child_ctx(&x, ctx)
+                        .child_ctx(&x, ctx, decided.holds(&x, ctx))
                         .iter()
                         .filter_map(|(c, k)| done.get(&(addr(&**c), *k)).cloned())
                         .collect();
                     let is_secret = self.secret.contains(&addr(&*x));
                     let prev = std::mem::replace(&mut self.secret_scope, is_secret);
+                    self.in_cond = ctx.cond;
                     let b = self.expr_node(&x, &kids, ctx.agg, ctx.window_fn, cx);
                     self.secret_scope = prev;
                     let b = b.map_err(|err| mask_if(is_secret, err))?;
@@ -595,10 +653,12 @@ impl Resolver<'_> {
     /// The children of `x` (bound in context `ctx`) with their contexts:
     /// inside an aggregate call's arguments once inside one (a window
     /// aggregate's arguments are not), the window function of a window
-    /// expression marked.
+    /// expression marked. `skip_rest`: the first operand decides the call
+    /// (see [`Self::decides`]), so the others are never evaluated.
     #[inline(never)]
-    fn child_ctx(&self, x: &Expr, ctx: Ctx) -> Vec<(Arc<Expr>, Ctx)> {
+    fn child_ctx(&self, x: &Expr, ctx: Ctx, skip_rest: bool) -> Vec<(Arc<Expr>, Ctx)> {
         let agg = ctx.agg || (!ctx.window_fn && self.is_aggregate(x));
+        let cond = ctx.cond || Self::is_conditional(x);
         let mut kids = Vec::new();
         x.for_each_child(&mut |c| {
             kids.push((
@@ -606,6 +666,7 @@ impl Resolver<'_> {
                 Ctx {
                     agg,
                     window_fn: false,
+                    cond: cond || (skip_rest && !kids.is_empty()),
                 },
             ));
         });
@@ -616,6 +677,19 @@ impl Resolver<'_> {
             first.window_fn = true;
         }
         kids
+    }
+
+    /// Whether `x` is a conditional expression whose branches Spark folds lazily.
+    fn is_conditional(x: &Expr) -> bool {
+        let ExprNode::Function(f) = &x.node else {
+            return false;
+        };
+        match f.name.to_ascii_lowercase().as_str() {
+            "when" | "case" | "if" | "coalesce" | "nvl" | "ifnull" | "nvl2" => true,
+            // `decode(bin, charset)` decodes a charset: only the `CASE`-like form is lazy.
+            "decode" => f.args.len() > 2,
+            _ => false,
+        }
     }
 
     pub(super) fn is_aggregate(&self, e: &Expr) -> bool {
@@ -697,13 +771,15 @@ fn array_elements(e: &Arc<Expr>) -> Option<Vec<Arc<Expr>>> {
     }
 }
 
-/// The attributes carrying `id` below the operator.
+/// The attributes carrying `id` below the operator for a column reference: not those behind a
+/// `Union` ([`Carrier::star_only`](super::resolve::Carrier); a star reads the carriers itself).
 fn carriers(cx: &Cx<'_>, id: crate::PlanId) -> Vec<Attr> {
     cx.rels
         .iter()
         .filter_map(|r| r.carriers.get(&id))
         .flatten()
-        .flat_map(|out| out.iter().cloned())
+        .filter(|c| !c.star_only)
+        .flat_map(|c| c.out.iter().cloned())
         .collect()
 }
 
@@ -872,6 +948,7 @@ fn call_checks(
     kids: &[Bound],
     n: usize,
     observing: bool,
+    windows: WindowUse,
 ) -> Result<(), AnalysisError> {
     if entry.kind == FunctionKind::Window {
         let shown = with_children(e, kids.iter().map(Bound::shown).collect());
@@ -887,7 +964,7 @@ fn call_checks(
         if !observing && let Some(inner) = kids.iter().find_map(|k| k.agg) {
             return Err(AnalysisError::new(NestedAggregateFunction {}, inner));
         }
-        if kids[..n].iter().any(|k| k.win.is_some()) {
+        if windows != WindowUse::GroupKey && kids[..n].iter().any(|k| k.win.is_some()) {
             return Err(super::windows::window_in_aggregate(e.origin));
         }
     }
@@ -951,6 +1028,7 @@ mod tests {
         let one = || Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))));
         Bound {
             expr: Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "+".to_owned(),
                 qualifier: Vec::new(),
@@ -1129,6 +1207,7 @@ mod tests {
     #[test]
     fn qualified_operators_print_as_written() {
         let qualified = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "+".to_owned(),
             qualifier: vec!["session".to_owned()],
@@ -1142,6 +1221,7 @@ mod tests {
         }));
         assert_eq!(pretty(&qualified, None), "session.+(1, 2)");
         let bare = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "+".to_owned(),
             qualifier: Vec::new(),

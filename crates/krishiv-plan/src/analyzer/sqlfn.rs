@@ -313,6 +313,7 @@ impl Resolver<'_> {
         };
         let shown = Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name,
                 qualifier,
@@ -524,6 +525,7 @@ impl Resolver<'_> {
             kids.push(self.bind(a, &cx)?);
         }
         let call = FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: def.name.clone(),
             qualifier: def.qualifier.clone(),
@@ -670,10 +672,12 @@ impl Resolver<'_> {
             agg_scope: None,
             grouping: false,
             lenient: false,
+            widens: false,
             outer: true,
             windows: WindowUse::Other,
             env,
             op: "Project",
+            stars: super::exprs::StarUse::Expand,
         }
     }
 
@@ -819,6 +823,14 @@ impl Resolver<'_> {
 
     /// `b` cast to `to` as `CAST` would: nothing for a value of that type.
     fn cast_arg(&self, b: &Bound, to: &DataType, origin: Origin) -> Result<Bound, AnalysisError> {
+        // A parameter's, return's or table column's `TIME` is a written type: with the gate off a call
+        // is refused (Spark 4.2.0 and 4.3.0 runs), whatever the value's own type.
+        if !self.ctx.conf.time_type && to.any_type(&|t| matches!(t, DataType::Time { .. })) {
+            return Err(AnalysisError::new(
+                krishiv_common::error::UnsupportedTimeType {},
+                origin,
+            ));
+        }
         if b.ty.data_type.as_ref() == Some(to) {
             return Ok(b.clone());
         }

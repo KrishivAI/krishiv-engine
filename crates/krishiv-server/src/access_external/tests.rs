@@ -25,11 +25,16 @@ enum Mode {
     Slow,
     /// Fail the call.
     Fail,
+    /// Fail the first call, answer by the rule after it.
+    FailOnce,
     /// Answer by the rule, each call under a policy version one higher than the last.
     Moving,
     /// The first call answers by the rule under the version; every later call denies everything
     /// under the next version (a revocation between the stage's prefetch and its checks).
     Revoke,
+    /// Answer by the rule; a call that asks about a table named `old` reports the version, every
+    /// other call the next one.
+    OldTable,
 }
 
 struct Fake {
@@ -74,7 +79,7 @@ impl AccessPolicyService for Fake {
             })
             .collect();
         match self.mode {
-            Mode::Rule | Mode::Moving => {}
+            Mode::Rule | Mode::Moving | Mode::OldTable => {}
             Mode::Revoke => {
                 if self.calls.load(std::sync::atomic::Ordering::Relaxed) > 0 {
                     decisions.fill(pb::Decision::Deny.into());
@@ -86,6 +91,11 @@ impl AccessPolicyService for Fake {
             Mode::Unknown => decisions.iter_mut().for_each(|d| *d = 99),
             Mode::Slow => tokio::time::sleep(Duration::from_secs(2)).await,
             Mode::Fail => return Err(tonic::Status::unavailable("down")),
+            Mode::FailOnce => {
+                if self.requests.lock().unwrap().len() <= 1 {
+                    return Err(tonic::Status::unavailable("down"));
+                }
+            }
         }
         let call = self
             .calls
@@ -93,6 +103,17 @@ impl AccessPolicyService for Fake {
         let policy_version = match self.mode {
             Mode::Moving => self.version + call,
             Mode::Revoke if call > 0 => self.version + 1,
+            Mode::OldTable
+                if message.items.iter().any(|i| {
+                    matches!(
+                        i.securable.as_ref().and_then(|s| s.kind.as_ref()),
+                        Some(pb::securable::Kind::Table(t)) if t.name == "old"
+                    )
+                }) =>
+            {
+                self.version
+            }
+            Mode::OldTable => self.version + 1,
             _ => self.version,
         };
         Ok(tonic::Response::new(pb::CheckResponse {
@@ -314,6 +335,23 @@ async fn a_large_prefetch_is_split_into_calls_of_the_cap() {
 }
 
 #[tokio::test]
+async fn a_prefetch_asks_no_more_pairs_than_the_memo_keeps() {
+    let s = serve(Mode::Rule, None).await;
+    let policy = s.access.policy();
+    let items: Vec<_> = (0..MEMO_LIMIT + 5)
+        .map(|i| (table(&format!("t{i}")), Privilege::Select))
+        .collect();
+    policy.prefetch(&ana(), &items).await;
+    let asked: usize = s.requests().iter().map(|(r, _)| r.items.len()).sum();
+    assert_eq!(asked, MEMO_LIMIT);
+    // A pair past the bound is asked alone.
+    let before = s.access.calls();
+    let (last, privilege) = items.last().cloned().unwrap();
+    policy.check(&ana(), &last, privilege).await.unwrap();
+    assert_eq!(s.access.calls(), before + 1);
+}
+
+#[tokio::test]
 async fn every_failure_is_a_denial() {
     for mode in [Mode::Short, Mode::Unknown, Mode::Slow, Mode::Fail] {
         let s = serve(mode, None).await;
@@ -393,6 +431,49 @@ async fn a_version_change_after_the_prefetch_drops_its_answers() {
         .iter()
         .map(|t| (table(t), Privilege::Select))
         .collect();
+    AnalysisStage::scope(async {
+        policy.prefetch(&ana(), &items).await;
+        assert_eq!(s.requests().len(), 1);
+        let check = |t: &'static str| {
+            let policy = &policy;
+            async move { policy.check(&ana(), &table(t), Privilege::Select).await }
+        };
+        // Answered by the prefetch (version 41).
+        assert!(allowed(&check("t0").await.unwrap()));
+        assert_eq!(s.requests().len(), 1);
+        assert_eq!(policy.version().0, 41);
+        // A pair the prefetch did not ask: the service answers under version 42.
+        assert!(!allowed(&check("t2").await.unwrap()));
+        assert_eq!(s.requests().len(), 2);
+        // t1's prefetched allow (version 41) is gone: the service is asked and revokes it.
+        let d = check("t1").await.unwrap();
+        assert!(!allowed(&d), "{d:?}");
+        assert_eq!(s.requests().len(), 3, "the check asked the service itself");
+        let v = policy.version();
+        assert_ne!(v.0 & (1 << 63), 0, "mixed stage: {v:?}");
+        assert_ne!(policy.version(), v, "a fresh value each time");
+    })
+    .await;
+    // The next analysis starts clean: one version again.
+    AnalysisStage::scope(async {
+        policy.prefetch(&ana(), &items[..1]).await;
+        assert_eq!(policy.version().0, 42);
+    })
+    .await;
+    // Outside any analysis the version is the service's.
+    assert_eq!(policy.version().0, 42);
+}
+
+/// Outside any analysis too, a check that learns of a newer policy version drops the prefetched
+/// answers left: a revoked allow is not served from them (review nit on #1154).
+#[tokio::test]
+async fn a_version_change_drops_the_outside_prefetch() {
+    let s = serve(Mode::Revoke, None).await;
+    let policy = s.access.policy();
+    let items: Vec<_> = ["t0", "t1"]
+        .iter()
+        .map(|t| (table(t), Privilege::Select))
+        .collect();
     policy.prefetch(&ana(), &items).await;
     assert_eq!(s.requests().len(), 1);
     let check = |t: &'static str| {
@@ -402,7 +483,6 @@ async fn a_version_change_after_the_prefetch_drops_its_answers() {
     // Answered by the prefetch (version 41).
     assert!(allowed(&check("t0").await.unwrap()));
     assert_eq!(s.requests().len(), 1);
-    assert_eq!(policy.version().0, 41);
     // A pair the prefetch did not ask: the service answers under version 42.
     assert!(!allowed(&check("t2").await.unwrap()));
     assert_eq!(s.requests().len(), 2);
@@ -410,12 +490,88 @@ async fn a_version_change_after_the_prefetch_drops_its_answers() {
     let d = check("t1").await.unwrap();
     assert!(!allowed(&d), "{d:?}");
     assert_eq!(s.requests().len(), 3, "the check asked the service itself");
-    let v = policy.version();
-    assert_ne!(v.0 & (1 << 63), 0, "mixed stage: {v:?}");
-    assert_ne!(policy.version(), v, "a fresh value each time");
-    // The next stage starts clean: one version again.
-    policy.prefetch(&ana(), &items[..1]).await;
     assert_eq!(policy.version().0, 42);
+}
+
+/// Review 8976a61d1 (a): a `check` that finishes while a prefetch waits for the service records
+/// its version first; the prefetch's answer, under another version, then merges with it: the
+/// stage is mixed and the prefetched answers are not kept (they are never overwritten as one
+/// version).
+#[tokio::test]
+async fn a_check_during_a_prefetch_under_another_version_mixes_the_stage() {
+    use futures::FutureExt as _;
+    let s = serve(Mode::Moving, None).await;
+    let policy = s.access.policy();
+    let p = ana();
+    let items = [(table("a"), Privilege::Select)];
+    // The untrusted version is per analysis (outside one it is the service's).
+    AnalysisStage::scope(async {
+        let mut prefetch = policy.prefetch(&p, &items);
+        assert!(
+            (&mut prefetch).now_or_never().is_none(),
+            "the call is in flight"
+        );
+        // Each call answers under the next version, so the check's and the prefetch's differ.
+        let b = policy
+            .check(&p, &table("b"), Privilege::Select)
+            .await
+            .unwrap();
+        assert!(allowed(&b), "{b:?}");
+        prefetch.await;
+        assert_eq!(s.access.calls(), 2);
+        let v = policy.version();
+        assert_ne!(
+            v.0 & (1 << 63),
+            0,
+            "a stage with two versions is untrusted: {v:?}"
+        );
+        // The prefetched answer was not kept: the check asks the service.
+        policy
+            .check(&p, &table("a"), Privilege::Select)
+            .await
+            .unwrap();
+        assert_eq!(s.access.calls(), 3, "the prefetch's answers were dropped");
+    })
+    .await;
+}
+
+/// A prefetch that answers under the stage's latest version keeps no allow once the stage is
+/// already mixed: two checks during the prefetch saw two versions, and a later check of a
+/// prefetched pair asks the service rather than take the prefetch's answer.
+#[tokio::test]
+async fn a_prefetch_into_a_mixed_stage_keeps_no_answer() {
+    use futures::FutureExt as _;
+    let s = serve(Mode::OldTable, None).await;
+    let policy = s.access.policy();
+    let p = ana();
+    let items = [(table("a"), Privilege::Select)];
+    // The untrusted version is per analysis (outside one it is the service's).
+    AnalysisStage::scope(async {
+        let mut prefetch = policy.prefetch(&p, &items);
+        assert!(
+            (&mut prefetch).now_or_never().is_none(),
+            "the call is in flight"
+        );
+        // `old` reports the version, `b` the next one: the stage is mixed under the next version.
+        policy
+            .check(&p, &table("old"), Privilege::Select)
+            .await
+            .unwrap();
+        policy
+            .check(&p, &table("b"), Privilege::Select)
+            .await
+            .unwrap();
+        // The prefetch reports the next version too, the one the stage saw last.
+        prefetch.await;
+        assert_eq!(s.access.calls(), 3);
+        assert_ne!(policy.version().0 & (1 << 63), 0, "the stage is mixed");
+        policy
+            .check(&p, &table("a"), Privilege::Select)
+            .await
+            .unwrap();
+        assert_eq!(s.access.calls(), 4, "the prefetch's answers were dropped");
+    })
+    .await;
 }
 
 /// Checks that all report one version keep the version trusted.
@@ -551,14 +707,62 @@ async fn an_answer_older_than_the_last_recorded_call_is_ignored() {
     let s = serve(Mode::Fail, None).await;
     let early = s.access.begin_call();
     let late = s.access.begin_call();
-    s.access.note(late, Some(9));
-    s.access.note(early, Some(4));
+    s.access.note(late, Ok(9), true);
+    s.access.note(early, Ok(4), true);
     assert_eq!(s.access.current_version(), PolicyVersion(9));
-    s.access.note(early, None);
+    s.access.note(early, Err(CallFailure::Timeout), true);
     assert_eq!(
         s.access.current_version(),
         PolicyVersion(9),
         "an earlier failure"
+    );
+}
+
+/// Without the order of `Check`s, the older failure here would be reported: nothing was reported
+/// before it that could suppress it.
+#[tokio::test]
+async fn an_earlier_checks_late_failure_starts_no_outage() {
+    let s = serve(Mode::Fail, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let early = s.access.begin_call();
+    let late = s.access.begin_call();
+    s.access.note(late, Ok(9), true);
+    s.access.note(early, Err(CallFailure::DecisionCount), true);
+    assert_eq!(*told.lock().unwrap(), []);
+}
+
+/// A `Version` call that finished first never hides what an earlier `Check` has to tell the host;
+/// among `Check` calls, an earlier one's late outcome is still ignored.
+#[tokio::test]
+async fn a_later_version_call_never_drops_a_checks_report() {
+    let s = serve(Mode::Fail, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let check = s.access.begin_call();
+    let version = s.access.begin_call();
+    s.access.note(version, Ok(9), false);
+    s.access.note(check, Err(CallFailure::Timeout), true);
+    assert_eq!(
+        s.access.current_version(),
+        PolicyVersion(9),
+        "the earlier failure leaves the later version"
+    );
+    // The end of the outage too.
+    let check = s.access.begin_call();
+    let version = s.access.begin_call();
+    s.access.note(version, Err(CallFailure::Timeout), false);
+    s.access.note(check, Ok(4), true);
+    assert_eq!(
+        *told.lock().unwrap(),
+        [
+            ServiceState::Failing(CallFailure::Timeout),
+            ServiceState::Answering
+        ]
     );
 }
 
@@ -1037,4 +1241,320 @@ async fn the_debug_form_hides_the_token() {
     let s = serve(Mode::Rule, Some("Canary-token-91c2")).await;
     let shown = format!("{:?} {:?}", s.access, s.access.policy());
     assert!(!shown.contains("Canary-token-91c2"), "{shown}");
+}
+
+/// Two analyses running at once in one session keep their own stage (CodeRabbit on #1113): the
+/// second one's prefetch neither clears the first's mixed versions, so the first is still
+/// fingerprinted untrusted, nor takes the first's prefetched answers.
+#[tokio::test]
+async fn a_second_analysis_never_resets_the_first() {
+    let s = serve(Mode::Revoke, None).await;
+    let policy = Arc::new(s.access.policy());
+    let items: Vec<_> = ["t0", "t1"]
+        .iter()
+        .map(|t| (table(t), Privilege::Select))
+        .collect();
+    let (to_b, b_waits) = tokio::sync::oneshot::channel::<()>();
+    let (to_a, a_waits) = tokio::sync::oneshot::channel::<()>();
+    let a = {
+        let policy = Arc::clone(&policy);
+        let items = items.clone();
+        AnalysisStage::scope(async move {
+            policy.prefetch(&ana(), &items).await;
+            // Version 41 from the prefetch, then 42 from a pair it did not ask: mixed.
+            assert!(allowed(
+                &policy
+                    .check(&ana(), &table("t0"), Privilege::Select)
+                    .await
+                    .unwrap()
+            ));
+            assert!(!allowed(
+                &policy
+                    .check(&ana(), &table("t2"), Privilege::Select)
+                    .await
+                    .unwrap()
+            ));
+            let _ = to_b.send(());
+            let _ = a_waits.await;
+            // B prefetched meanwhile; A's own stage is still mixed.
+            policy.version()
+        })
+    };
+    let b = {
+        let policy = Arc::clone(&policy);
+        AnalysisStage::scope(async move {
+            let _ = b_waits.await;
+            policy.prefetch(&ana(), &items[..1]).await;
+            let v = policy.version();
+            let _ = to_a.send(());
+            v
+        })
+    };
+    let (va, vb) = tokio::join!(a, b);
+    assert_ne!(va.0 & (1 << 63), 0, "A took allows of two versions: {va:?}");
+    assert_eq!(vb.0, 42, "B's stage is one version");
+    // Outside any analysis the version is the service's: a frame keeps an analysis under the
+    // version its own stage gave, never this one alone (review of #1154, finding 1).
+    assert_eq!(policy.version().0, 42);
+}
+
+/// A second prefetch of one analysis (the column pass after Bind's) answered under another
+/// version leaves the analysis untrusted: it took allows from both.
+#[tokio::test]
+async fn a_later_prefetch_keeps_the_analysis_mixed() {
+    let s = serve(Mode::Revoke, None).await;
+    let policy = s.access.policy();
+    let v = AnalysisStage::scope(async {
+        policy
+            .prefetch(&ana(), &[(table("t0"), Privilege::Select)])
+            .await;
+        assert_eq!(policy.version().0, 41);
+        policy
+            .prefetch(&ana(), &[(table("t1"), Privilege::Select)])
+            .await;
+        policy.version()
+    })
+    .await;
+    assert_ne!(v.0 & (1 << 63), 0, "allows of 41 and 42: {v:?}");
+}
+
+/// The answers of an analysis nested in another (a definer view's query) decide the outer one
+/// too: a nested answer of another version leaves the outer analysis untrusted.
+#[tokio::test]
+async fn a_nested_analysis_answers_for_the_one_around_it() {
+    let s = serve(Mode::Revoke, None).await;
+    let policy = s.access.policy();
+    let (inner, outer) = AnalysisStage::scope(async {
+        policy
+            .prefetch(&ana(), &[(table("t0"), Privilege::Select)])
+            .await;
+        let inner = AnalysisStage::scope(async {
+            policy
+                .check(&ana(), &table("t2"), Privilege::Select)
+                .await
+                .unwrap();
+            policy.version()
+        })
+        .await;
+        (inner, policy.version())
+    })
+    .await;
+    assert_eq!(inner.0, 42, "the nested analysis saw one version");
+    assert_ne!(
+        outer.0 & (1 << 63),
+        0,
+        "the outer took 41 and 42: {outer:?}"
+    );
+}
+
+/// An analysis answered under one version while the service now reports another is keyed by
+/// neither: a frame reading the new version later must not reuse it.
+#[tokio::test]
+async fn an_analysis_answered_under_an_older_version_is_untrusted() {
+    let s = serve(Mode::Rule, None).await;
+    let policy = s.access.policy();
+    let v = AnalysisStage::scope(async {
+        policy
+            .prefetch(&ana(), &[(table("t0"), Privilege::Select)])
+            .await;
+        assert_eq!(policy.version().0, 41);
+        // Another analysis or a background refresh learned of version 7.
+        s.access.note_version(7);
+        policy.version()
+    })
+    .await;
+    assert_ne!(v.0 & (1 << 63), 0, "answered at 41, current 7: {v:?}");
+    assert_eq!(policy.version().0, 7, "outside: the service's version");
+}
+
+/// A prefetch of one analysis does not serve another's checks, and an ended analysis' stage is
+/// forgotten once another one starts.
+#[tokio::test]
+async fn a_prefetch_answers_only_its_own_analysis() {
+    let s = serve(Mode::Rule, None).await;
+    let policy = s.access.policy();
+    let items = [(table("t0"), Privilege::Select)];
+    AnalysisStage::scope(async {
+        policy.prefetch(&ana(), &items).await;
+        assert_eq!(s.requests().len(), 1);
+        AnalysisStage::scope(async {
+            let d = policy
+                .check(&ana(), &table("t0"), Privilege::Select)
+                .await
+                .unwrap();
+            assert!(allowed(&d));
+            assert_eq!(
+                s.requests().len(),
+                2,
+                "another analysis asks the service itself"
+            );
+        })
+        .await;
+        let d = policy
+            .check(&ana(), &table("t0"), Privilege::Select)
+            .await
+            .unwrap();
+        assert!(allowed(&d));
+        assert_eq!(
+            s.requests().len(),
+            2,
+            "its own analysis takes the prefetched answer"
+        );
+    })
+    .await;
+    AnalysisStage::scope(async { policy.version() }).await;
+    assert_eq!(
+        policy.stages().analyses.len(),
+        1,
+        "only the analysis that started last is kept"
+    );
+}
+
+/// R1-AD-4: the host is told when the service stops answering and when it answers again, once
+/// for each change and without a word of the service's.
+#[tokio::test]
+async fn the_host_is_told_of_an_outage_and_of_its_end() {
+    for (mode, cause, line) in [
+        (
+            Mode::Fail,
+            CallFailure::Status(tonic::Code::Unavailable),
+            "(gRPC status Unavailable)",
+        ),
+        (Mode::Slow, CallFailure::Timeout, "(no answer in time)"),
+        (
+            Mode::Short,
+            CallFailure::DecisionCount,
+            "(wrong number of decisions)",
+        ),
+    ] {
+        let s = serve(mode, None).await;
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&told);
+        s.access
+            .report_to(move |state| sink.lock().unwrap().push(state));
+        // A second registration is dropped.
+        s.access.report_to(|_| panic!("only the first one counts"));
+        let policy = s.access.policy();
+        for _ in 0..2 {
+            let d = policy
+                .check(&ana(), &table("t"), Privilege::Select)
+                .await
+                .unwrap();
+            assert!(!allowed(&d), "{mode:?}");
+        }
+        let told = told.lock().unwrap();
+        assert_eq!(told.len(), 1, "{mode:?}: {told:?}");
+        assert_eq!(told[0], ServiceState::Failing(cause), "{mode:?}");
+        assert!(told[0].to_string().contains(line), "{mode:?}: {}", told[0]);
+    }
+}
+
+/// R1-AD-4: the end of an outage is told when a `Check` is answered again, in order after the
+/// failure.
+#[tokio::test]
+async fn the_host_is_told_when_the_service_answers_again() {
+    let s = serve(Mode::FailOnce, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let policy = s.access.policy();
+    let d = policy
+        .check(&ana(), &table("t"), Privilege::Select)
+        .await
+        .unwrap();
+    assert!(!allowed(&d));
+    let d = policy
+        .check(&ana(), &table("t2"), Privilege::Select)
+        .await
+        .unwrap();
+    assert!(allowed(&d));
+    let told = told.lock().unwrap();
+    assert!(
+        matches!(
+            told.as_slice(),
+            [ServiceState::Failing(_), ServiceState::Answering]
+        ),
+        "{told:?}"
+    );
+}
+
+/// R1-AD-4: a `Version` answer does not end an outage `Check` is in, and a failing `Version`
+/// does not start one: only `Check` outcomes are told.
+#[tokio::test]
+async fn a_version_answer_does_not_end_a_check_outage() {
+    let s = serve(Mode::Fail, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let policy = s.access.policy();
+    let d = policy
+        .check(&ana(), &table("t"), Privilege::Select)
+        .await
+        .unwrap();
+    assert!(!allowed(&d));
+    let done = s.access.version_done.notified();
+    tokio::pin!(done);
+    done.as_mut().enable();
+    // Starts the background `Version` call, which the fake answers.
+    let _ = policy.version();
+    done.await;
+    let told = told.lock().unwrap();
+    assert!(
+        matches!(told.as_slice(), [ServiceState::Failing(_)]),
+        "no `Answering` while `Check` still fails: {told:?}"
+    );
+}
+
+#[test]
+fn failures_are_reported_once_an_interval_and_answers_only_after_one() {
+    let failure = Some(CallFailure::Timeout);
+    let failing = Some(ServiceState::Failing(CallFailure::Timeout));
+    let mut noted = Noted::default();
+    let t0 = Instant::now();
+    assert_eq!(
+        noted.report(None, t0),
+        None,
+        "an answer with no failure before"
+    );
+    assert_eq!(noted.report(failure, t0), failing);
+    assert_eq!(
+        noted.report(failure, t0 + REPORT_INTERVAL),
+        None,
+        "it still stands"
+    );
+    assert_eq!(noted.report(None, t0), Some(ServiceState::Answering));
+    assert_eq!(noted.report(None, t0), None);
+    let soon = t0 + REPORT_INTERVAL / 2;
+    assert_eq!(noted.report(failure, soon), None, "within the interval");
+    assert_eq!(noted.report(None, soon), None, "nothing was reported");
+    assert_eq!(noted.report(failure, t0 + REPORT_INTERVAL), failing);
+    assert_eq!(
+        ServiceState::Answering.to_string(),
+        "the access policy service answers again"
+    );
+}
+
+#[test]
+fn a_status_at_the_deadline_is_a_timeout() {
+    use tonic::Code;
+    let limit = Duration::from_millis(500);
+    let early = limit / 2;
+    for code in [Code::Cancelled, Code::DeadlineExceeded] {
+        assert_eq!(
+            CallFailure::of_status(code, limit, limit),
+            CallFailure::Timeout,
+            "{code:?}"
+        );
+        assert_eq!(
+            CallFailure::of_status(code, early, limit),
+            CallFailure::Status(code),
+            "{code:?} before the deadline is the service's or the connection's"
+        );
+    }
+    assert_eq!(
+        CallFailure::of_status(Code::Unavailable, limit, limit),
+        CallFailure::Status(Code::Unavailable)
+    );
 }

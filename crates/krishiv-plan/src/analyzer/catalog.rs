@@ -9,13 +9,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_common::redact::RedactedSql;
 use krishiv_common::secret::OptionValue;
 use krishiv_types::DataType;
 
 use super::{AnalysisError, SparkProfile, SqlFunction};
-use crate::{Expr, FunctionId, FunctionKind, Plan, SourceId, TableVersion};
+use crate::{Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableVersion};
 
 /// How a relation name was written, for the catalog that loads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,6 +455,7 @@ impl fmt::Display for Securable {
             Self::Table(t) => write!(f, "table {t}"),
             Self::View(t) => write!(f, "view {t}"),
             Self::Function(n) => write!(f, "function {}", quoted(n)),
+            // krishiv-session's `read_only_refusal` matches the `path '` prefix: keep the two in step.
             Self::Path(p) => write!(f, "path '{p}'"),
             Self::Namespace(n) => write!(f, "namespace {}", quoted(n)),
             Self::System(n) => write!(f, "system {}", quoted(std::slice::from_ref(n))),
@@ -673,6 +674,18 @@ pub trait SqlFrontend: Send + Sync {
     /// # Errors
     /// The parse or lowering error.
     fn lower(&self, query: &str, source: SourceId) -> Result<Plan, AnalysisError>;
+    /// `query` with its parameter markers bound to `args` (a parameterised
+    /// `spark.sql`).
+    ///
+    /// # Errors
+    /// The binding errors; by default `KRISHIV_UNSUPPORTED_FEATURE`.
+    fn bind(&self, query: &str, args: &SqlArgs) -> Result<String, KrishivError> {
+        let _ = (query, args);
+        Err(KrishivUnsupportedFeature {
+            feature: "SQL parameters".to_owned(),
+        }
+        .into())
+    }
     /// `query` with its secrets replaced.
     fn redact(&self, query: &str) -> RedactedSql;
     /// A digest of the options that change how text parses; part of the

@@ -210,7 +210,7 @@ impl Gen<'_> {
 
     fn expr(&mut self, depth: u8) -> Expr {
         let origin = self.origin();
-        let kinds = if depth == 0 { 5 } else { 21 };
+        let kinds = if depth == 0 { 5 } else { 22 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => ExprNode::Column(ColumnRef {
@@ -233,6 +233,7 @@ impl Gen<'_> {
                 let name = ["+", "sum", "and", "in"][usize::from(self.pick(4))].to_owned();
                 let (args, distinct, filter) = self.args(d);
                 ExprNode::Function(FunctionCall {
+                    sql_operator: None,
                     within_group: Vec::new(),
                     name,
                     qualifier: Vec::new(),
@@ -359,6 +360,24 @@ impl Gen<'_> {
                 data_type: self.data_type(),
                 nullable: self.flag(),
             }),
+            21 => ExprNode::Resolved(ResolvedExpr::FinalizeState {
+                function: Box::new(ResolvedFunction {
+                    id: FunctionId::Registry {
+                        name: self.name(),
+                        id: u32::from(self.pick(9)),
+                    },
+                    kind: FunctionKind::Aggregate,
+                    args: Vec::new(),
+                    distinct: self.flag(),
+                    filter: None,
+                    within_group: Vec::new(),
+                    data_type: self.data_type(),
+                    nullable: self.flag(),
+                    deterministic: true,
+                }),
+                columns: self.exprs(),
+                raw_type: self.data_type(),
+            }),
             19 => ExprNode::StoredField {
                 expr: Arc::new(self.expr(d)),
                 comment: self.flag().then(|| self.name()),
@@ -468,6 +487,7 @@ impl Gen<'_> {
                 keys: self.exprs(),
                 aggregates: self.exprs(),
                 states: self.many(0, 2, Gen::bound),
+                merged: self.flag(),
             },
             1 => PlanNode::Sql {
                 query: self.name(),
@@ -561,6 +581,9 @@ impl Gen<'_> {
                     distance: self.flag().then(|| Arc::new(self.expr(1))),
                     distance_on_every_pair: self.flag(),
                     as_written: self.flag(),
+                    sort: self
+                        .flag()
+                        .then(|| (Arc::new(self.expr(1)), Arc::new(self.expr(1)))),
                 }),
             },
             8 => PlanNode::Sort {
@@ -974,9 +997,17 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
             arg_names,
             distinct,
             filter,
+            sql_operator,
         }) => {
             site!(w, name.push('x'));
             site!(w, *distinct = !*distinct);
+            site!(
+                w,
+                *sql_operator = match sql_operator {
+                    Some(_) => None,
+                    None => Some("greaterthan".to_owned()),
+                }
+            );
             m_strings(qualifier, w)
                 || m_arg_names(arg_names, args.len(), w)
                 || m_exprs(args, w)
@@ -1141,6 +1172,18 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
             }
             ResolvedExpr::StateInput { columns, raw_type } => {
                 m_exprs(columns, w) || m_type(raw_type, w)
+            }
+            ResolvedExpr::FinalizeState {
+                function,
+                columns,
+                raw_type,
+            } => {
+                if let FunctionId::Registry { name, .. } = &mut function.id {
+                    site!(w, name.push('x'));
+                }
+                site!(w, function.distinct = !function.distinct);
+                site!(w, function.nullable = !function.nullable);
+                m_type(&mut function.data_type, w) || m_exprs(columns, w) || m_type(raw_type, w)
             }
             ResolvedExpr::Field {
                 base,
@@ -1349,7 +1392,9 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             keys,
             aggregates,
             states,
+            merged,
         } => {
+            site!(w, *merged = !*merged);
             m_plan(input, w)
                 || m_exprs(keys, w)
                 || m_exprs(aggregates, w)

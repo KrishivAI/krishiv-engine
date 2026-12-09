@@ -7,11 +7,11 @@ use futures::executor::block_on;
 use krishiv_session::Session;
 
 fn session(dir: &std::path::Path) -> Session {
-    let s = Session::new().unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.to_str().unwrap())
-        .unwrap();
-    s
+    // A static key: set when the session is built, as in Spark.
+    Session::builder()
+        .config("spark.sql.warehouse.dir", dir.to_str().unwrap())
+        .build()
+        .unwrap()
 }
 
 fn run(s: &Session, sql: &str) {
@@ -109,10 +109,16 @@ fn a_function_statement_names_the_parts_after_the_session_catalog() {
     ] {
         nested(&s, statement, "`a`.`b`.`abs`");
     }
-    // The built-in and session qualifiers still name functions.
+    // The built-in qualifier still names the function, which is not refreshed.
     run(&s, "DESCRIBE FUNCTION system.builtin.abs");
-    run(&s, "REFRESH FUNCTION system.builtin.abs");
-    run(&s, "REFRESH FUNCTION default.abs");
+    assert_eq!(
+        error(&s, "REFRESH FUNCTION system.builtin.abs").0,
+        "FORBIDDEN_OPERATION"
+    );
+    assert_eq!(
+        error(&s, "REFRESH FUNCTION default.abs").0,
+        "ROUTINE_NOT_FOUND"
+    );
 }
 
 #[test]

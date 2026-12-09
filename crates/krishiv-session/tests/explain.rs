@@ -3,7 +3,7 @@
 //! semantics (probed on 4.2.0), and snapshots of TPC-H Q1, Q3, Q9 and Q18.
 #![cfg(test)]
 
-mod common;
+use crate::common;
 
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType as T;
@@ -245,9 +245,8 @@ fn tpch_q1_q3_q9_q18_snapshots() {
 #[test]
 fn cost_of_a_query_that_fails_after_analysis_repeats_the_error() {
     let s = tpch();
-    // Analyzes, but the planner has no window form of
-    // `approx_count_distinct` yet.
-    let q = "SELECT approx_count_distinct(n_nationkey) OVER (PARTITION BY n_regionkey) FROM nation";
+    // Analyzes, but the planner has no window form of `hll_sketch_agg` yet.
+    let q = "SELECT hll_sketch_agg(n_nationkey) OVER (PARTITION BY n_regionkey) FROM nation";
     // The query analyzes; only planning fails.
     block_on(block_on(s.sql(q)).unwrap().schema()).unwrap();
     let t = explain_sql(&s, &format!("EXPLAIN COST {q}"));
@@ -259,4 +258,24 @@ fn cost_of_a_query_that_fails_after_analysis_repeats_the_error() {
         t,
         format!("{err}\n\n== Optimized Logical Plan ==\n{err}\n\n== Physical Plan ==\n{err}\n\n")
     );
+}
+
+/// The batches `EXPLAIN` returns carry the frame's schema: `plan` is nullable
+/// (Spark's `ExplainCommand` output), also in what executes, so a consumer
+/// writing them under `df.schema()` accepts them. The same holds for any union
+/// whose nullable input is proven empty.
+#[test]
+fn collected_batches_carry_the_frames_nullability() {
+    let s = Session::new().unwrap();
+    for sql in [
+        "EXPLAIN SELECT 1 AS x",
+        "SELECT 'a' AS x UNION ALL (SELECT CAST(NULL AS STRING) AS x LIMIT 0)",
+    ] {
+        let df = block_on(s.sql(sql)).unwrap();
+        let schema = block_on(df.schema()).unwrap();
+        assert!(schema.field(0).is_nullable(), "{sql}");
+        for batch in block_on(df.collect()).unwrap() {
+            assert_eq!(batch.schema().fields(), schema.fields(), "{sql}");
+        }
+    }
 }

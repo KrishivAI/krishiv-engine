@@ -99,6 +99,8 @@ impl Resolver<'_> {
             },
         );
         cx.lenient = true;
+        // A window binds and is not foldable (`not_constant`).
+        cx.windows = super::super::exprs::WindowUse::Allowed;
         let b = self.bind(e, &cx)?;
         // Spark's order: foldable, then the type, then the value.
         let unfoldable = not_constant(&b.expr);
@@ -118,7 +120,9 @@ impl Resolver<'_> {
             Some(v) if !matches!(b.expr.node, ExprNode::Literal(_)) => {
                 let v = i32::try_from(v)
                     .map_err(|_| unsupported("a LIMIT or OFFSET out of range", e.origin))?;
-                Ok(Arc::new(Expr::literal(Literal::Integer(v))))
+                let folded = Arc::new(Expr::literal(Literal::Integer(v)));
+                self.folded_limits.push(Arc::clone(&folded));
+                Ok(folded)
             }
             _ => Ok(b.expr),
         }
@@ -171,6 +175,32 @@ impl Resolver<'_> {
         } else {
             order
         };
+        // With `spark.sql.prioritizeOrdinalResolutionInSort.enabled` off, Spark resolves the other keys' missing
+        // references first, so an ordinal also counts the columns they added to the select list
+        // (`SELECT a FROM t ORDER BY 2, b` sorts by `b`).
+        let is_ordinal =
+            |o: &SortOrder| matches!(o.expr.node, ExprNode::Literal(Literal::Integer(_)));
+        let widened;
+        let ordinal_out = if !self.ctx.conf.prioritize_ordinal_in_sort
+            && self.ctx.conf.order_by_ordinal
+            && c.agg.is_none()
+            && order.iter().any(is_ordinal)
+        {
+            let others: Vec<_> = order
+                .iter()
+                .filter(|o| !is_ordinal(o))
+                .map(|o| Arc::clone(&o.expr))
+                .collect();
+            match self.bind_missing(&c, &others, env, "Sort", true) {
+                Ok((_, wide)) => {
+                    widened = wide.out;
+                    &widened[..]
+                }
+                Err(_) => &c.out[..],
+            }
+        } else {
+            &c.out[..]
+        };
         let mut exprs = Vec::new();
         for o in order {
             exprs.push(match &o.expr.node {
@@ -178,17 +208,17 @@ impl Resolver<'_> {
                 ExprNode::Literal(Literal::Integer(n)) if self.ctx.conf.order_by_ordinal => {
                     let i = usize::try_from(*n)
                         .ok()
-                        .filter(|i| (1..=c.out.len()).contains(i));
+                        .filter(|i| (1..=ordinal_out.len()).contains(i));
                     let Some(i) = i else {
                         return Err(AnalysisError::new(
                             OrderByPosOutOfRange {
                                 index: n.to_string(),
-                                size: c.out.len().to_string(),
+                                size: ordinal_out.len().to_string(),
                             },
                             o.expr.origin,
                         ));
                     };
-                    col_expr(&c.out[i - 1].col, o.expr.origin)
+                    col_expr(&ordinal_out[i - 1].col, o.expr.origin)
                 }
                 _ => Arc::clone(&o.expr),
             });
@@ -271,17 +301,27 @@ impl Resolver<'_> {
                 // the select list are looked up below it first
                 // (`bind_missing` with leniency); when that is ambiguous
                 // too, the aggregate below still resolves grouping columns.
+                // A path or subscript the select list's column cannot serve is read
+                // below it too (see `over_agg`).
                 Err(e)
-                    if e.error
-                        .error_class()
-                        .name()
-                        .starts_with("UNRESOLVED_COLUMN")
-                        || e.error
-                            .error_class()
-                            .name()
-                            .starts_with("AMBIGUOUS_REFERENCE") =>
+                    if [
+                        "UNRESOLVED_COLUMN",
+                        "AMBIGUOUS_REFERENCE",
+                        "INVALID_EXTRACT_BASE_FIELD_TYPE",
+                        "FIELD_NOT_FOUND",
+                    ]
+                    .iter()
+                    .any(|class| e.error.error_class().name().starts_with(class)) =>
                 {
-                    let Some((layers, mut inner)) = Self::through_to_agg(&c) else {
+                    // Only a select list that repeats a name (the sort key is
+                    // ambiguous there, the grouping column is not) reads past
+                    // the projection a `HAVING` left.
+                    let repeats = c.out.iter().enumerate().any(|(i, a)| {
+                        c.out[..i]
+                            .iter()
+                            .any(|b| same(&a.col.name, &b.col.name, self.ctx.conf.case_sensitive))
+                    });
+                    let Some((layers, mut inner)) = Self::through_to_agg(&c, repeats) else {
                         return Err(reported(e));
                     };
                     // Over a `HAVING`, Spark has rewritten a metric-view aggregate already: the
@@ -298,6 +338,12 @@ impl Resolver<'_> {
                     else {
                         return Err(reported(e));
                     };
+                    // A `restore` projection among the layers hides what the
+                    // keys read: the sort goes below it.
+                    let extended = extended
+                        || layers
+                            .iter()
+                            .any(|l| matches!(l.widen.as_deref(), Some(Widen::Project { .. })));
                     let top = if extended {
                         self.rewrapped(&layers, grown)
                     } else {
@@ -334,7 +380,7 @@ impl Resolver<'_> {
                 ));
             }
         }
-        if no_aggregate && let Some(e) = self.misplaced_aggregates(&bounds, p.origin) {
+        if no_aggregate && let Some(e) = self.misplaced_aggregates(&bounds, "Sort", p.origin) {
             return Err(e);
         }
         // A generator between the sort and the aggregate: the aggregate
@@ -357,6 +403,7 @@ impl Resolver<'_> {
             if !calls.is_empty() {
                 return Err(AnalysisError::new(
                     UnsupportedExprForOperator {
+                        operator: "Sort".to_owned(),
                         invalid_expr_sqls: calls.join(", "),
                     },
                     p.origin,

@@ -15,6 +15,12 @@ In server mode, who can read or change what is decided by an **access-policy pro
 
 `external` and `roles+external` need authentication. The policy service can only allow or deny.
 
+**While the policy service does not answer, everything it decides is denied**, and a client gets the same
+`KRISHIV_INSUFFICIENT_PERMISSIONS` as for a missing privilege. `krishiv server` tells the two apart on standard error:
+`krishiv server: a call to the access policy service failed (...)` when a call fails (at most once in 10 seconds), and
+`krishiv server: the access policy service answers again` after it. With `KRISHIV_LOG=json`, each failed check is also
+a `krishiv::access` log record.
+
 **`krishiv server` does not apply object grants.** A provider list that names `grants` is refused at startup, and
 `GRANT`, `REVOKE`, `SHOW GRANTS` and role statements are refused. `GRANT` works only in a
 [library session](#grants-in-a-library-session).
@@ -40,6 +46,18 @@ confine paths. `catalog` is refused for now.
 A principal with no role is denied everything. The matrix has no per-table rules: for allow or deny per object on a
 server, use the `external` provider. For authentication and token roles see
 [Securing a single-node server](single-node-server-security.md).
+
+## Read-only sessions
+
+A Spark Connect or Flight SQL client can ask for less than its role allows: send the gRPC header
+`x-krishiv-read-only: true` on every request and the server gives that caller a session that only reads. Writes,
+`CREATE`, `DROP`, setting a config key, temporary views, caching, client code such as Python UDFs and reads by path are
+refused with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`. The value must be exactly `true`; any other value, or the header
+twice, is refused, never read as writable. A read-only and a writable session never share a session id.
+
+Every response to such a request, a refusal included, carries the header `x-krishiv-read-only: applied`. A server that
+does not support read-only sessions ignores the request header and runs the statement with the caller's full role, so a
+client that needs read-only must check for `applied` on each response and discard the answer when it is missing.
 
 ## Grants in a library session
 

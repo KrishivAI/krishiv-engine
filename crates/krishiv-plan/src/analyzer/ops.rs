@@ -27,8 +27,8 @@ use super::bind::{BoundTable, same, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{
-    Bound, Cx, WindowUse, arg_type, names, pretty, semantic_key, synth_call, synth_call_of,
-    unresolved,
+    Bound, Cx, WindowUse, arg_type, names, pretty, pretty_with, semantic_key, synth_call,
+    synth_call_of, unresolved,
 };
 use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
@@ -84,6 +84,12 @@ pub(super) fn no_qual() -> Arc<[String]> {
     Arc::from(Vec::new())
 }
 
+/// A bound `array_sort` written without its comparator.
+fn one_argument_array_sort(e: &Expr) -> bool {
+    matches!(&e.node, ExprNode::Resolved(ResolvedExpr::Function(f))
+        if f.id.name() == "array_sort" && f.args.len() == 1)
+}
+
 impl Resolver<'_> {
     /// A table, view or CTE by name: CTEs shadow tables, inner ones outer.
     pub(super) fn read(
@@ -134,7 +140,7 @@ impl Resolver<'_> {
         let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name) else {
             return Err(AnalysisError::new(
                 TableOrViewNotFound {
-                    relation_name: quoted(name),
+                    relation_name: quoted(crate::written_parts(name)),
                     search_path: self.b.search_path.clone(),
                 },
                 p.origin,
@@ -310,7 +316,11 @@ impl Resolver<'_> {
             .map(|(id, outs)| {
                 let outs = outs
                     .iter()
-                    .map(|o| o.iter().map(sh).collect::<Vec<_>>().into())
+                    .map(|o| super::resolve::Carrier {
+                        out: o.out.iter().map(sh).collect::<Vec<_>>().into(),
+                        star_only: o.star_only,
+                        ambiguous: o.ambiguous,
+                    })
                     .collect();
                 (*id, outs)
             })
@@ -536,6 +546,22 @@ impl Resolver<'_> {
                 .find_map(|(name, expr)| is_json_tuple_call(expr).then(|| name.clone())),
             _ => None,
         });
+        // `json_tuple(..) AS (k, v)` names every output.
+        let names = exprs.iter().find_map(|e| match &e.node {
+            ExprNode::MultiAlias { names, expr } if is_json_tuple_call(expr) => Some(names.clone()),
+            _ => None,
+        });
+        if let Some(names) = &names
+            && names.len() != outputs
+        {
+            return Err(AnalysisError::new(
+                UdtfAliasNumberMismatch {
+                    aliases_size: outputs.to_string(),
+                    aliases_names: names.join(","),
+                },
+                items[index].expr.origin,
+            ));
+        }
         if let Some(name) = &alias
             && outputs != 1
         {
@@ -604,9 +630,10 @@ impl Resolver<'_> {
                 continue;
             }
             for n in 0..outputs {
-                let name = match &alias {
-                    Some(name) => name.clone(),
-                    None => format!("c{n}"),
+                let name = match (&alias, &names) {
+                    (Some(name), _) => name.clone(),
+                    (None, Some(names)) => names[n].clone(),
+                    (None, None) => format!("c{n}"),
                 };
                 let output = self.attr(
                     &name,
@@ -802,6 +829,7 @@ impl Resolver<'_> {
                 cx.extra = extra;
                 cx.grouping = extra.is_some();
                 cx.windows = WindowUse::Allowed;
+                cx.stars = super::exprs::StarUse::SelectItem;
                 self.bind(e, &cx)?
             };
             let written_identifier = matches!(&e.node, ExprNode::Column(c) if c.by_identifier);
@@ -873,7 +901,7 @@ impl Resolver<'_> {
             ExprNode::Cast { expr, .. }
                 if matches!(expr.node, ExprNode::Resolved(ResolvedExpr::Column(_))) =>
             {
-                pretty(expr, zone)
+                pretty_with(expr, zone, self.ctx.profile.name_rule())
             }
             // A cast of an alias (`v:a::int`) keeps the alias's name.
             ExprNode::Cast { expr, .. }
@@ -881,21 +909,31 @@ impl Resolver<'_> {
             {
                 match &expr.node {
                     ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => output.name.clone(),
-                    _ => pretty(expr, zone),
+                    _ => pretty_with(expr, zone, self.ctx.profile.name_rule()),
                 }
             }
             // A higher-order call names its output from the bound call:
             // lambdas read `namedlambdavariable()`, and a three-argument
             // `aggregate`/`reduce` shows the identity `finish` (see `hof`
             // and Spark's `toPrettySQL`).
-            // (`max_by(x, y, k)` is bound as a `transform` but keeps its own name.)
+            // (`max_by(x, y, k)` is bound as a `transform` but keeps its own name; a one-argument
+            // `array_sort` shows the comparator Spark writes into it, see `display`.)
             _ if !matches!(shown.node, ExprNode::Field { .. })
                 && !matches!(&shown.node, ExprNode::Function(c) if matches!(c.name.as_str(), "max_by" | "min_by"))
+                && !one_argument_array_sort(&b.expr)
                 && matches!(&b.expr.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if super::hof::Hof::of(f.id.name()).is_some()) =>
             {
-                pretty(&lateral_refs(&b.expr, &b.lateral), zone)
+                pretty_with(
+                    &lateral_refs(&b.expr, &b.lateral),
+                    zone,
+                    self.ctx.profile.name_rule(),
+                )
             }
-            _ => pretty(&lateral_refs(&shown, &b.lateral), zone),
+            _ => pretty_with(
+                &lateral_refs(&shown, &b.lateral),
+                zone,
+                self.ctx.profile.name_rule(),
+            ),
         };
         let output = self.attr(&name, &b.ty);
         let origin = b.expr.origin;
@@ -1067,8 +1105,14 @@ impl Resolver<'_> {
             return Ok(r);
         }
         if c.agg.as_ref().is_some_and(|i| !i.has_windows()) {
+            // Only a SQL `HAVING` keeps a star (`UnresolvedHaving`); a DataFrame filter expands it.
+            let clause = if p.origin.sql.is_some() {
+                "Having"
+            } else {
+                "Filter"
+            };
             let (bounds, agg, extended) =
-                self.over_agg(&c, std::slice::from_ref(predicate), env, "Filter")?;
+                self.over_agg(&c, std::slice::from_ref(predicate), env, clause)?;
             boolean_filter(&bounds[0], p.origin)?;
             let node = PlanNode::Filter {
                 input: Arc::clone(&agg.plan),
@@ -1152,6 +1196,8 @@ impl Resolver<'_> {
         cx.lenient = lenient;
         if op == "Filter" {
             cx.windows = WindowUse::Where;
+        } else if op == "Sort" {
+            cx.stars = super::exprs::StarUse::Operator("Sort");
         }
         // Without the enclosing queries when there is something below.
         let below = Self::below(c);
@@ -1161,11 +1207,13 @@ impl Resolver<'_> {
         let lookup = Self::below_of(c, true, false);
         let deep = Self::below_of(c, true, true);
         cx.outer = below.is_empty();
+        cx.widens = !lookup.is_empty();
+        // A DataFrame reference (`df["x"]`) a projection below dropped
+        // widens as a name does (Spark 3.5.7 and 4.0.5 Connect:
+        // `a.select(a["id"]).filter(a["x"] > 10)` is `[(1)]`).
         let unresolved = |e: &AnalysisError| {
-            e.error
-                .error_class()
-                .name()
-                .starts_with("UNRESOLVED_COLUMN")
+            let name = e.error.error_class().name();
+            name.starts_with("UNRESOLVED_COLUMN") || name == "CANNOT_RESOLVE_DATAFRAME_COLUMN"
         };
         // With leniency, duplicates in the output are looked up below it:
         // the first try (without the below) reports them as ambiguous
@@ -1251,7 +1299,7 @@ impl Resolver<'_> {
     /// filter (`restore`), and that is not such a stack: Spark does not
     /// resolve a sort through it (`GROUP BY x + 1 HAVING sum(l) > 1 ORDER BY
     /// x + 1` is UNRESOLVED_COLUMN, checked against 4.2.0).
-    fn through_to_agg(c: &Rel) -> Option<(Vec<Rel>, Rel)> {
+    fn through_to_agg(c: &Rel, past_restore: bool) -> Option<(Vec<Rel>, Rel)> {
         let mut layers = Vec::new();
         let mut cur = c.clone();
         loop {
@@ -1267,6 +1315,20 @@ impl Resolver<'_> {
             }
             let child = match cur.widen.as_deref() {
                 Some(Widen::Through { child }) => child.clone(),
+                // The projection `restore` puts over a `HAVING` that read a
+                // grouping column its select list drops (`SELECT 1 AS a, 2 AS a
+                // ... GROUP BY a HAVING a > 1 ORDER BY a`).
+                Some(Widen::Project { input, exprs })
+                    if past_restore
+                        && exprs.iter().all(|e| {
+                            matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)))
+                        })
+                        && matches!(cur.plan.node, PlanNode::Project { .. })
+                        && matches!(input.widen.as_deref(), Some(Widen::Through { .. }))
+                        && input.agg.is_none() =>
+                {
+                    input.clone()
+                }
                 _ => return None,
             };
             layers.push(cur);
@@ -1279,6 +1341,11 @@ impl Resolver<'_> {
     fn rewrapped(&self, layers: &[Rel], inner: Rel) -> Rel {
         let mut built = inner;
         for rel in layers.iter().rev() {
+            // A `restore` projection is dropped: the caller restores the
+            // columns it widened past.
+            if matches!(rel.widen.as_deref(), Some(Widen::Project { .. })) {
+                continue;
+            }
             let child = built;
             let plan = Arc::clone(&rel.plan)
                 .map_children(|_| Ok::<_, Infallible>(Arc::clone(&child.plan)))

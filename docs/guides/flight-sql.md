@@ -51,6 +51,19 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
   keeps its session cookie keeps its session settings. The ADBC driver does not keep cookies unless its cookie
   middleware option is on (as in the example below), so session settings changed by one statement do not reach the next one without it.
 
+## Not supported yet
+
+| What a client does | What happens | Use instead |
+|---|---|---|
+| Bulk ingestion (`CommandStatementIngest`; ADBC `adbc_ingest`) | refused with `UNIMPLEMENTED` | `INSERT` with a prepared statement, or write files and load them with SQL |
+| JDBC `executeUpdate` or `executeBatch` of an `INSERT` | the rows are written, but the update count is `0` (`[0]` for a batch) | none: no client call returns the count. For an estimate, count the rows of the source query before the `INSERT` (a separate read: it differs if the source changes in between) |
+| ADBC `adbc_get_objects` with temporary views | the views are not listed (the JDBC driver lists them) | `SHOW TABLES` |
+| Reading a year-month interval result with pyarrow | pyarrow raises `KeyError: 21`: it has no type for it | cast the column to `STRING` in the query |
+| Any other Flight SQL command or action, such as transactions or Substrait plans | refused with `UNIMPLEMENTED` | send SQL text |
+
+The update count is read from a statement's `num_affected_rows` result; an `INSERT` returns none. The ADBC and
+JDBC behaviour above was observed with the ADBC Flight SQL driver and the Arrow Flight SQL JDBC driver 20.0.0.
+
 ## Limits
 
 These keep one client from holding the server's memory. Every one is a startup setting; a request over a limit is

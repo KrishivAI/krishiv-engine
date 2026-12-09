@@ -11,9 +11,9 @@ use krishiv_session::Session;
 
 /// A session whose warehouse is `dir`, with the managed table `src(id)` holding 1, 2, 3.
 fn session(dir: &std::path::Path, pairs: &[(&str, &str)]) -> Session {
-    let s = Session::new().unwrap();
-    s.conf()
-        .set("spark.sql.warehouse.dir", dir.join("wh").to_str().unwrap())
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", dir.join("wh").to_str().unwrap())
+        .build()
         .unwrap();
     for (k, v) in pairs {
         s.conf().set(k, v).unwrap();
@@ -449,4 +449,367 @@ fn a_pregel_loop_of_checkpoints_and_persists_stays_bounded_when_each_round_is_ex
         (1..=3).contains(&live),
         "{live} cache entries are live: expected the last persisted frames, 1 to 3"
     );
+}
+
+/// `spark.checkpoint.dir` is a directory the checkpoint writes: a principal confined to a path prefix
+/// cannot point it outside the prefix (CR-29), and inside it the checkpoint runs.
+#[test]
+fn a_checkpoint_directory_the_policy_does_not_allow_is_denied() {
+    use krishiv_session::{AllowAll, PathPrefixPolicy};
+    use std::sync::Arc;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let allowed = root.join("allowed");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let policy = PathPrefixPolicy::new([&allowed], Arc::new(AllowAll)).unwrap();
+    let s = Session::builder()
+        .access_policy(Arc::new(policy))
+        .config(
+            "spark.sql.warehouse.dir",
+            allowed.join("wh").to_str().unwrap(),
+        )
+        .build()
+        .unwrap();
+    run(&s, "CREATE TABLE src (id INT) USING parquet");
+    run(&s, "INSERT INTO src VALUES (1), (2)");
+    let df = block_on(s.sql("SELECT * FROM src")).unwrap();
+    s.conf()
+        .set("spark.checkpoint.dir", outside.to_str().unwrap())
+        .unwrap();
+    for eager in [true, false] {
+        let err = block_on(df.checkpoint(eager)).err().unwrap();
+        assert_eq!(
+            err.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "eager: {eager}"
+        );
+    }
+    assert_eq!(files(&outside), 0);
+    s.conf()
+        .set("spark.checkpoint.dir", allowed.join("cp").to_str().unwrap())
+        .unwrap();
+    assert_eq!(ids(&block_on(df.checkpoint(true)).unwrap()), vec![1, 2]);
+}
+
+/// A lazy checkpoint writes at the first action: the policy is asked again then, so a permission
+/// withdrawn since the call writes nothing.
+#[test]
+fn a_lazy_checkpoint_asks_the_policy_again_before_it_writes() {
+    use krishiv_common::error::KrishivError;
+    use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
+    use krishiv_session::{AccessDecision, AccessPolicy, Principal, Privilege, Securable};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Default)]
+    struct Withdrawable(AtomicBool);
+    impl AccessPolicy for Withdrawable {
+        fn version(&self) -> PolicyVersion {
+            PolicyVersion(u64::from(self.0.load(Ordering::SeqCst)))
+        }
+        fn check<'a>(
+            &'a self,
+            _: &'a Principal,
+            securable: &'a Securable,
+            _: Privilege,
+        ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+            let denied = self.0.load(Ordering::SeqCst) && matches!(securable, Securable::Path(_));
+            Box::pin(std::future::ready(Ok(if denied {
+                AccessDecision::Deny {
+                    reason: "withdrawn".to_owned(),
+                }
+            } else {
+                AccessDecision::Allow
+            })))
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let cp_dir = root.join("cp");
+    let policy = Arc::new(Withdrawable::default());
+    let s = Session::builder()
+        .access_policy(Arc::<Withdrawable>::clone(&policy))
+        .config("spark.sql.warehouse.dir", root.join("wh").to_str().unwrap())
+        .config("spark.checkpoint.dir", cp_dir.to_str().unwrap())
+        .build()
+        .unwrap();
+    let df = block_on(s.sql("SELECT 1 AS id")).unwrap();
+    let lazy = block_on(df.checkpoint(false)).unwrap();
+    policy.0.store(true, Ordering::SeqCst);
+    let err = block_on(lazy.collect()).err().unwrap();
+    assert_eq!(err.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(files(&cp_dir), 0);
+    policy.0.store(false, Ordering::SeqCst);
+    assert_eq!(ids(&lazy), vec![1]);
+}
+
+/// A policy that allows everything and, the first time it is asked about a path whose text holds
+/// `trigger` after it was asked about one that holds `after`, runs `swap` (a link put in a
+/// directory the statement already checked).
+struct SwapOnPath {
+    after: &'static str,
+    armed: std::sync::atomic::AtomicBool,
+    trigger: &'static str,
+    swap: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl krishiv_session::AccessPolicy for SwapOnPath {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(0)
+    }
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        _: krishiv_session::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        if matches!(securable, krishiv_session::Securable::Path(_)) {
+            let text = securable.to_string();
+            if text.contains(self.after) {
+                self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if text.contains(self.trigger)
+                && self.armed.load(std::sync::atomic::Ordering::SeqCst)
+                && let Some(swap) = self.swap.lock().unwrap().take()
+            {
+                swap();
+            }
+        }
+        Box::pin(std::future::ready(Ok(
+            krishiv_session::AccessDecision::Allow,
+        )))
+    }
+}
+
+/// `real` moved aside and a link to `elsewhere` put in its place.
+#[cfg(unix)]
+fn swap_for_link(real: &std::path::Path, elsewhere: &std::path::Path) {
+    std::fs::rename(real, real.with_extension("moved")).unwrap();
+    std::os::unix::fs::symlink(elsewhere, real).unwrap();
+}
+
+/// A link swapped into the checkpoint directory after the policy was asked is refused before the
+/// write, and the refusal names the directory as configured, never where the link leads.
+#[cfg(unix)]
+#[test]
+fn a_checkpoint_directory_swapped_after_the_ask_is_refused_without_naming_the_target() {
+    use std::sync::Arc;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (real, alias, elsewhere) = (
+        root.join("internal-real"),
+        root.join("visible-alias"),
+        root.join("leak-target"),
+    );
+    for d in [&real, &elsewhere] {
+        std::fs::create_dir(d).unwrap();
+    }
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    std::fs::write(root.join("data.csv"), "1\n2\n").unwrap();
+    let swapped = {
+        let (real, elsewhere) = (real, elsewhere.clone());
+        Box::new(move || swap_for_link(&real, &elsewhere)) as Box<dyn FnOnce() + Send>
+    };
+    let policy = Arc::new(SwapOnPath {
+        after: "internal-real",
+        armed: std::sync::atomic::AtomicBool::new(false),
+        trigger: "data.csv",
+        swap: std::sync::Mutex::new(Some(swapped)),
+    });
+    let s = Session::builder()
+        .access_policy(Arc::<SwapOnPath>::clone(&policy))
+        .config("spark.sql.warehouse.dir", root.join("wh").to_str().unwrap())
+        .config("spark.checkpoint.dir", alias.to_str().unwrap())
+        .build()
+        .unwrap();
+    let df = block_on(s.sql(&format!(
+        "SELECT * FROM csv.`{}`",
+        root.join("data.csv").display()
+    )))
+    .unwrap();
+    let err = block_on(df.checkpoint(true)).err().unwrap();
+    assert!(policy.swap.lock().unwrap().is_none(), "the swap ran");
+    let text = err.to_string();
+    assert_eq!(
+        err.error_class().name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+        "{text}"
+    );
+    assert!(text.contains("visible-alias"), "{text}");
+    for leaked in ["leak-target", "internal-real"] {
+        assert!(!text.contains(leaked), "{text}");
+    }
+    assert_eq!(files(&elsewhere), 0);
+}
+
+/// A policy that needs a Tokio runtime to answer is asked on the session's executor, so a caller on
+/// another executor (here `futures`) can checkpoint.
+#[test]
+fn the_checkpoint_ask_runs_on_the_sessions_executor() {
+    use std::sync::Arc;
+    struct NeedsTokio;
+    impl krishiv_session::AccessPolicy for NeedsTokio {
+        fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+            krishiv_plan::analyzer::PolicyVersion(0)
+        }
+        fn check<'a>(
+            &'a self,
+            _: &'a krishiv_session::Principal,
+            securable: &'a krishiv_session::Securable,
+            _: krishiv_session::Privilege,
+        ) -> krishiv_plan::analyzer::BoxFuture<
+            'a,
+            Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+        > {
+            let path = matches!(securable, krishiv_session::Securable::Path(_));
+            Box::pin(async move {
+                if path {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                Ok(krishiv_session::AccessDecision::Allow)
+            })
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let s = Session::builder()
+        .access_policy(Arc::new(NeedsTokio))
+        .config("spark.sql.warehouse.dir", root.join("wh").to_str().unwrap())
+        .config("spark.checkpoint.dir", root.join("cp").to_str().unwrap())
+        .build()
+        .unwrap();
+    let df = block_on(s.sql("SELECT 1 AS id")).unwrap();
+    assert_eq!(ids(&block_on(df.checkpoint(true)).unwrap()), vec![1]);
+}
+
+/// A lazy checkpoint asks again at its first action about the directory as configured: a denial then
+/// names the alias that was set, not the directory it links to.
+#[cfg(unix)]
+#[test]
+fn a_lazy_checkpoint_denial_names_the_directory_as_configured() {
+    use krishiv_common::error::KrishivError;
+    use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
+    use krishiv_session::{AccessDecision, AccessPolicy, Principal, Privilege, Securable};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[derive(Default)]
+    struct Withdrawable(AtomicBool);
+    impl AccessPolicy for Withdrawable {
+        fn version(&self) -> PolicyVersion {
+            PolicyVersion(u64::from(self.0.load(Ordering::SeqCst)))
+        }
+        fn check<'a>(
+            &'a self,
+            _: &'a Principal,
+            securable: &'a Securable,
+            _: Privilege,
+        ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+            let denied = self.0.load(Ordering::SeqCst) && matches!(securable, Securable::Path(_));
+            Box::pin(std::future::ready(Ok(if denied {
+                AccessDecision::Deny {
+                    reason: "withdrawn".to_owned(),
+                }
+            } else {
+                AccessDecision::Allow
+            })))
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (real, alias) = (root.join("internal-real"), root.join("visible-alias"));
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let policy = Arc::new(Withdrawable::default());
+    let s = Session::builder()
+        .access_policy(Arc::<Withdrawable>::clone(&policy))
+        .config("spark.sql.warehouse.dir", root.join("wh").to_str().unwrap())
+        .config("spark.checkpoint.dir", alias.to_str().unwrap())
+        .build()
+        .unwrap();
+    let df = block_on(s.sql("SELECT 1 AS id")).unwrap();
+    let lazy = block_on(df.checkpoint(false)).unwrap();
+    policy.0.store(true, Ordering::SeqCst);
+    let text = block_on(lazy.collect()).err().unwrap().to_string();
+    assert!(text.contains("visible-alias"), "{text}");
+    assert!(!text.contains("internal-real"), "{text}");
+}
+
+/// The files of a checkpoint land in the directory that was checked, whichever link replaces it
+/// while the directory is in use.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_checkpoint_files_stay_in_the_checked_directory_when_it_is_replaced_by_a_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (cp, elsewhere) = (root.join("cp"), root.join("elsewhere"));
+    std::fs::create_dir(&elsewhere).unwrap();
+    let s = session(&root, &[("spark.checkpoint.dir", cp.to_str().unwrap())]);
+    let df = block_on(s.sql("SELECT * FROM src")).unwrap();
+    let snap = block_on(df.checkpoint(true)).unwrap();
+    assert_eq!(ids(&snap), vec![1, 2, 3]);
+    assert_eq!(files(&cp), 1);
+    // The snapshot's directory is replaced by a link: deleting the snapshot removes its own files,
+    // and nothing lands or is touched in the link's target.
+    swap_for_link(&cp, &elsewhere);
+    drop(snap);
+    assert_eq!(files(&elsewhere), 0);
+    assert_eq!(
+        files(&cp.with_extension("moved")),
+        0,
+        "the files go with the snapshot"
+    );
+}
+
+/// A checkpoint directory that is a regular file, or below one, is a storage error: no policy refused it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_checkpoint_directory_that_is_a_file_is_a_storage_error_not_a_denial() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("file.txt");
+    std::fs::write(&file, "x").unwrap();
+    for (i, cp) in [file.clone(), file.join("cp")].into_iter().enumerate() {
+        let wh = dir.path().join(format!("w{i}"));
+        let s = session(&wh, &[("spark.checkpoint.dir", cp.to_str().unwrap())]);
+        let df = block_on(s.sql("SELECT * FROM src")).unwrap();
+        let err = block_on(df.checkpoint(true)).err().unwrap();
+        assert_ne!(
+            err.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{err}"
+        );
+        assert_eq!(err.error_class().name(), "KRISHIV_SPILL_IO_ERROR", "{err}");
+    }
+}
+
+/// A missing checkpoint directory under a parent that cannot be written names the directory as set.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_checkpoint_directory_under_an_unwritable_parent_is_a_spill_io_error_naming_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let parent = root.join("ro");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // Root ignores the mode.
+    if std::fs::create_dir(parent.join("probe")).is_ok() {
+        return;
+    }
+    let cp = parent.join("cp");
+    let s = session(
+        dir.path(),
+        &[("spark.checkpoint.dir", cp.to_str().unwrap())],
+    );
+    let df = block_on(s.sql("SELECT * FROM src")).unwrap();
+    let err = block_on(df.checkpoint(true)).err().unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(err.error_class().name(), "KRISHIV_SPILL_IO_ERROR", "{err}");
+    assert!(err.to_string().contains("ro/cp"), "{err}");
 }
