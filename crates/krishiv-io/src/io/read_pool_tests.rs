@@ -212,13 +212,19 @@ fn every_read_ends_as_returned_failed_or_outlived() {
 
 #[test]
 fn a_full_pool_frees_a_returned_buffer_without_reserving_it() {
-    // The limit has room for one kept buffer and no more: a second reservation would be
-    // refused, and a full pool does not try one.
+    // The cap has room for one kept buffer and no more. The memory limit has room for
+    // many, so a reservation made for the second buffer and released again would be granted
+    // and would show in the peak.
     let (p, query, c) = accounted(10 * KB, 1 << 20);
     let (a, b) = (read(&p, 8 * KB, 1), read(&p, 8 * KB, 2));
     drop(a);
     drop(b);
     assert_eq!((p.kept_bytes(), query.reserved()), (8 * KB, 8 * KB));
+    assert_eq!(
+        query.peak_reserved(),
+        8 * KB,
+        "the second buffer was never reserved"
+    );
     assert_eq!((n(&c.returned), c.in_use()), (2, 0));
     // A reused buffer that comes back to a pool filled meanwhile gives up its spare room.
     let reused = read(&p, 5 * KB, 3);
@@ -226,6 +232,11 @@ fn a_full_pool_frees_a_returned_buffer_without_reserving_it() {
     assert_eq!(query.reserved(), 3 * KB + 8 * KB);
     drop(reused);
     assert_eq!((p.kept_bytes(), query.reserved()), (8 * KB, 8 * KB));
+    assert_eq!(
+        query.peak_reserved(),
+        3 * KB + 8 * KB,
+        "nor the reused one's 5 KB"
+    );
 }
 
 /// The path production takes: another consumer of the query needs memory, the arbitrator

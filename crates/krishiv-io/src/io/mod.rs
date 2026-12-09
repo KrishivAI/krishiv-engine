@@ -395,7 +395,7 @@ pub struct IoCounters {
     /// to a remote store (`StoreId::is_remote`), from its lane permit to its
     /// last byte ([`latency`]).
     pub read_latency: LatencyHistogram,
-    /// What the local read-buffer pools did ([`ReadBufferPool`]): a query's in its context's
+    /// What the local read-buffer pools did ([`ReadPoolCounters`]): a query's in its context's
     /// counters, every query's in the process totals.
     pub read_pool: Arc<ReadPoolCounters>,
 }
@@ -1031,7 +1031,7 @@ impl IoContext {
     /// can abort a running query of the same session.
     ///
     /// With `krishiv.io.localReadBufferPoolBytes` set, the binding also carries the query's
-    /// [`ReadBufferPool`]: local range reads issued through this context while it lives take
+    /// read-buffer pool: local range reads issued through this context while it lives take
     /// their buffers from it, and its kept buffers are freed with the handle.
     pub fn bind_query_memory(&self, pool: Arc<dyn MemoryPool>) -> QueryIoMemory {
         let cfg = &self.sched.config;
