@@ -1,8 +1,8 @@
 {
+  "adr": "0023",
   "category": "dfs-url-schema-redaction",
   "format_version": 1,
-  "kind": "bug",
-  "owner": "DFS-4 triage",
+  "kind": "divergence",
   "rules": [
     {
       "detail": "schema",
@@ -10,5 +10,5 @@
       "order": 9070
     }
   ],
-  "summary": "parse_url/try_parse_url: the golden's schema text has Spark's credential redaction (*********(redacted)) which Krishiv's column name does not."
+  "summary": "parse_url/try_parse_url: Krishiv's auto-generated column name prints the URL literal through the redacting display, so its user-info shows as *********(redacted) where Spark prints it (ADR 0038 redaction by construction; owner decision 2026-11-06; same divergence as divergence-parse-url-names). The values match; only the schema line differs."
 }

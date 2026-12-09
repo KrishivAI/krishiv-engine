@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -35,6 +34,31 @@ SETS = "spark.sql.mapKeyDedupPolicy=EXCEPTION,spark.sql.timeType.enabled=true,sp
 FOLDER = "nonansi"
 
 
+def _children(plan):
+    kids = plan.children()
+    return [kids.apply(i) for i in range(kids.size())]
+
+
+def is_semantically_sorted(plan) -> bool:
+    """`SQLQueryTestHelper.isSemanticallySorted` (Spark 4.2.0) over a JVM analysed plan.
+
+    A join, aggregate, generate, sample or distinct is unsorted whatever is below; a DESCRIBE is
+    sorted; a global Sort under any Project/Filter nodes is sorted; else any child decides. A
+    window's own ORDER BY is not a Sort node, so it does not count.
+    """
+    name = plan.getClass().getSimpleName()
+    if name in ("Join", "Aggregate", "Generate", "Sample", "Distinct"):
+        return False
+    if name.startswith("Describe"):
+        return True
+    node = plan
+    while node.getClass().getSimpleName() in ("Project", "Filter"):
+        node = node.children().apply(0)
+    if node.getClass().getSimpleName() == "Sort" and getattr(node, "global")():
+        return True
+    return any(is_semantically_sorted(c) for c in _children(plan))
+
+
 def hive_rows(runner: slt.SparkRunner, sql: str) -> tuple[str, list[str], bool]:
     """Spark's own text for a query: (schema catalog string, rows text, sorted-by-query)."""
     df = runner.spark.sql(sql)
@@ -44,7 +68,7 @@ def hive_rows(runner: slt.SparkRunner, sql: str) -> tuple[str, list[str], bool]:
     text = module.hiveResultString(jdf.queryExecution().executedPlan()).mkString("\n")
     lines = text.split("\n") if text else []
     schema = jdf.schema().catalogString()
-    return schema, lines, bool(re.search(r"(?i)\border\s+by\b", sql))
+    return schema, lines, is_semantically_sorted(jdf.queryExecution().analyzed())
 
 
 def error_block(e: BaseException) -> str:
@@ -143,7 +167,8 @@ def main() -> int:
                     skip(f"more than {slt.MAX_ROWS} rows")
                     continue
                 if not ordered:
-                    lines = sorted(lines)
+                    # Scala String order is UTF-16 code-unit order.
+                    lines = sorted(lines, key=lambda x: x.encode("utf-16-be"))
                 out = "\n".join(lines)
                 blocks.append(f"-- !query\n{sql}\n-- !query schema\n{schema}\n-- !query output\n{out}\n\n")
                 counts["ok"] += 1

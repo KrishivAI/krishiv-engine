@@ -14,11 +14,11 @@ FROM t
 -- !query schema
 struct<collect_list(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW):array<string>>
 -- !query output
-["A"]
-["A","B"]
-["A","B","C"]
-["A","B","C","D"]
 ["A","B","C","D","E"]
+["A","B","C","D"]
+["A","B","C"]
+["A","B"]
+["A"]
 
 -- !query
 SELECT collect_list(val)
@@ -27,8 +27,8 @@ FROM t
 -- !query schema
 struct<collect_list(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN 1 PRECEDING AND CURRENT ROW):array<string>>
 -- !query output
-["A"]
 ["A","B"]
+["A"]
 ["B","C"]
 ["C","D"]
 ["D","E"]
@@ -40,9 +40,9 @@ FROM t
 -- !query schema
 struct<collect_list(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN 2 PRECEDING AND CURRENT ROW):array<string>>
 -- !query output
-["A"]
-["A","B"]
 ["A","B","C"]
+["A","B"]
+["A"]
 ["B","C","D"]
 ["C","D","E"]
 
@@ -53,8 +53,8 @@ FROM t
 -- !query schema
 struct<collect_list(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING):array<string>>
 -- !query output
-["A","B"]
 ["A","B","C"]
+["A","B"]
 ["B","C","D"]
 ["C","D","E"]
 ["D","E"]
@@ -92,11 +92,11 @@ FROM t
 -- !query schema
 struct<collect_list(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING):array<string>>
 -- !query output
-[]
-["A"]
 ["A","B"]
+["A"]
 ["B","C"]
 ["C","D"]
+[]
 
 -- !query
 SELECT collect_list(val)
@@ -139,11 +139,11 @@ FROM t_nulls
 -- !query schema
 struct<collect_list(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN 2 PRECEDING AND CURRENT ROW):array<string>>
 -- !query output
-["A"]
-["A"]
 ["A","C"]
-["C"]
+["A"]
+["A"]
 ["C","E"]
+["C"]
 
 -- !query
 CREATE TEMPORARY VIEW t_allnull AS SELECT CAST(ts AS INT) AS ts, CAST(val AS STRING) AS val FROM (VALUES
@@ -204,9 +204,9 @@ FROM t_range
 -- !query schema
 struct<collect_list(val) OVER (ORDER BY ts ASC NULLS FIRST RANGE BETWEEN 2 PRECEDING AND 2 FOLLOWING):array<string>>
 -- !query output
+["A","B","C","D"]
+["A","B","C","D"]
 ["A","B","C"]
-["A","B","C","D"]
-["A","B","C","D"]
 ["B","C","D"]
 ["E"]
 
@@ -250,8 +250,8 @@ FROM t_int
 -- !query schema
 struct<collect_list(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN 1 PRECEDING AND CURRENT ROW):array<int>>
 -- !query output
-[10]
 [10,20]
+[10]
 [20,30]
 [30,40]
 [40,50]
@@ -271,10 +271,10 @@ FROM t_set
 -- !query schema
 struct<array_sort(collect_set(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), lambdafunction((IF(((namedlambdavariable() IS NULL) AND (namedlambdavariable() IS NULL)), 0, (IF((namedlambdavariable() IS NULL), 1, (IF((namedlambdavariable() IS NULL), -1, (IF((namedlambdavariable() < namedlambdavariable()), -1, (IF((namedlambdavariable() > namedlambdavariable()), 1, 0)))))))))), namedlambdavariable(), namedlambdavariable())):array<string>>
 -- !query output
-["A"]
-["A"]
-["A","B"]
 ["A","B","C"]
+["A","B"]
+["A"]
+["A"]
 ["B","C"]
 
 -- !query
@@ -284,9 +284,9 @@ FROM t_set
 -- !query schema
 struct<array_sort(collect_set(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), lambdafunction((IF(((namedlambdavariable() IS NULL) AND (namedlambdavariable() IS NULL)), 0, (IF((namedlambdavariable() IS NULL), 1, (IF((namedlambdavariable() IS NULL), -1, (IF((namedlambdavariable() < namedlambdavariable()), -1, (IF((namedlambdavariable() > namedlambdavariable()), 1, 0)))))))))), namedlambdavariable(), namedlambdavariable())):array<string>>
 -- !query output
-["A"]
-["A"]
 ["A","B"]
+["A"]
+["A"]
 ["B","C"]
 ["B","C"]
 
@@ -297,11 +297,11 @@ FROM t_set
 -- !query schema
 struct<array_sort(collect_set(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), lambdafunction((IF(((namedlambdavariable() IS NULL) AND (namedlambdavariable() IS NULL)), 0, (IF((namedlambdavariable() IS NULL), 1, (IF((namedlambdavariable() IS NULL), -1, (IF((namedlambdavariable() < namedlambdavariable()), -1, (IF((namedlambdavariable() > namedlambdavariable()), 1, 0)))))))))), namedlambdavariable(), namedlambdavariable())):array<string>>
 -- !query output
-["A"]
-["A"]
+["A","B","C"]
+["A","B","C"]
 ["A","B"]
-["A","B","C"]
-["A","B","C"]
+["A"]
+["A"]
 
 -- !query
 CREATE TEMPORARY VIEW t_set_nulls AS SELECT CAST(ts AS INT) AS ts, CAST(val AS STRING) AS val FROM (VALUES
@@ -356,11 +356,11 @@ FROM t_set
 -- !query schema
 struct<array_sort(collect_set(val) OVER (ORDER BY ts ASC NULLS FIRST ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING), lambdafunction((IF(((namedlambdavariable() IS NULL) AND (namedlambdavariable() IS NULL)), 0, (IF((namedlambdavariable() IS NULL), 1, (IF((namedlambdavariable() IS NULL), -1, (IF((namedlambdavariable() < namedlambdavariable()), -1, (IF((namedlambdavariable() > namedlambdavariable()), 1, 0)))))))))), namedlambdavariable(), namedlambdavariable())):array<string>>
 -- !query output
-[]
-["A"]
-["A"]
 ["A","B"]
+["A"]
+["A"]
 ["B","C"]
+[]
 
 -- !query
 SELECT array_sort(collect_set(val)

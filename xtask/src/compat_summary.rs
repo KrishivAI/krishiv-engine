@@ -27,11 +27,19 @@ pub struct Row {
 }
 
 impl Row {
-    /// Statements that pass.
+    /// Statements no known-failures entry claims. This is "not known to fail", not "checked equal":
+    /// setup statements count here, and an expected error without an error class is compared by
+    /// text only.
     #[must_use]
     pub fn matching(&self) -> u64 {
         self.statements
             .saturating_sub(self.by_kind.values().sum::<u64>())
+    }
+
+    /// Statements the known-failures files claim.
+    #[must_use]
+    pub fn failing(&self) -> u64 {
+        self.by_kind.values().sum()
     }
 }
 
@@ -93,6 +101,15 @@ pub fn build_row(report: &Value, known: &Path, skipped: Option<u64>) -> Result<R
                 lines.as_array().map_or(0, |a| a.len() as u64);
         }
     }
+    if row.failing() > row.statements {
+        return Err(format!(
+            "{}: {} failing statements but the report counted {}: the report and the \
+             known-failures files are from different runs",
+            known.display(),
+            row.failing(),
+            row.statements
+        ));
+    }
     row.skipped = skipped.unwrap_or_else(|| {
         report["exclusions"]["entries"]
             .as_array()
@@ -121,7 +138,7 @@ pub fn count_skips(path: &Path) -> Result<u64, String> {
 #[must_use]
 pub fn render(rows: &[(String, Row)]) -> String {
     let mut s = String::from(
-        "| Source | Statements | Match | Unsupported | Intended divergence | Bug | Skipped |\n\
+        "| Source | Statements | Not failing | Unsupported | Intended divergence | Bug | Skipped |\n\
          | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n",
     );
     for (name, r) in rows {
@@ -158,15 +175,21 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
                      known: &mut Option<&str>,
                      skips: &mut Option<&str>|
      -> Result<(), String> {
-        if let (Some(n), Some(r), Some(k)) = (name.take(), report.take(), known.take()) {
+        let group = (name.take(), report.take(), known.take());
+        if group == (None, None, None) {
+            return Ok(());
+        }
+        if let (Some(n), Some(r), Some(k)) = group {
             let rep = read_json(&root.join(r))?;
             let sk = skips
                 .take()
                 .map(|p| count_skips(&root.join(p)))
                 .transpose()?;
             rows.push((n.to_owned(), build_row(&rep, &root.join(k), sk)?));
+            Ok(())
+        } else {
+            Err("each source needs --name, --report and --known".to_owned())
         }
-        Ok(())
     };
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
@@ -208,5 +231,71 @@ mod tests {
         assert_eq!(r.matching(), 6);
         let t = render(&[("x".into(), r)]);
         assert!(t.contains("| x | 10 | 6 | 1 | 0 | 3 | 2 |"), "{t}");
+    }
+
+    fn known_dir(failing: usize) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let cats = d.path().join("known-failures-categories");
+        let cases = d.path().join("known-failures-cases");
+        std::fs::create_dir_all(&cats).unwrap();
+        std::fs::create_dir_all(&cases).unwrap();
+        std::fs::write(cats.join("c.json"), r#"{"category":"c","kind":"bug"}"#).unwrap();
+        let lines: Vec<String> = (0..failing).map(|i| format!("\"{i}\"")).collect();
+        std::fs::write(
+            cases.join("f.json"),
+            format!(r#"{{"cases":{{"c":[{}]}}}}"#, lines.join(",")),
+        )
+        .unwrap();
+        d
+    }
+
+    #[test]
+    fn build_row_counts_by_kind_and_skips() {
+        let d = known_dir(2);
+        let rep = serde_json::json!({"totals":{"statements":5},
+            "exclusions":{"entries":[{"statements":3},{"statements":4}]}});
+        let r = build_row(&rep, d.path(), None).unwrap();
+        assert_eq!((r.statements, r.failing(), r.skipped), (5, 2, 7));
+        assert_eq!(build_row(&rep, d.path(), Some(1)).unwrap().skipped, 1);
+    }
+
+    #[test]
+    fn a_report_smaller_than_the_failures_is_refused() {
+        let d = known_dir(3);
+        let rep = serde_json::json!({"totals":{"statements":2}});
+        assert!(
+            build_row(&rep, d.path(), None)
+                .unwrap_err()
+                .contains("different runs")
+        );
+    }
+
+    #[test]
+    fn an_unknown_kind_or_category_is_refused() {
+        let d = known_dir(1);
+        std::fs::write(
+            d.path().join("known-failures-categories/c.json"),
+            r#"{"category":"c","kind":"meh"}"#,
+        )
+        .unwrap();
+        let rep = serde_json::json!({"totals":{"statements":5}});
+        assert!(build_row(&rep, d.path(), None).is_err());
+    }
+
+    #[test]
+    fn count_skips_sums_lists() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("skips.json");
+        std::fs::write(&f, r#"{"a.slt":["x","y"],"b.slt":["z"]}"#).unwrap();
+        assert_eq!(count_skips(&f).unwrap(), 3);
+    }
+
+    #[test]
+    fn run_refuses_an_incomplete_group_and_no_input() {
+        let root = Path::new(".");
+        assert!(run(root, &["--name", "x", "--report", "r.json"]).is_err());
+        assert!(run(root, &[]).is_err());
+        assert!(run(root, &["--bogus", "1"]).is_err());
+        assert!(run(root, &["--name"]).is_err());
     }
 }
