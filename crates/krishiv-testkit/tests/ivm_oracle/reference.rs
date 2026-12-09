@@ -70,33 +70,24 @@ impl Batch {
         bag: &Bag,
         select: &str,
     ) -> Result<Vec<Vec<String>>, String> {
-        let names: Vec<_> = cols.iter().map(|c| c.name).collect();
-        let mut rows = Vec::new();
-        for (row, &w) in bag {
-            let lit = cols
-                .iter()
-                .zip(row)
-                .map(|(c, v)| c.ty.literal(*v))
-                .collect::<Vec<_>>()
-                .join(", ");
-            for _ in 0..w {
-                rows.push(format!("({lit})"));
-            }
-        }
-        let (values, filter) = if rows.is_empty() {
-            let nulls = cols
-                .iter()
-                .map(|c| c.ty.literal(None))
-                .collect::<Vec<_>>()
-                .join(", ");
-            (format!("({nulls})"), " WHERE false")
-        } else {
-            (rows.join(", "), "")
-        };
-        let sql = format!(
-            "WITH t AS (SELECT * FROM VALUES {values} AS v({}){filter}) {select}",
-            names.join(", ")
-        );
+        self.run_tables(
+            &[Table {
+                name: "t",
+                cols,
+                bag,
+            }],
+            select,
+        )
+    }
+
+    /// `select` over `tables` (each an inline `VALUES` CTE of its bag), rows sorted; an error is its class.
+    pub(crate) fn run_tables(
+        &mut self,
+        tables: &[Table<'_>],
+        select: &str,
+    ) -> Result<Vec<Vec<String>>, String> {
+        let ctes: Vec<String> = tables.iter().map(cte).collect();
+        let sql = format!("WITH {} {select}", ctes.join(", "));
         let mut out = self
             .0
             .run(&sql)
@@ -104,4 +95,46 @@ impl Batch {
         out.sort();
         Ok(out)
     }
+}
+
+/// One input table of a batch query: its name, columns and rows.
+pub(crate) struct Table<'a> {
+    pub(crate) name: &'static str,
+    pub(crate) cols: &'a [Col],
+    pub(crate) bag: &'a Bag,
+}
+
+/// `name AS (SELECT * FROM VALUES ...)`, each row repeated by its weight; an empty bag is one NULL row
+/// filtered out, so the CTE keeps its column types.
+fn cte(table: &Table<'_>) -> String {
+    let names: Vec<_> = table.cols.iter().map(|c| c.name).collect();
+    let mut rows = Vec::new();
+    for (row, &w) in table.bag {
+        let lit = table
+            .cols
+            .iter()
+            .zip(row)
+            .map(|(c, v)| c.ty.literal(*v))
+            .collect::<Vec<_>>()
+            .join(", ");
+        for _ in 0..w {
+            rows.push(format!("({lit})"));
+        }
+    }
+    let (values, filter) = if rows.is_empty() {
+        let nulls = table
+            .cols
+            .iter()
+            .map(|c| c.ty.literal(None))
+            .collect::<Vec<_>>()
+            .join(", ");
+        (format!("({nulls})"), " WHERE false")
+    } else {
+        (rows.join(", "), "")
+    };
+    format!(
+        "{} AS (SELECT * FROM VALUES {values} AS v({}){filter})",
+        table.name,
+        names.join(", ")
+    )
 }
