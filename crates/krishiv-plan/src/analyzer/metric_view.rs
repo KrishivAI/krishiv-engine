@@ -603,7 +603,14 @@ impl Resolver<'_> {
                     {
                         continue;
                     }
-                    exprs.push(Arc::new(Expr::column([n.clone()]).with_origin(plan.origin)));
+                    // Aliased to itself: Spark's measures see the source's columns without the
+                    // source's qualifier (its `UNRESOLVED_COLUMN` proposals are bare names).
+                    exprs.push(Arc::new(
+                        Expr::column([n.clone()])
+                            .with_origin(plan.origin)
+                            .alias(n.clone())
+                            .with_origin(plan.origin),
+                    ));
                 }
                 for d in dimensions {
                     exprs.push(Arc::new(

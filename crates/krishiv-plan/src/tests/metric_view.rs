@@ -77,7 +77,8 @@ fn an_aggregate_over_a_read_computes_the_measure_over_the_source() {
     let names: Vec<&str> = analyzed.output.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["brand", "measure(total)"]);
     assert_eq!(analyzed.output[1].data_type, DataType::Long);
-    // The fixture's declared `sum(p_size)` over the source's own `p_size` is the oracle.
+    // The fixture's declared `sum(p_size)` over the source's `p_size` (projected unqualified, as
+    // Spark's measures see it) is the oracle.
     let top = |a: &crate::analyzer::AnalyzedPlan| {
         a.plan
             .root()
@@ -89,13 +90,13 @@ fn an_aggregate_over_a_read_computes_the_measure_over_the_source() {
     };
     assert_eq!(
         top(&analyzed),
-        "Aggregate [brand#13], [brand#13, sum(p_size#5) AS measure(total)#14]"
+        "Aggregate [brand#22], [brand#22, sum(p_size#18) AS measure(total)#23]"
     );
     // A global aggregate (`SELECT measure(total) FROM mv`, a projection) too.
     let analyzed = run(read().project(vec![measure("total")]), &ctx()).unwrap();
     assert!(!has_read(analyzed.plan.root()));
     assert!(
-        top(&analyzed).ends_with("[sum(p_size#5) AS measure(total)#15]"),
+        top(&analyzed).ends_with("[sum(p_size#19) AS measure(total)#24]"),
         "{}",
         analyzed.plan.root()
     );
