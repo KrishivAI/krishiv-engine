@@ -88,7 +88,8 @@ pub struct ReadBufferPool {
     /// `State::kept`, for the spill hook.
     kept: AtomicUsize,
     memory: Option<Memory>,
-    counters: Arc<ReadPoolCounters>,
+    /// Every set this pool counts into: the query's and the process totals.
+    counters: Vec<Arc<ReadPoolCounters>>,
 }
 
 impl std::fmt::Debug for ReadBufferPool {
@@ -127,12 +128,13 @@ impl Spillable for GiveUp {
 
 impl ReadBufferPool {
     /// A pool keeping at most `cap` bytes of free buffers for reads of at least `floor`
-    /// bytes, reserving what it keeps from `memory` when there is one.
+    /// bytes, reserving what it keeps from `memory` when there is one. It counts into every
+    /// set of `counters`.
     pub(crate) fn new(
         cap: usize,
         floor: usize,
         memory: Option<Arc<dyn MemoryPool>>,
-        counters: Arc<ReadPoolCounters>,
+        counters: Vec<Arc<ReadPoolCounters>>,
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| {
             let memory = memory.map(|pool| {
@@ -160,6 +162,12 @@ impl ReadBufferPool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn count(&self, f: impl Fn(&ReadPoolCounters) -> &AtomicU64, n: u64) {
+        for c in &self.counters {
+            bump(f(c), n);
+        }
+    }
+
     fn set_kept(&self, st: &State) {
         self.kept.store(st.kept, Ordering::Release);
     }
@@ -183,7 +191,7 @@ impl ReadBufferPool {
         if len < self.floor {
             return None;
         }
-        bump(&self.counters.reads, 1);
+        self.count(|c| &c.reads, 1);
         let found = {
             let mut st = self.state();
             let key = st
@@ -201,8 +209,8 @@ impl ReadBufferPool {
         };
         let (buf, slack) = match found {
             Some(buf) => {
-                bump(&self.counters.reused, 1);
-                bump(&self.counters.reused_bytes, len as u64);
+                self.count(|c| &c.reused, 1);
+                self.count(|c| &c.reused_bytes, len as u64);
                 // The reader reserves `len`; the room beyond it stays reserved here.
                 self.release(len);
                 let slack = buf.capacity() - len;
@@ -220,7 +228,7 @@ impl ReadBufferPool {
     /// Takes back the buffer of a finished read, `slack` of whose capacity is still
     /// reserved here: kept when the cap and the memory pool allow, else freed.
     fn give_back(&self, buf: Vec<u8>, slack: usize) {
-        bump(&self.counters.returned, 1);
+        self.count(|c| &c.returned, 1);
         let capacity = buf.capacity();
         let more = capacity.saturating_sub(slack);
         if capacity > self.cap || !self.memory.as_ref().is_none_or(|m| m.try_reserve(more)) {

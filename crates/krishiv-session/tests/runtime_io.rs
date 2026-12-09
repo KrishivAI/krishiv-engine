@@ -111,3 +111,56 @@ fn a_write_counts_its_bytes_written() {
         "{counted} of {written}"
     );
 }
+
+/// With `krishiv.io.localReadBufferPoolBytes` set, a Parquet scan takes the buffers of its
+/// range reads from the query's pool and reuses them; the answer is the one without the
+/// pool, and every buffer is back when the query has ended.
+#[test]
+fn a_scan_reuses_its_read_buffers_when_the_pool_is_on() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t");
+    let off = EngineRuntime::builder().build().unwrap();
+    let on = EngineRuntime::builder()
+        .config("krishiv.io.localReadBufferPoolBytes", "64m")
+        .config("krishiv.io.localReadBufferPoolFloorBytes", "1k")
+        .build()
+        .unwrap();
+    let plain = Session::builder()
+        .runtime(Arc::clone(&off))
+        .build()
+        .unwrap();
+    let pooled = Session::builder().runtime(Arc::clone(&on)).build().unwrap();
+    let df = block_on(
+        plain.sql("SELECT id, id * 7 AS v, CAST(id AS STRING) AS s FROM range(0, 2000000, 1, 1)"),
+    )
+    .unwrap();
+    // One file of many small row groups: a driver reads them one after another, so a later
+    // read finds the buffer of an earlier one.
+    block_on(
+        df.write()
+            .format("parquet")
+            .option("parquet.block.size", "262144")
+            .save(path.to_str().unwrap()),
+    )
+    .unwrap();
+    let sql = format!(
+        "SELECT count(*), sum(v), max(s), min(id) FROM parquet.`{}`",
+        sql_path(&path)
+    );
+    let want = run(&plain, &sql);
+    let pool = |rt: &EngineRuntime| {
+        let c = &rt.io_totals().read_pool;
+        [&c.reads, &c.reused, &c.reused_bytes, &c.returned].map(|n| n.load(Ordering::Relaxed))
+    };
+    assert_eq!(pool(&off)[0], 0);
+    // Twice: the second query starts with an empty pool of its own.
+    for _ in 0..2 {
+        assert_eq!(run(&pooled, &sql), want);
+    }
+    let [reads, reused, reused_bytes, returned] = pool(&on);
+    assert!(reads > 0, "the scan's reads went through the pool");
+    assert!(reused > 0, "{reused} of {reads} reads reused a buffer");
+    assert_eq!(returned, reads, "every buffer came back");
+    assert!(reused_bytes >= reused);
+}

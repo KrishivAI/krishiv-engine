@@ -14,7 +14,7 @@ const KB: usize = 1 << 10;
 fn pool(cap: usize, floor: usize) -> (Arc<ReadBufferPool>, Arc<ReadPoolCounters>) {
     let counters = Arc::new(ReadPoolCounters::default());
     (
-        ReadBufferPool::new(cap, floor, None, Arc::clone(&counters)),
+        ReadBufferPool::new(cap, floor, None, vec![Arc::clone(&counters)]),
         counters,
     )
 }
@@ -36,7 +36,12 @@ fn accounted(
     });
     let query = root.child("q", None);
     let counters = Arc::new(ReadPoolCounters::default());
-    let p = ReadBufferPool::new(cap, KB, Some(Arc::clone(&query)), Arc::clone(&counters));
+    let p = ReadBufferPool::new(
+        cap,
+        KB,
+        Some(Arc::clone(&query)),
+        vec![Arc::clone(&counters)],
+    );
     (p, query, counters)
 }
 

@@ -394,7 +394,8 @@ pub struct IoCounters {
     /// to a remote store (`StoreId::is_remote`), from its lane permit to its
     /// last byte ([`latency`]).
     pub read_latency: LatencyHistogram,
-    /// What the query's local read-buffer pools did ([`ReadBufferPool`]).
+    /// What the local read-buffer pools did ([`ReadBufferPool`]): a query's in its context's
+    /// counters, every query's in the process totals.
     pub read_pool: Arc<ReadPoolCounters>,
 }
 
@@ -1038,7 +1039,10 @@ impl IoContext {
                 usize::try_from(cfg.local_read_pool_bytes).unwrap_or(usize::MAX),
                 usize::try_from(cfg.local_read_pool_floor_bytes).unwrap_or(usize::MAX),
                 Some(Arc::clone(&pool)),
-                Arc::clone(&self.counters.read_pool),
+                vec![
+                    Arc::clone(&self.counters.read_pool),
+                    Arc::clone(&self.sched.totals.read_pool),
+                ],
             )
         });
         self.memory.bind(pool, read_pool)

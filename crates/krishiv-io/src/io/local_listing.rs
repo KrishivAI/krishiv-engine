@@ -1139,7 +1139,7 @@ mod range_read_tests {
         let (_tmp, loc, data) = range_file();
         let store = SettledLocalFileSystem::new();
         let counters = Arc::new(ReadPoolCounters::default());
-        let pool = ReadBufferPool::new(1 << 20, 16, None, Arc::clone(&counters));
+        let pool = ReadBufferPool::new(1 << 20, 16, None, vec![Arc::clone(&counters)]);
         let get = |range: Range<u64>| {
             let (store, loc, opts) = (&store, &loc, pooled(range, &pool));
             async move {
@@ -1193,7 +1193,7 @@ mod range_read_tests {
         let path = tmp.path().join("f");
         std::fs::write(&path, vec![7u8; 100]).unwrap();
         let file = std::fs::File::open(&path).unwrap();
-        let pool = ReadBufferPool::new(1 << 20, 16, None, Arc::default());
+        let pool = ReadBufferPool::new(1 << 20, 16, None, Vec::new());
         // A new buffer and a kept one: both reads stop at the end of the file.
         assert!(read_range_pooled(&file, 50, 80, Some(&pool)).is_none());
         drop(read_range_pooled(&file, 0, 100, Some(&pool)).unwrap());
