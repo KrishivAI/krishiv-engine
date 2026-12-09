@@ -11,6 +11,7 @@ use std::sync::Arc;
 use arrow_array::types::Int32Type;
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
+use krishiv_kernels::SparkVersion;
 use krishiv_kernels::hash as kh;
 
 use super::args::{Inputs, is_binary, is_string};
@@ -22,7 +23,7 @@ pub(super) const NAMES: &[&str] = &[
 ];
 
 /// Binds the hash function `name`.
-pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyResult {
+pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyResult {
     let listed = listed(NAMES, name)?;
     let types: Vec<DataType> = args.iter().map(BindArg::data_type).collect();
     let bytes = |t: &DataType| is_binary(t) || is_string(t);
@@ -30,6 +31,9 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
     let binding = match (listed, types.as_slice()) {
         ("hash" | "xxhash64", _) if n > 0 => {
             let wide = listed == "xxhash64";
+            // From 4.3 a calendar interval's days are hashed; before, Spark's
+            // generated code skips them.
+            let days = opts.kernel.spark_version() >= SparkVersion::V4_3;
             let out = if wide {
                 DataType::Int64
             } else {
@@ -40,10 +44,12 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
                     .map(|i| x.plain_column(i))
                     .collect::<Result<Vec<_>, _>>()?;
                 let refs: Vec<&dyn Array> = cols.iter().map(AsRef::as_ref).collect();
-                Ok(if wide {
-                    Arc::new(kh::xxhash64(&refs, x.rows())?) as ArrayRef
-                } else {
-                    Arc::new(kh::hash(&refs, x.rows())?) as ArrayRef
+                let rows = x.rows();
+                Ok(match (wide, days) {
+                    (true, true) => Arc::new(kh::xxhash64_interpreted(&refs, rows)?) as ArrayRef,
+                    (true, false) => Arc::new(kh::xxhash64(&refs, rows)?) as ArrayRef,
+                    (false, true) => Arc::new(kh::hash_interpreted(&refs, rows)?) as ArrayRef,
+                    (false, false) => Arc::new(kh::hash(&refs, rows)?) as ArrayRef,
                 })
             })
         }
