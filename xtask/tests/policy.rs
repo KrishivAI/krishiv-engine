@@ -1274,11 +1274,13 @@ fn release_publishing_is_manual_and_gated() {
     // The CLI binaries on the GitHub Release (owner 2026-11-23): manual dispatch, a `v*` tag only, the `release`
     // environment, after ci.yml, no secret.
     let assets = read(".github/workflows/publish-release-assets.yml");
+    // Trigger names only (two-space indent): the dispatch has an `inputs:` block (the T-3 rehearsal flag).
     let triggers: Vec<&str> = assets
         .lines()
         .skip_while(|l| *l != "on:")
         .skip(1)
         .take_while(|l| l.starts_with(' '))
+        .filter(|l| l.starts_with("  ") && !l.starts_with("   "))
         .map(str::trim)
         .collect();
     assert_eq!(
@@ -1290,6 +1292,40 @@ fn release_publishing_is_manual_and_gated() {
         assets.contains("startsWith(github.ref, 'refs/tags/v')")
             && !assets.contains("refs/heads/main"),
         "publish-release-assets.yml: only a v* tag may publish"
+    );
+    // The T-3 rehearsal mode (RR checklist item 1): off by default, draft only, never creates a tag, skips only the install test.
+    assert!(
+        assets.contains("      rehearsal:\n")
+            && assets.contains("        default: false\n")
+            && assets.contains("a rehearsal only uploads to a draft")
+            && assets.matches("gh release create").count() == 1
+            && assets.contains("gh release create \"$TAG\" --verify-tag --draft"),
+        "publish-release-assets.yml: the rehearsal input defaults to false, refuses a public release and only creates a verified-tag draft"
+    );
+    assert_eq!(
+        assets.matches("if: ${{ !inputs.rehearsal }}").count(),
+        1,
+        "publish-release-assets.yml: only verify-install may be skipped by the rehearsal"
+    );
+    // The signer the workflow verifies is the one the installer demands: install.sh must carry a line the workflow reads.
+    let installer = read("scripts/install.sh");
+    assert!(
+        installer
+            .lines()
+            .any(|l| l.starts_with("SIGNER_ID=") || l.starts_with("SIGNER=")),
+        "scripts/install.sh must define SIGNER_ID= or SIGNER=, which publish-release-assets.yml reads"
+    );
+    assert!(
+        (assets.contains("--cert-identity-regex \"$SIGNER_ID\"")
+            && installer.contains("--cert-identity-regex \"$SIGNER_ID\""))
+            || !installer.lines().any(|l| l.starts_with("SIGNER_ID=")),
+        "a SIGNER_ID installer and the workflow must verify with the same --cert-identity-regex flag"
+    );
+    assert!(
+        (assets.contains("--signer-workflow \"$SIGNER\"")
+            && installer.contains("--signer-workflow \"$SIGNER\""))
+            || !installer.lines().any(|l| l.starts_with("SIGNER=")),
+        "a SIGNER installer and the workflow must verify with the same --signer-workflow flag"
     );
     assert!(
         assets.contains("    uses: $/.github/workflows/ci.yml\n")
