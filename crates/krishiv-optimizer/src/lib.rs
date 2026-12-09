@@ -99,6 +99,7 @@ mod share_literal;
 mod share_scan;
 mod stats;
 mod sum_rewrite;
+mod variant_pushdown;
 mod win_magic;
 
 use std::sync::Arc;
@@ -886,6 +887,23 @@ fn run(
             })?,
             _ => root,
         };
+        // Variant extractions move into Parquet scans (design 0.4-VS1 §3,
+        // Spark's `PushVariantIntoScan`, which runs after the operator
+        // optimizations too): only with a session configuration, under
+        // `spark.sql.variant.pushVariantIntoScan` (on unless set false).
+        let root = match udfs.map(|(_, config)| config) {
+            Some(config) if variant_pushdown_enabled(config) => {
+                let zone = config
+                    .get(&SESSION_TIME_ZONE)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("UTC")
+                    .to_owned();
+                t.once("VariantPushdown", &root, |p| {
+                    variant_pushdown::push(Arc::clone(p), &zone)
+                })?
+            }
+            _ => root,
+        };
         // Common-subexpression elimination runs once after the final
         // rewrite batch: the conjunct order of filters above is then the
         // order that executes, so "first operand" is execution order.
@@ -1383,6 +1401,14 @@ fn has_false_filter(root: &Arc<LogicalPlan>) -> bool {
 
 /// The UDF folding context of one optimization: the session's library and
 /// the plain values a folded UDF call may read.
+/// Whether `spark.sql.variant.pushVariantIntoScan` is on (unset: on, the
+/// Spark 4.1+ default).
+fn variant_pushdown_enabled(config: &Config) -> bool {
+    config
+        .get_unregistered("spark.sql.variant.pushVariantIntoScan")
+        .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
+}
+
 fn fold_ctx<'a>(library: &'a UdfLibrary, config: &'a Config) -> fold::UdfFoldCtx<'a> {
     use krishiv_common::config::ConfigValue;
     use krishiv_kernels::cast::FixedOffset;
