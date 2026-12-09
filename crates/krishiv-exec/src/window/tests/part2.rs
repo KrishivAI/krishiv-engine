@@ -1226,3 +1226,78 @@ fn in_order_sketch_batch_costs_cover_their_unit() {
         }
     }
 }
+
+/// Rows read back in the flush phase cannot spill, so the flush phase leaves a quarter of the pool's limit to the
+/// operators after the window: a partition that would take more is evaluated from its own file. Before, the flush
+/// phase buffered rows until the pool refused them, and the aggregate above another window driver was refused its
+/// first batch (`krishiv-session` `udaf` `window_partitions_read_back_from_disk_keep_the_udaf_results`, flaky).
+#[tokio::test]
+async fn the_flush_phase_leaves_a_quarter_of_the_pool_free() {
+    let limit = 8 << 20;
+    let rows: Vec<Row> = (0..40_000)
+        .map(|i| (Some(0), Some(i), i, Some(i % 1_000)))
+        .collect();
+    let input: Vec<Batch> = rows.chunks(1_000).map(batch).collect();
+    let window = plan(functions(), true);
+    let plain = Window::new(schema(), window.clone(), true, None).unwrap();
+    let (_r, plain_ctx) = task(1 << 30);
+    let want = outputs(
+        &drive(&plain, &plain_ctx, &input).unwrap(),
+        window.functions.len(),
+    );
+    let (_dir, scope) = spill_scope();
+    let op = Window::new(schema(), window.clone(), true, Some(scope)).unwrap();
+    let (root, ctx) = task(limit);
+    let mut local = op.local_state(&ctx).unwrap();
+    let mut got = Vec::new();
+    for b in &input {
+        loop {
+            match op.execute(b, &mut local).unwrap() {
+                OperatorOutput::NeedMoreInput(o) => {
+                    got.extend(o);
+                    break;
+                }
+                OperatorOutput::HaveMoreOutput(o) => got.push(o),
+                OperatorOutput::NeedMemory { bytes } => {
+                    assert!(op.spill(&mut local, bytes, &ctx).await.unwrap() > 0);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+    while let Some(b) = op.finish(&mut local).unwrap() {
+        got.push(b);
+    }
+    op.end_input(&mut local, &ctx).await.unwrap();
+    let mut peak = 0;
+    loop {
+        match op.flush(&mut local, &ctx).await.unwrap() {
+            crate::operator::FlushOutput::Batch(b) => got.push(b),
+            crate::operator::FlushOutput::Continue => {}
+            crate::operator::FlushOutput::NeedMemory { bytes } => {
+                let mut r = ctx.consumer().reservation();
+                if r.try_grow(bytes).is_ok() {
+                    r.shrink_to_credit(bytes);
+                }
+            }
+            crate::operator::FlushOutput::Done => break,
+        }
+        peak = peak.max(root.reserved());
+    }
+    assert!(
+        op.counters
+            .external
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 0,
+        "the partition was evaluated from its own file"
+    );
+    assert!(
+        peak <= limit - limit / 4,
+        "the flush phase held {peak} of {limit} bytes"
+    );
+    assert_eq!(outputs(&got, window.functions.len()), want);
+    drop((got, local));
+    ctx.consumer().consumer().release_credit();
+    drop(ctx);
+    assert_eq!(root.reserved(), 0, "the query pool is empty at the end");
+}

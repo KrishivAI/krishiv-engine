@@ -753,8 +753,15 @@ impl Window {
     /// flags against the rows before it, and what evaluating its rows
     /// holds ([`eval::cost`], exact for its rows, partitions and peer
     /// groups). `ingest`: the rows are the operator's input (counted in its
-    /// metrics), not spilled rows read back in the flush phase.
-    fn append(&self, l: &mut Local, batch: RecordBatch, ingest: bool) -> Result<Result<(), usize>> {
+    /// metrics), not spilled rows read back in the flush phase. Bytes past
+    /// `room` are refused as the pool would refuse them.
+    fn append(
+        &self,
+        l: &mut Local,
+        batch: RecordBatch,
+        ingest: bool,
+        room: usize,
+    ) -> Result<Result<(), usize>> {
         let n = batch.num_rows();
         let flags = |enc: &Option<Arc<KeyEncoder>>,
                      prev: &Option<OwnedRow>|
@@ -795,7 +802,7 @@ impl Window {
             .get_array_memory_size()
             .saturating_add(2 * n)
             .saturating_add(eval::cost(&env.plan, n, parts, peers, snapshot_bytes)?);
-        if l.reservation.try_grow(cost).is_err() {
+        if cost > room || l.reservation.try_grow(cost).is_err() {
             return Ok(Err(cost));
         }
         l.open_len = open_len;
@@ -1033,7 +1040,7 @@ impl Operator for Window {
         // After a refused flush the driver passes the same batch again: it
         // is appended already.
         if !l.flush_due
-            && let Err(bytes) = self.append(l, input.data().clone(), true)?
+            && let Err(bytes) = self.append(l, input.data().clone(), true, usize::MAX)?
         {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }

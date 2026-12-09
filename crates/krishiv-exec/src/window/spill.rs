@@ -31,7 +31,11 @@
 //! for a whole batch, the partition is evaluated in fewer rows per step, as
 //! many as the headroom already held covers (`external_narrowed` in the
 //! metrics): the query slows down instead of failing, and fails only when
-//! one row's evaluation does not fit.
+//! one row's evaluation does not fit. Rows read back and a whole batch's
+//! evaluation cannot spill, so the window takes them only while it holds at
+//! most three quarters of the pool's limit (`optional_room`): past that, a
+//! partition is evaluated from its own file, and a quarter stays for the
+//! operators after the window.
 //!
 //! # Failure and cancellation
 //! Rows handed to a blocking step are owned by that step. Until it returns
@@ -102,6 +106,20 @@ impl Cursor {
             self.reader = Some(f.reader(self.consumer.reservation().releasing_to_credit())?);
         }
     }
+}
+
+/// How much more the flush phase may hold by choice (rows read back, a whole batch's evaluation): its memory cannot
+/// spill, so the window holds at most three quarters of the pool's limit by choice and a quarter stays for the
+/// operators after it (as a nested loop's chunks leave a quarter, `join/nested/probe.rs` `leaves_room`). Past it, a
+/// partition is evaluated from its own file, in fewer rows per step if need be. Unbounded without a limit.
+fn optional_room(ctx: &TaskContext) -> usize {
+    let consumer = ctx.consumer().consumer();
+    consumer
+        .pool()
+        .effective_limit()
+        .map_or(usize::MAX, |limit| {
+            (limit - limit / 4).saturating_sub(consumer.held())
+        })
 }
 
 /// The bytes a refused reservation asked for (0 if the error does not say).
@@ -465,7 +483,12 @@ impl Window {
         if batch.num_rows() == 0 {
             return Ok(FlushOutput::Continue);
         }
-        match self.append(l, batch.clone(), false)? {
+        // Rows buffered in the flush phase cannot spill: past the window's room (see `optional_room`) the
+        // partition is evaluated from its own file instead, without asking the driver for memory that would fill
+        // the pool. A window that took the pool whole left the operator above another window driver refused its
+        // first batch (the `udaf` window read-back flake).
+        let room = optional_room(ctx);
+        match self.append(l, batch.clone(), false, room)? {
             Ok(()) => {
                 r.asked = false;
                 if Self::complete_rows(l) >= l.batch_rows {
@@ -480,7 +503,7 @@ impl Window {
                     self.replay_flush(l)
                 } else if !l.out.is_empty() {
                     Ok(FlushOutput::Continue)
-                } else if !r.asked {
+                } else if !r.asked && bytes <= room {
                     r.asked = true;
                     Ok(FlushOutput::NeedMemory { bytes })
                 } else {
@@ -620,16 +643,19 @@ impl Window {
         let spare = r.headroom.size().saturating_sub(full.max(r.base));
         r.headroom.shrink(spare);
         let mut eval_rows = rows;
-        if r.headroom.size() < full
-            && r.headroom
-                .grow_without_abort(full - r.headroom.size())
-                .await
-                .is_err()
-        {
+        let short = full.saturating_sub(r.headroom.size());
+        // A whole batch's evaluation is optional (fewer rows per step is the fallback): it is taken only within the
+        // window's room (see `optional_room`).
+        let room = optional_room(ctx);
+        if short > 0 && (short > room || r.headroom.grow_without_abort(short).await.is_err()) {
             // Refused (without aborting any query: this request has a
-            // fallback, ADR 0007): evaluate fewer rows per step, as many as the headroom held covers (the evaluation's need
-            // grows with its rows), so the query slows down instead of failing. Only when one row's evaluation
-            // does not fit is the refusal the query's error.
+            // fallback, ADR 0007), or past the room left: evaluate fewer rows per step, as many as the headroom
+            // held covers (the evaluation's need grows with its rows), so the query slows down instead of failing.
+            // What the room allows is taken first. Only when one row's evaluation does not fit is the refusal the
+            // query's error.
+            if short > room && room > 0 {
+                let _ = r.headroom.try_grow(room);
+            }
             let held = r.headroom.size();
             let (mut lo, mut hi) = (1_usize, rows);
             if need(lo)? > held {
