@@ -227,9 +227,17 @@ impl NormKeyEncoder {
     }
 }
 
+/// Whether `array[row]` is NULL as `norm v1` encodes it: every row of a `void` column (an Arrow `NullArray`
+/// has no null buffer, so `is_null` is false there) and every row the null buffer marks. A join arrangement
+/// drops NULL `=` keys by this same rule (review 0f02213b8 F1).
+#[must_use]
+pub fn is_null_value(array: &dyn Array, row: usize) -> bool {
+    matches!(array.data_type(), ArrowType::Null) || array.is_null(row)
+}
+
 /// Appends the `norm v1` code of `array[row]` (sentinel included) to `out`.
 fn encode_value(array: &dyn Array, row: usize, out: &mut Vec<u8>) -> Result<()> {
-    if matches!(array.data_type(), ArrowType::Null) || array.is_null(row) {
+    if is_null_value(array, row) {
         out.push(NULL);
         return Ok(());
     }

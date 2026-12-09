@@ -29,11 +29,11 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use arrow_array::{Array, ArrayRef};
-use krishiv_common::error::{KrishivError, KrishivIvmLateRetraction};
+use krishiv_common::error::{KrishivError, KrishivIvmLateRetraction, KrishivIvmWeightOverflow};
 use krishiv_types::DataType;
 
 use crate::error::{Result, internal};
-use crate::rows::norm_key::{NormKeyEncoder, check_state_key_len, prefix_successor};
+use crate::rows::norm_key::{NormKeyEncoder, check_state_key_len, is_null_value, prefix_successor};
 use crate::rows::row_value::encode_row;
 
 /// `krishiv.ivm.lateRetraction`: what a refresh does with a retraction its state does not hold.
@@ -165,8 +165,10 @@ impl Arrangement {
     ///
     /// # Errors
     /// `KRISHIV_IVM_LATE_RETRACTION` under `error` and `full_refresh` when a row's weight would go below zero;
-    /// `KRISHIV_IVM_STATE_KEY_TOO_LARGE` for a state key past the cap; `INTERNAL_ERROR` when the columns do not
-    /// match the key types or the weights, a weight sum overflows, or a row type has no `RowValue` encoding.
+    /// `KRISHIV_IVM_WEIGHT_OVERFLOW` when the Δ's weights for one row, or that sum plus the stored weight,
+    /// leave `i64`; `KRISHIV_IVM_STATE_KEY_TOO_LARGE` for a state key past the cap; `INTERNAL_ERROR` when the
+    /// columns do not match the key types or the weights, or a row type has no `RowValue` encoding. The
+    /// arrangement is unchanged on every error.
     pub fn prepare(
         &self,
         keys: &[ArrayRef],
@@ -188,7 +190,7 @@ impl Arrangement {
             let null_dropped = keys
                 .iter()
                 .zip(&self.keys)
-                .any(|(c, k)| !k.null_safe && c.is_null(row));
+                .any(|(c, k)| !k.null_safe && is_null_value(c.as_ref(), row));
             if null_dropped {
                 delta.null_keys_dropped += 1;
                 continue;
@@ -204,23 +206,33 @@ impl Arrangement {
             entry.1 = entry
                 .1
                 .checked_add(weight)
-                .ok_or_else(|| internal("arrangement delta weight overflows i64".to_owned()))?;
+                .ok_or_else(|| self.weight_overflow())?;
         }
         delta.entries.retain(|_, (_, w)| *w != 0);
         self.check(&mut delta, policy)?;
         Ok(delta)
     }
 
-    /// Check before emit: every negative weight against the stored one.
+    /// `KRISHIV_IVM_WEIGHT_OVERFLOW` for this arrangement (ADR 0017 `Batch` update item 6).
+    fn weight_overflow(&self) -> KrishivError {
+        KrishivIvmWeightOverflow {
+            operator_id: self.operator_id.to_string(),
+            state_name: self.state_name.clone(),
+        }
+        .into()
+    }
+
+    /// Check before emit: every weight against the stored one. A negative one that would go below zero is a
+    /// late retraction; a sum past `i64` is `KRISHIV_IVM_WEIGHT_OVERFLOW`, so a prepared Δ always integrates.
     fn check(&self, delta: &mut PreparedDelta, policy: LateRetraction) -> Result<()> {
         let mut dropped: u64 = 0;
         for (key, (_, weight)) in &mut delta.entries {
-            if *weight >= 0 {
-                continue;
-            }
             let stored = self.entries.get(key).copied().unwrap_or(0);
-            if stored.checked_add(*weight).is_some_and(|w| w >= 0) {
-                continue;
+            match stored.checked_add(*weight) {
+                Some(w) if w >= 0 => continue,
+                // Positive past `i64::MAX` (a negative weight cannot overflow upward from `stored >= 0`).
+                None if *weight > 0 => return Err(self.weight_overflow()),
+                _ => {}
             }
             if policy != LateRetraction::WarnDrop {
                 return Err(KrishivError::from(KrishivIvmLateRetraction {
@@ -299,9 +311,10 @@ pub struct JoinedRow {
 /// and a key class with any `=` edge is `=` on every input, §2 r7).
 ///
 /// # Errors
-/// `INTERNAL_ERROR` when the sides' key types or `=` / `<=>` edges differ (before anything is integrated), a
-/// product weight overflows `i64` or a Δ was prepared against another state; the arrangements are then left as
-/// the failing step found them (the epoch is aborted and its state discarded).
+/// `INTERNAL_ERROR` when the sides' key types or `=` / `<=>` edges differ (before anything is integrated) or a
+/// Δ was prepared against another state; `KRISHIV_IVM_WEIGHT_OVERFLOW` (naming the probed arrangement) when a
+/// product weight `w_left * w_right` leaves `i64`. The arrangements are then left as the failing step found
+/// them (the epoch is aborted and its state discarded).
 pub fn delta_join(
     left: &mut Arrangement,
     right: &mut Arrangement,
@@ -322,19 +335,26 @@ pub fn delta_join(
     Ok(out)
 }
 
-/// One term: each Δ row probes `other` by its `norm(key)` prefix; `order` places the Δ row and the stored row
-/// on their sides.
+/// One term: the Δ rows probe `other` by their `norm(key)` prefix, one range scan per distinct key (the Δ is in
+/// key order, so rows of one key are adjacent; §3); `order` places the Δ row and the stored row on their sides.
 fn term(
     delta: &PreparedDelta,
     other: &Arrangement,
     out: &mut Vec<JoinedRow>,
     order: impl for<'a> Fn(&'a [u8], &'a [u8], i64) -> (&'a [u8], &'a [u8], i64),
 ) -> Result<()> {
+    let mut probed: Option<&[u8]> = None;
+    let mut matches: Vec<(&[u8], i64)> = Vec::new();
     for (key, row, weight) in delta.rows() {
-        for (stored, stored_weight) in other.probe(key) {
+        if probed != Some(key) {
+            matches.clear();
+            matches.extend(other.probe(key));
+            probed = Some(key);
+        }
+        for &(stored, stored_weight) in &matches {
             let product = weight
                 .checked_mul(stored_weight)
-                .ok_or_else(|| internal("delta join weight overflows i64".to_owned()))?;
+                .ok_or_else(|| other.weight_overflow())?;
             let (left, right, weight) = order(row, stored, product);
             out.push(JoinedRow {
                 left: left.to_vec(),

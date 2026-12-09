@@ -357,6 +357,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_IVM_WEIGHT_OVERFLOW" : {
+    "message" : [
+      "An incremental refresh computed a row weight past the 64-bit range in the state <stateName> of operator <operatorId>: the multiplicity of equal rows, or of their join pairs, is too large to maintain incrementally. Refresh the materialized view with REFRESH MATERIALIZED VIEW ... FULL, or remove the duplicate rows from its query."
+    ],
+    "sqlState" : "22003"
+  },
   "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
     "message" : [
       "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."

@@ -559,7 +559,7 @@ fn an_unreadable_state_is_state_corrupt() {
         GroupState::decode(&specs(), &torn),
         Err(AggStateError::Corrupt(_))
     ));
-    let e = AggStateError::Truncated.into_state_corrupt(4, "agg", 9);
+    let e = AggStateError::Truncated.into_error(4, "agg", 9);
     assert_eq!(e.error_class(), ErrorClass::KrishivIvmStateCorrupt);
     assert_eq!(e.sql_state(), Some("XX001"));
 }
@@ -617,6 +617,22 @@ fn apply_refuses_invalid_results_and_keeps_the_state() {
     let mut out = Vec::new();
     g.encode(&specs, &mut out).expect("encode");
     assert_eq!(GroupState::decode(&specs, &out), Ok(g));
+}
+
+/// Review 0f02213b8 F3: an update that breaks an invariant is `IncAggregateOp`'s late retraction, not corrupt
+/// state: `+3` then `-5` (only the sign of `pos` breaks) is `KRISHIV_IVM_LATE_RETRACTION`.
+#[test]
+fn an_invalid_update_is_a_late_retraction() {
+    let mut g = GroupState::new(1);
+    g.apply(&[Some(3)], 1).expect("insert");
+    let e = g
+        .apply(&[Some(5)], -1)
+        .expect_err("refused")
+        .into_error(4, "agg", 9);
+    assert_eq!(e.error_class(), ErrorClass::KrishivIvmLateRetraction);
+    assert_eq!(e.sql_state(), Some("22000"));
+    let e = AggStateError::Overflow("pos").into_error(4, "agg", 9);
+    assert_eq!(e.error_class(), ErrorClass::KrishivIvmStateCorrupt);
 }
 
 /// Review 4ca467cd3 F1: decode refuses a negative row count, a negative non-NULL count and a non-NULL count

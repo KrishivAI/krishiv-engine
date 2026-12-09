@@ -301,7 +301,92 @@ fn collated_keys_join_by_collation() {
     assert!(dl.is_ok() && dr.is_ok());
     let (dl, dr) = (dl.unwrap_or_default(), dr.unwrap_or_default());
     let out = delta_join(&mut l, &mut r, &dl, &dr).unwrap_or_default();
-    assert_eq!(out.len(), 2);
+    // Review 0f02213b8 nit: the pairs, each row keeping its own case.
+    let fields = Fields::from(vec![Field::new("k", A::Utf8, false)]);
+    let text = |row: &[u8]| {
+        let columns = decode_rows(&fields, &[row]).expect("decodes");
+        columns[0]
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .expect("string")
+            .value(0)
+            .to_owned()
+    };
+    let mut pairs: Vec<(String, String, i64)> = out
+        .iter()
+        .map(|j| (text(&j.left), text(&j.right), j.weight))
+        .collect();
+    pairs.sort();
+    assert_eq!(
+        pairs,
+        [
+            ("Alpha".to_owned(), "ALPHA".to_owned(), 1),
+            ("beta".to_owned(), "Beta".to_owned(), 1),
+        ]
+    );
+}
+
+/// Review 0f02213b8 F1: a `void` key column (an Arrow `NullArray`, no null buffer) is NULL in every row: under
+/// `=` every row is dropped and counted, under `<=>` every row matches every other.
+#[test]
+fn void_keys_are_null() {
+    let void = || -> ArrayRef { Arc::new(arrow_array::NullArray::new(2)) };
+    let mut l = arrangement(0, &[key("void", false)]);
+    let dl = l
+        .prepare(&[void()], &[longs(&[1, 2])], &[1, 1], LateRetraction::Error)
+        .expect("prepares");
+    assert!(dl.is_empty());
+    assert_eq!(dl.null_keys_dropped(), 2);
+    l.integrate(&dl).expect("integrates");
+    assert!(stored(&l).is_empty());
+
+    let keys = [key("void", true)];
+    let (mut l, mut r) = (arrangement(0, &keys), arrangement(1, &keys));
+    let dl = l
+        .prepare(&[void()], &[longs(&[1, 2])], &[1, 1], LateRetraction::Error)
+        .expect("prepares");
+    let dr = r
+        .prepare(&[void()], &[longs(&[3, 4])], &[1, 1], LateRetraction::Error)
+        .expect("prepares");
+    assert_eq!(dl.null_keys_dropped(), 0);
+    let out = delta_join(&mut l, &mut r, &dl, &dr).expect("joins");
+    assert_eq!(out.len(), 4);
+}
+
+fn assert_overflow(result: Result<impl std::fmt::Debug>) {
+    let error = result.expect_err("overflows");
+    assert_eq!(error.error_class(), ErrorClass::KrishivIvmWeightOverflow);
+    assert_eq!(error.sql_state(), Some("22003"));
+}
+
+/// Review 0f02213b8 F2: a weight past `i64` is `KRISHIV_IVM_WEIGHT_OVERFLOW` in the Δ's consolidation, in the
+/// stored sum (refused in `prepare`, the state unchanged) and in a term's product.
+#[test]
+fn weights_past_i64_are_weight_overflow() {
+    let keys = [key("double", false)];
+    let a = arrangement(0, &keys);
+    assert_overflow(try_prepare(
+        &a,
+        &[(Some(1.0), 1, i64::MAX), (Some(1.0), 1, 1)],
+        LateRetraction::Error,
+    ));
+
+    let mut a = arrangement(0, &keys);
+    let d = prepare(&a, &[(Some(1.0), 1, i64::MAX)], LateRetraction::Error);
+    a.integrate(&d).expect("integrates");
+    let before = stored(&a);
+    assert_overflow(try_prepare(&a, &[(Some(1.0), 1, 1)], LateRetraction::Error));
+    assert_eq!(stored(&a), before);
+    // A retraction of the same row still prepares.
+    assert!(try_prepare(&a, &[(Some(1.0), 1, -1)], LateRetraction::Error).is_ok());
+
+    let (mut l, mut r) = (arrangement(0, &keys), arrangement(1, &keys));
+    let dl = prepare(&l, &[(Some(1.0), 1, 1 << 62)], LateRetraction::Error);
+    delta_join(&mut l, &mut r, &dl, &PreparedDelta::default()).expect("joins");
+    let dr = prepare(&r, &[(Some(1.0), 2, 4)], LateRetraction::Error);
+    let error = delta_join(&mut l, &mut r, &PreparedDelta::default(), &dr).expect_err("overflows");
+    assert_eq!(error.error_class(), ErrorClass::KrishivIvmWeightOverflow);
+    assert!(error.to_string().contains("arr_0_0"), "{error}");
 }
 
 /// Review 0f02213b8 P3: sides with other key types or edges are refused before anything is integrated.

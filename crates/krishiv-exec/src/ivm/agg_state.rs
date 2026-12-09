@@ -41,7 +41,9 @@
 //! Readers accept `0x01` forever (ADR 0026, N reads N-1). An unknown version byte, a truncated or longer
 //! value, a negative row count, a call whose `sum` is not `pos + neg` (or `pos < 0`, `neg > 0`), or whose
 //! non-NULL `count` is negative or above the row count is an [`AggStateError`], which
-//! the operator reports as `KRISHIV_IVM_STATE_CORRUPT` ([`AggStateError::into_state_corrupt`]).
+//! the operator reports as `KRISHIV_IVM_STATE_CORRUPT` ([`AggStateError::into_error`]). An **update** that
+//! would break one of those invariants ([`AggStateError::Invalid`]) is not corruption: the Δ retracted a row the
+//! group never held, `IncAggregateOp`'s late retraction (§3), reported as `KRISHIV_IVM_LATE_RETRACTION`.
 
 use std::sync::Arc;
 
@@ -53,7 +55,7 @@ use arrow_array::types::{
 use arrow_array::{Array, ArrayRef, PrimitiveArray};
 use arrow_buffer::i256;
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
-use krishiv_common::error::{KrishivError, KrishivIvmStateCorrupt};
+use krishiv_common::error::{KrishivError, KrishivIvmLateRetraction, KrishivIvmStateCorrupt};
 
 use crate::aggregate::{
     AggregateExpr, AggregateFunction, avg_decimal_wide, decimal_sum_overflow, interval_mean,
@@ -84,9 +86,11 @@ pub enum AggStateError {
     /// A count or sum left its stored range: only possible from corrupt state.
     #[error("aggregate state overflows its {0}")]
     Overflow(&'static str),
-    /// An update would break an invariant `decode` checks (a count below zero, a non-NULL count above the
-    /// row count, `pos < 0` or `neg > 0`): a retraction of a row the group never held. The operator's
-    /// late-retraction check (`KRISHIV_IVM_LATE_RETRACTION`) runs first, so here it is corrupt state.
+    /// An update would break an invariant `decode` checks (a row or non-NULL count below zero, a non-NULL
+    /// count above the row count, `pos < 0` or `neg > 0`): the Δ retracted a row the group never held. This is
+    /// `IncAggregateOp`'s late-retraction event (design §3): a state that decoded cleanly holds every
+    /// invariant, and the counts alone cannot see every case (a group holding `3` and the Δ `(5, -1)` breaks
+    /// only the sign of `pos`). [`Self::into_error`] maps it to `KRISHIV_IVM_LATE_RETRACTION`.
     #[error("aggregate state update leaves an invalid {0}")]
     Invalid(&'static str),
     /// The number of calls does not match the specs.
@@ -100,15 +104,23 @@ pub enum AggStateError {
 }
 
 impl AggStateError {
-    /// The stored value of `state_name` in operator `operator_id`, key group `key_group`, did not decode or
-    /// update: `KRISHIV_IVM_STATE_CORRUPT` (SQLSTATE XX001). Never a reason for a silent full refresh.
+    /// The error class of this failure for state `state_name` of operator `operator_id`, key group
+    /// `key_group`:
+    /// - [`Self::Invalid`] is a late retraction: `KRISHIV_IVM_LATE_RETRACTION` (SQLSTATE 22000) under every
+    ///   `krishiv.ivm.lateRetraction` value. `IncAggregateOp` cannot tell which input row was late, so under
+    ///   `warn_drop` it acts as `full_refresh` (§3): the refresher, which sees only the class, reruns in full
+    ///   on this class under `warn_drop` and `full_refresh` and fails the refresh under `error`.
+    /// - every other variant is a stored value that did not decode or an update that overflowed:
+    ///   `KRISHIV_IVM_STATE_CORRUPT` (SQLSTATE XX001), never a reason for a silent full refresh.
     #[must_use]
-    pub fn into_state_corrupt(
-        self,
-        operator_id: u32,
-        state_name: &str,
-        key_group: u16,
-    ) -> KrishivError {
+    pub fn into_error(self, operator_id: u32, state_name: &str, key_group: u16) -> KrishivError {
+        if matches!(self, Self::Invalid(_)) {
+            return KrishivIvmLateRetraction {
+                operator_id: operator_id.to_string(),
+                state_name: state_name.to_owned(),
+            }
+            .into();
+        }
         KrishivIvmStateCorrupt {
             operator_id: operator_id.to_string(),
             state_name: state_name.to_owned(),
