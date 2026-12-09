@@ -227,6 +227,48 @@ fn max_read_reservation_is_what_reading_back_needs() {
     }
 }
 
+/// `write_bytes` covers what a write reserves: a pool of exactly that size
+/// takes the write (a view column's copy, a wide nullable frame's
+/// compressed body and a weighted batch), for every codec.
+#[test]
+fn a_pool_of_write_bytes_takes_the_write() {
+    let wide = {
+        let fields: Vec<_> = (0..2_000)
+            .map(|i| Field::new(format!("c{i}"), DataType::Int64, true))
+            .collect();
+        let column: ArrayRef = Arc::new(Int64Array::from(vec![None::<i64>]));
+        Batch::new(
+            RecordBatch::try_new(Arc::new(Schema::new(fields)), vec![column; 2_000]).unwrap(),
+        )
+    };
+    let views = {
+        let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8View, true)]));
+        let column: StringViewArray = (0..2_000)
+            .map(|i| Some(format!("a longer string value {i}")))
+            .collect();
+        Batch::new(RecordBatch::try_new(schema, vec![Arc::new(column.slice(100, 50))]).unwrap())
+    };
+    let weighted = int_batch(0, 3_000, Weights::Column(Int64Array::from(vec![2; 3_000])));
+    for codec in [SpillCodec::None, SpillCodec::Lz4, SpillCodec::Zstd] {
+        for batch in [&wide, &views, &weighted] {
+            let (_dir, _manager, scope, unlimited) = env(codec);
+            let probe = scope
+                .writer(batch.schema(), unlimited.reservation())
+                .unwrap();
+            let need = probe.write_bytes(batch);
+            drop(probe);
+            assert!(
+                need >= 2 * SpillWriter::frame_bytes(batch),
+                "{codec:?}: {need}"
+            );
+            let exact = Pool::new(Some(need));
+            let mut w = scope.writer(batch.schema(), exact.reservation()).unwrap();
+            w.write(batch)
+                .unwrap_or_else(|e| panic!("{codec:?}: {need}: {e}"));
+        }
+    }
+}
+
 /// A writer's scratch goes back to the pool after each write, also from a
 /// handle-made reservation (operators that never return grant credit must
 /// not strand it), unless the reservation opted in with

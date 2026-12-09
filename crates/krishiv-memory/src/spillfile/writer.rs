@@ -198,6 +198,17 @@ impl SpillWriter {
         result
     }
 
+    /// Bytes a [`write`](Self::write) of `batch` reserves besides the batch
+    /// at most: the copy of its view columns, the encoding scratch (a
+    /// compressed write's body `Vec` capacity included) and the write buffer.
+    /// An operator that stalls on a write refused for memory waits for this.
+    #[must_use]
+    pub fn write_bytes(&self, batch: &Batch) -> usize {
+        let compressed = self.scope.manager().codec() != SpillCodec::None;
+        let frame = u64::try_from(Self::frame_bytes(batch)).unwrap_or(u64::MAX);
+        copy_bytes(batch).saturating_add(scratch_bytes(batch, frame, compressed))
+    }
+
     /// Bytes `batch`'s rows take in a spill frame (weights included): view
     /// columns count only the bytes their rows reference, as written. Size
     /// write slices by this rather than by the batch's memory, which counts
@@ -541,25 +552,59 @@ fn weight_bytes(batch: &Batch) -> usize {
 /// most `decoded` plus [`BODY_BYTES_PER_BUFFER`] per buffer (an 8-byte length
 /// prefix and up to 63 bytes of padding to the 64-byte alignment; a buffer the
 /// codec would grow is stored raw), so its capacity is at most twice that.
-/// Each buffer is compressed into its own new `Vec` before Arrow copies it
-/// into the body; that copy may exceed the buffer by the codec's worst-case
-/// expansion (a 1/128 share plus [`CODEC_SLACK_BYTES`]). An uncompressed
-/// write streams through `StreamWriter` and keeps the plain bound.
+/// Each buffer is compressed into its own new `Vec`, which is alive while
+/// Arrow extends the body with it (and may double the body then): that copy
+/// is counted on top, for the largest buffer, at twice its length plus the
+/// codec's worst-case expansion (a 1/128 share plus [`CODEC_SLACK_BYTES`]),
+/// as LZ4 grows it by doubling and a buffer the codec cannot shrink is
+/// written raw into the same `Vec`. Not counted: the moment a reallocation
+/// of the body moves it (old and new capacity side by side), a transient of
+/// the allocator. An uncompressed write streams through `StreamWriter` and
+/// keeps the plain bound.
 fn scratch_bytes(batch: &Batch, decoded: u64, compressed: bool) -> usize {
     let decoded = usize::try_from(decoded).unwrap_or(usize::MAX);
     if !compressed {
         return decoded.saturating_mul(2).saturating_add(BUF_BYTES);
     }
-    let columns = batch.data().columns().iter();
-    let mut buffers = columns.fold(0_usize, |n, c| n.saturating_add(buffer_count(&c.to_data())));
+    let mut buffers = 0_usize;
+    let mut largest = 0_usize;
+    for c in batch.data().columns() {
+        let data = c.to_data();
+        buffers = buffers.saturating_add(buffer_count(&data));
+        largest = largest.max(largest_buffer(&data));
+    }
     if matches!(batch.weights(), Weights::Column(_)) {
         buffers = buffers.saturating_add(2);
+        largest = largest.max(weight_bytes(batch));
     }
     let body = decoded.saturating_add(buffers.saturating_mul(BODY_BYTES_PER_BUFFER));
     body.saturating_mul(2)
-        .saturating_add(decoded.div_ceil(128))
-        .saturating_add(CODEC_SLACK_BYTES)
+        .saturating_add(copy_bytes_bound(largest))
         .saturating_add(BUF_BYTES)
+}
+
+/// The most a compressed copy of a `len`-byte buffer holds: twice the
+/// buffer plus the codec's expansion (LZ4 grows its `Vec` by doubling; zstd
+/// reserves `compress_bound`, which is less).
+fn copy_bytes_bound(len: usize) -> usize {
+    len.saturating_add(len.div_ceil(128))
+        .saturating_add(CODEC_SLACK_BYTES)
+        .saturating_mul(2)
+}
+
+/// The length of the largest buffer of `data` (validity included) or of its
+/// children's.
+fn largest_buffer(data: &ArrayData) -> usize {
+    let own = data
+        .buffers()
+        .iter()
+        .map(arrow_buffer::Buffer::len)
+        .chain(data.nulls().map(|n| n.buffer().len()))
+        .max()
+        .unwrap_or(0);
+    data.child_data()
+        .iter()
+        .fold(own, |m, c| m.max(largest_buffer(c)))
 }
 
 /// Length prefix (8) plus the most padding to the 64-byte alignment (63).
@@ -791,6 +836,24 @@ mod scratch_tests {
         Batch::with_weights(record, Weights::Const(1)).unwrap_or_else(|e| unreachable!("{e}"))
     }
 
+    /// `rows` pseudo-random `Int64` values (a xorshift), which no codec
+    /// shrinks: each buffer is written raw.
+    fn random(rows: usize) -> Batch {
+        let schema = Arc::new(Schema::new(vec![Field::new("r", DataType::Int64, false)]));
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        let values: Int64Array = (0..rows)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                i64::from_le_bytes(x.to_le_bytes())
+            })
+            .collect();
+        let record = RecordBatch::try_new(schema, vec![Arc::new(values)])
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        Batch::with_weights(record, Weights::Const(1)).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
     fn weighted() -> Batch {
         let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, false)]));
         let record = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![1, 2, 3]))])
@@ -812,9 +875,13 @@ mod scratch_tests {
             .unwrap_or_else(|e| unreachable!("{e}"))
     }
 
-    /// A compressed write reserves at least the capacity of the `Vec` Arrow
-    /// builds the body in: wide frames of raw, padded short buffers (with and
-    /// without validity), a string column and a weighted batch.
+    /// A compressed write reserves at least what its encode holds at once:
+    /// the capacity of the `Vec` Arrow builds the body in plus the compressed
+    /// copy of the largest buffer, alive while the body is extended with it
+    /// (its own `Vec`, at most twice its 8-byte prefix and raw bytes). Shapes:
+    /// wide frames of raw, padded short buffers (with and without validity),
+    /// a string column, a weighted batch and 100,000 random `Int64` values,
+    /// which neither codec shrinks.
     #[test]
     fn a_compressed_write_reserves_its_body_capacity() -> Result<(), ArrowError> {
         let shapes = [
@@ -822,7 +889,12 @@ mod scratch_tests {
             ("nullable", wide(20_000, true)),
             ("strings", strings()),
             ("weighted", weighted()),
+            ("random", random(100_000)),
         ];
+        assert_eq!(
+            largest_buffer(&shapes[4].1.data().column(0).to_data()),
+            800_000
+        );
         for codec in [CompressionType::LZ4_FRAME, CompressionType::ZSTD] {
             let options = IpcWriteOptions::default().try_with_compression(Some(codec))?;
             for (name, batch) in &shapes {
@@ -836,9 +908,17 @@ mod scratch_tests {
                     &mut ctx,
                 )?;
                 let reserved = scratch_bytes(batch, decoded_bytes(batch), true);
+                let largest = batch
+                    .data()
+                    .columns()
+                    .iter()
+                    .map(|c| largest_buffer(&c.to_data()))
+                    .max()
+                    .unwrap_or(0);
+                let held = data.arrow_data.capacity() + 2 * (8 + largest) + BUF_BYTES;
                 assert!(
-                    reserved >= data.arrow_data.capacity(),
-                    "{codec:?} {name}: reserved {reserved}, body capacity {}",
+                    reserved >= held,
+                    "{codec:?} {name}: reserved {reserved}, held {held} (body capacity {})",
                     data.arrow_data.capacity()
                 );
             }
