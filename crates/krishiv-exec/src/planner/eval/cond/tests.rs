@@ -401,7 +401,7 @@ fn a_long_constant_in_list_is_a_set_with_in_list_answers() {
     let schema = Arc::new(Schema::new(vec![Field::new("d", ArrowType::Null, true)]));
     let inp = input(&env, &[], &schema);
     let cast = |e: Arc<dyn PhysExpr>, to: &DataType| {
-        super::super::cast::compile(e, to, krishiv_plan::CastMode::Legacy, inp).unwrap()
+        super::super::cast::compile(e, to, krishiv_plan::CastMode::Legacy, None, inp).unwrap()
     };
     let small = DecimalType::try_new(3, 1).unwrap();
     let ints: Vec<_> = (0..12)
