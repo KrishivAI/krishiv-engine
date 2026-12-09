@@ -361,8 +361,13 @@ impl Resolver<'_> {
             if !seen.insert(Arc::as_ptr(&e) as usize) {
                 continue;
             }
+            // A window binds first, so its error shows the resolved frame
+            // (`check_inline_bound` refuses it).
+            if matches!(e.node, ExprNode::Window(_)) {
+                continue;
+            }
             let reject = match &e.node {
-                ExprNode::Subquery { .. } | ExprNode::Window(_) => true,
+                ExprNode::Subquery { .. } => true,
                 ExprNode::Function(f)
                     if f.unqualified()
                         .is_none_or(|n| Builtin::from_name(n).is_none()) =>
@@ -749,6 +754,7 @@ impl Resolver<'_> {
             .collect();
         for (name, tag) in ["l", "r"].into_iter().zip(&u.out[n..]) {
             let sum = Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: "sum".to_owned(),
                 qualifier: Vec::new(),
                 arg_names: Vec::new(),

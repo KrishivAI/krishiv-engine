@@ -142,6 +142,15 @@ impl Session {
         crate::access::physical(self, at, Privilege::Modify, StatementClass::Write)
     }
 
+    /// `dir` against the session's working directory when it is relative.
+    pub(crate) fn absolute_dir(&self, dir: std::path::PathBuf) -> std::path::PathBuf {
+        if dir.is_relative() {
+            std::path::PathBuf::from(&self.state.cwd).join(dir)
+        } else {
+            dir
+        }
+    }
+
     /// The path a write of `text` goes to as the caller wrote it (qualified, `.` and `..` folded in the
     /// text, no link resolved): what [`Self::locate_write_path`] resolves, and the text its denial names.
     pub(crate) fn locate_write_text(
@@ -277,8 +286,13 @@ impl Session {
     ///
     /// # Errors
     /// `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501) when the principal lacks `Manage`; the
-    /// denial is audited and counted like every other.
+    /// denial is audited and counted like every other. `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for
+    /// any key in a read-only session ([`Self::is_read_only`]).
     pub async fn authorize_set_key(&self, key: &str) -> Result<(), KrishivError> {
+        // ON-E1: a read-only session changes no setting, whatever the key.
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         if krishiv_common::config::lookup(key)
             .or_else(|| {
                 krishiv_common::config::lookup(krishiv_common::config::resolve_alternative(key))
@@ -379,11 +393,14 @@ impl Session {
             options,
             table_options,
             partition_by,
+            skip_duplicate_check,
             replace_under,
             overwrite_dynamic,
         } = target;
         let mode = SaveMode::parse(&mode)?;
-        unique_columns(physical.schema(), env.analysis.conf.case_sensitive)?;
+        if !skip_duplicate_check {
+            unique_columns(physical.schema(), env.analysis.conf.case_sensitive)?;
+        }
         let format = self.writable_format(&format)?;
         let user = format.options().without_session_confs(&options);
         let (parsed, _) = format.options().parse(&user, &env.config)?;
@@ -427,6 +444,47 @@ impl Session {
                 Some(krishiv_exec::physical::BucketWrite { column, sort_by })
             }
         };
+        // The format's own refusal of the columns it stores (an array in a CSV file, a bad codec),
+        // before `DirectoryWrite::begin` deletes what an overwrite replaces.
+        {
+            let layout: Vec<usize> = partitions
+                .iter()
+                .map(|(i, _)| *i)
+                .chain(bucket_write.as_ref().map(|b| b.column))
+                .collect();
+            let keep: Vec<usize> = (0..schema.fields().len())
+                .filter(|i| !layout.contains(i))
+                .collect();
+            // The executor checks the tagged schema (`instantiate`'s `column_types` step): a Variant
+            // or calendar interval is a column type the tag carries, and its refusal must come
+            // before `begin` deletes what an overwrite replaces.
+            let mut fields: Vec<Arc<arrow_schema::Field>> = schema.fields().to_vec();
+            for (column, spark_type) in &column_types {
+                if let Some(f) = fields.get_mut(*column) {
+                    *f = Arc::new(spark_type.to_arrow_field_with_storage(
+                        f.name(),
+                        f.data_type().clone(),
+                        f.is_nullable(),
+                    )?);
+                }
+            }
+            let tagged = Arc::new(arrow_schema::Schema::new_with_metadata(
+                fields,
+                schema.metadata().clone(),
+            ));
+            let stored = if keep.len() == tagged.fields().len() {
+                tagged
+            } else {
+                Arc::new(
+                    tagged
+                        .project(&keep)
+                        .map_err(|e| internal(format!("cannot drop the layout columns: {e}")))?,
+                )
+            };
+            format
+                .check_write(&stored, &parsed)
+                .map_err(|e| e.into_error(text))?;
+        }
         let dynamic = replace_under.is_some()
             || !partitions.is_empty()
                 && match overwrite_dynamic {
@@ -444,7 +502,7 @@ impl Session {
         // A link swapped into the checked path since fails the write
         // before anything is replaced, and again before the commit deletes
         // what an overwrite replaces.
-        crate::access::still_physical(self, &checked)?;
+        crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
         // Checked only (`dry`): nothing is admitted or replaced.
         if dry {
             return Ok(Vec::new());
@@ -557,7 +615,12 @@ impl Session {
             // The query's stream has ended and its `system.queries` row says `finished`: a failure
             // of the steps that follow is the write's outcome, so the row is corrected.
             let after_run = async {
-                if let Err(denied) = crate::access::still_physical(self, &checked) {
+                if let Err(denied) = crate::access::still_physical(
+                    self,
+                    &checked,
+                    Privilege::Modify,
+                    StatementClass::Write,
+                ) {
                     // The files the query wrote are under the anchor: remove
                     // them (best effort) before refusing.
                     for f in &files {
@@ -618,7 +681,15 @@ impl Session {
         let denied = written
             .as_ref()
             .is_err_and(|e| e.error_class().name() != "KRISHIV_INSUFFICIENT_PERMISSIONS")
-            .then(|| crate::access::still_physical(self, &checked).err())
+            .then(|| {
+                crate::access::still_physical(
+                    self,
+                    &checked,
+                    Privilege::Modify,
+                    StatementClass::Write,
+                )
+                .err()
+            })
             .flatten()
             .filter(|d| d.error_class().name() == "KRISHIV_INSUFFICIENT_PERMISSIONS");
         hold_guard.settle(denied.as_ref().or(written.as_ref().err()));
@@ -658,7 +729,12 @@ impl Session {
                 Err(krishiv_io::AnchorError::Swapped(_)) => {
                     // A link or file where a directory was checked: the
                     // audited denial if the path now resolves elsewhere.
-                    crate::access::still_physical(self, checked)?;
+                    crate::access::still_physical(
+                        self,
+                        checked,
+                        Privilege::Modify,
+                        StatementClass::Write,
+                    )?;
                     return Err(anchor_failed(
                         at,
                         "a component of the path is not a directory",
@@ -722,13 +798,17 @@ impl Session {
     /// refuses); `KRISHIV_RESERVED_TEMP_VIEW_NAME` when `name` starts with
     /// the reserved snapshot prefix `` `__krishiv_snapshot_` `` or the cache
     /// prefix `` `__krishiv_cache_` `` (in any letter case), which queries
-    /// cannot spell either.
+    /// cannot spell either. `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session (ON-E1),
+    /// as a temporary view is refused there.
     pub fn register_batches(
         &self,
         name: &str,
         schema: SchemaRef,
         batches: Vec<RecordBatch>,
     ) -> Result<(), KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         if is_reserved_view_name(name) {
             return Err(reserved_temp_view_name(name));
         }

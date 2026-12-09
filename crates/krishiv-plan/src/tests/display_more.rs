@@ -205,6 +205,7 @@ fn every_expression_form_prints() {
         ),
         (
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "sum".to_owned(),
                 qualifier: Vec::new(),
@@ -274,6 +275,7 @@ fn shared_subqueries_print_once() {
         LogicalPlan::table(["u"]),
     ));
     let both = Expr::new(ExprNode::Function(FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: Builtin::And.name().to_owned(),
         qualifier: Vec::new(),

@@ -43,6 +43,28 @@ def register(self, name: str, f: Callable[..., Any], returnType: DataType | str 
 Register a Python function (including lambda function) or a user-defined function
 as a SQL function; the user-defined function under `name`.
 
+### `registerJavaFunction`
+
+```python
+def registerJavaFunction(self, name: str, javaClassName: str, returnType: DataType | str | None=None) -> None
+```
+
+Register a Java user-defined function as a SQL function.
+
+Krishiv runs no JVM, so no Java class can be loaded: as Spark does for a class missing from its
+classpath, this fails with `_LEGACY_ERROR_TEMP_1329` (after checking `returnType`, as Spark does).
+
+### `registerJavaUDAF`
+
+```python
+def registerJavaUDAF(self, name: str, javaClassName: str) -> None
+```
+
+Register a Java user-defined aggregate function as a SQL function.
+
+Krishiv runs no JVM: this fails with `_LEGACY_ERROR_TEMP_1329`, Spark's error for a class missing from
+its classpath.
+
 ## `UserDefinedFunction`
 
 ```python

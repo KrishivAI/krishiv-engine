@@ -79,7 +79,7 @@ mod regr;
 pub(in crate::analyzer) use pretty::outer_names;
 mod semantic;
 mod shortcircuit;
-mod star;
+pub(in crate::analyzer) mod star;
 mod time;
 
 use calls::*;
@@ -119,6 +119,11 @@ pub(super) struct Cx<'s> {
     /// attributes); when nothing further holds it either, the duplicates
     /// stay ambiguous rather than unresolved.
     pub(super) lenient: bool,
+    /// A filter's or sort's first try, before the retry that searches the
+    /// columns a projection below dropped ([`Self::extra`]): a `df["x"]`
+    /// found nowhere is `CANNOT_RESOLVE_DATAFRAME_COLUMN`, which retries,
+    /// even on Spark 3.5 (where the last try's answer is `MISSING_ATTRIBUTES`).
+    pub(super) widens: bool,
     /// Whether names may resolve in enclosing queries.
     pub(super) outer: bool,
     /// Where window expressions may appear.
@@ -126,6 +131,23 @@ pub(super) struct Cx<'s> {
     pub(super) env: &'s Arc<Env>,
     /// The operator, as Spark names it in errors.
     pub(super) op: &'static str,
+    /// What a star inside an expression of this clause does.
+    pub(super) stars: StarUse,
+}
+
+/// What a star inside an expression does, by clause (Spark's `ResolveReferences`, 4.2.0): only a select
+/// list, a `WHERE` and the expressions it rewrites itself run `expandStarExpression`; elsewhere the star
+/// stays, and `CheckAnalysis` names the operator.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StarUse {
+    /// Expanded (`WHERE`, and every clause not listed below).
+    Expand,
+    /// Expanded in a select-list item, whose alias (`unresolvedalias`, `alias`) is the top node.
+    SelectItem,
+    /// Not expanded (`ORDER BY`, `GROUP BY` keys, `JOIN ... ON`, `HAVING`, `QUALIFY`): a star is
+    /// `INVALID_USAGE_OF_STAR_OR_REGEX` naming this operator, at the star. Only `count(*)` counts rows:
+    /// Spark's parser makes it `count(1)`.
+    Operator(&'static str),
 }
 
 /// Where an operator's expressions may hold window expressions, and the
@@ -134,6 +156,9 @@ pub(super) struct Cx<'s> {
 pub(super) enum WindowUse {
     /// A select list (`Project`, `Aggregate`): windows are extracted.
     Allowed,
+    /// A `GROUP BY` key: as `Allowed`, and an aggregate over a window binds so
+    /// `check_grouping` reports `GROUP_BY_AGGREGATE`.
+    GroupKey,
     /// `WHERE`: `WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE`.
     Where,
     /// `HAVING`: `WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE`.
@@ -418,6 +443,19 @@ impl Resolver<'_> {
     ) -> Result<Bound, AnalysisError> {
         if self.secret_scope {
             self.secret.insert(addr(&**e));
+        }
+        if self.expr_depth == 0
+            && !matches!(cx.stars, StarUse::Operator(_))
+            && let Some(pretty) = star::misused_star(e, cx.stars == StarUse::SelectItem)
+        {
+            // Spark raises it without a query context.
+            return Err(AnalysisError::new(
+                InvalidUsageOfStarOrRegex {
+                    elem: "'*'".to_owned(),
+                    pretty_name: format!("expression `{pretty}`"),
+                },
+                Origin::UNKNOWN,
+            ));
         }
         self.expr_depth += 1;
         let outer_cond = self.in_cond;
@@ -910,6 +948,7 @@ fn call_checks(
     kids: &[Bound],
     n: usize,
     observing: bool,
+    windows: WindowUse,
 ) -> Result<(), AnalysisError> {
     if entry.kind == FunctionKind::Window {
         let shown = with_children(e, kids.iter().map(Bound::shown).collect());
@@ -925,7 +964,7 @@ fn call_checks(
         if !observing && let Some(inner) = kids.iter().find_map(|k| k.agg) {
             return Err(AnalysisError::new(NestedAggregateFunction {}, inner));
         }
-        if kids[..n].iter().any(|k| k.win.is_some()) {
+        if windows != WindowUse::GroupKey && kids[..n].iter().any(|k| k.win.is_some()) {
             return Err(super::windows::window_in_aggregate(e.origin));
         }
     }
@@ -989,6 +1028,7 @@ mod tests {
         let one = || Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1))));
         Bound {
             expr: Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "+".to_owned(),
                 qualifier: Vec::new(),
@@ -1074,6 +1114,7 @@ mod tests {
         // Unresolved, the call may still be a session UDF: it keeps its
         // written name, as Spark's `UnresolvedFunction` does.
         let unresolved = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "random".to_owned(),
             qualifier: Vec::new(),
@@ -1213,6 +1254,7 @@ mod tests {
     #[test]
     fn qualified_operators_print_as_written() {
         let qualified = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "+".to_owned(),
             qualifier: vec!["session".to_owned()],
@@ -1226,6 +1268,7 @@ mod tests {
         }));
         assert_eq!(pretty(&qualified, None), "session.+(1, 2)");
         let bare = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "+".to_owned(),
             qualifier: Vec::new(),

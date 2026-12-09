@@ -20,6 +20,9 @@ impl Parser<'_> {
     /// `CASE` branch (`NOT IS NULL`, `WHEN y < not THEN`),
     /// and before `->` it is a lambda parameter.
     pub(super) fn not_is_column(&self) -> bool {
+        if self.sym_at(1, Sym::Star) && self.not_star_is_operator() {
+            return false;
+        }
         let operand_sign = self.sym_at(1, Sym::Plus) || self.sym_at(1, Sym::Minus);
         !operand_sign
             && (self.reserved_as_column()
@@ -30,6 +33,33 @@ impl Parser<'_> {
                 || (!self.opts.enforce_reserved_keywords
                     && self.any_kw_at(1, BRANCH_END)
                     && !self.not_takes_operand(1)))
+    }
+
+    /// Whether `NOT *` here is the operator over a star, as ANTLR predicts
+    /// it (Spark 4.2.0 runs, #1196): the token after `*` ends or continues
+    /// the expression (`WHERE NOT *`, `NOT * = 1` is `NOT (* = 1)`,
+    /// `NOT * - a`, `NOT * IN (1)`, `NOT *.a`, `NOT * EXCEPT (a)`), or a
+    /// bare alias or alias list ends the select item there (`SELECT NOT * x
+    /// FROM t`, `SELECT NOT * (a)`). Before an operand the `*` multiplies the
+    /// column `not` (`NOT * 2`, `NOT * 'x'`, `NOT * ~a`, `WHERE NOT * a`,
+    /// `SELECT NOT * a + 1`).
+    fn not_star_is_operator(&self) -> bool {
+        let in_item = self
+            .item_start
+            .is_some_and(|start| self.depth_since(start) == 0);
+        if self.single_string_at(2)
+            || matches!(self.kind(2), Some(TokenKind::Number(_)))
+            || self.sym_at(2, Sym::Tilde)
+        {
+            return false;
+        }
+        if self.sym_at(2, Sym::LParen) {
+            return in_item;
+        }
+        (in_item && self.item_ends_after(2))
+            || self.expr_may_end_at(2)
+            || self.expr_continues_at(2)
+            || self.kw_at(2, "EXCEPT")
     }
 
     /// Whether the `NOT` before the word at offset `w` (one of
@@ -104,12 +134,17 @@ impl Parser<'_> {
     /// DELETE`) or nothing leaves it none, and ANTLR reads the column (Spark
     /// 4.2.0 `('case + 1)`).
     pub(super) fn part_closes_next_after(&self, n: usize, part: CasePart) -> bool {
+        self.closes_part_at(self.pos + n, part)
+    }
+
+    /// [`Self::part_closes_next_after`] for the token at position `at`.
+    fn closes_part_at(&self, at: usize, part: CasePart) -> bool {
         let want = part
             .closers()
             .iter()
             .fold(0u8, |bits, word| bits | closer_bit(word));
         self.closer_ahead
-            .get(self.pos + n)
+            .get(at)
             .is_some_and(|ahead| (ahead >> 4) & want != 0)
     }
 
@@ -217,7 +252,7 @@ impl Parser<'_> {
 
     /// Whether the token at offset `n` continues an expression before it: a
     /// field or element access, call arguments, a string (a typed literal),
-    /// `::`, `COLLATE`, `DIV` or a predicate (`IS NULL`, `IN`, `BETWEEN`,
+    /// `::`, `COLLATE` (not under the Spark 3.5 grammar), `DIV` or a predicate (`IS NULL`, `IN`, `BETWEEN`,
     /// `LIKE`, ..., also after `NOT`).
     pub(super) fn expr_continues_at(&self, n: usize) -> bool {
         const PREDICATES: &[&str] = &["IN", "BETWEEN", "LIKE", "ILIKE", "RLIKE", "REGEXP"];
@@ -229,7 +264,8 @@ impl Parser<'_> {
             || self.single_string_at(n)
             || self.sym_at(n, Sym::DoubleColon)
             || self.any_kw_at(n, PREDICATES)
-            || self.any_kw_at(n, &["COLLATE", "DIV"])
+            || self.kw_at(n, "DIV")
+            || self.collate_clause_at(n)
             || (self.kw_at(n, "IS") && self.any_kw_at(n + 1, IS_TAIL))
             || (self.kw_at(n, "NOT") && self.any_kw_at(n + 1, PREDICATES))
     }
@@ -275,12 +311,23 @@ impl Parser<'_> {
         ends(n) || (alias && ends(n + 1))
     }
 
-    /// Whether `CASE` here is a column, as Spark reads `SELECT CASE` and
-    /// `SELECT CASE END` (a column `CASE` aliased `END`) unless keywords are
-    /// enforced: no `WHEN` or operand can follow it.
+    /// Whether `CASE` here is a column, as Spark reads `SELECT CASE`,
+    /// `SELECT CASE END` (a column `CASE` aliased `END`) and `SELECT case x
+    /// FROM t` or `SELECT case AS x FROM t` (Spark 3.5.10 and 4.3.0: one
+    /// column `x`) unless keywords are enforced: no `WHEN` or operand can
+    /// follow it, only an alias and the item's end.
     pub(super) fn case_is_column(&self) -> bool {
+        let ends = |n: usize| {
+            self.item_end_at(n)
+                || self.kw_at(n, "FROM")
+                || (self.kind(n) == Some(TokenKind::Word) && self.class(n) & CLAUSE_WORD != 0)
+        };
+        let alias_at = |n: usize| {
+            matches!(self.kind(n), Some(TokenKind::Word | TokenKind::QuotedIdent))
+                && !self.any_kw_at(n, &["WHEN", "AS"])
+        };
         let alias_then_end =
-            self.kind(1) == Some(TokenKind::Word) && !self.kw_at(1, "WHEN") && self.item_end_at(2);
+            (alias_at(1) && ends(2)) || (self.kw_at(1, "AS") && alias_at(2) && ends(3));
         !self.opts.enforce_reserved_keywords && (self.reserved_as_column() || alias_then_end)
     }
 
@@ -324,9 +371,6 @@ impl Parser<'_> {
             .case_part
             .filter(|(start, _)| self.depth_since(*start) == 0)
             .map(|(_, part)| part);
-        if part.is_some_and(|part| self.memo_leaves_part_open(part)) {
-            return Ok(None);
-        }
         let at = self.checkpoint();
         let kind = match self.case_expr() {
             Ok(kind) => kind,
@@ -356,7 +400,15 @@ impl Parser<'_> {
             .case_part
             .filter(|(start, _)| self.depth_since(*start) == 0)
             .map(|(_, part)| part);
-        if part.is_some_and(|part| self.memo_leaves_part_open(part)) {
+        // A reading already parsed here that leaves no word to close the
+        // enclosing part is the column (as below) without copying its tree:
+        // each `case` of a chain `case + 1 > 0 OR ... OR CASE WHEN ...`
+        // meets every later one, and copying each was cubic in the chain.
+        if let (Some(part), Some(&CaseMemo::Parsed(_, end, height))) =
+            (part, self.case_memo.get(&self.pos))
+            && self.depth + height <= MAX_DEPTH
+            && !self.closes_part_at(end, part)
+        {
             return Ok(None);
         }
         let at = self.checkpoint();
@@ -393,22 +445,6 @@ impl Parser<'_> {
                 self.restore_keeping_far(at);
                 Ok(None)
             }
-        }
-    }
-
-    /// Whether the `CASE` here was read before, fits under the depth cap
-    /// here, and ends where no word closing `part` comes first: reading it
-    /// again would give a tree the caller drops for the column, so the memo's
-    /// tree is not copied (a chain `case + 1 > 0 OR ... OR CASE WHEN ...`
-    /// meets every later term's memo once per earlier term, and each copy
-    /// is as long as the rest of the chain).
-    fn memo_leaves_part_open(&self, part: CasePart) -> bool {
-        match self.case_memo.get(&self.pos) {
-            Some(&CaseMemo::Parsed(_, end, height)) => {
-                self.depth + height <= MAX_DEPTH
-                    && !self.part_closes_next_after(end.saturating_sub(self.pos), part)
-            }
-            _ => false,
         }
     }
 
@@ -500,6 +536,7 @@ impl Parser<'_> {
         match self.case_memo.get(&key) {
             Some(CaseMemo::Parsed(kind, end, height)) => {
                 let (kind, end, height) = (kind.clone(), *end, *height);
+                super::work::add(end.saturating_sub(key));
                 self.grow(height)?;
                 self.pos = end;
                 return Ok(kind);

@@ -137,9 +137,6 @@ struct Tally {
     passed: usize,
     failures: String,
     not_run: BTreeMap<String, usize>,
-    /// Cells compared after dropping the registry's missing `ansiConfig`
-    /// parameter from Spark's `CAST_INVALID_INPUT`.
-    normalized_cast_invalid_input: usize,
     /// Cells compared after filling Spark's default `roundOff` into the
     /// `months_between` call shown in its `sqlExpr`.
     normalized_months_between: usize,
@@ -214,11 +211,14 @@ fn check(tally: &mut Tally, s: &Session, case: &Value, mode: &str) {
             // The matrix is a Spark 4.2.0 run, so the session runs the 4.2 profile (the suggestion
             // sub-class and its `ansiConfig` are 4.2's; 4.3 dropped them).
             let mut params = params.clone();
-            // The registry's `CAST_INVALID_INPUT` has no `ansiConfig`.
-            if class == "CAST_INVALID_INPUT" {
+            // The matrix is a Spark 4.2.0 run; 4.3 (the session's default) dropped the suggestion
+            // sub-class and its `ansiConfig`.
+            let class = &if class == "DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION" {
                 params.remove("ansiConfig");
-                tally.normalized_cast_invalid_input += 1;
-            }
+                "DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION".to_owned()
+            } else {
+                class.clone()
+            };
             // Spark shows `months_between`'s default `roundOff` in the call.
             if let Some(shown) = params.get_mut("sqlExpr")
                 && let Some(plain) = ours.get("sqlExpr")
@@ -286,8 +286,8 @@ fn matrix_cells_match_spark() {
     }
     let _ = writeln!(
         report,
-        "normalized: {} CAST_INVALID_INPUT, {} months_between",
-        tally.normalized_cast_invalid_input, tally.normalized_months_between
+        "normalized: {} months_between",
+        tally.normalized_months_between
     );
     println!("{report}");
     let shown: Vec<&str> = tally.failures.lines().take(25).collect();
@@ -297,7 +297,6 @@ fn matrix_cells_match_spark() {
     // `unsupported` (or any new skip) changes these counts and fails here
     // instead of passing silently.
     assert_eq!(tally.not_run, expected_not_run(), "{report}");
-    assert_eq!(tally.normalized_cast_invalid_input, 109, "{report}");
     assert_eq!(tally.normalized_months_between, 60, "{report}");
 }
 
@@ -539,8 +538,7 @@ fn next_day_goldens() {
     let e = failure(&s, "next_day(\"2015-07-23\", \"xx\")");
     assert_eq!(e.error_class(), ErrorClass::IllegalDayOfWeek);
     assert_eq!(params(&e), map(&[("string", "xx")]));
-    // ... and `CAST_INVALID_INPUT` for a date that is not one (the registry's
-    // `CAST_INVALID_INPUT` carries no `ansiConfig`: a cast concern).
+    // ... and `CAST_INVALID_INPUT` for a date that is not one.
     let e = failure(&s, "next_day(\"xx\", \"Mon\")");
     assert_eq!(e.error_class(), ErrorClass::CastInvalidInput);
     assert_eq!(
@@ -548,7 +546,8 @@ fn next_day_goldens() {
         map(&[
             ("expression", "'xx'"),
             ("sourceType", "\"STRING\""),
-            ("targetType", "\"DATE\"")
+            ("targetType", "\"DATE\""),
+            ("ansiConfig", "\"spark.sql.ansi.enabled\"")
         ])
     );
     // With ANSI off the unknown name is NULL.

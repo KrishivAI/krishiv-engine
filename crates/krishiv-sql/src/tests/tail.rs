@@ -78,11 +78,236 @@ fn collate_expressions() {
         panic!()
     };
     assert!(data_type.collation.is_some());
-    assert_eq!(class("SELECT a COLLATE"), "PARSE_SYNTAX_ERROR");
+    // `SELECT a COLLATE` names `a` `COLLATE` (Spark 4.2.0 run; see the test below).
+    let _ = ok("SELECT a COLLATE");
     assert_eq!(class("SELECT a COLLATE 1"), "PARSE_SYNTAX_ERROR");
     // An unknown collation name is a Spark error at lowering.
     let e = lower(&ok("SELECT a COLLATE x FROM t"), krishiv_plan::SourceId(0)).unwrap_err();
     assert_eq!(e.error.error_class().name(), "COLLATION_INVALID_NAME");
+}
+
+/// Spark 3.5 has no `collateClause`: `COLLATE` is an identifier (S2C-2; outputs of a Spark 3.5.7
+/// run in `research/qa/2026-11-26-acceptance-0.3.1-issues.md`).
+#[test]
+fn collate_is_an_identifier_in_the_spark_3_5_grammar() {
+    let v35 = ParserOptions {
+        spark_3_5_grammar: true,
+        ..ParserOptions::default()
+    };
+    // `SELECT 'a' COLLATE` returns `a` in a column named `COLLATE`.
+    let q = parse_query("SELECT 'a' COLLATE", &v35).unwrap();
+    let SetExprKind::Select(s) = &q.body.kind else {
+        panic!()
+    };
+    assert!(matches!(s.projection[0].expr.kind, ExprKind::Literal(_)));
+    let Some(crate::ast::Alias::Name(alias)) = &s.projection[0].alias else {
+        panic!("{:?}", s.projection[0]);
+    };
+    assert_eq!(alias.value, "COLLATE");
+    // A collation name after it is extra input.
+    let e = err("SELECT 'a' COLLATE UTF8_LCASE", &v35);
+    assert_eq!(e.error.error_class().name(), "PARSE_SYNTAX_ERROR");
+    assert!(e.error.to_string().contains("'UTF8_LCASE'"), "{}", e.error);
+    // In a cast type the cast is missing its `)` at `COLLATE`.
+    let e = err("SELECT CAST('a' AS STRING COLLATE UTF8_LCASE)", &v35);
+    assert_eq!(e.error.error_class().name(), "PARSE_SYNTAX_ERROR");
+    assert!(e.error.to_string().contains("'COLLATE'"), "{}", e.error);
+    // None of the collation words is reserved: each names a column.
+    for sql in [
+        "SELECT 1 collation",
+        "SELECT 2 collations",
+        "SELECT 3 collate",
+    ] {
+        assert!(parse_query(sql, &v35).is_ok(), "{sql}");
+    }
+    // `case collate` is the column `case` named `collate` (Spark 3.5.10: one column `collate`):
+    // `COLLATE` after `CASE` keeps marking `CASE` as a column under this grammar too.
+    let q = parse_query("SELECT case collate FROM VALUES (1) AS t(case)", &v35).unwrap();
+    let SetExprKind::Select(s) = &q.body.kind else {
+        panic!()
+    };
+    let Some(crate::ast::Alias::Name(alias)) = &s.projection[0].alias else {
+        panic!("{:?}", s.projection[0]);
+    };
+    assert_eq!(alias.value, "collate");
+    // Nor does `COLLATE` continue an expression after `NOT <word>`: `THEN not END collate` closes
+    // the `CASE` with the column `not` and names the item `collate`, and `not AND collate` is
+    // `NOT AND` named `collate` (Spark 3.5.7: one column `collate` each).
+    for (sql, is_case) in [
+        (
+            "SELECT CASE WHEN true THEN not END collate FROM (SELECT 1 AS not)",
+            true,
+        ),
+        (
+            "SELECT CASE WHEN true THEN not ELSE not END collate FROM (SELECT 2 AS not)",
+            true,
+        ),
+        (
+            "SELECT not AND collate FROM (SELECT true AS not, true AS AND)",
+            false,
+        ),
+    ] {
+        let q = parse_query(sql, &v35).unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let SetExprKind::Select(s) = &q.body.kind else {
+            panic!()
+        };
+        let Some(crate::ast::Alias::Name(alias)) = &s.projection[0].alias else {
+            panic!("{sql}: {:?}", s.projection[0]);
+        };
+        assert_eq!(alias.value, "collate", "{sql}");
+        assert_eq!(
+            matches!(s.projection[0].expr.kind, ExprKind::Case { .. }),
+            is_case,
+            "{sql}"
+        );
+    }
+    // Nor is there `DEFAULT COLLATION` on a view, table or namespace: Spark 3.5.10 fails at
+    // `DEFAULT`.
+    for sql in [
+        "CREATE TEMPORARY VIEW v1 DEFAULT COLLATION UTF8_LCASE AS SELECT 1",
+        "CREATE VIEW v2 DEFAULT COLLATION UTF8_LCASE AS SELECT 1",
+        "CREATE TABLE t1 (a INT) USING parquet DEFAULT COLLATION UTF8_LCASE",
+        "CREATE SCHEMA s1 DEFAULT COLLATION UTF8_LCASE",
+        "ALTER SCHEMA default DEFAULT COLLATION UTF8_LCASE",
+    ] {
+        let e = parse_statement(sql, &v35).unwrap_err();
+        assert_eq!(e.error.error_class().name(), "PARSE_SYNTAX_ERROR", "{sql}");
+        assert!(
+            e.error.to_string().contains("'DEFAULT'"),
+            "{sql}: {}",
+            e.error
+        );
+        // From 4.0 on the clause parses; a schema's collation is then UNSUPPORTED_FEATURE, as in
+        // Spark 4.3.0, and only for the two schema statements.
+        let got = parse_statement(sql, &defaults());
+        if sql.starts_with("ALTER SCHEMA") {
+            let e = got.unwrap_err();
+            assert_eq!(
+                e.error.error_class().name(),
+                "UNSUPPORTED_FEATURE.SCHEMA_LEVEL_COLLATIONS",
+                "{sql}"
+            );
+        } else {
+            // CREATE SCHEMA keeps the clause in the tree; the session refuses it.
+            assert!(got.is_ok(), "{sql}");
+        }
+    }
+    // From Spark 4.0 on both are the clause.
+    assert!(parse_query("SELECT 'a' COLLATE UTF8_LCASE", &defaults()).is_ok());
+    assert!(parse_query("SELECT CAST('a' AS STRING COLLATE UTF8_LCASE)", &defaults()).is_ok());
+}
+
+/// Spark 4.x takes `COLLATE` as a clause only when that reading can finish the statement, and
+/// reads `collate`, `collation` and `collations` as a bare alias otherwise (Spark 4.2.0 run, the
+/// same with `spark.sql.ansi.enabled` on and off).
+#[test]
+fn collation_words_are_bare_aliases_where_the_clause_cannot_finish() {
+    // (query, alias of the first item, whether its expression is a `COLLATE`)
+    for (sql, alias, collate) in [
+        ("SELECT 1 collate", Some("collate"), false),
+        (
+            "SELECT 1 collate FROM VALUES (1) AS t(a)",
+            Some("collate"),
+            false,
+        ),
+        (
+            "SELECT a collate FROM VALUES (1) AS t(a)",
+            Some("collate"),
+            false,
+        ),
+        (
+            "SELECT case collate FROM VALUES (1) AS t(case)",
+            Some("collate"),
+            false,
+        ),
+        (
+            "SELECT 1 collation FROM VALUES (1) AS t(a)",
+            Some("collation"),
+            false,
+        ),
+        (
+            "SELECT case collation FROM VALUES (1) AS t(case)",
+            Some("collation"),
+            false,
+        ),
+        (
+            "SELECT 1 collations FROM VALUES (1) AS t(a)",
+            Some("collations"),
+            false,
+        ),
+        ("SELECT 1 collate, 2", Some("collate"), false),
+        ("SELECT 1 collate ORDER BY 1", Some("collate"), false),
+        ("SELECT 1 collate GROUP BY 1", Some("collate"), false),
+        ("SELECT 1 collate LIMIT 1", Some("collate"), false),
+        ("SELECT 'a' collate unicode collate", Some("collate"), true),
+        // The clause: a collation named `WHERE` aliased `true`, `FROM` aliased `t2`, `from`.
+        ("SELECT 1 collate WHERE true", Some("true"), true),
+        ("SELECT a collate FROM t2", Some("t2"), true),
+        ("SELECT 'a' collate from", None, true),
+        (
+            "SELECT 'a' collate utf8_lcase FROM VALUES (1) AS t(a)",
+            None,
+            true,
+        ),
+    ] {
+        let q = parse_query(sql, &defaults()).unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let SetExprKind::Select(s) = &q.body.kind else {
+            panic!("{sql}")
+        };
+        let got = match &s.projection[0].alias {
+            Some(crate::ast::Alias::Name(a)) => Some(a.value.as_str()),
+            None => None,
+            Some(other) => panic!("{sql}: {other:?}"),
+        };
+        assert_eq!(got, alias, "{sql}");
+        assert_eq!(
+            matches!(s.projection[0].expr.kind, ExprKind::Collate(..)),
+            collate,
+            "{sql}"
+        );
+    }
+    // A set operator after the alias.
+    let q = ok("SELECT 1 collate UNION SELECT 2");
+    let SetExprKind::SetOp { left, .. } = &q.body.kind else {
+        panic!("{:?}", q.body.kind)
+    };
+    let SetExprKind::Select(s) = &left.kind else {
+        panic!()
+    };
+    assert!(matches!(
+        &s.projection[0].alias,
+        Some(crate::ast::Alias::Name(a)) if a.value == "collate"
+    ));
+    // Relation aliases.
+    for sql in [
+        "SELECT * FROM VALUES (1) collate",
+        "SELECT * FROM (SELECT 1 AS a) collate WHERE true",
+        "SELECT * FROM (SELECT 1 AS a) collation WHERE true",
+    ] {
+        let q = parse_query(sql, &defaults()).unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let SetExprKind::Select(s) = &q.body.kind else {
+            panic!("{sql}")
+        };
+        let from = s.from.as_ref().unwrap();
+        let name = from.relations[0]
+            .primary
+            .alias
+            .as_ref()
+            .and_then(|a| a.name.as_ref())
+            .map(|n| n.value.as_str());
+        let expected = if sql.contains("collation") {
+            "collation"
+        } else {
+            "collate"
+        };
+        assert_eq!(name, Some(expected), "{sql}");
+    }
+    // With keywords enforced the words stay reserved.
+    let enforced = ParserOptions {
+        enforce_reserved_keywords: true,
+        ..ParserOptions::default()
+    };
+    assert!(parse_query("SELECT 1 collation FROM VALUES (1) AS t(a)", &enforced).is_err());
 }
 
 #[test]
@@ -1162,4 +1387,132 @@ fn nesting_bound_counts_brackets_cases_angles_and_arrows() {
         "a `<` after a plain word is a comparison"
     );
     assert_eq!(bound("x -> (x)"), 2);
+}
+
+/// A column named `case` takes an alias before `FROM`, with or without `AS` (Spark 3.5.10 and 4.3.0, ANSI on and
+/// off: one column `x`); `CASE` followed by an operand and `WHEN` stays the expression.
+#[test]
+fn a_case_column_takes_an_alias() {
+    for sql in [
+        "SELECT case x FROM VALUES (1) AS t(case)",
+        "SELECT case AS x FROM VALUES (1) AS t(case)",
+        "SELECT case `x` FROM VALUES (1) AS t(case)",
+        "SELECT case x, 2 FROM VALUES (1) AS t(case)",
+    ] {
+        let q = parse_query(sql, &defaults()).unwrap_or_else(|e| panic!("{sql}: {}", e.error));
+        let SetExprKind::Select(s) = &q.body.kind else {
+            panic!()
+        };
+        assert!(
+            matches!(s.projection[0].expr.kind, ExprKind::Column(_)),
+            "{sql}: {:?}",
+            s.projection[0]
+        );
+        let Some(crate::ast::Alias::Name(alias)) = &s.projection[0].alias else {
+            panic!("{sql}: {:?}", s.projection[0]);
+        };
+        assert_eq!(alias.value, "x", "{sql}");
+    }
+    let q = parse_query(
+        "SELECT case x WHEN 1 THEN 2 END FROM VALUES (1) AS t(x)",
+        &defaults(),
+    )
+    .unwrap();
+    let SetExprKind::Select(s) = &q.body.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(s.projection[0].expr.kind, ExprKind::Case { .. }),
+        "{:?}",
+        s.projection[0]
+    );
+}
+
+/// Spark 3.5 reports `extra input` after a bare type keyword and `missing ')'` at a `COLLATE` after
+/// `STRING`/`INT` (4.2 gives no hint after a bare type keyword; outputs of a Spark 3.5.10 run, S2C-3).
+#[test]
+fn spark_3_5_parse_error_hints_after_a_type_keyword() {
+    let v35 = ParserOptions {
+        spark_3_5_grammar: true,
+        ..ParserOptions::default()
+    };
+    let hint = |sql: &str, o: &ParserOptions| {
+        let e = parse_query(sql, o).unwrap_err();
+        let p = e.error.message_parameters();
+        format!("{}{}", p[0].1, p[1].1)
+    };
+    let d = ParserOptions::default();
+    for (sql, v35_msg, v42_msg) in [
+        (
+            "SELECT CAST('a' AS STRING foo)",
+            "'foo': extra input 'foo'",
+            "'foo'",
+        ),
+        (
+            "SELECT CAST('a' AS INT foo)",
+            "'foo': extra input 'foo'",
+            "'foo'",
+        ),
+        (
+            "SELECT CAST('a' AS INT COLLATE x)",
+            "'COLLATE': missing ')'",
+            "'COLLATE'",
+        ),
+        (
+            "SELECT CAST('a' AS STRING COLLATE x)",
+            "'COLLATE': missing ')'",
+            "",
+        ),
+        (
+            "SELECT CAST('a' AS VARCHAR(3) foo)",
+            "'foo': extra input 'foo'",
+            "'foo': extra input 'foo'",
+        ),
+        (
+            "SELECT CAST(1 AS TIMESTAMP foo)",
+            "'foo': extra input 'foo'",
+            "'foo'",
+        ),
+        (
+            "SELECT CAST(1 AS INTERVAL foo)",
+            "'foo': extra input 'foo'",
+            "'foo'",
+        ),
+    ] {
+        assert_eq!(hint(sql, &v35), v35_msg, "3.5: {sql}");
+        if !v42_msg.is_empty() {
+            assert_eq!(hint(sql, &d), v42_msg, "4.2: {sql}");
+        }
+    }
+    // Column types: Spark 3.5 hints after `INT` and after `STRING` alike; the follow sets differ only at `COLLATE`.
+    let stmt = |sql: &str, o: &ParserOptions| {
+        let e = parse_statement(sql, o).unwrap_err();
+        let p = e.error.message_parameters();
+        format!("{}{}", p[0].1, p[1].1)
+    };
+    let ef = "'foo': extra input 'foo'";
+    for (sql, v35_msg, v42_msg) in [
+        ("CREATE TABLE t (a INT foo) USING parquet", ef, "'foo'"),
+        ("CREATE TABLE t (a STRING foo) USING parquet", ef, "'foo'"),
+        (
+            "CREATE TABLE t (a INT foo, b INT) USING parquet",
+            "'foo'",
+            "'foo'",
+        ),
+        (
+            "CREATE TABLE t (a INT, b INT foo) USING parquet",
+            ef,
+            "'foo'",
+        ),
+        ("CREATE TABLE t (a DECIMAL(3,1) foo) USING parquet", ef, ef),
+        ("CREATE TABLE t (a ARRAY<INT> foo) USING parquet", ef, ef),
+        (
+            "CREATE TABLE t (a INT COLLATE x) USING parquet",
+            "'COLLATE'",
+            "'COLLATE'",
+        ),
+    ] {
+        assert_eq!(stmt(sql, &v35), v35_msg, "3.5: {sql}");
+        assert_eq!(stmt(sql, &d), v42_msg, "4.2: {sql}");
+    }
 }

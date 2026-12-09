@@ -1503,7 +1503,13 @@ impl Checker<'_> {
                     ));
                 }
                 Some(TemporalFault::Multiple(span)) => {
-                    return Err(error::multiple_time_travel_spec(*span));
+                    let mut e = error::multiple_time_travel_spec(*span);
+                    if !self.opts.spark_4_3 {
+                        e.error = e
+                            .error
+                            .in_release(krishiv_common::error::SparkRelease::V4_2);
+                    }
+                    return Err(e);
                 }
                 None => {}
             }

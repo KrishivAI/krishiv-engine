@@ -84,6 +84,12 @@ pub(super) fn no_qual() -> Arc<[String]> {
     Arc::from(Vec::new())
 }
 
+/// A bound `array_sort` written without its comparator.
+fn one_argument_array_sort(e: &Expr) -> bool {
+    matches!(&e.node, ExprNode::Resolved(ResolvedExpr::Function(f))
+        if f.id.name() == "array_sort" && f.args.len() == 1)
+}
+
 impl Resolver<'_> {
     /// A table, view or CTE by name: CTEs shadow tables, inner ones outer.
     pub(super) fn read(
@@ -134,7 +140,7 @@ impl Resolver<'_> {
         let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name) else {
             return Err(AnalysisError::new(
                 TableOrViewNotFound {
-                    relation_name: quoted(name),
+                    relation_name: quoted(crate::written_parts(name)),
                     search_path: self.b.search_path.clone(),
                 },
                 p.origin,
@@ -824,6 +830,7 @@ impl Resolver<'_> {
                 cx.extra = extra;
                 cx.grouping = extra.is_some();
                 cx.windows = WindowUse::Allowed;
+                cx.stars = super::exprs::StarUse::SelectItem;
                 self.bind(e, &cx)?
             };
             let written_identifier = matches!(&e.node, ExprNode::Column(c) if c.by_identifier);
@@ -910,9 +917,11 @@ impl Resolver<'_> {
             // lambdas read `namedlambdavariable()`, and a three-argument
             // `aggregate`/`reduce` shows the identity `finish` (see `hof`
             // and Spark's `toPrettySQL`).
-            // (`max_by(x, y, k)` is bound as a `transform` but keeps its own name.)
+            // (`max_by(x, y, k)` is bound as a `transform` but keeps its own name; a one-argument
+            // `array_sort` shows the comparator Spark writes into it, see `display`.)
             _ if !matches!(shown.node, ExprNode::Field { .. })
                 && !matches!(&shown.node, ExprNode::Function(c) if matches!(c.name.as_str(), "max_by" | "min_by"))
+                && !one_argument_array_sort(&b.expr)
                 && matches!(&b.expr.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if super::hof::Hof::of(f.id.name()).is_some()) =>
             {
                 pretty_with(
@@ -1097,8 +1106,14 @@ impl Resolver<'_> {
             return Ok(r);
         }
         if c.agg.as_ref().is_some_and(|i| !i.has_windows()) {
+            // Only a SQL `HAVING` keeps a star (`UnresolvedHaving`); a DataFrame filter expands it.
+            let clause = if p.origin.sql.is_some() {
+                "Having"
+            } else {
+                "Filter"
+            };
             let (bounds, agg, extended) =
-                self.over_agg(&c, std::slice::from_ref(predicate), env, "Filter")?;
+                self.over_agg(&c, std::slice::from_ref(predicate), env, clause)?;
             boolean_filter(&bounds[0], p.origin)?;
             let node = PlanNode::Filter {
                 input: Arc::clone(&agg.plan),
@@ -1182,6 +1197,8 @@ impl Resolver<'_> {
         cx.lenient = lenient;
         if op == "Filter" {
             cx.windows = WindowUse::Where;
+        } else if op == "Sort" {
+            cx.stars = super::exprs::StarUse::Operator("Sort");
         }
         // Without the enclosing queries when there is something below.
         let below = Self::below(c);
@@ -1191,11 +1208,13 @@ impl Resolver<'_> {
         let lookup = Self::below_of(c, true, false);
         let deep = Self::below_of(c, true, true);
         cx.outer = below.is_empty();
+        cx.widens = !lookup.is_empty();
+        // A DataFrame reference (`df["x"]`) a projection below dropped
+        // widens as a name does (Spark 3.5.7 and 4.0.5 Connect:
+        // `a.select(a["id"]).filter(a["x"] > 10)` is `[(1)]`).
         let unresolved = |e: &AnalysisError| {
-            e.error
-                .error_class()
-                .name()
-                .starts_with("UNRESOLVED_COLUMN")
+            let name = e.error.error_class().name();
+            name.starts_with("UNRESOLVED_COLUMN") || name == "CANNOT_RESOLVE_DATAFRAME_COLUMN"
         };
         // With leniency, duplicates in the output are looked up below it:
         // the first try (without the below) reports them as ambiguous

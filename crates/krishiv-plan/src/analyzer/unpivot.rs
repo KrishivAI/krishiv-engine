@@ -240,6 +240,7 @@ impl Resolver<'_> {
         let call = |function: &str, args: Vec<Arc<Expr>>| {
             Arc::new(
                 Expr::new(ExprNode::Function(FunctionCall {
+                    sql_operator: None,
                     name: function.to_owned(),
                     qualifier: Vec::new(),
                     args,

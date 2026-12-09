@@ -118,6 +118,25 @@ impl Resolver<'_> {
         Ok(self.make(p.origin, node, out, &[&c]))
     }
 
+    /// [`Self::aggregate_node`], then the distinct rewrite's map-key marker; kept out of line so the
+    /// resolver's recursive frame does not grow.
+    #[inline(never)]
+    pub(super) fn aggregate_keyed(
+        &mut self,
+        p: &LogicalPlan,
+        input: &Arc<LogicalPlan>,
+        grouping: &Grouping,
+        aggregates: &[Arc<Expr>],
+        unsorted_map_keys_from: Option<usize>,
+        env: &Arc<Env>,
+    ) -> Result<Rel, AnalysisError> {
+        let r = self.aggregate_node(p, input, grouping, aggregates, env)?;
+        match unsorted_map_keys_from {
+            Some(from) => self.with_unsorted_map_keys(p.origin, r, from),
+            None => Ok(r),
+        }
+    }
+
     /// An aggregate, with Spark's metric-view rule when its input reads a metric view.
     pub(super) fn aggregate_node(
         &mut self,

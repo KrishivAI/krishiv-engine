@@ -314,6 +314,7 @@ impl Resolver<'_> {
             ));
         }
         let call = FunctionCall {
+            sql_operator: None,
             name: which.name().to_owned(),
             qualifier: Vec::new(),
             arg_names: Vec::new(),
@@ -772,6 +773,7 @@ impl Resolver<'_> {
                 };
                 let call = Arc::new(
                     Expr::new(ExprNode::Function(FunctionCall {
+                        sql_operator: None,
                         name,
                         qualifier,
                         arg_names: Vec::new(),

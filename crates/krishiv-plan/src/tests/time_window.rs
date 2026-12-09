@@ -612,3 +612,64 @@ fn a_window_in_a_pivot_is_no_aggregate_and_window_time_takes_one_argument() {
     );
     assert_eq!(class(&run(wrong)), "WRONG_NUM_ARGS.WITHOUT_SUGGESTION");
 }
+
+/// A window call as a pivot's aggregate is `_LEGACY_ERROR_TEMP_1006` for both window kinds,
+/// and `window` takes two to four arguments (Spark 4.2.0 runs).
+#[test]
+fn a_window_call_is_no_pivot_aggregate_and_five_arguments_are_too_many() {
+    for name in ["window", "session_window"] {
+        let plan = LogicalPlan::new(PlanNode::Pivot {
+            input: std::sync::Arc::new(LogicalPlan::table(["t"])),
+            pivot_columns: vec![std::sync::Arc::new(c("a"))],
+            values: vec![crate::PivotValue {
+                exprs: vec![std::sync::Arc::new(s("x"))],
+                alias: None,
+            }],
+            aggregates: vec![std::sync::Arc::new(f(name, vec![c("ts"), s("5 minutes")]))],
+        });
+        assert_eq!(class(&run(plan)), "_LEGACY_ERROR_TEMP_1006", "{name}");
+    }
+    let five = window("ts", &["1 minute", "1 minute", "0 minutes", "x"]);
+    assert_eq!(
+        class(&run(grouped(five))),
+        "WRONG_NUM_ARGS.WITHOUT_SUGGESTION"
+    );
+}
+
+/// A grouped window inside an `EXISTS` or `IN` subquery is rewritten in the subquery's plan
+/// (Spark 4.2.0: both queries answer).
+#[test]
+fn a_window_inside_a_subquery_is_rewritten_there() {
+    use super::dsl::{exists, in_subquery};
+    let inner = || grouped(window("ts", &["5 minutes"]));
+    let r = run(LogicalPlan::table(["t"])
+        .filter(exists(inner()))
+        .project(vec![c("x")]));
+    assert_eq!(class(&r), "OK", "{:?}", r.as_ref().err().map(|e| &e.error));
+    let counted =
+        LogicalPlan::table(["t"]).aggregate(vec![window("ts", &["5 minutes"])], vec![count_star()]);
+    let r = run(LogicalPlan::table(["t"])
+        .filter(in_subquery(c("x"), counted))
+        .project(vec![c("x")]));
+    assert_eq!(class(&r), "OK", "{:?}", r.as_ref().err().map(|e| &e.error));
+}
+
+/// `GROUP BY 1, session_window(..)` and `GROUP BY all, session_window(..)` are refused, not guessed.
+/// This is Krishiv's own refusal (a `KRISHIV_*` class), not a Spark answer, and no Spark run pins it: the
+/// session-window rewrite does not resolve positional or `ALL` keys.
+#[test]
+fn a_session_window_next_to_a_positional_or_all_key_is_refused() {
+    for other in [int(1), c("all")] {
+        let plan = LogicalPlan::table(["t"]).aggregate(
+            vec![other, f("session_window", vec![c("ts"), s("5 minutes")])],
+            vec![c("a"), count_star()],
+        );
+        let r = run(plan);
+        assert_eq!(class(&r), "KRISHIV_UNSUPPORTED_FEATURE");
+        let message = r.err().map(|e| e.error.to_string()).unwrap_or_default();
+        assert!(
+            message.contains("positional or ALL grouping key"),
+            "{message}"
+        );
+    }
+}

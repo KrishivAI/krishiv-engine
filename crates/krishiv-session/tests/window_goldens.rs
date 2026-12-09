@@ -106,7 +106,7 @@ fn column(t: &str, values: &[Option<&str>]) -> (DataType, ArrayRef) {
 }
 
 fn session(g: &Value) -> Session {
-    // The goldens were recorded on Spark 4.2.0.
+    // The fixture is a 4.2.0 run.
     let s = Session::builder()
         .profile(krishiv_plan::analyzer::SparkProfile::V4_2)
         .build()

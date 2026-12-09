@@ -1076,6 +1076,7 @@ fn legacy_difference(origin: Origin) -> AnalysisError {
 fn registry_call(name: &str, args: Vec<Arc<Expr>>, origin: Origin) -> Arc<Expr> {
     Arc::new(
         Expr::new(ExprNode::Function(crate::FunctionCall {
+            sql_operator: None,
             name: name.to_owned(),
             qualifier: Vec::new(),
             args,
@@ -1102,6 +1103,7 @@ fn legacy_date_difference(end: &Arc<Expr>, start: &Arc<Expr>, origin: Origin) ->
     let f = |name: &str, args: Vec<Arc<Expr>>| {
         Arc::new(
             Expr::new(ExprNode::Function(crate::FunctionCall {
+                sql_operator: None,
                 name: name.to_owned(),
                 qualifier: Vec::new(),
                 args,
