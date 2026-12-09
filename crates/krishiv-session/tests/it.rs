@@ -757,6 +757,15 @@ mod write_under_file;
 #[path = "xml_functions.rs"]
 mod xml_functions;
 
+#[path = "distinct_map_order.rs"]
+mod distinct_map_order;
+#[path = "random_names_and_lengths.rs"]
+mod random_names_and_lengths;
+#[path = "schema_of_xml_time.rs"]
+mod schema_of_xml_time;
+#[path = "sort_ordinals_and_frames.rs"]
+mod sort_ordinals_and_frames;
+
 /// `autotests = false` means a new `tests/*.rs` file is silently never built: fail until it is listed
 /// above (or given its own `[[test]]` entry in `Cargo.toml`, as the feature-gated ones are).
 #[test]
