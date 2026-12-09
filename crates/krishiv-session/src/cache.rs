@@ -185,6 +185,11 @@ impl Drop for TakenReg<'_> {
 /// What [`RelationCache::forget_table`] and [`RelationCache::forget_view`] name: a table in
 /// any letter case, or a temporary view by its exact key, so that views `LOW` and `low`
 /// (`spark.sql.caseSensitive`) keep their caches apart (Spark 4.2.0 run).
+///
+/// A view is only ever named bare (a temporary view has a single-part name), so for it `short`
+/// is `full`. A cache records the last part of the name it read, so a read of the global view
+/// `global_temp.low` records `low` and forgetting the local view `low` also forgets it: an
+/// over-approximation that predates the case keying.
 #[derive(Debug, Clone)]
 struct Forgotten {
     full: String,
@@ -1244,20 +1249,26 @@ impl RelationCache {
     /// snapshots the plan now scans, by hidden name, so the query keeps them
     /// even if the cache is cleared before it is planned.
     pub(crate) fn substitute(&self, analyzed: &AnalyzedPlan) -> Option<Substituted> {
-        self.substitute_counting(analyzed, true, false, false)
+        self.substitute_counting(analyzed, true, false, false, None)
     }
 
     /// [`substitute`](Self::substitute) as `EXPLAIN` shows it: a registered relation that holds
     /// no data yet is replaced too, by an empty scan (Spark names the cache before its first
     /// action).
-    pub(crate) fn substitute_shown(&self, analyzed: &AnalyzedPlan) -> Option<Substituted> {
-        self.substitute_counting(analyzed, true, false, true)
+    ///
+    /// A cache without data reports the row estimate of its plan under `stats`.
+    pub(crate) fn substitute_shown(
+        &self,
+        analyzed: &AnalyzedPlan,
+        stats: &dyn krishiv_optimizer::Statistics,
+    ) -> Option<Substituted> {
+        self.substitute_counting(analyzed, true, false, true, Some(stats))
     }
 
     /// [`substitute_shown`](Self::substitute_shown) of the nodes below the root only, uncounted:
     /// the caches a cached plan reads.
     pub(crate) fn substitute_below(&self, analyzed: &AnalyzedPlan) -> Option<Substituted> {
-        self.substitute_counting(analyzed, false, true, true)
+        self.substitute_counting(analyzed, false, true, true, None)
     }
 
     /// Whether the plan contains a registered relation, with or without data (it reads, or
@@ -1273,6 +1284,7 @@ impl RelationCache {
         count: bool,
         below: bool,
         unfilled: bool,
+        unfilled_stats: Option<&dyn krishiv_optimizer::Statistics>,
     ) -> Option<Substituted> {
         // Nothing cached: skip hashing every node of the plan.
         {
@@ -1316,7 +1328,17 @@ impl RelationCache {
                     return Ok::<_, Infallible>(node);
                 };
                 let held = held.or_else(|| {
-                    let table = tier::UnfilledTable::over(&output)?;
+                    let rows = unfilled_stats.map(|stats| {
+                        // The estimate is at least 1 row: never claim a cache is empty.
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "a row estimate is a finite, positive count"
+                        )]
+                        let rows = krishiv_optimizer::estimated_rows(&node, stats).ceil() as u64;
+                        rows
+                    });
+                    let table = tier::UnfilledTable::over(&output, rows)?;
                     let n = self.hidden.fetch_add(1, Ordering::AcqRel);
                     Some((format!("{CACHE_PREFIX}{n}"), table))
                 });

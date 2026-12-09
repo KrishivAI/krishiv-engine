@@ -13,7 +13,7 @@ use krishiv_plan::{
 
 /// The keys `plan`'s rows are sorted by, most significant first, over its output attributes.
 ///
-/// A sort or a range starts an ordering. Filters, aliases and CTE references keep it, and a
+/// A sort or a range starts an ordering. Filters, aliases, offsets and CTE references keep it, and a
 /// projection keeps it up to the first key it cannot express (Spark 4.2.0). Every other operator
 /// has none.
 pub(crate) fn output_ordering(plan: &LogicalPlan) -> Vec<SortOrder> {
@@ -25,7 +25,9 @@ fn ordering<'a>(mut plan: &'a LogicalPlan, ctes: &mut Vec<&'a Cte>) -> Vec<SortO
     let mut projections = Vec::new();
     let mut keys = loop {
         match &plan.node {
-            PlanNode::Filter { input, .. } | PlanNode::SubqueryAlias { input, .. } => plan = input,
+            PlanNode::Filter { input, .. }
+            | PlanNode::SubqueryAlias { input, .. }
+            | PlanNode::Offset { input, .. } => plan = input,
             PlanNode::Project { input, exprs } => {
                 projections.push(exprs);
                 plan = input;

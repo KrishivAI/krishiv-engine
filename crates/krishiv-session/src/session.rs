@@ -959,7 +959,19 @@ impl Session {
     /// ```
     pub fn uncache_table(&self, name: &str) {
         let case_sensitive = self.query_env().analysis.conf.case_sensitive;
-        if self.state.catalog.exists(name, case_sensitive) {
+        // `global_temp.<view>` names a global temporary view.
+        let global = name
+            .split_once('.')
+            .filter(|(ns, _)| ns.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE))
+            .map(|(_, view)| view)
+            .filter(|view| {
+                let key = crate::catalog::global_key(view);
+                self.state.catalog.exists(&key, case_sensitive)
+            });
+        if let Some(view) = global {
+            // The cache records the view's bare name.
+            self.state.cache.forget_view(view, case_sensitive);
+        } else if self.state.catalog.exists(name, case_sensitive) {
             self.state.cache.forget_view(name, case_sensitive);
         } else {
             self.state.cache.forget_table(name);

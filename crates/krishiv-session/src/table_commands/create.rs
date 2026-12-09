@@ -784,7 +784,9 @@ impl Session {
             self.state
                 .catalog
                 .drop_table(&name.name, env.analysis.conf.case_sensitive);
-            self.state.cache.invalidate_table(&name.name);
+            self.state
+                .cache
+                .forget_view(&name.name, env.analysis.conf.case_sensitive);
         } else if name.session_view {
             // The view the statement named is gone since: as a missing one.
             if !if_exists {

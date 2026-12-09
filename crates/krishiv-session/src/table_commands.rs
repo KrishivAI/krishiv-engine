@@ -1012,7 +1012,7 @@ impl Session {
         let cs = self.query_env().analysis.conf.case_sensitive;
         if self.state.catalog.exists(&key, cs) {
             self.state.catalog.drop_table(&key, cs);
-            self.state.cache.invalidate_table(name);
+            self.state.cache.forget_view(name, cs);
             return Some(Ok(()));
         }
         Some(if if_exists {

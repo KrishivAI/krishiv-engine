@@ -1458,7 +1458,7 @@ fn formatted_explain_lists_a_cached_plans_ordering() {
         "CREATE TEMPORARY VIEW src AS SELECT c0 AS a, c0 + 1 AS b FROM \
          (SELECT * FROM t AS t(c0))",
     );
-    let cases: [(&str, &str); 14] = [
+    let cases: [(&str, &str); 16] = [
         (
             "SELECT a, b FROM src ORDER BY a DESC, b",
             "a DESC NULLS LAST, b ASC NULLS FIRST",
@@ -1495,6 +1495,9 @@ fn formatted_explain_lists_a_cached_plans_ordering() {
             "k DESC NULLS LAST",
         ),
         ("SELECT a FROM src ORDER BY a LIMIT 1", ""),
+        // `Offset` is an `OrderPreservingUnaryNode`; `LIMIT .. OFFSET` goes through `GlobalLimit`.
+        ("SELECT a FROM src ORDER BY a OFFSET 1", "a ASC NULLS FIRST"),
+        ("SELECT a FROM src ORDER BY a LIMIT 5 OFFSET 1", ""),
         (
             "SELECT a, count(*) FROM (SELECT a FROM src ORDER BY a) GROUP BY a",
             "",
@@ -1527,4 +1530,21 @@ fn formatted_explain_lists_a_cached_plans_ordering() {
         assert!(relation.ends_with("1 replicas)"), "{simple}");
         run(&format!("UNCACHE TABLE c{i}"));
     }
+}
+
+/// Spark's `InMemoryRelation.computeStats` reads the cached plan's statistics until the cache
+/// holds data: `EXPLAIN COST` shows the same relation estimate before and after the first action.
+#[test]
+fn an_unfilled_cache_reports_its_plans_row_estimate() {
+    let s = int_session(vec![1, 2, 3]);
+    run_sql(&s, "CACHE LAZY TABLE small AS SELECT * FROM t");
+    let cost = |s: &Session| {
+        let df = block_on(s.sql("SELECT * FROM small")).unwrap();
+        block_on(df.explain(krishiv_session::ExplainMode::Cost)).unwrap()
+    };
+    let before = cost(&s);
+    assert!(before.contains("rowCount=3"), "{before}");
+    run_sql(&s, "SELECT count(*) FROM small");
+    let after = cost(&s);
+    assert!(after.contains("rowCount=3"), "{after}");
 }

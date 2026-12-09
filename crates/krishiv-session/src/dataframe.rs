@@ -1133,7 +1133,14 @@ impl DataFrame {
         &self,
         a: &Arc<Analysis>,
     ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
-        let sub = self.session.state.cache.substitute_shown(&a.analyzed);
+        let stats = krishiv_exec::planner::ProviderStatistics(
+            Arc::clone(&a.env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
+        );
+        let sub = self
+            .session
+            .state
+            .cache
+            .substitute_shown(&a.analyzed, &stats);
         self.pin_substituted(a, &a.analyzed, sub)
     }
 

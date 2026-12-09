@@ -269,3 +269,43 @@ async fn a_persist_not_read_yet_outlives_the_drop_of_a_view_that_differs_in_case
     run(&s, "DROP VIEW LOW").await;
     assert!(s.catalog().is_cached("low").await.expect("isCached"));
 }
+
+#[tokio::test]
+async fn dropping_or_uncaching_a_global_view_keeps_the_cache_of_one_that_differs_in_case() {
+    let cached =
+        async |s: &Session, name: &str| s.catalog().is_cached(name).await.expect("isCached");
+    for how in ["DROP VIEW", "catalog", "UNCACHE"] {
+        let s = Session::builder().build().expect("session");
+        case_sensitive(&s, true).await;
+        run(&s, "CREATE GLOBAL TEMPORARY VIEW LOW AS SELECT 1 a").await;
+        run(&s, "CREATE GLOBAL TEMPORARY VIEW low AS SELECT 2 a").await;
+        run(&s, "CACHE TABLE global_temp.LOW").await;
+        run(&s, "CACHE TABLE global_temp.low").await;
+        match how {
+            "DROP VIEW" => run(&s, "DROP VIEW global_temp.LOW").await,
+            "catalog" => assert!(
+                s.catalog()
+                    .drop_global_temp_view("LOW")
+                    .await
+                    .expect("drop")
+            ),
+            _ => s.uncache_table("global_temp.LOW"),
+        }
+        assert!(cached(&s, "global_temp.low").await, "{how}");
+        if how == "UNCACHE" {
+            assert!(!cached(&s, "global_temp.LOW").await, "{how}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn drop_table_of_a_temporary_view_keeps_the_cache_of_one_that_differs_in_case() {
+    let s = Session::builder().build().expect("session");
+    case_sensitive(&s, true).await;
+    run(&s, "CREATE TEMPORARY VIEW LOW AS SELECT 1 a").await;
+    run(&s, "CREATE TEMPORARY VIEW low AS SELECT 2 a").await;
+    run(&s, "CACHE TABLE LOW").await;
+    run(&s, "CACHE TABLE low").await;
+    run(&s, "DROP TABLE LOW").await;
+    assert!(s.catalog().is_cached("low").await.expect("isCached"));
+}

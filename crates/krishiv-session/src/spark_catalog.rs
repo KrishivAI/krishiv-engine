@@ -1144,7 +1144,10 @@ impl Catalog<'_> {
         ))
         .await?;
         let dropped = catalog.drop_table(&key, self.case_sensitive());
-        self.session.state.cache.invalidate_table(name);
+        self.session
+            .state
+            .cache
+            .forget_view(name, self.case_sensitive());
         Ok(dropped)
     }
 

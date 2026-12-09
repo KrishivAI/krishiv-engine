@@ -52,15 +52,21 @@ pub(crate) struct HeldTable {
     pub(super) _hold: PoolHold,
 }
 
-/// What `EXPLAIN` plans over for a cache that holds no data yet: the columns, no rows and no
-/// statistics. It is never executed.
+/// What `EXPLAIN` plans over for a cache that holds no data yet: the columns, no rows and the
+/// estimated statistics of the plan it will hold. It is never executed.
 #[derive(Debug)]
-pub(super) struct UnfilledTable(MemoryTable);
+pub(super) struct UnfilledTable(MemoryTable, Option<TableStats>);
 
 impl UnfilledTable {
     /// `None` when two columns share a name: such a plan is never filled (a scan finds its
     /// columns by name).
-    pub(super) fn over(output: &[BoundColumn]) -> Option<Arc<dyn TableProvider>> {
+    ///
+    /// `rows` is the optimizer's estimate of the plan the cache will hold: Spark's
+    /// `InMemoryRelation.computeStats` falls back to `statsOfPlanToCache` until it is filled.
+    pub(super) fn over(
+        output: &[BoundColumn],
+        rows: Option<u64>,
+    ) -> Option<Arc<dyn TableProvider>> {
         let mut names = std::collections::HashSet::new();
         if !output.iter().all(|c| names.insert(c.name.as_str())) {
             return None;
@@ -70,13 +76,21 @@ impl UnfilledTable {
             .map(|c| c.data_type.to_arrow_field(c.name.as_str(), c.nullable))
             .collect();
         let schema = Arc::new(arrow_schema::Schema::new(fields));
-        Some(Arc::new(Self(MemoryTable::new(schema, Vec::new()))))
+        let stats = rows.map(|rows| TableStats {
+            rows,
+            columns: std::collections::HashMap::new(),
+        });
+        Some(Arc::new(Self(MemoryTable::new(schema, Vec::new()), stats)))
     }
 }
 
 impl TableProvider for UnfilledTable {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         self.0.scan()
+    }
+
+    fn statistics(&self) -> Option<TableStats> {
+        self.1.clone()
     }
 }
 
