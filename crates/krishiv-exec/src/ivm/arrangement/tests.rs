@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The join arrangement and the 2-way delta-join terms: state names, NULL keys under `=` and `<=>`, check before
+//! The join arrangement and the n-way delta-join terms: state names, NULL keys under `=` and `<=>`, check before
 //! emit under each `krishiv.ivm.lateRetraction` value, prefix probes, bit-exact rows under normalized keys,
 //! collated keys, the key cap, and an oracle: over several epochs of inserts and retractions the delta-join
-//! output equals `L'⋈R' − L⋈R` of a batch recompute (each pair of new rows meets exactly once).
+//! output equals `L'⋈R' − L⋈R` of a batch recompute (each pair of new rows meets exactly once), and the 3-way
+//! output on one key equals `A'⋈B'⋈C' − A⋈B⋈C` under every probe order.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -97,6 +98,16 @@ fn stored(a: &Arrangement) -> Vec<((Option<u64>, i64), i64)> {
     rows
 }
 
+/// The 2-way delta join: left probes first.
+fn join2(
+    l: &mut Arrangement,
+    r: &mut Arrangement,
+    dl: &PreparedDelta,
+    dr: &PreparedDelta,
+) -> Result<Vec<JoinedRow>> {
+    delta_join(&mut [l, r], &[dl, dr], &[0, 1])
+}
+
 #[test]
 fn state_names_carry_input_key_and_collation() {
     assert_eq!(
@@ -171,11 +182,11 @@ fn null_safe_keys_keep_null_and_match_it() {
         LateRetraction::Error,
     );
     assert_eq!(dl.null_keys_dropped(), 0);
-    let out = delta_join(&mut l, &mut r, &dl, &dr).map_err(|e| e.to_string());
+    let out = join2(&mut l, &mut r, &dl, &dr).map_err(|e| e.to_string());
     let out = out.unwrap_or_default();
     assert_eq!(out.len(), 1);
     assert_eq!(
-        (decode(&out[0].left), decode(&out[0].right)),
+        (decode(&out[0].rows[0]), decode(&out[0].rows[1])),
         ((None, 1), (None, 2))
     );
 }
@@ -268,13 +279,13 @@ fn probes_match_normalized_keys_and_keep_rows_bit_exact() {
         ],
         LateRetraction::Error,
     );
-    let mut out = delta_join(&mut l, &mut r, &dl, &dr).unwrap_or_default();
+    let mut out = join2(&mut l, &mut r, &dl, &dr).unwrap_or_default();
     out.sort();
     let pairs: BTreeMap<i64, (Option<u64>, i64)> = out
         .iter()
         .map(|j| {
-            let (lk, lid) = decode(&j.left);
-            (lid, (lk, decode(&j.right).1))
+            let (lk, lid) = decode(&j.rows[0]);
+            (lid, (lk, decode(&j.rows[1]).1))
         })
         .collect();
     assert_eq!(pairs.len(), 2, "1.0 meets nothing");
@@ -300,7 +311,7 @@ fn collated_keys_join_by_collation() {
     let dr = r.prepare(&[Arc::clone(&rk)], &[rk], &[1, 1, 1], LateRetraction::Error);
     assert!(dl.is_ok() && dr.is_ok());
     let (dl, dr) = (dl.unwrap_or_default(), dr.unwrap_or_default());
-    let out = delta_join(&mut l, &mut r, &dl, &dr).unwrap_or_default();
+    let out = join2(&mut l, &mut r, &dl, &dr).unwrap_or_default();
     // Review 0f02213b8 nit: the pairs, each row keeping its own case.
     let fields = Fields::from(vec![Field::new("k", A::Utf8, false)]);
     let text = |row: &[u8]| {
@@ -314,7 +325,7 @@ fn collated_keys_join_by_collation() {
     };
     let mut pairs: Vec<(String, String, i64)> = out
         .iter()
-        .map(|j| (text(&j.left), text(&j.right), j.weight))
+        .map(|j| (text(&j.rows[0]), text(&j.rows[1]), j.weight))
         .collect();
     pairs.sort();
     assert_eq!(
@@ -349,7 +360,7 @@ fn void_keys_are_null() {
         .prepare(&[void()], &[longs(&[3, 4])], &[1, 1], LateRetraction::Error)
         .expect("prepares");
     assert_eq!(dl.null_keys_dropped(), 0);
-    let out = delta_join(&mut l, &mut r, &dl, &dr).expect("joins");
+    let out = join2(&mut l, &mut r, &dl, &dr).expect("joins");
     assert_eq!(out.len(), 4);
 }
 
@@ -382,9 +393,9 @@ fn weights_past_i64_are_weight_overflow() {
 
     let (mut l, mut r) = (arrangement(0, &keys), arrangement(1, &keys));
     let dl = prepare(&l, &[(Some(1.0), 1, 1 << 62)], LateRetraction::Error);
-    delta_join(&mut l, &mut r, &dl, &PreparedDelta::default()).expect("joins");
+    join2(&mut l, &mut r, &dl, &PreparedDelta::default()).expect("joins");
     let dr = prepare(&r, &[(Some(1.0), 2, 4)], LateRetraction::Error);
-    let error = delta_join(&mut l, &mut r, &PreparedDelta::default(), &dr).expect_err("overflows");
+    let error = join2(&mut l, &mut r, &PreparedDelta::default(), &dr).expect_err("overflows");
     assert_eq!(error.error_class(), ErrorClass::KrishivIvmWeightOverflow);
     assert!(error.to_string().contains("arr_0_0"), "{error}");
 }
@@ -403,7 +414,7 @@ fn sides_with_other_key_tuples_are_refused() {
         );
         let dl = PreparedDelta::default();
         let dr = PreparedDelta::default();
-        let error = delta_join(&mut l, &mut r, &dl, &dr).err();
+        let error = join2(&mut l, &mut r, &dl, &dr).err();
         assert_eq!(
             error.as_ref().map(KrishivError::error_class),
             Some(ErrorClass::InternalError),
@@ -414,7 +425,7 @@ fn sides_with_other_key_tuples_are_refused() {
     let mut r = arrangement(1, &[key("double", true)]);
     let dl = prepare(&l, &[(Some(1.0), 1, 1)], LateRetraction::Error);
     let dr = prepare(&r, &[(Some(1.0), 2, 1)], LateRetraction::Error);
-    assert!(delta_join(&mut l, &mut r, &dl, &dr).is_err());
+    assert!(join2(&mut l, &mut r, &dl, &dr).is_err());
     assert!(
         stored(&l).is_empty() && stored(&r).is_empty(),
         "nothing integrated"
@@ -555,7 +566,7 @@ fn the_delta_join_equals_a_batch_recompute_over_epochs() {
                 let dr_rows = epoch_delta(&mut g, &rb, 100..106);
                 let dl = prepare(&l, &dl_rows, LateRetraction::Error);
                 let dr = prepare(&r, &dr_rows, LateRetraction::Error);
-                let out = delta_join(&mut l, &mut r, &dl, &dr).map_err(|e| e.to_string());
+                let out = join2(&mut l, &mut r, &dl, &dr).map_err(|e| e.to_string());
                 assert!(out.is_ok(), "{out:?}");
                 apply(&mut lb, &dl_rows, null_safe);
                 apply(&mut rb, &dr_rows, null_safe);
@@ -574,12 +585,176 @@ fn the_delta_join_equals_a_batch_recompute_over_epochs() {
                 expected.retain(|_, w| *w != 0);
                 let mut got = BTreeMap::new();
                 for j in out.unwrap_or_default() {
-                    *got.entry((decode(&j.left), decode(&j.right))).or_insert(0) += j.weight;
+                    *got.entry((decode(&j.rows[0]), decode(&j.rows[1])))
+                        .or_insert(0) += j.weight;
                 }
                 got.retain(|_, w: &mut i64| *w != 0);
                 assert_eq!(
                     got, expected,
                     "null_safe {null_safe} seed {seed} epoch {epoch}"
+                );
+            }
+        }
+    }
+}
+
+/// Review 717edb226: key types that differ only in nested nullability or field-name case give the same
+/// `norm v1` bytes and join (Spark's `sameType`, no cast); a collation or an edge still differs.
+#[test]
+fn struct_keys_that_differ_only_in_nullability_or_name_case_join() {
+    let s = |ty_text: &str| key(ty_text, false);
+    let x: ArrayRef = Arc::new(arrow_array::StructArray::from(vec![(
+        Arc::new(Field::new("x", A::Int32, true)),
+        Arc::new(arrow_array::Int32Array::from(vec![1])) as ArrayRef,
+    )]));
+    for other in ["struct<x:int not null>", "struct<X:int>"] {
+        let mut l = arrangement(0, &[s("struct<x:int>")]);
+        let mut r = arrangement(1, &[s(other)]);
+        let dl = l
+            .prepare(
+                &[Arc::clone(&x)],
+                &[longs(&[1])],
+                &[1],
+                LateRetraction::Error,
+            )
+            .expect("prepares");
+        let dr = r
+            .prepare(
+                &[Arc::clone(&x)],
+                &[longs(&[2])],
+                &[1],
+                LateRetraction::Error,
+            )
+            .expect("prepares");
+        let out = join2(&mut l, &mut r, &dl, &dr).map_err(|e| e.to_string());
+        assert_eq!(out.map(|o| o.len()), Ok(1), "{other}");
+    }
+    let cases = [
+        (
+            key("string", false),
+            key("string collate utf8_lcase", false),
+        ),
+        (key("struct<x:int>", false), key("struct<x:bigint>", false)),
+        (key("struct<x:int>", true), key("struct<x:int>", false)),
+    ];
+    for (lk, rk) in cases {
+        assert!(
+            !same_key_tuple(std::slice::from_ref(&lk), std::slice::from_ref(&rk)),
+            "{lk:?} {rk:?}"
+        );
+    }
+}
+
+#[test]
+fn inputs_deltas_and_probe_orders_that_do_not_match_are_refused() {
+    let keys = [key("double", false)];
+    let (mut a, mut b, mut c) = (
+        arrangement(0, &keys),
+        arrangement(1, &keys),
+        arrangement(2, &keys),
+    );
+    let d = prepare(&a, &[(Some(1.0), 1, 1)], LateRetraction::Error);
+    let e = PreparedDelta::default();
+    let refused = |r: Result<Vec<JoinedRow>>| {
+        assert_eq!(
+            r.err().as_ref().map(KrishivError::error_class),
+            Some(ErrorClass::InternalError)
+        );
+    };
+    refused(delta_join(&mut [&mut a], &[&d], &[0]));
+    refused(delta_join(&mut [&mut a, &mut b], &[&d], &[0, 1]));
+    refused(delta_join(
+        &mut [&mut a, &mut b, &mut c],
+        &[&d, &e, &e],
+        &[0, 1],
+    ));
+    refused(delta_join(
+        &mut [&mut a, &mut b, &mut c],
+        &[&d, &e, &e],
+        &[0, 1, 1],
+    ));
+    refused(delta_join(
+        &mut [&mut a, &mut b, &mut c],
+        &[&d, &e, &e],
+        &[0, 1, 3],
+    ));
+    assert!(stored(&a).is_empty(), "nothing integrated");
+    let out = delta_join(&mut [&mut a, &mut b, &mut c], &[&d, &e, &e], &[2, 0, 1]);
+    assert_eq!(out.map(|o| o.len()).ok(), Some(0));
+    assert_eq!(stored(&a).len(), 1);
+}
+
+/// A weighted multiset of joined (a, b, c) rows.
+type Joined3 = BTreeMap<[(Option<u64>, i64); 3], i64>;
+
+fn batch_join3(bags: &[Bag; 3], null_safe: bool) -> Joined3 {
+    let mut out = BTreeMap::new();
+    for (&a, &wa) in &bags[0] {
+        for (&b, &wb) in &bags[1] {
+            for (&c, &wc) in &bags[2] {
+                if keys_equal(a.0, b.0, null_safe) && keys_equal(b.0, c.0, null_safe) {
+                    *out.entry([a, b, c]).or_insert(0) += wa * wb * wc;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_three_way_delta_join_on_one_key_equals_a_batch_recompute_under_every_probe_order() {
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for null_safe in [false, true] {
+        for (seed, order) in (1..=18).zip(orders.iter().cycle()) {
+            let keys = [key("double", null_safe)];
+            let mut arr = [0, 1, 2].map(|i| arrangement(i, &keys));
+            let mut bags: [Bag; 3] = Default::default();
+            let mut g = Lcg(seed);
+            for epoch in 0..4 {
+                let before = batch_join3(&bags, null_safe);
+                let rows: Vec<_> = (0..3_i64)
+                    .zip(&bags)
+                    .map(|(i, bag)| epoch_delta(&mut g, bag, i * 100..i * 100 + 4))
+                    .collect();
+                let deltas: Vec<_> = arr
+                    .iter()
+                    .zip(&rows)
+                    .map(|(a, r)| prepare(a, r, LateRetraction::Error))
+                    .collect();
+                let [a, b, c] = &mut arr;
+                let out = delta_join(&mut [a, b, c], &[&deltas[0], &deltas[1], &deltas[2]], order)
+                    .map_err(|e| e.to_string());
+                assert!(out.is_ok(), "{out:?}");
+                for (bag, r) in bags.iter_mut().zip(&rows) {
+                    apply(bag, r, null_safe);
+                }
+                for (a, bag) in arr.iter().zip(&bags) {
+                    assert_eq!(
+                        stored(a),
+                        bag.iter().map(|(k, w)| (*k, *w)).collect::<Vec<_>>()
+                    );
+                }
+                let mut expected = batch_join3(&bags, null_safe);
+                for (tuple, w) in before {
+                    *expected.entry(tuple).or_insert(0) -= w;
+                }
+                expected.retain(|_, w| *w != 0);
+                let mut got = BTreeMap::new();
+                for j in out.unwrap_or_default() {
+                    let tuple = [decode(&j.rows[0]), decode(&j.rows[1]), decode(&j.rows[2])];
+                    *got.entry(tuple).or_insert(0) += j.weight;
+                }
+                got.retain(|_, w: &mut i64| *w != 0);
+                assert_eq!(
+                    got, expected,
+                    "null_safe {null_safe} seed {seed} order {order:?} epoch {epoch}"
                 );
             }
         }

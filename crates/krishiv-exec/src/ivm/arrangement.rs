@@ -15,15 +15,17 @@
 //! A key class that mixes `=` and `<=>` edges is `=` on every input: the caller passes it so.
 //!
 //! **Check before emit (§2 r5 F13, §3).** [`Arrangement::prepare`] consolidates a Δ batch per full key and
-//! checks each negative weight against the stored one before anything is emitted or integrated: a row whose
+//! checks every weight against the stored one before anything is emitted or integrated: a row whose
 //! weight would go below zero is a late retraction, handled per `krishiv.ivm.lateRetraction`
 //! ([`LateRetraction`]): `error` and `full_refresh` fail with `KRISHIV_IVM_LATE_RETRACTION` (the refresher maps
 //! the class to a full refresh), `warn_drop` clamps the Δ to the stored weight (the entry is deleted) and
 //! counts the excess.
 //!
-//! **Terms (§2).** [`delta_join`] evaluates `ΔL ⋈ R` (R as it stood), integrates ΔL, then `L' ⋈ ΔR`, then
-//! integrates ΔR: each pair of new rows meets exactly once, so the output is `L'⋈R' − L⋈R`. Both Δs are checked
-//! before either term runs, so a late retraction leaves both arrangements and the output untouched.
+//! **Terms (§2).** [`delta_join`] joins `n >= 2` inputs on one key tuple: for i = 1..n, `ΔRi` probes the
+//! inputs `j < i` with this epoch's Δ integrated and `j > i` as they stood, then `ΔRi` is integrated (for n = 2:
+//! `ΔL ⋈ R`, integrate ΔL, `L' ⋈ ΔR`, integrate ΔR). Each tuple of new rows meets exactly once, so the output
+//! is `R1'⋈…⋈Rn' − R1⋈…⋈Rn`. Every Δ is checked before any term runs, so a late retraction leaves all
+//! arrangements and the output untouched.
 
 use std::collections::BTreeMap;
 use std::ops::Bound;
@@ -291,76 +293,141 @@ impl Arrangement {
     }
 }
 
-/// One joined row of a delta-join term: the left and right `RowValue`s and the product weight.
+/// One joined row of a delta-join term: each input's `RowValue`, in input order, and the product weight.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct JoinedRow {
-    /// The left input's projected row, `RowValue v1`, bit-exact.
-    pub left: Vec<u8>,
-    /// The right input's projected row, `RowValue v1`, bit-exact.
-    pub right: Vec<u8>,
-    /// The joined row's weight, `w_left * w_right`.
+    /// Input `i`'s projected row at index `i`, `RowValue v1`, bit-exact.
+    pub rows: Vec<Vec<u8>>,
+    /// The joined row's weight, the product of the inputs' weights.
     pub weight: i64,
 }
 
-/// The 2-way delta join of one epoch (§2): `ΔL ⋈ R`, integrate ΔL, `L' ⋈ ΔR`, integrate ΔR. Both Δs were
-/// prepared against `left` and `right` as they stand, so neither can be late here. The output is not
-/// consolidated: a pair met by both terms appears twice.
+/// Whether two key tuples give the same `norm v1` bytes for equal keys: the same `=` / `<=>` edges, and types
+/// equal but for nested nullability, field names and field metadata (none of which reaches the bytes; Spark
+/// joins such keys without a cast, `sameType`). Collation is part of a string leaf's type, so it counts.
+fn same_key_tuple(a: &[JoinKey], b: &[JoinKey]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.null_safe == y.null_safe && x.data_type.equals_structurally(&y.data_type, true)
+        })
+}
+
+/// The delta join of one epoch over `n >= 2` inputs joined on one key tuple (§2): for i = 1..n in order, term
+/// i is `ΔRi` probing every other input's arrangement, `j < i` with this epoch's Δ already integrated and
+/// `j > i` as it stood, then `ΔRi` is integrated. Each tuple of new rows meets exactly once, so the output is
+/// `R1'⋈…⋈Rn' − R1⋈…⋈Rn` (for n = 2: `ΔL ⋈ R`, then `L' ⋈ ΔR`). Every Δ was prepared against its input as
+/// it stood, so none can be late here. The output is not consolidated: a tuple met by two terms appears twice.
 ///
-/// The two sides must have the same key tuple: `norm v1` bytes compare raw, so an `int` key never equals a
-/// `bigint` one and a `<=>` side keeps NULL keys an `=` side drops (the planner coerces both sides to one type,
-/// and a key class with any `=` edge is `=` on every input, §2 r7).
+/// `probe_order` is a permutation of the inputs (E06: smallest estimated fan-out first): term i probes the
+/// others in that order and stops at the first with no row for the key. It changes the work, never the
+/// output.
+///
+/// Every input must have the same key tuple: the same edges, and types equal but for nested nullability and
+/// field names, which never reach the bytes (Spark joins such keys without a cast). `norm v1` bytes compare
+/// raw, so an `int` key never equals a `bigint` one and a `<=>` side keeps NULL keys an `=` side drops (the
+/// planner coerces the inputs to one type, and a key class with any `=` edge is `=` on every input, §2 r7).
 ///
 /// # Errors
-/// `INTERNAL_ERROR` when the sides' key types or `=` / `<=>` edges differ (before anything is integrated) or a
-/// Δ was prepared against another state; `KRISHIV_IVM_WEIGHT_OVERFLOW` (naming the probed arrangement) when a
-/// product weight `w_left * w_right` leaves `i64`. The arrangements are then left as the failing step found
-/// them (the epoch is aborted and its state discarded).
+/// `INTERNAL_ERROR` when fewer than two inputs are given, the Δs or `probe_order` do not match the inputs,
+/// the key tuples differ (all before anything is integrated), or a Δ was prepared against another state;
+/// `KRISHIV_IVM_WEIGHT_OVERFLOW` (naming the probed arrangement) when a product weight leaves `i64`. The
+/// arrangements are then left as the failing step found them (the epoch is aborted and its state discarded).
 pub fn delta_join(
-    left: &mut Arrangement,
-    right: &mut Arrangement,
-    delta_left: &PreparedDelta,
-    delta_right: &PreparedDelta,
+    inputs: &mut [&mut Arrangement],
+    deltas: &[&PreparedDelta],
+    probe_order: &[usize],
 ) -> Result<Vec<JoinedRow>> {
-    if left.keys != right.keys {
+    let n = inputs.len();
+    let names = || {
+        inputs
+            .iter()
+            .map(|a| a.state_name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut seen = vec![false; n];
+    let permutation = probe_order.len() == n
+        && probe_order
+            .iter()
+            .all(|&j| j < n && !std::mem::replace(&mut seen[j], true));
+    if n < 2 || deltas.len() != n || !permutation {
         return Err(internal(format!(
-            "delta join of {} and {}: the sides' key tuples differ ({:?} and {:?})",
-            left.state_name, right.state_name, left.keys, right.keys
+            "delta join of {}: {n} inputs, {} deltas, probe order {probe_order:?}",
+            names(),
+            deltas.len()
+        )));
+    }
+    if let Some(other) = inputs
+        .iter()
+        .find(|a| !same_key_tuple(&inputs[0].keys, &a.keys))
+    {
+        return Err(internal(format!(
+            "delta join of {}: the inputs' key tuples differ ({:?} and {:?})",
+            names(),
+            inputs[0].keys,
+            other.keys
         )));
     }
     let mut out = Vec::new();
-    term(delta_left, right, &mut out, |d, s, w| (d, s, w))?;
-    left.integrate(delta_left)?;
-    term(delta_right, left, &mut out, |d, s, w| (s, d, w))?;
-    right.integrate(delta_right)?;
+    for (i, delta) in deltas.iter().enumerate() {
+        term(i, delta, inputs, probe_order, &mut out)?;
+        inputs[i].integrate(delta)?;
+    }
     Ok(out)
 }
 
-/// One term: the Δ rows probe `other` by their `norm(key)` prefix, one range scan per distinct key (the Δ is in
-/// key order, so rows of one key are adjacent; §3); `order` places the Δ row and the stored row on their sides.
+/// Term i: the Δ rows probe every other input by their `norm(key)` prefix, one range scan per input and
+/// distinct key (the Δ is in key order, so rows of one key are adjacent; §3), and emit the cross product of
+/// the matches.
 fn term(
+    i: usize,
     delta: &PreparedDelta,
-    other: &Arrangement,
+    inputs: &[&mut Arrangement],
+    probe_order: &[usize],
     out: &mut Vec<JoinedRow>,
-    order: impl for<'a> Fn(&'a [u8], &'a [u8], i64) -> (&'a [u8], &'a [u8], i64),
 ) -> Result<()> {
+    let others: Vec<usize> = probe_order.iter().copied().filter(|&j| j != i).collect();
     let mut probed: Option<&[u8]> = None;
-    let mut matches: Vec<(&[u8], i64)> = Vec::new();
+    // Per other input (in `others` order), its rows under the probed key; empty when some input has none.
+    let mut matches: Vec<Vec<(&[u8], i64)>> = Vec::new();
     for (key, row, weight) in delta.rows() {
         if probed != Some(key) {
             matches.clear();
-            matches.extend(other.probe(key));
+            for &j in &others {
+                let rows: Vec<_> = inputs[j].probe(key).collect();
+                if rows.is_empty() {
+                    matches.clear();
+                    break;
+                }
+                matches.push(rows);
+            }
             probed = Some(key);
         }
-        for &(stored, stored_weight) in &matches {
-            let product = weight
-                .checked_mul(stored_weight)
-                .ok_or_else(|| other.weight_overflow())?;
-            let (left, right, weight) = order(row, stored, product);
+        if matches.is_empty() {
+            continue;
+        }
+        // An odometer over the matches: `at[m]` indexes `matches[m]`.
+        let mut at = vec![0_usize; matches.len()];
+        loop {
+            let mut rows = vec![Vec::new(); inputs.len()];
+            rows[i] = row.to_vec();
+            let mut product = weight;
+            for (m, &j) in others.iter().enumerate() {
+                let (stored, stored_weight) = matches[m][at[m]];
+                product = product
+                    .checked_mul(stored_weight)
+                    .ok_or_else(|| inputs[j].weight_overflow())?;
+                rows[j] = stored.to_vec();
+            }
             out.push(JoinedRow {
-                left: left.to_vec(),
-                right: right.to_vec(),
-                weight,
+                rows,
+                weight: product,
             });
+            let Some(m) = (0..at.len()).rev().find(|&m| at[m] + 1 < matches[m].len()) else {
+                break;
+            };
+            at[m] += 1;
+            at[m + 1..].fill(0);
         }
     }
     Ok(())
