@@ -288,6 +288,8 @@ mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
 #[cfg(feature = "unity-session")]
+mod unity_iceberg;
+#[cfg(feature = "unity-session")]
 mod unity_scan;
 #[cfg(feature = "unity-session")]
 mod unity_vended;
@@ -322,6 +324,8 @@ mod metastore_test_tables;
 mod read_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_iceberg_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_read_tests;
 #[cfg(all(test, feature = "unity-session"))]

@@ -339,7 +339,7 @@ fn delegated_catalog(server: &Server) -> Arc<dyn CallerCatalog> {
     IcebergRestFactory.build(&d, &deps).unwrap()
 }
 
-fn oidc_caller(name: &str, token: &str) -> CatalogCaller {
+pub(super) fn oidc_caller(name: &str, token: &str) -> CatalogCaller {
     use krishiv_common::principal::{Principal, PrincipalKind};
     use krishiv_session::auth::{CredentialKind, ExchangeClaims, InboundCredential, Method};
     use krishiv_session::catalog_registry::IdentityKey;

@@ -277,7 +277,39 @@ impl RestClient {
         config: RestConfig,
         policy: Arc<dyn LocationPolicy + Send + Sync>,
     ) -> Result<Self, KrishivError> {
-        let name = name.into();
+        Self::with_default_scope(name.into(), config, policy, super::config::DEFAULT_SCOPE)
+    }
+
+    /// The client of Unity Catalog's Iceberg REST endpoint (design `0.4-unity.md` §0.2): a grant that names no
+    /// scope asks for Unity's. A token exchange takes Unity Catalog's own form only when `own_exchange` (the server's
+    /// own control-plane route, `UnityConfig::own_exchange`); a declared `tokenEndpoint` keeps RFC 8693's form
+    /// (design §2 v3, review 58e797d8d F3).
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn for_unity(
+        name: String,
+        config: RestConfig,
+        policy: Arc<dyn LocationPolicy + Send + Sync>,
+        own_exchange: bool,
+    ) -> Result<Self, KrishivError> {
+        let mut client =
+            Self::with_default_scope(name, config, policy, crate::unity::config::DEFAULT_SCOPE)?;
+        if own_exchange {
+            client
+                .tokens
+                .set_exchange_form(crate::auth::delegated::ExchangeForm::UnityControl);
+        }
+        Ok(client)
+    }
+
+    fn with_default_scope(
+        name: String,
+        config: RestConfig,
+        policy: Arc<dyn LocationPolicy + Send + Sync>,
+        default_scope: &str,
+    ) -> Result<Self, KrishivError> {
         config.validate()?;
         let start = || -> Result<(Transport, Tokens), RestError> {
             let http = Transport::start(
@@ -291,7 +323,7 @@ impl RestClient {
                 &name,
                 &config.auth,
                 &|| join(&config.uri, &["v1", "oauth", "tokens"]),
-                super::config::DEFAULT_SCOPE,
+                default_scope,
                 config.limits.max_depth,
             )?;
             tokens.set_actor_timeout(config.limits.request_timeout);

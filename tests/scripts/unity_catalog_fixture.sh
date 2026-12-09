@@ -38,5 +38,5 @@ done
 curl -sf "$ready" >/dev/null || { echo "the fixture did not start" >&2; exit 1; }
 
 # --no-capture: the probes print what this server does, which later bundles read from the job log.
-KRISHIV_UNITY_URL="$url" cargo nextest run -p krishiv-catalogs --features unity \
+KRISHIV_UNITY_URL="$url" cargo nextest run -p krishiv-catalogs --features unity,iceberg-rest \
   -E 'test(fixture_lists_and_loads_what_the_uc_server_holds)' --no-tests=fail --no-capture

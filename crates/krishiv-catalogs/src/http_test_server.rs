@@ -39,6 +39,8 @@ pub(crate) enum Reply {
     Stall(Duration),
     /// A 200 head, then the body one byte every `Duration`.
     Trickle(String, Duration),
+    /// A 200 with the whole body, after one wait of `Duration`.
+    Late(String, Duration),
 }
 
 pub(crate) struct Server {
@@ -122,6 +124,14 @@ pub(crate) fn serve(mut script: impl FnMut(&Seen) -> Reply + Send + 'static) -> 
                     let _ = stream.write_all(&bytes);
                 }
                 Reply::Stall(d) => thread::sleep(d),
+                Reply::Late(body, wait) => {
+                    thread::sleep(wait);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
                 Reply::Trickle(body, every) => {
                     let head = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

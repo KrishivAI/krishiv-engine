@@ -3,7 +3,9 @@
 //! design `0.4-unity.md` §2, §3): a [`UnityCatalog`] per declared catalog, serving the UC catalog
 //! of the declared name, each call made for the session's caller.
 //!
-//! A scan opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
+//! An Iceberg table (`data_source_format = ICEBERG`) is read through Unity Catalog's Iceberg REST endpoint
+//! (`unity_iceberg.rs`), read-only; time travel works on those only.
+//! A scan of any other table opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
 //! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open; `REFRESH
 //! TABLE` drops them. With `option.write = true` (UC-6, default `false`) an `EXTERNAL` Delta table
 //! opened as a write target writes, with a `READ_WRITE` answer under `storage = vended`. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
@@ -22,6 +24,7 @@ use krishiv_session::catalog_registry::{
 };
 use krishiv_store::{PolicyConnector, Redirects};
 
+use super::table::{RestCatalog, is_metadata_table};
 use super::unity_scan::UnityScan;
 use super::unity_vended::UnityRefetch;
 use super::vended::{Instance, VendedCache, VendedOp, VendedRead};
@@ -29,6 +32,7 @@ use super::{
     key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported, writes,
 };
 use crate::location::{LocationPolicy, RemoteLocationPolicy};
+use crate::unity::catalog::UnityRouted;
 use crate::unity::{UnityCatalog, UnityConfig, UnityTable};
 
 /// Builds `unity` catalogs over Krishiv's Unity Catalog client.
@@ -109,8 +113,11 @@ impl UnityFactory {
         } else {
             Arc::new(RemoteLocationPolicy::default())
         };
+        let iceberg =
+            super::unity_iceberg::catalog(decl, &config, Arc::clone(&policy), Arc::clone(&vended))?;
         let owner = Instance::register(&vended);
         Ok(Arc::new(UnityDeclared {
+            iceberg,
             name: decl.name.clone(),
             catalog: UnityCatalog::new(decl.name.clone(), config, policy)?,
             storage: decl.storage,
@@ -122,7 +129,8 @@ impl UnityFactory {
     }
 }
 
-/// One declared Unity catalog. No table is cached: every call asks the server (vended answers are, §4.3).
+/// One declared Unity catalog. Every call asks UC what the table is; what is cached is vended answers (§4.3) and, for
+/// an Iceberg table, its `loadTable` answer as an `iceberg-rest` catalog keeps it.
 #[derive(Debug)]
 struct UnityDeclared {
     name: String,
@@ -131,6 +139,8 @@ struct UnityDeclared {
     delegated: bool,
     /// `option.write = true` (UC-6): an `EXTERNAL` Delta table opened as a write target writes.
     writes: bool,
+    /// The Iceberg tables, through UC's Iceberg REST endpoint.
+    iceberg: RestCatalog,
     /// The vended answers (one cache per process), keyed with `instance`.
     vended: Arc<VendedCache>,
     /// This catalog's part of every vended key; retired from the cache when the catalog drops.
@@ -186,6 +196,40 @@ impl UnityDeclared {
 }
 
 impl UnityDeclared {
+    /// `schema.table.<metadata name>`: handed to the Iceberg catalog when UC says `schema.table` is an Iceberg table,
+    /// else no such table.
+    async fn iceberg_metadata_table(
+        &self,
+        caller: &CatalogCaller,
+        schema: &str,
+        table: &str,
+        id: &TableIdent,
+        form: NameForm,
+    ) -> Result<Option<LoadedDeclared>, KrishivError> {
+        let schema = folded(schema, form.case_sensitive);
+        let table = folded(table, form.case_sensitive);
+        let relation = format!(
+            "{}.{}.{}",
+            quoted(&self.name),
+            quoted(&schema),
+            quoted(&table)
+        );
+        let who = rest_caller(caller);
+        let (asked, name) = (schema.clone(), table.clone());
+        let routed = self
+            .blocking(relation, move |c| c.route_as(&who, &asked, &name))
+            .await?;
+        if !matches!(routed, Some(UnityRouted::Iceberg)) {
+            return Ok(None);
+        }
+        let id = TableIdent {
+            catalog: id.catalog.clone(),
+            namespace: vec![schema, table],
+            name: id.name.clone(),
+        };
+        self.iceberg.load_declared(caller, &id, None, form).await
+    }
+
     /// `call` on the blocking pool.
     async fn blocking<T: Send + 'static>(
         &self,
@@ -193,7 +237,12 @@ impl UnityDeclared {
         call: impl FnOnce(UnityCatalog) -> Result<T, KrishivError> + Send + 'static,
     ) -> Result<T, KrishivError> {
         let catalog = self.catalog.clone();
-        tokio::task::spawn_blocking(move || call(catalog))
+        // Outside a runtime the caller's thread is a blocking one already.
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return call(catalog);
+        };
+        handle
+            .spawn_blocking(move || call(catalog))
             .await
             .map_err(|_| -> KrishivError {
                 // The panic text stays out of the user's error.
@@ -217,19 +266,30 @@ fn folded(part: &str, case_sensitive: bool) -> String {
 }
 
 impl CallerCatalog for UnityDeclared {
-    fn invalidate(&self, _caller: &CatalogCaller, id: &TableIdent) {
+    /// Only an Iceberg table's metadata is kept, so only its cache moves.
+    fn epoch(&self) -> u64 {
+        self.iceberg.epoch()
+    }
+
+    fn invalidate(&self, caller: &CatalogCaller, id: &TableIdent) {
         // The vended key spells the schema and name as UC was asked (folded unless the session is case sensitive,
-        // which `invalidate` is not told): both spellings are dropped. Nothing else is cached here.
+        // which `invalidate` is not told): both spellings are dropped, in the vended answers and in the Iceberg
+        // metadata cache.
         for case_sensitive in [true, false] {
             let namespace: Vec<String> = id
                 .namespace
                 .iter()
                 .map(|p| folded(p, case_sensitive))
                 .collect();
-            self.vended.drop_table(
-                self.instance.id,
-                &namespace,
-                &folded(&id.name, case_sensitive),
+            let name = folded(&id.name, case_sensitive);
+            self.vended.drop_table(self.instance.id, &namespace, &name);
+            self.iceberg.invalidate(
+                caller,
+                &TableIdent {
+                    catalog: id.catalog.clone(),
+                    namespace,
+                    name,
+                },
             );
         }
     }
@@ -276,19 +336,21 @@ impl CallerCatalog for UnityDeclared {
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
-            // No temporary relation lives here, and a UC table has exactly one schema.
-            let [schema] = id.namespace.as_slice() else {
-                return Ok(None);
-            };
+            // No temporary relation lives here.
             if form.temporary_only {
                 return Ok(None);
             }
-            if version.is_some() {
-                return Err(unsupported(format!(
-                    "time travel on the Unity catalog `{}`",
-                    self.name
-                )));
-            }
+            // A UC table has exactly one schema; the one longer name that means anything is an Iceberg table's
+            // metadata table (`cat.s.t.files`), which the Iceberg catalog refuses by name.
+            let schema = match id.namespace.as_slice() {
+                [schema] => schema,
+                [schema, table] if is_metadata_table(&id.name) => {
+                    return self
+                        .iceberg_metadata_table(caller, schema, table, id, form)
+                        .await;
+                }
+                _ => return Ok(None),
+            };
             let schema = folded(schema, form.case_sensitive);
             let table = folded(&id.name, form.case_sensitive);
             let relation = format!(
@@ -299,10 +361,29 @@ impl CallerCatalog for UnityDeclared {
             );
             let who = rest_caller(caller);
             let asked = schema.clone();
-            let loaded = self
-                .blocking(relation.clone(), move |c| c.load_as(&who, &asked, &table))
+            let name = table.clone();
+            let routed = self
+                .blocking(relation.clone(), move |c| c.route_as(&who, &asked, &name))
                 .await?;
-            Ok(loaded.map(|table| {
+            let table = match routed {
+                None => return Ok(None),
+                Some(UnityRouted::Iceberg) => {
+                    let id = TableIdent {
+                        catalog: id.catalog.clone(),
+                        namespace: vec![schema],
+                        name: table,
+                    };
+                    return self.iceberg.load_declared(caller, &id, version, form).await;
+                }
+                Some(UnityRouted::Table(table)) => *table,
+            };
+            if version.is_some() {
+                return Err(unsupported(format!(
+                    "time travel on the Unity catalog `{}`",
+                    self.name
+                )));
+            }
+            Ok(Some({
                 let meta = table.meta.clone();
                 let vended = self.vended_access(caller, &schema, &relation, &table, VendedOp::Read);
                 // READ_WRITE is asked for only when the table is opened as a write target (§4.2, §5).

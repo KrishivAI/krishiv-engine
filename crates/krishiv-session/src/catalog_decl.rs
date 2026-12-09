@@ -1124,6 +1124,12 @@ fn decl(
             ));
         }
     };
+    // A token no request would carry is a mistake in the declaration, not something to drop.
+    if !matches!(auth, CatalogAuth::Token(_))
+        && let Some((k, _)) = get("token")
+    {
+        return Err(invalid(k, "", "this setting applies to auth = token only"));
+    }
     if auth.delegation().is_none() {
         for f in ["delegation", "actorToken"] {
             if let Some((k, _)) = get(f) {
