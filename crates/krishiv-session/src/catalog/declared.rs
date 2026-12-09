@@ -15,7 +15,8 @@ use krishiv_common::error::{KrishivCatalogLocationRefused, KrishivError};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::{LogicalPlan, ReadSource, TableVersion};
+use krishiv_plan::analyzer::timestamp_micros;
+use krishiv_plan::{LogicalPlan, ReadSource, TableVersion, TableVersionSpec};
 
 use super::scans::collect_scans;
 use super::{CATALOG, QueryCatalog, run_on, unsupported};
@@ -98,10 +99,6 @@ impl QueryCatalog {
     }
 }
 
-/// Spark's time-travel read options (`DataFrameReader.option`, `WITH (...)`), refused as Spark's
-/// `V2SessionCatalog.failTimeTravel` refuses the clause on a table that cannot travel.
-const TIME_TRAVEL_OPTIONS: &[&str] = &["versionasof", "timestampasof"];
-
 /// Iceberg's read options that choose a snapshot other than the current one or an incremental
 /// range, or an internal task set that chooses the files (`SparkReadOptions`; keys are case-insensitive there). A declared table reads only its
 /// current snapshot until time travel lands (design `0.4-iceberg-branches-tags` I1), so each is
@@ -128,14 +125,18 @@ pub(super) fn refuse_snapshot_options(
     name: &[String],
     options: &std::collections::BTreeMap<String, OptionValue>,
 ) -> Result<(), KrishivError> {
+    // Spark's time-travel read options (`DataFrameReader.option`, `WITH (...)`), refused as
+    // Spark's `V2SessionCatalog.failTimeTravel` refuses the clause on a table that cannot travel.
+    // The refusal reads no value, so the timestamp is cast in UTC here; the session zone comes
+    // with the reads that use it (I1, D1.3).
+    if TableVersionSpec::from_reader_options(options, |t| timestamp_micros(t, None)).is_some() {
+        return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
+            relation_id: relation_id(name),
+        }
+        .into());
+    }
     for key in options.keys() {
         let lower = key.to_ascii_lowercase();
-        if TIME_TRAVEL_OPTIONS.contains(&lower.as_str()) {
-            return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
-                relation_id: relation_id(name),
-            }
-            .into());
-        }
         if SNAPSHOT_OPTIONS.contains(&lower.as_str()) {
             return Err(unsupported(&format!(
                 "the Iceberg read option {key} on {} (only the current snapshot is read)",
