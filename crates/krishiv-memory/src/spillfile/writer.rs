@@ -198,6 +198,26 @@ impl SpillWriter {
         result
     }
 
+    /// The most encoding scratch (the write buffer included) a
+    /// [`write`](Self::write) reserves for a frame of at most `slice` bytes
+    /// in at most [`BOUND_BUFFERS`](Self::BOUND_BUFFERS) buffers, whatever
+    /// the codec: a compressed write's body `Vec` (twice the frame plus each
+    /// buffer's prefix and padding) and the compressed copy of its largest
+    /// buffer, at most the whole frame. An operator that funds the writes of
+    /// slices of a size up front sizes its credit by this; a wider frame
+    /// reserves the rest from the pool as it is written.
+    #[must_use]
+    pub const fn scratch_bound(slice: usize) -> usize {
+        let body = slice.saturating_add(Self::BOUND_BUFFERS.saturating_mul(BODY_BYTES_PER_BUFFER));
+        body.saturating_mul(2)
+            .saturating_add(copy_bytes_bound(slice))
+            .saturating_add(BUF_BYTES)
+    }
+
+    /// The buffers a frame of [`scratch_bound`](Self::scratch_bound) holds at
+    /// most (IPC counts validity, offsets and values: 16 primitive columns).
+    pub const BOUND_BUFFERS: usize = 32;
+
     /// Bytes a [`write`](Self::write) of `batch` reserves besides the batch
     /// at most: the copy of its view columns, the encoding scratch (a
     /// compressed write's body `Vec` capacity included) and the write buffer.
@@ -586,7 +606,7 @@ fn scratch_bytes(batch: &Batch, decoded: u64, compressed: bool) -> usize {
 /// The most a compressed copy of a `len`-byte buffer holds: twice the
 /// buffer plus the codec's expansion (LZ4 grows its `Vec` by doubling; zstd
 /// reserves `compress_bound`, which is less).
-fn copy_bytes_bound(len: usize) -> usize {
+const fn copy_bytes_bound(len: usize) -> usize {
     len.saturating_add(len.div_ceil(128))
         .saturating_add(CODEC_SLACK_BYTES)
         .saturating_mul(2)
@@ -950,5 +970,42 @@ mod scratch_tests {
             + CODEC_SLACK_BYTES;
         assert!(by_length < data.arrow_data.capacity(), "{by_length}");
         Ok(())
+    }
+
+    /// `scratch_bound` of a frame's size covers what a write of that frame
+    /// reserves for scratch, compressed or not: one 64 KiB column of raw
+    /// values (the largest buffer is the whole frame), the same bytes in
+    /// eight nullable columns, and a frame of `BOUND_BUFFERS` short buffers
+    /// (IPC gives a primitive column two: validity and values).
+    #[test]
+    fn scratch_bound_covers_a_slice_of_its_size() {
+        let eight = {
+            let fields: Vec<_> = (0..8)
+                .map(|i| Field::new(format!("c{i}"), DataType::Int64, true))
+                .collect();
+            let column: ArrayRef = Arc::clone(random(1_024).data().column(0));
+            let record = RecordBatch::try_new(Arc::new(Schema::new(fields)), vec![column; 8])
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            Batch::with_weights(record, Weights::Const(1)).unwrap_or_else(|e| unreachable!("{e}"))
+        };
+        let shapes = [
+            ("one column", random(8_192)),
+            ("eight columns", eight),
+            ("short buffers", wide(SpillWriter::BOUND_BUFFERS / 2, false)),
+        ];
+        for (name, batch) in &shapes {
+            let decoded = decoded_bytes(batch);
+            let slice = usize::try_from(decoded).unwrap_or(usize::MAX);
+            let bound = SpillWriter::scratch_bound(slice);
+            for compressed in [false, true] {
+                let reserved = scratch_bytes(batch, decoded, compressed);
+                assert!(
+                    reserved <= bound,
+                    "{name} compressed={compressed}: reserves {reserved}, bound {bound}"
+                );
+            }
+        }
+        // A 64 KiB slice's bound, which exec's spill credit is sized by.
+        assert_eq!(SpillWriter::scratch_bound(64 << 10), 335_296);
     }
 }

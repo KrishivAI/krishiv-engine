@@ -72,7 +72,9 @@ pub(super) use parts::{HANDBACKS, PANICS};
 /// Groups per state batch when spilling and merging (one finalize step).
 const CHUNK: usize = 1024;
 /// Memory a spillable table keeps reserved for the scratch of spill I/O
-/// (a writer needs about twice the batch it encodes plus a 64 KiB buffer).
+/// (a writer needs about four times the batch it encodes plus a 64 KiB
+/// buffer, [`krishiv_memory::SpillWriter::scratch_bound`]; batches are cut
+/// to fit, `chunking::spill_chunk`).
 const HEADROOM: usize = 128 << 10;
 /// Fewest rows of an input batch applied at once: a batch whose worst case
 /// (every row a new group) the pool refuses is applied in halves down to
@@ -607,7 +609,10 @@ impl Spiller {
         let mut w = self.scope.writer(schema, scratch)?;
         for chunk in chunks {
             self.query.check_cancelled()?;
-            w.write(&mem.batch(chunk)?)?;
+            // In slices whose scratch fits a table's spill headroom, as the
+            // table's own spills: a compressed write's scratch is about four
+            // times what it encodes, and the pool may be full.
+            crate::join::write_in_slices(&mut w, &mem.batch(chunk)?, chunking::SPILL_FRAME)?;
         }
         self.finish(w)
     }

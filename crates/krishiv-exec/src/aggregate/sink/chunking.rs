@@ -2,14 +2,22 @@
 //! How a hash aggregate's table is cut for disk: groups per spilled batch,
 //! per output frame, and chunks that stay within one radix partition.
 
+use krishiv_memory::SpillWriter;
+
 use super::{CHUNK, HEADROOM, RowTable, Table};
 
 /// Groups per spilled batch, so that encoding one fits [`HEADROOM`]: a
 /// table's bytes per group bound its state's.
 pub(super) fn spill_chunk(memory: usize, groups: usize) -> usize {
     let per_group = memory / groups.max(1);
-    ((HEADROOM - (64 << 10)) / 3 / per_group.max(1)).clamp(16, CHUNK)
+    (SPILL_FRAME / per_group.max(1)).clamp(16, CHUNK)
 }
+
+/// Bytes of a spilled batch whose write scratch fits [`HEADROOM`]: a write
+/// of `f` bytes reserves [`SpillWriter::scratch_bound`]`(f)`, its value at
+/// 0 plus at most `4f + f/64 + 2`.
+pub(super) const SPILL_FRAME: usize = (HEADROOM - SpillWriter::scratch_bound(0) - 2) * 64 / 257;
+const _: () = assert!(SpillWriter::scratch_bound(SPILL_FRAME) <= HEADROOM);
 
 /// Group ids of `table` in chunks of at most `size`; a row table's chunks
 /// stay within one radix partition, whose states are one partition's

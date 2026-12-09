@@ -848,9 +848,7 @@ async fn a_cancel_during_a_result_spill_releases_everything() {
 }
 
 /// A spill of an aggregate's result that fails (its spill directory is
-/// full) fails the query with that error; nothing is left behind. (40,000
-/// groups: the result must spill while one compressed write's scratch,
-/// its largest buffer's copy included, still fits the 1.7 MB limit.)
+/// full) fails the query with that error; nothing is left behind.
 #[tokio::test]
 async fn a_failed_result_spill_fails_the_query() {
     let (spill, scope) = spill_dir_capped(4096);
@@ -859,7 +857,7 @@ async fn a_failed_result_spill_fails_the_query() {
         limit: 1_700_000,
         ..Opts::default()
     };
-    let r = exec_with(unread_plan(40_000, Some(scope)), o, false).await;
+    let r = exec_with(unread_plan(20_000, Some(scope)), o, false).await;
     let e = r
         .err()
         .unwrap_or_else(|| unreachable!("the result could not spill"));

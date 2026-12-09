@@ -814,6 +814,14 @@ fn two_tasks_of_one_query_share_their_chunks() {
 /// that the old code passed most of the time: the waits are covered
 /// deterministically by `krishiv-memory`'s `tests/abort_waits.rs`.
 /// `KRISHIV_NLJ_TWO_TASK_RUNS` repeats it (a stress loop).
+/// Below two writes' scratch at once (two 64 KiB slices, compressed:
+/// `SpillWriter::scratch_bound`, about 327 KiB each), above one.
+const TWO_WRITES_OVERFILL: usize = 576 << 10;
+const _: () = assert!(
+    2 * krishiv_memory::SpillWriter::scratch_bound(64 << 10) > TWO_WRITES_OVERFILL
+        && krishiv_memory::SpillWriter::scratch_bound(64 << 10) < TWO_WRITES_OVERFILL
+);
+
 #[test]
 fn two_tasks_finish_when_their_spill_writes_fill_the_pool() {
     let _ = tracing::subscriber::set_global_default(StderrEvents);
@@ -822,7 +830,7 @@ fn two_tasks_finish_when_their_spill_writes_fill_the_pool() {
     let build: Vec<Option<i64>> = (0..300_000).map(|i| Some((i * 7) % 100_000)).collect();
     let want = expected_by(JoinType::FullOuter, &is_near, &probe, &build);
     for _ in 0..runs {
-        let [(a, _), (b, _)] = run_two_tasks(&probe, &build, 320 << 10);
+        let [(a, _), (b, _)] = run_two_tasks(&probe, &build, TWO_WRITES_OVERFILL);
         assert_eq!(a, want);
         assert_eq!(b, want);
     }
