@@ -14,7 +14,7 @@ use krishiv_kernels::cast::{CastMode as KernelMode, CastOptions, FixedOffset, ca
 use krishiv_types::DataType;
 
 use super::coerce::{ordinal, quoted_type};
-use super::exprs::{Bound, pretty};
+use super::exprs::{Bound, WindowUse, pretty};
 use super::{AnalysisError, TableFunctionKind, TableFunctionLookup};
 use crate::{BoundColumn, Expr, ExprNode, LogicalPlan, Origin, PlanNode};
 
@@ -229,8 +229,9 @@ impl Resolver<'_> {
         // to fold: `NON_FOLDABLE_ARGUMENT`, as in Spark.
         let mut bounds: Vec<Bound> = Vec::with_capacity(n);
         for arg in args {
-            let cx = Self::cx(&[], &[], env, "Range");
-            let mut cx = cx;
+            let mut cx = Self::cx(&[], &[], env, "Range");
+            // A window binds and is not foldable.
+            cx.windows = WindowUse::Allowed;
             // Inside `LATERAL` or a subquery the enclosing query's columns
             // resolve and then fail to fold (`NON_FOLDABLE_ARGUMENT`, a
             // Spark 4.2.0 run for a scalar subquery too); with nothing
@@ -324,6 +325,20 @@ impl Resolver<'_> {
                 b.expr.origin,
             )
         };
+        let non_foldable = || {
+            AnalysisError::new(
+                NonFoldableArgument {
+                    func_name: "`range`".to_owned(),
+                    param_name: format!("`{}`", RANGE_PARAMS[param]),
+                    param_type: "\"BIGINT\"".to_owned(),
+                },
+                b.expr.origin,
+            )
+        };
+        // A window is refused whatever its type.
+        if b.win.is_some() {
+            return Err(non_foldable());
+        }
         // The type check comes before folding: an array is an unexpected
         // type, not a non-foldable argument.
         let ty = b.ty.data_type.clone();
@@ -343,14 +358,7 @@ impl Resolver<'_> {
         }
         let folded = self.fold(&b.expr, self.ctx.conf.ansi);
         match folded {
-            None => Err(AnalysisError::new(
-                NonFoldableArgument {
-                    func_name: "`range`".to_owned(),
-                    param_name: format!("`{}`", RANGE_PARAMS[param]),
-                    param_type: "\"BIGINT\"".to_owned(),
-                },
-                b.expr.origin,
-            )),
+            None => Err(non_foldable()),
             Some(super::Constant::Error(e)) => {
                 // A folding error Spark raises while typing the call
                 // (overflow, malformed input) is raised as is.

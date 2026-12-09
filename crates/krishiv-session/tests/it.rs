@@ -742,6 +742,8 @@ mod window_any_value_strings;
 mod window_goldens;
 #[path = "window_grouping.rs"]
 mod window_grouping;
+#[path = "window_in_clauses.rs"]
+mod window_in_clauses;
 #[path = "window_range.rs"]
 mod window_range;
 #[path = "window_range_interval_keys.rs"]

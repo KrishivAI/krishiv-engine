@@ -156,6 +156,9 @@ pub(super) enum StarUse {
 pub(super) enum WindowUse {
     /// A select list (`Project`, `Aggregate`): windows are extracted.
     Allowed,
+    /// A `GROUP BY` key: as `Allowed`, and an aggregate over a window binds so
+    /// `check_grouping` reports `GROUP_BY_AGGREGATE`.
+    GroupKey,
     /// `WHERE`: `WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE`.
     Where,
     /// `HAVING`: `WINDOW_FUNCTION_NOT_ALLOWED_IN_CLAUSE`.
@@ -946,6 +949,7 @@ fn call_checks(
     kids: &[Bound],
     n: usize,
     observing: bool,
+    windows: WindowUse,
 ) -> Result<(), AnalysisError> {
     if entry.kind == FunctionKind::Window {
         let shown = with_children(e, kids.iter().map(Bound::shown).collect());
@@ -961,7 +965,7 @@ fn call_checks(
         if !observing && let Some(inner) = kids.iter().find_map(|k| k.agg) {
             return Err(AnalysisError::new(NestedAggregateFunction {}, inner));
         }
-        if kids[..n].iter().any(|k| k.win.is_some()) {
+        if windows != WindowUse::GroupKey && kids[..n].iter().any(|k| k.win.is_some()) {
             return Err(super::windows::window_in_aggregate(e.origin));
         }
     }

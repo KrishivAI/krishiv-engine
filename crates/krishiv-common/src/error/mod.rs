@@ -243,11 +243,16 @@ impl KrishivError {
     }
 
     /// This error with its message worded as `release` words it (the default text is Spark
-    /// 4.2's: `UNSUPPORTED_TIME_PRECISION` says `[0, 6]` there and `[0, 9]` in 4.3). Unchanged
-    /// when the class does not exist in `release`.
+    /// 4.3's: `UNSUPPORTED_TIME_PRECISION` says `[0, 9]` there and `[0, 6]` in 4.2), without the
+    /// parameters that release's message does not have. Unchanged when the class does not exist
+    /// in `release`.
     #[must_use]
     pub fn in_release(mut self, release: SparkRelease) -> Self {
-        if let Some(template) = self.class.message_template_for(release) {
+        if let (Some(template), Some(names)) = (
+            self.class.message_template_for(release),
+            self.class.parameters_for(release),
+        ) {
+            self.parameters.retain(|(name, _)| names.contains(name));
             self.message = template::render(template, &self.parameters);
         }
         self
