@@ -129,6 +129,15 @@ fn rows_follow_spark() {
 }
 
 const ERRORS: &[(&str, &str)] = &[
+    // Spark 4.2.0 and 4.3.0: `greatest`/`least` order their arguments, a map does not.
+    (
+        "greatest(map(1,2), map(1,3))",
+        "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+    ),
+    (
+        "least(map(1,2), map(1,3))",
+        "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+    ),
     ("array_max(1)", "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"),
     (
         "array_max(array(map(1,2)))",
