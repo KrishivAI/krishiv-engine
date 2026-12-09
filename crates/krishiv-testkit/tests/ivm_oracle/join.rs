@@ -9,9 +9,8 @@ use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int32Array, Int64Array};
 use krishiv_common::error::ErrorClass;
-use krishiv_exec::ivm::arrangement::{
-    Arrangement, JoinKey, LateRetraction, PreparedDelta, delta_join,
-};
+use krishiv_exec::ivm::arrangement::{Arrangement, JoinKey, delta_join};
+use krishiv_exec::ivm::weighted::{LateRetraction, PreparedDelta};
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_types::DataType;
 
