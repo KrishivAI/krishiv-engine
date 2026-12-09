@@ -14,6 +14,7 @@ pub(crate) mod lineage;
 pub(crate) mod maintenance;
 pub(crate) mod manifest_cache;
 pub(crate) mod merge;
+pub(crate) mod metastore_commit;
 pub(crate) mod mor_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;

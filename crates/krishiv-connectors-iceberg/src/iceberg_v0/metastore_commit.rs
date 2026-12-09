@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The commit of a metastore catalog's Iceberg table (design note `0.4-hms-glue.md` §3): the
+//! connector reads the metadata file the [`PointerStore`] names, checks the requirements, applies
+//! the updates, writes the next `%05d-<uuid>[.gz].metadata.json` file itself and asks the store
+//! to move the pointer to it (Java's `BaseMetastoreTableOperations`).
+
+use std::io::Write as _;
+use std::str::FromStr as _;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use iceberg::compression::CompressionCodec;
+use iceberg::io::FileIO;
+use iceberg::spec::{TableMetadata, TableMetadataBuilder};
+use iceberg::{MetadataLocation, TableRequirement, TableUpdate};
+use krishiv_common::error::{InternalError, KrishivError, KrishivIcebergCommitFailed};
+use krishiv_io::PutIfAbsent;
+
+use super::commit::{CommitOutcome, CommitTable, REMOVED};
+use super::scan::check_size;
+use super::storage::{Registered, from_iceberg};
+use crate::pointer_store::{Pointer, PointerStore, SwapOutcome};
+
+/// Java's `TableProperties.METADATA_DELETE_AFTER_COMMIT_ENABLED`.
+const DELETE_AFTER_COMMIT: &str = "write.metadata.delete-after-commit.enabled";
+
+/// One table of a metastore catalog, committing through its [`PointerStore`].
+pub(crate) struct MetastoreCommit {
+    store: Arc<dyn PointerStore>,
+    file_io: FileIO,
+    registered: Registered,
+    max_metadata_bytes: u64,
+}
+
+impl MetastoreCommit {
+    pub(crate) fn new(
+        store: Arc<dyn PointerStore>,
+        file_io: FileIO,
+        registered: Registered,
+        max_metadata_bytes: u64,
+    ) -> Self {
+        Self {
+            store,
+            file_io,
+            registered,
+            max_metadata_bytes,
+        }
+    }
+
+    /// The pointer and the metadata file it names, read under the parse limit.
+    async fn read_current(&self) -> Result<(Pointer, TableMetadata), KrishivError> {
+        let pointer = self.store.current().await?;
+        let size = self
+            .file_io
+            .new_input(&pointer.location)
+            .map_err(from_iceberg)?
+            .metadata()
+            .await
+            .map_err(from_iceberg)?
+            .size;
+        check_size(
+            "metadata file",
+            &pointer.location,
+            size,
+            self.max_metadata_bytes,
+        )?;
+        let metadata = TableMetadata::read_from(&self.file_io, &pointer.location)
+            .await
+            .map_err(from_iceberg)?;
+        Ok((pointer, metadata))
+    }
+
+    fn failed(&self, updates: &[TableUpdate], reason: String) -> CommitOutcome {
+        let (snapshot_id, write_id) = super::rest_commit::request_ids(updates);
+        CommitOutcome::Failed(
+            KrishivIcebergCommitFailed {
+                table: self.store.name(),
+                snapshot_id,
+                write_id,
+                attempts: "1".to_owned(),
+                reason,
+                files: REMOVED.to_owned(),
+            }
+            .into(),
+        )
+    }
+
+    /// Writes `metadata` at `location`, refusing to replace a file that is there.
+    async fn write_new(
+        &self,
+        metadata: &TableMetadata,
+        location: &MetadataLocation,
+    ) -> Result<(), KrishivError> {
+        let bytes = encode(metadata, location)?;
+        let at = self.registered.paths.locate(&location.to_string())?;
+        let io = &self.registered.io;
+        match io.put_if_absent(&at.store, &at.path, bytes.clone()).await? {
+            PutIfAbsent::Created => Ok(()),
+            PutIfAbsent::Exists => Err(InternalError {
+                message: format!(
+                    "the new Iceberg metadata file {} is already there",
+                    at.display
+                ),
+            }
+            .into()),
+            PutIfAbsent::Unsupported => io.put_object(&at.store, &at.path, bytes).await,
+        }
+    }
+
+    /// Deletes `location`, logging (never failing) when the store refuses.
+    async fn delete(&self, location: &str) {
+        let result = match self.registered.paths.locate(location) {
+            Ok(at) => self.registered.io.delete(&at.store, &at.path).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            tracing::warn!(
+                target: "krishiv::catalog",
+                table = self.store.name().as_str(),
+                location,
+                error = %e,
+                "an Iceberg metadata file was not deleted"
+            );
+        }
+    }
+}
+
+/// The JSON of `metadata`, gzip-compressed when `location` says so (`.gz.metadata.json`).
+fn encode(metadata: &TableMetadata, location: &MetadataLocation) -> Result<Bytes, KrishivError> {
+    let internal = |what: &str, e: &dyn std::fmt::Display| -> KrishivError {
+        InternalError {
+            message: format!("Iceberg metadata that does not {what}: {e}"),
+        }
+        .into()
+    };
+    let json = serde_json::to_vec(metadata).map_err(|e| internal("serialize", &e))?;
+    match location.compression_codec() {
+        CompressionCodec::None => Ok(Bytes::from(json)),
+        CompressionCodec::Gzip(_) => {
+            let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+            gz.write_all(&json).map_err(|e| internal("compress", &e))?;
+            let out = gz.finish().map_err(|e| internal("compress", &e))?;
+            Ok(Bytes::from(out))
+        }
+        other => Err(internal("compress", &format!("codec {other:?}"))),
+    }
+}
+
+/// The next metadata file after `base` (Java's `newTableMetadataFilePath`): version + 1, or
+/// version 0 when the base name carries none, in the directory and codec `metadata` asks for.
+fn next_location(base: &str, metadata: &TableMetadata) -> Result<MetadataLocation, KrishivError> {
+    let next = match MetadataLocation::from_str(base) {
+        Ok(b) => b.with_next_version().try_with_new_metadata(metadata),
+        Err(_) => MetadataLocation::try_new_with_metadata(metadata),
+    };
+    next.map_err(from_iceberg)
+}
+
+#[async_trait]
+impl CommitTable for MetastoreCommit {
+    fn name(&self) -> String {
+        self.store.name()
+    }
+
+    async fn commit(
+        &self,
+        requirements: Vec<TableRequirement>,
+        updates: Vec<TableUpdate>,
+    ) -> CommitOutcome {
+        let (base, metadata) = match self.read_current().await {
+            Ok(b) => b,
+            Err(e) => {
+                return self.failed(&updates, format!("the table's metadata was not read ({e})"));
+            }
+        };
+        if requirements
+            .iter()
+            .any(|r| r.check(Some(&metadata)).is_err())
+        {
+            return CommitOutcome::Conflict { stale: false };
+        }
+        let mut builder =
+            TableMetadataBuilder::new_from_metadata(metadata, Some(base.location.clone()));
+        for update in updates.iter().cloned() {
+            builder = match update.apply(builder) {
+                Ok(b) => b,
+                Err(e) => {
+                    return self.failed(&updates, format!("an update was refused ({e})"));
+                }
+            };
+        }
+        let built = match builder.build() {
+            Ok(b) => b,
+            Err(e) => return self.failed(&updates, format!("an update was refused ({e})")),
+        };
+        let location = match next_location(&base.location, &built.metadata) {
+            Ok(l) => l,
+            Err(e) => return self.failed(&updates, e.to_string()),
+        };
+        if let Err(e) = self.write_new(&built.metadata, &location).await {
+            return self.failed(&updates, format!("the metadata file was not written ({e})"));
+        }
+        let new = location.to_string();
+        match self.store.swap(&base, &new).await {
+            SwapOutcome::Swapped => {
+                let delete_old = built
+                    .metadata
+                    .properties()
+                    .get(DELETE_AFTER_COMMIT)
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                if delete_old {
+                    for log in &built.expired_metadata_logs {
+                        self.delete(&log.metadata_file).await;
+                    }
+                }
+                CommitOutcome::Committed(Box::new(built.metadata))
+            }
+            SwapOutcome::Conflict => {
+                self.delete(&new).await;
+                CommitOutcome::Conflict { stale: false }
+            }
+            SwapOutcome::Failed(e) => {
+                self.delete(&new).await;
+                self.failed(&updates, format!("the catalog refused the swap ({e})"))
+            }
+            SwapOutcome::Unknown(why) => CommitOutcome::Unknown(why),
+        }
+    }
+
+    async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        Ok(self.load_located(all_snapshots).await?.0)
+    }
+
+    async fn load_located(
+        &self,
+        _all_snapshots: bool,
+    ) -> Result<(TableMetadata, Option<String>), KrishivError> {
+        let (pointer, metadata) = self.read_current().await?;
+        Ok((metadata, Some(pointer.location)))
+    }
+}
