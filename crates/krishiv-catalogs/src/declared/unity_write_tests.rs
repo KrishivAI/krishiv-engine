@@ -193,6 +193,15 @@ fn an_external_delta_write_signs_with_the_read_write_answer() {
     let signed: BTreeSet<Option<String>> = seen.iter().map(|r| r.key_id.clone()).collect();
     assert_eq!(signed, BTreeSet::from([Some(WRITE_KEY.to_owned())]));
 
+    // A later scan of the same table reuses the held `READ` answer: nothing is asked again and its requests are
+    // signed with the read key, never the write key.
+    s3.clear_seen();
+    let again = open(&table, &io, Some(&s3), false).unwrap();
+    assert!(!again.capabilities().batch_write);
+    let _ = again.scan().unwrap();
+    assert_eq!(ops(&asked), ["READ", "READ_WRITE"]);
+    assert_eq!(s3.key_ids(), BTreeSet::from([Some(READ_KEY.to_owned())]));
+
     // A session of its own (reads only): `READ`, never the write key.
     let (s, _clock) = session(&server, Some(&s3));
     s3.clear_seen();
@@ -295,6 +304,36 @@ fn an_allowed_prefixes_write_commits_to_the_local_log() {
         rows(&s, "SELECT id, name FROM lake.db.t"),
         pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d")])
     );
+}
+
+/// An `EXTERNAL` table whose log declares `catalogManaged` is not written: UC ratifies its commits, so a commit
+/// to `_delta_log` by path would go around the catalog (the connector's refusal, §5).
+#[test]
+fn a_catalog_managed_external_table_is_not_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let file = write_rows(&dir);
+    let protocol = r#"{"minReaderVersion":3,"minWriterVersion":7,"readerFeatures":["vacuumProtocolCheck","catalogManaged"],"writerFeatures":["vacuumProtocolCheck","catalogManaged","inCommitTimestamp"]}"#;
+    write_log(
+        &dir,
+        &file,
+        protocol,
+        r#"{"delta.enableInCommitTimestamps":"true"}"#,
+    );
+    let (server, asked) = uc("DELTA", "EXTERNAL", &url(&dir));
+    let catalog = built(&server, "allowed-prefixes", Some("true")).unwrap();
+    let io = LocalIo::new(tmp.path()).unwrap();
+    let e = open(&loaded(&catalog, &io), &io, None, true)
+        .and_then(|target| append_with(&*target, &[(3, "c")], Some("uc6-cm")).map(drop))
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+    assert!(e.to_string().contains("catalog-managed"), "{e}");
+    assert!(!dir.join("_delta_log/00000000000000000001.json").exists());
+    assert!(ops(&asked).is_empty());
 }
 
 /// `option.write` takes true or false only, refused at startup otherwise.

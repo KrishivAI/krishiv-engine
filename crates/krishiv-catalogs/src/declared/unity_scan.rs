@@ -239,6 +239,8 @@ impl DeclaredTable for UnityScan {
 #[derive(Debug)]
 struct ReadOnly(Arc<dyn TableProvider>);
 
+// Every read method is forwarded; `capabilities`, `writer` and `row_level` stay at the trait's defaults on purpose
+// (no write capability, a write refused, no row-level table), so a `READ` answer never serves a write.
 impl TableProvider for ReadOnly {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         self.0.scan()

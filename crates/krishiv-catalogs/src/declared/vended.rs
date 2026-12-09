@@ -398,7 +398,9 @@ impl VendedCache {
     /// `REFRESH TABLE` dropped answers since `drops` was read (the answer is returned for this use only, so no later
     /// query reads credentials the refresh discarded). A newer entry `serves` rejects (an answer for an earlier table
     /// of this name) is replaced, so later opens do not refetch until it expires (review 32eba71b4 nit). Any
-    /// `REFRESH TABLE` counts, not only this table's: a refresh across one is merely not cached.
+    /// `REFRESH TABLE` counts, not only this table's: a refresh across one is merely not cached. A query still
+    /// running on the earlier table of this name can likewise replace the newer table's answer here; that costs the
+    /// newer table's next open one refetch (`serves` refuses the answer it finds), and no read is given a wrong one.
     pub(crate) fn publish(
         &self,
         key: Key,

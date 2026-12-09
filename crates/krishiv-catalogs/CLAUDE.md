@@ -118,7 +118,7 @@ input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it retur
   the connector's gate), unpartitioned `PARQUET` as a `FileTable`; CSV, partitioned Parquet and locations with glob characters are
   `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Locations are placed by the query's (confined) paths, or with `storage = vended` by the vended paths (kept on the scan while the query holds it: they own the query's store registry). A scan's provider is read-only (`unity_scan.rs` `ReadOnly`: a `READ` answer never serves a write). Writes (UC-6,
   `0.4-unity.md` §5): `option.write = true` (default `false`; anything but true/false refused at startup) and
-  `DeclaredTable::open_for_write` (krishiv-session; the session's write path opens a target with it, IS-0) open an
+  `DeclaredTable::open_for_write` (krishiv-session; the session's write path will open a target with it, IS-0) open an
   `EXTERNAL` Delta table with a `READ_WRITE` answer (`storage = vended`; its own cache key) or the query's paths, written
   and committed to `_delta_log` by `krishiv-connectors-delta` (UC tracks an external table by location only; a
   catalog-managed protocol is the connector's refusal); managed tables (UC-7), tables without a `table_type`, Parquet and

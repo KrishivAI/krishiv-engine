@@ -139,7 +139,7 @@ struct UnityDeclared {
 
 impl UnityDeclared {
     /// The vended access of `table` for `caller` and `op` (`None` for `allowed-prefixes`). Nothing is fetched here.
-    fn vended_read(
+    fn vended_access(
         &self,
         caller: &CatalogCaller,
         schema: &str,
@@ -304,10 +304,10 @@ impl CallerCatalog for UnityDeclared {
                 .await?;
             Ok(loaded.map(|table| {
                 let meta = table.meta.clone();
-                let vended = self.vended_read(caller, &schema, &relation, &table, VendedOp::Read);
+                let vended = self.vended_access(caller, &schema, &relation, &table, VendedOp::Read);
                 // READ_WRITE is asked for only when the table is opened as a write target (§4.2, §5).
                 let vended_write = if self.writes {
-                    self.vended_read(caller, &schema, &relation, &table, VendedOp::ReadWrite)
+                    self.vended_access(caller, &schema, &relation, &table, VendedOp::ReadWrite)
                 } else {
                     None
                 };
