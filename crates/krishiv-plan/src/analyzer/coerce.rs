@@ -1091,7 +1091,12 @@ pub(super) fn inputs(
                     false,
                 ));
             }
-            common_casts(args, args, Rules::of(call))
+            let casts = common_casts(args, args, Rules::of(call))?;
+            // `greatest`/`least` order their arguments: a map does not (`INVALID_ORDERING_TYPE`).
+            if let Some(t) = unorderable(args, &casts) {
+                return Err(Mismatch::InvalidOrdering(t));
+            }
+            Ok(casts)
         }
         Inputs::CommonWithZero => {
             let all: Vec<Arg<'_>> = args.iter().copied().chain([hidden_zero()]).collect();
