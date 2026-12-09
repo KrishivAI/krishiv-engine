@@ -122,6 +122,19 @@ const ROWS: &[(&str, &str)] = &[
         "-cast('-12345678901234567890123456789012' as decimal(38,0))",
         "12345678901234567890123456789012",
     ),
+    // Spark 4.2.0 and 4.3.0: the ANSI intervals order as numbers (a year-month collect is refused by Connect only).
+    (
+        "cast(greatest(interval '1' day, interval '2' day, interval '36' hour) as string)",
+        "INTERVAL '2 00' DAY TO HOUR",
+    ),
+    (
+        "cast(least(interval '1' day, interval '2' day, cast(null as interval day)) as string)",
+        "INTERVAL '1' DAY",
+    ),
+    (
+        "cast(least(interval '1' month, interval '2' month) as string)",
+        "INTERVAL '1' MONTH",
+    ),
     ("array_repeat(1, 3)", "[1, 1, 1]"),
     ("array_repeat('a', 0)", "[]"),
     ("array_repeat(1, -1)", "[]"),
@@ -227,6 +240,33 @@ fn errors_follow_spark() {
             Err(e) => e,
         };
         assert_eq!(err.error_class().name(), *class, "{sql}: {err}");
+    }
+}
+
+/// Spark 4.2.0 and 4.3.0 fold a call of constants at analysis: a bad constant charset fails over
+/// no rows, and a column argument (or a null one) does not.
+#[test]
+fn constant_charset_fails_over_no_rows() {
+    let s = Session::new().unwrap();
+    for sql in [
+        "SELECT encode('a', 'bogus') FROM range(0)",
+        "SELECT decode(X'61', 'bogus') FROM range(0)",
+    ] {
+        let err = match block_on(s.sql(sql)) {
+            Ok(df) => block_on(df.collect()).expect_err(sql),
+            Err(e) => e,
+        };
+        assert_eq!(
+            err.error_class().name(),
+            "INVALID_PARAMETER_VALUE.CHARSET",
+            "{sql}: {err}"
+        );
+    }
+    for sql in [
+        "SELECT encode(cast(id as string), 'bogus') FROM range(0)",
+        "SELECT encode('a', null) FROM range(0)",
+    ] {
+        assert!(run(&s, sql).unwrap().is_empty(), "{sql}");
     }
 }
 
