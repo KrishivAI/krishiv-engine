@@ -1,0 +1,14 @@
+{
+  "category": "dfs-url-schema-redaction",
+  "format_version": 1,
+  "kind": "bug",
+  "owner": "DFS-4 triage",
+  "rules": [
+    {
+      "detail": "schema",
+      "file": "(parse_url|try_parse_url)$",
+      "order": 9070
+    }
+  ],
+  "summary": "parse_url/try_parse_url: the golden's schema text has Spark's credential redaction (*********(redacted)) which Krishiv's column name does not."
+}

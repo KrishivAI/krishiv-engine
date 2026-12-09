@@ -1,0 +1,70 @@
+--SET spark.sql.mapKeyDedupPolicy=EXCEPTION,spark.sql.timeType.enabled=true,spark.sql.session.timeZone=UTC
+
+SELECT monthname(CAST('2024-03-15' AS DATE));
+
+SELECT monthname(CAST('2024-01-15' AS DATE));
+
+SELECT monthname(CAST('2024-02-15' AS DATE));
+
+SELECT monthname(CAST('2024-03-15' AS DATE));
+
+SELECT monthname(CAST('2024-04-15' AS DATE));
+
+SELECT monthname(CAST('2024-05-15' AS DATE));
+
+SELECT monthname(CAST('2024-06-15' AS DATE));
+
+SELECT monthname(CAST('2024-07-15' AS DATE));
+
+SELECT monthname(CAST('2024-08-15' AS DATE));
+
+SELECT monthname(CAST('2024-09-15' AS DATE));
+
+SELECT monthname(CAST('2024-10-15' AS DATE));
+
+SELECT monthname(CAST('2024-11-15' AS DATE));
+
+SELECT monthname(CAST('2024-12-15' AS DATE));
+
+SELECT monthname(CAST(NULL AS DATE));
+
+SELECT monthname(d) FROM (VALUES (CAST('2024-01-01' AS DATE)), (CAST('2024-06-15' AS DATE)), (CAST('2024-12-31' AS DATE)), (CAST(NULL AS DATE))) AS t(d);
+
+SELECT monthname(CAST('2024-03-15 12:34:56' AS TIMESTAMP));
+
+SELECT monthname(CAST('2024-07-04 00:00:00' AS TIMESTAMP));
+
+SELECT monthname(CAST(NULL AS TIMESTAMP));
+
+SELECT monthname(ts) FROM (VALUES
+  (CAST('2024-01-15 01:02:03' AS TIMESTAMP)),
+  (CAST('2024-08-20 10:20:30' AS TIMESTAMP)),
+  (CAST('2024-11-30 23:59:59' AS TIMESTAMP)),
+  (CAST(NULL AS TIMESTAMP))
+) AS t(ts);
+
+SELECT monthname(CAST('2024-04-10 09:15:00' AS TIMESTAMP));
+
+SELECT monthname(CAST('2024-09-05 18:45:30' AS TIMESTAMP));
+
+SELECT monthname(CAST('2024-02-29 00:00:00' AS TIMESTAMP));
+
+SELECT monthname(CAST(NULL AS TIMESTAMP));
+
+SELECT monthname(CAST('2024-05-20 03:00:00' AS TIMESTAMP));
+
+SELECT monthname(CAST('2008-02-20' AS STRING));
+
+SELECT monthname(CAST('2024-03-15 12:00:00' AS STRING));
+
+SELECT monthname(d) FROM (VALUES (CAST('2024-01-01' AS STRING)), (CAST(NULL AS STRING)), (CAST('2024-12-07 10:00:00' AS STRING))) AS t(d);
+
+SET spark.sql.ansi.enabled=true;
+
+SELECT monthname(CAST('not-a-date' AS STRING));
+
+SET spark.sql.ansi.enabled=false;
+
+SELECT monthname(123);
+
+SELECT monthname();

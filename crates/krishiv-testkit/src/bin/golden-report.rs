@@ -4,7 +4,7 @@
 //!
 //! `cargo run -p krishiv-testkit --bin golden-report -- [--tag TAG] [--jdk 17|21] [--manifest FILE]
 //! [--out FILE] [--engine reject-all|sql-parse|session] [--cases FILE] [--ratchet check|update]
-//! [--known-failures FILE] [--only NAME]` (or `cargo xtask golden`). `--only` runs the golden files
+//! [--known-failures FILE] [--only NAME] [--spark-tag TAG]` (or `cargo xtask golden`). `--only` runs the golden files
 //! whose name contains NAME (a quick look at one file; not with `--ratchet`).
 //!
 //! * The default engine is the reject-all stub (0/0/0 with the real denominators);
@@ -31,7 +31,7 @@ use krishiv_testkit::golden::sql_parse::{ParseOnlyEngine, in_dql_scope};
 use krishiv_testkit::golden::{DEFAULT_TAG, GoldenSet, Jdk, report};
 
 const USAGE: &str = "usage: golden-report [--tag TAG] [--jdk 17|21] [--manifest FILE] [--out FILE] \
-[--engine reject-all|sql-parse|session] [--cases FILE] [--only NAME] [--ratchet check|update] [--reclassify CATEGORY] [--known-failures FILE]";
+[--engine reject-all|sql-parse|session] [--cases FILE] [--only NAME] [--ratchet check|update] [--reclassify CATEGORY] [--known-failures FILE] [--spark-tag TAG]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ratchet {
@@ -63,6 +63,7 @@ fn run_cli() -> Result<(), String> {
     let mut engine_name = "reject-all".to_owned();
     let mut cases_out = None;
     let mut only: Option<String> = None;
+    let mut spark_tag: Option<String> = None;
     let mut mode = Ratchet::Off;
     let mut reclassify: Option<String> = None;
     let mut args = std::env::args().skip(1);
@@ -70,6 +71,7 @@ fn run_cli() -> Result<(), String> {
         let value = args.next().ok_or_else(|| USAGE.to_owned())?;
         match flag.as_str() {
             "--tag" => tag = value,
+            "--spark-tag" => spark_tag = Some(value),
             "--reclassify" => reclassify = Some(value),
             "--manifest" => manifest_path = PathBuf::from(value),
             "--known-failures" => known_path = PathBuf::from(value),
@@ -128,7 +130,9 @@ fn run_cli() -> Result<(), String> {
             &in_dql_scope,
         ),
         "session" => {
-            let mut engine = SessionEngine::new().map_err(|e| e.message)?.with_tag(&tag);
+            let mut engine = SessionEngine::new()
+                .map_err(|e| e.message)?
+                .with_tag(spark_tag.as_deref().unwrap_or(&tag));
             run_with(&mut engine as &mut dyn Engine, &set, &manifest, &|_| true)
         }
         _ => run_with(&mut RejectAllEngine, &set, &manifest, &|_| true),

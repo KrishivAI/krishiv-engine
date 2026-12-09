@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+statement ok
+CREATE TABLE test_is_valid_utf8(value STRING) AS VALUES
+  (arrow_cast('Hello, world!', 'Utf8')),
+  (arrow_cast('Spark', 'Utf8')),
+  (arrow_cast('DataFusion', 'Utf8')),
+  (arrow_cast('ASCII only 123 !@#', 'Utf8')),
+  (arrow_cast(NULL, 'Utf8'));
+
+query B
+SELECT is_valid_utf8(value) FROM test_is_valid_utf8;
+----
+true
+true
+true
+true
+NULL
+
+query B
+SELECT is_valid_utf8(CAST(NULL AS string));
+----
+NULL
+
+query B
+SELECT is_valid_utf8(CAST('Hello, world!' AS string));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST('😀🎉✨' AS string));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST('' AS string));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST('ASCII only 123 !@#' AS string));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'C2A9' AS BINARY));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'C2AE' AS BINARY));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'E282AC' AS BINARY));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'E284A2' AS BINARY));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'F09F9880' AS BINARY));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'F09F8E89' AS BINARY));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'80' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'BF' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'808080' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'C2' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'E2' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'F0' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'E282' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'C081' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'E08080' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'F0808080' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'FE' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'FF' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'61C262' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'41BF42' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'ED9FBF' AS BINARY));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'EDA080' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'EDBFBF' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'F48FBFBF' AS BINARY));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'F4908080' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'6162C2A963' AS BINARY));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'6162806364' AS BINARY));
+----
+false
+
+query B
+SELECT is_valid_utf8(CAST(x'610062' AS BINARY));
+----
+true
+
+query B
+SELECT is_valid_utf8(CAST(x'' AS BINARY));
+----
+true

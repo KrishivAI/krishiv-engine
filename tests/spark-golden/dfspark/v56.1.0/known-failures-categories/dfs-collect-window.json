@@ -1,0 +1,14 @@
+{
+  "category": "dfs-collect-window",
+  "format_version": 1,
+  "kind": "bug",
+  "owner": "DFS-4 triage",
+  "rules": [
+    {
+      "detail": "rows differ",
+      "file": "collect_window$",
+      "order": 9020
+    }
+  ],
+  "summary": "collect_list/collect_set over a window frame returns the whole partition instead of the frame."
+}
