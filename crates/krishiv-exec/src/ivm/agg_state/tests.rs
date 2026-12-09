@@ -718,6 +718,33 @@ fn a_sum_without_a_row_is_a_late_retraction() {
     );
 }
 
+/// Review c2c204cce nit 5: `apply_delta` applies a group's insertions before its retractions whatever their
+/// order, so `-(3)` then `+(3)` into an empty group passes; a Δ that retracts a row never held still fails, and
+/// the group is then unchanged.
+#[test]
+fn apply_delta_applies_insertions_first_all_or_nothing() {
+    let mut g = GroupState::new(1);
+    let three: &[Option<i128>] = &[Some(3)];
+    let five: &[Option<i128>] = &[Some(5)];
+    assert!(
+        g.clone().apply(three, -1).is_err(),
+        "row by row, -(3) first fails"
+    );
+    g.apply_delta(&[(three, -1), (three, 1)])
+        .expect("nets to zero");
+    assert_eq!(g, GroupState::new(1));
+    g.apply_delta(&[(five, 1)]).expect("insert");
+    let before = g.clone();
+    assert_eq!(
+        g.apply_delta(&[(five, -1), (three, -1), (three, 1), (five, 1), (three, -1)]),
+        Err(AggStateError::Invalid("a sum part without a non-NULL row"))
+    );
+    assert_eq!(g, before, "unchanged on the error");
+    g.apply_delta(&[(five, -1), (three, 1)])
+        .expect("moves the value");
+    assert_eq!(g.rows(), 1);
+}
+
 /// Review 4ca467cd3 F1: decode refuses a negative row count, a negative non-NULL count and a non-NULL count
 /// above the row count.
 #[test]

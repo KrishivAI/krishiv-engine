@@ -525,7 +525,9 @@ impl GroupState {
     }
 
     /// The emitted representative of the group key, `RowValue(group key)` (empty for a global aggregate): the key
-    /// columns of the group's output row, so its `-1` retracts exactly the row downstream received.
+    /// columns of the group's output row, so its `-1` retracts exactly the row downstream received. A `0x01` value
+    /// decodes with an empty representative; for a keyed group that is not a valid `RowValue`, so the operator
+    /// treats it as `missing_operator_state` (or corrupt) and never emits it. No build wrote `0x01` to a real root.
     #[must_use]
     pub fn rep(&self) -> &[u8] {
         &self.rep
@@ -578,6 +580,23 @@ impl GroupState {
         })?;
         self.rows = rows;
         self.calls = calls;
+        Ok(())
+    }
+
+    /// Applies one group's Δ (`(values, w)` per consolidated row, as [`Self::apply`]) with every insertion before
+    /// every retraction, whatever their order in `rows`, so a Δ that is a valid multiset change passes (design §3
+    /// r18, Δ order per group). All or nothing: on an error the group is unchanged.
+    ///
+    /// # Errors
+    /// As [`Self::apply`], for the first row that fails.
+    pub fn apply_delta(&mut self, rows: &[(&[Option<i128>], i64)]) -> Result<(), AggStateError> {
+        let mut next = self.clone();
+        let inserts = rows.iter().filter(|(_, w)| *w > 0);
+        let retracts = rows.iter().filter(|(_, w)| *w < 0);
+        for &(values, w) in inserts.chain(retracts) {
+            next.apply(values, w)?;
+        }
+        *self = next;
         Ok(())
     }
 

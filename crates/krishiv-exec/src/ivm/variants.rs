@@ -19,6 +19,10 @@
 //! first remaining variant becomes the representative; a key that disappears has none. It returns every touched
 //! key's representative before and after, so `DistinctOp` emits only the changes and `IncAggregateOp` retracts its
 //! previous output row with the representative it carried.
+//!
+//! The representatives map here is in memory. For `agg_keys` the design stores the representative only in the
+//! group's `agg` value (§3's state table has no `agg_keys` representative state): the operator that wraps this
+//! takes the `before` representative from the `agg` value, so no second persisted copy appears.
 
 use std::collections::BTreeMap;
 
@@ -49,9 +53,42 @@ impl RepChange {
     }
 }
 
+/// Which operator's state a [`KeyVariants`] is: it names the state and fixes what `warn_drop` does (§3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariantsState {
+    /// `DistinctOp`'s `distinct` (its representatives are `distinct_rep`): it holds rows, so `warn_drop` clamps a
+    /// late variant to its stored weight and counts the excess.
+    Distinct,
+    /// `IncAggregateOp`'s `agg_keys`: the aggregate holds no rows and cannot tell which input row was late, so a
+    /// late variant is `KRISHIV_IVM_LATE_RETRACTION` under every policy; under `warn_drop` it acts as
+    /// `full_refresh` (the refresher counts the event).
+    AggKeys,
+}
+
+impl VariantsState {
+    /// The state's base name.
+    #[must_use]
+    pub fn base(self) -> &'static str {
+        match self {
+            Self::Distinct => "distinct",
+            Self::AggKeys => "agg_keys",
+        }
+    }
+
+    /// The policy this state's check applies for the configured `policy`.
+    #[must_use]
+    pub fn policy(self, policy: LateRetraction) -> LateRetraction {
+        match (self, policy) {
+            (Self::AggKeys, LateRetraction::WarnDrop) => LateRetraction::FullRefresh,
+            (_, policy) => policy,
+        }
+    }
+}
+
 /// A key's variants (a weighted multiset of `RowValue(key)` per `norm(key)`) and its emitted representative.
 #[derive(Debug)]
 pub struct KeyVariants {
+    of: VariantsState,
     encoder: NormKeyEncoder,
     rows: WeightedSet,
     reps: BTreeMap<Vec<u8>, Vec<u8>>,
@@ -59,11 +96,12 @@ pub struct KeyVariants {
 
 impl KeyVariants {
     /// The variants of operator `operator_id`'s keys of `key_types`, in state `<base>.k1` (`.c1` added when a key
-    /// string is collated).
+    /// string is collated), `base` from `of`.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` for no key column or a type that is never a key.
-    pub fn new(operator_id: u32, key_types: &[DataType], base: &str) -> Result<Self> {
+    pub fn new(operator_id: u32, key_types: &[DataType], of: VariantsState) -> Result<Self> {
+        let base = of.base();
         if key_types.is_empty() {
             return Err(internal(format!(
                 "{base} state of operator {operator_id} with no key column"
@@ -72,6 +110,7 @@ impl KeyVariants {
         let encoder = NormKeyEncoder::new(key_types)?;
         let rows = WeightedSet::new(operator_id, encoder.state_name(base));
         Ok(Self {
+            of,
             encoder,
             rows,
             reps: BTreeMap::new(),
@@ -107,10 +146,11 @@ impl KeyVariants {
     }
 
     /// Consolidates a Δ batch (the key columns, one weight per row) and checks it against the multiset (check
-    /// before emit). A NULL is a value.
+    /// before emit) under [`VariantsState::policy`]. A NULL is a value.
     ///
     /// # Errors
-    /// `KRISHIV_IVM_LATE_RETRACTION` under `error` and `full_refresh` when a row's weight would go below zero;
+    /// `KRISHIV_IVM_LATE_RETRACTION` under `error` and `full_refresh` (for `agg_keys` under every policy) when a
+    /// row's weight would go below zero;
     /// `KRISHIV_IVM_WEIGHT_OVERFLOW` when the Δ's weights for one row, or that sum plus the stored weight, leave
     /// `i64`; `KRISHIV_IVM_STATE_KEY_TOO_LARGE` for a state key past the cap; `INTERNAL_ERROR` when the columns
     /// do not match the key types or the weights, or a row type has no `RowValue` encoding. The state is unchanged
@@ -140,7 +180,7 @@ impl KeyVariants {
         for (row, (key, &weight)) in norm.into_iter().zip(weights).enumerate() {
             self.rows.add(&mut delta, key, &normalized, row, weight)?;
         }
-        self.rows.check(&mut delta, policy)?;
+        self.rows.check(&mut delta, self.of.policy(policy))?;
         Ok(delta)
     }
 
@@ -150,7 +190,8 @@ impl KeyVariants {
     /// `-(b, 3)`).
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` for a Δ prepared against another state; nothing is then changed.
+    /// `INTERNAL_ERROR` for a Δ prepared against another state; the entries before the bad one are then
+    /// integrated (the epoch is aborted and its state discarded).
     pub fn apply(&mut self, delta: &PreparedDelta) -> Result<Vec<RepChange>> {
         self.rows.integrate(delta)?;
         let mut changes = Vec::new();

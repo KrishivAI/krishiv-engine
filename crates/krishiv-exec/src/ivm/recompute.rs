@@ -19,7 +19,7 @@
 //! order, never arrival order**, so order-dependent aggregates (`first`, `last`, `collect_*`) give the same answer
 //! on a replay (§5.4 replay determinism). A group whose rows are gone emits `-1` its stored row and is deleted
 //! (a global aggregate, no group columns, is evaluated over no rows instead: Spark gives one row over an empty
-//! input); a group whose new row differs emits `-1` the old (if any) and `+1` the new; an unchanged row emits
+//! input; the task owning `kg(())` passes `touch_global` so epoch 0 over an empty source emits it); a group whose new row differs emits `-1` the old (if any) and `+1` the new; an unchanged row emits
 //! nothing. The evaluator receives the stored previous row, so it can keep the emitted group-key representative
 //! while that variant is still among the rows (§3 r6 R1); the rows it receives carry every collation variant.
 
@@ -146,25 +146,44 @@ impl RecomputeGroups {
     /// the group's output row as `RowValue v1`) and returns the output changes in group-key order, a group's
     /// `-1` before its `+1`. `out` changes only after every evaluation succeeded.
     ///
+    /// `touch_global` evaluates a global aggregate's one group even when the Δ does not name it, so epoch 0 over
+    /// an empty source emits Spark's one row (design §2, r5 F15); an unchanged row still emits nothing. Only
+    /// the task that owns `kg(())` ([`EMPTY_KEY_GROUP`](krishiv_kernels::hash::routing::EMPTY_KEY_GROUP), §2 r6
+    /// R8) passes `true`, so the global row is emitted once; it is explicit, never inferred from an empty `out`.
+    ///
     /// # Errors
-    /// `INTERNAL_ERROR` for a Δ prepared against another state; an error of `eval`. `groups` is then left
-    /// integrated (the epoch is aborted and its state discarded).
+    /// `INTERNAL_ERROR` for a Δ prepared against another state, or `touch_global` on a state with group
+    /// columns; an error of `eval`. `groups` is then left integrated (the epoch is aborted and its state
+    /// discarded).
     pub fn apply(
         &mut self,
         delta: &PreparedDelta,
+        touch_global: bool,
         mut eval: impl FnMut(&Group<'_>) -> Result<Vec<u8>>,
     ) -> Result<Vec<OutputRow>> {
-        self.groups.integrate(delta)?;
         let global = self.encoder.types().is_empty();
+        if touch_global && !global {
+            return Err(internal(format!(
+                "recompute groups {}: touch_global on a state with group columns",
+                self.groups.state_name()
+            )));
+        }
+        self.groups.integrate(delta)?;
+        // The touched groups in key order: the Δ's rows are sorted by state key, so equal norm keys are adjacent.
+        let mut touched: Vec<&[u8]> = Vec::new();
+        for (norm_key, _, _) in delta.rows() {
+            if touched.last() != Some(&norm_key) {
+                touched.push(norm_key);
+            }
+        }
+        if touch_global && touched.is_empty() {
+            // A key of no columns is the empty `norm` key.
+            touched.push(&[]);
+        }
         let mut output = Vec::new();
         // (norm(g), the new row or `None` for a vanished group), in group-key order.
         let mut changes: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
-        let mut last: Option<&[u8]> = None;
-        for (norm_key, _, _) in delta.rows() {
-            if last == Some(norm_key) {
-                continue;
-            }
-            last = Some(norm_key);
+        for norm_key in touched {
             let previous = self.out.get(norm_key).map(Vec::as_slice);
             let rows: Vec<(&[u8], i64)> = self.groups.probe(norm_key).collect();
             let next = if rows.is_empty() && !global {

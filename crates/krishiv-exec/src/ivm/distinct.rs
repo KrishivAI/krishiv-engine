@@ -19,7 +19,7 @@ use arrow_array::ArrayRef;
 use krishiv_types::DataType;
 
 use super::recompute::OutputRow;
-use super::variants::KeyVariants;
+use super::variants::{KeyVariants, VariantsState};
 use super::weighted::{LateRetraction, PreparedDelta};
 use crate::error::Result;
 
@@ -37,7 +37,7 @@ impl DistinctRows {
     /// # Errors
     /// `INTERNAL_ERROR` for no key column or a type that is never a key.
     pub fn new(operator_id: u32, key_types: &[DataType]) -> Result<Self> {
-        let variants = KeyVariants::new(operator_id, key_types, "distinct")?;
+        let variants = KeyVariants::new(operator_id, key_types, VariantsState::Distinct)?;
         let rep_state_name = variants.encoder().state_name("distinct_rep");
         Ok(Self {
             variants,
@@ -85,7 +85,8 @@ impl DistinctRows {
     /// as `RowValue(key)` with weight `-1` or `+1`, in key order, a key's `-1` before its `+1`.
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` for a Δ prepared against another state; nothing is then changed.
+    /// `INTERNAL_ERROR` for a Δ prepared against another state; the entries before the bad one are then integrated
+    /// (the epoch is aborted and its state discarded).
     pub fn apply(&mut self, delta: &PreparedDelta) -> Result<Vec<OutputRow>> {
         let mut output = Vec::new();
         for change in self.variants.apply(delta)? {

@@ -25,7 +25,12 @@ fn ty(s: &str) -> DataType {
 }
 
 fn lcase() -> KeyVariants {
-    KeyVariants::new(4, &[ty("string collate utf8_lcase")], "agg_keys").expect("state")
+    KeyVariants::new(
+        4,
+        &[ty("string collate utf8_lcase")],
+        VariantsState::AggKeys,
+    )
+    .expect("state")
 }
 
 fn strings(values: &[&str]) -> ArrayRef {
@@ -61,9 +66,9 @@ fn some(s: &str) -> Option<String> {
 #[test]
 fn state_names_and_no_key() {
     assert_eq!(lcase().state_name(), "agg_keys.k1.c1");
-    let plain = KeyVariants::new(4, &[ty("int")], "agg_keys").expect("state");
+    let plain = KeyVariants::new(4, &[ty("int")], VariantsState::AggKeys).expect("state");
     assert_eq!(plain.state_name(), "agg_keys.k1");
-    let e = KeyVariants::new(4, &[], "agg_keys").expect_err("no key column");
+    let e = KeyVariants::new(4, &[], VariantsState::AggKeys).expect_err("no key column");
     assert!(
         e.to_string().contains("agg_keys state of operator 4"),
         "{e}"
@@ -101,7 +106,7 @@ fn every_touched_key_reports_its_representative_before_and_after() {
 
 #[test]
 fn group_key_floats_are_normalized() {
-    let mut s = KeyVariants::new(4, &[ty("double")], "agg_keys").expect("state");
+    let mut s = KeyVariants::new(4, &[ty("double")], VariantsState::AggKeys).expect("state");
     let x: ArrayRef = Arc::new(Float64Array::from(vec![
         -0.0,
         0.0,
@@ -140,6 +145,45 @@ fn a_late_retraction_changes_nothing() {
     assert_eq!(s.reps().map(|(_, r)| text(r)).collect::<Vec<_>>(), ["a"]);
 }
 
+/// Review c2c204cce F2: `agg_keys` never clamps. A group holding `a` and `A` (`count(*)` 2) and the Δ `a` with
+/// weight -2 would clamp `a` and pass the aggregate's row count 2 -> 0, dropping a group `agg_keys` still holds.
+#[test]
+fn agg_keys_refuse_a_late_variant_under_warn_drop_and_distinct_clamps_it() {
+    let mut s = lcase();
+    step(&mut s, &["a", "A"], &[1, 1]);
+    let e = s
+        .prepare(&[strings(&["a"])], &[-2], LateRetraction::WarnDrop)
+        .expect_err("late under warn_drop");
+    assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivIvmLateRetraction
+    );
+    assert_eq!(s.rows().count(), 2);
+    assert_eq!(
+        VariantsState::AggKeys.policy(LateRetraction::WarnDrop),
+        LateRetraction::FullRefresh
+    );
+
+    let mut d = KeyVariants::new(
+        4,
+        &[ty("string collate utf8_lcase")],
+        VariantsState::Distinct,
+    )
+    .expect("state");
+    step(&mut d, &["a", "A"], &[1, 1]);
+    let delta = d
+        .prepare(&[strings(&["a"])], &[-2], LateRetraction::WarnDrop)
+        .expect("distinct clamps under warn_drop");
+    assert_eq!(delta.late_retractions_dropped(), 1);
+    for policy in [LateRetraction::Error, LateRetraction::FullRefresh] {
+        assert_eq!(VariantsState::Distinct.policy(policy), policy);
+        assert_eq!(VariantsState::AggKeys.policy(policy), policy);
+    }
+}
+
+/// One consolidated Δ row of a group: (argument values, weight).
+type GroupRow<'a> = (&'a [Option<i128>], i64);
+
 /// One `IncAggregateOp` epoch over `GROUP BY s COLLATE utf8_lcase` with `count(*)` and `sum(v)`: the `agg`
 /// groups are updated from the Δ, `agg_keys` gives each touched group's representative, and the operator emits
 /// `-1` (stored representative, old values) and `+1` (new representative, new values).
@@ -159,11 +203,16 @@ fn agg_epoch(
         .iter()
         .filter_map(|k| groups.get(k).map(|g| (k.clone(), g.clone())))
         .collect();
-    for (k, &(_, v, w)) in norm.iter().zip(rows) {
+    let values: Vec<[Option<i128>; 1]> = rows.iter().map(|r| [Some(i128::from(r.1))]).collect();
+    let mut per_group: BTreeMap<&[u8], Vec<GroupRow<'_>>> = BTreeMap::new();
+    for ((k, v), &(_, _, w)) in norm.iter().zip(&values).zip(rows) {
+        per_group.entry(k).or_default().push((v, w));
+    }
+    for (k, delta) in per_group {
         groups
-            .entry(k.clone())
+            .entry(k.to_vec())
             .or_insert_with(|| GroupState::new(1))
-            .apply(&[Some(i128::from(v))], w)
+            .apply_delta(&delta)
             .expect("in range");
     }
     let row = |rep: &[u8], g: &GroupState| {
