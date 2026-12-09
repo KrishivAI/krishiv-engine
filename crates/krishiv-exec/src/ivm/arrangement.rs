@@ -41,7 +41,7 @@ use krishiv_types::DataType;
 use super::weighted::{LateRetraction, PreparedDelta, WeightedSet};
 use crate::error::{Result, internal};
 use crate::rows::norm_key::{NormKeyEncoder, is_null_value};
-use crate::rows::row_value::decode_rows;
+use crate::rows::row_value::{RowValueError, decode_rows};
 
 /// One equi-join key column: its type and whether its edge is `<=>` (NULL is a key value) or `=` (a NULL drops
 /// the row).
@@ -302,8 +302,10 @@ fn term(
 /// operator decodes one key group's output at a time); it only names a corrupt value.
 ///
 /// # Errors
-/// `KRISHIV_IVM_STATE_CORRUPT` naming input i's arrangement when one of its `RowValue`s does not decode under
-/// `fields[i]`; `INTERNAL_ERROR` when `fields` or a joined row's rows do not match `inputs`.
+/// `KRISHIV_IVM_STATE_CORRUPT` naming input i's arrangement when one of input i's `RowValue`s does not decode
+/// under `fields[i]` (in term i that row is the epoch's Δ row, which input i's arrangement holds after the term);
+/// `INTERNAL_ERROR` when `fields` or a joined row's rows do not match `inputs`, or when `fields[i]` has a type
+/// with no `RowValue` encoding (no stored row can have it: a caller bug, not corrupt state).
 pub fn joined_columns(
     rows: &[JoinedRow],
     inputs: &[&Arrangement],
@@ -328,8 +330,12 @@ pub fn joined_columns(
     let mut columns = Vec::new();
     for (i, (input, fields)) in inputs.iter().zip(fields).enumerate() {
         let values: Vec<&[u8]> = rows.iter().map(|r| r.rows[i].as_slice()).collect();
-        let decoded = decode_rows(fields, &values).map_err(|e| {
-            e.into_state_corrupt(input.set.operator_id(), input.state_name(), key_group)
+        let decoded = decode_rows(fields, &values).map_err(|e| match e {
+            RowValueError::Unsupported(_) => internal(format!(
+                "joined rows of {}: input {i}'s row type {e}",
+                input.state_name()
+            )),
+            e => e.into_state_corrupt(input.set.operator_id(), input.state_name(), key_group),
         })?;
         columns.extend(decoded);
     }

@@ -869,6 +869,27 @@ fn joined_columns_refuse_corrupt_rows_and_mismatched_inputs() {
     }
 }
 
+/// Review 34605bb6d nit 2: a row type with no `RowValue` encoding is a caller bug, never corrupt state.
+#[test]
+fn joined_columns_refuse_an_unencodable_row_type_as_internal() {
+    let keys = [key("double", false)];
+    let (l, r) = (arrangement(0, &keys), arrangement(1, &keys));
+    let good = encode_one(Some(1.0), 1);
+    let rows = [JoinedRow {
+        rows: vec![good.clone(), good],
+        weight: 1,
+    }];
+    let dictionary = Fields::from(vec![Field::new(
+        "k",
+        A::Dictionary(Box::new(A::Int32), Box::new(A::Utf8)),
+        true,
+    )]);
+    let error =
+        joined_columns(&rows, &[&l, &r], &[row_fields(), dictionary], 3).expect_err("unencodable");
+    assert_eq!(error.error_class(), ErrorClass::InternalError);
+    assert!(error.to_string().contains("arr_1_0.k1"), "{error}");
+}
+
 /// A `RowValue` of one `(k, id)` row, through an arrangement's own encoding.
 fn encode_one(k: Option<f64>, id: i64) -> Vec<u8> {
     let a = arrangement(0, &[key("double", true)]);
