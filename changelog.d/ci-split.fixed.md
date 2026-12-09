@@ -1,0 +1,1 @@
+CI runs the fast checks on a pull request; the heavy suite (Miri, the feature powerset, the MSRV build, diff coverage) runs in the merge queue and nightly, and the required checks still report on the pull request.

@@ -2,8 +2,10 @@ name: Coverage
 
 # Diff coverage is a merge gate: at least 90% of the executable lines a PR
 # adds must run under the test suite (`diff-coverage` is a required check).
-# The workflow runs on every PR so the required check always reports; when a
-# PR changes nothing Rust-relevant it passes without building. Codecov upload
+# CI split (owner 2026-12-09): the gate builds and runs in the merge queue
+# (the queue entry's base and head); on a pull request the same required check
+# reports from a job that builds nothing. When the change is not Rust-relevant
+# the run passes without building. Codecov upload
 # stays informational (codecov.yml). The full line+branch run is
 # coverage-main.yml.
 #
@@ -45,10 +47,23 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  diff-coverage:
-    # Pull requests only: the diff gate was enforced on the PR; a merge-group
-    # run reports this job as skipped, which satisfies the required check.
+  diff-coverage-pr:
+    name: diff-coverage
     if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - run: echo "The diff-coverage gate runs in the merge queue (ci split); nothing to build on the pull request."
+
+  diff-coverage:
+    # CI split (owner 2026-12-09): the merge queue only (base and head are the queue entry's); the pull request
+    # reports the same required check from `diff-coverage-pr` below, which builds nothing.
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     # A PR that touches krishiv-session tests most of the workspace (its dependents): #869's
     # runs took 39, 56 and 59 minutes, and two more were cancelled at the old 60-minute limit,
@@ -96,15 +111,15 @@ jobs:
       # (base...head) must match the tree that produces the LCOV report.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.merge_group.head_sha }}
           fetch-depth: 0
           persist-credentials: false
       # Same Rust-relevance rule as CI's `changes` job, without building xtask.
       - name: Rust-relevant changes?
         id: changes
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           rust=false
           bench=false
@@ -147,8 +162,8 @@ jobs:
         id: scope
         if: steps.changes.outputs.rust == 'true'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: cargo xtask coverage-scope --base "$BASE_SHA" --head "$HEAD_SHA"
       # The benchmark harness tests need no built extension: plain pytest under
       # coverage.py, writing an lcov tracefile with paths relative to bench/.
@@ -203,14 +218,14 @@ jobs:
       - name: Diff coverage (gate at 90% of added lines)
         if: steps.scope.outputs.rust == 'true'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: cargo xtask diff-coverage --base "$BASE_SHA" --head "$HEAD_SHA" --fail-under 90
       - name: Diff coverage, bench/ Python (gate at 90% of added lines)
         if: steps.changes.outputs.bench == 'true' && !cancelled() && steps.benchcov.outcome == 'success'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           # Unmapped paths match no added line, so the gate would pass vacuously.
           grep -Eq "^SF:(src/krishiv_bench/|$GITHUB_WORKSPACE/bench/src/krishiv_bench/)" "$RUNNER_TEMP/bench.lcov" \
@@ -234,7 +249,7 @@ jobs:
         with:
           files: target/coverage/lcov.info
           flags: rust,pr
-          use_oidc: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          use_oidc: true
           fail_ci_if_error: false
       # Last step, before the post-job cache save: drop the pooled profiles and the
       # instrumented build, so that save (and the runner's own log upload) has disk.

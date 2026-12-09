@@ -656,8 +656,8 @@ jobs:
 
   hack-shard:
     needs: changes
-    # Tier 3 (owner 2026-12-05): the feature powerset runs nightly and on release branches only.
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    # CI split (owner 2026-12-09): the feature powerset runs in the merge queue and nightly, not on a pull request.
+    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -677,7 +677,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: hack
-          # The job runs nightly and on release branches only (no pull request), so the nightly run saves.
+          # The job runs in the merge queue and nightly (no pull request), so the nightly run saves.
           save-if: ${{ github.event_name == 'schedule' && matrix.shard == 1 }}
       - uses: $/.github/actions/setup-mold
       - uses: $/.github/actions/install-tool
@@ -685,8 +685,8 @@ jobs:
           tool: cargo-hack
       - run: cargo hack check --each-feature --workspace --locked --partition ${{ matrix.shard }}/2
 
-  # The required check keeps its name: green when both partitions are, or when they did not run (a pull request
-  # or the merge queue: tier 3, the nightly run has them).
+  # The required check keeps its name: green when both partitions are, or when they did not run (a pull request:
+  # the merge queue and the nightly run have them).
   hack:
     needs: [changes, hack-shard]
     if: always() && needs.changes.outputs.rust == 'true'
@@ -702,7 +702,7 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           echo "hack-shard: $RESULT, event: $EVENT"
-          [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; }; }
+          [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && [ "$EVENT" = pull_request ]; }
 
   layering:
     needs: changes
@@ -864,8 +864,8 @@ jobs:
 
   msrv:
     needs: changes
-    # Tier 3 (owner 2026-12-05): the MSRV build runs nightly and on release branches.
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    # CI split (owner 2026-12-09): the MSRV build runs in the merge queue and nightly, not on a pull request.
+    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (audit egress)
@@ -944,9 +944,9 @@ jobs:
   # (#895). The bridges (krishiv-python's stream_ffi, krishiv-arrow-bridge) are a job of their own,
   # so each has its own time budget and a slow kernels run no longer cancels them.
   miri-kernels:
-    # Not in the merge queue (it ran on the pull request, and the nightly
-    # run covers main). The check still reports there: a skipped job satisfies it.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    # CI split (owner 2026-12-09): the merge queue and the nightly run, not the pull request. The check
+    # still reports on the pull request: a skipped job satisfies it.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -992,9 +992,9 @@ jobs:
         run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --locked --lib
 
   miri-kernels-tests:
-    # Not in the merge queue (it ran on the pull request, and the nightly
-    # run covers main). The check still reports there: a skipped job satisfies it.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    # CI split (owner 2026-12-09): the merge queue and the nightly run, not the pull request. The check
+    # still reports on the pull request: a skipped job satisfies it.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1046,8 +1046,8 @@ jobs:
   miri-utf8-avx2:
     # A job of its own: it builds krishiv-kernels a second time under Miri with other
     # RUSTFLAGS, which on a cold cache does not fit in miri-kernels' 45 minutes (#1092).
-    # Not in the merge queue, as miri-kernels.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    # Merge queue and nightly, as miri-kernels.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1092,9 +1092,9 @@ jobs:
         run: cargo +nightly-2026-08-12 miri test -p krishiv-kernels --locked --target-dir target/miri-avx2 --lib unsafe_utf8
 
   miri-bridges:
-    # Not in the merge queue (about 8 minutes; it ran on the pull request, and the nightly
-    # run covers main). The check still reports there: a skipped job satisfies it.
-    if: github.event_name != 'merge_group' && github.event.pull_request.draft != true
+    # CI split (owner 2026-12-09): the merge queue and the nightly run (about 8 minutes), not the pull request.
+    # The check still reports on the pull request: a skipped job satisfies it.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
