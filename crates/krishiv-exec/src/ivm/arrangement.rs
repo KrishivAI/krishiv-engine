@@ -27,14 +27,21 @@
 //! `ΔL ⋈ R`, integrate ΔL, `L' ⋈ ΔR`, integrate ΔR). Each tuple of new rows meets exactly once, so the output
 //! is `R1'⋈…⋈Rn' − R1⋈…⋈Rn`. Every Δ is checked before any term runs, so a late retraction leaves all
 //! arrangements and the output untouched.
+//!
+//! **Chains (§2, commit 6c).** An n-way join over more than one key class is a chain of 2-way delta joins:
+//! [`joined_columns`] turns a link's output into columns (each input's projected row, in input order) with its
+//! weights, and link m arranges that batch under its own key (its [`Arrangement::prepare`] consolidates equal
+//! rows), so each link's intermediate result is materialized once, in the next link's left arrangement.
 
 use arrow_array::ArrayRef;
+use arrow_schema::Fields;
 use krishiv_common::error::KrishivError;
 use krishiv_types::DataType;
 
 use super::weighted::{LateRetraction, PreparedDelta, WeightedSet};
 use crate::error::{Result, internal};
 use crate::rows::norm_key::{NormKeyEncoder, is_null_value};
+use crate::rows::row_value::decode_rows;
 
 /// One equi-join key column: its type and whether its edge is `<=>` (NULL is a key value) or `=` (a NULL drops
 /// the row).
@@ -286,6 +293,47 @@ fn term(
         }
     }
     Ok(())
+}
+
+/// The output of delta-join terms as columns (§2 "Chains"): input 0's projected fields, then input 1's, and so
+/// on, one row per [`JoinedRow`] in order, and the joined rows' weights. A chain link's output is this batch:
+/// the next link arranges it, the last link's goes to the sink. `fields[i]` is input i's projected row type,
+/// the type its `RowValue`s were encoded with. `key_group` is the key group the rows were probed under (the
+/// operator decodes one key group's output at a time); it only names a corrupt value.
+///
+/// # Errors
+/// `KRISHIV_IVM_STATE_CORRUPT` naming input i's arrangement when one of its `RowValue`s does not decode under
+/// `fields[i]`; `INTERNAL_ERROR` when `fields` or a joined row's rows do not match `inputs`.
+pub fn joined_columns(
+    rows: &[JoinedRow],
+    inputs: &[&Arrangement],
+    fields: &[Fields],
+    key_group: u16,
+) -> Result<(Vec<ArrayRef>, Vec<i64>)> {
+    if fields.len() != inputs.len() || rows.iter().any(|r| r.rows.len() != inputs.len()) {
+        return Err(internal(format!(
+            "joined rows of {}: {} inputs, {} row types, joined rows of {:?} inputs",
+            inputs
+                .iter()
+                .map(|a| a.state_name())
+                .collect::<Vec<_>>()
+                .join(", "),
+            inputs.len(),
+            fields.len(),
+            rows.iter()
+                .map(|r| r.rows.len())
+                .find(|&n| n != inputs.len())
+        )));
+    }
+    let mut columns = Vec::new();
+    for (i, (input, fields)) in inputs.iter().zip(fields).enumerate() {
+        let values: Vec<&[u8]> = rows.iter().map(|r| r.rows[i].as_slice()).collect();
+        let decoded = decode_rows(fields, &values).map_err(|e| {
+            e.into_state_corrupt(input.set.operator_id(), input.state_name(), key_group)
+        })?;
+        columns.extend(decoded);
+    }
+    Ok((columns, rows.iter().map(|r| r.weight).collect()))
 }
 
 #[cfg(test)]

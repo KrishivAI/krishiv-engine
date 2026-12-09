@@ -3,7 +3,9 @@
 //! emit under each `krishiv.ivm.lateRetraction` value, prefix probes, bit-exact rows under normalized keys,
 //! collated keys, the key cap, and an oracle: over several epochs of inserts and retractions the delta-join
 //! output equals `L'⋈R' − L⋈R` of a batch recompute (each pair of new rows meets exactly once), and the 3-way
-//! output on one key equals `A'⋈B'⋈C' − A⋈B⋈C` under every probe order.
+//! output on one key equals `A'⋈B'⋈C' − A⋈B⋈C` under every probe order; and a chain of two 2-way links on two
+//! keys (`A ⋈_a B ⋈_b C`, link 1's output arranged by link 2 through [`joined_columns`]) equals the same batch
+//! recompute, with link 2's left arrangement holding `A'⋈B'` (commit 6c).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -766,6 +768,302 @@ fn the_three_way_delta_join_on_one_key_equals_a_batch_recompute_under_every_prob
                     got, expected,
                     "null_safe {null_safe} seed {seed} order {order:?} epoch {epoch}"
                 );
+            }
+        }
+    }
+}
+
+/// Commit 6c: a link's output decodes to each input's columns in input order, with the weights.
+#[test]
+fn joined_columns_decode_each_input_in_order() {
+    let keys = [key("double", false)];
+    let (mut l, mut r) = (arrangement(0, &keys), arrangement(1, &keys));
+    let dl = prepare(
+        &l,
+        &[(Some(1.0), 1, 2), (Some(-0.0), 2, 1)],
+        LateRetraction::Error,
+    );
+    let dr = prepare(
+        &r,
+        &[(Some(0.0), 10, 3), (Some(1.0), 11, 1)],
+        LateRetraction::Error,
+    );
+    let out = join2(&mut l, &mut r, &dl, &dr).expect("joins");
+    let (columns, weights) =
+        joined_columns(&out, &[&l, &r], &[row_fields(), row_fields()], 5).expect("decodes");
+    assert_eq!(columns.len(), 4);
+    assert_eq!(weights, out.iter().map(|j| j.weight).collect::<Vec<_>>());
+    let mut got: Vec<_> = (0..weights.len())
+        .map(|i| {
+            let bits = |c: &ArrayRef| {
+                let c = c.as_any().downcast_ref::<Float64Array>().expect("double");
+                c.value(i).to_bits()
+            };
+            let id = |c: &ArrayRef| {
+                c.as_any()
+                    .downcast_ref::<Int64Array>()
+                    .expect("bigint")
+                    .value(i)
+            };
+            (
+                bits(&columns[0]),
+                id(&columns[1]),
+                bits(&columns[2]),
+                id(&columns[3]),
+                weights[i],
+            )
+        })
+        .collect();
+    got.sort_unstable();
+    // -0.0 meets 0.0 under the normalized key; each side keeps its own bits.
+    let mut expected = vec![
+        (1.0_f64.to_bits(), 1, 1.0_f64.to_bits(), 11, 2),
+        ((-0.0_f64).to_bits(), 2, 0.0_f64.to_bits(), 10, 3),
+    ];
+    expected.sort_unstable();
+    assert_eq!(got, expected);
+    let (empty, no_weights) =
+        joined_columns(&[], &[&l, &r], &[row_fields(), row_fields()], 5).expect("empty");
+    assert_eq!(empty.iter().map(Array::len).collect::<Vec<_>>(), [0; 4]);
+    assert!(no_weights.is_empty());
+}
+
+/// Commit 6c: a stored row that does not decode is `KRISHIV_IVM_STATE_CORRUPT` of its input's arrangement;
+/// row types or joined rows that do not match the inputs are internal errors.
+#[test]
+fn joined_columns_refuse_corrupt_rows_and_mismatched_inputs() {
+    let keys = [key("double", false)];
+    let (l, r) = (arrangement(0, &keys), arrangement(1, &keys));
+    let good = encode_one(Some(1.0), 1);
+    let corrupt = JoinedRow {
+        rows: vec![good.clone(), vec![0x02]],
+        weight: 1,
+    };
+    let error = joined_columns(&[corrupt], &[&l, &r], &[row_fields(), row_fields()], 17)
+        .expect_err("corrupt");
+    assert_eq!(error.error_class(), ErrorClass::KrishivIvmStateCorrupt);
+    let text = error.to_string();
+    for part in ["arr_1_0.k1", "operator 7", "key group 17"] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    let short = JoinedRow {
+        rows: vec![good.clone()],
+        weight: 1,
+    };
+    for (rows, fields) in [
+        (vec![short], vec![row_fields(), row_fields()]),
+        (
+            vec![JoinedRow {
+                rows: vec![good.clone(), good],
+                weight: 1,
+            }],
+            vec![row_fields()],
+        ),
+    ] {
+        assert_eq!(
+            joined_columns(&rows, &[&l, &r], &fields, 0)
+                .err()
+                .map(|e| e.error_class()),
+            Some(ErrorClass::InternalError)
+        );
+    }
+}
+
+/// A `RowValue` of one `(k, id)` row, through an arrangement's own encoding.
+fn encode_one(k: Option<f64>, id: i64) -> Vec<u8> {
+    let a = arrangement(0, &[key("double", true)]);
+    let d = prepare(&a, &[(k, id, 1)], LateRetraction::Error);
+    let (_, row, _) = d.rows().next().expect("one row");
+    row.to_vec()
+}
+
+/// A B row `(a, b, id)`, the two key columns by their bits.
+type BRow = (Option<u64>, Option<u64>, i64);
+
+fn b_fields() -> Fields {
+    Fields::from(vec![
+        Field::new("a", A::Float64, true),
+        Field::new("b", A::Float64, true),
+        Field::new("id", A::Int64, false),
+    ])
+}
+
+/// Link 1's output row type: A's fields, then B's.
+fn link_fields() -> Fields {
+    row_fields()
+        .iter()
+        .chain(b_fields().iter())
+        .cloned()
+        .collect()
+}
+
+/// One epoch's Δ for B: inserts and retractions of held rows only.
+fn b_delta(g: &mut Lcg, bag: &BTreeMap<BRow, i64>) -> Vec<(BRow, i64)> {
+    let mut rows: Vec<(BRow, i64)> = Vec::new();
+    for _ in 0..8 {
+        let held: Vec<_> = bag.iter().filter(|(_, w)| **w > 0).collect();
+        if !held.is_empty() && g.next(3) == 0 {
+            let (row, w) = held[usize::try_from(g.next(held.len() as u64)).unwrap_or(0)];
+            if !rows.iter().any(|(r, _)| r == row) {
+                rows.push((
+                    *row,
+                    -i64::try_from(g.next(u64::try_from(*w).unwrap_or(1)) + 1).unwrap_or(1),
+                ));
+            }
+        } else {
+            let pick = |g: &mut Lcg| KEYS[usize::try_from(g.next(KEYS.len() as u64)).unwrap_or(0)];
+            let row = (
+                pick(g),
+                pick(g),
+                200 + i64::try_from(g.next(4)).unwrap_or(0),
+            );
+            rows.push((row, i64::try_from(g.next(2) + 1).unwrap_or(1)));
+        }
+    }
+    rows
+}
+
+/// A weighted multiset of chained (a row, b row, c row) tuples.
+type Chained = BTreeMap<((Option<u64>, i64), BRow, (Option<u64>, i64)), i64>;
+
+/// The batch chain `A ⋈_{A.k = B.a} B ⋈_{B.b = C.k} C`: ((a row, b row, c row) → weight).
+fn batch_chain(a: &Bag, b: &BTreeMap<BRow, i64>, c: &Bag, null_safe: [bool; 2]) -> Chained {
+    let mut out = BTreeMap::new();
+    for (&ar, &aw) in a {
+        for (&br, &bw) in b {
+            for (&cr, &cw) in c {
+                if keys_equal(ar.0, br.0, null_safe[0]) && keys_equal(br.1, cr.0, null_safe[1]) {
+                    *out.entry((ar, br, cr)).or_insert(0) += aw * bw * cw;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A link-1 output `RowValue` decoded to (a row, b row).
+fn decode_link(row: &[u8]) -> ((Option<u64>, i64), BRow) {
+    let columns = decode_rows(&link_fields(), &[row]).expect("decodes");
+    let double = |c: &ArrayRef| {
+        let c = c.as_any().downcast_ref::<Float64Array>().expect("double");
+        (!c.is_null(0)).then(|| c.value(0).to_bits())
+    };
+    let long = |c: &ArrayRef| {
+        c.as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("bigint")
+            .value(0)
+    };
+    (
+        (double(&columns[0]), long(&columns[1])),
+        (double(&columns[2]), double(&columns[3]), long(&columns[4])),
+    )
+}
+
+/// Commit 6c (§2 "Chains", §6 oracle "3-way over two keys"): `A ⋈_a B ⋈_b C` as two 2-way links over
+/// several epochs, every edge `=` or `<=>`, link 2 under both term orders: the chain's output equals
+/// `A'⋈B'⋈C' − A⋈B⋈C`, and link 2's left arrangement holds `A'⋈B'` without the rows link 2 drops (a NULL `b`
+/// under `=`).
+#[test]
+fn a_chain_of_two_links_on_two_keys_equals_a_batch_recompute() {
+    for null_safe in [[false, false], [false, true], [true, false], [true, true]] {
+        for seed in 1..=12 {
+            let (ka, kb) = ([key("double", null_safe[0])], [key("double", null_safe[1])]);
+            let mut a = Arrangement::new(7, 0, 0, &ka).expect("a");
+            let mut b = Arrangement::new(7, 1, 0, &ka).expect("b");
+            let mut left = Arrangement::new(8, 0, 0, &kb).expect("link");
+            let mut c = Arrangement::new(8, 1, 0, &kb).expect("c");
+            let (mut ab, mut bb, mut cb) = (Bag::new(), BTreeMap::new(), Bag::new());
+            let mut g = Lcg(seed);
+            for epoch in 0..4 {
+                let before = batch_chain(&ab, &bb, &cb, null_safe);
+                let da_rows = epoch_delta(&mut g, &ab, 0..4);
+                let db_rows = b_delta(&mut g, &bb);
+                let dc_rows = epoch_delta(&mut g, &cb, 100..104);
+                let da = prepare(&a, &da_rows, LateRetraction::Error);
+                let (ba, bbits, bid, bw): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) =
+                    db_rows
+                        .iter()
+                        .fold(Default::default(), |mut acc, ((x, y, id), w)| {
+                            acc.0.push(x.map(f64::from_bits));
+                            acc.1.push(y.map(f64::from_bits));
+                            acc.2.push(*id);
+                            acc.3.push(*w);
+                            acc
+                        });
+                let (ba, bbits) = (doubles(&ba), doubles(&bbits));
+                let db = b
+                    .prepare(
+                        &[Arc::clone(&ba)],
+                        &[ba, bbits, longs(&bid)],
+                        &bw,
+                        LateRetraction::Error,
+                    )
+                    .expect("b prepares");
+                let out1 = delta_join(&mut [&mut a, &mut b], &[&da, &db], &[0, 1]).expect("link 1");
+                let (columns, weights) =
+                    joined_columns(&out1, &[&a, &b], &[row_fields(), b_fields()], 0)
+                        .expect("columns");
+                // Link 1's output is never a late retraction at link 2: check under `error`.
+                let dl = left
+                    .prepare(
+                        &[Arc::clone(&columns[3])],
+                        &columns,
+                        &weights,
+                        LateRetraction::Error,
+                    )
+                    .expect("link output prepares");
+                let dc = prepare(&c, &dc_rows, LateRetraction::Error);
+                let order = if seed % 2 == 0 { [0, 1] } else { [1, 0] };
+                let out2 =
+                    delta_join(&mut [&mut left, &mut c], &[&dl, &dc], &order).expect("link 2");
+
+                apply(&mut ab, &da_rows, null_safe[0]);
+                apply(&mut cb, &dc_rows, null_safe[1]);
+                for &(row, w) in &db_rows {
+                    if row.0.is_none() && !null_safe[0] {
+                        continue;
+                    }
+                    let e = bb.entry(row).or_insert(0);
+                    *e += w;
+                    if *e == 0 {
+                        bb.remove(&row);
+                    }
+                }
+                let ctx = format!("null_safe {null_safe:?} seed {seed} epoch {epoch}");
+
+                // Link 2's left arrangement is `A'⋈B'` (as link 1 sees it) less NULL `b` keys under `=`.
+                let mut held: BTreeMap<_, i64> = BTreeMap::new();
+                for (&ar, &aw) in &ab {
+                    for (&br, &bw) in &bb {
+                        if keys_equal(ar.0, br.0, null_safe[0]) && (null_safe[1] || br.1.is_some())
+                        {
+                            *held.entry((ar, br)).or_insert(0) += aw * bw;
+                        }
+                    }
+                }
+                held.retain(|_, w| *w != 0);
+                let stored_left: BTreeMap<_, i64> = left
+                    .entries()
+                    .map(|(full, w)| {
+                        let n = if full[0] == 0 { 1 } else { 9 };
+                        (decode_link(&full[n..]), w)
+                    })
+                    .collect();
+                assert_eq!(stored_left, held, "{ctx}");
+
+                let mut expected = batch_chain(&ab, &bb, &cb, null_safe);
+                for (tuple, w) in before {
+                    *expected.entry(tuple).or_insert(0) -= w;
+                }
+                expected.retain(|_, w| *w != 0);
+                let mut got = BTreeMap::new();
+                for j in out2 {
+                    let (ar, br) = decode_link(&j.rows[0]);
+                    *got.entry((ar, br, decode(&j.rows[1]))).or_insert(0) += j.weight;
+                }
+                got.retain(|_, w: &mut i64| *w != 0);
+                assert_eq!(got, expected, "{ctx}");
             }
         }
     }
