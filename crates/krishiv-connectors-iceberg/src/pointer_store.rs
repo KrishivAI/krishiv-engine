@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The narrow pointer a metastore catalog (Hive Metastore, AWS Glue) gives the connector so its
+//! Iceberg tables commit (design note `0.4-hms-glue.md` §3): the connector writes the new
+//! metadata file itself and asks the store to move the table's `metadata_location` from the
+//! file it read to the new one, atomically.
+//!
+//! No thrift or Glue type crosses this boundary: a pointer is a location plus the opaque
+//! version the store's swap asserts.
+
+use async_trait::async_trait;
+use krishiv_common::error::KrishivError;
+
+/// A table's current `metadata_location` and the version the store's swap asserts (an HMS
+/// lock-free `metadata_location` check, a Glue `VersionId`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Pointer {
+    /// The metadata file the table points at.
+    pub location: String,
+    /// The store's version of the pointer, opaque to the connector; `None` when the store
+    /// asserts the location alone.
+    pub version: Option<String>,
+}
+
+impl Pointer {
+    /// A pointer at `location` with the store's `version`.
+    #[must_use]
+    pub fn new(location: impl Into<String>, version: Option<String>) -> Self {
+        Self {
+            location: location.into(),
+            version,
+        }
+    }
+}
+
+/// The answer of [`PointerStore::swap`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SwapOutcome {
+    /// The pointer now names the new file.
+    Swapped,
+    /// Not moved: the pointer no longer matched the base (another writer committed first).
+    Conflict,
+    /// It may have moved: no answer, or one that says nothing (a timeout, a reset). The new
+    /// file is kept, as the table may point at it.
+    Unknown(String),
+    /// Refused; the pointer did not move.
+    Failed(KrishivError),
+}
+
+/// The metadata pointer of one table of a metastore catalog, as the catalog client keeps it
+/// (auth, egress policy and caps: the client's).
+#[async_trait]
+pub trait PointerStore: Send + Sync {
+    /// The table's name, for messages (`catalog.db.table`).
+    fn name(&self) -> String;
+
+    /// The table's current pointer. Never served from a cache.
+    ///
+    /// # Errors
+    /// The read failed, or the table is not an Iceberg table.
+    async fn current(&self) -> Result<Pointer, KrishivError>;
+
+    /// Moves the pointer from `base` to `new` (a metadata file location) atomically, or reports
+    /// why not; sent once, never retried blind.
+    async fn swap(&self, base: &Pointer, new: &str) -> SwapOutcome;
+}
