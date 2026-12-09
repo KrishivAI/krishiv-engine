@@ -19,6 +19,18 @@
     ],
     "sqlState" : "22003"
   },
+  "DELTA_CDC_READ_NULL_RANGE_BOUNDARY" : {
+    "message" : [
+      "CDC read start/end parameters cannot be null. Please provide a valid version or timestamp."
+    ],
+    "sqlState" : "22004"
+  },
+  "DELTA_CDC_START_VERSION_AFTER_LATEST" : {
+    "message" : [
+      "Start version <start> for change data feed exceeds the latest table version <latest>."
+    ],
+    "sqlState" : "22003"
+  },
   "DELTA_CONCURRENT_APPEND" : {
     "message" : [
       "Transaction conflict detected. a concurrent <operation> added data to table <tableName> committed at version <version>."
@@ -147,6 +159,12 @@
     ],
     "sqlState" : "42802"
   },
+  "DELTA_INVALID_CDC_RANGE" : {
+    "message" : [
+      "CDC range from start <start> to end <end> was invalid. End cannot be before start."
+    ],
+    "sqlState" : "22003"
+  },
   "DELTA_INVALID_IDEMPOTENT_WRITES_OPTIONS" : {
     "message" : [
       "Invalid options for idempotent Dataframe writes: <reason>"
@@ -164,6 +182,12 @@
       "Unsupported Delta protocol version: table \"<tableNameOrPath>\" requires reader version <readerRequired> and writer version <writerRequired>, but Delta Lake \"<deltaVersion>\" supports reader versions <supportedReaders> and writer versions <supportedWriters>. Please upgrade to a newer release."
     ],
     "sqlState" : "KD004"
+  },
+  "DELTA_LOG_FILE_NOT_FOUND" : {
+    "message" : [
+      "Unable to retrieve the delta log files to construct table version <version> starting from checkpoint version <checkpointVersion> at <logPath>."
+    ],
+    "sqlState" : "42K03"
   },
   "DELTA_MAX_COMMIT_RETRIES_EXCEEDED" : {
     "message" : [
@@ -220,6 +244,16 @@
     },
     "sqlState" : "42KDG"
   },
+  "DELTA_MISSING_CHANGE_DATA" : {
+    "message" : [
+      "Error getting change data for range [<startVersion> , <endVersion>] as change data was not",
+      "recorded for version [<version>]. If you've enabled change data feed on this table,",
+      "use `DESCRIBE HISTORY` to see when it was first enabled.",
+      "Otherwise, to start recording change data, use `ALTER TABLE table_name SET TBLPROPERTIES",
+      "(<key>=true)`."
+    ],
+    "sqlState" : "KD002"
+  },
   "DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE" : {
     "message" : [
       "Cannot perform Merge as multiple source rows matched and attempted to modify the same",
@@ -250,6 +284,12 @@
       ""
     ],
     "sqlState" : "23502"
+  },
+  "DELTA_NO_START_FOR_CDC_READ" : {
+    "message" : [
+      "No startingVersion or startingTimestamp provided for CDC read."
+    ],
+    "sqlState" : "42601"
   },
   "DELTA_PATH_EXISTS" : {
     "message" : [
@@ -318,6 +358,12 @@
       "Subqueries are not supported in the <operation> (condition = <cond>)."
     ],
     "sqlState" : "0AKDC"
+  },
+  "DELTA_VERSION_INVALID" : {
+    "message" : [
+      "The provided version (<version>) is not a valid version."
+    ],
+    "sqlState" : "42815"
   },
   "DELTA_VERSION_NOT_FOUND" : {
     "message" : [
