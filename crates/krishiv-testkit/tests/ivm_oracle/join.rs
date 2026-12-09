@@ -171,18 +171,26 @@ impl Join {
         }
     }
 
-    /// Runs the delta join of two prepared Δs and integrates the epochs into the sides' bags.
-    fn step(&mut self, dl: &PreparedDelta, dr: &PreparedDelta, el: &Epoch, er: &Epoch) {
+    /// Runs the delta join of two prepared Δs (probe order reversed or not) and integrates the epochs into
+    /// the sides' bags.
+    fn step(
+        &mut self,
+        (dl, dr): (&PreparedDelta, &PreparedDelta),
+        el: &Epoch,
+        er: &Epoch,
+        reversed: bool,
+    ) {
         self.null_dropped += dl.null_keys_dropped() + dr.null_keys_dropped();
+        // The probe order changes the work, never the output: both orders are exercised.
+        let order: &[usize] = if reversed { &[1, 0] } else { &[0, 1] };
         let joined = delta_join(
-            &mut self.left.arrangement,
-            &mut self.right.arrangement,
-            dl,
-            dr,
+            &mut [&mut self.left.arrangement, &mut self.right.arrangement],
+            &[dl, dr],
+            order,
         )
         .expect("a prepared delta join");
         for j in joined {
-            let key = (self.left.row(&j.left), self.right.row(&j.right));
+            let key = (self.left.row(&j.rows[0]), self.right.row(&j.rows[1]));
             let e = self.out.entry(key.clone()).or_insert(0);
             *e += j.weight;
             if *e == 0 {
@@ -291,7 +299,7 @@ fn ivm_oracle_join_2way() {
                     .right
                     .prepare(&er, LateRetraction::Error)
                     .unwrap_or_else(|e| panic!("seed {seed} epoch {epoch}: right Δ: {e}"));
-                join.step(&dl, &dr, &el, &er);
+                join.step((&dl, &dr), &el, &er, epoch % 2 == 1);
                 join.check(shape, &mut batch, seed, epoch);
             }
             null_dropped += join.null_dropped;
@@ -400,7 +408,7 @@ fn ivm_oracle_late_retraction() {
                     .right
                     .prepare(&er, policy)
                     .unwrap_or_else(|e| panic!("seed {seed} epoch {epoch}: right Δ: {e}"));
-                join.step(&dl, &dr, &el, &er);
+                join.step((&dl, &dr), &el, &er, epoch % 2 == 1);
                 join.check(shape, &mut batch, seed, epoch);
             }
         }
