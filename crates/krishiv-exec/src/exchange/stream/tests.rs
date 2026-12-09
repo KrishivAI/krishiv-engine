@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tests of the local stream channel: ordering, blocking, credit, oversized rows.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
+use krishiv_types::batch::Batch;
+use krishiv_types::stream::{EdgeId, EpochId, WatermarkView};
+
+use super::*;
+
+const EDGE: EdgeId = EdgeId(7);
+
+fn schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]))
+}
+
+#[expect(clippy::unwrap_used, reason = "test helper")]
+fn batch(rows: i64) -> Batch {
+    let col = Int64Array::from_iter_values(0..rows);
+    Batch::new(RecordBatch::try_new(schema(), vec![Arc::new(col)]).unwrap())
+}
+
+fn memory(limit: usize) -> (Arc<dyn MemoryPool>, Reservation) {
+    let root = TreePool::new(&MemoryConfig {
+        limit: Some(limit),
+        ..MemoryConfig::default()
+    });
+    let query = root.child("q", None);
+    let id = query.register("recv", None);
+    (root, Reservation::new(query, id))
+}
+
+fn small() -> StreamChannelConfig {
+    StreamChannelConfig {
+        min_input_bytes: 1024,
+        receiver_bytes: 4096,
+        max_frame_bytes: 2048,
+    }
+}
+
+fn context() -> Arc<EpochContext> {
+    Arc::new(EpochContext {
+        epoch: EpochId(1),
+        batch_timestamp_us: 0,
+        watermark: WatermarkView::default(),
+    })
+}
+
+fn barrier(e: u64) -> StreamFrame {
+    StreamFrame::Barrier(BarrierFrame {
+        epoch: EpochId(e),
+        kind: BarrierKind::EpochOnly,
+    })
+}
+
+fn watermark(us: i64) -> StreamFrame {
+    StreamFrame::Watermark(WatermarkFrame {
+        event_time_us: us,
+        state: InputState::Active,
+    })
+}
+
+#[expect(clippy::expect_used, reason = "test helper")]
+async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), f)
+        .await
+        .expect("hung")
+}
+
+/// Rows of every data frame received until `End` of every input, per input.
+#[expect(clippy::unwrap_used, reason = "test helper")]
+async fn drain(rx: &mut Box<dyn StreamReceiver>) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    while let Some((i, f)) = within(rx.recv()).await.unwrap() {
+        out.push((i, kind(&f)));
+    }
+    out
+}
+
+fn kind(f: &StreamFrame) -> String {
+    match f {
+        StreamFrame::Data(b) => format!("data{}", b.num_rows()),
+        StreamFrame::Barrier(b) => format!("barrier{}", b.epoch.0),
+        StreamFrame::Watermark(w) => format!("wm{}", w.event_time_us),
+        StreamFrame::EpochStart(_) => "start".into(),
+        StreamFrame::End => "end".into(),
+    }
+}
+
+impl LocalStreamChannel {
+    /// Per input `(floor_held, shared_held)` and the receiver's reservation.
+    fn held(&self, edge: EdgeId, to: u32) -> (Vec<(usize, usize)>, usize) {
+        let port = self.port(edge, to);
+        let st = lock(&port.state);
+        let mut ids: Vec<_> = st.inputs.keys().copied().collect();
+        ids.sort_unstable();
+        let held = ids
+            .iter()
+            .map(|i| (st.inputs[i].floor_held, st.inputs[i].shared_held))
+            .collect();
+        (held, st.memory.as_ref().map_or(0, Reservation::size))
+    }
+
+    fn assert_within_reservation(&self, edge: EdgeId, to: u32) {
+        let (held, _) = self.held(edge, to);
+        let shared: usize = held.iter().map(|h| h.1).sum();
+        for (floor, _) in &held {
+            assert!(*floor <= self.config.min_input_bytes, "{held:?}");
+        }
+        assert!(shared <= self.config.receiver_bytes, "{held:?}");
+    }
+}
+
+#[tokio::test]
+async fn frames_arrive_in_order_and_end() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    tx.send(StreamFrame::EpochStart(context())).await.unwrap();
+    tx.send(StreamFrame::Data(batch(10))).await.unwrap();
+    tx.send(barrier(0)).await.unwrap();
+    tx.send(watermark(1000)).await.unwrap();
+    tx.send(barrier(1)).await.unwrap();
+    tx.send(StreamFrame::End).await.unwrap();
+    let got: Vec<_> = drain(&mut rx).await.into_iter().map(|(_, k)| k).collect();
+    assert_eq!(
+        got,
+        ["start", "data10", "barrier0", "wm1000", "barrier1", "end"]
+    );
+}
+
+#[tokio::test]
+async fn ordering_violations_are_internal_errors() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let _rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    tx.send(barrier(3)).await.unwrap();
+    let gap = tx.send(barrier(5)).await.unwrap_err();
+    assert!(
+        gap.to_string().contains("barrier 5 after barrier 3"),
+        "{gap}"
+    );
+    tx.send(watermark(2000)).await.unwrap();
+    let fell = tx.send(watermark(1000)).await.unwrap_err();
+    assert!(fell.to_string().contains("watermark fell"), "{fell}");
+    tx.send(StreamFrame::End).await.unwrap();
+    let after = tx.send(barrier(4)).await.unwrap_err();
+    assert!(after.to_string().contains("after End"), "{after}");
+    let other = Arc::new(Schema::new(vec![Field::new("w", DataType::Int64, false)]));
+    let mut tx2 = ch.sender(EdgeId(8), 0, 0, other).unwrap();
+    let schema_err = tx2.send(StreamFrame::Data(batch(1))).await.unwrap_err();
+    assert!(
+        schema_err.to_string().contains("another schema"),
+        "{schema_err}"
+    );
+}
+
+#[tokio::test]
+async fn senders_and_receivers_are_unique_and_in_range() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let _tx = ch.sender(EDGE, 5, 0, schema()).unwrap();
+    assert!(ch.sender(EDGE, 5, 0, schema()).is_err());
+    assert!(ch.receiver(EDGE, 0, 0..2, mem).is_err());
+    let (_root, mem) = memory(64 << 20);
+    let _rx = ch.receiver(EDGE, 1, 0..2, mem).unwrap();
+    assert!(ch.sender(EDGE, 3, 1, schema()).is_err());
+    let (_root, mem) = memory(64 << 20);
+    assert!(ch.receiver(EDGE, 1, 0..2, mem).is_err());
+}
+
+#[tokio::test]
+async fn the_floors_and_shared_part_are_reserved() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(1 << 20);
+    // 3 * 256 KiB + 8 MiB does not fit 1 MiB: the task fails to start.
+    assert!(ch.receiver(EDGE, 0, 0..3, mem).is_err());
+}
+
+#[tokio::test]
+async fn a_newer_watermark_replaces_the_pending_one_never_across_a_barrier() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    tx.send(watermark(1000)).await.unwrap();
+    tx.send(barrier(0)).await.unwrap();
+    tx.send(watermark(2000)).await.unwrap();
+    tx.send(StreamFrame::Data(batch(1))).await.unwrap();
+    tx.send(watermark(3000)).await.unwrap();
+    tx.send(StreamFrame::End).await.unwrap();
+    let got: Vec<_> = drain(&mut rx).await.into_iter().map(|(_, k)| k).collect();
+    // 2000 is delayed past the rows, never 3000 moved ahead of them.
+    assert_eq!(got, ["wm1000", "barrier0", "data1", "wm3000", "end"]);
+}
+
+#[tokio::test]
+async fn a_blocked_input_is_held_back_until_unblocked() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..2, mem).unwrap();
+    let mut a = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    let mut b = ch.sender(EDGE, 1, 0, schema()).unwrap();
+    rx.block(0);
+    a.send(barrier(0)).await.unwrap();
+    a.send(StreamFrame::End).await.unwrap();
+    b.send(barrier(0)).await.unwrap();
+    assert_eq!(
+        within(rx.recv()).await.unwrap().map(|(i, f)| (i, kind(&f))),
+        Some((1, "barrier0".into()))
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), rx.recv())
+            .await
+            .is_err()
+    );
+    rx.unblock(0);
+    b.send(StreamFrame::End).await.unwrap();
+    let got = drain(&mut rx).await;
+    assert!(
+        got.contains(&(0, "barrier0".into())) && got.contains(&(0, "end".into())),
+        "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn data_is_sliced_and_waits_for_credit() {
+    let ch = Arc::new(LocalStreamChannel::new(small()));
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    // 1,000 rows of ~8 bytes: far over the 5 KiB this input can hold.
+    let send = tokio::spawn(async move {
+        tx.send(StreamFrame::Data(batch(1000))).await.unwrap();
+        tx.send(StreamFrame::End).await.unwrap();
+    });
+    let mut rows = 0;
+    let mut frames = 0;
+    while let Some((_, f)) = within(rx.recv()).await.unwrap() {
+        ch.assert_within_reservation(EDGE, 0);
+        if let StreamFrame::Data(b) = f {
+            assert!(b.num_rows() <= 2048 / 8, "{}", b.num_rows());
+            rows += b.num_rows();
+            frames += 1;
+        }
+    }
+    send.await.unwrap();
+    assert_eq!(rows, 1000);
+    assert!(frames >= 4, "{frames}");
+}
+
+#[tokio::test]
+async fn an_oversized_row_goes_alone_and_grows_the_reservation() {
+    let config = StreamChannelConfig {
+        min_input_bytes: 16,
+        receiver_bytes: 16,
+        max_frame_bytes: 16,
+    };
+    let ch = LocalStreamChannel::new(config);
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    let one = rows_bytes(&batch(3), 1);
+    assert!(one > 32, "{one}");
+    let before = ch.held(EDGE, 0).1;
+    let send = async {
+        tx.send(StreamFrame::Data(batch(3))).await.unwrap();
+        tx.send(StreamFrame::End).await.unwrap();
+    };
+    let recv = async {
+        let mut got = Vec::new();
+        while let Some((_, f)) = rx.recv().await.unwrap() {
+            got.push(kind(&f));
+        }
+        got
+    };
+    let ((), got) = within(async { tokio::join!(send, recv) }).await;
+    assert_eq!(got, ["data1", "data1", "data1", "end"]);
+    assert_eq!(ch.held(EDGE, 0).1, before, "the excess is returned");
+}
+
+#[tokio::test]
+async fn an_oversized_row_fails_when_memory_is_refused() {
+    let config = StreamChannelConfig {
+        min_input_bytes: 16,
+        receiver_bytes: 16,
+        max_frame_bytes: 16,
+    };
+    let ch = LocalStreamChannel::new(config);
+    let (_root, mem) = memory(1 << 20);
+    let _rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    // One row whose estimate is a whole 8 MiB buffer (a slice keeps it): over the 1 MiB pool.
+    let huge = batch(1 << 20);
+    let err = within(tx.send(StreamFrame::Data(huge.slice(0, 1).unwrap())))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("MEMORY"), "{err}");
+}
+
+#[tokio::test]
+async fn one_blocked_input_and_a_full_shared_part_do_not_hang() {
+    let ch = Arc::new(LocalStreamChannel::new(small()));
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..2, mem).unwrap();
+    let mut a = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    let mut b = ch.sender(EDGE, 1, 0, schema()).unwrap();
+    // Input 0 fills what it can, then is blocked (aligning on its barrier).
+    a.send(barrier(0)).await.unwrap();
+    let fill = tokio::spawn(async move {
+        a.send(StreamFrame::Data(batch(2000))).await.unwrap();
+        a.send(StreamFrame::End).await.unwrap();
+    });
+    assert_eq!(
+        within(rx.recv()).await.unwrap().map(|(i, f)| (i, kind(&f))),
+        Some((0, "barrier0".into()))
+    );
+    rx.block(0);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    ch.assert_within_reservation(EDGE, 0);
+    // Input 1 still moves rows through its floor.
+    let feed = tokio::spawn(async move {
+        b.send(StreamFrame::Data(batch(1000))).await.unwrap();
+        b.send(barrier(0)).await.unwrap();
+        b.send(StreamFrame::End).await.unwrap();
+    });
+    let mut rows = 0;
+    while rows < 1000 {
+        let (i, f) = within(rx.recv()).await.unwrap().unwrap();
+        assert_eq!(i, 1);
+        if let StreamFrame::Data(d) = f {
+            rows += d.num_rows();
+        }
+        ch.assert_within_reservation(EDGE, 0);
+    }
+    assert_eq!(
+        within(rx.recv()).await.unwrap().map(|(i, f)| (i, kind(&f))),
+        Some((1, "barrier0".into()))
+    );
+    within(feed).await.unwrap();
+    rx.unblock(0);
+    let mut rows0 = 0;
+    loop {
+        match within(rx.recv()).await.unwrap() {
+            Some((0, StreamFrame::Data(d))) => rows0 += d.num_rows(),
+            Some((0 | 1, StreamFrame::End)) => {}
+            None => break,
+            other => panic!("{:?}", other.map(|(i, f)| (i, kind(&f)))),
+        }
+    }
+    assert_eq!(rows0, 2000);
+    within(fill).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_blocked_input_may_spend_an_earlier_grant_on_the_next_epoch() {
+    let ch = LocalStreamChannel::new(small());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..2, mem).unwrap();
+    let mut a = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    let _b = ch.sender(EDGE, 1, 0, schema()).unwrap();
+    a.send(barrier(0)).await.unwrap();
+    assert!(within(rx.recv()).await.unwrap().is_some());
+    rx.block(0);
+    let granted = {
+        let port = ch.port(EDGE, 0);
+        lock(&port.state).inputs[&0].grant()
+    };
+    assert!(granted > 0);
+    // The rows of epoch 1 under the grant input 0 got before it was blocked.
+    a.send(StreamFrame::EpochStart(context())).await.unwrap();
+    let fits = (granted / rows_bytes(&batch(64), 1)).min(64) as i64;
+    within(a.send(StreamFrame::Data(batch(fits))))
+        .await
+        .unwrap();
+    ch.assert_within_reservation(EDGE, 0);
+    let port = ch.port(EDGE, 0);
+    assert!(lock(&port.state).inputs[&0].grant() < granted);
+}
+
+#[tokio::test]
+async fn a_sender_dropped_without_end_fails_the_receiver() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    tx.send(barrier(0)).await.unwrap();
+    drop(tx);
+    assert!(within(rx.recv()).await.unwrap().is_some());
+    let err = within(rx.recv()).await.unwrap_err();
+    assert!(err.to_string().contains("without End"), "{err}");
+}
+
+#[tokio::test]
+async fn a_dropped_receiver_fails_its_senders() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let (_root, mem) = memory(64 << 20);
+    let rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    drop(rx);
+    assert!(tx.send(barrier(0)).await.is_err());
+    assert!(within(tx.send(StreamFrame::Data(batch(1)))).await.is_err());
+}
+
+#[test]
+fn defaults_match_the_design() {
+    let c = StreamChannelConfig::default();
+    assert_eq!(
+        (c.min_input_bytes, c.receiver_bytes, c.max_frame_bytes),
+        (256 << 10, 8 << 20, 4 << 20)
+    );
+    assert_eq!(FRAME_VERSION, 1);
+}

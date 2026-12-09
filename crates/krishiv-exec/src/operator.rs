@@ -283,6 +283,13 @@ pub trait Operator: Send + Sync {
     fn keeps_partitioning(&self) -> bool {
         false
     }
+    /// Whether the operator may run inside a streaming query (0.4 S0 §3.1):
+    /// stateless and reusable across epochs, so the same instance sees the
+    /// rows of every epoch. Default `false`; the streaming planner refuses
+    /// an operator that says no.
+    fn stream_safe(&self) -> bool {
+        false
+    }
     /// This driver's input ended: publish what [`flush`](Self::flush) needs
     /// from the local state (before the barrier; may await I/O and
     /// [`TaskContext::run_blocking`]).
