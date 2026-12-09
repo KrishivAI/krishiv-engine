@@ -62,7 +62,7 @@ pub use chars::{
     split_part, substring_index, translate,
 };
 pub use codec::{
-    CharsetOptions, base64, decode, decode_with, encode, encode_with, is_valid_utf8,
+    CharsetOptions, base64, check_charset, decode, decode_with, encode, encode_with, is_valid_utf8,
     make_valid_utf8, to_binary, unbase64, url_decode, url_encode, validate_utf8,
 };
 pub use collation_key::{
