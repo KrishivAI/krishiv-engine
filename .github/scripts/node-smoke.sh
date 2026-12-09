@@ -4,15 +4,18 @@
 # outside the repository and runs js/smoke/smoke.mjs under each RUNTIME (publish-js.yml); under Node also
 # js/smoke/smoke.cjs, the CommonJS build.
 #
-#   node-smoke.sh IN RUNTIME...   (RUNTIME: node | bun | deno; bun and deno are installed from npm into a scratch dir)
+#   node-smoke.sh IN RUNTIME...   (RUNTIME: node | bun | deno; bun and deno come from PATH: publish-js.yml installs
+#                                  pinned releases with setup-bun / setup-deno)
 #
-# `--omit=optional`: before the first publish the other platform packages that `krishiv` names are not on the
-# registry; the one under test is a direct dependency from its tarball, so it is installed.
+# The tarballs are unpacked into node_modules as npm unpacks them, without `npm install`: they are built in the same
+# workflow, `krishiv`'s only dependencies are optional (the gRPC client and the platform packages, which are not on
+# the registry before the first release), and the platform package has none, so nothing is fetched from the
+# registry and nothing is left unpinned (Scorecard PinnedDependencies, release retro RR-11).
 set -euo pipefail
 in=$(cd "$1" && pwd)
 shift
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-# One scratch parent for the app and the bun/deno installs, removed on every exit (success, failure or early exit).
+# One scratch directory for the app, removed on every exit (success, failure or early exit).
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 app="$scratch/app"
@@ -21,7 +24,12 @@ cp "$repo/js/smoke/smoke.mjs" "$repo/js/smoke/smoke.cjs" "$app/"
 cd "$app"
 echo '{"name": "krishiv-smoke", "private": true, "type": "module"}' > package.json
 node --version
-npm install --omit=optional --no-audit --no-fund "$in"/*.tgz
+# Each tarball's package.json names the directory it goes in (`krishiv`, `@krishivai/engine-<platform>`).
+for tgz in "$in"/*.tgz; do
+  name=$(tar -xzOf "$tgz" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).name')
+  mkdir -p "node_modules/$name"
+  tar -xzf "$tgz" -C "node_modules/$name" --strip-components=1
+done
 unset KRISHIV_NATIVE_ENGINE
 for rt in "$@"; do
   case "$rt" in
@@ -31,16 +39,16 @@ for rt in "$@"; do
       node smoke.cjs
       ;;
     bun | deno)
-      tools="$scratch/tools-$rt"
-      mkdir -p "$tools"
-      # Major versions only: these are the runtimes a user installs; a new release breaking the addon is news.
-      if [ "$rt" = bun ]; then pkg=bun@1; else pkg=deno@2; fi
-      npm install --no-save --no-audit --no-fund --prefix "$tools" "$pkg"
-      "$tools/node_modules/.bin/$rt" --version
+      # The pinned release publish-js.yml installed (Renovate moves the version).
+      command -v "$rt" > /dev/null || {
+        echo "$rt is not on PATH (publish-js.yml installs it with setup-$rt)" >&2
+        exit 2
+      }
+      "$rt" --version
       if [ "$rt" = bun ]; then
-        "$tools/node_modules/.bin/bun" smoke.mjs
+        bun smoke.mjs
       else
-        "$tools/node_modules/.bin/deno" run --allow-all smoke.mjs
+        deno run --allow-all smoke.mjs
       fi
       ;;
     *)
