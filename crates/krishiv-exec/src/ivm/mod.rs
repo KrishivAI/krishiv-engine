@@ -3,9 +3,12 @@
 //!
 //! The IVM operators live in krishiv-stream (`ivm/`); the pieces here are pure (no state backend, no
 //! epochs) and sit beside the batch aggregate code whose Spark rules they reuse:
-//! [`agg_state`], the invertible SUM / `try_sum` / AVG / `try_avg` / COUNT state of `IncAggregateOp`, and
-//! [`arrangement`], the per (input, key) join arrangement of `DeltaJoinOp` with its check before emit and the
-//! 2-way delta-join terms.
+//! [`agg_state`], the invertible SUM / `try_sum` / AVG / `try_avg` / COUNT state of `IncAggregateOp`;
+//! [`weighted`], the weighted multiset under the per-row states with its check before emit;
+//! [`arrangement`], the per (input, key) join arrangement of `DeltaJoinOp` and the n-way delta-join terms; and
+//! [`recompute`], the `groups` / `out` state of `RecomputeGroupsOp` (float and order-dependent aggregates).
 
 pub mod agg_state;
 pub mod arrangement;
+pub mod recompute;
+pub mod weighted;

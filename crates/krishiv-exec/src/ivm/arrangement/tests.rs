@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Float64Array, Int64Array, StringArray};
+use arrow_array::{Array, ArrayRef, Float64Array, Int64Array, StringArray};
 use arrow_schema::{DataType as A, Field, Fields};
 use krishiv_common::error::ErrorClass;
 use krishiv_types::parse_data_type;
@@ -431,6 +431,16 @@ fn sides_with_other_key_tuples_are_refused() {
         "nothing integrated"
     );
     assert_eq!(l.keys(), [key("double", false)]);
+    // Every input is compared with input 0, not only the first two.
+    let mut a = arrangement(0, &[key("double", false)]);
+    let mut b = arrangement(1, &[key("double", false)]);
+    let mut c = arrangement(2, &[key("bigint", false)]);
+    let d = PreparedDelta::default();
+    let error = delta_join(&mut [&mut a, &mut b, &mut c], &[&d, &d, &d], &[0, 1, 2]).err();
+    assert_eq!(
+        error.as_ref().map(KrishivError::error_class),
+        Some(ErrorClass::InternalError)
+    );
 }
 
 #[test]

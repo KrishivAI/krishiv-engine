@@ -467,8 +467,9 @@ pub fn check_state_key_len(len: usize, operator_id: u32, state_name: &str) -> Re
 }
 
 /// Spark's `NormalizeFloatingNumbers` over a whole value: `-0.0` → `0.0` and every NaN → the canonical NaN, in
-/// struct fields, list elements and map keys and values too. Other leaves pass through.
-fn normalize_floats(column: &ArrayRef) -> Result<ArrayRef> {
+/// struct fields, list elements and map keys and values too. Other leaves pass through. A group-key
+/// representative is stored so (design §3 r6 R2).
+pub(crate) fn normalize_floats(column: &ArrayRef) -> Result<ArrayRef> {
     if !has_float(column.data_type()) {
         return Ok(Arc::clone(column));
     }
