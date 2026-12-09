@@ -68,6 +68,9 @@ pub struct IdentityKey {
     /// The principal without its groups (kind, tenant, name, `delegated_by`): what per-principal
     /// limits count by, so a caller cannot get a fresh budget by varying its groups.
     pub limit_key: Option<String>,
+    /// `Principal::name` (already part of `principal_id`): the end user a catalog with
+    /// `option.actAsUser` names; `None` for the server identity.
+    pub name: Option<String>,
 }
 
 impl IdentityKey {
@@ -80,6 +83,7 @@ impl IdentityKey {
             tenant: None,
             delegated_by: None,
             limit_key: None,
+            name: None,
         }
     }
 
@@ -98,6 +102,7 @@ impl IdentityKey {
             tenant: principal.tenant.clone(),
             delegated_by: principal.delegated_by.clone(),
             limit_key: Some(format!("{} by {by}", bare.id())),
+            name: Some(principal.name.clone()),
         }
     }
 }

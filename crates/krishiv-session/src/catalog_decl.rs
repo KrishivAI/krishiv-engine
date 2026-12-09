@@ -22,6 +22,7 @@
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
 //! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
+//! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!
@@ -141,7 +142,7 @@ impl CatalogType {
     /// The `option.<key>` names this type takes (§2.1: anything else fails startup).
     fn options(self) -> &'static [&'static str] {
         match self {
-            Self::IcebergRest => &["prefix", "write"],
+            Self::IcebergRest => &["prefix", "write", "actAsUser"],
             Self::Hive => &["requestTimeout"],
             Self::Glue => &["region", "endpoint", "catalogId"],
             Self::Unity | Self::Sqlite | Self::Memory => &[],

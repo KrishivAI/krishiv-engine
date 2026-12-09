@@ -88,6 +88,10 @@ const NO_SUCH_TABLE: &[&str] = &["NoSuchTableException", "NoSuchNamespaceExcepti
 /// The `absent` kinds that make every 404 of the route itself absence, whatever its error model.
 const ANY_404: &[&str] = &["*"];
 
+/// The header naming the end user a catalog with `option.actAsUser` is called for (the name Krishiv's Connect
+/// listener reads for plain act-as).
+pub const ACT_AS_USER: &str = "x-krishiv-act-as-user";
+
 /// The longest `next-page-token` accepted; a token is an opaque cursor, not a payload.
 const MAX_PAGE_TOKEN_BYTES: usize = 4096;
 
@@ -366,6 +370,7 @@ impl RestClient {
         loop {
             let mut request = Request::get(url.clone());
             request.headers = headers.to_vec();
+            request.headers.extend(self.act_as(caller)?);
             let bearer = match *table_token {
                 Some(t) => Some(t.clone()),
                 None => tokens.token(caller, &self.http, deadline)?,
@@ -745,6 +750,22 @@ impl RestClient {
     }
 
     /// `X-Iceberg-Access-Delegation` as `loadTable` and a commit send it.
+    /// `x-krishiv-act-as-user` naming `caller`'s end user (percent-encoded, as Krishiv's Connect listener reads
+    /// it) when the catalog acts for its users (`option.actAsUser`); nothing otherwise.
+    ///
+    /// # Errors
+    /// [`RestError::NoActAsUser`] when the catalog acts for its users and `caller` names none: the call would
+    /// otherwise reach the catalog as the server itself.
+    fn act_as(&self, caller: &RestCaller) -> Result<Option<(&'static str, String)>, RestError> {
+        if !self.config.act_as_user {
+            return Ok(None);
+        }
+        match caller.act_as_user.as_deref() {
+            Some(name) if !name.is_empty() => Ok(Some((ACT_AS_USER, path_segment(name)))),
+            _ => Err(RestError::NoActAsUser),
+        }
+    }
+
     fn delegation_headers(&self) -> Vec<(&'static str, String)> {
         if self.config.vended_credentials {
             vec![(
@@ -797,7 +818,11 @@ impl RestClient {
                 self.url(&server, &["namespaces", &ns, "tables", &name])
             })
             .map_err(|e| unsent(e.detail()))?;
-        let headers = self.delegation_headers();
+        let mut headers = self.delegation_headers();
+        headers.extend(
+            self.act_as(caller)
+                .map_err(|e| unsent(format!("no end user: {}", e.detail())))?,
+        );
         let mut retried = false;
         loop {
             let bearer = self

@@ -37,6 +37,8 @@ pub(crate) struct Cached {
 pub(crate) enum Tokens {
     None,
     Static(SecretString),
+    /// Read again for every request (a rotated token file).
+    Reread(super::config::TokenSource),
     ClientCredentials {
         client_id: Option<String>,
         client_secret: SecretString,
@@ -80,6 +82,7 @@ impl Tokens {
         Ok(match auth {
             RestAuth::None => Self::None,
             RestAuth::Token(t) => Self::Static(t.clone()),
+            RestAuth::Reread(source) => Self::Reread(source.clone()),
             RestAuth::ClientCredentials {
                 client_id,
                 client_secret,
@@ -146,6 +149,7 @@ impl Tokens {
             Self::None => Ok(None),
             Self::Delegated(d) => d.token(caller, http, deadline).map(Some),
             Self::Static(t) => Ok(Some(t.clone())),
+            Self::Reread(source) => source.read().map(Some).map_err(RestError::TokenFile),
             Self::ClientCredentials {
                 client_id,
                 client_secret,
@@ -219,7 +223,8 @@ impl Tokens {
     /// Whether a 401 is worth one retry with a new token.
     pub(crate) fn refreshable(&self) -> bool {
         match self {
-            Self::ClientCredentials { .. } => true,
+            // The file may have been rotated between the read and the 401: the retry reads it again.
+            Self::ClientCredentials { .. } | Self::Reread(_) => true,
             Self::Delegated(d) => d.refreshable(),
             Self::None | Self::Static(_) => false,
         }

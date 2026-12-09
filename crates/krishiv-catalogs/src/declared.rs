@@ -41,19 +41,42 @@ fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
 }
 
-/// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
-fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
-    match decl.options.get("write").map(|v| v.trim()) {
+/// The boolean `option.<name>` of `decl`, `false` when unset.
+fn flag(decl: &CatalogDecl, name: &str) -> Result<bool, KrishivError> {
+    match decl.options.get(name).map(|v| v.trim()) {
         None => Ok(false),
         Some(v) if v.eq_ignore_ascii_case("true") => Ok(true),
         Some(v) if v.eq_ignore_ascii_case("false") => Ok(false),
         Some(v) => Err(KrishivInvalidConfigValue {
             value: format!("'{v}'"),
-            key: format!("\"{}\"", key_of(decl, "option.write")),
+            key: format!("\"{}\"", key_of(decl, &format!("option.{name}"))),
             reason: "expected true or false".to_owned(),
         }
         .into()),
     }
+}
+
+/// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
+fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
+    flag(decl, "write")
+}
+
+/// `option.actAsUser` of `decl` (default `false`): every request names the call's end user in
+/// `x-krishiv-act-as-user`, for a catalog (a Krishiv platform's) that takes the server's own token
+/// and decides by the user it acts for. Only with `auth = token`: a delegated catalog sends the
+/// user's own token instead, and a catalog without a token of the server's would take a bare name.
+fn acts_as_user(decl: &CatalogDecl) -> Result<bool, KrishivError> {
+    let on = flag(decl, "actAsUser")?;
+    if on && !matches!(decl.auth, CatalogAuth::Token(_)) {
+        return Err(KrishivInvalidConfigValue {
+            value: "'true'".to_owned(),
+            key: format!("\"{}\"", key_of(decl, "option.actAsUser")),
+            reason: "needs auth = token (the server's own token, beside the user's name)"
+                .to_owned(),
+        }
+        .into());
+    }
+    Ok(on)
 }
 
 impl IcebergRestFactory {
@@ -65,6 +88,7 @@ impl IcebergRestFactory {
         resolve: bool,
     ) -> Result<RestConfig, KrishivError> {
         writes(decl)?;
+        let act_as_user = acts_as_user(decl)?;
         if decl.options.contains_key("prefix") {
             // The client takes the prefix from the catalog's `/v1/config` only.
             return Err(unsupported(format!(
@@ -101,6 +125,16 @@ impl IcebergRestFactory {
         };
         config.auth = match &decl.auth {
             CatalogAuth::None => RestAuth::None,
+            // A token file is read again for every request, so a rotated token (a platform's
+            // short-lived member token) is used at once; it is read here too, so a missing or
+            // unreadable file still stops the start.
+            CatalogAuth::Token(r @ krishiv_session::auth::SecretRef::File(_)) => {
+                secret(r, "token")?;
+                let (r, key) = (r.clone(), key_of(decl, "token"));
+                RestAuth::Reread(crate::iceberg_rest::TokenSource::new(move || {
+                    r.resolve(&key).map_err(|e| e.to_string())
+                }))
+            }
             CatalogAuth::Token(r) => RestAuth::Token(secret(r, "token")?),
             CatalogAuth::ClientCredentials {
                 client_id,
@@ -143,6 +177,7 @@ impl IcebergRestFactory {
             },
         };
         config.vended_credentials = decl.storage == CatalogStorage::Vended;
+        config.act_as_user = act_as_user;
         // The declarations allow `http://` only in embedded mode or with `allowInsecure`.
         config.allow_http = decl.allow_insecure || uri.to_ascii_lowercase().starts_with("http://");
         config.limits.request_timeout = deps.request_timeout;
@@ -255,13 +290,17 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
             c.expires_at(),
         )
     });
-    RestCaller::user(
+    let user = RestCaller::user(
         encode_identity(&caller.identity),
         limit_key.clone(),
         caller.identity.delegated_by.clone(),
         caller.authenticated_with(),
         subject,
-    )
+    );
+    match &caller.identity.name {
+        Some(name) => user.with_act_as_user(name.clone()),
+        None => user,
+    }
 }
 
 mod table;
@@ -269,6 +308,8 @@ mod vended;
 
 pub(crate) use table::RestCatalog;
 
+#[cfg(all(test, unix))]
+mod act_as_tests;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]

@@ -171,7 +171,12 @@ impl RestCatalog {
             name: decl.name.clone(),
             client,
             storage: decl.storage,
-            delegated: matches!(decl.auth, CatalogAuth::Delegated { .. }),
+            // A catalog acting for the call's user answers per user, as a delegated one does.
+            delegated: matches!(decl.auth, CatalogAuth::Delegated { .. })
+                || decl
+                    .options
+                    .get("actAsUser")
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
             writes,
             ttl,
             epoch: Arc::new(AtomicU64::new(0)),
