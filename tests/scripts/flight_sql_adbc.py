@@ -193,6 +193,7 @@ def check_ingest(cur, *, temporary: bool) -> None:
         got = cur.fetch_arrow_table().to_pylist()
         if got != expected.to_pylist():
             raise SystemExit(f"adbc_ingest {mode} (temporary={temporary}): read back {got}")
+        print(f"adbc_ingest {mode} (temporary={temporary}): {count} rows loaded, read back {len(got)}")
 
 
 def connect_spark(addr: str, token: str, ca: str | None):
