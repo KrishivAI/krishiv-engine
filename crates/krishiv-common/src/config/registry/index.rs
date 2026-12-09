@@ -426,6 +426,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
         &ICEBERG_MANIFEST_CACHE_BYTES,
     ),
     (
+        "krishiv.io.localReadBufferPoolBytes",
+        &IO_LOCAL_READ_BUFFER_POOL_BYTES,
+    ),
+    (
         "krishiv.io.text.compressionSuffixes",
         &IO_TEXT_COMPRESSION_SUFFIXES,
     ),
@@ -733,6 +737,10 @@ pub static INDEX: &[(&str, &ConfigEntry)] = &[
     (
         "krishiv.iceberg.write.statistics.enabled",
         &ICEBERG_WRITE_STATISTICS_ENABLED,
+    ),
+    (
+        "krishiv.io.localReadBufferPoolFloorBytes",
+        &IO_LOCAL_READ_BUFFER_POOL_FLOOR_BYTES,
     ),
     (
         "krishiv.runtimeFilter.exactSet.maxValues",

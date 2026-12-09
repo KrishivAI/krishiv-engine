@@ -46,6 +46,7 @@ use object_store::{
 use rustix::io::Errno;
 
 use super::beneath::{SETTLE_PASSES, is_staging};
+use super::read_pool::{ReadBufferPool, ReadPoolRef};
 
 const STORE: &str = "SettledLocalFileSystem";
 
@@ -298,9 +299,16 @@ impl Drop for CancelOnDrop {
 /// cold TPC-H SF10 q04, 732 MB from the disk for the 377 MB the scan asked for).
 fn read_range_uninit(file: &std::fs::File, start: u64, len: usize) -> Option<bytes::Bytes> {
     let mut buf = Vec::with_capacity(len);
+    fill_spare(file, start, len, &mut buf)?;
+    Some(bytes::Bytes::from(buf))
+}
+
+/// Reads `len` bytes of `file` from `start` into the spare capacity of the empty `buf`
+/// (at least `len`). `None` when the file ends before them or a read fails.
+fn fill_spare(file: &std::fs::File, start: u64, len: usize, buf: &mut Vec<u8>) -> Option<()> {
     while buf.len() < len {
         let at = start.checked_add(u64::try_from(buf.len()).ok()?)?;
-        match rustix::io::pread(file, rustix::buffer::spare_capacity(&mut buf), at) {
+        match rustix::io::pread(file, rustix::buffer::spare_capacity(buf), at) {
             // The file ends inside the range.
             Ok(0) => return None,
             Ok(_) | Err(Errno::INTR) => {}
@@ -309,7 +317,43 @@ fn read_range_uninit(file: &std::fs::File, start: u64, len: usize) -> Option<byt
     }
     // A buffer with more room than was asked for can take bytes past the range.
     buf.truncate(len);
-    Some(bytes::Bytes::from(buf))
+    Some(())
+}
+
+/// [`read_range_uninit`] with the buffer taken from `pool` when the read is one the pool
+/// serves. The bytes then own the buffer and give it back when their last clone is dropped.
+///
+/// A kept buffer comes with the bytes of its last read, so the positional reads fill a slice
+/// of exactly `len` bytes: a kept buffer can be twice as long as the range, and reading into
+/// all its room would pull the bytes after the range from the disk.
+fn read_range_pooled(
+    file: &std::fs::File,
+    start: u64,
+    len: usize,
+    pool: Option<&Arc<ReadBufferPool>>,
+) -> Option<bytes::Bytes> {
+    let Some(mut taken) = pool.and_then(|p| p.take(len)) else {
+        return read_range_uninit(file, start, len);
+    };
+    let buf = taken.buf();
+    if buf.is_empty() {
+        fill_spare(file, start, len, buf)?;
+    } else {
+        // Only bytes the last read did not reach are zeroed.
+        buf.resize(len, 0);
+        let mut filled = 0;
+        while filled < len {
+            let at = start.checked_add(u64::try_from(filled).ok()?)?;
+            match rustix::io::pread(file, buf.get_mut(filled..)?, at) {
+                // The file ends inside the range.
+                Ok(0) => return None,
+                Ok(n) => filled += n,
+                Err(Errno::INTR) => {}
+                Err(_) => return None,
+            }
+        }
+    }
+    Some(taken.freeze())
 }
 
 /// Tells the kernel that reads of `file` are not a sequential scan when the longest range to
@@ -400,6 +444,10 @@ impl SettledLocalFileSystem {
         let location = location.clone();
         let options = options.clone();
         let wanted = range.clone();
+        let pool = options
+            .extensions
+            .get::<ReadPoolRef>()
+            .map(|p| Arc::clone(&p.0));
         let (meta, bytes) = run_blocking(move || {
             let file = open_for_ranges(&path, wanted.end.saturating_sub(wanted.start))?;
             let md = file.metadata().ok()?;
@@ -412,7 +460,8 @@ impl SettledLocalFileSystem {
                 return None;
             }
             let len = usize::try_from(wanted.end - wanted.start).ok()?;
-            Some((meta, read_range_uninit(&file, wanted.start, len)?))
+            let bytes = read_range_pooled(&file, wanted.start, len, pool.as_ref())?;
+            Some((meta, bytes))
         })
         .await?;
         Some(GetResult {
@@ -1071,6 +1120,90 @@ mod range_read_tests {
         let theirs = LocalFileSystem::new().get_opts(&loc, past).await.unwrap();
         assert_eq!(ours.range, theirs.range);
         assert_eq!(ours.bytes().await.unwrap(), theirs.bytes().await.unwrap());
+    }
+
+    /// The request `IoContext::get_one` sends for `range` while a query's pool is bound.
+    fn pooled(range: Range<u64>, pool: &Arc<ReadBufferPool>) -> GetOptions {
+        let mut extensions = object_store::Extensions::default();
+        extensions.insert(ReadPoolRef(Arc::clone(pool)));
+        GetOptions {
+            range: Some(range.into()),
+            extensions,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pooled_read_returns_the_range_whatever_buffer_serves_it() {
+        use crate::io::ReadPoolCounters;
+        let (_tmp, loc, data) = range_file();
+        let store = SettledLocalFileSystem::new();
+        let counters = Arc::new(ReadPoolCounters::default());
+        let pool = ReadBufferPool::new(1 << 20, 16, None, Arc::clone(&counters));
+        let get = |range: Range<u64>| {
+            let (store, loc, opts) = (&store, &loc, pooled(range, &pool));
+            async move {
+                store
+                    .get_opts(loc, opts)
+                    .await
+                    .unwrap()
+                    .bytes()
+                    .await
+                    .unwrap()
+            }
+        };
+        let n = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
+        // Under the floor: the plain read.
+        assert_eq!(&get(3..10).await[..], &data[3..10]);
+        assert_eq!(n(&counters.reads), 0);
+        // A new buffer, kept when its bytes are dropped.
+        let first = get(100..200).await;
+        assert_eq!(&first[..], &data[100..200]);
+        let at = first.as_ptr();
+        drop(first);
+        assert_eq!(pool.kept_bytes(), 100);
+        // A shorter range from the same memory: only its own bytes, none of the last read's.
+        let shorter = get(10..70).await;
+        assert_eq!((shorter.as_ptr(), &shorter[..]), (at, &data[10..70]));
+        drop(shorter);
+        // A range as long as the buffer, after the shorter read left it with 60 bytes.
+        let whole = get(150..250).await;
+        assert_eq!((whole.as_ptr(), &whole[..]), (at, &data[150..250]));
+        assert_eq!((n(&counters.reads), n(&counters.reused)), (3, 2));
+        // Slices of a pooled read keep their bytes while a later read runs.
+        let slice = whole.slice(5..15);
+        drop(whole);
+        let other = get(0..100).await;
+        assert_eq!((&slice[..], &other[..]), (&data[155..165], &data[0..100]));
+        // A range past the end goes to the inner store and its buffer is not kept.
+        drop((slice, other));
+        let kept = pool.kept_bytes();
+        assert!(
+            store
+                .bounded_range_fast_path(&loc, &pooled(200..300, &pool))
+                .await
+                .is_none()
+        );
+        assert_eq!(pool.kept_bytes(), kept);
+    }
+
+    #[test]
+    fn a_pooled_read_of_a_file_that_ends_inside_the_range_fails_and_keeps_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("f");
+        std::fs::write(&path, vec![7u8; 100]).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let pool = ReadBufferPool::new(1 << 20, 16, None, Arc::default());
+        // A new buffer and a kept one: both reads stop at the end of the file.
+        assert!(read_range_pooled(&file, 50, 80, Some(&pool)).is_none());
+        drop(read_range_pooled(&file, 0, 100, Some(&pool)).unwrap());
+        assert_eq!(pool.kept_bytes(), 100);
+        assert!(read_range_pooled(&file, 50, 80, Some(&pool)).is_none());
+        assert_eq!(pool.kept_bytes(), 0, "the buffer of a failed read is freed");
+        assert_eq!(
+            &read_range_pooled(&file, 20, 30, None).unwrap()[..],
+            &[7u8; 30][..]
+        );
     }
 
     #[tokio::test]

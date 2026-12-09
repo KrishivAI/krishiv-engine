@@ -7,8 +7,18 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use krishiv_memory::{ConsumerHandle, MemoryPool};
 
+use super::read_pool::ReadBufferPool;
+
 /// The consumer name metadata reads are charged under.
 pub(super) const CONSUMER: &str = "file-metadata-reads";
+
+/// What a running query bound: its consumer of metadata reads and, when the pool is on, the
+/// buffers of its local range reads.
+#[derive(Debug)]
+struct Bound {
+    handle: Arc<ConsumerHandle>,
+    read_pool: Option<Arc<ReadBufferPool>>,
+}
 
 /// Shared by the clones of one context: binding the query's pool reaches the file tables
 /// the planner opened with a clone, so their footer reads are the query's.
@@ -22,7 +32,7 @@ pub(super) struct MemorySlot {
     /// cached plan's file tables) neither keeps a query's pool alive nor charges a query that
     /// is over. Several executions of one analyzed frame may overlap: the newest still alive
     /// is charged, and when it ends the earlier one is again, not the base.
-    queries: RwLock<Vec<Weak<ConsumerHandle>>>,
+    queries: RwLock<Vec<Weak<Bound>>>,
 }
 
 impl MemorySlot {
@@ -43,7 +53,8 @@ impl MemorySlot {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .rev()
-            .find_map(Weak::upgrade);
+            .find_map(Weak::upgrade)
+            .map(|b| Arc::clone(&b.handle));
         live.or_else(|| {
             let pool = self.base.as_ref()?;
             Some(Arc::clone(self.base_handle.get_or_init(|| {
@@ -52,10 +63,29 @@ impl MemorySlot {
         })
     }
 
+    /// The read-buffer pool of the newest live bound query, when it has one. No bound query
+    /// (planning) means no pool.
+    pub(super) fn read_pool(&self) -> Option<Arc<ReadBufferPool>> {
+        self.queries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .rev()
+            .find_map(Weak::upgrade)
+            .and_then(|b| b.read_pool.clone())
+    }
+
     /// Binds `pool` as a running query's; reads charge it while the returned handle lives (and
-    /// no newer bound query is alive).
-    pub(super) fn bind(&self, pool: Arc<dyn MemoryPool>) -> QueryIoMemory {
-        let handle = ConsumerHandle::register(pool, CONSUMER, None);
+    /// no newer bound query is alive). `read_pool` lives and dies with the handle.
+    pub(super) fn bind(
+        &self,
+        pool: Arc<dyn MemoryPool>,
+        read_pool: Option<Arc<ReadBufferPool>>,
+    ) -> QueryIoMemory {
+        let handle = Arc::new(Bound {
+            handle: ConsumerHandle::register(pool, CONSUMER, None),
+            read_pool,
+        });
         let mut queries = self
             .queries
             .write()
@@ -74,5 +104,5 @@ impl MemorySlot {
 #[derive(Debug)]
 #[must_use = "the query's pool is charged only while this lives"]
 pub struct QueryIoMemory(
-    #[expect(dead_code, reason = "held for its registration")] Arc<ConsumerHandle>,
+    #[expect(dead_code, reason = "held for its registration and its read buffers")] Arc<Bound>,
 );

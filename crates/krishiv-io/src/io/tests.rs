@@ -1396,3 +1396,88 @@ fn a_local_file_is_printed_as_spark_prints_it() {
     assert_eq!(crate::scan_path(scan), scan);
     assert_eq!(crate::scan_path("s3://b/a b"), "s3://b/a b");
 }
+
+/// A local file of `len` bytes behind a scheduler with the read-buffer pool set to `cap`.
+fn local_file(len: usize, cap: u64) -> (tempfile::TempDir, IoContext, FileRef, Vec<u8>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("f");
+    let data: Vec<u8> = (0..len).map(|i| u8::try_from(i % 251).unwrap()).collect();
+    std::fs::write(&path, &data).unwrap();
+    let sched = IoScheduler::new(IoConfig {
+        local_read_pool_bytes: cap,
+        local_read_pool_floor_bytes: 1 << 10,
+        ..IoConfig::default()
+    });
+    let id = StoreId::new("file");
+    let store = Arc::new(local_listing::SettledLocalFileSystem::new());
+    sched.register_store(id.clone(), Arc::clone(&store) as Arc<dyn ObjectStore>);
+    let meta = rt()
+        .block_on(store.head(&Path::from_absolute_path(&path).unwrap()))
+        .unwrap();
+    (tmp, sched.context(), FileRef::from_meta(id, &meta), data)
+}
+
+#[test]
+fn a_running_query_reuses_the_buffers_of_its_local_reads() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    let (_tmp, io, f, data) = local_file(64 << 10, 1 << 20);
+    let root = TreePool::new(&MemoryConfig {
+        quantum: 1,
+        ..MemoryConfig::default()
+    });
+    let query = root.child("q", None);
+    let pool = &io.counters().read_pool;
+    rt().block_on(async {
+        // Planning: no query is bound, so no pool.
+        let planned = io.get_ranges(&f, &[0..8192]).await.unwrap();
+        assert_eq!(count(&pool.reads), 0);
+        let bound = io.clone().bind_query_memory(Arc::clone(&query));
+        let first = io.get_ranges(&f, &[1000..9192]).await.unwrap();
+        assert_eq!(&first[0][..], &data[1000..9192]);
+        assert_eq!((count(&pool.reads), count(&pool.reused)), (1, 0));
+        drop(first);
+        assert_eq!(
+            query.reserved(),
+            8192,
+            "the kept buffer is the query's memory"
+        );
+        // A clone of the context shares the query's pool; a shorter read fits the buffer.
+        let second = io.clone().get_ranges(&f, &[20_000..26_000]).await.unwrap();
+        assert_eq!(&second[0][..], &data[20_000..26_000]);
+        assert_eq!(
+            (
+                count(&pool.reads),
+                count(&pool.reused),
+                count(&pool.reused_bytes)
+            ),
+            (2, 1, 6000)
+        );
+        // The query ends with a read's bytes still held: they stay readable, nothing is
+        // kept and the query's pool is empty.
+        drop(bound);
+        assert_eq!(query.reserved(), 0);
+        assert_eq!(&second[0][..], &data[20_000..26_000]);
+        drop(second);
+        assert_eq!(query.reserved(), 0);
+        let after = io.get_ranges(&f, &[0..8192]).await.unwrap();
+        assert_eq!(after, planned);
+        assert_eq!(count(&pool.reads), 2, "no query, no pool");
+    });
+}
+
+#[test]
+fn the_read_buffer_pool_is_off_by_default() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    assert_eq!(IoConfig::default().local_read_pool_bytes, 0);
+    assert_eq!(IoConfig::default().local_read_pool_floor_bytes, 8 << 20);
+    let (_tmp, io, f, data) = local_file(64 << 10, 0);
+    let query = TreePool::new(&MemoryConfig::default()).child("q", None);
+    rt().block_on(async {
+        let _bound = io.bind_query_memory(Arc::clone(&query));
+        let got = io.get_ranges(&f, &[0..8192]).await.unwrap();
+        assert_eq!(&got[0][..], &data[..8192]);
+        drop(got);
+        assert_eq!(count(&io.counters().read_pool.reads), 0);
+        assert_eq!(query.reserved(), 0);
+    });
+}

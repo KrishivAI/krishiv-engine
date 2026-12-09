@@ -1791,3 +1791,31 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
 }
 
 mod profile_aliases;
+
+#[test]
+fn local_read_buffer_pool_entries_parse_and_default() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        (
+            c.get(&IO_LOCAL_READ_BUFFER_POOL_BYTES)
+                .and_then(ConfigValue::as_size),
+            c.get(&IO_LOCAL_READ_BUFFER_POOL_FLOOR_BYTES)
+                .and_then(ConfigValue::as_size),
+        )
+    };
+    // Off by default; the floor is where the allocator starts mapping a buffer of its own.
+    assert_eq!(get(&c), (Some(0), Some(8 << 20)));
+    c.set("krishiv.io.localReadBufferPoolBytes", "256m")
+        .unwrap();
+    c.set("krishiv.io.localReadBufferPoolFloorBytes", "1m")
+        .unwrap();
+    assert_eq!(get(&c), (Some(256 << 20), Some(1 << 20)));
+    assert!(
+        c.set("krishiv.io.localReadBufferPoolBytes", "many")
+            .is_err()
+    );
+    assert!(
+        c.set("krishiv.io.localReadBufferPoolFloorBytes", "-1")
+            .is_err()
+    );
+}

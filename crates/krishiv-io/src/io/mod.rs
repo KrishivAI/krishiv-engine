@@ -37,6 +37,7 @@ pub mod local_dirs;
 pub mod local_listing;
 mod pace;
 mod query_memory;
+mod read_pool;
 pub mod staging;
 pub mod stores;
 pub mod upload;
@@ -56,9 +57,9 @@ use krishiv_common::Principal;
 use krishiv_common::config::{
     Config, ConfigValue, IO_CACHE_BLOCK_BYTES, IO_CACHE_DISK_BYTES, IO_CACHE_ENABLED,
     IO_CACHE_MEMORY_BYTES, IO_CACHE_PATH, IO_COALESCE_BYTES, IO_COALESCE_WASTE_BYTES,
-    IO_COALESCE_WASTE_DIVISOR, IO_FOOTER_READ_BYTES, IO_MAX_CONCURRENT_REQUESTS,
-    IO_MAX_REQUEST_BYTES, IO_MAX_RETRIES, IO_METADATA_CACHE_BYTES, IO_MULTIPART_PART_BYTES,
-    IO_REQUEST_TIMEOUT,
+    IO_COALESCE_WASTE_DIVISOR, IO_FOOTER_READ_BYTES, IO_LOCAL_READ_BUFFER_POOL_BYTES,
+    IO_LOCAL_READ_BUFFER_POOL_FLOOR_BYTES, IO_MAX_CONCURRENT_REQUESTS, IO_MAX_REQUEST_BYTES,
+    IO_MAX_RETRIES, IO_METADATA_CACHE_BYTES, IO_MULTIPART_PART_BYTES, IO_REQUEST_TIMEOUT,
 };
 use krishiv_common::secret::SecretString;
 use krishiv_memory::{MemoryPool, Reservation};
@@ -82,6 +83,8 @@ pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
 use self::query_memory::MemorySlot;
 pub use self::query_memory::QueryIoMemory;
+use self::read_pool::ReadPoolRef;
+pub use self::read_pool::{ReadBufferPool, ReadPoolCounters};
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
@@ -273,6 +276,12 @@ pub struct IoConfig {
     pub seed: u64,
     /// The local block cache of remote reads (`krishiv.io.cache.*`); `None`: off.
     pub block_cache: Option<BlockCacheConfig>,
+    /// Bytes of read buffers a query keeps for its next local reads
+    /// (`krishiv.io.localReadBufferPoolBytes`); 0: off.
+    pub local_read_pool_bytes: u64,
+    /// Local reads shorter than this never use the pool
+    /// (`krishiv.io.localReadBufferPoolFloorBytes`).
+    pub local_read_pool_floor_bytes: u64,
 }
 
 impl Default for IoConfig {
@@ -327,6 +336,12 @@ impl IoConfig {
             retry_base: Duration::from_millis(50),
             retry_max: Duration::from_secs(10),
             seed: 0x5EED,
+            local_read_pool_bytes: size_of(c, &IO_LOCAL_READ_BUFFER_POOL_BYTES, 0),
+            local_read_pool_floor_bytes: size_of(
+                c,
+                &IO_LOCAL_READ_BUFFER_POOL_FLOOR_BYTES,
+                8 << 20,
+            ),
             block_cache: c
                 .get(&IO_CACHE_ENABLED)
                 .and_then(ConfigValue::as_bool)
@@ -379,6 +394,8 @@ pub struct IoCounters {
     /// to a remote store (`StoreId::is_remote`), from its lane permit to its
     /// last byte ([`latency`]).
     pub read_latency: LatencyHistogram,
+    /// What the query's local read-buffer pools did ([`ReadBufferPool`]).
+    pub read_pool: Arc<ReadPoolCounters>,
 }
 
 impl IoCounters {
@@ -1010,8 +1027,21 @@ impl IoContext {
     /// executions of one analyzed frame): the newest live one is charged, and the earlier one
     /// again when it ends. Planning-time reads on the base pool use `grow`, so a wide footer
     /// can abort a running query of the same session.
+    ///
+    /// With `krishiv.io.localReadBufferPoolBytes` set, the binding also carries the query's
+    /// [`ReadBufferPool`]: local range reads issued through this context while it lives take
+    /// their buffers from it, and its kept buffers are freed with the handle.
     pub fn bind_query_memory(&self, pool: Arc<dyn MemoryPool>) -> QueryIoMemory {
-        self.memory.bind(pool)
+        let cfg = &self.sched.config;
+        let read_pool = (cfg.local_read_pool_bytes > 0).then(|| {
+            ReadBufferPool::new(
+                usize::try_from(cfg.local_read_pool_bytes).unwrap_or(usize::MAX),
+                usize::try_from(cfg.local_read_pool_floor_bytes).unwrap_or(usize::MAX),
+                Some(Arc::clone(&pool)),
+                Arc::clone(&self.counters.read_pool),
+            )
+        });
+        self.memory.bind(pool, read_pool)
     }
 
     /// The pool this context reserves metadata reads from now, when it has one
@@ -1281,6 +1311,11 @@ impl IoContext {
                 let started = std::time::Instant::now();
                 let mut extensions = ScheduledRequest.into_extensions();
                 extensions.insert(ObjectSize(file.size));
+                if !file.store.is_remote()
+                    && let Some(pool) = self.memory.read_pool()
+                {
+                    extensions.insert(ReadPoolRef(pool));
+                }
                 let mut opts = GetOptions {
                     range: Some(GetRange::Bounded(range.clone())),
                     extensions,

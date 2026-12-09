@@ -286,6 +286,8 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_PARQUET_BLOOM_FILTER_ENABLED,
     &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
     &IO_FOOTER_READ_BYTES,
+    &IO_LOCAL_READ_BUFFER_POOL_BYTES,
+    &IO_LOCAL_READ_BUFFER_POOL_FLOOR_BYTES,
     &IO_METADATA_CACHE_BYTES,
     &IO_CACHE_ENABLED,
     &IO_CACHE_PATH,
@@ -1376,6 +1378,34 @@ pub static IO_FOOTER_READ_BYTES: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.1.0",
+    spark_alias: None,
+};
+
+/// `krishiv.io.localReadBufferPoolBytes`.
+pub static IO_LOCAL_READ_BUFFER_POOL_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.localReadBufferPoolBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(0)),
+    doc: "Bytes of read buffers a query keeps for its next reads of local files instead of \
+          freeing them (0: off). A kept buffer serves a read of at least half its size; kept \
+          buffers are reserved from the query's memory, given up first under memory pressure \
+          and freed when the query ends.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.io.localReadBufferPoolFloorBytes`.
+pub static IO_LOCAL_READ_BUFFER_POOL_FLOOR_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.localReadBufferPoolFloorBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(8 * 1024 * 1024)),
+    doc: "Reads of local files shorter than this never use the read-buffer pool \
+          (`krishiv.io.localReadBufferPoolBytes`).",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 
