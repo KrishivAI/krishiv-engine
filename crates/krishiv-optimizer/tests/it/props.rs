@@ -1155,3 +1155,30 @@ fn a_filter_ordering_leaves_on_a_leaf_is_ordered_where_tidying_puts_it() {
         eval::rows(&db, plan.root())
     );
 }
+
+/// Seed 7189652219755255548 of `random_queries_reach_the_lowest_operator` (p4-1's pre-push run on
+/// main ca5bdcd40, 12-08): restriction's semi join read the domain's `count` key through
+/// the join's copy, still nullable from the right join that turned inner, so once pruning had
+/// split the domain from the aggregate it was shared with, a second optimization inferred
+/// `isnotnull` on it.
+#[test]
+fn a_right_join_of_an_aggregate_under_a_join_is_a_fixed_point() {
+    let seed = 7_189_652_219_755_255_548u64;
+    let ctx = support::ctx();
+    let sql = Gen::new(seed).top();
+    let plan = support::resolve(&sql, &ctx);
+    let optimized = optimize(&plan).unwrap();
+    let again = optimize(&optimized).unwrap();
+    assert!(
+        again.structurally_eq(&optimized),
+        "{sql}: not a fixed point\n{}\n{}",
+        optimized.root(),
+        again.root()
+    );
+    let db = data::small(seed);
+    assert_eq!(
+        eval::rows(&db, optimized.root()),
+        eval::rows(&db, plan.root()),
+        "{sql}"
+    );
+}
