@@ -52,6 +52,30 @@ pub(crate) fn same_columns(a: &Schema, b: &Schema) -> bool {
             .all(|(x, y)| same_field(x, y))
 }
 
+/// The message of a union whose inputs `a` and `b` are not the [`same_columns`]: the first
+/// column that differs, with both fields, so a report names the cause (the message is an
+/// internal error's, which a client sees redacted; the server logs it).
+pub(crate) fn union_mismatch(a: &Schema, b: &Schema) -> String {
+    if a.fields().len() != b.fields().len() {
+        return format!(
+            "union inputs of different physical types: {} columns against {}",
+            a.fields().len(),
+            b.fields().len()
+        );
+    }
+    a.fields()
+        .iter()
+        .zip(b.fields().iter())
+        .enumerate()
+        .find(|(_, (x, y))| !same_field(x, y))
+        .map_or_else(
+            || "union inputs of different physical types".to_owned(),
+            |(i, (x, y))| {
+                format!("union inputs of different physical types: column {i}: {x:?} against {y:?}")
+            },
+        )
+}
+
 #[cfg(test)]
 mod same_columns_tests {
     use super::*;
@@ -114,5 +138,32 @@ mod same_columns_tests {
         let variant = st(Field::new("x", DataType::Int32, true)
             .with_metadata(meta("ARROW:extension:name", "arrow.parquet.variant")));
         assert!(!same_columns(&variant, &plain));
+    }
+
+    #[test]
+    fn a_mismatch_names_the_first_column_that_differs() {
+        let a = Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("x", DataType::Int32, false),
+        ]);
+        let b = Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("x", DataType::Int32, true),
+        ]);
+        let m = union_mismatch(&a, &b);
+        assert!(
+            m.starts_with("union inputs of different physical types: column 1: "),
+            "{m}"
+        );
+        assert!(m.contains("nullable: true"), "{m}");
+        let narrow = Schema::new(vec![Field::new("id", DataType::Int32, false)]);
+        assert_eq!(
+            union_mismatch(&a, &narrow),
+            "union inputs of different physical types: 2 columns against 1"
+        );
+        assert_eq!(
+            union_mismatch(&a, &a),
+            "union inputs of different physical types"
+        );
     }
 }

@@ -339,6 +339,13 @@ jobs:
           uv run --frozen --no-sync --project ../../python ruff check .
           uv run --frozen --no-sync --project ../../python ruff format --check .
           uv run --frozen --no-sync --project ../../python ty check .
+      # The workflow helper scripts, with their own .github/scripts/pyproject.toml configuration.
+      - name: .github/scripts/ (ruff, ty)
+        working-directory: .github/scripts
+        run: |
+          uv run --frozen --no-sync --project ../../python ruff check .
+          uv run --frozen --no-sync --project ../../python ruff format --check .
+          uv run --frozen --no-sync --project ../../python ty check .
       # Unit tests of the third-party notices script the wheels, binaries and image ship with.
       - name: tests/scripts/ (third-party notices tests)
         working-directory: tests/scripts
