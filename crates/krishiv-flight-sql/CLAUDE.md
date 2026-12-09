@@ -30,7 +30,7 @@ Paths are relative to this crate.
   releases and returns `Release`s, the caller runs `release_owned` and drops the handles after the lock; liveness
   (`is_live`) is asked outside it (`snapshot` then `sweep(now, gone)`). `insert` (after the manager created it),
   `enter` (promotes when via the cookie), `promote`, `mark_changed`, `exit(Exit::CookielessFetch)` (rule 1),
-  `release_if_handleless` (rule 3), `close`, `sweep` (rule 2: unchanged provisional past `provisionalTtl`); a rule met
+  `release_if_handleless` (rule 3; also rule 1 once the last prepared handle goes after a cookie-less fetch, so ADBC's cookie-less prepare-per-statement client leaves no session), `close`, `sweep` (rule 2: unchanged provisional past `provisionalTtl`); a rule met
   with calls in flight waits for the last `exit`. Every row op checks the caller's owner; `holds` closures read the
   handle map (lock order: sessions, then handles)
 - `src/metrics.rs` `Requests` (design §7): `krishiv_flight_sql_requests_total{command, outcome}`, fixed `Command` and
