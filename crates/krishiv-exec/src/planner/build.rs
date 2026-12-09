@@ -1045,7 +1045,10 @@ impl<'a> Planner<'a> {
             match &schema {
                 None => schema = Some(Arc::clone(&planned.schema)),
                 Some(s) if !crate::physical::same_columns(s, &planned.schema) => {
-                    return Err(internal("union inputs of different physical types"));
+                    return Err(internal(&crate::physical::union_mismatch(
+                        s,
+                        &planned.schema,
+                    )));
                 }
                 Some(_) => {}
             }
