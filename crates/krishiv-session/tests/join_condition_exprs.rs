@@ -2,7 +2,8 @@
 //! Aggregates, windows and generators in a join condition (#1195): Spark's `CheckAnalysis` refuses them
 //! (`UNSUPPORTED_EXPR_FOR_OPERATOR`, `UNSUPPORTED_GENERATOR.OUTSIDE_SELECT`), after its nondeterminism check.
 //! Expected classes and message parameters are from a Spark 4.2.0 run (`apache/spark:4.2.0`,
-//! `spark.sql(q).queryExecution.assertAnalyzed()`, 2026-12-07).
+//! `spark.sql(q).queryExecution.assertAnalyzed()`, 2026-12-07). The default profile is 4.3, whose message
+//! also names the operator (`operator=Join`, a Spark 4.3.0 run).
 #![cfg(test)]
 
 use futures::executor::block_on;
@@ -106,11 +107,11 @@ fn aggregates_and_windows_in_a_join_condition_are_refused() {
             "sqlExprs=\"(sum(a) > rand())\"",
         ),
     ] {
-        assert_eq!(
-            params(&s, sql),
-            (class.to_owned(), vec![param.to_owned()]),
-            "{sql}"
-        );
+        let mut expected = vec![param.to_owned()];
+        if class == "UNSUPPORTED_EXPR_FOR_OPERATOR" {
+            expected.push("operator=Join".to_owned());
+        }
+        assert_eq!(params(&s, sql), (class.to_owned(), expected), "{sql}");
     }
 }
 

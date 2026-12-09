@@ -1096,7 +1096,7 @@ impl Analyzer for DefaultAnalyzer {
         plan: &'a Plan,
         ctx: &'a AnalysisContext,
     ) -> BoxFuture<'a, Result<AnalyzedPlan, AnalysisError>> {
-        Box::pin(analyze_with(plan, ctx, None))
+        Box::pin(analyze_in_release(plan, ctx, None))
     }
 }
 
@@ -1137,7 +1137,7 @@ impl Analyzer for CachingAnalyzer {
         plan: &'a Plan,
         ctx: &'a AnalysisContext,
     ) -> BoxFuture<'a, Result<AnalyzedPlan, AnalysisError>> {
-        Box::pin(analyze_with(
+        Box::pin(analyze_in_release(
             plan,
             ctx,
             Some((&self.last, &self.warm_starts)),
@@ -1250,6 +1250,26 @@ async fn bind_windowed(
     };
     let bindings = bind::bind(careful.as_ref().unwrap_or(plan), ctx, first_source).await?;
     Ok((careful, bindings))
+}
+
+/// [`analyze_with`], its errors worded as the profile's Spark release words them (the registry's
+/// default view is 4.3's).
+async fn analyze_in_release(
+    plan: &Plan,
+    ctx: &AnalysisContext,
+    slot: Option<(&PrefixSlot, &std::sync::atomic::AtomicU64)>,
+) -> Result<AnalyzedPlan, AnalysisError> {
+    // Boxed: this future sits on the caller's stack, which tests make small.
+    Box::pin(analyze_with(plan, ctx, slot))
+        .await
+        .map_err(|mut e| {
+            if ctx.profile < SparkProfile::V4_3 {
+                e.error = e
+                    .error
+                    .in_release(krishiv_common::error::SparkRelease::V4_2);
+            }
+            e
+        })
 }
 
 async fn analyze_with(
