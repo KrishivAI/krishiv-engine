@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Failures carry Spark's error class and SQLSTATE; settings are per session.
 import assert from "node:assert/strict";
-import { KrishivError } from "krishiv";
+import { KrishivError } from "@krishivai/krishiv";
 import { openSession } from "./session.mjs";
 
 const spark = await openSession();

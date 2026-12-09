@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Installs the packed `krishiv` tarball and one `@krishivai/engine-<platform>` tarball from IN into a scratch project
+# Installs the packed `@krishivai/krishiv` tarball and one `@krishivai/engine-<platform>` tarball from IN into a scratch project
 # outside the repository and runs js/smoke/smoke.mjs under each RUNTIME (publish-js.yml); under Node also
 # js/smoke/smoke.cjs, the CommonJS build.
 #
 #   node-smoke.sh IN RUNTIME...   (RUNTIME: node | bun | deno; bun and deno are installed from npm into a scratch dir)
 #
-# `--omit=optional`: before the first publish the other platform packages that `krishiv` names are not on the
+# `--omit=optional`: before the first publish the other platform packages that `@krishivai/krishiv` names are not on the
 # registry; the one under test is a direct dependency from its tarball, so it is installed.
 set -euo pipefail
 in=$(cd "$1" && pwd)
