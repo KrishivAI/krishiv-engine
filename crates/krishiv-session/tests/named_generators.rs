@@ -105,3 +105,95 @@ fn a_named_generator_in_a_select_list_with_other_columns() {
         assert_eq!(rows(sql), Ok(n), "{sql}");
     }
 }
+
+/// The outcome of `sql`, then `select_expr(expr)` over it when given, on `profile`: the error
+/// class, or the row count.
+fn outcome(profile: krishiv_plan::analyzer::SparkProfile, sql: &str, expr: Option<&str>) -> String {
+    let class = |e: krishiv_common::error::KrishivError| e.error_class().name().to_owned();
+    block_on(async {
+        let s = Session::builder().profile(profile).build().map_err(class)?;
+        let df = s.sql(sql).await.map_err(class)?;
+        let df = match expr {
+            Some(e) => df.select_expr([e]).map_err(class)?,
+            None => df,
+        };
+        df.collect()
+            .await
+            .map(|b| {
+                b.iter()
+                    .map(arrow_array::RecordBatch::num_rows)
+                    .sum::<usize>()
+            })
+            .map_err(class)
+    })
+    .map_or_else(|e| e, |n| format!("rows {n}"))
+}
+
+/// A built-in Spark registers as a table function only (`variant_explode`, `range`,
+/// `sql_keywords`, `collations`, `python_worker_logs`) is refused in a select list, in SQL and
+/// in `selectExpr`, whatever its argument's name: `NOT_A_SCALAR_FUNCTION` on Spark 4.2.0,
+/// `UNRESOLVED_ROUTINE` on 3.5.7, 4.0.1 and 4.1.0. In `FROM` its one parameter is `input`.
+#[test]
+fn a_table_function_is_no_scalar_function() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let v = "SELECT parse_json('[1,2]') AS v";
+    let run = |p: SparkProfile| -> Vec<String> {
+        vec![
+            outcome(p, v, Some("variant_explode(input => v)")),
+            outcome(p, v, Some("variant_explode(collection => v)")),
+            outcome(p, v, Some("variant_explode_outer(v)")),
+            outcome(p, "SELECT 1 + VARIANT_EXPLODE(parse_json('[1,2]'))", None),
+            outcome(p, "SELECT variant_explode()", None),
+            outcome(p, "SELECT range(3)", None),
+            outcome(p, "SELECT sql_keywords()", None),
+            outcome(p, "SELECT collations()", None),
+            outcome(p, "SELECT python_worker_logs()", None),
+        ]
+    };
+    assert_eq!(run(SparkProfile::V4_2), vec!["NOT_A_SCALAR_FUNCTION"; 9]);
+    for p in [SparkProfile::V3_5, SparkProfile::V4_0, SparkProfile::V4_1] {
+        assert_eq!(run(p), vec!["UNRESOLVED_ROUTINE"; 9], "{p:?}");
+    }
+    let message = |sql: &str| {
+        block_on(async { Session::new()?.sql(sql).await?.collect().await })
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
+    };
+    for (sql, name) in [
+        (
+            "SELECT builtin.variant_explode(parse_json('[1]'))",
+            "`builtin`.`variant_explode`",
+        ),
+        (
+            "SELECT system.builtin.range(1)",
+            "`system`.`builtin`.`range`",
+        ),
+        (
+            "SELECT 1 + VARIANT_EXPLODE(parse_json('[1]'))",
+            "`VARIANT_EXPLODE`",
+        ),
+    ] {
+        let m = message(sql);
+        assert!(
+            m.contains("NOT_A_SCALAR_FUNCTION") && m.contains(name),
+            "{sql}: {m}"
+        );
+    }
+    let p = SparkProfile::V4_2;
+    assert_eq!(
+        [
+            outcome(
+                p,
+                "SELECT * FROM variant_explode(input => parse_json('[1,2]'))",
+                None
+            ),
+            outcome(
+                p,
+                "SELECT * FROM variant_explode(collection => parse_json('[1,2]'))",
+                None
+            ),
+        ],
+        ["rows 2", "UNRECOGNIZED_PARAMETER_NAME"]
+    );
+}

@@ -1052,6 +1052,11 @@ impl Lowerer {
             "stack" => (krishiv_plan::GeneratorKind::Inline, false),
             other => krishiv_plan::GeneratorKind::of_name(other)?,
         };
+        // `variant_explode` is a table function only: in a select list the
+        // analyzer refuses it (`NOT_A_SCALAR_FUNCTION`; Spark 4.2.0).
+        if kind == krishiv_plan::GeneratorKind::VariantExplode {
+            return None;
+        }
         // A window, a filter or DISTINCT makes it no generator call.
         (f.over.is_none() && f.filter.is_none() && f.quantifier.is_none()).then_some((
             kind,

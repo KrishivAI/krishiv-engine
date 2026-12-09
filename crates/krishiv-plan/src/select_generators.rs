@@ -44,6 +44,11 @@ fn generator_call(item: &Expr, builtin_qualifiers: bool) -> Option<Call> {
         return None;
     }
     let (kind, outer) = GeneratorKind::of_name(&call.name.to_ascii_lowercase())?;
+    // `variant_explode` is a table function only: the analyzer refuses it here
+    // (`NOT_A_SCALAR_FUNCTION`), so it is never lifted.
+    if matches!(kind, GeneratorKind::VariantExplode) {
+        return None;
+    }
     // A name other than the generator's one parameter is the analyzer's
     // UNRECOGNIZED_PARAMETER_NAME, so such a call is not lifted here.
     let param = if matches!(kind, GeneratorKind::Inline) {

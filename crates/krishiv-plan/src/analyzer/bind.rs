@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     KrishivCatalogFailure, KrishivUnsupportedFeature, NamedParametersNotSupported,
-    RequiresSinglePartNamespace, TableOrViewNotFound, UnresolvedRoutine,
+    NotAScalarFunction, RequiresSinglePartNamespace, TableOrViewNotFound, UnresolvedRoutine,
     UnsupportedDatasourceForDirectQuery,
 };
 use krishiv_common::redact::RedactedSql;
@@ -756,6 +756,29 @@ fn check_function(
             &registry,
             Some(FunctionLookup::Found(entry)) if matches!(entry.id, crate::FunctionId::Registry { .. })
         );
+    // A built-in Spark registers as a table function only is, wherever an
+    // expression is, `NOT_A_SCALAR_FUNCTION` from 4.2 (`LookupFunctions`) and
+    // `UNRESOLVED_ROUTINE` before, ahead of its arguments; a session function
+    // of the name wins (Spark 3.5.7, 4.0.1, 4.1.0 and 4.2.0 runs).
+    if !builtin_op && !grouping && !session_function && is_table_function_only(name) {
+        if ctx.profile < SparkProfile::V4_2 {
+            return Err(AnalysisError::new(
+                UnresolvedRoutine {
+                    routine_name: quoted(&parts),
+                    search_path: search_path(ctx),
+                },
+                origin,
+            ));
+        }
+        let mut written = f.qualifier.clone();
+        written.push(f.name.clone());
+        return Err(AnalysisError::new(
+            NotAScalarFunction {
+                function_name: quoted(&written),
+            },
+            origin,
+        ));
+    }
     // Unknown functions fail before any named-argument check (Spark never
     // reaches a builder for them).
     if !builtin_op
@@ -1649,4 +1672,19 @@ async fn bind_files(
         columns,
     });
     Ok(b.files.len() - 1)
+}
+
+/// Whether `name` is a built-in Spark 4.2 registers as a table function only
+/// (its `TableFunctionRegistry` alone; function matrix `registry: table_function`).
+pub(crate) fn is_table_function_only(name: &str) -> bool {
+    [
+        "collations",
+        "python_worker_logs",
+        "range",
+        "sql_keywords",
+        "variant_explode",
+        "variant_explode_outer",
+    ]
+    .iter()
+    .any(|n| n.eq_ignore_ascii_case(name))
 }
