@@ -336,18 +336,27 @@ fn ci_policy_wiring() {
         "the wheel legs come from `changes`"
     );
     // Tier 3: nightly and release branches only (a skipped required check passes).
-    for name in ["hack-shard", "release-dry-run", "fuzz-build", "msrv"] {
+    for name in ["release-dry-run", "fuzz-build"] {
         let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
         assert!(
             job(&ci, name).lines().any(|line| line == condition),
             "{name} runs nightly only"
         );
     }
-    // The required `hack` check passes a skipped partition only on a pull request or in the merge queue.
+    // The feature matrix and the MSRV check run in the merge queue and nightly, not on a pull request.
+    for name in ["hack-shard", "msrv"] {
+        let condition =
+            "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request'";
+        assert!(
+            job(&ci, name).lines().any(|line| line == condition),
+            "{name} is skipped on a pull request only"
+        );
+    }
+    // The required `hack` check passes a skipped partition only on a pull request.
     let hack = job(&ci, "hack");
     for needle in [
         "    needs: [changes, hack-shard]\n",
-        "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && { [ \"$EVENT\" = pull_request ] || [ \"$EVENT\" = merge_group ]; }; }",
+        "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && [ \"$EVENT\" = pull_request ]; }",
     ] {
         assert!(hack.contains(needle), "hack lacks {needle:?}");
     }
@@ -395,13 +404,8 @@ fn ci_policy_wiring() {
         "machete",
         "connect-protos",
         "plan-protos",
-        "msrv",
         "wheels-targets",
-        "miri-kernels",
-        "miri-kernels-tests",
-        "miri-bridges",
         "udf-sandbox-docker",
-        "hack-shard",
         "release-dry-run",
         "fuzz-build",
     ] {
