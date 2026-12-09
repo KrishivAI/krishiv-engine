@@ -416,6 +416,10 @@ pub struct ResolutionConf {
     /// `spark.sql.function.concatBinaryAsString`: `concat` of binaries
     /// returns a string.
     pub concat_binary_as_string: bool,
+    /// `spark.sql.legacy.allowHashOnMapType`: `hash` and `xxhash64` accept
+    /// an argument holding a map (otherwise
+    /// `DATATYPE_MISMATCH.HASH_MAP_TYPE`).
+    pub allow_hash_on_map: bool,
     /// `spark.sql.optimizer.decorrelateExistsSubqueryLegacyIncorrectCountHandling.enabled`:
     /// `EXISTS` / `IN` over a correlated global aggregate decorrelate as
     /// Spark's legacy rule does, grouping by the correlated columns (no
@@ -506,6 +510,7 @@ impl Default for ResolutionConf {
             legacy_interval: false,
             legacy_null_in_empty_list: false,
             concat_binary_as_string: false,
+            allow_hash_on_map: false,
             legacy_exists_in_count: false,
             legacy_scalar_count: false,
             scalar_single_join: true,
@@ -526,7 +531,7 @@ impl Default for ResolutionConf {
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 37] = [
+    pub const KEYS: [&'static str; 38] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -564,6 +569,7 @@ impl ResolutionConf {
         "spark.sql.timestampNanosTypes.enabled",
         "spark.sql.prioritizeOrdinalResolutionInSort.enabled",
         "spark.sql.optimizer.optimizeOneRowRelationSubquery",
+        "spark.sql.legacy.allowHashOnMapType",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -643,6 +649,7 @@ impl ResolutionConf {
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             optimize_one_row_subquery: conf(Self::KEYS[36])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
+            allow_hash_on_map: on(Self::KEYS[37]),
         }
     }
 
@@ -828,6 +835,7 @@ impl ContextFingerprint {
             c.timestamp_nanos_types,
             c.prioritize_ordinal_in_sort,
             c.optimize_one_row_subquery,
+            c.allow_hash_on_map,
         ];
         num(
             &mut b,

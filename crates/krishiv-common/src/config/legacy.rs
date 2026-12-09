@@ -28,6 +28,7 @@ pub(super) const ALREADY_THE_BEHAVIOUR: &[(&str, &str, &str)] = &[];
 /// check them at the point they matter, some by refusing one value), so `SET` of them is left to that code.
 /// `handled_keys_are_the_ones_the_sources_name` keeps this list equal to the keys the crates' sources name.
 pub(super) const HANDLED_IN_CODE: &[&str] = &[
+    "spark.sql.legacy.allowHashOnMapType",
     "spark.sql.legacy.allowParameterlessCount",
     "spark.sql.legacy.allowStarWithSingleTableIdentifierInCount",
     "spark.sql.legacy.allowUdfParameterToShadowParameterlessFunction",
@@ -57,6 +58,7 @@ pub(super) const HANDLED_IN_CODE: &[&str] = &[
 /// The [`HANDLED_IN_CODE`] keys checked as booleans (boolean entries in Spark): a `SET` to another text is
 /// refused. The other handled keys take any text for now.
 pub(super) const BOOLEAN_HANDLED: &[&str] = &[
+    "spark.sql.legacy.allowHashOnMapType",
     "spark.sql.legacy.execution.pythonUDF.pandas.conversion.enabled",
     "spark.sql.legacy.execution.pythonUDTF.pandas.conversion.enabled",
     "spark.sql.legacy.setCommandRejectsSparkCoreConfs",
