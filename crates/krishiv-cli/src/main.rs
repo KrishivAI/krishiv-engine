@@ -115,6 +115,16 @@ enum Command {
     /// Open stored query profiles in the web UI with no server and no engine (`krishiv.history.path` stores).
     #[cfg(feature = "ui")]
     Ui(ui::UiArgs),
+    /// Sign in to a Krishiv platform (device code, or `--token-stdin`) and store the token;
+    /// exit 4 when the sign-in is denied or expires.
+    #[cfg(feature = "platform")]
+    Login(platform::login::LoginArgs),
+    /// Show who the stored platform token belongs to; exit 4 when not signed in.
+    #[cfg(feature = "platform")]
+    Whoami(platform::account::WhoamiArgs),
+    /// Revoke the stored platform token and forget it here.
+    #[cfg(feature = "platform")]
+    Logout(platform::account::LogoutArgs),
 }
 
 /// `KRISHIV_LOG=json` turns on JSON log records on stderr (query, session and trace ids on each;
@@ -214,6 +224,12 @@ fn run() {
         Command::Health(args) => std::process::exit(health::run(&args)),
         #[cfg(feature = "ui")]
         Command::Ui(args) => std::process::exit(ui::run(&args)),
+        #[cfg(feature = "platform")]
+        Command::Login(args) => std::process::exit(platform::login::run(&args)),
+        #[cfg(feature = "platform")]
+        Command::Whoami(args) => std::process::exit(platform::account::run_whoami(&args)),
+        #[cfg(feature = "platform")]
+        Command::Logout(args) => std::process::exit(platform::account::run_logout(&args)),
     }
 }
 
