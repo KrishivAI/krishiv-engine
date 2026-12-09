@@ -426,6 +426,13 @@ impl RestClient {
                 // Refused by the token source before anything is sent.
                 _ => caller.identity.clone(),
             }
+        } else if self.config.act_as_user {
+            // A catalog acting for the call's user may answer per user (a platform scopes its
+            // warehouse to the person), so one user's answer never serves another.
+            caller
+                .act_as_user
+                .as_ref()
+                .map(|u| format!("act-as:{}:{u}", u.len()))
         } else {
             None
         };
@@ -488,10 +495,11 @@ impl RestClient {
         Ok(slot().insert(key, fetched))
     }
 
-    /// The server's merged configuration (after the first call).
+    /// The server's merged configuration (after the first call), as the catalog itself sees it.
     ///
     /// # Errors
-    /// The `/v1/config` call failed.
+    /// The `/v1/config` call failed. On an `actAsUser` catalog it always fails with no request
+    /// sent: this call names no end user, and such a catalog sends nothing that names none.
     pub fn catalog_config(&self) -> Result<CatalogConfig, KrishivError> {
         Ok(self
             .server(&RestCaller::server(), self.deadline())?

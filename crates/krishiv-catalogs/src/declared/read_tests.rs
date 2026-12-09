@@ -454,6 +454,10 @@ fn declared_metadata_cache_ttl_and_refresh() {
     let ttl = Duration::from_millis(300);
     let built = super::RestCatalog::new(
         &d,
+        matches!(
+            d.auth,
+            krishiv_session::catalog_decl::CatalogAuth::Delegated { .. }
+        ),
         Arc::new(client),
         ttl,
         false,
@@ -546,6 +550,10 @@ fn a_load_across_a_refresh_table_is_not_kept() {
     .unwrap();
     let built = super::RestCatalog::new(
         &d,
+        matches!(
+            d.auth,
+            krishiv_session::catalog_decl::CatalogAuth::Delegated { .. }
+        ),
         Arc::new(client),
         super::table::METADATA_TTL,
         false,

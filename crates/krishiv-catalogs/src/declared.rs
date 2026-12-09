@@ -128,11 +128,15 @@ impl IcebergRestFactory {
             // A token file is read again for every request, so a rotated token (a platform's
             // short-lived member token) is used at once; it is read here too, so a missing or
             // unreadable file still stops the start.
-            CatalogAuth::Token(r @ krishiv_session::auth::SecretRef::File(_)) => {
+            CatalogAuth::Token(r @ krishiv_session::auth::SecretRef::File(path)) => {
                 secret(r, "token")?;
                 let (r, key) = (r.clone(), key_of(decl, "token"));
+                // The reason goes to the log and, on a commit, into the user's error: the
+                // server's secret path is replaced, the reason (missing, not private, too long) kept.
+                let shown = format!("file:{}", path.display());
                 RestAuth::Reread(crate::iceberg_rest::TokenSource::new(move || {
-                    r.resolve(&key).map_err(|e| e.to_string())
+                    r.resolve(&key)
+                        .map_err(|e| e.to_string().replace(&shown, "(the token file)"))
                 }))
             }
             CatalogAuth::Token(r) => RestAuth::Token(secret(r, "token")?),
@@ -224,9 +228,13 @@ impl IcebergRestFactory {
             } else {
                 Arc::new(RemoteLocationPolicy::default())
             };
+        // A catalog acting for the call's user answers per user, as a delegated one does: the
+        // metadata cache is kept per identity key.
+        let per_user = config.act_as_user || matches!(decl.auth, CatalogAuth::Delegated { .. });
         let client = RestClient::new(decl.name.clone(), config, policy)?;
         Ok(Arc::new(RestCatalog::new(
             decl,
+            per_user,
             Arc::new(client),
             ttl,
             writes(decl)?,
