@@ -55,7 +55,7 @@ fn write_s3_table(s3: &S3Server, delta: bool) {
 }
 
 /// [`write_s3_table`] under `under` (`bucket/<path>`).
-fn write_s3_table_at(s3: &S3Server, delta: bool, under: &str) {
+pub(super) fn write_s3_table_at(s3: &S3Server, delta: bool, under: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("t");
     let file = write_rows(&dir);
@@ -153,7 +153,7 @@ fn uc_server(location: &str, table_id: Option<&str>, vend: Vend) -> (Server, Arc
 
 /// The `unity` factory keeping vended answers in a cache of its own, whose clock the test moves.
 #[derive(Debug)]
-struct ClockedUnity(Arc<VendedCache>);
+pub(super) struct ClockedUnity(Arc<VendedCache>);
 
 impl CatalogFactory for ClockedUnity {
     fn kind(&self) -> CatalogType {
@@ -175,7 +175,7 @@ impl CatalogFactory for ClockedUnity {
 
 /// An embedded session with the vended Unity catalog `lake` on `server`, `fs.s3a.endpoint` on `s3` (when given) and
 /// no S3 key of its own; the cache's clock.
-fn session(server: &Server, s3: Option<&S3Server>) -> (Session, Arc<VendedClock>) {
+pub(super) fn session(server: &Server, s3: Option<&S3Server>) -> (Session, Arc<VendedClock>) {
     let clock = Arc::new(VendedClock::default());
     let cache = Arc::new(VendedCache::with_clock(Arc::clone(&clock)));
     let setup = CatalogSetup::new(DeclMode::Embedded)
@@ -201,7 +201,7 @@ fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivE
 }
 
 /// The sorted ids of [`QUERY`].
-fn ids(s: &Session) -> Vec<i64> {
+pub(super) fn ids(s: &Session) -> Vec<i64> {
     let mut out: Vec<i64> = run(s, QUERY)
         .unwrap()
         .iter()

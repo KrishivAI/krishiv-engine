@@ -277,6 +277,19 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
         self: Arc<Self>,
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>>;
+
+    /// The table's provider as the target of a write (Spark's `loadTable(ident, writePrivileges)`):
+    /// a catalog that grants storage access per operation asks for write access here, never in
+    /// [`open`](Self::open), whose provider may then refuse writes. The default opens it as a scan does.
+    ///
+    /// # Errors
+    /// As [`open`](Self::open), and a refusal to write the table.
+    fn open_for_write(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
+        self.open(inputs)
+    }
 }
 
 /// What [`CallerCatalog::load_declared`] found: the analyzer's metadata and, when the catalog

@@ -370,6 +370,18 @@ pub fn append(
     provider: &dyn krishiv_exec::planner::TableProvider,
     rows: &[(i64, &str)],
 ) -> Result<(), KrishivError> {
+    append_with(provider, rows, None)
+}
+
+/// [`append`] with `write_id` on the request (a Delta writer needs one).
+///
+/// # Errors
+/// The write's or the commit's failure.
+pub fn append_with(
+    provider: &dyn krishiv_exec::planner::TableProvider,
+    rows: &[(i64, &str)],
+    write_id: Option<&str>,
+) -> Result<(), KrishivError> {
     use arrow_array::StringViewArray;
     use futures::StreamExt;
     use krishiv_exec::planner::{WriteMode, WriteRequest};
@@ -387,7 +399,8 @@ pub fn append(
     };
     let batch = RecordBatch::try_new(Arc::clone(&schema), vec![ids, names])
         .map_err(|e| internal(format!("a batch: {e}")))?;
-    let request = WriteRequest::new(WriteMode::Append, "`db`.`t`", Arc::clone(&schema));
+    let mut request = WriteRequest::new(WriteMode::Append, "`db`.`t`", Arc::clone(&schema));
+    request.write_id = write_id.map(str::to_owned);
     let sink = provider.writer(&request)?;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

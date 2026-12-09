@@ -5,7 +5,8 @@
 //!
 //! A scan opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
 //! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open; `REFRESH
-//! TABLE` drops them. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
+//! TABLE` drops them. With `option.write = true` (UC-6, default `false`) an `EXTERNAL` Delta table
+//! opened as a write target writes, with a `READ_WRITE` answer under `storage = vended`. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
 //! with Unity Catalog's connector say otherwise.
 
 use std::sync::Arc;
@@ -24,7 +25,9 @@ use krishiv_store::{PolicyConnector, Redirects};
 use super::unity_scan::UnityScan;
 use super::unity_vended::UnityRefetch;
 use super::vended::{Instance, VendedCache, VendedOp, VendedRead};
-use super::{key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported};
+use super::{
+    key_of, quoted, rest_auth, rest_caller, table::EmbeddedLocations, unsupported, writes,
+};
 use crate::location::{LocationPolicy, RemoteLocationPolicy};
 use crate::unity::{UnityCatalog, UnityConfig, UnityTable};
 
@@ -79,6 +82,7 @@ impl CatalogFactory for UnityFactory {
     }
 
     fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
+        writes(decl)?;
         Self::config(decl, deps, false)?.validate()
     }
 
@@ -111,6 +115,7 @@ impl UnityFactory {
             catalog: UnityCatalog::new(decl.name.clone(), config, policy)?,
             storage: decl.storage,
             delegated: matches!(decl.auth, CatalogAuth::Delegated { .. }),
+            writes: writes(decl)?,
             vended,
             instance: owner,
         }))
@@ -124,6 +129,8 @@ struct UnityDeclared {
     catalog: UnityCatalog,
     storage: CatalogStorage,
     delegated: bool,
+    /// `option.write = true` (UC-6): an `EXTERNAL` Delta table opened as a write target writes.
+    writes: bool,
     /// The vended answers (one cache per process), keyed with `instance`.
     vended: Arc<VendedCache>,
     /// This catalog's part of every vended key; retired from the cache when the catalog drops.
@@ -131,13 +138,14 @@ struct UnityDeclared {
 }
 
 impl UnityDeclared {
-    /// The vended read of `table` for `caller` (`None` for `allowed-prefixes`). Nothing is fetched here.
-    fn vended_read(
+    /// The vended access of `table` for `caller` and `op` (`None` for `allowed-prefixes`). Nothing is fetched here.
+    fn vended_access(
         &self,
         caller: &CatalogCaller,
         schema: &str,
         relation: &str,
         table: &UnityTable,
+        op: VendedOp,
     ) -> Option<VendedRead> {
         (self.storage == CatalogStorage::Vended).then(|| {
             // Per caller on a delegated catalog, per catalog otherwise (as Iceberg REST's, §3.5).
@@ -153,7 +161,7 @@ impl UnityDeclared {
                     identity,
                     vec![schema.to_owned()],
                     table.meta.ident.name.clone(),
-                    VendedOp::Read,
+                    op,
                 ),
                 identity: caller.identity.clone(),
                 delegated: self.delegated,
@@ -161,7 +169,7 @@ impl UnityDeclared {
                     client: Arc::clone(self.catalog.client()),
                     caller: rest_caller(caller),
                     table_id: table.table_id.clone(),
-                    op: VendedOp::Read,
+                    op,
                     managed: table
                         .table_type
                         .as_deref()
@@ -296,13 +304,21 @@ impl CallerCatalog for UnityDeclared {
                 .await?;
             Ok(loaded.map(|table| {
                 let meta = table.meta.clone();
-                let vended = self.vended_read(caller, &schema, &relation, &table);
+                let vended = self.vended_access(caller, &schema, &relation, &table, VendedOp::Read);
+                // READ_WRITE is asked for only when the table is opened as a write target (§4.2, §5).
+                let vended_write = if self.writes {
+                    self.vended_access(caller, &schema, &relation, &table, VendedOp::ReadWrite)
+                } else {
+                    None
+                };
                 LoadedDeclared::new(
                     meta,
                     Some(Arc::new(UnityScan {
                         relation,
                         table,
                         vended,
+                        vended_write,
+                        writes: self.writes,
                         held: std::sync::Mutex::default(),
                     })),
                 )

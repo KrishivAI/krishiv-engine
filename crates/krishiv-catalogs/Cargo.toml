@@ -39,7 +39,14 @@ session = [
     "tokio/rt",
 ]
 # Declared `unity` catalogs on the session's registry (design 0.4-unity §3).
-unity-session = ["session", "unity", "dep:krishiv-connectors-delta", "dep:krishiv-io", "dep:arrow-schema"]
+unity-session = [
+    "session",
+    "unity",
+    "dep:krishiv-connectors-delta",
+    "dep:krishiv-io",
+    "dep:krishiv-optimizer",
+    "dep:arrow-schema",
+]
 # Declared `hive` catalogs on the session's registry (design 0.4-hms-glue §2): Iceberg tables by their metadata file,
 # Delta and unpartitioned Parquet through the shared file scans.
 hive-session = ["session", "hive", "dep:krishiv-connectors-delta", "dep:krishiv-io", "dep:arrow-schema"]
@@ -98,6 +105,7 @@ krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", version =
 krishiv-session = { path = "../krishiv-session", version = "=0.3.0", optional = true }
 krishiv-sql = { path = "../krishiv-sql", version = "=0.3.0", optional = true }
 krishiv-io = { path = "../krishiv-io", version = "=0.3.0", optional = true }
+krishiv-optimizer = { path = "../krishiv-optimizer", version = "=0.3.0", optional = true }
 tracing.workspace = true
 arrow-schema = { workspace = true, optional = true }
 # The vended-credential source of a declared table (`krishiv-store`'s `CredentialSource`) and the
