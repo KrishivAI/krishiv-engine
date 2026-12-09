@@ -16,10 +16,13 @@ use krishiv_common::redact::RedactedSql;
 use krishiv_common::secret::OptionValue;
 
 use super::catalog::quoted;
+
+/// Spark's session catalog (`CatalogManager.SESSION_CATALOG_NAME`).
+const SESSION_CATALOG: &str = "spark_catalog";
 use super::time_window;
 use super::{
     AnalysisContext, AnalysisError, Catalog, FunctionLookup, NameForm, Privilege, Securable,
-    SourceKind, TableColumn, TableIdent, TableKind, TableMeta,
+    SourceKind, SparkProfile, TableColumn, TableIdent, TableKind, TableMeta,
 };
 use crate::walk::{self, Node};
 use crate::{
@@ -635,10 +638,11 @@ fn check_function(
     // UDF only; any other qualifier is an unresolved routine.
     // A function stored in a namespace of the session's catalog is named by
     // its qualifier.
-    if !f.qualifier.is_empty()
-        && !is_session_qualifier(&f.qualifier)
-        && !is_builtin_qualifier(&f.qualifier)
-    {
+    // Spark 3.5 has neither the `builtin` nor the `session` namespace: there such a qualifier is
+    // a name like any other (a Spark 3.5.9 run).
+    let system_qualifier = is_session_qualifier(&f.qualifier) || is_builtin_qualifier(&f.qualifier);
+    let pre_4_0 = ctx.profile < SparkProfile::V4_0;
+    if !f.qualifier.is_empty() && (pre_4_0 || !system_qualifier) {
         let mut named = f.qualifier.clone();
         named.push(f.name.clone());
         if matches!(
@@ -647,6 +651,12 @@ fn check_function(
         ) {
             return Ok(());
         }
+    }
+    // An unregistered Python UDF call is `session.<NUL-marked name>`, built by the DataFrame
+    // API, not written in SQL: it keeps its session namespace on every profile.
+    let internal_udf = is_session_qualifier(&f.qualifier) && f.name.starts_with('\u{0}');
+    if pre_4_0 && system_qualifier && !internal_udf {
+        return Err(unresolved_as_written(ctx, f, origin));
     }
     check_function_namespace(ctx, f, origin)?;
     let (parts, builtin) = qualified_parts(f, &search_path(ctx), origin)?;
@@ -693,32 +703,7 @@ fn check_function(
             .first()
             .is_some_and(|a| matches!(a.node, crate::ExprNode::Literal(crate::Literal::String(_))))
     {
-        // Written with a qualifier, as Spark names it: `system.builtin.f` is looked up in the
-        // session catalog (a namespace of two parts), `builtin.f` is not found as written.
-        let mut written = f.qualifier.clone();
-        written.push(f.name.clone());
-        if f.qualifier.len() >= 2
-            && let Some((catalog, _)) = locate(ctx, &written)
-        {
-            return Err(AnalysisError::new(
-                RequiresSinglePartNamespace {
-                    session_catalog: catalog.name().to_owned(),
-                    identifier: quoted(&written),
-                },
-                origin,
-            ));
-        }
-        return Err(AnalysisError::new(
-            UnresolvedRoutine {
-                routine_name: quoted(if f.qualifier.is_empty() {
-                    &parts
-                } else {
-                    &written
-                }),
-                search_path: search_path(ctx),
-            },
-            origin,
-        ));
+        return Err(unresolved_as_written(ctx, f, origin));
     }
     let named = f.arg_names.iter().any(Option::is_some);
     // The canonical operators exist in every profile; the analyzer types
@@ -746,9 +731,18 @@ fn check_function(
                 Some(FunctionLookup::Found(entry))
                     if matches!(entry.id, crate::FunctionId::Udf { .. })
             ));
+    // On Spark 3.5 the built-in `percentile_cont` / `percentile_disc` exist only as the
+    // bare `WITHIN GROUP` grammar form: a plain or qualified call is a routine its catalog
+    // lacks (a session function of that name still answers).
+    let grammar_only = super::builtins::is_grammar_percentile(name, ctx.profile)
+        && (f.within_group.is_empty() || builtin.is_some())
+        && matches!(
+            &registry,
+            Some(FunctionLookup::Found(entry)) if matches!(entry.id, crate::FunctionId::Registry { .. })
+        );
     // Unknown functions fail before any named-argument check (Spark never
     // reaches a builder for them).
-    if !builtin_op && !grouping && unresolved {
+    if !builtin_op && !grouping && (unresolved || grammar_only) {
         return Err(AnalysisError::new(
             UnresolvedRoutine {
                 routine_name: quoted(&parts),
@@ -783,6 +777,78 @@ fn check_function(
         }
         _ => Ok(()),
     }
+}
+
+/// The error of a qualified call no catalog holds, naming the function as written: `a.b.f` is
+/// looked up in the session catalog (a namespace of two parts), `a.f` is not found.
+fn unresolved_as_written(
+    ctx: &AnalysisContext,
+    f: &crate::FunctionCall,
+    origin: Origin,
+) -> AnalysisError {
+    let mut parts = f.qualifier.clone();
+    parts.push(f.name.clone());
+    // Spark 3.5 has no `system` catalog, so `system.builtin.f` is looked up in the current
+    // catalog under the namespace `system`.`builtin`. The session catalog refuses a namespace of
+    // two parts and names it without the function (`spark_catalog requires a single-part
+    // namespace, but got `system`.`builtin`.`, a Spark 3.5.9 run); Krishiv renders 4.x's
+    // template, whose text has the word `identifier` before the name. Any other current catalog
+    // answers for itself (a JDBC catalog: `IDENTIFIER_TOO_MANY_NAME_PARTS`, a Spark 3.5.9 run);
+    // one without the function is `UNRESOLVED_ROUTINE`, below.
+    if ctx.profile < SparkProfile::V4_0 && f.qualifier.len() >= 2 {
+        let (catalog, namespace) = if f.qualifier[0].eq_ignore_ascii_case("system") {
+            let current = ctx.catalogs.current_catalog();
+            let session = current.eq_ignore_ascii_case(SESSION_CATALOG);
+            (
+                session.then(|| ctx.catalogs.catalog(current)).flatten(),
+                &f.qualifier[..],
+            )
+        } else {
+            let catalog = locate(ctx, &parts).map(|(c, _)| c);
+            let namespace = if ctx.catalogs.catalog(&f.qualifier[0]).is_none() {
+                &f.qualifier[..]
+            } else {
+                &f.qualifier[1..]
+            };
+            (catalog, namespace)
+        };
+        if let Some(catalog) = catalog {
+            return AnalysisError::new(
+                RequiresSinglePartNamespace {
+                    session_catalog: catalog.name().to_owned(),
+                    identifier: quoted(namespace),
+                },
+                origin,
+            );
+        }
+        if f.qualifier[0].eq_ignore_ascii_case("system") {
+            return AnalysisError::new(
+                UnresolvedRoutine {
+                    routine_name: quoted(&parts),
+                    search_path: search_path(ctx),
+                },
+                origin,
+            );
+        }
+    }
+    if f.qualifier.len() >= 2
+        && let Some((catalog, _)) = locate(ctx, &parts)
+    {
+        return AnalysisError::new(
+            RequiresSinglePartNamespace {
+                session_catalog: catalog.name().to_owned(),
+                identifier: quoted(&parts),
+            },
+            origin,
+        );
+    }
+    AnalysisError::new(
+        UnresolvedRoutine {
+            routine_name: quoted(&parts),
+            search_path: search_path(ctx),
+        },
+        origin,
+    )
 }
 
 /// Whether `qualifier` names the built-in catalog (`builtin` or
@@ -1054,7 +1120,7 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
             Found::Table(name, _) | Found::Scan(name, ..) => *name,
             _ => continue,
         };
-        let Some((_, ident)) = locate(ctx, name) else {
+        let Some((_, ident)) = locate(ctx, crate::table_parts(name)) else {
             continue;
         };
         for ident in [fold(&ident, cs), ident] {
@@ -1143,13 +1209,18 @@ async fn load(
             [mark, bare] if mark == crate::TEMPORARY_TABLE_PART => {
                 (std::slice::from_ref(bare), true)
             }
-            _ => (name, false),
+            _ => (crate::table_parts(name), false),
+        };
+        // What a table the catalog lacks may name as files: the name as written.
+        let written = match name {
+            [mark, _] if mark == crate::TEMPORARY_TABLE_PART => parts,
+            _ => crate::written_parts(name),
         };
         let search_path = b.search_path.clone();
         let not_found = || {
             AnalysisError::new(
                 TableOrViewNotFound {
-                    relation_name: quoted(parts),
+                    relation_name: quoted(written),
                     search_path: search_path.clone(),
                 },
                 origin,
@@ -1159,7 +1230,7 @@ async fn load(
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, parts, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, written, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };
@@ -1282,7 +1353,7 @@ async fn load(
             if scan {
                 return Err(not_found());
             }
-            let bound = path_read(ctx, b, &mut checked, parts, origin).await?;
+            let bound = path_read(ctx, b, &mut checked, written, origin).await?;
             b.tables.insert(name.to_vec(), bound);
             continue;
         };

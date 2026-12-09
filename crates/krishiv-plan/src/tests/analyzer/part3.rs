@@ -186,11 +186,9 @@ fn inline_table_of_unevaluable_expressions_fails() {
             frame: None,
         }),
     }));
+    // The window binds first: an unordered `row_number` is its own error (a Spark 4.3.0 run).
     let r = run(inline_table(vec![vec![window]], &["a"]), &ctx);
-    assert_eq!(
-        class(&r),
-        "INVALID_INLINE_TABLE.CANNOT_EVALUATE_EXPRESSION_IN_INLINE_TABLE"
-    );
+    assert_eq!(class(&r), "WINDOW_FUNCTION_FRAME_NOT_ORDERED");
     let subquery = Expr::new(ExprNode::Subquery {
         kind: crate::SubqueryKind::Scalar,
         plan: Arc::new(LogicalPlan::new(PlanNode::OneRowRelation)),
@@ -425,6 +423,7 @@ fn parameterless_count_honours_the_legacy_flag() {
     let distinct = || {
         LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Function(
             crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),
@@ -440,6 +439,7 @@ fn parameterless_count_honours_the_legacy_flag() {
     let filtered = || {
         LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Function(
             crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),
@@ -457,6 +457,7 @@ fn parameterless_count_honours_the_legacy_flag() {
     let over = || {
         LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Window(crate::WindowExpr {
             function: Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "count".to_owned(),
                 qualifier: Vec::new(),
@@ -1348,6 +1349,80 @@ fn dataframe_reference_below_a_union_on_3_5() {
         class(&r),
         "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
     );
+}
+
+/// A filter or sort that reads a DataFrame column a projection below dropped gets it back, as a
+/// name does (`ResolveMissingReferences`), and the result keeps the projection's columns. Spark
+/// 3.5.7 Connect: `a.select(a["id"]).filter(a["x"] > 10)` and `.select(a["id"])` over it are
+/// `[(1,)]`, `.sort(a["x"])` orders by it; `.select(a["x"])` is still
+/// `MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT`. Spark 4.0.5 Connect: the filter
+/// also `[(1)]`.
+#[test]
+fn a_filter_or_sort_widens_for_a_dataframe_column() {
+    for profile in [SparkProfile::V3_5, SparkProfile::V4_2] {
+        let mut ctx = ctx();
+        ctx.profile = profile;
+        let kept = || with_id(df("t", 7).project(vec![col("a", 7)]), 8);
+        let filtered = kept().filter(gt(col("b", 7), int(10)));
+        let r = run(filtered.clone(), &ctx).unwrap();
+        let names: Vec<_> = r.output.iter().map(|c| c.name.clone()).collect();
+        assert_eq!(names, ["a"], "{profile:?}");
+        let r = run(filtered.project(vec![col("a", 7)]), &ctx).unwrap();
+        assert_eq!(r.output.len(), 1, "{profile:?}");
+        let sorted = kept().sort(vec![crate::SortOrder::asc(col("b", 7))]);
+        let r = run(sorted, &ctx).unwrap();
+        let names: Vec<_> = r.output.iter().map(|c| c.name.clone()).collect();
+        assert_eq!(names, ["a"], "{profile:?}");
+        // A projection does not widen.
+        let r = run(kept().project(vec![col("b", 7)]), &ctx);
+        let want = if profile == SparkProfile::V3_5 {
+            "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
+        } else {
+            "CANNOT_RESOLVE_DATAFRAME_COLUMN"
+        };
+        assert_eq!(class(&r), want, "{profile:?}");
+        // A column the DataFrame never had stays unresolved.
+        let r = run(kept().filter(gt(col("zz", 7), int(10))), &ctx);
+        assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN", "{profile:?}");
+        // Over an aggregate only its grouping columns come back: Spark 3.5.7 Connect
+        // `a.groupBy(a["id"]).count().filter(a["x"] > 1)` is `MISSING_ATTRIBUTES`. Spark 4.2.1
+        // finds the DataFrame but the aggregate drops `x`, so the reference stays unresolved and
+        // resolves by name in the aggregate's input (`resolveColWithAgg`); not a grouping or
+        // aggregate input there, it is an untagged name again (`RemoveTempResolvedColumn`) and
+        // `CheckAnalysis` proposes the aggregate's output: `UNRESOLVED_COLUMN.WITH_SUGGESTION`.
+        // A sort over the aggregate reads it the same way (`ResolveReferencesInSort`).
+        let grouped = || df("t", 7).aggregate(vec![col("a", 7)], vec![col("a", 7)]);
+        let want = if profile == SparkProfile::V3_5 {
+            "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT"
+        } else {
+            "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+        };
+        let r = run(grouped().filter(gt(col("b", 7), int(1))), &ctx);
+        assert_eq!(class(&r), want, "{profile:?}");
+        if profile != SparkProfile::V3_5 {
+            let r = run(
+                grouped().sort(vec![crate::SortOrder::asc(col("b", 7))]),
+                &ctx,
+            );
+            assert_eq!(class(&r), want, "{profile:?}");
+            // Inside an aggregate call it reads the aggregate's input, as a name does.
+            let r = run(
+                grouped().filter(gt(f("max", vec![col("b", 7)]), int(1))),
+                &ctx,
+            );
+            assert!(
+                r.is_ok(),
+                "{profile:?} {:?}",
+                r.as_ref().err().map(|e| e.error.error_class().name())
+            );
+            // A name the aggregate's input lacks keeps its DataFrame: no fallback.
+            let r = run(grouped().filter(gt(col("zz", 7), int(1))), &ctx);
+            assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN", "{profile:?}");
+            // A DataFrame not below at all is refused before any fallback.
+            let r = run(grouped().filter(gt(col("b", 77), int(1))), &ctx);
+            assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN", "{profile:?}");
+        }
+    }
 }
 
 /// A DataFrame star is all or nothing, and two inputs keeping it are ambiguous, from Spark 4.0

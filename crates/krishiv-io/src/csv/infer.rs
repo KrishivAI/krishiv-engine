@@ -13,7 +13,7 @@ use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose};
 use krishiv_kernels::text::{java_parse_double, java_parse_long};
 use krishiv_memory::Reservation;
 
-use super::decode::{skip_line, token_slots};
+use super::decode::{comment_or_blank, skip_line, token_fields, token_text};
 use super::options::CsvOptions;
 use super::sampling::Sampler;
 use super::tokenizer::{Eol, Token, TokenizeError, Tokenizer};
@@ -450,18 +450,11 @@ impl InferPartition for Part {
                 self.reading = Some((file, r));
                 continue;
             };
-            // The decoded line and its tokens are each at most the line's
-            // text; the token vector grows to twice the line's slots.
             let o = &sh.opts;
+            let kept = tokens.capacity();
             let chunk = self
                 .line_room
-                .next(r, |b| {
-                    let slots = token_slots(o, b).saturating_mul(2);
-                    o.charset
-                        .decoded_len(b)
-                        .saturating_mul(2)
-                        .saturating_add(slots.saturating_mul(size_of::<Token>()))
-                })
+                .next(r, |b| sampled_built(o, b, kept))
                 .map_err(|e| e.at(&file.display_path()))?;
             let Some(chunk) = chunk else {
                 return Ok(Run::Reserve);
@@ -503,6 +496,23 @@ impl InferPartition for Part {
     fn buffered_bytes(&self) -> usize {
         self.reading.as_ref().map_or(0, |(_, r)| r.buffered_bytes()) + self.line_room.room()
     }
+}
+
+/// What a sampled line's bytes are built into: the decoded line, the text of
+/// its tokens (see [`token_text`]) and the token vector, which keeps the
+/// `kept` slots of earlier lines and grows to at most twice the line's slots
+/// (none for a comment or blank line, never tokenized).
+pub(super) fn sampled_built(o: &CsvOptions, bytes: &[u8], kept: usize) -> usize {
+    let text = o.charset.decoded_len(bytes);
+    let (token_bytes, fields) = if comment_or_blank(o, bytes) {
+        (0, 0)
+    } else {
+        (text, token_fields(o, bytes))
+    };
+    let tokens = fields.min(o.syntax.max_columns);
+    let slots = kept.max(tokens.saturating_mul(2));
+    text.saturating_add(token_text(o, token_bytes, fields))
+        .saturating_add(slots.saturating_mul(size_of::<Token>()))
 }
 
 /// The text of `file`, read whole (`multiLine`), with the reservation of its

@@ -144,7 +144,7 @@ pub use metrics::{
     DriverStats, ExtraMetrics, Metric, OperatorEntry, OperatorMetrics, OperatorRole,
     PipelineMetrics, QueryMemory, QueryMetrics,
 };
-pub use morsel::MorselCursor;
+pub use morsel::{Lane, MorselCursor};
 pub use operator::{
     FlushOutput, GlobalState, LocalState, Operator, OperatorOutput, Sink, SinkStatus, Source,
 };

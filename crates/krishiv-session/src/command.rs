@@ -44,10 +44,11 @@ use krishiv_sql::ast::{
 };
 use krishiv_types::DataType;
 
+use self::cache_level::quoted_name;
 use self::default_row::{default_row_query, row_query_has_embedded_default};
 use crate::analyze::command_schema as cols;
 pub(crate) use crate::arrow_values::{arrow_field_value, arrow_value, declared_value};
-use crate::catalog::TempTable;
+use crate::catalog::{TempTable, ViewBinding};
 use crate::catalog::{is_reserved_view_name, reserved_temp_view_name};
 use crate::column::Column;
 use crate::conf::{RuntimeConf, shown};
@@ -308,6 +309,15 @@ impl Session {
             env.analysis.conf.case_sensitive,
             self.session_qualifier(),
         )?;
+        // Taken before the analysis: what the view's names mean is what they mean now.
+        let binding = ViewBinding::capture(
+            &self.state.catalog,
+            plan.root(),
+            env.analysis.conf.case_sensitive,
+            env.sql_functions
+                .called_temporaries(plan.root(), self.state.profile),
+            self.catalog_names(),
+        );
         let df = DataFrame::new(self.clone(), Arc::clone(plan.root()));
         let case_sensitive = env.analysis.conf.case_sensitive;
         let analysis = df.analyzed_in(env.clone()).await?;
@@ -389,7 +399,8 @@ impl Session {
                 .and_then(|o| o.get(v.query.span.start..v.query.span.end))
                 .map(str::to_owned),
             collation,
-        );
+        )
+        .bound(binding);
         if v.or_replace {
             self.state.catalog.put(&key, table);
         } else if !self.state.catalog.put_new(&key, table, case_sensitive) {
@@ -469,13 +480,15 @@ impl Session {
     }
 
     /// Runs `CACHE [LAZY] TABLE name [AS query]`, `CLEAR CACHE` and `UNCACHE TABLE [IF EXISTS] name`,
-    /// all returning an empty frame as in Spark. `CACHE TABLE` registers the relation and reads it once into the
-    /// cache (`LAZY` only registers; `OPTIONS` change nothing observable here); with `AS query` it first creates
-    /// the temporary view `name`.
+    /// all returning an empty frame as in Spark. `CACHE TABLE` registers the relation at the level
+    /// of its `storageLevel` option and reads it once into the cache (`LAZY` only registers); with
+    /// `AS query` it first creates the temporary view `name`.
     ///
     /// # Errors
-    /// `TABLE_OR_VIEW_NOT_FOUND` for `UNCACHE TABLE` of a missing table
-    /// without `IF EXISTS`; `KRISHIV_UNSUPPORTED_FEATURE` for `CACHE TABLE`.
+    /// `TABLE_OR_VIEW_NOT_FOUND` for `CACHE TABLE` of a missing table and for `UNCACHE TABLE` of one
+    /// without `IF EXISTS`; `KRISHIV_INVALID_STORAGE_LEVEL` for an unknown storage level;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a dynamic table name or a `storageLevel` that is no string,
+    /// number or boolean.
     pub(crate) async fn exec_cache(
         &self,
         c: &Cache,
@@ -519,6 +532,24 @@ impl Session {
                     }
                     .into());
                 };
+                // Before the view is made: Spark refuses an unknown level without one.
+                let level = match self.cache_level_of(options) {
+                    Ok(level) => level,
+                    Err(error) => {
+                        // Spark resolves what it caches first, so a missing table is reported.
+                        if let Some(q) = query {
+                            let body = original.get(q.span.start..q.span.end).unwrap_or_default();
+                            let spans = crate::identifier_clause::spans_within(ids, q.span);
+                            Box::pin(self.sql_here_spanned(body, spans))
+                                .await?
+                                .analysis()
+                                .await?;
+                        } else {
+                            self.table(&quoted_name(&parts)).analysis().await?;
+                        }
+                        return Err(error);
+                    }
+                };
                 // `CACHE TABLE t AS query` first makes the temporary view `t`.
                 if let Some(q) = query {
                     let [view] = parts.as_slice() else {
@@ -536,15 +567,15 @@ impl Session {
                 }
                 // Registered at once (`is_cached` answers from the call on); `LAZY` stops there,
                 // else one `count()` reads every batch into the cache without keeping the rows.
+                let rule = self.state.profile.name_rule();
+                let label = parts
+                    .iter()
+                    .map(|p| krishiv_common::names::quote_if_needed(p, rule))
+                    .collect::<Vec<_>>()
+                    .join(".");
                 let frame = self
-                    .table(
-                        &parts
-                            .iter()
-                            .map(|p| format!("`{}`", p.replace('`', "``")))
-                            .collect::<Vec<_>>()
-                            .join("."),
-                    )
-                    .cache();
+                    .table(&quoted_name(&parts))
+                    .persist_as(level, Some(&label));
                 let filled = if *lazy {
                     frame.is_cached().await.map(drop)
                 } else {
@@ -911,7 +942,11 @@ impl Session {
                 for ((key, var), i) in keys.iter().zip(&stored).zip(0..) {
                     let (_, value) = if crate::nested_value::is_nested(batch.column(i).data_type())
                     {
-                        crate::nested_value::arrow_variable_value(batch.column(i), 0)?
+                        crate::nested_value::declared_variable_value(
+                            batch.column(i),
+                            0,
+                            Some(&var.data_type),
+                        )?
                     } else {
                         let (t, l) = arrow_field_value(batch, i, 0)?;
                         (t, l.into())
@@ -1369,8 +1404,9 @@ impl Session {
     }
 
     /// The first temporary SQL function or session UDF (Spark: a temporary function too) the body
-    /// or a default of `def` calls by a bare or session-qualified name (built-ins rank first).
-    fn reads_temporary_function(&self, def: &SqlFunction) -> Option<String> {
+    /// or a default of `def` calls by a bare or session-qualified name (built-ins rank first):
+    /// the qualifier and name as the call wrote them.
+    fn reads_temporary_function(&self, def: &SqlFunction) -> Option<(Vec<String>, String)> {
         let temporary = self.state.sql_functions.snapshot();
         let mut stack: Vec<&PlanExpr> = std::iter::once(&*def.body)
             .chain(def.params.iter().filter_map(|p| p.default.as_deref()))
@@ -1402,7 +1438,7 @@ impl Session {
                     )
                 };
                 if (bare || session) && !builtin && (temporary.get(&call.name).is_some() || udf()) {
-                    return Some(call.name.to_lowercase());
+                    return Some((call.qualifier.clone(), call.name.clone()));
                 }
             }
             if let ExprNode::Subquery { plan, .. } = &e.node {
@@ -1429,7 +1465,11 @@ impl Session {
                                 .get(f)
                                 .is_some_and(|t| t.def.returns_table.is_some())
                         {
-                            return Some(f.to_lowercase());
+                            let qualifier = &parts[..parts.len() - 1];
+                            return Some((
+                                qualifier.iter().map(|q| (*q).to_owned()).collect(),
+                                f.to_owned(),
+                            ));
                         }
                     }
                     p.for_each_expr(&mut |x| stack.push(x));
@@ -1500,12 +1540,13 @@ impl Session {
             return Err(krishiv_common::error::InvalidTempObjReference {
                 obj_name: object,
                 obj: "FUNCTION".to_owned(),
-                temp_obj_name: format!("`{temp}`"),
+                temp_obj_name: temp.in_function(),
                 temp_obj: "VIEW".to_owned(),
             }
             .into());
         }
-        if let Some(temp) = self.reads_temporary_function(&entry.def) {
+        if let Some((qualifier, temp)) = self.reads_temporary_function(&entry.def) {
+            self.refuse_qualified_session_call(&qualifier, &temp)?;
             return Err(krishiv_common::error::InvalidTempObjReference {
                 obj_name: object,
                 obj: "FUNCTION".to_owned(),
@@ -1844,11 +1885,7 @@ impl Session {
         let (batch, declared) = self
             .eval_variable_row(sql, text, command_span, expr_span)
             .await?;
-        if crate::nested_value::is_nested(batch.column(0).data_type()) {
-            return crate::nested_value::arrow_variable_value(batch.column(0), 0);
-        }
-        let (t, l) = declared_value(batch.column(0), 0, declared.as_ref())?;
-        Ok((t, l.into()))
+        crate::nested_value::declared_variable_value(batch.column(0), 0, declared.as_ref())
     }
 
     /// The one-row, one-column batch of `sql`.
@@ -1952,6 +1989,7 @@ pub(crate) fn contains_subquery(e: &Expr) -> bool {
     })
 }
 
+mod cache_level;
 mod default_row;
 mod drop_view;
 mod frames;

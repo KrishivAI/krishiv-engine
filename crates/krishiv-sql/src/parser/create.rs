@@ -142,7 +142,7 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
-        let collation = if self.kw_at(0, "DEFAULT") && self.kw_at(1, "COLLATION") {
+        let collation = if self.default_collation_at() {
             self.pos += 2;
             Some(self.name_part(true)?)
         } else {
@@ -560,7 +560,7 @@ impl Parser<'_> {
                     Some("ROW FORMAT")
                 } else if p.kw_at(0, "COMMENT") {
                     Some("COMMENT")
-                } else if p.kw_at(0, "DEFAULT") && p.kw_at(1, "COLLATION") {
+                } else if p.default_collation_at() {
                     Some("DEFAULT COLLATION")
                 } else if p.kw_at(0, "CLUSTERED") {
                     Some("CLUSTERED BY")
@@ -596,7 +596,7 @@ impl Parser<'_> {
                     location = Some(p.string_after()?);
                 } else if p.eat_kw("COMMENT") {
                     comment = Some(p.string_after()?);
-                } else if p.kw_at(0, "DEFAULT") && p.kw_at(1, "COLLATION") {
+                } else if p.default_collation_at() {
                     p.pos += 2;
                     collation = Some(p.table_name()?);
                 } else if p.eat_kw("TBLPROPERTIES") {
@@ -630,6 +630,7 @@ impl Parser<'_> {
             p.command_end()?;
             Ok(Statement::CreateTable(Box::new(CreateTable {
                 or_replace,
+                replace_only: false,
                 temporary,
                 external,
                 if_not_exists,
@@ -682,6 +683,12 @@ impl Parser<'_> {
         let start = self.start();
         let name = self.column_name()?;
         let data_type = self.data_type()?;
+        if !self.opts.spark_3_5_grammar
+            && self.bare_keyword_type(&data_type)
+            && !self.continues_type(&data_type)
+        {
+            self.no_recovery = Some(self.pos);
+        }
         let mut not_null = false;
         let mut default = None;
         let mut generated = None;
@@ -1355,7 +1362,7 @@ impl Parser<'_> {
                 let clause = if p.eat_kw("COMMENT") {
                     comment = Some(p.string_after()?);
                     0
-                } else if p.kw_at(0, "DEFAULT") && p.kw_at(1, "COLLATION") {
+                } else if p.default_collation_at() {
                     p.pos += 2;
                     collation = Some(p.table_name()?);
                     1

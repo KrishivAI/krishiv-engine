@@ -166,3 +166,5 @@ mod split_tests;
 mod tests;
 #[cfg(test)]
 mod time_tests;
+#[cfg(test)]
+mod write_tests;
