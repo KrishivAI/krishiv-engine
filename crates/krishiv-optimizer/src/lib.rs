@@ -1399,8 +1399,6 @@ fn has_false_filter(root: &Arc<LogicalPlan>) -> bool {
     false
 }
 
-/// The UDF folding context of one optimization: the session's library and
-/// the plain values a folded UDF call may read.
 /// Whether `spark.sql.variant.pushVariantIntoScan` is on (unset: on, the
 /// Spark 4.1+ default).
 fn variant_pushdown_enabled(config: &Config) -> bool {
@@ -1409,6 +1407,8 @@ fn variant_pushdown_enabled(config: &Config) -> bool {
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
 }
 
+/// The UDF folding context of one optimization: the session's library and
+/// the plain values a folded UDF call may read.
 fn fold_ctx<'a>(library: &'a UdfLibrary, config: &'a Config) -> fold::UdfFoldCtx<'a> {
     use krishiv_common::config::ConfigValue;
     use krishiv_kernels::cast::FixedOffset;
