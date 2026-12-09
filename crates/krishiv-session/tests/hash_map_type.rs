@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `hash` and `xxhash64` of an argument holding a map (at the top, in an
 //! array or in a struct, a NULL map too) are `DATATYPE_MISMATCH.HASH_MAP_TYPE`
-//! unless `spark.sql.legacy.allowHashOnMapType` is set. Expected values: a
-//! Spark 4.2.0 run (2026-12-09, Spark Connect).
+//! unless `spark.sql.legacy.allowHashOnMapType` is set; one holding a
+//! variant is `DATATYPE_MISMATCH.HASH_VARIANT_TYPE` whatever the switch, after
+//! the map check. Expected values: Spark 4.2.0 runs (2026-12-09, Spark
+//! Connect for the maps, `spark-sql` for the variants).
 
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
@@ -74,4 +76,76 @@ fn a_map_free_argument_still_hashes() {
     let s = Session::new().unwrap();
     let a = one(&s, "select hash(array(1), named_struct('a', 1))").unwrap();
     assert!(!a.is_null(0));
+}
+
+/// (call, Spark's SQL text of the call in the message): a variant at the top,
+/// in an array, a struct or a map value, a NULL variant too.
+const VARIANT_REFUSED: [(&str, &str); 6] = [
+    ("hash(parse_json('1'))", "\"hash(parse_json(1))\""),
+    ("xxhash64(parse_json('1'))", "\"xxhash64(parse_json(1))\""),
+    (
+        "hash(array(parse_json('1')))",
+        "\"hash(array(parse_json(1)))\"",
+    ),
+    (
+        "hash(named_struct('v', parse_json('1')))",
+        "\"hash(named_struct(v, parse_json(1)))\"",
+    ),
+    (
+        "hash(cast(null as variant))",
+        "\"hash(CAST(NULL AS VARIANT))\"",
+    ),
+    (
+        "hash(map(1, parse_json('1')))",
+        "\"hash(map(1, parse_json(1)))\"",
+    ),
+];
+
+/// A map and a variant in one argument, in two arguments, in one map.
+const BOTH: [&str; 3] = [
+    "hash(named_struct('a', map(1,1), 'v', parse_json('1')))",
+    "hash(parse_json('1'), map(1,1))",
+    "hash(map(1, parse_json('1')))",
+];
+
+fn assert_refused(s: &Session, call: &str, class: ErrorClass, sql: Option<&str>) {
+    let r = one(s, &format!("select {call}"));
+    assert!(r.is_err(), "{call}: not refused");
+    let Err(e) = r else { return };
+    assert_eq!(e.error_class(), class, "{call}: {e}");
+    let m = e.to_string();
+    if let Some(sql) = sql {
+        assert!(m.contains(sql), "{call}: {m}");
+    }
+    let name = call.split('(').next().unwrap_or(call);
+    assert!(m.contains(&format!("`{name}`")), "{call}: {m}");
+}
+
+#[test]
+fn a_variant_argument_is_refused_whatever_the_switch() {
+    let s = Session::new().unwrap();
+    for on in ["false", "true"] {
+        one(&s, &format!("set spark.sql.legacy.allowHashOnMapType={on}")).unwrap();
+        for (call, sql) in VARIANT_REFUSED {
+            // A variant in a map is a map first while the switch is off.
+            let class = if on == "false" && call.contains("map(") {
+                ErrorClass::DatatypeMismatchHashMapType
+            } else {
+                ErrorClass::DatatypeMismatchHashVariantType
+            };
+            assert_refused(&s, call, class, Some(sql));
+        }
+    }
+}
+
+#[test]
+fn the_map_check_comes_before_the_variant_check() {
+    let s = Session::new().unwrap();
+    for call in BOTH {
+        assert_refused(&s, call, ErrorClass::DatatypeMismatchHashMapType, None);
+    }
+    one(&s, "set spark.sql.legacy.allowHashOnMapType=true").unwrap();
+    for call in BOTH {
+        assert_refused(&s, call, ErrorClass::DatatypeMismatchHashVariantType, None);
+    }
 }
