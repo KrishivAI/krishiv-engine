@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Array, ArrayRef, BinaryArray};
+use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
 use crate::error::{Result, internal};
@@ -30,29 +30,60 @@ const SEED: i64 = 42;
 const MAX_P: u32 = 30;
 
 /// Whether `t` is a type `approx_count_distinct` hashes here: Spark
-/// hashes every type, but the engine has no calendar interval, nested or
-/// collated-string hashing in this path yet.
+/// hashes every type, nested ones included.
 pub(crate) fn hll_supported(t: &DataType) -> bool {
-    matches!(
-        t,
-        DataType::Boolean
-            | DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::Float32
-            | DataType::Float64
-            | DataType::Decimal64(..)
-            | DataType::Decimal128(..)
-            | DataType::Date32
-            | DataType::Timestamp(TimeUnit::Microsecond, _)
-            | DataType::Interval(IntervalUnit::YearMonth)
-            | DataType::Duration(TimeUnit::Microsecond)
-            | DataType::Utf8
-            | DataType::Utf8View
-            | DataType::Binary
-            | DataType::BinaryView
-    )
+    match t {
+        DataType::List(f) | DataType::LargeList(f) | DataType::Map(f, _) => {
+            hll_supported(f.data_type())
+        }
+        // A calendar interval is a struct too; its fields are all hashable.
+        DataType::Struct(fields) => {
+            krishiv_types::arrow::is_calendar_struct(t)
+                || fields.iter().all(|f| hll_supported(f.data_type()))
+        }
+        DataType::Null
+        | DataType::Boolean
+        | DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::Float32
+        | DataType::Float64
+        | DataType::Decimal64(..)
+        | DataType::Decimal128(..)
+        | DataType::Date32
+        | DataType::Time64(TimeUnit::Nanosecond)
+        | DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _)
+        | DataType::Interval(IntervalUnit::YearMonth)
+        | DataType::Duration(TimeUnit::Microsecond)
+        | DataType::Utf8
+        | DataType::Utf8View
+        | DataType::Binary
+        | DataType::BinaryView => true,
+        _ => false,
+    }
+}
+
+/// The hashes of a whole column whose type [`hash_of`] does not read row
+/// by row (nested values, calendar intervals, `TIME` and nanosecond
+/// timestamps): XXH64 with seed 42 as Spark's interpreted hash, which its
+/// HLL++ uses (a calendar interval's days count). `None` for the other types.
+pub(crate) fn column_hashes(a: &ArrayRef) -> Result<Option<Int64Array>> {
+    let whole = matches!(
+        a.data_type(),
+        DataType::Null
+            | DataType::List(_)
+            | DataType::LargeList(_)
+            | DataType::Map(..)
+            | DataType::Struct(_)
+            | DataType::Time64(_)
+            | DataType::Timestamp(TimeUnit::Nanosecond, _)
+    );
+    if !whole {
+        return Ok(None);
+    }
+    let hashes = krishiv_kernels::hash::xxhash64_interpreted(&[a.as_ref()], a.len())?;
+    Ok(Some(hashes))
 }
 
 /// Spark's addressing bits for `relativeSD`: `p` in `4..=30`, else
