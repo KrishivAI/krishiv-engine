@@ -46,6 +46,22 @@ pub static IO_TEXT_TIME_NANOS: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Spark's `TIME` gate (`spark.sql.timeType.enabled`, default off in 4.2 and 4.3).
+pub static TIME_TYPE: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.timeType.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether the `TIME` type is fully on, as Spark's `spark.sql.timeType.enabled`. Off, a `TIME` \
+          value is still produced, compared, combined, aggregated, grouped, sorted and shown, but the \
+          written type (a cast target, a typed `NULL`) and the time functions (`hour` or `extract` of a \
+          `TIME`, `make_time`, `to_time`, `time_diff`, `time_trunc`, `TIME + interval`, `TIME - TIME`, \
+          ...) are `UNSUPPORTED_TIME_TYPE`; CSV and JSON inference gives no `TIME`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: Some("spark.sql.timeType.enabled"),
+};
+
 /// Whether CSV and JSON file-read schema inference may give `TIME`.
 pub static IO_TEXT_INFER_TIME: ConfigEntry = ConfigEntry {
     key: "krishiv.io.text.inferTime",
@@ -79,6 +95,54 @@ pub static IO_TEXT_COMPRESSION_SUFFIXES: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// Whether CSV and JSON files take Java's charset names.
+pub static IO_TEXT_JAVA_CHARSETS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.text.javaCharsets",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether `encoding` of a CSV or JSON read or write takes any alias of a supported charset \
+          (Spark 3.5) or only Spark 4's names (`iso-8859-1`, `us-ascii`, `utf-8`, in any case), \
+          raising `INVALID_PARAMETER_VALUE.CHARSET` for another. The session sets it from its Spark \
+          profile: `true` under the 3.5 profile. `spark.sql.legacy.javaCharsets` turns the aliases \
+          on under any profile.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
+/// Whether a string column of a JSON read takes other values as written.
+pub static IO_JSON_EXACT_STRINGS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.json.exactStrings",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a string column of a JSON file read without an `encoding` takes an object, array \
+          or number as the file writes it (Spark 4.0 and later) or as Jackson writes it, without \
+          white space and with Java's numbers (`1e2` is `100.0`; Spark 3.5). With an `encoding` it \
+          is always the latter. The session sets it from its Spark profile: `false` under 3.5; \
+          a value set by the user wins, so `true` under 3.5 gives the text as written, which Spark \
+          3.5 has no switch for. Spark's `spark.sql.json.enableExactStringParsing`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.3.1",
+    spark_alias: Some("spark.sql.json.enableExactStringParsing"),
+};
+
+/// Whether JSON reads take encoded surrogates.
+pub static IO_JSON_SURROGATES: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.json.surrogates",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a JSON file read without an `encoding` takes UTF-8 bytes that encode a surrogate \
+          (a pair of them is its character, a lone one `?`) and a field name with a lone `\\ud800` \
+          escape (Spark before 4.2), or such a string makes its record malformed (Spark 4.2 and \
+          later). The session sets it from its Spark profile: `true` under profiles before 4.2.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    version_added: "0.3.1",
+    spark_alias: None,
+};
+
 /// Whether Parquet schema inference opens zero-byte files.
 pub static IO_PARQUET_INFER_EMPTY_FILES: ConfigEntry = ConfigEntry {
     key: "krishiv.io.parquet.inferFromEmptyFiles",
@@ -92,6 +156,41 @@ pub static IO_PARQUET_INFER_EMPTY_FILES: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::Admin,
     version_added: "0.3.1",
     spark_alias: None,
+};
+
+/// Whether Parquet writes annotate a VARIANT group with the `VARIANT(1)` logical type.
+pub static IO_PARQUET_VARIANT_ANNOTATE: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.variant.annotateLogicalType",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether a Parquet write annotates each VARIANT group (at any depth) with the Parquet \
+          `VARIANT(1)` logical type (Spark 4.1 and later) or writes it as a plain group that only \
+          the footer's Spark schema types `variant` (Spark 4.0, whose readers cannot open a file \
+          with the annotation). The session sets it from its Spark profile: `false` under \
+          profiles before 4.1. A write option of the Spark key's name overrides it for one \
+          write, as in Spark. Spark's \
+          `spark.sql.parquet.variant.annotateLogicalType.enabled`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.parquet.variant.annotateLogicalType.enabled"),
+};
+
+/// Whether Parquet reads treat a `VARIANT`-annotated group as its plain struct.
+pub static IO_PARQUET_IGNORE_VARIANT_ANNOTATION: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.parquet.ignoreVariantAnnotation",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a Parquet read may read a group annotated `VARIANT` as a struct of its \
+          fields when the read schema asks for a struct there (`struct<value: binary, \
+          metadata: binary>`). Off, such a read fails with `FAILED_READ_FILE.NO_HINT`, as \
+          Spark 4.1 and later fail it. A column the read schema types `variant` reads as a \
+          variant either way. Spark reads it from the session only, so a read option of this \
+          name is ignored. Spark's `spark.sql.parquet.ignoreVariantAnnotation`.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    spark_alias: Some("spark.sql.parquet.ignoreVariantAnnotation"),
 };
 
 /// Whether CSV and JSON writes and `to_json` / `to_csv` / `to_xml` keep the seconds of a zone

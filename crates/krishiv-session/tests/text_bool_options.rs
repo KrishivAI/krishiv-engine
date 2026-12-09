@@ -22,16 +22,14 @@ fn lit(s: &str) -> String {
 
 /// Options Krishiv refuses for `entry` with `KRISHIV_UNSUPPORTED_FEATURE`
 /// when set to `true` (not implemented there; Spark formats the output with
-/// them). `false` and a value that is not a boolean still go as in Spark.
+/// them). JSON has none left: `to_json` writes `pretty` and
+/// `writeNonAsciiCharacterAsCodePoint`. `false` and a value that is not a boolean still go as in Spark.
 fn unsupported(format: &str, option: &str, entry: &str, value: &str) -> bool {
     let on = value.eq_ignore_ascii_case("true");
     match format {
-        "json" => {
-            on && entry == "to_json"
-                && matches!(option, "pretty" | "writeNonAsciiCharacterAsCodePoint")
-        }
         "xml" => {
-            entry != "schema_of_xml" && matches!(option, "excludeAttribute" | "ignoreNamespace")
+            on && entry != "schema_of_xml"
+                && matches!(option, "excludeAttribute" | "ignoreNamespace")
         }
         _ => false,
     }
@@ -145,7 +143,8 @@ fn first(s: &Session, sql: &str) -> String {
 /// The `single_quotes` section: `JSONOptions` allows single-quoted names and
 /// strings unless `allowSingleQuotes=false`, in file reads and expressions.
 /// The `csv_values` section: `inferSchema`, `enforceSchema`, `columnPruning`
-/// and `multiLine` change none of the CSV expressions' results.
+/// and `multiLine` change none of the CSV expressions' results, also on a
+/// value with a quoted line break.
 #[test]
 fn csv_expressions_ignore_the_file_only_flags_as_spark_does() {
     for (profile, version) in [(SparkProfile::V4_2, "4.2.1"), (SparkProfile::V4_3, "4.3.0")] {
@@ -175,6 +174,18 @@ fn csv_expressions_ignore_the_file_only_flags_as_spark_does() {
                     format!("SELECT to_csv(named_struct('a', 1, 'b', 'x'){m})"),
                 ),
                 ("schema_of_csv", format!("SELECT schema_of_csv('1,x'{m})")),
+                (
+                    "from_csv_nl",
+                    format!("SELECT to_json(from_csv('1,\"x\\ny\"', 'a int, b string'{m}))"),
+                ),
+                (
+                    "to_csv_nl",
+                    format!("SELECT to_csv(named_struct('a', 1, 'b', 'x\\ny'){m})"),
+                ),
+                (
+                    "schema_of_csv_nl",
+                    format!("SELECT schema_of_csv('1,\"x\\ny\"'{m})"),
+                ),
             ] {
                 assert_eq!(
                     first(&s, &sql),

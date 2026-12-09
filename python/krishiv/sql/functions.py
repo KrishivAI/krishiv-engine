@@ -21,7 +21,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
-from krishiv.errors import PySparkValueError, not_expected_type, not_implemented
+from krishiv.errors import PySparkValueError, not_expected_type, not_implemented, unsupported_feature
 from krishiv.sql import _generated_functions
 from krishiv.sql._function_support import ColumnOrName, _call, _lit, _named, _num_or_col
 from krishiv.sql._generated_functions import *  # noqa: F403  # re-exported through `__all__`
@@ -133,8 +133,9 @@ column = col
 
 
 def lit(col: Any) -> Column:
-    """A literal (``None``, ``bool``, ``int``, ``float``, ``str``); a Column is returned as is. ``lit(None)`` is
-    an untyped null (Spark's ``void``)."""
+    """A literal (``None``, ``bool``, ``int``, ``float``, ``str``, ``date``, ``datetime``, ``timedelta``,
+    ``Decimal``, ``bytes`` or a ``list`` of these, which is their ``array``); a Column is returned as is.
+    ``lit(None)`` is an untyped null (Spark's ``void``)."""
     return col if isinstance(col, Column) else Column(_literal(col))
 
 
@@ -585,13 +586,13 @@ def hours(col: ColumnOrName) -> Column:
 
 
 def udtf(cls: Any = None, *, returnType: Any = None, useArrow: bool | None = None) -> Any:
-    """Not available: table UDFs (UDTF) are not implemented."""
-    raise not_implemented("F.udtf (table UDFs (UDTF) are not implemented)")
+    """Not available: Python table functions (UDTF) are not supported yet (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+    raise unsupported_feature("F.udtf (Python table functions)")
 
 
 def arrow_udtf(cls: Any = None, *, returnType: Any = None) -> Any:
-    """Not available: table UDFs (UDTF) are not implemented."""
-    raise not_implemented("F.arrow_udtf (table UDFs (UDTF) are not implemented)")
+    """Not available: Python table functions (UDTF) are not supported yet (``KRISHIV_UNSUPPORTED_FEATURE``)."""
+    raise unsupported_feature("F.arrow_udtf (Python table functions)")
 
 
 def unwrap_udt(col: ColumnOrName) -> Column:

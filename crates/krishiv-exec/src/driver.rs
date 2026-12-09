@@ -26,7 +26,7 @@ use crate::error::{Result, internal};
 use crate::executor::{Executor, TaskHandle};
 use crate::input_coalesce::{InputCoalesce, held_max_bytes};
 use crate::metrics::{DriverStats, OperatorMetrics};
-use crate::morsel::{Barrier, Baton, CombineOrder, Countdown};
+use crate::morsel::{Barrier, Baton, CombineOrder, Countdown, Lane};
 use crate::operator::{FlushOutput, GlobalState, LocalState, OperatorOutput, SinkStatus};
 use crate::pipeline::Pipeline;
 
@@ -213,7 +213,10 @@ async fn drive(run: Arc<PipelineRun>, partition: u32, base: u32) -> Result<()> {
 /// count, except in a slice that took a major page fault: its thread blocked
 /// paging code or data in from disk, which is the machine's disk and the
 /// first use of those pages, not the driver's work, so a bounded time per fault
-/// is left out ([`charged`]). Where the kernel does not report these, and when
+/// is left out ([`charged`]). Nor does time its cgroup reports as stalled on
+/// memory (`memory.pressure`): reclaim and the throttling of a cgroup over its
+/// `memory.high` put the thread to sleep inside an allocation, which is the
+/// machine's memory, not the driver's work. Where the kernel does not report these, and when
 /// stalls are only counted, the slice is wall time.
 struct Timed {
     inner: BoxFuture<'static, ()>,
@@ -272,12 +275,13 @@ impl Future for Timed {
                 this.query.fail(internal(format!(
                     "a driver ran {held:?} without yielding (stall threshold {:?}, batch size {}; \
                      slice {slice:?}, of which {:?} runnable but not running, {:?} on a CPU, {} \
-                     major page faults)",
+                     major page faults, {:?} of its cgroup stalled on memory)",
                     config.stall_threshold,
                     config.batch_size,
                     used.unrunnable,
                     used.on_cpu,
-                    used.major_faults
+                    used.major_faults,
+                    used.memory_stall
                 )));
             }
         }
@@ -294,6 +298,9 @@ struct ThreadTimes {
     unrunnable: Duration,
     /// Major page faults: the thread blocked while a page came from disk.
     major_faults: u64,
+    /// Time some task of the thread's cgroup was stalled on memory (reclaim,
+    /// `memory.high` throttling, refaults): an upper bound of this thread's.
+    memory_stall: Duration,
 }
 
 impl ThreadTimes {
@@ -302,6 +309,7 @@ impl ThreadTimes {
             on_cpu: self.on_cpu.saturating_sub(before.on_cpu),
             unrunnable: self.unrunnable.saturating_sub(before.unrunnable),
             major_faults: self.major_faults.saturating_sub(before.major_faults),
+            memory_stall: self.memory_stall.saturating_sub(before.memory_stall),
         }
     }
 }
@@ -316,12 +324,20 @@ const FAULT_ALLOWANCE: Duration = Duration::from_millis(10);
 /// blocking call in a poll that faults; a longer one, or one that blocks on
 /// later polls too, is caught. Only this thread's faults count: a thread waiting
 /// on a lock the faulting thread holds is charged in full.
+///
+/// Time the cgroup stalled on memory excuses off-CPU time too. It is the larger
+/// of the two excuses that counts, not their sum, so time blocked on a fault
+/// that was also a memory stall is not excused twice. The stall is the
+/// cgroup's, so other tasks' stalls count as well: like the summed throttled
+/// time, it can only excuse more than was lost, never fail a query that was not
+/// slow.
 fn charged(slice: Duration, used: ThreadTimes) -> Duration {
     let held = slice.saturating_sub(used.unrunnable);
     let faults = u32::try_from(used.major_faults).unwrap_or(u32::MAX);
-    let excused = held
-        .saturating_sub(used.on_cpu)
-        .min(FAULT_ALLOWANCE.saturating_mul(faults));
+    let excuse = FAULT_ALLOWANCE
+        .saturating_mul(faults)
+        .max(used.memory_stall);
+    let excused = held.saturating_sub(used.on_cpu).min(excuse);
     held.saturating_sub(excused)
 }
 
@@ -330,8 +346,10 @@ fn charged(slice: Duration, used: ThreadTimes) -> Duration {
 /// faults from `/proc/thread-self/stat` (0 if it can't be read). The time the
 /// cgroups it belongs to were throttled by a CPU quota (`throttled_usec` of
 /// each cgroup's `cpu.stat`) adds to the wait: a throttled thread is off the
-/// run queue, so schedstat does not count it. `None` where the kernel does not
-/// report the run-queue wait.
+/// run queue, so schedstat does not count it. The memory stall is the `some`
+/// total of the thread's own cgroup's `memory.pressure` (0 where missing): a
+/// task's stall counts in every ancestor too, so the leaf already holds it.
+/// `None` where the kernel does not report the run-queue wait.
 ///
 /// The files are opened once per thread and read with `pread`: a sample
 /// costs a syscall per file instead of open, statx, two reads and close.
@@ -352,16 +370,23 @@ fn thread_times() -> Option<ThreadTimes> {
         static STAT: Option<std::fs::File> = std::fs::File::open("/proc/thread-self/stat").ok();
         /// The `cpu.stat` of the thread's cgroup and each ancestor (cgroup v2).
         static CGROUP_STATS: Vec<std::fs::File> = cgroup_stats();
+        /// The `memory.pressure` of the thread's own cgroup (cgroup v2).
+        static MEMORY_PRESSURE: Option<std::fs::File> = cgroup_path().and_then(|dir| {
+            std::fs::File::open(format!("/sys/fs/cgroup/{dir}/memory.pressure")).ok()
+        });
+    }
+    /// The thread's cgroup v2 path below `/sys/fs/cgroup`, without slashes
+    /// at either end (empty for the root).
+    fn cgroup_path() -> Option<String> {
+        let text = std::fs::read_to_string("/proc/thread-self/cgroup").ok()?;
+        let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
+        Some(path.trim_matches('/').to_owned())
     }
     fn cgroup_stats() -> Vec<std::fs::File> {
-        let Ok(text) = std::fs::read_to_string("/proc/thread-self/cgroup") else {
-            return Vec::new();
-        };
-        let Some(path) = text.lines().find_map(|l| l.strip_prefix("0::")) else {
+        let Some(mut dir) = cgroup_path() else {
             return Vec::new();
         };
         let mut files = Vec::new();
-        let mut dir = path.trim_matches('/').to_owned();
         loop {
             if !dir.is_empty()
                 && let Ok(f) = std::fs::File::open(format!("/sys/fs/cgroup/{dir}/cpu.stat"))
@@ -405,11 +430,28 @@ fn thread_times() -> Option<ThreadTimes> {
         }
         total
     });
+    let memory_stall = MEMORY_PRESSURE.with(|file| {
+        let mut buf = [0u8; 256];
+        let n = file.as_ref()?.read_at(&mut buf, 0).ok()?;
+        pressure_some_total(std::str::from_utf8(&buf[..n]).ok()?)
+    });
     Some(ThreadTimes {
         on_cpu,
         unrunnable: waited + throttled,
         major_faults: major_faults.unwrap_or(0),
+        memory_stall: memory_stall.unwrap_or_default(),
     })
+}
+
+/// The `total=` (microseconds) of the `some` line of a pressure file such as
+/// `memory.pressure`: the time at least one task stalled.
+#[cfg(unix)]
+fn pressure_some_total(text: &str) -> Option<Duration> {
+    let line = text.lines().find_map(|l| l.strip_prefix("some "))?;
+    let micros = line
+        .split_whitespace()
+        .find_map(|f| f.strip_prefix("total="))?;
+    Some(Duration::from_micros(micros.parse().ok()?))
 }
 
 /// `majflt` of a `/proc/<pid>/stat` line: the tenth field after the command,
@@ -516,10 +558,11 @@ impl Driver {
                 name,
             )
             .with_partition(partition)
-            .with_lane(
-                run.lanes
-                    .map(|(first, n)| ((partition - first) as usize, n)),
-            )
+            .with_lane(run.lanes.map(|(first, count)| Lane {
+                index: (partition - first) as usize,
+                count,
+                contiguous: run.pipeline.sink.1.keeps_source_order(),
+            }))
             .with_partition_base(base)
         };
         let p = &run.pipeline;
@@ -1261,6 +1304,7 @@ mod stall_tests {
             on_cpu: ms(on_cpu),
             unrunnable: ms(unrunnable),
             major_faults,
+            memory_stall: Duration::ZERO,
         };
         // Work and blocking count, the wait for a CPU doesn't.
         assert_eq!(charged(ms(50), used(2, 8, 0)), ms(42));
@@ -1274,6 +1318,40 @@ mod stall_tests {
         assert_eq!(charged(ms(200), used(150, 0, 2)), ms(180));
         // More waiting than the slice measured.
         assert_eq!(charged(ms(1), used(0, 2, 0)), ms(0));
+    }
+
+    #[test]
+    fn memory_stall_excuses_off_cpu_time_once() {
+        let ms = Duration::from_millis;
+        let used = |on_cpu, major_faults, memory_stall| ThreadTimes {
+            on_cpu: ms(on_cpu),
+            unrunnable: Duration::ZERO,
+            major_faults,
+            memory_stall: ms(memory_stall),
+        };
+        // An allocation throttled over memory.high: 840 ms asleep, 2 ms on a CPU.
+        assert_eq!(charged(ms(851), used(2, 1, 849)), ms(2));
+        // Not the CPU's own time, and not past the stall.
+        assert_eq!(charged(ms(100), used(90, 0, 100)), ms(90));
+        assert_eq!(charged(ms(500), used(2, 0, 300)), ms(200));
+        // The larger excuse counts, not the sum of a fault's and the stall.
+        assert_eq!(charged(ms(500), used(0, 20, 100)), ms(300));
+        assert_eq!(charged(ms(500), used(0, 20, 150)), ms(300));
+        assert_eq!(charged(ms(500), used(0, 20, 250)), ms(250));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_some_total_is_read_from_a_pressure_file() {
+        let text = "some avg10=1.50 avg60=0.20 avg300=0.04 total=845123\n\
+                    full avg10=1.00 avg60=0.10 avg300=0.02 total=600000\n";
+        assert_eq!(
+            pressure_some_total(text),
+            Some(Duration::from_micros(845_123))
+        );
+        assert_eq!(pressure_some_total("full avg10=0.00 total=5\n"), None);
+        assert_eq!(pressure_some_total("some avg10=0.00\n"), None);
+        assert_eq!(pressure_some_total("some total=x\n"), None);
     }
 
     #[cfg(unix)]

@@ -84,7 +84,8 @@ fn render(json: &str) -> Result<String, String> {
          # Spark Connect coverage\n\n\
          Every arm of the `oneof` fields the Connect translator dispatches on, for the vendored protocol \
          version (Spark 4.3). A row that is `missing` or `out of scope` answers \
-         `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED` (SQLSTATE 56K00).\n",
+         `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SUPPORTED` (SQLSTATE 56K00), unless a \
+         `missing` row names its own refusal under Refused fields.\n",
     );
     for name in &order {
         let rs = &by_oneof[name];
@@ -131,6 +132,14 @@ mod tests {
     }
 
     #[test]
+    // Under `cargo llvm-cov` (`--cfg coverage`) this test builds a second, uninstrumented
+    // krishiv-connect tree in `target/debug`, which filled the diff-coverage runner's disk
+    // (#1135, 2026-12-06). The ordinary test tier and docs-site.yml's `connect-coverage --check`
+    // still check freshness; the test adds no coverage of its own lines beyond the call.
+    #[cfg_attr(
+        coverage,
+        ignore = "builds a second krishiv-connect tree; run by the ordinary test tier"
+    )]
     fn the_committed_files_are_current() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         run(&root, true).unwrap();

@@ -113,11 +113,15 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      - name: A release-candidate tag builds the candidate's version
+        shell: bash
+        run: .github/scripts/rc-version.sh
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
           RUSTFLAGS: ${{ env.X86_RUSTFLAGS }}
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: x86_64
           manylinux: ${{ matrix.libc == 'manylinux' && '2_28' || 'musllinux_1_2' }}
@@ -209,9 +213,13 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      - name: A release-candidate tag builds the candidate's version
+        shell: bash
+        run: .github/scripts/rc-version.sh
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: x86_64
           manylinux: 2_28
@@ -262,11 +270,15 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      - name: A release-candidate tag builds the candidate's version
+        shell: bash
+        run: .github/scripts/rc-version.sh
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
           RUSTFLAGS: ${{ env.ARM_RUSTFLAGS }}
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: aarch64
           manylinux: 2_28
@@ -295,8 +307,11 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # macOS arm64 (11.0+), built and tested natively.
+  # macOS arm64 (11.0+), built and tested natively. On a pull request only with the `ci:macos` label (macOS
+  # runners queue for hours; owner 2026-12-03): add the label before the run starts (labels start no run, and a
+  # re-run reads the old labels: push, or close and reopen). Every other event (nightly, release, manual) builds it.
   macos-arm64:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')
     runs-on: macos-15
     needs: notices
     # The dist-profile build alone takes 47 to 54 minutes on the macOS runner (since the Delta feature went into
@@ -330,9 +345,13 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      - name: A release-candidate tag builds the candidate's version
+        shell: bash
+        run: .github/scripts/rc-version.sh
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: aarch64-apple-darwin
           args: ${{ matrix.flavour == 'abi3' && env.ABI3_ARGS || env.FT_ARGS }} --interpreter ${{ steps.py.outputs.build }} --out ../dist
@@ -389,9 +408,13 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      - name: A release-candidate tag builds the candidate's version
+        shell: bash
+        run: .github/scripts/rc-version.sh
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: x86_64-pc-windows-msvc
           args: ${{ env.ABI3_ARGS }} --interpreter ${{ steps.py.outputs.build }} --out ../dist
@@ -428,9 +451,9 @@ jobs:
           assert s == "2024-07-01 12:00:00", s
           print("session zone", zone, t, s)
           PY
-          # The pinned pyarrow and the floor of python/pyproject.toml (pyarrow>=16): both must find the IANA zones
+          # The pinned pyarrow and the floor of python/pyproject.toml (pyarrow>=18): both must find the IANA zones
           # of the tzdata package on Windows by themselves.
-          for arrow in pinned 16; do
+          for arrow in pinned 18; do
             venv="$RUNNER_TEMP/zone-$arrow"
             "$(uv python find 3.11)" -m venv "$venv"
             py="$venv/Scripts/python.exe"
@@ -440,7 +463,7 @@ jobs:
             if [ "$arrow" = pinned ]; then
               "$py" -m pip install --quiet --only-binary :all: --constraint python/ci-interop-constraints.txt pyarrow tzdata
             else
-              "$py" -m pip install --quiet --only-binary :all: "pyarrow==16.*" "numpy<2" tzdata
+              "$py" -m pip install --quiet --only-binary :all: "pyarrow==18.*" "numpy<2" tzdata
             fi
             # Java on Windows never reads TZ (TimeZone_md.c): a TZ that differs from the system zone is ignored.
             (cd "$RUNNER_TEMP" && TZ=America/New_York "$py" zone.py)
@@ -462,7 +485,14 @@ jobs:
     # Not on merge-queue runs: the size of a wheel is a property of the pull
     # request, already measured and gated there (`wheel-sizes` in pr-policy.yml).
     # A skipped job does not fail the `wheels-targets` caller or `wheels-ok`.
-    if: github.event_name != 'merge_group'
+    # `!cancelled()` because a skipped need would otherwise skip this job: only a pull request without
+    # `ci:macos` may be measured without the macOS wheels (the gate lists them as "not built").
+    if: >-
+      !cancelled() && github.event_name != 'merge_group'
+      && needs.linux-x86_64.result == 'success' && needs.linux-aarch64.result == 'success'
+      && needs.windows-x86_64.result == 'success'
+      && (needs.macos-arm64.result == 'success'
+      || (needs.macos-arm64.result == 'skipped' && github.event_name == 'pull_request'))
     needs: [linux-x86_64, linux-aarch64, macos-arm64, windows-x86_64]
     runs-on: ubuntu-latest
     timeout-minutes: 20

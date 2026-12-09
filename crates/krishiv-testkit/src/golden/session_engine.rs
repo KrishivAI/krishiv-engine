@@ -36,7 +36,7 @@ use krishiv_sql::ParserOptions;
 use krishiv_sql::ast::{DescribeKind, ShowKind, Statement};
 use krishiv_types::DataType;
 
-use super::cell::{Cell, CellFormat};
+use super::cell::{Cell, CellFormat, day_time_to_field, year_month_to_field};
 use super::fixtures::{Table, fixtures_dir};
 use super::run::{Engine, EngineError, QueryOutput};
 use super::setup::SessionSetup;
@@ -198,6 +198,8 @@ impl SessionEngine {
         // profile, not a conf, so the parse check reads `UNNEST(..) WITH ORDINALITY` as the run does.
         options.spark_4_3_grammar =
             self.profile.unwrap_or_default() >= krishiv_plan::analyzer::SparkProfile::V4_3;
+        options.spark_3_5_grammar =
+            self.profile.unwrap_or_default() == krishiv_plan::analyzer::SparkProfile::V3_5;
         options
     }
 
@@ -379,6 +381,14 @@ impl Engine for SessionEngine {
                 session
                     .register_batches(&table.name, schema, vec![batch])
                     .map_err(|e| engine_error(&e))?;
+            } else if let Some(ddl) = nested_view_ddl(table) {
+                check_view_literals(&table.name, &ddl, &setup.configs)?;
+                // A table with array or map columns is a temporary view over literals cast to
+                // the declared types (the batch builder above holds flat columns only).
+                self.block_on(async {
+                    let df = session.sql(&ddl).await?;
+                    df.collect_engine().await.map(drop)
+                })?;
             } else if let Some(ddl) = empty_table_ddl(table) {
                 // An empty table of declared types (`CHAR(n)`, `VARCHAR(n)`) is a table the session creates,
                 // as Spark's suite does for the TPC-DS schemas `pipe-operators` queries.
@@ -492,7 +502,8 @@ impl Engine for SessionEngine {
         for batch in &batches {
             // Each column's Spark type, from the batch's own field. A
             // geometry or geography column keeps its type in the analysed
-            // output only (the batch holds a plain struct).
+            // output only (the batch holds a plain struct), and so do an
+            // interval's start and end fields, at any depth.
             let types = batch
                 .schema()
                 .fields()
@@ -502,6 +513,7 @@ impl Engine for SessionEngine {
                     Some(t @ (DataType::Geometry { .. } | DataType::Geography { .. })) => {
                         Ok(t.clone())
                     }
+                    Some(t) if holds_interval(t) => Ok(t.clone()),
                     _ => DataType::from_arrow_field(f).map_err(|e| engine_error(&e)),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -541,6 +553,17 @@ fn describe_cell(cell: Cell) -> Cell {
     };
     let width = 20_usize.saturating_sub(text.encode_utf16().count());
     Cell::Str(format!("{text}{}", " ".repeat(width)))
+}
+
+/// Whether `ty` is, or nests, an ANSI interval.
+fn holds_interval(ty: &DataType) -> bool {
+    match ty {
+        DataType::YearMonthInterval { .. } | DataType::DayTimeInterval { .. } => true,
+        DataType::Array(a) => holds_interval(a.element_type()),
+        DataType::Map(m) => holds_interval(m.key_type()) || holds_interval(m.value_type()),
+        DataType::Struct(s) => s.fields().iter().any(|f| holds_interval(f.data_type())),
+        _ => false,
+    }
 }
 
 /// The value at `row` of `col`, a column of Spark type `ty`.
@@ -602,14 +625,20 @@ fn arrow_cell(col: &ArrayRef, row: usize, ty: &DataType) -> Result<Cell, EngineE
         (DataType::TimestampNtz, ArrowType::Timestamp(..)) => {
             Cell::TimestampNtz(col.as_primitive::<TimestampMicrosecondType>().value(row))
         }
-        (DataType::YearMonthInterval { .. }, ArrowType::Interval(_)) => Cell::YearMonth(
-            col.as_primitive::<arrow_array::types::IntervalYearMonthType>()
-                .value(row),
-        ),
-        (DataType::DayTimeInterval { .. }, ArrowType::Duration(_)) => Cell::DayTime(
-            col.as_primitive::<arrow_array::types::DurationMicrosecondType>()
-                .value(row),
-        ),
+        (DataType::YearMonthInterval { end, .. }, ArrowType::Interval(_)) => {
+            Cell::YearMonth(year_month_to_field(
+                col.as_primitive::<arrow_array::types::IntervalYearMonthType>()
+                    .value(row),
+                *end,
+            ))
+        }
+        (DataType::DayTimeInterval { end, .. }, ArrowType::Duration(_)) => {
+            Cell::DayTime(day_time_to_field(
+                col.as_primitive::<arrow_array::types::DurationMicrosecondType>()
+                    .value(row),
+                *end,
+            ))
+        }
         (DataType::CalendarInterval, ArrowType::Interval(_)) => {
             let v = col
                 .as_primitive::<arrow_array::types::IntervalMonthDayNanoType>()
@@ -845,14 +874,20 @@ fn nested_cell(col: &ArrayRef, row: usize, ty: &DataType) -> Result<Cell, Engine
                     .value(row),
             )
         }
-        (DataType::YearMonthInterval { .. }, ArrowType::Interval(_)) => Cell::YearMonth(
-            col.as_primitive::<arrow_array::types::IntervalYearMonthType>()
-                .value(row),
-        ),
-        (DataType::DayTimeInterval { .. }, ArrowType::Duration(_)) => Cell::DayTime(
-            col.as_primitive::<arrow_array::types::DurationMicrosecondType>()
-                .value(row),
-        ),
+        (DataType::YearMonthInterval { end, .. }, ArrowType::Interval(_)) => {
+            Cell::YearMonth(year_month_to_field(
+                col.as_primitive::<arrow_array::types::IntervalYearMonthType>()
+                    .value(row),
+                *end,
+            ))
+        }
+        (DataType::DayTimeInterval { end, .. }, ArrowType::Duration(_)) => {
+            Cell::DayTime(day_time_to_field(
+                col.as_primitive::<arrow_array::types::DurationMicrosecondType>()
+                    .value(row),
+                *end,
+            ))
+        }
         (DataType::CalendarInterval, ArrowType::Interval(_)) => {
             let v = col
                 .as_primitive::<arrow_array::types::IntervalMonthDayNanoType>()
@@ -890,6 +925,77 @@ fn binary_value(col: &ArrayRef, row: usize) -> Option<Vec<u8>> {
         ArrowType::LargeBinary => col.as_binary::<i64>().value(row).to_vec(),
         _ => return None,
     })
+}
+
+/// A SQL literal for a fixture cell of the kinds nested fixtures hold, or `None` for others.
+fn cell_literal(cell: &Cell) -> Option<String> {
+    Some(match cell {
+        Cell::Null => "NULL".to_owned(),
+        Cell::Bool(b) => b.to_string(),
+        Cell::Int(i) => i.to_string(),
+        Cell::Str(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
+        Cell::Array(items) => {
+            let parts: Option<Vec<String>> = items.iter().map(cell_literal).collect();
+            format!("array({})", parts?.join(", "))
+        }
+        Cell::Map(entries) => {
+            let mut parts = Vec::with_capacity(entries.len() * 2);
+            for (k, v) in entries {
+                parts.push(cell_literal(k)?);
+                parts.push(cell_literal(v)?);
+            }
+            format!("map({})", parts.join(", "))
+        }
+        _ => return None,
+    })
+}
+
+/// `CREATE OR REPLACE TEMPORARY VIEW` for a fixture table with nested columns and rows: one
+/// `SELECT` per row, each cell a literal cast to its declared type.
+fn nested_view_ddl(table: &Table) -> Option<String> {
+    if table.rows.is_empty() || table.columns.is_empty() {
+        return None;
+    }
+    let mut selects = Vec::with_capacity(table.rows.len());
+    for row in &table.rows {
+        let mut cols = Vec::with_capacity(table.columns.len());
+        for (i, c) in table.columns.iter().enumerate() {
+            let lit = cell_literal(row.get(i).unwrap_or(&Cell::Null))?;
+            cols.push(format!(
+                "CAST({lit} AS {}) AS `{}`",
+                c.spark_type,
+                c.name.replace('`', "``")
+            ));
+        }
+        selects.push(format!("SELECT {}", cols.join(", ")));
+    }
+    Some(format!(
+        "CREATE OR REPLACE TEMPORARY VIEW `{}` AS {}",
+        table.name.replace('`', "``"),
+        selects.join(" UNION ALL ")
+    ))
+}
+
+/// A nested fixture view's strings are written with default-mode escapes. Under
+/// `spark.sql.parser.escapedStringLiterals` the parser keeps backslashes as written, so a view that
+/// needs one is refused rather than loaded with other values.
+fn check_view_literals(
+    table: &str,
+    ddl: &str,
+    configs: &[(String, String)],
+) -> Result<(), EngineError> {
+    let escaped_strings = configs
+        .iter()
+        .rev()
+        .find(|(k, _)| k.eq_ignore_ascii_case("spark.sql.parser.escapedStringLiterals"))
+        .is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("true"));
+    if escaped_strings && ddl.contains('\\') {
+        return Err(harness_error(format!(
+            "fixture table {table}: a value holding a quote or backslash cannot be written under \
+             spark.sql.parser.escapedStringLiterals"
+        )));
+    }
+    Ok(())
 }
 
 /// `CREATE TABLE` for a fixture table without rows, from its Spark column types as written.
@@ -1109,6 +1215,17 @@ mod tests {
     }
 
     #[test]
+    fn escaped_string_literals_refuse_a_view_that_needs_an_escape() {
+        let key = "spark.sql.parser.escapedStringLiterals".to_owned();
+        let on = [(key.clone(), "true".to_owned())];
+        let off = [on[0].clone(), (key, "false".to_owned())];
+        let escaped = r"SELECT 'a\\b'";
+        assert!(check_view_literals("t", escaped, &on).is_err());
+        assert!(check_view_literals("t", escaped, &off).is_ok());
+        assert!(check_view_literals("t", "SELECT 'ab'", &on).is_ok());
+    }
+
+    #[test]
     fn renders_rows_schema_and_sortedness() -> R {
         let mut e = engine(vec![]).map_err(err)?;
         let out = e
@@ -1167,6 +1284,11 @@ mod tests {
         assert!(e.options().double_quoted_identifiers);
         e.apply_set("RESET spark.sql.ansi.doubleQuotedIdentifiers");
         assert!(!e.options().double_quoted_identifiers);
+        // The grammar follows the tag's profile, as the session's does.
+        let e = e.with_tag("v3.5.9");
+        assert!(e.options().spark_3_5_grammar && !e.options().spark_4_3_grammar);
+        let e = e.with_tag("v4.3.0");
+        assert!(!e.options().spark_3_5_grammar && e.options().spark_4_3_grammar);
         Ok(())
     }
 
@@ -1260,9 +1382,22 @@ mod tests {
             .execute("SELECT sum(a), max(b) FROM aggtest")
             .map_err(err)?;
         assert_eq!(out.rows, [["198", "324.78"]]);
-        // `arraydata` has array columns, which the harness does not build yet.
-        let got = e.execute("SELECT * FROM arraydata").map(drop).unwrap_err();
-        assert_eq!(got.class.as_deref(), Some("TABLE_OR_VIEW_NOT_FOUND"));
+        // `arraydata` has array columns: a temporary view over literals.
+        let out = e
+            .execute(
+                "SELECT *, typeof(arraycol), typeof(nestedarraycol) FROM arraydata \
+                 ORDER BY arraycol[0]",
+            )
+            .map_err(err)?;
+        // The values and types of `arraydata.json`.
+        let types = ["array<int>", "array<array<int>>"];
+        assert_eq!(
+            out.rows,
+            [
+                ["[1,2,3]", "[[1,2,3]]", types[0], types[1]],
+                ["[2,3,4]", "[[2,3,4]]", types[0], types[1]],
+            ]
+        );
         Ok(())
     }
 
@@ -1282,6 +1417,32 @@ mod tests {
             "no session"
         );
         assert_eq!(idle.name(), "krishiv-session");
+        Ok(())
+    }
+
+    #[test]
+    fn intervals_print_to_their_end_field_while_the_value_keeps_the_rest() -> R {
+        let mut e = engine(vec![]).map_err(err)?;
+        // Spark 4.2.0 `spark-sql` prints these.
+        let out = e
+            .execute(
+                "SELECT CAST(80.654321BD AS INTERVAL HOUR TO MINUTE) AS m, \
+                 CAST(80.654321BD AS INTERVAL HOUR TO MINUTE) + INTERVAL '0' SECOND AS s, \
+                 ARRAY(CAST(1.5BD AS INTERVAL DAY)) AS a, \
+                 NAMED_STRUCT('y', CAST(1.5BD AS INTERVAL YEAR)) AS t, \
+                 MAP(CAST(1.5BD AS INTERVAL HOUR), CAST(1.5BD AS INTERVAL MINUTE)) AS k",
+            )
+            .map_err(err)?;
+        assert_eq!(
+            out.rows,
+            [[
+                "0 01:20:00.000000000",
+                "0 01:20:39.259260000",
+                "[1 00:00:00.000000000]",
+                "{\"y\":1-0}",
+                "{0 01:00:00.000000000:0 00:01:00.000000000}"
+            ]]
+        );
         Ok(())
     }
 

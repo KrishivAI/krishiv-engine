@@ -27,9 +27,11 @@
 //!
 //! With `spark.sql.ansi.enabled` off Spark promotes strings differently
 //! (string to `double` in arithmetic, to the other side's type in
-//! comparisons); those operator coercions are not implemented and fail with
-//! `KRISHIV_UNSUPPORTED_FEATURE`. Arithmetic on dates, timestamps and
-//! intervals is rewritten before it gets here (`analyzer/intervals.rs`).
+//! comparisons, to a string in `IN`, `CASE` and the other places types
+//! widen; `coerce/legacy.rs`); what is left (`div`, string beside a date in
+//! `+` and `-`, ...) fails with `KRISHIV_UNSUPPORTED_FEATURE`. Arithmetic on
+//! dates, timestamps and intervals is rewritten before it gets here
+//! (`analyzer/intervals.rs`).
 
 use krishiv_types::{ArrayType, DataType, DecimalType, MapType, StructField, StructType};
 
@@ -167,7 +169,7 @@ fn integral_digits(t: &DataType) -> Option<u8> {
     }
 }
 
-fn is_numeric(t: &DataType) -> bool {
+pub(super) fn is_numeric(t: &DataType) -> bool {
     integral_digits(t).is_some()
         || matches!(t, DataType::Float | DataType::Double | DataType::Decimal(_))
 }
@@ -341,8 +343,12 @@ fn common_in(
         (Some(t), None) | (None, Some(t)) => return Some(Some(t.clone())),
         (Some(x), Some(y)) => (x, y),
     };
-    if x == y {
+    if x == y || *y == T::Null {
         return Some(Some(x.clone()));
+    }
+    // A void expression meets any type at that type (`findTightestCommonType`).
+    if *x == T::Null {
+        return Some(Some(y.clone()));
     }
     if x.is_nested() || y.is_nested() {
         return complex(x, y, rules, nested).map(Some);
@@ -471,33 +477,12 @@ fn common_all(args: &[Arg<'_>], rules: Rules) -> Option<Option<DataType>> {
     Some(acc)
 }
 
-/// Without ANSI a string meets numbers, dates and timestamps as a string
-/// (and no other type): `Some(Some(string))` or `Some(None)` for no common
-/// type; `None` when no argument is a string.
-fn legacy_string_type(args: &[Arg<'_>]) -> Option<Option<Option<DataType>>> {
-    use DataType as T;
-    let typed: Vec<&DataType> = args.iter().filter_map(|a| a.ty).collect();
-    if !typed.contains(&&T::String) {
-        return None;
-    }
-    let promotes = |t: &&DataType| {
-        is_numeric(t)
-            || is_ansi_interval(t)
-            || matches!(
-                t,
-                T::String
-                    | T::Date
-                    | T::Timestamp
-                    | T::TimestampNtz
-                    | T::TimestampNanos { .. }
-                    | T::TimestampNtzNanos { .. }
-            )
-    };
-    Some(typed.iter().all(promotes).then_some(Some(T::String)))
-}
-
 mod entry;
+mod legacy;
 pub(super) use entry::{common_type, wider_type, wider_type_without_string_promotion};
+use legacy::{
+    boolean_equality, comparison_type, legacy_string_beside, legacy_string_type, legacy_strings,
+};
 
 /// Whether `a` and `b` are ANSI intervals of one family with other fields:
 /// `map_contains_key` and the array functions take them as different types,
@@ -558,41 +543,6 @@ const fn is_ansi_interval(t: &DataType) -> bool {
     )
 }
 
-/// Whether one of two operands is a string and the other satisfies `other`,
-/// with ANSI off.
-fn legacy_string_beside(
-    a: &Arg<'_>,
-    b: &Arg<'_>,
-    ansi: bool,
-    other: fn(&DataType) -> bool,
-) -> bool {
-    !ansi
-        && match (a.ty, b.ty) {
-            (Some(DataType::String), Some(t)) | (Some(t), Some(DataType::String)) => other(t),
-            _ => false,
-        }
-}
-
-/// Strings meet other types differently with ANSI off. An interval takes the
-/// string's type where types widen (`legacy_string_type`).
-fn legacy_strings(args: &[Arg<'_>], ansi: bool) -> Result<(), Mismatch> {
-    let strings = args
-        .iter()
-        .filter(|a| matches!(a.ty, Some(DataType::String)))
-        .count();
-    let intervals = args.iter().any(|a| a.ty.is_some_and(is_ansi_interval));
-    if !ansi
-        && !intervals
-        && strings > 0
-        && strings < args.iter().filter(|a| a.ty.is_some()).count()
-    {
-        return Err(Mismatch::Unsupported(
-            "implicit string casts with spark.sql.ansi.enabled off",
-        ));
-    }
-    Ok(())
-}
-
 /// Types the call of operator `op` on `args`.
 ///
 /// `ansi` is `spark.sql.ansi.enabled`; `loss` is
@@ -636,18 +586,26 @@ fn operator_types(
             if legacy_string_beside(a, b, ansi, is_ansi_interval) {
                 return Err(Mismatch::DiffTypes(a.ty.cloned(), b.ty.cloned()));
             }
-            legacy_strings(args, ansi)?;
+            let promoted = (!ansi).then(|| comparison_type(a, b)).flatten();
             // Types equal but for field names and nullability compare as
             // they are (Spark's `DataTypeUtils.sameType` check passes).
+            let booleans = (!ansi && matches!(op, B::Eq | B::EqNullSafe))
+                .then(|| boolean_equality(a, b))
+                .flatten();
             let casts = if same_shape(args) {
                 vec![None, None]
+            } else if let Some(casts) = booleans {
+                casts
             } else {
-                let t = common(a, b, true, rules.case_sensitive)
-                    .ok_or_else(|| Mismatch::DiffTypes(a.ty.cloned(), b.ty.cloned()))?;
+                let t = match promoted {
+                    Some(t) => Some(t),
+                    None => common(a, b, true, rules.case_sensitive)
+                        .ok_or_else(|| Mismatch::DiffTypes(a.ty.cloned(), b.ty.cloned()))?,
+                };
                 vec![cast_to(a.ty, t.as_ref()), cast_to(b.ty, t.as_ref())]
             };
-            if let Some(t) = a.ty.filter(|t| !orderable(t)) {
-                return Err(Mismatch::InvalidOrdering(t.clone()));
+            if let Some(t) = unorderable(args, &casts) {
+                return Err(Mismatch::InvalidOrdering(t));
             }
             Ok(boolean(
                 casts,
@@ -696,8 +654,7 @@ fn operator_types(
             Ok(boolean(casts, any_nullable(args)))
         }
         (B::IsNull | B::IsNotNull, [_]) => Ok(boolean(vec![None], false)),
-        (B::In, [first, ..]) => {
-            legacy_strings(args, ansi)?;
+        (B::In, [_, ..]) => {
             let casts = if same_shape(args) {
                 vec![None; args.len()]
             } else {
@@ -706,8 +663,8 @@ fn operator_types(
                 })?;
                 args.iter().map(|a| cast_to(a.ty, t.as_ref())).collect()
             };
-            if let Some(t) = first.ty.filter(|t| !orderable(t)) {
-                return Err(Mismatch::InvalidOrdering(t.clone()));
+            if let Some(t) = unorderable(args, &casts) {
+                return Err(Mismatch::InvalidOrdering(t));
             }
             Ok(boolean(casts, comparison_nullable(args)))
         }
@@ -743,6 +700,17 @@ fn same_shape(args: &[Arg<'_>]) -> bool {
         return false;
     };
     first.is_nested() && typed.all(|t| t.equals_structurally(first, true))
+}
+
+/// The first operand type of a comparison that has no ordering, after coercion: Spark casts the
+/// operands before its ordering check, so `map(1, 1) = map(1L, 1)` names `MAP<BIGINT, INT>`, and an
+/// untyped `NULL` takes the other operands' type (`NULL < map(..)` is refused like `map(..) < NULL`).
+fn unorderable(args: &[Arg<'_>], casts: &[Option<DataType>]) -> Option<DataType> {
+    args.iter()
+        .zip(casts)
+        .filter_map(|(a, cast)| cast.as_ref().or(a.ty))
+        .find(|t| !orderable(t))
+        .cloned()
 }
 
 /// Spark's `TypeUtils.isOrderable`: a map orders nowhere, and neither does an array or struct holding one; a
@@ -799,7 +767,6 @@ fn concat(args: &[Arg<'_>], rules: Rules) -> Result<Typed, Mismatch> {
 }
 
 fn when(args: &[Arg<'_>], rules: Rules) -> Result<Typed, Mismatch> {
-    let ansi = rules.ansi;
     let mut values = Vec::new();
     let mut casts = vec![None; args.len()];
     for (i, pair) in args.chunks(2).enumerate() {
@@ -822,7 +789,6 @@ fn when(args: &[Arg<'_>], rules: Rules) -> Result<Typed, Mismatch> {
             literal: v.literal,
         })
         .collect();
-    legacy_strings(&vals, ansi)?;
     let t = common_all(&vals, rules)
         .ok_or_else(|| Mismatch::DataDiff(vals.iter().map(|a| a.ty.cloned()).collect(), true))?
         .unwrap_or(DataType::Null);
@@ -1152,12 +1118,19 @@ pub(super) fn inputs(
                 // nullability) compare as they are, as in Spark.
                 let structural =
                     matches!((a.ty, b.ty), (Some(x), Some(y)) if x.equals_structurally(y, true));
-                if !legacy_boolean && !structural {
+                let common = if legacy_boolean || structural {
+                    None
+                } else {
                     common_in(a, b, true, Rules::of(call), Nested::Tightest)
-                        .ok_or_else(|| Mismatch::DiffTypes(a.ty.cloned(), b.ty.cloned()))?;
-                }
-                // A type that does not order does not compare either.
-                if let Some(t) = [a.ty, b.ty].into_iter().flatten().find(|t| !orderable(t)) {
+                        .ok_or_else(|| Mismatch::DiffTypes(a.ty.cloned(), b.ty.cloned()))?
+                };
+                // A type that does not order does not compare either; Spark checks the
+                // comparison's operands after their cast to the common type.
+                if let Some(t) = [common.as_ref(), a.ty, b.ty]
+                    .into_iter()
+                    .flatten()
+                    .find(|t| !orderable(t))
+                {
                     return Err(Mismatch::InvalidOrdering(t.clone()));
                 }
             }
@@ -1546,6 +1519,11 @@ fn implicit(from: Option<&DataType>, want: &InputType, ansi: bool) -> Option<Opt
         // refused without implicit casts.
         (Some(f), InputType::StrictOneOf(types)) if types.contains(f) => Some(Some(f.clone())),
         (None, InputType::StrictOneOf(types)) => types.first().map(|t| Some(t.clone())),
+        (
+            Some(f @ (T::Byte | T::Short | T::Integer | T::Long | T::String | T::Binary)),
+            InputType::StrictIntegralStringOrBinary,
+        ) => Some(Some(f.clone())),
+        (None, InputType::StrictIntegralStringOrBinary) => Some(Some(T::Integer)),
         (None, InputType::Exact(t) | InputType::Strict(t)) => Some(Some(t.clone())),
         (Some(f), InputType::Strict(t)) => (f == t).then(|| Some(t.clone())),
         (None, InputType::Map) => Some(Some(null_map())),
@@ -1598,6 +1576,19 @@ pub(super) enum BadCast {
     Func(&'static str),
     /// `CAST_WITH_CONF_SUGGESTION`: allowed with ANSI off.
     Conf,
+}
+
+/// Whether a cast of a non-NULL `from` value to `to` in `mode` may yield NULL: what Spark's
+/// `Cast.nullable` adds to its child's (`forceNullable` in every mode but `TRY_CAST`, which is
+/// nullable unless an up-cast). The analyzer types a cast's nullability with it; the executor's
+/// cast reports the same flag, so a union's branches agree with the plan.
+#[must_use]
+pub fn cast_may_yield_null(from: &DataType, to: &DataType, mode: CastMode) -> bool {
+    if mode == CastMode::Try {
+        try_nullable(from, to)
+    } else {
+        force_nullable(from, to)
+    }
 }
 
 /// Whether Spark refuses a cast of `from` to `to` in every mode, with no suggestion (`CAST_WITHOUT_SUGGESTION`):

@@ -69,7 +69,7 @@ impl Finalizer {
             ansi: true,
             spill: None,
             require_unit_weights: false,
-            legacy_statistical: false,
+            moments: Default::default(),
             udafs: None,
         };
         let core = Arc::new(AggCore::new(spec)?);
@@ -125,6 +125,8 @@ impl Finalizer {
                 Err(e) => return Err(e),
             }
         }
+        // With no partial states nothing has reserved what the empty group's result builds.
+        reservation.try_grow(table.memory_size().saturating_sub(reservation.size()))?;
         let results = table.output_batch(&[0])?;
         let out = self.post.project(&Batch::new(results), 0)?;
         Ok(out.data().clone())
@@ -324,7 +326,7 @@ impl Operator for CollectMetrics {
             finalizer: Arc::clone(&self.finalizer),
             partition: ctx.partition(),
             index: PartitionState::of(ctx),
-            lane: ctx.lane().map_or(0, |(lane, _)| lane),
+            lane: ctx.lane().map_or(0, |l| l.index),
             sent: false,
             reservation: ctx.consumer().reservation(),
             claimed: None,
@@ -413,7 +415,7 @@ mod tests {
             ansi: true,
             spill: None,
             require_unit_weights: false,
-            legacy_statistical: false,
+            moments: Default::default(),
             udafs: None,
         };
         let agg = AggregateExpr::new(

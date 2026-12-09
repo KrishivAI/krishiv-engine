@@ -72,8 +72,8 @@ impl DedupPolicy {
 /// Whether the kernel builds maps over keys of Arrow type `t`: the types
 /// the analyzer's casts produce (integers, floats, decimals, strings,
 /// binary, dates, microsecond timestamps, ANSI intervals, and arrays and structs
-/// of those). Anything else (a map, dictionary, union, calendar interval, time of
-/// day, decimal beyond 128 bits, non-microsecond timestamps) cannot arrive here;
+/// of those) and `TIME` (nanoseconds of the day). Anything else (a map, dictionary, union,
+/// calendar interval, decimal beyond 128 bits, non-microsecond timestamps) cannot arrive here;
 /// the binding refuses it first.
 #[must_use]
 pub fn supports_key(t: &DataType) -> bool {
@@ -101,6 +101,7 @@ pub fn supports_key(t: &DataType) -> bool {
         | DataType::BinaryView
         | DataType::LargeBinary
         | DataType::Date32
+        | DataType::Time64(TimeUnit::Nanosecond)
         | DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _)
         | DataType::Interval(IntervalUnit::YearMonth)
         | DataType::Duration(TimeUnit::Microsecond) => true,
@@ -220,6 +221,11 @@ pub fn keys_equal(a: &dyn Array, i: usize, b: &dyn Array, j: usize) -> Result<bo
         (x, y) if is_binary(x) && is_binary(y) => Ok(binary_value(a, i) == binary_value(b, j)),
         (T::Date32, T::Date32) => {
             Ok(a.as_primitive::<Date32Type>().value(i) == b.as_primitive::<Date32Type>().value(j))
+        }
+        (T::Time64(TimeUnit::Nanosecond), T::Time64(TimeUnit::Nanosecond)) => {
+            use arrow_array::types::Time64NanosecondType;
+            Ok(a.as_primitive::<Time64NanosecondType>().value(i)
+                == b.as_primitive::<Time64NanosecondType>().value(j))
         }
         (T::Timestamp(TimeUnit::Microsecond, _), T::Timestamp(TimeUnit::Microsecond, _)) => {
             Ok(a.as_primitive::<TimestampMicrosecondType>().value(i)
@@ -416,6 +422,10 @@ fn append_value(
             Ok(())
         }
         T::Date32 => prim!(Date32Type, Date32Builder),
+        T::Time64(TimeUnit::Nanosecond) => prim!(
+            arrow_array::types::Time64NanosecondType,
+            arrow_array::builder::Time64NanosecondBuilder
+        ),
         T::Timestamp(TimeUnit::Microsecond, _) => {
             prim!(TimestampMicrosecondType, TimestampMicrosecondBuilder)
         }
@@ -559,7 +569,8 @@ impl<'a> Deduped<'a> {
             let mut seen: HashMap<i32, Vec<usize>> = HashMap::with_capacity(entries.len());
             let mut kept: Vec<Entry<'a>> = Vec::with_capacity(entries.len());
             for e in entries {
-                if e.keys.is_null(e.key) {
+                // A `void` key column has no validity buffer: `is_null` is false there.
+                if e.keys.data_type() == &DataType::Null || e.keys.is_null(e.key) {
                     return Err(KernelError::with_row(Some(row), NullMapKey {}.into()));
                 }
                 let h = hash_at(hash, at)?;
@@ -648,6 +659,10 @@ fn key_text(keys: &dyn Array, key: usize) -> Result<String, KernelError> {
         }
         T::Binary | T::BinaryView | T::LargeBinary => Ok(format!("{:?}", binary_value(keys, key))),
         T::Date32 => Ok(keys.as_primitive::<Date32Type>().value(key).to_string()),
+        T::Time64(TimeUnit::Nanosecond) => Ok(keys
+            .as_primitive::<arrow_array::types::Time64NanosecondType>()
+            .value(key)
+            .to_string()),
         T::Timestamp(arrow_schema::TimeUnit::Nanosecond, _) => Ok(keys
             .as_primitive::<arrow_array::types::TimestampNanosecondType>()
             .value(key)

@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     FailedToParseTooComplex, InvalidRecursiveCte, KrishivError, KrishivUnsupportedFeature,
-    MissingWindowSpecification, UnboundSqlParameter, UnionNotSupportedInRecursiveCte,
-    WrongNumArgsWithoutSuggestion,
+    MissingWindowSpecification, NamedParametersNotSupported, UnboundSqlParameter,
+    UnionNotSupportedInRecursiveCte, UnrecognizedParameterName, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_common::stack::{STEP, on_big_stack};
@@ -290,6 +290,7 @@ impl Lowerer {
     fn call(&self, name: &str, args: Vec<Arc<IrExpr>>, span: Span) -> IrExpr {
         self.ex(
             ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: name.to_owned(),
                 qualifier: Vec::new(),
                 arg_names: Vec::new(),
@@ -325,9 +326,24 @@ impl Lowerer {
         self.call(b.name(), args.into_iter().map(arc).collect(), span)
     }
 
+    /// A call SQL operator syntax builds: `pretty` is Spark's name of the expression it becomes
+    /// (`FunctionCall::sql_operator`), which a star among `args` is refused by.
+    fn operator(&self, name: &str, pretty: &str, args: Vec<Arc<IrExpr>>, span: Span) -> IrExpr {
+        let mut call = self.call(name, args, span);
+        if let ExprNode::Function(f) = &mut call.node {
+            f.sql_operator = Some(pretty.to_owned());
+        }
+        call
+    }
+
+    /// [`Self::operator`] of a builtin.
+    fn op_sql(&self, b: Builtin, pretty: &str, args: Vec<IrExpr>, span: Span) -> IrExpr {
+        self.operator(b.name(), pretty, args.into_iter().map(arc).collect(), span)
+    }
+
     fn not(&self, e: IrExpr, negated: bool, span: Span) -> IrExpr {
         if negated {
-            self.op(Builtin::Not, vec![e], span)
+            self.op_sql(Builtin::Not, "not", vec![e], span)
         } else {
             e
         }
@@ -949,14 +965,38 @@ impl Lowerer {
 
     /// `LATERAL VIEW [OUTER] generator(arg) table AS columns` over `plan`:
     /// a [`PlanNode::Generate`] per view, in order, as Spark's `AstBuilder`
-    /// stacks them. Only the one-argument generators (`explode`,
-    /// `posexplode`, `inline` and their `_outer` forms) are lowered.
+    /// stacks them. The one-argument generators (`explode`, `posexplode`,
+    /// `inline`, `variant_explode` and their `_outer` forms), `stack` and
+    /// `json_tuple` are lowered.
     fn lateral_views(&mut self, mut plan: LogicalPlan, views: &[LateralView]) -> R<LogicalPlan> {
         for v in views {
             let [name] = &v.function.parts[..] else {
                 return Err(unsupported("a qualified generator name", v.span));
             };
             let lower = name.value.to_ascii_lowercase();
+            // `stack` and `json_tuple` are generated as `inline` over the rows the
+            // analyzer builds from the call itself (`Resolver::generate_node`).
+            if matches!(lower.as_str(), "stack" | "json_tuple") {
+                let args = v
+                    .args
+                    .iter()
+                    .map(|a| self.expr(a).map(arc))
+                    .collect::<R<Vec<_>>>()?;
+                let call = arc(self.call(&lower, args, v.span));
+                plan = self.node(
+                    PlanNode::Generate {
+                        input: arc(plan),
+                        kind: krishiv_plan::GeneratorKind::Inline,
+                        outer: v.outer,
+                        arg: call,
+                        output: Vec::new(),
+                        names: v.columns.iter().map(|c| c.value.clone()).collect(),
+                        qualifier: Some(v.table.value.clone()),
+                    },
+                    v.span,
+                );
+                continue;
+            }
             let Some((kind, outer_name)) = krishiv_plan::GeneratorKind::of_name(&lower) else {
                 return Err(unsupported(
                     &format!("the generator function {}", name.value),
@@ -1038,6 +1078,30 @@ impl Lowerer {
         found
     }
 
+    /// A named argument of a generator (not `stack`) must carry the one parameter's name in Spark's builders.
+    fn check_generator_param(name: &Ident, arg: &crate::ast::FunctionArg) -> R<()> {
+        let Some(given) = &arg.name else {
+            return Ok(());
+        };
+        let lower = name.value.to_ascii_lowercase();
+        let param = if lower.starts_with("explode") || lower.starts_with("posexplode") {
+            "collection"
+        } else {
+            "input"
+        };
+        if given.value.eq_ignore_ascii_case(param) {
+            return Ok(());
+        }
+        Err(err(
+            UnrecognizedParameterName {
+                routine_name: format!("`{}`", name.value),
+                argument_name: format!("`{}`", given.value),
+                proposal: format!("`{param}`"),
+            },
+            arg.span,
+        ))
+    }
+
     /// The one argument a generator call reads: the argument of `explode`,
     /// `posexplode` and `inline`, or for `stack(n, e1, ..., ek)` the array
     /// of `n` structs `inline` generates the rows from (`col0`, `col1`, ...
@@ -1064,7 +1128,16 @@ impl Lowerer {
             let [arg] = args else {
                 return Err(wrong("1", args.len()));
             };
+            Self::check_generator_param(name, arg)?;
             return self.arg(&arg.expr);
+        }
+        if let Some(a) = args.iter().find(|a| a.name.is_some()) {
+            return Err(err(
+                NamedParametersNotSupported {
+                    function_name: format!("`{}`", name.value),
+                },
+                a.span,
+            ));
         }
         if args.len() < 2 {
             return Err(wrong("> 1", args.len()));
@@ -1150,60 +1223,61 @@ impl Lowerer {
                 sp,
             ),
             ExprKind::Unary(op, inner) => {
-                let name = match op {
+                let (name, pretty) = match op {
                     // Unary `-` keeps `"-"` so the analyzer sees it apart
                     // from the function `negative(x)` (Spark's `UnaryMinus`
                     // with and without its `FUNC_ALIAS`).
-                    UnaryOp::Minus => "-",
-                    UnaryOp::Plus => "positive",
-                    UnaryOp::BitNot => "~",
+                    UnaryOp::Minus => ("-", "unaryminus"),
+                    UnaryOp::Plus => ("positive", "positive"),
+                    UnaryOp::BitNot => ("~", "bitwisenot"),
                 };
                 let arg = self.arg(inner)?;
-                self.call(name, vec![arg], sp)
+                self.operator(name, pretty, vec![arg], sp)
             }
             ExprKind::Binary(l, op, r) => {
                 let (l, r) = (self.expr(l)?, self.expr(r)?);
-                let name = match op {
+                // Each with Spark's pretty name of the expression it builds.
+                let (name, pretty) = match op {
                     BinaryOp::NotEq => {
-                        let eq = self.op(Builtin::Eq, vec![l, r], sp);
+                        let eq = self.op_sql(Builtin::Eq, "equalto", vec![l, r], sp);
                         return Ok(self.not(eq, true, sp));
                     }
-                    BinaryOp::Or => Builtin::Or.name(),
-                    BinaryOp::And => Builtin::And.name(),
-                    BinaryOp::Eq => Builtin::Eq.name(),
-                    BinaryOp::Lt => Builtin::Lt.name(),
-                    BinaryOp::LtEq => Builtin::LtEq.name(),
-                    BinaryOp::Gt => Builtin::Gt.name(),
-                    BinaryOp::GtEq => Builtin::GtEq.name(),
-                    BinaryOp::NullSafeEq => Builtin::EqNullSafe.name(),
-                    BinaryOp::Plus => Builtin::Add.name(),
-                    BinaryOp::Minus => Builtin::Subtract.name(),
-                    BinaryOp::Multiply => Builtin::Multiply.name(),
-                    BinaryOp::Divide => Builtin::Divide.name(),
-                    BinaryOp::Modulo => Builtin::Remainder.name(),
-                    BinaryOp::Concat => Builtin::Concat.name(),
-                    BinaryOp::IntegerDivide => "div",
-                    BinaryOp::BitAnd => "&",
-                    BinaryOp::BitOr => "|",
-                    BinaryOp::BitXor => "^",
-                    BinaryOp::ShiftLeft => "<<",
-                    BinaryOp::ShiftRight => ">>",
-                    BinaryOp::ShiftRightUnsigned => ">>>",
+                    BinaryOp::Or => (Builtin::Or.name(), "or"),
+                    BinaryOp::And => (Builtin::And.name(), "and"),
+                    BinaryOp::Eq => (Builtin::Eq.name(), "equalto"),
+                    BinaryOp::Lt => (Builtin::Lt.name(), "lessthan"),
+                    BinaryOp::LtEq => (Builtin::LtEq.name(), "lessthanorequal"),
+                    BinaryOp::Gt => (Builtin::Gt.name(), "greaterthan"),
+                    BinaryOp::GtEq => (Builtin::GtEq.name(), "greaterthanorequal"),
+                    BinaryOp::NullSafeEq => (Builtin::EqNullSafe.name(), "equalnullsafe"),
+                    BinaryOp::Plus => (Builtin::Add.name(), "add"),
+                    BinaryOp::Minus => (Builtin::Subtract.name(), "subtract"),
+                    BinaryOp::Multiply => (Builtin::Multiply.name(), "multiply"),
+                    BinaryOp::Divide => (Builtin::Divide.name(), "divide"),
+                    BinaryOp::Modulo => (Builtin::Remainder.name(), "remainder"),
+                    BinaryOp::Concat => (Builtin::Concat.name(), "concat"),
+                    BinaryOp::IntegerDivide => ("div", "integraldivide"),
+                    BinaryOp::BitAnd => ("&", "bitwiseand"),
+                    BinaryOp::BitOr => ("|", "bitwiseor"),
+                    BinaryOp::BitXor => ("^", "bitwisexor"),
+                    BinaryOp::ShiftLeft => ("<<", "<<"),
+                    BinaryOp::ShiftRight => (">>", ">>"),
+                    BinaryOp::ShiftRightUnsigned => (">>>", ">>>"),
                 };
-                self.call(name, vec![arc(l), arc(r)], sp)
+                self.operator(name, pretty, vec![arc(l), arc(r)], sp)
             }
             ExprKind::Not(inner) => {
                 let v = self.expr(inner)?;
                 self.not(v, true, sp)
             }
             ExprKind::IsNull { expr, negated } => {
-                let b = if *negated {
-                    Builtin::IsNotNull
+                let (b, pretty) = if *negated {
+                    (Builtin::IsNotNull, "isnotnull")
                 } else {
-                    Builtin::IsNull
+                    (Builtin::IsNull, "isnull")
                 };
                 let v = self.expr(expr)?;
-                self.op(b, vec![v], sp)
+                self.op_sql(b, pretty, vec![v], sp)
             }
             ExprKind::IsTruth {
                 expr,
@@ -1212,18 +1286,20 @@ impl Lowerer {
             } => {
                 let v = self.expr(expr)?;
                 match truth {
+                    // Spark's `IsUnknown` / `IsNotUnknown` have an empty pretty name.
                     Truth::Unknown => {
                         let b = if *negated {
                             Builtin::IsNotNull
                         } else {
                             Builtin::IsNull
                         };
-                        self.op(b, vec![v], sp)
+                        self.op_sql(b, "", vec![v], sp)
                     }
                     t => {
                         let lit =
                             self.ex(ExprNode::Literal(IrLiteral::Boolean(*t == Truth::True)), sp);
-                        let eq = self.op(Builtin::EqNullSafe, vec![v, lit], sp);
+                        let eq =
+                            self.op_sql(Builtin::EqNullSafe, "equalnullsafe", vec![v, lit], sp);
                         self.not(eq, *negated, sp)
                     }
                 }
@@ -1234,7 +1310,7 @@ impl Lowerer {
                 negated,
             } => {
                 let (l, r) = (self.expr(left)?, self.expr(right)?);
-                let eq = self.op(Builtin::EqNullSafe, vec![l, r], sp);
+                let eq = self.op_sql(Builtin::EqNullSafe, "equalnullsafe", vec![l, r], sp);
                 self.not(eq, !negated, sp)
             }
             // Spark's errors cite a predicate from its keyword (or `NOT`).
@@ -1259,7 +1335,7 @@ impl Lowerer {
                 for item in list {
                     args.push(self.arg(item)?);
                 }
-                let b = self.call(Builtin::In.name(), args, *op);
+                let b = self.operator(Builtin::In.name(), "in", args, *op);
                 self.not(b, *negated, *op)
             }
             ExprKind::InSubquery {
@@ -1291,10 +1367,10 @@ impl Lowerer {
                 negated,
                 case_insensitive,
             } => {
-                let b = if *case_insensitive {
-                    Builtin::ILike
+                let (b, pretty) = if *case_insensitive {
+                    (Builtin::ILike, "ilike")
                 } else {
-                    Builtin::Like
+                    (Builtin::Like, "like")
                 };
                 let mut args = vec![self.arg(expr)?, self.arg(pattern)?];
                 if let Some(esc) = escape {
@@ -1302,7 +1378,7 @@ impl Lowerer {
                         self.ex(ExprNode::Literal(IrLiteral::String(esc.clone())), sp)
                     ));
                 }
-                let like = self.call(b.name(), args, sp);
+                let like = self.operator(b.name(), pretty, args, sp);
                 self.not(like, *negated, sp)
             }
             ExprKind::RLike {
@@ -1311,7 +1387,7 @@ impl Lowerer {
                 negated,
             } => {
                 let args = vec![self.expr(expr)?, self.expr(pattern)?];
-                let like = self.op(Builtin::RLike, args, sp);
+                let like = self.op_sql(Builtin::RLike, "rlike", args, sp);
                 self.not(like, *negated, sp)
             }
             ExprKind::Exists(q) => {
@@ -1362,16 +1438,19 @@ impl Lowerer {
                     let cond = self.arg(&b.condition)?;
                     args.push(match &operand {
                         None => cond,
-                        Some(o) => {
-                            arc(self.call(Builtin::Eq.name(), vec![Arc::clone(o), cond], b.span))
-                        }
+                        Some(o) => arc(self.operator(
+                            Builtin::Eq.name(),
+                            "equalto",
+                            vec![Arc::clone(o), cond],
+                            b.span,
+                        )),
                     });
                     args.push(self.arg(&b.result)?);
                 }
                 if let Some(e) = else_result {
                     args.push(self.arg(e)?);
                 }
-                self.call(Builtin::When.name(), args, sp)
+                self.operator(Builtin::When.name(), "casewhen", args, sp)
             }
             ExprKind::Function(f) => {
                 if let Some(dynamic) = &f.dynamic_name {
@@ -1544,6 +1623,7 @@ impl Lowerer {
                     .collect::<R<Vec<_>>>()?;
                 let call = self.ex(
                     ExprNode::Function(FunctionCall {
+                        sql_operator: None,
                         name: function_name,
                         qualifier,
                         arg_names,
@@ -1593,7 +1673,15 @@ impl Lowerer {
                 for p in patterns {
                     args.push(self.arg(p)?);
                 }
-                self.call(b.name(), args, sp)
+                // Spark builds `ILIKE` forms over `lower(value)`, which a star value fails first.
+                let pretty = match (quantifier, negated, case_insensitive) {
+                    (_, _, true) => "lower",
+                    (Any | Some, false, false) => "likeany",
+                    (All, false, false) => "likeall",
+                    (Any | Some, true, false) => "notlikeany",
+                    (All, true, false) => "notlikeall",
+                };
+                self.operator(b.name(), pretty, args, sp)
             }
             ExprKind::Nested(inner) => self.expr(inner)?,
             // No arguments were bound: Spark's analysis raises `UNBOUND_SQL_PARAMETER`
@@ -1617,7 +1705,7 @@ impl Lowerer {
             }
             ExprKind::Subscript(base, index) => {
                 let args = vec![self.arg(base)?, self.arg(index)?];
-                self.call("__subscript", args, sp)
+                self.operator("__subscript", "unresolvedextractvalue", args, sp)
             }
             ExprKind::Collate(inner, name) => {
                 let text = name
@@ -1642,6 +1730,7 @@ impl Lowerer {
                 )
             }
             // `(a, b)` is `struct(a, b)` to Spark's `AstBuilder`.
+            ExprKind::Row(items) if row_is_named_struct(items) => self.row_ctor(items, sp)?,
             ExprKind::Row(items) | ExprKind::Struct(items) => self.struct_ctor(items, sp)?,
             // Every variant is lowered above; the wildcard stays because
             // `ExprKind` is non-exhaustive.
@@ -1692,6 +1781,56 @@ impl Lowerer {
         }
         Ok(self.call("struct", args, sp))
     }
+
+    /// A row constructor `(a, b)` is Spark's `CreateStruct` built at parse time, so it shows as
+    /// `named_struct(a, a, b, b)`: a column or alias names its field, anything else is `colN`.
+    fn row_ctor(&mut self, items: &[SelectItem], sp: Span) -> R<IrExpr> {
+        let mut args = Vec::with_capacity(items.len() * 2);
+        for (i, item) in items.iter().enumerate() {
+            let name = match &item.alias {
+                Some(Alias::Name(id)) => id.value.clone(),
+                _ => row_field_name(&item.expr).unwrap_or_else(|| format!("col{}", i + 1)),
+            };
+            args.push(arc(self.ex(ExprNode::Literal(IrLiteral::String(name)), sp)));
+            args.push(self.arg(&item.expr)?);
+        }
+        Ok(self.call("named_struct", args, sp))
+    }
+}
+
+/// The field name Spark's `CreateStruct.apply` gives an unaliased item: a column or field its own
+/// name, a lookup by a string literal that literal; parentheses make no node.
+fn row_field_name(e: &Expr) -> Option<String> {
+    match &without_parens(e).kind {
+        ExprKind::Column(parts) => parts.last().map(|p| p.value.clone()),
+        ExprKind::Field(_, f) => Some(f.value.clone()),
+        ExprKind::Subscript(_, key) => string_key(key),
+        _ => None,
+    }
+}
+
+/// A string literal lookup key, through any parentheses.
+fn string_key(key: &Expr) -> Option<String> {
+    match &without_parens(key).kind {
+        ExprKind::Literal(Literal::String(k)) => Some(k.clone()),
+        _ => None,
+    }
+}
+
+/// `e` inside any parentheses, however deep (no recursion).
+fn without_parens(mut e: &Expr) -> &Expr {
+    while let ExprKind::Nested(inner) = &e.kind {
+        e = inner;
+    }
+    e
+}
+
+/// Whether a row constructor lowers to `named_struct`: no star and no alias list among its items.
+fn row_is_named_struct(items: &[SelectItem]) -> bool {
+    items.iter().all(|i| {
+        !matches!(i.expr.kind, ExprKind::Wildcard { .. })
+            && !matches!(i.alias, Some(Alias::List(_)))
+    })
 }
 
 /// The aggregates that take `IGNORE NULLS` / `RESPECT NULLS` (as their

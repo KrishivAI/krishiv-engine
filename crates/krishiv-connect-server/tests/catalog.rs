@@ -46,8 +46,9 @@ async fn start() -> Running {
     let factory = move |_: &krishiv_session::auth::Authenticated,
                         _: krishiv_session::Transport,
                         _: Option<krishiv_plan::analyzer::SparkProfile>| {
-        let s = Session::new()?;
-        s.conf().set("spark.sql.warehouse.dir", &warehouse)?;
+        let s = Session::builder()
+            .config("spark.sql.warehouse.dir", &warehouse)
+            .build()?;
         Ok(s)
     };
     let manager = Arc::new(SessionManager::new(
@@ -761,17 +762,23 @@ async fn table_maintenance_calls_run_their_statements() {
     )
     .await;
     assert_eq!(rows(&b), 0);
-    // The session refuses `ALTER TABLE ... RECOVER PARTITIONS` for this table; the refusal
-    // reaches the client with its class.
-    let e = run(
+    ok(
         &r,
         cat(CatType::RecoverPartitions(pb::RecoverPartitions {
             table_name: "p".to_owned(),
         })),
     )
+    .await;
+    // A refusal of the statement reaches the client with its class.
+    let e = run(
+        &r,
+        cat(CatType::RecoverPartitions(pb::RecoverPartitions {
+            table_name: "t".to_owned(),
+        })),
+    )
     .await
-    .expect_err("recover partitions is not supported yet");
-    assert_eq!(error_class(&e), "KRISHIV_UNSUPPORTED_FEATURE");
+    .expect_err("unpartitioned");
+    assert_eq!(error_class(&e), "NOT_A_PARTITIONED_TABLE");
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Array, ArrayRef, BinaryArray};
+use arrow_array::{Array, ArrayRef, BinaryArray, Int64Array};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 
 use crate::error::{Result, internal};
@@ -30,29 +30,60 @@ const SEED: i64 = 42;
 const MAX_P: u32 = 30;
 
 /// Whether `t` is a type `approx_count_distinct` hashes here: Spark
-/// hashes every type, but the engine has no calendar interval, nested or
-/// collated-string hashing in this path yet.
+/// hashes every type, nested ones included.
 pub(crate) fn hll_supported(t: &DataType) -> bool {
-    matches!(
-        t,
-        DataType::Boolean
-            | DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::Float32
-            | DataType::Float64
-            | DataType::Decimal64(..)
-            | DataType::Decimal128(..)
-            | DataType::Date32
-            | DataType::Timestamp(TimeUnit::Microsecond, _)
-            | DataType::Interval(IntervalUnit::YearMonth)
-            | DataType::Duration(TimeUnit::Microsecond)
-            | DataType::Utf8
-            | DataType::Utf8View
-            | DataType::Binary
-            | DataType::BinaryView
-    )
+    match t {
+        DataType::List(f) | DataType::LargeList(f) | DataType::Map(f, _) => {
+            hll_supported(f.data_type())
+        }
+        // A calendar interval is a struct too; its fields are all hashable.
+        DataType::Struct(fields) => {
+            krishiv_types::arrow::is_calendar_struct(t)
+                || fields.iter().all(|f| hll_supported(f.data_type()))
+        }
+        DataType::Null
+        | DataType::Boolean
+        | DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::Float32
+        | DataType::Float64
+        | DataType::Decimal64(..)
+        | DataType::Decimal128(..)
+        | DataType::Date32
+        | DataType::Time64(TimeUnit::Nanosecond)
+        | DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _)
+        | DataType::Interval(IntervalUnit::YearMonth)
+        | DataType::Duration(TimeUnit::Microsecond)
+        | DataType::Utf8
+        | DataType::Utf8View
+        | DataType::Binary
+        | DataType::BinaryView => true,
+        _ => false,
+    }
+}
+
+/// The hashes of a whole column whose type [`hash_of`] does not read row
+/// by row (nested values, calendar intervals, `TIME` and nanosecond
+/// timestamps): XXH64 with seed 42 as Spark's interpreted hash, which its
+/// HLL++ uses (a calendar interval's days count). `None` for the other types.
+pub(crate) fn column_hashes(a: &ArrayRef) -> Result<Option<Int64Array>> {
+    let whole = matches!(
+        a.data_type(),
+        DataType::Null
+            | DataType::List(_)
+            | DataType::LargeList(_)
+            | DataType::Map(..)
+            | DataType::Struct(_)
+            | DataType::Time64(_)
+            | DataType::Timestamp(TimeUnit::Nanosecond, _)
+    );
+    if !whole {
+        return Ok(None);
+    }
+    let hashes = krishiv_kernels::hash::xxhash64_interpreted(&[a.as_ref()], a.len())?;
+    Ok(Some(hashes))
 }
 
 /// Spark's addressing bits for `relativeSD`: `p` in `4..=30`, else
@@ -88,9 +119,16 @@ pub(in crate::aggregate) fn slot_growth<T>(v: &Vec<T>, new: usize) -> usize {
 /// The HyperLogLog++ state of one aggregate: per-group registers.
 #[derive(Debug)]
 pub(crate) struct HllAcc {
+    /// Each group's `m` registers, allocated at the group's first value
+    /// (an empty vector reads as `m` zero registers): a running window's
+    /// snapshot groups never take a value, so they hold none.
     regs: Vec<Vec<u8>>,
     p: u32,
     m: usize,
+    /// Window snapshots: the estimate a running frame computed at a row,
+    /// kept instead of a copy of the registers. Grown only by
+    /// [`freeze`](Self::freeze).
+    frozen: Vec<Option<i64>>,
 }
 
 impl HllAcc {
@@ -100,24 +138,55 @@ impl HllAcc {
             regs: Vec::new(),
             p,
             m,
+            frozen: Vec::new(),
         }
     }
 
+    /// Sizes the state for `n` groups. The window snapshots go: a resize
+    /// starts a new set of them (a stream fold reuses its snapshot slots per
+    /// batch), so a slot read before it is frozen again is never stale.
     pub(crate) fn resize(&mut self, n: usize) {
-        self.regs.resize(n, vec![0; self.m]);
+        self.regs.resize(n, Vec::new());
+        self.frozen.clear();
+    }
+
+    /// The registers of one group that takes a value (`m` bytes).
+    pub(crate) fn registers(&self) -> usize {
+        self.m
     }
 
     pub(crate) fn reserve(&mut self, new: usize) {
         self.regs.reserve(new);
     }
 
-    /// Bytes held: each group's registers and the group slots themselves
-    /// (a [`reserve`](Self::reserve) allocates slots before any group).
+    /// An upper bound of the bytes held: each group's registers (counted
+    /// from the group's creation, though allocated at its first value, so a
+    /// reservation made for a new group covers its first value; a window's
+    /// snapshot groups, which never take a value, are counted too) and the
+    /// group slots themselves (a [`reserve`](Self::reserve) allocates slots
+    /// before any group).
     pub(crate) fn size(&self) -> usize {
+        self.regs
+            .len()
+            .saturating_mul(self.m)
+            .saturating_add(self.frozen.capacity().saturating_mul(16))
+            .saturating_add(
+                self.regs
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<Vec<u8>>()),
+            )
+    }
+
+    /// The bytes held now: the registers of the groups that took a value,
+    /// the group slots and the snapshots (unlike [`size`](Self::size),
+    /// which counts every group's registers in advance). A window fold
+    /// charges its live state by it: its snapshot groups take no value.
+    pub(crate) fn held(&self) -> usize {
         self.regs
             .iter()
             .map(Vec::capacity)
             .sum::<usize>()
+            .saturating_add(self.frozen.capacity().saturating_mul(16))
             .saturating_add(
                 self.regs
                     .capacity()
@@ -142,7 +211,11 @@ impl HllAcc {
         // The leading zeros plus one (`w` is nonzero, so at most 61).
         #[expect(clippy::cast_possible_truncation, reason = "at most 61")]
         let pw = (w.leading_zeros() + 1).min(u32::from(u8::MAX)) as u8;
-        let r = &mut self.regs[g][idx];
+        let regs = &mut self.regs[g];
+        if regs.is_empty() {
+            regs.resize(self.m, 0);
+        }
+        let r = &mut regs[idx];
         *r = (*r).max(pw);
     }
 
@@ -153,7 +226,11 @@ impl HllAcc {
                 "a HyperLogLog register array of another length than the registers".to_owned(),
             ));
         }
-        for (r, &o) in self.regs[g].iter_mut().zip(other.iter()) {
+        let regs = &mut self.regs[g];
+        if regs.is_empty() {
+            regs.resize(self.m, 0);
+        }
+        for (r, &o) in regs.iter_mut().zip(other.iter()) {
             *r = (*r).max(o);
         }
         Ok(())
@@ -161,10 +238,15 @@ impl HllAcc {
 
     /// Spark's `query`: the estimated cardinality of group `g`.
     pub(crate) fn estimate(&self, g: usize) -> i64 {
+        if let Some(Some(answer)) = self.frozen.get(g) {
+            return *answer;
+        }
         let (p, m) = (self.p, self.m as f64);
         let mut z_inverse = 0.0_f64;
         let mut zeros = 0.0_f64;
-        for &r in &self.regs[g] {
+        let regs = &self.regs[g];
+        let unset = self.m.saturating_sub(regs.len());
+        for &r in regs.iter().chain(std::iter::repeat_n(&0, unset)) {
             z_inverse += 1.0 / (1_u64 << r.min(63)) as f64;
             if r == 0 {
                 zeros += 1.0;
@@ -196,9 +278,25 @@ impl HllAcc {
     pub(crate) fn state(&self, ids: &[u32]) -> Vec<ArrayRef> {
         let mut out = Vec::with_capacity(ids.len());
         for &i in ids {
-            out.push(self.regs[i as usize].clone());
+            let regs = &self.regs[i as usize];
+            out.push(if regs.is_empty() {
+                vec![0; self.m]
+            } else {
+                regs.clone()
+            });
         }
         vec![Arc::new(BinaryArray::from_iter_values(out.iter().map(Vec::as_slice))) as ArrayRef]
+    }
+
+    /// Freezes group `from`'s estimate as group `to`'s answer (a window
+    /// snapshot; the registers are a max-merge, so the order rows fold in
+    /// never changes them).
+    pub(crate) fn freeze(&mut self, from: usize, to: usize) {
+        let answer = self.estimate(from);
+        if self.frozen.len() <= to {
+            self.frozen.resize(to + 1, None);
+        }
+        self.frozen[to] = Some(answer);
     }
 
     /// Merges the partial-state register arrays into `groups`.

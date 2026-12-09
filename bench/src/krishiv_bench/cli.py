@@ -177,9 +177,11 @@ def main(argv=None) -> None:
     r.add_argument("--runner", help=RUNNER_HELP)
     r.add_argument(
         "--timed-run",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help="time each run with the engine's Arrow `timed_run` (for krishiv: the runner's seconds), then one untimed "
-        "run for the answer checks; the mode comparison's setting",
+        "run for the answer checks (the default); --no-timed-run puts the harness's clock around the row fetch, as "
+        "results before this default did (not comparable with engine-timed results on short queries)",
     )
     r.add_argument(
         "--krishiv-conf",
@@ -463,8 +465,20 @@ def main(argv=None) -> None:
     tr = sub.add_parser("trend", help="per-query Krishiv/DuckDB ratios over time, from the abba results on disk")
     tr.add_argument("--out", help="Markdown file (default $KRISHIV_DATA/results/trend.md)")
     tr.add_argument("--last", type=int, default=10, help="runs per suite shown")
+    pg = sub.add_parser("pgo-train", help="PGO training: every query of a suite once on an instrumented runner")
+    pg.add_argument("pgo_runner", help="runner built with -Cprofile-generate (cargo xtask pgo train)")
+    pg.add_argument("pgo_suite", choices=["tpch", "tpcds", "clickbench"])
+    pg.add_argument("--sf", type=int, default=1, help="TPC scale factor (ClickBench reads $KRISHIV_DATA/clickbench)")
     a = ap.parse_args(argv)
     _set_runner(getattr(a, "runner", None))
+    if a.cmd == "pgo-train":
+        from .pgo_train import train
+
+        res = train(a.pgo_runner, a.pgo_suite, a.sf)
+        print(res.line())
+        for f in res.failed:
+            print("  FAILED", f)
+        return
     if a.cmd == "bisect":
         from .bisect import BisectError, run_bisect
 

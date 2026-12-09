@@ -118,12 +118,28 @@ fn spark_paths_and_constants() {
     assert_eq!(spark_file_name(&file), "a%20b.parquet");
     // Spark 4.2 keeps non-ASCII text and quotes spaces and `%`.
     let odd = FileRef {
-        path: object_store::path::Path::from("tmp/données x/é%41/f.parquet"),
+        // As a listing or a named path builds it: the names as they are, `%41` included.
+        path: object_store::path::Path::parse("tmp/données x/é%41/f.parquet").unwrap(),
         ..file.clone()
     };
     assert_eq!(
         spark_file_path(&odd, &none),
         "file:/tmp/données%20x/é%2541/f.parquet"
+    );
+    assert_eq!(spark_file_name(&odd), "f.parquet");
+    let odd_name = FileRef {
+        path: object_store::path::Path::parse("tmp/é%41.parquet").unwrap(),
+        ..file.clone()
+    };
+    assert_eq!(spark_file_name(&odd_name), "é%2541.parquet");
+    // An object store's key is never decoded either.
+    let odd_s3 = FileRef {
+        store: krishiv_io::StoreId::new("s3://bucket"),
+        ..odd.clone()
+    };
+    assert_eq!(
+        spark_file_path(&odd_s3, &none),
+        "s3://bucket/tmp/données%20x/é%2541/f.parquet"
     );
     let s3 = FileRef {
         store: krishiv_io::StoreId::new("s3://bucket"),
@@ -167,7 +183,7 @@ fn spark_paths_and_constants() {
     // The name is the last segment of the quoted path (Spark 4.2.0 run:
     // `with%20space%25.parquet`, `we+ird%23.parquet`).
     let named = |name: &str| FileRef {
-        path: object_store::path::Path::from_iter(["dir", name]),
+        path: object_store::path::Path::parse(format!("dir/{name}")).unwrap(),
         ..s3.clone()
     };
     assert_eq!(

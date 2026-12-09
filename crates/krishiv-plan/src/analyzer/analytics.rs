@@ -31,7 +31,8 @@ use std::sync::Arc;
 
 use krishiv_common::error::{
     GroupingColumnMismatch, GroupingIdColumnMismatch, GroupingSizeLimitExceeded,
-    UnresolvedAllInGroupBy, UnsupportedGroupingExpression, WrongNumArgsWithoutSuggestion,
+    UnresolvedAllInGroupBy, UnsupportedFeatureLateralColumnAliasInGroupBy,
+    UnsupportedGroupingExpression, WrongNumArgsWithoutSuggestion,
 };
 use krishiv_types::DataType;
 
@@ -291,6 +292,7 @@ impl Resolver<'_> {
             ));
         }
         let call = FunctionCall {
+            sql_operator: None,
             name: which.name().to_owned(),
             qualifier: Vec::new(),
             arg_names: Vec::new(),
@@ -416,6 +418,7 @@ impl Resolver<'_> {
             ));
         }
         let bound = self.group_keys(&c, &flat, &items, env)?;
+        self.refuse_session_range(bound.iter().map(|b| &*b.expr), p.origin)?;
         let mut memo = HashMap::new();
         // The distinct expressions, and the sets as positions among them.
         let mut distinct: Vec<usize> = Vec::new();
@@ -747,6 +750,7 @@ impl Resolver<'_> {
                 };
                 let call = Arc::new(
                     Expr::new(ExprNode::Function(FunctionCall {
+                        sql_operator: None,
                         name,
                         qualifier,
                         arg_names: Vec::new(),
@@ -960,7 +964,15 @@ impl Resolver<'_> {
                 _ => Arc::clone(&b.expr),
             };
             if contains_aggregate(&expr) {
-                bare = bare || contains_bare(&expr);
+                // A lateral alias reference is not a bare column (Spark).
+                bare = bare || (b.lateral.is_empty() && contains_bare(&expr));
+            } else if !b.lateral.is_empty() {
+                // Grouped by, an item reading a lateral alias is unsupported
+                // (one with an aggregate is computed above the aggregation).
+                return Err(AnalysisError::new(
+                    UnsupportedFeatureLateralColumnAliasInGroupBy {},
+                    Origin::UNKNOWN,
+                ));
             } else {
                 group.push(Bound { expr, ..b.clone() });
             }

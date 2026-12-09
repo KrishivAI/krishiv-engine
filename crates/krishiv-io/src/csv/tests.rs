@@ -65,7 +65,7 @@ pub(super) fn options(map: &Value) -> FormatOptions {
 }
 
 /// Options `map` under the session settings `conf` (a golden case's `conf`).
-fn options_under(map: &Value, conf: &Value) -> FormatOptions {
+pub(super) fn options_under(map: &Value, conf: &Value) -> FormatOptions {
     let mut config = Config::new();
     if let Some(c) = conf.as_object() {
         for (k, v) in c {
@@ -132,7 +132,7 @@ fn ddl_type(t: &str) -> DataType {
     }
 }
 
-fn ddl(s: &str) -> SchemaRef {
+pub(super) fn ddl(s: &str) -> SchemaRef {
     let mut fields = Vec::new();
     let mut depth = 0;
     let mut start = 0;
@@ -292,7 +292,7 @@ pub(super) fn read(
     read_split(bytes, o, req, ByteRange::whole(bytes.len() as u64))
 }
 
-fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
+pub(super) fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
     let mut rows = Vec::new();
     for b in batches {
         for i in 0..b.num_rows() {
@@ -322,7 +322,7 @@ fn camel(class: &str) -> String {
         .collect()
 }
 
-fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
+pub(super) fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
     in_memory_file_on(IoScheduler::new(IoConfig::default()), bytes, name)
 }
 
@@ -1006,8 +1006,8 @@ fn written_files_read_back_and_unknown_codecs_are_refused() {
     let rows = rows_of(&got);
     assert_eq!(rows.len(), 18);
     assert_eq!(rows[3][1].as_deref(), Some("line\nbreak"));
-    // A multi-line reader turns every line end inside quotes into `\n`.
-    assert_eq!(rows[10][1].as_deref(), Some("a\nb"));
+    // The file's records end with `\n`, so a `\r` inside quotes stays, as Spark reads it.
+    assert_eq!(rows[10][1].as_deref(), Some("a\rb"));
     assert_eq!(rows[1][1].as_deref(), Some("a,b"));
     // Spark has no zstd text codec; the others are covered in `text::format_codec_tests`.
     let e = encode(
@@ -1061,15 +1061,6 @@ fn bad_option_values_are_typed_errors() {
             .or_else(|| infer(b"1\n", &o).err());
         assert_eq!(e.expect("error").error_class(), class, "{opts}");
     }
-    let user = BTreeMap::from([(
-        "mode".to_owned(),
-        OptionValue::from_user("mode", "WHATEVER".to_owned()),
-    )]);
-    let e = CsvFormat
-        .options()
-        .parse(&user, &Config::new())
-        .expect_err("mode");
-    assert_eq!(e.error_class(), Invalid);
 }
 
 #[test]
@@ -1636,6 +1627,34 @@ fn multi_line_inference_reserves_the_decompressed_file() {
     assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
 }
 
+/// While a file read whole is decoded, its bytes and the text made of them are
+/// both held, and both are reserved.
+#[test]
+fn multi_line_inference_reserves_the_bytes_and_the_text_together() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    // Under one read, so the reader holds exactly the file.
+    let file = format!("a,b\n{}", "1,2\n".repeat(1 << 17));
+    let o = options(&serde_json::json!(
+        {"header": "true", "inferSchema": "true", "multiLine": "true"}
+    ));
+    let (sched, f) = in_memory_file(file.as_bytes(), "f.csv");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let io = sched.context().with_memory(Arc::clone(&query));
+    rt.block_on(CsvFormat.infer_schema(&io, std::slice::from_ref(&f), &o))
+        .expect("infer");
+    assert!(
+        query.peak_reserved() >= 2 * file.len(),
+        "{}",
+        query.peak_reserved()
+    );
+    assert_eq!(query.reserved(), 0, "everything is released");
+}
+
 /// A read with no columns (`count()`) does not tokenize, as Spark's
 /// `UnivocityParser.parse` returns an empty row for every line when column
 /// pruning is on: values the tokenizer refuses and malformed records are
@@ -1754,4 +1773,38 @@ fn legacy_write_patterns_and_second_offsets() {
     assert!(seconds.ends_with("-07:52:58"), "{seconds}");
     let minutes = written(serde_json::json!({"krishiv.io.text.secondOffsets": "false"}));
     assert!(minutes.ends_with("-07:52"), "{minutes}");
+}
+
+/// The driver's Java-charset decision travels with a plan: with
+/// `krishiv.io.text.javaCharsets` unset on the driver, `spark.sql.legacy.javaCharsets`
+/// decides there, and a worker that sets the Krishiv key to false still reads
+/// `latin1` as the driver does.
+#[test]
+fn a_carried_java_charset_decision_holds_on_a_worker() {
+    let conf = |pairs: &[(&str, &str)]| Config::from_pairs(pairs.iter().copied()).expect("conf").0;
+    let user: BTreeMap<String, OptionValue> = [(
+        "encoding".to_owned(),
+        OptionValue::from_user("encoding", "latin1".to_owned()),
+    )]
+    .into();
+    let schema = CsvFormat.options();
+    let charset = |driver: &Config, worker: &Config| {
+        let (o, _) = schema
+            .parse(&schema.with_conf_fallbacks(&user, driver), worker)
+            .expect("parse");
+        crate::text::file_charset(&o, "csv").is_ok()
+    };
+    let legacy = conf(&[("spark.sql.legacy.javaCharsets", "true")]);
+    let off = conf(&[("krishiv.io.text.javaCharsets", "false")]);
+    let on = conf(&[("krishiv.io.text.javaCharsets", "true")]);
+    assert!(charset(&legacy, &off), "legacy on the driver");
+    assert!(!charset(&Config::new(), &on), "off on the driver");
+    assert!(!charset(
+        &conf(&[
+            ("krishiv.io.text.javaCharsets", "false"),
+            ("spark.sql.legacy.javaCharsets", "true")
+        ]),
+        &on
+    ));
+    assert!(charset(&on, &off), "the Krishiv key set on the driver");
 }

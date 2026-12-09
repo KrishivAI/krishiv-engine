@@ -39,10 +39,14 @@ use tonic::service::Routes;
 use tonic::transport::Channel;
 use tonic::{Code, Request, Status};
 
+#[path = "service/ingest.rs"]
+mod ingest;
 #[path = "service/metadata.rs"]
 mod metadata;
 #[path = "service/prepared.rs"]
 mod prepared;
+#[path = "service/read_only.rs"]
+mod read_only;
 #[path = "service/served_environment.rs"]
 mod served_environment;
 #[path = "service/session_options.rs"]
@@ -1111,17 +1115,6 @@ async fn unsupported_rpcs_unimplemented_before_decoding() {
         .await
         .expect_err("Substrait is not served");
     assert_eq!(e.code(), Code::Unimplemented, "{e:?}");
-    let ingest = arrow_flight::sql::CommandStatementIngest::default();
-    let e = h
-        .client
-        .do_put(authed(
-            futures::stream::iter([updates::put_of(&ingest)]),
-            OPS,
-            None,
-        ))
-        .await
-        .expect_err("ingest is not served");
-    assert_eq!(e.code(), Code::Unimplemented, "{e:?}");
     let e = h
         .client
         .do_get(authed(Ticket::new(vec![0xff, 0xff, 0xff]), OPS, None))
@@ -1140,7 +1133,7 @@ async fn unsupported_rpcs_unimplemented_before_decoding() {
         })
         .map(|c| c.value)
         .sum();
-    assert!(unsupported >= 6.0, "{unsupported}");
+    assert!(unsupported >= 5.0, "{unsupported}");
 }
 
 /// The deprecated `CancelQuery` (§4.5): `CancelFlightInfo`'s rules, `CANCEL_RESULT_CANCELLED`.

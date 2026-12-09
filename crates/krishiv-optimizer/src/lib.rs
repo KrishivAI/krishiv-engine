@@ -92,6 +92,7 @@ mod repartition;
 mod restrict;
 mod rollup_chain;
 mod semi_order;
+mod semi_through_join;
 mod share_cte;
 mod share_literal;
 mod share_scan;
@@ -105,9 +106,10 @@ use krishiv_common::config::{
     ANSI_ENABLED, AUTO_BROADCAST_JOIN_THRESHOLD, Config, ConfigValue, DERIVED_KEYS_ABOVE,
     DETERMINISTIC_ORDER, EAGER_AGGREGATION, GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION,
     JOIN_COST, JOIN_DP_LIMIT, JOIN_ENUMERATOR, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
-    PAYLOAD_ABOVE_AGGREGATE, PRE_AGGREGATE_EXPAND, PRESERVED_SIDE_SEMI_JOIN, ROLLUP_FROM_PARENT,
-    SEMI_ANTI_JOIN_ORDER, SESSION_TIME_ZONE, SHARE_CTE_INSTANCES, SHARE_FILTERED_SCANS,
-    SHARE_LITERAL_INSTANCES, SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    PAYLOAD_ABOVE_AGGREGATE, PRE_AGGREGATE_EXPAND, PRESERVED_SIDE_SEMI_JOIN,
+    ROLLUP_FINALIZE_PER_SET, ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN,
+    SESSION_TIME_ZONE, SHARE_CTE_INSTANCES, SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES,
+    SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
 };
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_plan::{
@@ -273,6 +275,11 @@ pub struct Options {
     /// session configuration, when given, can switch it off
     /// (`krishiv.optimizer.preservedSideSemiJoin`).
     pub preserved_side_semi_join: bool,
+    /// Semi and anti joins through inner joins (`semi_through_join`, TPC-DS q70, TPC-H q18): a
+    /// semi or anti join moves to the input below it that it reads, when statistics say that
+    /// input holds at most half its rows. Needs statistics; a session configuration, when given,
+    /// can switch it off (`krishiv.optimizer.semiJoinThroughJoin`).
+    pub semi_join_through_join: bool,
 }
 
 impl Default for Options {
@@ -292,6 +299,7 @@ impl Default for Options {
             derived_keys_above: true,
             inferred_join_filters: true,
             preserved_side_semi_join: true,
+            semi_join_through_join: true,
         }
     }
 }
@@ -426,6 +434,14 @@ struct Trace {
 }
 
 impl Trace {
+    /// A trace that records nothing, for a step that may be discarded.
+    fn off() -> Self {
+        Self {
+            on: false,
+            steps: Vec::new(),
+        }
+    }
+
     fn step(
         &mut self,
         batch: &'static str,
@@ -1001,9 +1017,25 @@ fn run(
                     .unwrap_or(true)
             });
         let root = if rollups {
-            t.once("RollupFromParent", &root, |r| {
-                rollup_chain::chain(Arc::clone(r), stats.unwrap_or(&NoStatistics))
-            })?
+            // F-C2b: finalise each set's rows instead of merging them above.
+            let finalize = udfs.is_some_and(|(_, config)| {
+                config
+                    .get(&ROLLUP_FINALIZE_PER_SET)
+                    .and_then(ConfigValue::as_bool)
+                    .unwrap_or(true)
+            });
+            let chained = t.once("RollupFromParent", &root, |r| {
+                rollup_chain::chain(Arc::clone(r), stats.unwrap_or(&NoStatistics), finalize)
+            })?;
+            // Finalised (F-C2b), the aggregate's outputs are a projection's
+            // items, where a second optimization would extract their common
+            // subexpressions (TPC-DS q70's grouping-id arithmetic): extract
+            // them now.
+            if finalize && options.cse && !Arc::ptr_eq(&chained, &root) {
+                cse_and_prune(chained, stats, &mut t)?
+            } else {
+                chained
+            }
         } else {
             root
         };
@@ -1080,6 +1112,12 @@ fn join_settings(config: Option<&Config>, trace: bool) -> join_order::Settings {
             .and_then(ConfigValue::as_bool)
         {
             s.preserved_side = on;
+        }
+        if let Some(on) = config
+            .get(&SEMI_JOIN_THROUGH_JOIN)
+            .and_then(ConfigValue::as_bool)
+        {
+            s.semi_through_join = on;
         }
     }
     s
@@ -1205,6 +1243,19 @@ fn order_and_restrict(
     let mut memo = estimate::Memo::default();
     for round in 1..=MAX_ITERATIONS {
         let input = Arc::clone(&root);
+        // A semi or anti join over an inner-join tree moves to the input it reads before the tree
+        // is ordered (the input is then one leaf of it), also the restrictions the last round
+        // added.
+        let moved_semi = if options.semi_join_through_join && joins.semi_through_join {
+            let moved = semi_through_join::rewrite(Arc::clone(&root), stats, propagate)?;
+            t.step("JoinOrder", round, "SemiJoinThroughJoin", &root, &moved);
+            let changed = !Arc::ptr_eq(&moved, &root);
+            root = moved;
+            changed
+        } else {
+            false
+        };
+        let unordered = Arc::clone(&root);
         let (ordered, trees) = join_order::reorder(&root, stats, propagate, joins, &mut memo);
         notes = trees;
         t.step("JoinOrder", round, "JoinOrder", &root, &ordered);
@@ -1264,9 +1315,10 @@ fn order_and_restrict(
             &rewritten,
             &inferred,
         );
-        let mut done = Arc::ptr_eq(&inferred, &ordered) && !sorted_stack;
+        let mut done = Arc::ptr_eq(&inferred, &ordered) && !sorted_stack && !moved_semi;
         // Pushed down and merged before ordering reads them again, so the
         // next round sees the inputs a second `optimize` would see.
+        let mut handed_back = false;
         root = if Arc::ptr_eq(&inferred, &rewritten) {
             inferred
         } else {
@@ -1275,11 +1327,42 @@ fn order_and_restrict(
             // already there, spelled another way): nothing to do again.
             if same_plan(&tidied, &input) {
                 done = true;
-                input
+                handed_back = true;
+                Arc::clone(&input)
             } else {
                 tidied
             }
         };
+        // Ordering can leave a filter above a leaf that the tidy after this loop pushes into it,
+        // where it is estimated by what it then reads (`c1 = c2` over a computed `c2` becomes
+        // `a = a + 1`) and a second optimization would order the join the other way. So the last
+        // round looks ahead: when ordering the tidied plan would move a join, it goes on from
+        // there; otherwise the plan stays as it is.
+        if done && !handed_back && !Arc::ptr_eq(&root, &unordered) {
+            let tidied = batch(Arc::clone(&root), "Tidy", &mut Trace::off())?;
+            if !same_plan(&tidied, &root) && !same_plan(&tidied, &input) {
+                let (again, _) = join_order::reorder(&tidied, stats, propagate, joins, &mut memo);
+                if !same_plan(&again, &tidied) {
+                    t.step("JoinOrder", round, "Tidy", &root, &tidied);
+                    done = false;
+                    root = tidied;
+                }
+            }
+        }
+        // Ordering can form the tree a semi or anti join moves through (`(A x B) join C` ordered
+        // into `A x (B join C)` gives the join an input holding every column it reads): the round
+        // is then not the last, or a second optimization would make the move. Not when tidying
+        // handed back the round's input: the probe would find the round's own move again and
+        // repeat the round to the iteration limit.
+        if done
+            && options.semi_join_through_join
+            && joins.semi_through_join
+            && !Arc::ptr_eq(&root, &unordered)
+            && !handed_back
+        {
+            let moved = semi_through_join::rewrite(Arc::clone(&root), stats, propagate)?;
+            done = Arc::ptr_eq(&moved, &root);
+        }
         if done {
             break;
         }

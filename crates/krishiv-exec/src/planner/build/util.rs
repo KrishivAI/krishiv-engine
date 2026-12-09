@@ -170,6 +170,16 @@ pub(crate) fn column_of(e: &Expr) -> Option<AttrId> {
     }
 }
 
+/// Whether the plan declares `e`'s output attribute nullable: an alias's or a
+/// column's own flag (a computed expression declares none of its own).
+pub(crate) fn declared_nullable(e: &Expr) -> bool {
+    match &e.node {
+        ExprNode::Resolved(ResolvedExpr::Column(c)) => c.nullable,
+        ExprNode::Resolved(ResolvedExpr::Alias { output, .. }) => output.nullable,
+        _ => false,
+    }
+}
+
 /// Exactly `output`'s columns of `planned`, in order, under their names.
 pub(crate) fn select(planned: Planned, output: &[BoundColumn], name: &str) -> Result<Planned> {
     let ids: Vec<AttrId> = output.iter().map(|c| c.id).collect();
@@ -353,14 +363,15 @@ pub(super) fn loop_limits(
 /// The input columns `exprs` read, or `None` when one of them may read its input any other
 /// way than by a resolved column (a subquery, whose correlated columns hide in its own plan; an
 /// unresolved name or star; a window; an aggregate's state input), so nothing can be dropped.
-pub(super) fn columns_read<'e>(
+pub(in crate::planner) fn columns_read<'e>(
     exprs: impl IntoIterator<Item = &'e Expr>,
 ) -> Option<HashSet<AttrId>> {
     let mut out = HashSet::new();
     let mut stack: Vec<&Expr> = exprs.into_iter().collect();
     while let Some(e) = stack.pop() {
         match &e.node {
-            ExprNode::Resolved(ResolvedExpr::Column(c)) => {
+            // A lambda variable is a column of the batch a body is compiled against.
+            ExprNode::Resolved(ResolvedExpr::Column(c) | ResolvedExpr::LambdaVar(c)) => {
                 out.insert(c.id);
             }
             ExprNode::Resolved(ResolvedExpr::StateInput { .. })

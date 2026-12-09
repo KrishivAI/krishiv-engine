@@ -127,7 +127,7 @@ pub(crate) fn keep(pattern: Option<&ShowPattern>, name: &str) -> bool {
 }
 
 /// `Fri Oct 30 03:13:32 UTC 2026`, as Spark prints a creation time.
-fn created_time(ms: i64) -> String {
+pub(crate) fn created_time(ms: i64) -> String {
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -211,19 +211,6 @@ fn shown_type(
         .get(&name.to_lowercase())
         .cloned()
         .unwrap_or_else(|| t.catalog_string())
-}
-
-/// A name as Spark's `quoteIfNeeded` writes it: bare when it is word characters
-/// and not all digits, else in backquotes.
-pub(crate) fn quote_if_needed(name: &str) -> String {
-    let plain = !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !name.chars().all(|c| c.is_ascii_digit());
-    if plain {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
-    }
 }
 
 fn sql_literal(v: &str) -> String {
@@ -359,25 +346,51 @@ impl Session {
     }
 
     /// The `Created By` text: Spark renders `CatalogTable.createVersion`, here the release the
-    /// reading session's profile follows (4.2 and 4.3; the other profiles are refused before this
-    /// is read), not the release that created the table.
+    /// reading session's profile follows (the earliest release of each line Krishiv's fixtures
+    /// come from: Spark 3.5.7, 4.0.0, 4.1.0, 4.2.0 and 4.3.0 runs), not the release that created
+    /// the table.
     fn created_by(&self) -> &'static str {
-        if self.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_3 {
-            "Spark 4.3.0"
-        } else {
-            "Spark 4.2.0"
+        use krishiv_plan::analyzer::SparkProfile;
+        match self.state.profile {
+            SparkProfile::V3_5 => "Spark 3.5.7",
+            SparkProfile::V4_0 => "Spark 4.0.0",
+            SparkProfile::V4_1 => "Spark 4.1.0",
+            SparkProfile::V4_2 => "Spark 4.2.0",
+            _ => "Spark 4.3.0",
         }
     }
 
-    /// The text of `DESCRIBE EXTENDED` and `SHOW CREATE TABLE` is Spark 4.2's and 4.3's
-    /// (`Created By` names the profile's release, `COLLATE UTF8_BINARY`); older profiles are
-    /// refused rather than shown 4.2 output.
-    fn require_current_profile(&self, what: &str) -> Result<(), KrishivError> {
-        if self.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_2 {
-            Ok(())
+    /// The `Created By` of a temporary view in `SHOW TABLE EXTENDED`: Spark 3.5 builds that entry with an
+    /// empty `createVersion` (`Spark `), later releases with their own version.
+    fn temp_view_created_by(&self) -> &'static str {
+        if self.state.profile == krishiv_plan::analyzer::SparkProfile::V3_5 {
+            "Spark "
         } else {
-            Err(unsupported(&format!("{what} under this Spark profile")))
+            self.created_by()
         }
+    }
+
+    /// Whether a view's schema-binding mode is shown (`View Schema Mode`, `WITH SCHEMA`): Spark 3.5 has no such
+    /// mode, later releases show it while `spark.sql.legacy.viewSchemaBindingMode` is on.
+    fn view_binding_shown(&self) -> bool {
+        self.state.profile > krishiv_plan::analyzer::SparkProfile::V3_5
+            && crate::view_schema::binding_enabled(&self.state.conf.snapshot())
+    }
+
+    /// `View Query Output Columns`: Spark 3.5 joins the bare names, 4.0 on quotes each one.
+    fn output_columns<'a>(&self, names: impl Iterator<Item = &'a str>) -> String {
+        let quote = self.state.profile > krishiv_plan::analyzer::SparkProfile::V3_5;
+        let names = names
+            .map(|n| {
+                if quote {
+                    format!("`{}`", n.replace('`', "``"))
+                } else {
+                    n.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("[{names}]")
     }
 
     /// `SCHEMA_NOT_FOUND` unless the session catalog has `namespace`; with `named` (the statement
@@ -573,7 +586,7 @@ impl Session {
                 }
                 let columns = match namespace {
                     None => {
-                        let name = self.table_name(table, &env)?;
+                        let name = self.table_or_session_view(table, &env)?;
                         self.columns_of_relation(&name, Privilege::Browse, true)
                             .await?
                     }
@@ -685,7 +698,6 @@ impl Session {
             ShowKind::CreateTable { name, serde, .. } => {
                 let env = self.query_env();
                 let name = self.table_name(name, &env)?;
-                self.require_current_profile("SHOW CREATE TABLE")?;
                 if self.temp_entry_of(&name, &env) {
                     return Err(ExpectPermanentViewNotTemp {
                         operation: "SHOW CREATE TABLE".to_owned(),
@@ -730,7 +742,9 @@ impl Session {
                     &[],
                     vec![vec![s(create_statement(
                         &table,
-                        crate::view_schema::binding_enabled(&self.state.conf.snapshot()),
+                        self.view_binding_shown(),
+                        self.state.profile >= krishiv_plan::analyzer::SparkProfile::V4_2,
+                        self.state.profile.name_rule(),
                     )?)]],
                 )
                 .await
@@ -744,19 +758,13 @@ impl Session {
                     return Err(unsupported("SHOW PARTITIONS on a temporary view"));
                 }
                 let table = self.stored_relation(&name).await?;
-                if table
-                    .view
-                    .as_ref()
-                    .is_some_and(crate::store::ViewDef::is_metric)
-                {
+                // A plain view is refused the same way as a metric view (Spark 4.3.0 goldens).
+                if table.view.is_some() {
                     return Err(krishiv_common::error::ExpectTableNotViewNoAlternative {
                         operation: "SHOW PARTITIONS".to_owned(),
                         view_name: name.quoted(),
                     }
                     .into());
-                }
-                if table.view.is_some() {
-                    return Err(unsupported("SHOW PARTITIONS on a view"));
                 }
                 self.show_partitions(&table, partition.as_ref(), original)
                     .await
@@ -797,7 +805,6 @@ impl Session {
         original: &str,
         names_only: bool,
     ) -> Result<DataFrame, KrishivError> {
-        self.require_current_profile("SHOW TABLE EXTENDED")?;
         let ns = self.show_namespace(namespace).await?;
         if is_global_namespace(&ns) {
             return Err(unsupported("SHOW TABLE EXTENDED IN global_temp"));
@@ -924,14 +931,17 @@ impl Session {
                 ("Table".to_owned(), name.clone()),
                 ("Created Time".to_owned(), created_time(0)),
                 ("Last Access".to_owned(), "UNKNOWN".to_owned()),
-                ("Created By".to_owned(), self.created_by().to_owned()),
+                (
+                    "Created By".to_owned(),
+                    self.temp_view_created_by().to_owned(),
+                ),
                 ("Type".to_owned(), "VIEW".to_owned()),
             ];
             if let Some(text) = text {
                 // Spark prints no original text for a temporary view; its schema mode (when the feature is on)
                 // sits between the text and the catalog.
                 entries.push(("View Text".to_owned(), text.clone()));
-                if crate::view_schema::binding_enabled(&self.state.conf.snapshot()) {
+                if self.view_binding_shown() {
                     entries.push(("View Schema Mode".to_owned(), "BINDING".to_owned()));
                 }
                 entries.push((
@@ -944,16 +954,9 @@ impl Session {
                 ));
                 entries.push((
                     "View Query Output Columns".to_owned(),
-                    format!(
-                        "[{}]",
-                        columns
-                            .iter()
-                            .map(|c| format!("`{}`", c.name.replace('`', "``")))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
+                    self.output_columns(columns.iter().map(|c| c.name.as_str())),
                 ));
-            } else if crate::view_schema::binding_enabled(&self.state.conf.snapshot()) {
+            } else if self.view_binding_shown() {
                 entries.push(("View Schema Mode".to_owned(), "BINDING".to_owned()));
             }
             let fields: Vec<(&str, &DataType, bool)> = columns
@@ -1061,6 +1064,15 @@ impl Session {
                 return Err(crate::table_commands::nested_namespace(&parts));
             }
         }
+        // `t IN session` names the temporary view `t` too.
+        if let ([qualifier], [written, _]) = (from.as_slice(), parts.as_slice())
+            && qualifier.eq_ignore_ascii_case(written)
+            && let Some(view) = self.session_view_target(&parts, env)?
+        {
+            return self
+                .columns_of_relation(&view, Privilege::Browse, true)
+                .await;
+        }
         let name = TableName::resolve(&parts, &self.namespace_for(&parts, env)?, env)?;
         let columns = self
             .columns_of_relation(&name, Privilege::Browse, true)
@@ -1084,7 +1096,7 @@ impl Session {
     /// The (name, type, comment) of the columns of a table, view or temporary view. A permanent
     /// view is checked for `privilege`: `Browse` for its schema, `Select` when the statement also
     /// shows statistics or partitions (ADR 0046 §4).
-    async fn columns_of_relation(
+    pub(crate) async fn columns_of_relation(
         &self,
         name: &TableName,
         privilege: Privilege,
@@ -1123,6 +1135,9 @@ impl Session {
                 .iter()
                 .map(|c| (c.name.clone(), c.data_type.clone(), None))
                 .collect());
+        }
+        if name.session_view {
+            return Err(name.not_found(self.search_path()));
         }
         let table = self.stored_relation_on(name, table_only).await?;
         if table.view.is_some() {
@@ -1211,14 +1226,15 @@ impl Session {
                         )
                         .await;
                 }
-                let name = self.table_name(table, &env)?;
+                let name = self.table_or_session_view(table, &env)?;
                 let privilege = if mode.is_some() || partition.is_some() {
                     Privilege::Select
                 } else {
                     Privilege::Browse
                 };
                 let columns = self.columns_of_relation(&name, privilege, false).await?;
-                let temp = self.temp_entry_of(&name, &env)
+                let temp = name.session_view
+                    || self.temp_entry_of(&name, &env)
                     || (!name.bare
                         && name
                             .namespace
@@ -1238,7 +1254,12 @@ impl Session {
                     if temp {
                         return Err(unsupported("DESCRIBE ... AS JSON of a temporary view"));
                     }
-                    self.require_current_profile("DESCRIBE EXTENDED")?;
+                    // Spark 3.5's grammar has no `AS JSON`; its parse error text is not modelled yet.
+                    if self.state.profile == krishiv_plan::analyzer::SparkProfile::V3_5 {
+                        return Err(unsupported(
+                            "DESCRIBE ... AS JSON under the Spark 3.5 profile",
+                        ));
+                    }
                     let t = self.stored_relation(&name).await?;
                     let json = describe_json(&t, described.as_ref(), self.created_by())?;
                     return self
@@ -1293,7 +1314,6 @@ impl Session {
                 }
                 if let (Some(t), Some(p)) = (stored.as_ref(), described.as_ref()) {
                     if mode.is_some() {
-                        self.require_current_profile("DESCRIBE EXTENDED")?;
                         rows.extend(
                             partition_details(t, p)
                                 .into_iter()
@@ -1517,7 +1537,6 @@ impl Session {
         &self,
         name: &TableName,
     ) -> Result<Vec<(String, String)>, KrishivError> {
-        self.require_current_profile("DESCRIBE EXTENDED")?;
         let t = self.stored_relation(name).await?;
         Ok(self.table_information(&t))
     }
@@ -1549,8 +1568,8 @@ impl Session {
             }
             rows.push(("View Text".to_owned(), view.written.clone()));
             rows.push(("View Original Text".to_owned(), view.written.clone()));
-            let enabled = crate::view_schema::binding_enabled(&self.state.conf.snapshot());
-            let mode = crate::view_schema::effective_mode(view.schema_mode, enabled);
+            let mode =
+                crate::view_schema::effective_mode(view.schema_mode, self.view_binding_shown());
             if let Some(mode) = mode {
                 rows.push(("View Schema Mode".to_owned(), mode.as_str().to_owned()));
             }
@@ -1568,14 +1587,7 @@ impl Session {
             };
             rows.push((
                 "View Query Output Columns".to_owned(),
-                format!(
-                    "[{}]",
-                    names
-                        .iter()
-                        .map(|n| format!("`{}`", n.replace('`', "``")))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
+                self.output_columns(names.into_iter()),
             ));
         } else {
             rows.push((
@@ -1726,8 +1738,14 @@ fn partition_details(t: &CatalogTable, p: &CatalogPartition) -> Vec<(String, Str
 }
 
 /// `SHOW CREATE TABLE` text of a table or view, in Spark's layout; `binding_enabled` is
-/// `spark.sql.legacy.viewSchemaBindingMode` (a view's `WITH SCHEMA` line).
-fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, KrishivError> {
+/// `spark.sql.legacy.viewSchemaBindingMode` under a profile that has the mode (a view's `WITH SCHEMA` line);
+/// `collate` prints a string column's ` COLLATE UTF8_BINARY` (Spark 4.2 on; 3.5 to 4.1 print none).
+fn create_statement(
+    t: &CatalogTable,
+    binding_enabled: bool,
+    collate: bool,
+    rule: krishiv_common::names::NameRule,
+) -> Result<String, KrishivError> {
     let column = |c: &crate::store::StoreColumn| -> Result<String, KrishivError> {
         // A `CHAR(n)` / `VARCHAR(n)` column prints its declared type (`CHAR(5)`); nested ones are refused like the
         // other nested types.
@@ -1735,11 +1753,15 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
             Some(cv) if !cv.contains('<') => cv.to_uppercase(),
             _ => type_sql(&c.data_type)?,
         };
-        let mut out = format!("  {} {}", quote_if_needed(&c.name), shown);
+        let mut out = format!(
+            "  {} {}",
+            krishiv_common::names::quote_if_needed(&c.name, rule),
+            shown
+        );
         if !c.nullable {
             out.push_str(" NOT NULL");
         }
-        if c.data_type == DataType::String {
+        if collate && c.data_type == DataType::String && !shown.contains(" COLLATE ") {
             out.push_str(" COLLATE UTF8_BINARY");
         }
         if let Some(default) = &c.default {
@@ -1756,14 +1778,24 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
             .columns
             .iter()
             .map(|c| match &c.comment {
-                Some(m) => format!("  {} COMMENT {}", quote_if_needed(&c.name), sql_literal(m)),
-                None => format!("  {}", quote_if_needed(&c.name)),
+                Some(m) => format!(
+                    "  {} COMMENT {}",
+                    krishiv_common::names::quote_if_needed(&c.name, rule),
+                    sql_literal(m)
+                ),
+                None => format!(
+                    "  {}",
+                    krishiv_common::names::quote_if_needed(&c.name, rule)
+                ),
             })
             .collect::<Vec<_>>()
             .join(",\n");
         let mut out = format!("CREATE VIEW {}.{} (\n{cols})\n", t.namespace, t.name);
         if let Some(c) = &t.comment {
             out.push_str(&format!("COMMENT {}\n", sql_literal(c)));
+        }
+        if !view.collation.is_utf8_binary() {
+            out.push_str(&format!("DEFAULT COLLATION {}\n", view.collation.name()));
         }
         if !t.properties.is_empty() {
             let props = t
@@ -1792,6 +1824,9 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
         "CREATE TABLE {name} (\n{cols})\nUSING {}\n",
         t.provider_written
     );
+    if let Some(c) = t.collation.filter(|c| !c.is_utf8_binary()) {
+        out.push_str(&format!("DEFAULT COLLATION {}\n", c.name()));
+    }
     let partitioning = |out: &mut String| {
         if t.is_partitioned() {
             out.push_str(&format!(
@@ -1799,7 +1834,7 @@ fn create_statement(t: &CatalogTable, binding_enabled: bool) -> Result<String, K
                 t.layout
                     .partition_columns
                     .iter()
-                    .map(|c| quote_if_needed(c))
+                    .map(|c| krishiv_common::names::quote_if_needed(c, rule))
                     .collect::<Vec<_>>()
                     .join(", ")
             ));

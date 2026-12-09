@@ -119,6 +119,7 @@
 //! | `ResolvedExpr::Alias` | R | - | - |
 //! | `ResolvedExpr::Field` | R | - | - |
 //! | `ResolvedExpr::StateInput` | R | - | - |
+//! | `ResolvedExpr::FinalizeState` | R | - | - |
 //! | `ResolvedExpr::EvalMode` | R | - | - |
 //!
 //! `ReadSource::Local` (Spark's `LocalRelation`, see [`LocalRelation`]) is a
@@ -160,6 +161,35 @@ mod walk;
 /// join's ranking window by it.
 pub const NEAREST_BY_ID_COLUMN: &str = "__nearest_qid__";
 
+/// The first part of a two-part table name `[this, name]`: the session's temporary table `name`, read
+/// where a `WITH` definition of that name would capture a bare read (`session.name` in a query's own
+/// text). The analyzer binds it as the bare name and asks the catalog for temporary entries only. The
+/// session writes it during view expansion and refuses a read that already holds it.
+pub const TEMPORARY_TABLE_PART: &str = "\u{1}krishiv_temporary";
+
+/// The first part of a four-part table name `[this, catalog, format, path]`: a temporary view's text
+/// wrote `format.path`, and the session put the view's catalog before it. The analyzer binds the
+/// table `catalog.format.path`, and where the catalog has none reads `format.path` as written, as files
+/// (Spark's `ResolveSQLOnFile`). The session writes it and refuses a read that already holds it.
+pub const VIEW_CATALOG_PART: &str = "\u{1}krishiv_view_catalog";
+
+/// The parts of a table name without [`VIEW_CATALOG_PART`].
+pub(crate) fn table_parts(name: &[String]) -> &[String] {
+    match name {
+        [mark, rest @ ..] if mark == VIEW_CATALOG_PART => rest,
+        _ => name,
+    }
+}
+
+/// The parts of a table name as the query wrote them: [`table_parts`] without the catalog
+/// [`VIEW_CATALOG_PART`] added. Spark's errors name a table this way.
+pub(crate) fn written_parts(name: &[String]) -> &[String] {
+    match name {
+        [mark, _, written @ ..] if mark == VIEW_CATALOG_PART => written,
+        _ => name,
+    }
+}
+
 /// The option key under which a table reference's time-travel clause (`VERSION AS OF`, `@v1`, ...)
 /// rides on its read: no table reads an older version yet, so the session refuses it when the
 /// relation resolves.
@@ -183,7 +213,7 @@ pub use function::{
 pub use literal::{DayTimeField, Literal, YearMonthField};
 pub use local::LocalRelation;
 pub use origin::{Origin, PlanId, SourceId, Span};
-pub use partial::partial_state_columns;
+pub use partial::{contains_finalize_state, partial_state_columns};
 pub use pivot_build::grouped_pivot;
 pub use select_generators::{select_with_generators, with_column_generator};
 /// The call lowering gives a generator for `UNNEST(arrays)` in `FROM`; the analyzer expands it
@@ -198,12 +228,27 @@ pub const GENERATE_QUALIFIER_PREFIX: &str = "__krishiv_generate_";
 /// that alias among the select list's lateral column aliases, a name list or none it does not.
 pub const GENERATE_ALIAS_SUFFIX: &str = "_alias";
 
+/// Ends the qualifier of a generator written with a name list (`posexplode(..) AS (p, v)`): its
+/// columns are named by the query, so an input column of the same name is read first.
+pub const GENERATE_NAMES_SUFFIX: &str = "_names";
+
 /// The qualifier of the columns the select-list generator at `index` adds; `aliased` when it was
 /// written with one alias.
 #[must_use]
 pub fn generate_qualifier(index: usize, aliased: bool) -> String {
     let suffix = if aliased { GENERATE_ALIAS_SUFFIX } else { "" };
     format!("{GENERATE_QUALIFIER_PREFIX}{index}{suffix}")
+}
+
+/// As [`generate_qualifier`], for a generator written with a name list when `listed`.
+#[must_use]
+pub fn generate_qualifier_listed(index: usize, aliased: bool, listed: bool) -> String {
+    let base = generate_qualifier(index, aliased);
+    if listed {
+        format!("{base}{GENERATE_NAMES_SUFFIX}")
+    } else {
+        base
+    }
 }
 
 pub use plan::{

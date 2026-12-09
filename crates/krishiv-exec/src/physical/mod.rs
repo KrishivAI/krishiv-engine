@@ -64,14 +64,15 @@ pub use data::{PlanData, assert_plan_data};
 mod shared_tests;
 
 mod union_columns;
-pub(crate) use union_columns::same_columns;
+pub(crate) use union_columns::{same_columns, union_mismatch};
 
 #[cfg(test)]
 pub(crate) use instantiate::node_ids;
 pub(crate) use instantiate::{
     Detached, LoopRun, Unbuilt, Values, aggregate_node, aggregate_spec, compile_all,
     distinct_phases, expand_op, filter_op, final_of, generate_op, group_limit_op, hash_join,
-    nested_loop_join, project_op, replicate_op, scan_filter, sort_merge_join, sort_op, top_n_op,
+    merge_of, nested_loop_join, project_node_op, project_op, replicate_op, scan_filter,
+    sort_merge_join, sort_op, top_n_op,
 };
 pub use instantiate::{
     ExchangeInput, SpillScopes, TaskSpec, WorkerContext, exchange_schemas, instantiate,
@@ -914,6 +915,20 @@ pub struct AggregatePlan {
     pub distinct: Vec<bool>,
     /// Final results or partial states.
     pub output: AggregateOutput,
+    /// One output row per key over the whole input (a merged partial
+    /// aggregate, design F-C2b): set by the planner on the plan that emits
+    /// the merged rows. Only a [`HashAggregate`](crate::aggregate::HashAggregate)
+    /// breaker keeps the promise (its finalize merges the drivers' tables and
+    /// its disk phase the spilled runs by key); instantiation refuses any
+    /// other lowering of such a plan, a flushing or bypassing
+    /// [`PartialAggregate`](crate::aggregate::PartialAggregate) included.
+    pub unique_keys: bool,
+    /// The grouping key column (always `group_by[0]`, the only key) whose
+    /// equal values may arrive in runs: the planner marks a sorted-runs
+    /// candidate (design `P3-sortagg-morsel-runs.md` §1) and the scan below
+    /// proves the runs at run time. A hint: ignoring it gives the same
+    /// rows.
+    pub sorted_key: Option<usize>,
 }
 
 /// The conjuncts of a join's residual filter, over probe then build
@@ -1324,7 +1339,7 @@ plan_data!(
     }
 );
 plan_data!(struct SubqueryPlan { id, kind, data_type, plan });
-plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output });
+plan_data!(struct AggregatePlan { group_by, aggregates, distinct, output, unique_keys, sorted_key });
 plan_data!(struct Residual { layout, conjuncts });
 plan_data!(struct HashJoinPlan {
     probe, build, join_type, probe_keys, build_keys, null_safe, residual, single_match,
@@ -1686,6 +1701,26 @@ impl PhysicalPlan {
     /// Warnings planning produced (an ignored hint, as Spark logs it).
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// The plan with its rows gathered into one partition (`Exchange(Single)`): a write
+    /// over it runs its writer in one task with one driver, so it writes one file (Spark's
+    /// `coalesce(1)`). On one worker the exchange itself moves no rows.
+    #[must_use]
+    pub fn gathered(self) -> Self {
+        let root = Arc::unwrap_or_clone(self.root);
+        let id = next_exchange_id(&root, &self.shared);
+        Self {
+            root: Arc::new(PhysNode::Exchange(ExchangePlan {
+                id,
+                input: Box::new(root),
+                partitioning: Partitioning::Single,
+                filters: Vec::new(),
+                schema: Some(Arc::clone(&self.schema)),
+            })),
+            explain: ExplainNode::new("Exchange", "SinglePartition".to_owned(), vec![self.explain]),
+            ..self
+        }
     }
 
     /// The plan writing this plan's rows as the files `write` describes

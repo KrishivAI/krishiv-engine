@@ -67,14 +67,19 @@ pub(crate) fn query(root: &TreePool, id: u64, mut config: ExecConfig) -> Arc<Que
 }
 
 pub(crate) fn runner(threads: usize) -> QueryRunner {
-    let executor = TokioExecutor::new(&ExecutorConfig {
+    QueryRunner::new(runner_executor(threads))
+}
+
+/// The real-thread executor of [`runner`].
+pub(crate) fn runner_executor(threads: usize) -> Arc<TokioExecutor> {
+    TokioExecutor::new(&ExecutorConfig {
         compute_threads: threads,
         io_threads: 1,
         blocking_threads: threads,
         io_blocking_threads: 2,
         release_when_idle: true,
-    });
-    QueryRunner::new(executor.unwrap())
+    })
+    .unwrap()
 }
 
 /// Budgets below this do not hold the tests' joins: they spill.

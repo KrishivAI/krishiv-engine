@@ -63,19 +63,6 @@ pub use reads::{is_bare_default, shared_from_query, statement_reads};
 pub use redact::redact_sql;
 pub use summary::{mask_literals, query_summary, sanitize_query_text};
 
-/// Spark's check that a temporary function's name takes no database
-/// (`INVALID_TEMP_OBJ_QUALIFIER`), for a name an `IDENTIFIER(...)` clause
-/// supplied after parsing.
-///
-/// # Errors
-/// `INVALID_TEMP_OBJ_QUALIFIER` at `span`.
-pub fn check_temporary_function_name(
-    name: &ast::ObjectName,
-    span: ast::Span,
-) -> Result<(), ParseError> {
-    parser::check_temporary_function_name(name, span)
-}
-
 /// The deepest tree the parser builds, counted in nested expressions,
 /// queries and relations; deeper statements fail with
 /// `FAILED_TO_PARSE_TOO_COMPLEX` at the span of the whole statement (Spark's
@@ -148,6 +135,16 @@ pub struct ParserOptions {
     /// microsecond type, 7..=9 the nanosecond types, refused as Spark's default refuses them),
     /// and a `TIME` literal keeps up to 9 fractional digits. Off, the Spark 4.2 grammar.
     pub spark_4_3: bool,
+    /// Spark 3.5's grammar (not a Spark config: the session sets it when its profile is before
+    /// Spark 4.0; off by default, so a direct caller gets the 4.x grammar): `WITHIN GROUP`
+    /// follows only the bare, unquoted `percentile_cont` / `percentile_disc` of one positional
+    /// argument and takes one sort item (`SqlBaseParser.g4` rule `percentile` at v3.5.x), so a
+    /// qualified or quoted name, `DISTINCT`, a named argument, a null treatment or a second
+    /// ordering there is `PARSE_SYNTAX_ERROR`. There is also no `collateClause`, so `COLLATE`
+    /// after an expression or a `STRING`/`CHAR`/`VARCHAR` type is an ordinary identifier
+    /// (`SELECT 'a' COLLATE` names the column `COLLATE`; `CAST('a' AS STRING COLLATE x)` is
+    /// `PARSE_SYNTAX_ERROR` at `COLLATE`).
+    pub spark_3_5_grammar: bool,
     /// `spark.sql.timestampNanosTypes.enabled` (internal in Spark 4.3, off): Spark builds the
     /// nanosecond timestamp types when on; Krishiv has none yet, so under [`Self::spark_4_3`]
     /// a nanosecond type is `KRISHIV_UNSUPPORTED_FEATURE` instead of `FEATURE_NOT_ENABLED`.
@@ -172,6 +169,12 @@ pub struct ParserOptions {
     /// Off (Spark 4.2), the list is the insert's own and the statement fails at `REPLACE` with
     /// `PARSE_SYNTAX_ERROR`. Not a Spark config: the session sets it from its profile.
     pub spark_4_3_grammar: bool,
+    /// Spark 4.2 names of temporary functions: one may be qualified with `session` or
+    /// `system.session`, and any other qualifier is `INVALID_TEMP_OBJ_QUALIFIER`. Off, a
+    /// temporary function's name has one part. `CREATE TEMPORARY VIEW` takes the same two
+    /// qualifiers while this is on. Not a Spark config: the session sets it from its
+    /// profile.
+    pub qualified_temp_functions: bool,
 }
 
 impl Default for ParserOptions {
@@ -221,11 +224,13 @@ impl ParserOptions {
             ),
             schema_level_collations: on("spark.sql.collation.schemaLevel.enabled", false),
             spark_4_3: true,
+            spark_3_5_grammar: false,
             timestamp_nanos_types: on("spark.sql.timestampNanosTypes.enabled", false),
             asof_join: on("spark.sql.join.asofJoin.enabled", false),
             time_travel_at_syntax: on("spark.sql.timeTravel.atSyntax.enabled", true),
             cross_join: on("spark.sql.crossJoin.enabled", true),
             spark_4_3_grammar: false,
+            qualified_temp_functions: true,
         }
     }
 }

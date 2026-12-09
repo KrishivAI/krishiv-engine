@@ -125,6 +125,10 @@ impl FileMetadata for ParquetMetadata {
     fn unit_count(&self) -> Option<u64> {
         Some(self.row_groups.len() as u64)
     }
+
+    fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
+        self.row_groups.get(index).map(|g| &g.statistics)
+    }
 }
 
 fn footer_error(e: impl std::fmt::Display) -> FormatError {
@@ -367,7 +371,8 @@ fn describe_checked(
             .ok_or_else(|| footer_error("the row groups hold more than 2^64 rows"))?;
     }
     let statistics = file_statistics(&planned);
-    let heap = meta.memory_size() + planned.len() * std::mem::size_of::<RowGroup>();
+    let heap =
+        meta.memory_size() + planned.len() * std::mem::size_of::<RowGroup>() + variants.heap_size();
     let calendars = super::calendar::calendars(meta.file_metadata().key_value_metadata());
     Ok(ParquetMetadata {
         calendars,

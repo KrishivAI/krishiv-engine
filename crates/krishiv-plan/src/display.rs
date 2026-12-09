@@ -305,10 +305,14 @@ impl Display for NodeLine<'_> {
             }
             PlanNode::Filter { predicate, .. } => write!(f, "Filter {}", Text(predicate)),
             PlanNode::PartialAggregate {
-                keys, aggregates, ..
+                keys,
+                aggregates,
+                merged,
+                ..
             } => write!(
                 f,
-                "PartialAggregate [{}], [{}]",
+                "PartialAggregate{} [{}], [{}]",
+                if *merged { "[merged]" } else { "" },
                 List(keys),
                 List(aggregates)
             ),
@@ -1014,6 +1018,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             distinct,
             filter,
             within_group,
+            sql_operator: _,
         }) => {
             let qualified = crate::function::shown_call_name(&Name(qualifier).to_string(), name);
             call(
@@ -1147,6 +1152,19 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
         ExprNode::Resolved(ResolvedExpr::StateInput { columns, .. }) => {
             out.push(Piece::Str("state("));
             list(columns, out);
+            out.push(Piece::Str(")"));
+        }
+        // The function and the state columns' ids: the exec planner matches
+        // moved subexpressions by this text, so two finalisations of one
+        // function over different states must differ.
+        ExprNode::Resolved(ResolvedExpr::FinalizeState {
+            function, columns, ..
+        }) => {
+            out.push(Piece::Owned(format!("finalize({}", function.id.name())));
+            for c in columns {
+                out.push(Piece::Str(", "));
+                out.push(Piece::Expr(c));
+            }
             out.push(Piece::Str(")"));
         }
         ExprNode::Resolved(ResolvedExpr::Field {

@@ -634,7 +634,10 @@ fn fold_state_bytes(a: &AggregateExpr, env: &Env) -> Result<usize> {
     Ok(if super::udaf::is_udf(a) {
         64
     } else {
-        crate::aggregate::Accumulator::new(a, env.ansi)?.group_bytes()
+        let acc = crate::aggregate::Accumulator::new(a, env.ansi)?;
+        // A sketch's slot and registers; a summary grows with its frame's
+        // rows, charged as the frames open ([`fold_from_file`]).
+        acc.group_bytes() + acc.window_sketch_bytes(1, 1, 0)
     }
     .max(64)
     .saturating_add(size_of::<Fold>()))
@@ -654,13 +657,26 @@ fn fold_from_file(
     // drawn from the lent credit first, and given back to it, so a pool another consumer took whole does not
     // refuse them.
     let mut charge = consumer.reservation().releasing_to_credit().unguarded();
+    // A `percentile_approx` summary holds up to an entry per value its frame folds, bounded at its accuracy.
+    let sketch = if super::udaf::is_udf(a) {
+        0
+    } else {
+        let acc = crate::aggregate::Accumulator::new(a, env.ansi)?;
+        let summaries: usize = frames
+            .iter()
+            .map(|&(s, e)| acc.summary_rows(e.saturating_sub(s)))
+            .sum();
+        acc.window_sketch_bytes(0, 0, summaries)
+    };
     shed.grow(
         &mut charge,
-        fold_state_bytes(a, env)?.saturating_mul(frames.len()),
+        fold_state_bytes(a, env)?
+            .saturating_mul(frames.len())
+            .saturating_add(sketch),
     )?;
     let mut folds = Vec::with_capacity(frames.len());
     for _ in frames {
-        let fold = Fold::new(a, env.ansi, env.legacy, env.udafs.as_ref())?;
+        let fold = Fold::new(a, env.ansi, env.moments, env.udafs.as_ref())?;
         // An aggregate UDF's state is opaque: each frame's fold charges it.
         folds.push(if super::udaf::is_udf(a) {
             fold.charged(a, consumer, false)
@@ -817,7 +833,7 @@ pub(super) fn opened(env: &Env, frame: usize) -> Result<usize> {
                 Shape::RunningRows | Shape::RunningPeers => Fold::opened_bytes(a, env)?,
                 Shape::Frame
                     if f.frame.lower == FrameBound::UnboundedPreceding
-                        && super::udaf::is_udf(a) =>
+                        && (super::udaf::is_udf(a) || super::frames::sketches(a)) =>
                 {
                     Fold::opened_bytes(a, env)?
                 }
@@ -918,11 +934,11 @@ impl Framed {
                 Self::Prefix(Box::new(Prefix {
                     edges: Edges::open(env, f, file, consumer)?,
                     stream: Stream::open(file, consumer)?,
-                    fold: if super::udaf::is_udf(a) {
-                        Fold::new(a, env.ansi, env.legacy, env.udafs.as_ref())?
+                    fold: if super::udaf::is_udf(a) || super::frames::sketches(a) {
+                        Fold::new(a, env.ansi, env.moments, env.udafs.as_ref())?
                             .charged(a, consumer, true)
                     } else {
-                        Fold::new(a, env.ansi, env.legacy, env.udafs.as_ref())?
+                        Fold::new(a, env.ansi, env.moments, env.udafs.as_ref())?
                     },
                     folded: 0,
                 }))
@@ -1102,7 +1118,7 @@ impl Held {
             return self.no_frames(env, j, c, &frames, a, shed);
         };
         // Results per frame, inputs per row held.
-        let eval = frames::cost(a, f, (hi - lo).max(frames.len()))?;
+        let eval = frames::cost(a, f, (hi - lo).max(frames.len()), 1)?;
         if self.hold(lo, hi, eval)? {
             let rebased: Vec<(u32, u32)> = frames
                 .iter()
@@ -1153,7 +1169,7 @@ impl Held {
         shed: &mut Shed<'_>,
     ) -> Result<ArrayRef> {
         let f = &env.plan.functions[j];
-        let eval = frames::cost(a, f, frames.len().max(1))?;
+        let eval = frames::cost(a, f, frames.len().max(1), 1)?;
         if self.charge.try_grow(eval).is_err() {
             self.release();
             return fold_from_file(env, j, frames, c, shed);

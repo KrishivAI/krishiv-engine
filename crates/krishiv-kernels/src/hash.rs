@@ -46,6 +46,13 @@ use crate::error::KernelError;
 use murmur3::Murmur3;
 use xxh64::Xxh64;
 
+/// Spark's `Murmur3_x86_32.hashUnsafeBytes` of one byte string under `seed` (its tail bytes mixed one at a
+/// time), for the formats that hash bytes outside a column, such as the count-min sketch.
+#[must_use]
+pub fn murmur3_bytes(bytes: &[u8], seed: i32) -> i32 {
+    Murmur3::hash_bytes(bytes, seed)
+}
+
 /// A Spark hash function over the primitive building blocks.
 trait SparkHasher {
     /// The running hash.
@@ -66,7 +73,7 @@ trait SparkHasher {
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a type Spark cannot hash or this kernel
 /// does not carry yet; `INTERNAL_ERROR` if a column is not `rows` long.
 pub fn hash(columns: &[&dyn Array], rows: usize) -> Result<Int32Array, KernelError> {
-    run::<Murmur3>(columns, rows).map(Int32Array::from)
+    run::<Murmur3>(columns, rows, false).map(Int32Array::from)
 }
 
 /// `xxhash64(columns...)`: XXH64 with seed 42, over `rows` rows.
@@ -74,15 +81,41 @@ pub fn hash(columns: &[&dyn Array], rows: usize) -> Result<Int32Array, KernelErr
 /// # Errors
 /// As [`hash()`].
 pub fn xxhash64(columns: &[&dyn Array], rows: usize) -> Result<Int64Array, KernelError> {
-    run::<Xxh64>(columns, rows).map(Int64Array::from)
+    run::<Xxh64>(columns, rows, false).map(Int64Array::from)
 }
 
-fn run<H: SparkHasher>(columns: &[&dyn Array], rows: usize) -> Result<Vec<H::State>, KernelError> {
+/// [`hash()`] with a calendar interval's days hashed, between its microseconds
+/// and its months: `hash` from Spark 4.3.
+///
+/// # Errors
+/// As [`hash()`].
+pub fn hash_interpreted(columns: &[&dyn Array], rows: usize) -> Result<Int32Array, KernelError> {
+    run::<Murmur3>(columns, rows, true).map(Int32Array::from)
+}
+
+/// [`xxhash64`] with a calendar interval's days hashed, between its
+/// microseconds and its months: `xxhash64` from Spark 4.3, and what
+/// `approx_count_distinct` uses on every version (Spark's interpreted hash).
+///
+/// # Errors
+/// As [`hash()`].
+pub fn xxhash64_interpreted(
+    columns: &[&dyn Array],
+    rows: usize,
+) -> Result<Int64Array, KernelError> {
+    run::<Xxh64>(columns, rows, true).map(Int64Array::from)
+}
+
+fn run<H: SparkHasher>(
+    columns: &[&dyn Array],
+    rows: usize,
+    with_days: bool,
+) -> Result<Vec<H::State>, KernelError> {
     let plans = columns
         .iter()
         .map(|c| {
             if c.len() == rows {
-                Col::plan(*c)
+                Col::plan(*c, with_days)
             } else {
                 Err(KernelError::internal(format!(
                     "hash column has {} rows, expected {rows}",
@@ -134,9 +167,14 @@ enum Col<'a> {
     /// A nanosecond timestamp (`TIMESTAMP[_NTZ](7..=9)`): Spark hashes its microseconds as a long,
     /// then the nanoseconds within the microsecond as an int (`TimestampNanosVal`).
     Nanos(Prim<'a, i64>),
-    /// A calendar interval: months, days and nanoseconds.
-    /// A calendar interval's struct: its months and microseconds, under the struct's nulls.
-    Calendar(Prim<'a, i32>, Prim<'a, i64>, Option<&'a NullBuffer>),
+    /// A calendar interval's struct: its months, its days when they are hashed, and its
+    /// microseconds, under the struct's nulls.
+    Calendar(
+        Prim<'a, i32>,
+        Option<Prim<'a, i32>>,
+        Prim<'a, i64>,
+        Option<&'a NullBuffer>,
+    ),
     Float32(Prim<'a, f32>),
     Float64(Prim<'a, f64>),
     /// `decimal(p <= 18, s)`: the unscaled value as a `long`.
@@ -183,7 +221,7 @@ fn unsupported(t: &DataType) -> KernelError {
 }
 
 impl<'a> Col<'a> {
-    fn plan(a: &'a dyn Array) -> Result<Self, KernelError> {
+    fn plan(a: &'a dyn Array, with_days: bool) -> Result<Self, KernelError> {
         Ok(match a.data_type() {
             DataType::Null => Self::Null,
             DataType::Boolean => Self::Bool(a.as_boolean()),
@@ -208,6 +246,7 @@ impl<'a> Col<'a> {
                 let s = a.as_struct();
                 Self::Calendar(
                     Prim::of::<Int32Type>(s.column(0).as_ref()),
+                    with_days.then(|| Prim::of::<Int32Type>(s.column(1).as_ref())),
                     Prim::of::<Int64Type>(s.column(2).as_ref()),
                     s.nulls(),
                 )
@@ -240,7 +279,7 @@ impl<'a> Col<'a> {
                 Self::List(
                     l.offsets(),
                     l.nulls(),
-                    Box::new(Self::plan(l.values().as_ref())?),
+                    Box::new(Self::plan(l.values().as_ref(), with_days)?),
                 )
             }
             DataType::LargeList(_) => {
@@ -248,7 +287,7 @@ impl<'a> Col<'a> {
                 Self::LargeList(
                     l.offsets(),
                     l.nulls(),
-                    Box::new(Self::plan(l.values().as_ref())?),
+                    Box::new(Self::plan(l.values().as_ref(), with_days)?),
                 )
             }
             DataType::Struct(_) => {
@@ -256,7 +295,7 @@ impl<'a> Col<'a> {
                 let fields = s
                     .columns()
                     .iter()
-                    .map(|c| Self::plan(c.as_ref()))
+                    .map(|c| Self::plan(c.as_ref(), with_days))
                     .collect::<Result<_, _>>()?;
                 Self::Struct(s.nulls(), fields)
             }
@@ -265,8 +304,8 @@ impl<'a> Col<'a> {
                 Self::Map(
                     m.offsets(),
                     m.nulls(),
-                    Box::new(Self::plan(m.keys().as_ref())?),
-                    Box::new(Self::plan(m.values().as_ref())?),
+                    Box::new(Self::plan(m.keys().as_ref(), with_days)?),
+                    Box::new(Self::plan(m.values().as_ref(), with_days)?),
                 )
             }
             other => return Err(unsupported(other)),
@@ -293,15 +332,18 @@ impl<'a> Col<'a> {
                 let within = i32::try_from(v.rem_euclid(1_000)).unwrap_or_default();
                 H::hash_int(within, H::hash_long(micros, s))
             }),
-            // Spark's generated code, which any query over a scan runs: the
-            // microseconds, then the months; the days are not hashed (design
-            // P2-T001b Q3). Spark's interpreted path, which it uses for a
-            // folded or `VALUES` input, hashes them too.
-            Self::Calendar(months, micros, nulls) => {
+            // Spark's generated code before 4.3, which any query over a scan
+            // runs: the microseconds, then the months; the days are not hashed
+            // (design P2-T001b Q3). From 4.3, and on Spark's interpreted path
+            // (a folded or `VALUES` input), they are hashed between the two.
+            Self::Calendar(months, days, micros, nulls) => {
                 if nulls.is_some_and(|n| n.is_null(i)) {
                     s
                 } else {
                     let s = micros.fold(i, s, |v, s| H::hash_long(v, s));
+                    let s = days
+                        .as_ref()
+                        .map_or(s, |d| d.fold(i, s, |v, s| H::hash_int(v, s)));
                     months.fold(i, s, |v, s| H::hash_int(v, s))
                 }
             }

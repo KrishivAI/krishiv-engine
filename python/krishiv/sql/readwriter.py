@@ -120,9 +120,20 @@ class DataFrameReader:
         native.schema()  # as Spark resolves the relation at the read: a missing path raises here (PY-080)
         return DataFrame(native, self._session)
 
-    def parquet(self, *paths: str) -> DataFrame:
-        """Reads Parquet file(s) at ``paths``."""
-        return self.load(list(paths), format="parquet")
+    def parquet(self, *paths: str, **options: object) -> DataFrame:
+        """Reads Parquet file(s) at ``paths``. As PySpark's: only the options below are read from
+        ``options``, and one given as ``None`` is not set."""
+        names = (
+            "mergeSchema",
+            "pathGlobFilter",
+            "recursiveFileLookup",
+            "modifiedBefore",
+            "modifiedAfter",
+            "datetimeRebaseMode",
+            "int96RebaseMode",
+        )
+        given = {k: options[k] for k in names if options.get(k) is not None}
+        return self.load(list(paths), format="parquet", **given)
 
     def csv(self, path: str | list[str], **options: object) -> DataFrame:
         """Reads CSV file(s) at ``path``."""
@@ -165,7 +176,7 @@ class DataFrameReader:
 
     def orc(self, path: str | list[str], **options: object) -> DataFrame:
         """Not supported: the engine reads no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        return self.load(path, format="orc", **options)
+        raise unsupported_feature("reading the orc format")
 
     def xml(self, path: str | list[str], **options: object) -> DataFrame:
         """Not supported: the engine reads no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""
@@ -409,7 +420,7 @@ class DataFrameWriter:
         compression: str | None = None,
     ) -> None:
         """Not supported: the engine writes no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        self.save(path, format="orc", mode=mode, partitionBy=partitionBy, compression=compression)
+        raise unsupported_feature("writing the orc format")
 
     def xml(self, path: str, **options: object) -> None:
         """Not supported: the engine writes no XML (``KRISHIV_UNSUPPORTED_FEATURE``)."""

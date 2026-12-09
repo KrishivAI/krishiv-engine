@@ -196,15 +196,15 @@ pub enum FrameBound {
     RangeInt(i128),
     /// `RANGE` only: as `RangeInt`, for a float key (the bits of the `f64`).
     RangeFloat(u64),
-    /// `RANGE` only: a year-month interval bound over a date or timestamp
-    /// key: the key moved by this many calendar months (negative: before it;
-    /// a descending order moves the other way), in the session zone for a
-    /// `TIMESTAMP`.
+    /// `RANGE` only: a year-month interval bound over a date, timestamp or
+    /// year-month interval key: the key moved by this many months (negative:
+    /// before it; a descending order moves the other way), by the calendar of
+    /// the session zone for a `TIMESTAMP`.
     RangeMonths(i32),
     /// `RANGE` only: a day-time interval bound over a `TIMESTAMP` or `TIMESTAMP_NTZ` key, in microseconds
     /// (negative: before it; a descending order moves the other way): whole days on the session zone's clock for a
     /// `TIMESTAMP`, the remainder below a day as elapsed time. (A `DATE` key takes the interval as whole days in a
-    /// `RangeInt`.)
+    /// `RangeInt`.) Over a day-time interval key the microseconds are added.
     RangeDayTime(i64),
 }
 
@@ -388,6 +388,8 @@ impl WindowFunctionPlan {
                 | DataType::Int64
                 | DataType::Date32
                 | DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                | DataType::Duration(arrow_schema::TimeUnit::Microsecond)
+                | DataType::Interval(arrow_schema::IntervalUnit::YearMonth)
                 | DataType::Decimal64(..)
                 | DataType::Decimal128(..)
         );
@@ -397,11 +399,14 @@ impl WindowFunctionPlan {
                 FrameBound::RangeFloat(_) => float,
                 FrameBound::RangeMonths(_) => matches!(
                     input.field(key.column).data_type(),
-                    DataType::Date32 | DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                    DataType::Date32
+                        | DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                        | DataType::Interval(arrow_schema::IntervalUnit::YearMonth)
                 ),
                 FrameBound::RangeDayTime(_) => matches!(
                     input.field(key.column).data_type(),
                     DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                        | DataType::Duration(arrow_schema::TimeUnit::Microsecond)
                 ),
                 _ => true,
             };
@@ -475,9 +480,8 @@ struct Env {
     /// `spark.sql.ansi.enabled`: overflow raises instead of wrapping or
     /// becoming NULL.
     ansi: bool,
-    /// `spark.sql.legacy.statisticalAggregate`: the sample moment aggregates give NaN instead of NULL where Spark
-    /// divides by zero.
-    legacy: bool,
+    /// The moment aggregates' session rules (`spark.sql.legacy.statisticalAggregate` and the Spark line).
+    moments: crate::aggregate::MomentRules,
     /// The session time zone, for a year-month `RANGE` bound over a `TIMESTAMP` key.
     zone: krishiv_kernels::datetime::ZoneRef,
     /// The session's aggregate UDFs, for window frames of one (ADR 0045).
@@ -689,7 +693,7 @@ impl Window {
                 input,
                 plan,
                 ansi,
-                legacy: false,
+                moments: Default::default(),
                 zone,
                 udafs: None,
             }),
@@ -726,7 +730,7 @@ impl Window {
             ));
         };
         e.udafs = udafs;
-        e.legacy = env.legacy_statistical_aggregate;
+        e.moments = crate::aggregate::MomentRules::of(env);
         Ok(me)
     }
 
@@ -877,7 +881,7 @@ impl Window {
                 &self.env.plan,
                 &unit,
                 self.env.ansi,
-                self.env.legacy,
+                self.env.moments,
                 &self.env.zone,
                 self.env.udafs.as_ref(),
                 Some(&mut l.reservation),

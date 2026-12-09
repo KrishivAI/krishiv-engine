@@ -1251,3 +1251,148 @@ fn list_from_is_recursive_sorted_and_strictly_after_the_offset() {
         );
     });
 }
+
+/// A wrapper error with a text and a source, as reqwest and hyper-util chain theirs.
+#[derive(Debug)]
+struct Wrapped(&'static str, Box<dyn std::error::Error + Send + Sync>);
+
+impl fmt::Display for Wrapped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Wrapped {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.1.as_ref())
+    }
+}
+
+fn generic(source: Wrapped) -> object_store::Error {
+    object_store::Error::Generic {
+        store: "S3",
+        source: Box::new(source),
+    }
+}
+
+#[test]
+fn a_store_failure_names_the_io_cause_its_text_leaves_out() {
+    let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+    let e = generic(Wrapped(
+        "error sending request",
+        Box::new(Wrapped("tcp connect error", Box::new(refused))),
+    ));
+    let reason = store_reason(&e);
+    assert!(reason.contains("error sending request"), "{reason}");
+    assert!(reason.ends_with("(cause: connection refused)"), "{reason}");
+}
+
+#[test]
+fn a_store_failure_names_an_egress_refusal_of_the_resolver() {
+    let refusal = || krishiv_store::egress::EgressRefusal::NoAllowedAddress;
+    let want = "(cause: the egress policy refused the store host (no allowed address))";
+    // The resolver's error is the dns error's source; an adapter may also carry it in an I/O error.
+    let direct = generic(Wrapped("dns error", Box::new(refusal())));
+    let in_io = generic(Wrapped(
+        "dns error",
+        Box::new(std::io::Error::other(refusal())),
+    ));
+    for e in [direct, in_io] {
+        let reason = store_reason(&e);
+        assert!(reason.ends_with(want), "{reason}");
+    }
+}
+
+#[test]
+fn a_store_failure_never_adds_an_io_cause_that_shows_a_url() {
+    // A URL's query may be presigned: such a cause is not added.
+    let io = std::io::Error::other("https://bucket.s3.amazonaws.com/k?X-Amz-Signature=abc");
+    let e = generic(Wrapped("error sending request", Box::new(io)));
+    let reason = store_reason(&e);
+    assert!(!reason.contains("X-Amz-Signature"), "{reason}");
+    assert!(!reason.contains("cause:"), "{reason}");
+}
+
+#[test]
+fn a_store_failure_names_a_failed_lookup() {
+    // std's lookup failure is an I/O error with a message of its own.
+    let io =
+        std::io::Error::other("failed to lookup address information: Name or service not known");
+    let e = generic(Wrapped(
+        "error sending request",
+        Box::new(Wrapped("dns error", Box::new(io))),
+    ));
+    let reason = store_reason(&e);
+    assert!(
+        reason
+            .ends_with("(cause: failed to lookup address information: Name or service not known)"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_store_failure_whose_text_shows_the_cause_is_not_repeated() {
+    let e = generic(Wrapped(
+        "connection refused",
+        Box::new(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
+    ));
+    assert_eq!(store_reason(&e), "Generic S3 error: connection refused");
+}
+
+#[test]
+fn a_store_failure_keeps_no_presigned_query_of_its_text() {
+    // object_store's own text can hold the request URL; an Azure SAS signature is a query parameter.
+    let reason =
+        "Error performing GET https://acct.blob.core.windows.net/c/k?sv=2024&sig=s3cr3t in 1s";
+    let e = crate::error::store_failed("abfss://c/k", 3, reason);
+    let kept = e
+        .message_parameters()
+        .iter()
+        .find(|(k, _)| *k == "reason")
+        .map(|(_, v)| v.as_str());
+    let kept = kept.unwrap_or_default();
+    assert!(!kept.contains("s3cr3t"), "{kept}");
+    assert!(kept.contains("Error performing GET"), "{kept}");
+}
+
+/// Spark 4.2.0 prints a local file `file:/<path>` in a footer error and the
+/// quoted URI `file:///<path>` in every error its scan raises.
+#[test]
+fn a_local_file_is_printed_as_spark_prints_it() {
+    let file = FileRef {
+        store: StoreId::new("file"),
+        path: crate::local_object_path(
+            &"tmp/sp ace/pct%41/h#q?x/a+b=c;d,e@f/ünï.parquet"
+                .split('/')
+                .collect::<Vec<_>>(),
+        )
+        .unwrap(),
+        size: 1,
+        version: VersionToken::Modified(0),
+        modified_micros: None,
+    };
+    let footer = "file:/tmp/sp ace/pct%41/h#q?x/a+b=c;d,e@f/ünï.parquet";
+    let scan = "file:///tmp/sp%20ace/pct%2541/h%23q%3Fx/a+b=c;d,e@f/ünï.parquet";
+    assert_eq!(file.display_path(), footer);
+    let path = |e: crate::FormatError| {
+        let e = e.into_error(&file.display_path());
+        let found = e.message_parameters().iter().find(|(k, _)| *k == "path");
+        found.map(|(_, v)| v.clone()).unwrap()
+    };
+    assert_eq!(path(crate::FormatError::CorruptFooter("x".into())), footer);
+    assert_eq!(path(crate::FormatError::Corrupt("x".into())), scan);
+    let mismatch = crate::FormatError::TypeMismatch {
+        column: "[a]".into(),
+        expected: "bigint".into(),
+        actual: "BINARY".into(),
+    };
+    assert_eq!(path(mismatch), scan);
+    let gone = crate::error::not_found(&file.display_path());
+    assert!(
+        gone.to_string().contains(&format!("reading file {scan}.")),
+        "{gone}"
+    );
+    // Already in the scan form, and an object store's path: both stay.
+    assert_eq!(crate::scan_path(scan), scan);
+    assert_eq!(crate::scan_path("s3://b/a b"), "s3://b/a b");
+}

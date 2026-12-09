@@ -133,7 +133,9 @@ Session.def catalog_set_current_database(self, name: str) -> None
 Session.def catalog_table_exists(self, name: str) -> bool
 Session.def clear_cache(self) -> None
 Session.def conf_get(self, key: str) -> str | None
+Session.def conf_get_as_spark(self, key: str) -> tuple[bool, str | None]
 Session.def conf_is_modifiable(self, key: str) -> bool
+Session.def conf_is_spark_session_key(self, key: str) -> bool
 Session.def conf_set(self, key: str, value: str) -> None
 Session.def conf_unset(self, key: str) -> None
 Session.def create_dataframe(self, data: object) -> DataFrame
@@ -142,6 +144,7 @@ Session.def interrupt_all(self) -> list[str]
 Session.def interrupt_operation(self, id: str) -> list[str]
 Session.def interrupt_tag(self, tag: str) -> list[str]
 Session.def metrics(self) -> list[dict[str, object]]
+Session.def new_session(self) -> Session
 Session.def read(self, format: str, paths: list[str], options: list[tuple[str, str]] | None=..., schema_json: str | None=..., schema_ddl: str | None=...) -> DataFrame
 Session.def refresh_files(self) -> None
 Session.def refresh_table(self, name: str) -> None
@@ -158,7 +161,7 @@ WindowSpec.def partition_by(self, cols: list[Column]) -> WindowSpec
 WindowSpec.def range_between(self, start: int, end: int) -> WindowSpec
 WindowSpec.def rows_between(self, start: int, end: int) -> WindowSpec
 __all__
-__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__ui__', '__version__', '_pressure_epoch', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal']
+__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__ui__', '__version__', '_pressure_epoch', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
 class AnonymousPythonUdf()
 class ArrowStream()
 class Column()
@@ -177,6 +180,7 @@ def expr(text: str) -> Column
 def lambda_function(params: list[str], body: Column) -> Column
 def lit(value: object) -> Column
 def map_literal(pairs: list[tuple[str, str]]) -> Column
+def typed_literal(kind: str, value: int | bytes | str, precision: int=0, scale: int=0) -> Column
 ## errors.py
 DataFrameQueryContext.def __init__(self, callSite: str='', summary: str='') -> None
 DataFrameQueryContext.def callSite(self) -> str
@@ -235,6 +239,7 @@ class PySparkNotImplementedError(PySparkException, NotImplementedError)
 class PySparkRuntimeError(PySparkException, RuntimeError)
 class PySparkTypeError(PySparkException, TypeError)
 class PySparkValueError(PySparkException, ValueError)
+class PythonException(PySparkException)
 class QueryContext(ABC)
 class QueryContextType(Enum)
 class QueryExecutionException(PySparkException)
@@ -1690,7 +1695,7 @@ DataFrameReader.def load(self, path: str | list[str] | None=None, format: str | 
 DataFrameReader.def option(self, key: str, value: object) -> DataFrameReader
 DataFrameReader.def options(self, **options: object) -> DataFrameReader
 DataFrameReader.def orc(self, path: str | list[str], **options: object) -> DataFrame
-DataFrameReader.def parquet(self, *paths: str) -> DataFrame
+DataFrameReader.def parquet(self, *paths: str, **options: object) -> DataFrame
 DataFrameReader.def schema(self, schema: StructType | str) -> DataFrameReader
 DataFrameReader.def table(self, tableName: str) -> DataFrame
 DataFrameReader.def text(self, paths: str | list[str], wholetext: bool=False, lineSep: str | None=None, pathGlobFilter: str | None=None, recursiveFileLookup: bool | None=None, modifiedBefore: str | None=None, modifiedAfter: str | None=None) -> DataFrame
@@ -1968,6 +1973,8 @@ PythonEvalType.SQL_WINDOW_AGG_ARROW_UDF
 PythonEvalType.SQL_WINDOW_AGG_PANDAS_UDF
 UDFRegistration.def __init__(self, sparkSession: SparkSession)
 UDFRegistration.def register(self, name: str, f: Callable[..., Any], returnType: DataType | str | None=None) -> Any
+UDFRegistration.def registerJavaFunction(self, name: str, javaClassName: str, returnType: DataType | str | None=None) -> None
+UDFRegistration.def registerJavaUDAF(self, name: str, javaClassName: str) -> None
 UserDefinedFunction.@property def returnType(self) -> DataType
 UserDefinedFunction.def __call__(self, *args: Any, **kwargs: Any) -> Column
 UserDefinedFunction.def __init__(self, func: Callable[..., Any], returnType: DataType | str=StringType(), name: str | None=None, evalType: int=PythonEvalType.SQL_BATCHED_UDF, deterministic: bool=True)

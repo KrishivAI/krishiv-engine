@@ -478,7 +478,10 @@ fn extract_field(c: &CallTypes<'_>) -> Result<Option<DatePart>, KrishivError> {
     let Some(name) = extract_name(c)? else {
         return Ok(None);
     };
+    let time = matches!(c.data_type(1), Some(DataType::Time { .. }));
     DatePart::parse(name)
+        // A `TIME` holds the hour, minute and second only (Spark's `TimePart`).
+        .filter(|part| !time || is_time_field(*part))
         .map(Some)
         .ok_or_else(|| invalid_extract_field(c, name))
 }
@@ -738,7 +741,9 @@ fn seconds_input() -> InputType {
     ))
 }
 
-/// The `(date[, time[, zone]])` forms of `make_timestamp`.
+/// The `(date[, time[, zone]])` forms of `make_timestamp`. The zone is checked, never cast: Spark's
+/// `MakeTimestampFromDateTime` takes it as `ExpectsInputTypes`, so a number, boolean, binary, date or
+/// timestamp zone is `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` (registry matrix, 4.3.0).
 fn make_timestamp_date_inputs(n: usize) -> Vec<InputType> {
     let time = InputType::OneOf(
         (0..=DataType::TIME_MAX_PRECISION)
@@ -748,7 +753,7 @@ fn make_timestamp_date_inputs(n: usize) -> Vec<InputType> {
     [
         InputType::Strict(DataType::Date),
         time,
-        exact(DataType::String),
+        InputType::Strict(DataType::String),
     ]
     .into_iter()
     .take(n)
@@ -1631,6 +1636,8 @@ pub(super) fn specs() -> Vec<Spec> {
     out.extend(super::bitmap::specs());
     out.extend(super::hll::specs());
     out.extend(super::theta::specs());
+    out.extend(super::kll::specs());
+    out.extend(super::tuple::specs());
     out.extend(super::bitwise::specs());
     out.extend(super::predicate::specs());
     out.extend(super::number::specs());

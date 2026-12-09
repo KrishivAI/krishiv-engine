@@ -11,13 +11,19 @@
 //!   NULL time and a time in no window leave no row, as Spark's `IS NOT NULL` / `start <= ts < end` filters
 //!   do. Durations are parsed here, as `TimeWindow.parseExpression` does, and checked as
 //!   `TimeWindow.checkInputDataTypes` does.
+//! * Both forms of `session_window` read the time through `__session_time(ts)`, which casts a string or a date
+//!   to `TIMESTAMP`, as Spark's `SessionWindow` does.
 //! * `session_window(ts, gap)` as a grouping key of a plain `GROUP BY`: Spark merges the rows whose
 //!   `[ts, ts + gap)` ranges touch (`MergingSessionsExec`). Here: the rows with a NULL time or a gap of zero
 //!   or less are filtered; a running maximum of the earlier ranges' ends, per the other grouping keys,
 //!   numbers the sessions (a new session starts when `ts` is past that end); the session's start and end
 //!   are the minimum and maximum over its rows; the aggregate groups by that struct.
 //! * `session_window` anywhere else (a `WHERE`, a select item, inside a grouping expression): one range per
-//!   row, `named_struct('start', ts, 'end', ts + gap)`, with the same filter.
+//!   row, `named_struct('start', ts, 'end', ts + gap)`, with the same filter. Spark merges such a column
+//!   when a later grouping or `DISTINCT` takes it; that is refused here ([`SESSION_RANGE`]).
+//!
+//! A grouping key that stands for the select item (a position, `ALL`, the item's alias) is replaced by the
+//! call first ([`written_session_keys`]), so it merges too.
 //!
 //! More than one distinct window call in one node is `_LEGACY_ERROR_TEMP_1039`; a window call in a
 //! `HAVING` or `ORDER BY` over an aggregate cannot find its input there
@@ -25,6 +31,7 @@
 //! a window (a nested call, or a column a derived table took from an inner `window(..)`), `window_time(..)` over
 //! anything else and the DataFrame form stay unsupported.
 
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -45,13 +52,17 @@ use super::bind::unsupported;
 use super::exprs::SPARK_DOC_ROOT;
 use crate::walk::{Node, visit_distinct};
 use crate::{
-    Builtin, CastMode, Expr, ExprNode, FrameBound, FrameUnits, FunctionCall, GeneratorKind,
+    Builtin, CastMode, Cte, Expr, ExprNode, FrameBound, FrameUnits, FunctionCall, GeneratorKind,
     Grouping, Literal, LogicalPlan, NullOrdering, Plan, PlanNode, SortDirection, SortOrder, Star,
     WindowExpr, WindowFrame, WindowSpec, WindowSpecRef,
 };
 
 const WINDOW: &str = "window";
 const SESSION: &str = "session_window";
+/// The alias a per-row session range is written under, inside the `session_window` column: the resolver
+/// marks that column, and what takes it over by name, as one that grouping must not split into rows
+/// ([`super::Resolver`]'s `refuse_session_range`).
+pub(super) const SESSION_RANGE: &str = "__session_range";
 /// The column the inner window of `window(window(..), ..)` is read from.
 const INNER: &str = "__tw_inner";
 /// The added window column's name when the input has a column `window` that must stay readable.
@@ -118,16 +129,96 @@ fn key(e: &Arc<Expr>, origin: crate::Origin) -> Result<crate::StructuralHash, An
         .map_err(|err| AnalysisError::new(err, origin))
 }
 
-/// Rewrites the lowered plan `root` (see the module documentation); a plan with no window call is returned
-/// as it is.
-pub(super) fn rewrite(root: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
-    if !has_calls(&root) {
-        return Ok(root);
-    }
-    rewrite_plan(root)
+/// How a `GROUP BY` names select items (the session's configuration).
+#[derive(Clone, Copy)]
+pub(super) struct Names {
+    /// `spark.sql.groupByOrdinal`.
+    pub(super) ordinals: bool,
+    /// `spark.sql.groupByAliases`.
+    pub(super) aliases: bool,
+    /// `spark.sql.caseSensitive`.
+    pub(super) case_sensitive: bool,
+    /// Whether an input whose column names are not known yet (a table, a join, a `*`) is taken to have no
+    /// column called like a select item's alias or `all`: Bind checks that against the tables it loads
+    /// ([`Guard`]) and lowers the text again with this off when the input does have one.
+    pub(super) optimistic: bool,
 }
 
-fn rewrite_plan(root: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
+/// A grouping key that [`rewrite_guarded`] took for a select item, taking its input to have no column of
+/// that name, which only the bound tables can tell.
+pub(super) struct Guard {
+    /// The aggregate's input.
+    pub(super) input: Arc<LogicalPlan>,
+    /// The names (an alias, or `all`) the rewrite relied on.
+    pub(super) names: Vec<String>,
+    /// The `WITH` definitions of the rewritten plan, for an input that reads one by name.
+    pub(super) ctes: Vec<Cte>,
+}
+
+impl Names {
+    pub(super) fn of(conf: &super::ResolutionConf) -> Self {
+        Self {
+            ordinals: conf.group_by_ordinal,
+            aliases: conf.group_by_aliases,
+            case_sensitive: conf.case_sensitive,
+            optimistic: false,
+        }
+    }
+
+    /// As `self`, taking an input of unknown columns to have none called like a select item.
+    pub(super) fn optimistic(self) -> Self {
+        Self {
+            optimistic: true,
+            ..self
+        }
+    }
+}
+
+/// Rewrites the lowered plan `root` (see the module documentation); a plan with no window call is returned
+/// as it is.
+pub(super) fn rewrite(
+    root: Arc<LogicalPlan>,
+    names: Names,
+) -> Result<Arc<LogicalPlan>, AnalysisError> {
+    rewrite_guarded(root, names).map(|(root, _)| root)
+}
+
+/// [`rewrite`], with the keys it took for select items on the word of an input whose columns are not known.
+pub(super) fn rewrite_guarded(
+    root: Arc<LogicalPlan>,
+    names: Names,
+) -> Result<(Arc<LogicalPlan>, Vec<Guard>), AnalysisError> {
+    if !has_calls(&root) {
+        return Ok((root, Vec::new()));
+    }
+    let (rewritten, mut guards) = rewrite_plan(Arc::clone(&root), names)?;
+    if !guards.is_empty() {
+        let ctes = definitions(&root);
+        for g in &mut guards {
+            g.ctes.clone_from(&ctes);
+        }
+    }
+    Ok((rewritten, guards))
+}
+
+/// Every `WITH` definition under `root`, whatever its scope.
+fn definitions(root: &Arc<LogicalPlan>) -> Vec<Cte> {
+    let mut found = Vec::new();
+    let _ = visit_distinct(Node::Plan(root), |n| {
+        if let Node::Plan(p) = n
+            && let PlanNode::WithCte { ctes, .. } = &p.node
+        {
+            found.extend(ctes.iter().cloned());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    found
+}
+
+fn rewrite_plan(
+    root: Arc<LogicalPlan>,
+    names: Names,
+) -> Result<(Arc<LogicalPlan>, Vec<Guard>), AnalysisError> {
     // Checked before the rewrite: it replaces the nested window call the check looks for.
     let mut refused = Ok(());
     let _ = visit_distinct(Node::Plan(&root), |n| {
@@ -140,11 +231,185 @@ fn rewrite_plan(root: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisErro
         ControlFlow::Continue(())
     });
     refused?;
-    root.transform_up(&mut |p| {
-        let p = p.map_expressions(rewrite_subqueries)?;
+    let mut guards = Vec::new();
+    let root = root.transform_up(&mut |p| {
+        let p = p.map_expressions(|e| rewrite_subqueries(e, names))?;
         let p = rename_window_time(p)?;
-        node(p)
+        node(written_session_keys(p, names, &mut guards))
+    })?;
+    Ok((root, guards))
+}
+
+/// `e` without its alias.
+fn unaliased(e: &Arc<Expr>) -> &Arc<Expr> {
+    match &e.node {
+        ExprNode::Alias { expr, .. } => expr,
+        _ => e,
+    }
+}
+
+/// Whether `e` calls a built-in aggregate function.
+fn calls_aggregate(e: &Arc<Expr>) -> bool {
+    visit_distinct(Node::Expr(e), |n| match n {
+        Node::Expr(e)
+            if matches!(&e.node, ExprNode::Function(f)
+                if super::BuiltinFunctions::is_aggregate(&f.name)) =>
+        {
+            ControlFlow::Break(())
+        }
+        _ => ControlFlow::Continue(()),
     })
+    .is_break()
+}
+
+/// Whether `e` calls `session_window` as itself, under an alias or not.
+fn is_session_item(e: &Arc<Expr>) -> bool {
+    call_of(unaliased(e), SESSION).is_some()
+}
+
+/// Whether the arguments of `call` name the column `name`.
+fn reads_column(call: &Arc<Expr>, name: &str, case_sensitive: bool) -> bool {
+    visit_distinct(Node::Expr(call), |n| match n {
+        Node::Expr(e)
+            if matches!(&e.node, ExprNode::Column(c)
+                if c.name.last().is_some_and(|n| same_name(n, name, case_sensitive))) =>
+        {
+            ControlFlow::Break(())
+        }
+        _ => ControlFlow::Continue(()),
+    })
+    .is_break()
+}
+
+fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        a == b
+    } else {
+        equals_ignore_case(a, b)
+    }
+}
+
+/// An aggregate that groups by its `session_window` select item through a position, `ALL` or the item's alias,
+/// with the grouping keys written out as the items they name: Spark resolves those before it merges the
+/// sessions. Any other node, and an aggregate whose keys do not come to the call, is returned as it is.
+fn written_session_keys(
+    p: Arc<LogicalPlan>,
+    names: Names,
+    guards: &mut Vec<Guard>,
+) -> Arc<LogicalPlan> {
+    let PlanNode::Aggregate {
+        input,
+        grouping,
+        aggregates,
+    } = &p.node
+    else {
+        return p;
+    };
+    // A `*` hides how many columns come before a position.
+    if !aggregates.iter().any(is_session_item)
+        || aggregates
+            .iter()
+            .any(|e| matches!(e.node, ExprNode::Star(_)))
+    {
+        return p;
+    }
+    let keys = match grouping {
+        Grouping::GroupBy(keys) | Grouping::Rollup(keys) | Grouping::Cube(keys) => keys,
+        Grouping::GroupingSets { exprs, .. } => exprs,
+    };
+    // The input's column names, when they are known (a table, a view, a join or a `*` hides them: the
+    // resolver then decides what a written name is, as an input column comes before an alias).
+    let input_names = known_names(input);
+    let relied_on = std::cell::RefCell::new(Vec::<String>::new());
+    let not_in_input = |name: &str| match &input_names {
+        Some(ns) => !ns.iter().any(|n| same_name(n, name, names.case_sensitive)),
+        None if names.optimistic => {
+            relied_on.borrow_mut().push(name.to_owned());
+            true
+        }
+        None => false,
+    };
+    let alias_of = |item: &Arc<Expr>, name: &str| {
+        matches!(&item.node, ExprNode::Alias { name: n, .. }
+            if same_name(n, name, names.case_sensitive))
+    };
+    // `GROUP BY ALL` in SQL, unless a column or an alias is called `all`.
+    let all = matches!(grouping, Grouping::GroupBy(_))
+        && p.origin.sql.is_some()
+        && super::ops::is_bare_all(keys)
+        && not_in_input("all")
+        && !(names.aliases && aggregates.iter().any(|a| alias_of(a, "all")));
+    // The expression a written key stands for: a select item's, or its own.
+    let item_of = |k: &Arc<Expr>| -> Arc<Expr> {
+        let item = match &k.node {
+            ExprNode::Literal(Literal::Integer(n)) if names.ordinals => usize::try_from(*n)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|at| aggregates.get(at))
+                .filter(|a| !calls_aggregate(a)),
+            // An input column of the name comes first.
+            ExprNode::Column(c) if names.aliases && c.name.len() == 1 => {
+                let name = &c.name[0];
+                aggregates.iter().find(|a| {
+                    is_session_item(a)
+                        && alias_of(a, name)
+                        && not_in_input(name)
+                        && !reads_column(unaliased(a), name, names.case_sensitive)
+                })
+            }
+            _ => None,
+        };
+        Arc::clone(item.map_or_else(|| unaliased(k), unaliased))
+    };
+    let written: Vec<Arc<Expr>> = if all {
+        aggregates
+            .iter()
+            .filter(|a| !calls_aggregate(a))
+            .map(|a| Arc::clone(unaliased(a)))
+            .collect()
+    } else {
+        keys.iter().map(item_of).collect()
+    };
+    if !written.iter().any(|k| call_of(k, SESSION).is_some()) {
+        return p;
+    }
+    let relied_on = relied_on.take();
+    if !relied_on.is_empty() {
+        guards.push(Guard {
+            input: Arc::clone(input),
+            names: relied_on,
+            ctes: Vec::new(),
+        });
+    }
+    let grouping = match grouping {
+        Grouping::Rollup(_) => Grouping::Rollup(written),
+        Grouping::Cube(_) => Grouping::Cube(written),
+        Grouping::GroupingSets { sets, .. } => Grouping::GroupingSets {
+            exprs: written,
+            sets: sets
+                .iter()
+                .map(|set| set.iter().map(item_of).collect())
+                .collect(),
+        },
+        Grouping::GroupBy(_) => {
+            // The call named twice is one key.
+            let mut once: Vec<Arc<Expr>> = Vec::with_capacity(written.len());
+            for k in written {
+                if call_of(&k, SESSION).is_none() || !once.contains(&k) {
+                    once.push(k);
+                }
+            }
+            Grouping::GroupBy(once)
+        }
+    };
+    Arc::new(
+        LogicalPlan::new(PlanNode::Aggregate {
+            input: Arc::clone(input),
+            grouping,
+            aggregates: aggregates.clone(),
+        })
+        .with_origin(p.origin),
+    )
 }
 
 /// `p` with its `window_time(w)` calls renamed to the scalar, a select item that is one named as Spark
@@ -205,10 +470,18 @@ fn has_window_time(e: &Arc<Expr>, seen: &mut Seen) -> bool {
 }
 
 /// `e` with the plans of its subqueries rewritten.
-fn rewrite_subqueries(e: Arc<Expr>) -> Result<Arc<Expr>, AnalysisError> {
+fn rewrite_subqueries(e: Arc<Expr>, names: Names) -> Result<Arc<Expr>, AnalysisError> {
     e.transform_up(&mut |x| match &x.node {
         ExprNode::Subquery { kind, plan } if has_calls(plan) => {
-            let plan = rewrite_plan(Arc::clone(plan))?;
+            // A subquery's guesses would go unchecked: its keys are only taken as select items when known.
+            let plan = rewrite_plan(
+                Arc::clone(plan),
+                Names {
+                    optimistic: false,
+                    ..names
+                },
+            )?
+            .0;
             Ok(Arc::new(
                 Expr::new(ExprNode::Subquery {
                     kind: kind.clone(),
@@ -320,8 +593,9 @@ fn shadows_window(e: &Expr) -> bool {
 }
 
 /// Whether `e` names the inner window's `window` column outside any aggregate call: an aggregate's
-/// arguments are covered (`count(window)`, `any_value(window)`), as in `calls_window_time`. `seen` holds the
-/// expressions already scanned without a match, so a shared one is walked once.
+/// arguments are covered (`count(window)`, `any_value(window)`), as in `calls_window_time`. The function of an
+/// `OVER` clause is not a group aggregate, so `count(window) OVER ()` reads `window` bare (Spark 4.3.0).
+/// `seen` holds the expressions already scanned without a match, so a shared one is walked once.
 fn bare_window(e: &Arc<Expr>, alias_window: bool, seen: &mut Seen) -> bool {
     if shadows_window(e) {
         return false;
@@ -340,6 +614,10 @@ fn bare_window(e: &Arc<Expr>, alias_window: bool, seen: &mut Seen) -> bool {
         return false;
     }
     let mut any = false;
+    if let ExprNode::Window(w) = &e.node {
+        w.function
+            .for_each_child(&mut |c| any = any || bare_window(c, alias_window, seen));
+    }
     e.for_each_child(&mut |c| any = any || bare_window(c, alias_window, seen));
     any
 }
@@ -1044,6 +1322,155 @@ fn is_window_item(input: &Arc<LogicalPlan>, e: &Expr) -> bool {
     derived_column_name(input, &c.name).is_some_and(|inner| is_window_column(input, inner))
 }
 
+/// [`output_names`] when they are all known: `None` for a node that does not list its columns (a table or view
+/// reference, a join, a set operation) and for a projection or aggregate holding a `*`.
+fn known_names(p: &Arc<LogicalPlan>) -> Option<Vec<String>> {
+    if let Some(input) = kept_columns_input(&p.node) {
+        return known_names(input);
+    }
+    match &p.node {
+        PlanNode::SubqueryAlias { input, columns, .. } if columns.is_empty() => known_names(input),
+        PlanNode::SubqueryAlias { columns, .. } => Some(columns.clone()),
+        PlanNode::Project { exprs, .. }
+        | PlanNode::Aggregate {
+            aggregates: exprs, ..
+        } if !exprs.iter().any(|e| matches!(e.node, ExprNode::Star(_))) => Some(output_names(p)),
+        _ => None,
+    }
+}
+
+/// Whether the guess behind `guards` may be wrong: what Bind loaded gives an input a column the rewrite took
+/// it not to have, or an input's columns cannot be listed (a generator, a recursive definition), so nothing
+/// checked the guess. The plan is then rewritten again without it.
+pub(super) fn shadowed(
+    guards: &[Guard],
+    bound: &super::bind::Bindings,
+    case_sensitive: bool,
+) -> bool {
+    guards.iter().any(|g| {
+        let listing = Listing {
+            bound,
+            ctes: &g.ctes,
+            case_sensitive,
+            entered: std::cell::Cell::new(0),
+            deep: std::cell::Cell::new(0),
+        };
+        listing.columns(&g.input, &mut Vec::new()).is_none_or(|ns| {
+            g.names
+                .iter()
+                .any(|n| ns.iter().any(|c| same_name(c, n, case_sensitive)))
+        })
+    })
+}
+
+/// How deep [`Listing::columns`] follows definitions that read definitions.
+const MAX_DEPTH: usize = 16;
+/// How many plan nodes deep [`Listing::columns`] goes, definitions included: as deep as one plan may be, so
+/// chained definitions do not multiply the stack it takes.
+const MAX_NODES_DEEP: usize = 1000;
+/// How many definitions one [`Listing`] enters in all: definitions of one name read each other, so the paths
+/// through them grow far faster than their number.
+const MAX_ENTERED: usize = 256;
+
+/// What lists a plan's columns after Bind: the loaded tables and files, and the `WITH` definitions.
+struct Listing<'a> {
+    bound: &'a super::bind::Bindings,
+    ctes: &'a [Cte],
+    case_sensitive: bool,
+    entered: std::cell::Cell<usize>,
+    deep: std::cell::Cell<usize>,
+}
+
+impl Listing<'_> {
+    /// The column names `p` may have, for [`Guard::names`]: `None` for what lists none. A name read by one
+    /// part takes the columns of every definition of that name and of a loaded table of it, whichever the
+    /// scope picks: a name too many only keeps the key as written. `open` holds the definitions being
+    /// listed, which their own text does not see.
+    fn columns(&self, p: &Arc<LogicalPlan>, open: &mut Vec<usize>) -> Option<Vec<String>> {
+        if self.deep.get() == MAX_NODES_DEEP {
+            return None;
+        }
+        self.deep.set(self.deep.get() + 1);
+        let columns = self.node_columns(p, open);
+        self.deep.set(self.deep.get() - 1);
+        columns
+    }
+
+    /// [`Self::columns`] of the node `p` itself.
+    fn node_columns(&self, p: &Arc<LogicalPlan>, open: &mut Vec<usize>) -> Option<Vec<String>> {
+        if let Some(input) = kept_columns_input(&p.node) {
+            return self.columns(input, open);
+        }
+        match &p.node {
+            PlanNode::Read(source @ crate::ReadSource::Files { .. }) => self
+                .bound
+                .files
+                .iter()
+                .find(|f| f.source == *source)
+                .map(|f| f.columns.iter().map(|c| c.name.clone()).collect()),
+            PlanNode::Read(crate::ReadSource::Table { name, .. }) => self.named(name, open),
+            PlanNode::SubqueryAlias { input, columns, .. } if columns.is_empty() => {
+                self.columns(input, open)
+            }
+            PlanNode::SubqueryAlias { columns, .. } => Some(columns.clone()),
+            PlanNode::WithCte { input, .. } => self.columns(input, open),
+            PlanNode::Join { left, right, .. } => {
+                let mut all = self.columns(left, open)?;
+                all.extend(self.columns(right, open)?);
+                Some(all)
+            }
+            PlanNode::Project {
+                input,
+                exprs: items,
+            }
+            | PlanNode::Aggregate {
+                input,
+                aggregates: items,
+                ..
+            } => {
+                let mut all = Vec::new();
+                for e in items {
+                    match &e.node {
+                        ExprNode::Star(_) => all.extend(self.columns(input, open)?),
+                        ExprNode::Alias { name, .. } => all.push(name.clone()),
+                        ExprNode::Column(c) => all.push(c.name.last().cloned().unwrap_or_default()),
+                        _ => all.push(String::new()),
+                    }
+                }
+                Some(all)
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Self::columns`] of a read of `name`.
+    fn named(&self, name: &[String], open: &mut Vec<usize>) -> Option<Vec<String>> {
+        let mut all = Vec::new();
+        let mut listed = false;
+        if let Some(super::bind::BoundTable::Found { meta, .. }) = self.bound.tables.get(name) {
+            all.extend(meta.columns.iter().map(|c| c.name.clone()));
+            listed = true;
+        }
+        if let [one] = name {
+            for (at, cte) in self.ctes.iter().enumerate() {
+                if open.contains(&at) || !same_name(&cte.name, one, self.case_sensitive) {
+                    continue;
+                }
+                if open.len() == MAX_DEPTH || self.entered.get() == MAX_ENTERED {
+                    return None;
+                }
+                self.entered.set(self.entered.get() + 1);
+                open.push(at);
+                let columns = self.columns(&cte.plan, open);
+                open.pop();
+                all.extend(columns?);
+                listed = true;
+            }
+        }
+        listed.then_some(all)
+    }
+}
+
 /// The output column names of a projection or aggregate (an alias, or a bare column's own name; `""` for an
 /// expression with neither), seen through derived-table aliases; empty for any other node.
 fn output_names(p: &Arc<LogicalPlan>) -> Vec<String> {
@@ -1163,6 +1590,62 @@ fn single_window(
     ))
 }
 
+/// The last name part of every column the expressions of `p` (not its
+/// input) mention. Each shared expression node is visited once (expressions are DAGs).
+fn column_names(p: &LogicalPlan) -> Vec<String> {
+    fn visit(e: &Arc<Expr>, seen: &mut HashSet<*const Expr>, out: &mut Vec<String>) {
+        if !seen.insert(Arc::as_ptr(e)) {
+            return;
+        }
+        if let ExprNode::Column(c) = &e.node
+            && let Some(last) = c.name.last()
+        {
+            out.push(last.clone());
+        }
+        e.for_each_child(&mut |c| visit(c, seen, out));
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    p.for_each_expr(&mut |e| visit(e, &mut seen, &mut out));
+    out
+}
+
+/// Every column name the plan below an aggregate spells out: the names of a
+/// derived table (`t(a, b)`), the aliases and the columns its expressions read.
+/// A catalog table's own columns are not known before binding. Each shared plan
+/// and expression node is visited once (`df.union(&df)` repeated shares its inputs).
+fn input_names(p: &Arc<LogicalPlan>) -> Vec<String> {
+    fn visit(e: &Arc<Expr>, seen: &mut HashSet<*const Expr>, out: &mut Vec<String>) {
+        if !seen.insert(Arc::as_ptr(e)) {
+            return;
+        }
+        match &e.node {
+            ExprNode::Column(c) => out.extend(c.name.last().cloned()),
+            ExprNode::Alias { name, .. } => out.push(name.clone()),
+            _ => {}
+        }
+        e.for_each_child(&mut |c| visit(c, seen, out));
+    }
+    fn walk(
+        p: &Arc<LogicalPlan>,
+        plans: &mut HashSet<*const LogicalPlan>,
+        exprs: &mut HashSet<*const Expr>,
+        out: &mut Vec<String>,
+    ) {
+        if !plans.insert(Arc::as_ptr(p)) {
+            return;
+        }
+        if let PlanNode::SubqueryAlias { columns, .. } = &p.node {
+            out.extend(columns.iter().cloned());
+        }
+        p.for_each_expr(&mut |e| visit(e, exprs, out));
+        p.for_each_child(&mut |c| walk(c, plans, exprs, out));
+    }
+    let mut out = Vec::new();
+    walk(p, &mut HashSet::new(), &mut HashSet::new(), &mut out);
+    out
+}
+
 /// The input of `p` with the session window: see the module documentation.
 fn session_input(
     p: &Arc<LogicalPlan>,
@@ -1182,7 +1665,11 @@ fn session_input(
             origin,
         ));
     }
-    let time = (*f.args[0]).clone();
+    let time = Expr::function(
+        "__session_time",
+        vec![Arc::unwrap_or_clone(Arc::clone(&f.args[0]))],
+    )
+    .with_origin(origin);
     let gap = Expr::new(ExprNode::Cast {
         expr: Arc::clone(&f.args[1]),
         to: DataType::CalendarInterval,
@@ -1197,8 +1684,10 @@ fn session_input(
                 Grouping::GroupBy(e) | Grouping::Rollup(e) | Grouping::Cube(e) => e,
                 Grouping::GroupingSets { exprs, .. } => exprs,
             };
+            // A DataFrame's `groupBy(session_window(..).alias(..))` writes the key under its alias.
             let at = exprs
                 .iter()
+                .map(unaliased)
                 .position(|e| is_window_call(e) && key(e, origin).is_ok_and(|k| k == wkey));
             at.map(|i| (i, grouping))
         }
@@ -1216,9 +1705,14 @@ fn session_input(
             ],
         )
         .with_origin(origin);
+        let marked = Expr::new(ExprNode::Alias {
+            expr: Arc::new(range),
+            name: SESSION_RANGE.to_owned(),
+        })
+        .with_origin(origin);
         let with = project(
             Arc::clone(input),
-            vec![alias(range, SESSION, origin), star(origin)],
+            vec![alias(marked, SESSION, origin), star(origin)],
             origin,
         );
         let s = |f: &str| Expr::column([SESSION, f]);
@@ -1262,7 +1756,24 @@ fn session_input(
             origin,
         ));
     }
-    let (start, end_col, prev, id) = ("__sw_start", "__sw_end", "__sw_prev", "__sw_id");
+    // Names no column of the query already uses (a user column may be called
+    // `__sw_start`): each gets `_` until the aggregate reads none of that name.
+    let mut used = column_names(p);
+    used.extend(input_names(input));
+    let fresh_name = |base: &str| {
+        let mut name = base.to_owned();
+        while used.iter().any(|u| u.eq_ignore_ascii_case(&name)) {
+            name.push('_');
+        }
+        name
+    };
+    let (start, end_col, prev, id) = (
+        fresh_name("__sw_start"),
+        fresh_name("__sw_end"),
+        fresh_name("__sw_prev"),
+        fresh_name("__sw_id"),
+    );
+    let (start, end_col, prev, id) = (start.as_str(), end_col.as_str(), prev.as_str(), id.as_str());
     let ordered = vec![SortOrder {
         expr: col(start, origin),
         direction: SortDirection::Ascending,
@@ -1397,4 +1908,25 @@ fn session_input(
         vec![alias(range, SESSION, origin), star(origin)],
         origin,
     ))
+}
+
+#[cfg(test)]
+mod shared_walk_tests {
+    use super::*;
+
+    /// `df = df.union(&df)` repeated shares each child: the walks over the input visit each
+    /// distinct node once, so forty levels cost forty visits, not 2^40 (this test would not end).
+    #[test]
+    fn the_helper_name_walks_visit_a_shared_plan_once() {
+        let mut p = Arc::new(LogicalPlan::table(["t"]));
+        for _ in 0..40 {
+            p = Arc::new(LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::clone(&p), Arc::clone(&p)],
+                by_name: false,
+                allow_missing_columns: false,
+            }));
+        }
+        assert!(input_names(&p).is_empty());
+        assert!(column_names(&p).is_empty());
+    }
 }

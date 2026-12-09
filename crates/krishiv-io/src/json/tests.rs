@@ -27,16 +27,27 @@ use krishiv_common::secret::OptionValue;
 use krishiv_kernels::text::{java_double_string, java_float_string32};
 
 use super::JsonFormat;
-use super::decode::{JVal, Top, parse_line, parse_next};
+use super::decode::{Broken, JVal, Top, parse_line, parse_next};
 use super::encode::JsonEncoder;
 use super::options::Syntax;
 use crate::format::{Decoder, Encoder, FileFormat, FileMetadata, Step};
 use crate::io::{ByteRange, FileRef, IoConfig, IoScheduler, StoreId};
 use crate::options::FormatOptions;
-use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
+use crate::request::ScanRequest;
 use crate::text::TextMetadata;
 
 pub(super) fn options(map: &serde_json::Value) -> FormatOptions {
+    options_under(map, &serde_json::Value::Null)
+}
+
+/// Options `map` under the session settings `conf`.
+pub(super) fn options_under(map: &serde_json::Value, conf: &serde_json::Value) -> FormatOptions {
+    let mut config = Config::new();
+    for (k, v) in conf.as_object().into_iter().flatten() {
+        config
+            .set(k, v.as_str().expect("conf value"))
+            .expect("conf");
+    }
     let mut user = BTreeMap::new();
     if let Some(m) = map.as_object() {
         for (k, v) in m {
@@ -48,12 +59,12 @@ pub(super) fn options(map: &serde_json::Value) -> FormatOptions {
     }
     JsonFormat
         .options()
-        .parse(&user, &Config::new())
+        .parse(&user, &config)
         .expect("options parse")
         .0
 }
 
-fn syntax_of(map: &serde_json::Value) -> Syntax {
+pub(super) fn syntax_of(map: &serde_json::Value) -> Syntax {
     Syntax::from(&super::options::JsonOptions::new(&options(map), false).expect("options"))
 }
 
@@ -85,7 +96,7 @@ fn ddl_type(t: &str) -> DataType {
     }
 }
 
-fn ddl(s: &str) -> SchemaRef {
+pub(super) fn ddl(s: &str) -> SchemaRef {
     let mut fields = Vec::new();
     let mut depth = 0;
     let mut start = 0;
@@ -148,7 +159,7 @@ fn render(a: &dyn Array, i: usize) -> Option<String> {
 }
 
 /// The bytes of `range` in `bytes`.
-fn slice<'a>(bytes: &'a [u8], range: &std::ops::Range<u64>) -> &'a [u8] {
+pub(super) fn slice<'a>(bytes: &'a [u8], range: &std::ops::Range<u64>) -> &'a [u8] {
     let (a, b) = (usize::try_from(range.start), usize::try_from(range.end));
     &bytes[a.expect("range")..b.expect("range")]
 }
@@ -206,7 +217,7 @@ pub(super) fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
     rows
 }
 
-fn row_indexed(schema: &SchemaRef) -> ScanRequest {
+pub(super) fn row_indexed(schema: &SchemaRef) -> ScanRequest {
     let mut req = ScanRequest::all(Arc::clone(schema));
     req.metadata_cols.row_index = true;
     req
@@ -219,7 +230,7 @@ pub(super) fn classes_of(e: &KrishivError) -> Vec<ErrorClass> {
         .collect()
 }
 
-fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
+pub(super) fn in_memory_file(bytes: &[u8], name: &str) -> (Arc<IoScheduler>, FileRef) {
     let sched = IoScheduler::new(IoConfig::default());
     let store = Arc::new(object_store::memory::InMemory::new());
     let id = StoreId::new("memory://json");
@@ -312,25 +323,63 @@ fn tokenizer_reads_flat_values() {
         o.fields[5],
         (
             "s".to_owned(),
-            JVal::Str("a\"b\\c/d\u{8}e\u{c}f\ng\rh\ti".to_owned())
+            JVal::Str("a\"b\\c/d\u{8}e\u{c}f\ng\rh\ti".to_owned(), None)
         )
     );
-    assert_eq!(o.fields[6], ("u".to_owned(), JVal::Str("é☃".to_owned())));
+    assert_eq!(
+        o.fields[6],
+        ("u".to_owned(), JVal::Str("é☃".to_owned(), None))
+    );
     // Nested values carry their members and their span in the record.
     let line = r#"{"n":null,"t":true,"f":false,"i":-12,"d":1.5e3,"s":"a\"b\\c\/d\be\ff\ng\rh\ti","u":"é☃","e":{},"a":[1],"z":{} }"#;
     assert!(matches!(&o.fields[7].1, JVal::Object(m, sp) if m.is_empty() && sp.text(line) == "{}"));
     assert!(matches!(&o.fields[8].1, JVal::Array(items, sp)
         if items == &[JVal::Num("1".to_owned(), false)] && sp.text(line) == "[1]"));
-    assert!(matches!(&o.fields[9].1, JVal::Object(m, _) if m.is_empty()));
+    assert!(matches!(&o.fields[9].1, JVal::Object(m, ..) if m.is_empty()));
     // Surrogate pairs and lone surrogates.
     let top = parse_line(r#"{"s":"Aß𝄞"}"#, s).expect("surrogates");
     let Top::Object(o) = top else {
         panic!("object")
     };
-    assert_eq!(o.fields[0].1, JVal::Str("Aß𝄞".to_owned()));
-    assert!(parse_line("{\"s\":\"\\uD83D\"}", s).is_err());
-    assert!(parse_line("{\"s\":\"\\uDE00\"}", s).is_err());
-    assert!(parse_line("{\"s\":\"\\u12\"}", s).is_err());
+    assert_eq!(o.fields[0].1, JVal::Str("Aß𝄞".to_owned(), None));
+    // A lone surrogate is read as `?` in a value; in a field name the record is malformed.
+    // A datetime pattern reads U+FFFF there, which no pattern matches (Spark keeps the surrogate).
+    // Each keeps its offset and unit, which a compact string column writes.
+    for (lone, text, pattern, units) in [
+        ("{\"s\":\"\\uD83D\"}", "?", "\u{ffff}", &[(0, 0xD83D)][..]),
+        ("{\"s\":\"\\uDE00\"}", "?", "\u{ffff}", &[(0, 0xDE00)]),
+        (
+            "{\"s\":\"?\\uD800x?\\uD83D\\uDE00\\uD800\"}",
+            "??x?\u{1f600}?",
+            "?\u{ffff}x?\u{1f600}\u{ffff}",
+            &[(1, 0xD800), (8, 0xD800)],
+        ),
+    ] {
+        let Ok(Top::Object(o)) = parse_line(lone, s) else {
+            panic!("{lone:?}")
+        };
+        let want = JVal::Str(
+            text.to_owned(),
+            Some(Box::new(super::decode::Lone {
+                pattern: pattern.into(),
+                units: units.into(),
+            })),
+        );
+        assert_eq!(o.fields[0].1, want, "{lone:?}");
+    }
+    assert_eq!(
+        parse_line("{\"s\":\"?\"}", s).ok().and_then(|t| match t {
+            Top::Object(o) => Some(o.fields[0].1.clone()),
+            _ => None,
+        }),
+        Some(JVal::Str("?".to_owned(), None))
+    );
+    assert!(parse_line("{\"\\uD83D\":1}", s).is_err());
+    // A bad escape fails the string, not the record, when the parser can read on.
+    let bad = parse_line("{\"s\":\"\\u12\"}", s).expect("reads on");
+    assert!(bad.whole().is_err());
+    assert!(parse_line("{\"s\":\"\\u12\",\"t\":1}", s).is_ok());
+    assert!(parse_line("{\"s\":\"\\u1z2\"}", s).is_err());
     // Duplicates are kept as written (a read takes the last; a map keeps
     // both).
     let Top::Object(o) = parse_line(r#"{"a":1,"a":2}"#, s).expect("dup") else {
@@ -409,7 +458,12 @@ fn tokenizer_options_change_the_syntax() {
     let Top::Object(o) = parse_line("{'a':'b\\'c'}", single).expect("single") else {
         panic!("object")
     };
-    assert_eq!(o.fields[0].1, JVal::Str("b'c".to_owned()));
+    assert_eq!(o.fields[0].1, JVal::Str("b'c".to_owned(), None));
+    // Spark's default is on (S4-R-1); an explicit false refuses them.
+    let default = syntax_of(&serde_json::json!({}));
+    assert!(parse_line("{'a':'b'}", default).is_ok());
+    let off = syntax_of(&serde_json::json!({"allowSingleQuotes": "false"}));
+    assert!(parse_line("{'a':'b'}", off).is_err());
     // Leading zeros.
     let zeros = syntax_of(&serde_json::json!({"allowNumericLeadingZeros": "true"}));
     assert!(matches!(
@@ -421,12 +475,20 @@ fn tokenizer_options_change_the_syntax() {
     let Top::Object(o) = parse_line("{\"a\":\"\\q\\u0041\"}", any).expect("any") else {
         panic!("object")
     };
-    assert_eq!(o.fields[0].1, JVal::Str("qA".to_owned()));
-    assert!(parse_line("{\"a\":\"\\q\"}", syntax_of(&serde_json::json!({}))).is_err());
+    assert_eq!(o.fields[0].1, JVal::Str("qA".to_owned(), None));
+    // Without it the string fails at `q`, its last character: a broken
+    // member whose closing quote is stray (the record step decides).
+    let strict = syntax_of(&serde_json::json!({}));
+    let failed_member = |text: &str| match parse_line(text, strict) {
+        Ok(Top::Object(o)) => o.fields[0].1 == JVal::Broken(Broken::Quote),
+        _ => false,
+    };
+    assert!(failed_member("{\"a\":\"\\q\"}"));
+    assert!(parse_line("{\"a\":\"\\qz\"}", strict).is_err());
     // Unquoted control characters.
     let controls = syntax_of(&serde_json::json!({"allowUnquotedControlChars": "true"}));
     assert!(parse_line("{\"a\":\"\u{1}\"}", controls).is_ok());
-    assert!(parse_line("{\"a\":\"\u{1}\"}", syntax_of(&serde_json::json!({}))).is_err());
+    assert!(failed_member("{\"a\":\"\u{1}\"}"));
     // `multiLine` splits top-level values across lines and comments.
     let text = "{\n \"a\" : 1 ,\n \"b\" : [1,\n2]\n}\n{\"a\":2}\n";
     let pos = 0;
@@ -787,7 +849,6 @@ fn primitives_as_string_reads_scalars_as_text() {
 
 #[test]
 fn nested_values_in_scalar_columns_are_malformed() {
-    use ErrorClass::UnsupportedDataTypeForDatasource;
     let o = options(&serde_json::json!({}));
     // A nested value in a non-string column is a malformed record, not a failed scan:
     // PERMISSIVE keeps the good fields plus the raw record in the corrupt
@@ -861,7 +922,7 @@ fn nested_values_in_scalar_columns_are_malformed() {
     .expect("pruned");
     assert_eq!(rows_of(&got), [vec![Some("1".into())]]);
     // A nested requested schema reads (`golden_tests` holds the cases);
-    // the writer still refuses one at write planning.
+    // the writer writes one too.
     let nested = Arc::new(Schema::new(vec![Field::new(
         "n",
         DataType::List(Arc::new(Field::new("item", DataType::Int32, true))),
@@ -876,23 +937,59 @@ fn nested_values_in_scalar_columns_are_malformed() {
     let list = got[0].column(0).as_list::<i32>();
     assert_eq!(list.value(0).len(), 2);
     assert!(list.is_null(1));
+    // The writer takes a nested column too (`nested_values_write_as_jackson_does`).
     let batch = RecordBatch::new_empty(nested);
-    let e = encode(&batch, &o).expect_err("nested write");
-    assert_eq!(e.error_class(), UnsupportedDataTypeForDatasource);
-    let e = JsonFormat
+    assert!(encode(&batch, &o).expect("nested write").is_empty());
+    JsonFormat
         .check_write(&batch.schema(), &o)
-        .expect_err("nested check");
-    assert_eq!(
-        e,
-        crate::error::FormatError::Other(
-            krishiv_common::error::UnsupportedDataTypeForDatasource {
-                format: "JSON".to_owned(),
-                column_name: "`n`".to_owned(),
-                column_type: "\"ARRAY<INT>\"".to_owned(),
-            }
-            .into()
-        )
-    );
+        .expect("nested check");
+}
+
+#[test]
+fn a_map_with_a_struct_array_or_map_key_is_refused_at_planning() {
+    // Spark writes such a key as its internal `toString` (`{"[1]":..}`), which is not written
+    // here; a refusal beats property names that differ from Spark's.
+    use arrow_schema::Fields;
+    let o = options(&serde_json::json!({}));
+    let int = || Field::new("a", DataType::Int32, true);
+    let keys = [
+        DataType::Struct(Fields::from(vec![int()])),
+        DataType::List(Arc::new(int())),
+        DataType::Map(
+            Arc::new(Field::new(
+                "entries",
+                DataType::Struct(Fields::from(vec![
+                    Field::new("key", DataType::Utf8, false),
+                    int(),
+                ])),
+                false,
+            )),
+            false,
+        ),
+        // Spark writes a year-month interval key as its month count, not its text.
+        DataType::Interval(arrow_schema::IntervalUnit::YearMonth),
+        // The same for a day-time interval key (a microsecond count in Spark).
+        DataType::Duration(TimeUnit::Microsecond),
+    ];
+    for key in keys {
+        let entry = Field::new(
+            "entries",
+            DataType::Struct(Fields::from(vec![
+                Field::new("key", key, false),
+                Field::new("value", DataType::Int32, true),
+            ])),
+            false,
+        );
+        let schema = Schema::new(vec![Field::new(
+            "m",
+            DataType::Map(Arc::new(entry), false),
+            true,
+        )]);
+        let err = JsonFormat
+            .check_write(&Arc::new(schema), &o)
+            .expect_err("a nested key is refused");
+        assert!(format!("{err:?}").contains("JSON"), "{err:?}");
+    }
 }
 
 #[test]
@@ -1059,194 +1156,6 @@ fn inference_follows_spark_rules() {
 }
 
 #[test]
-fn dropped_records_keep_their_row_index_across_splits() {
-    let text = "{\"a\":0}\n{\"a\":oops}\n{\"a\":2}\n{\"a\":bad}\n{\"a\":4}\n";
-    let bytes = text.as_bytes();
-    let o = options(&serde_json::json!({"mode": "DROPMALFORMED"}));
-    let schema = ddl("a int");
-    let req = row_indexed(&schema);
-    let size = bytes.len() as u64;
-    let indexes = |range: ByteRange| -> Vec<(i64, i32)> {
-        let got = read_split(bytes, &o, &req, range).expect("read");
-        let mut seen = Vec::new();
-        for b in &got {
-            let a = b.column(0).as_primitive::<Int32Type>();
-            let idx = b.column_by_name(ROW_INDEX_COLUMN).expect("row index");
-            let idx = idx.as_primitive::<Int64Type>();
-            seen.extend((0..b.num_rows()).map(|i| (idx.value(i), a.value(i))));
-        }
-        seen
-    };
-    // The index is the record's place in the file, dropped records included.
-    let want = vec![(0, 0), (2, 2), (4, 4)];
-    assert_eq!(indexes(ByteRange::new(0, size)), want);
-    let mut halves = indexes(ByteRange::new(0, 18));
-    halves.extend(indexes(ByteRange::new(18, size)));
-    halves.sort_unstable();
-    assert_eq!(halves, want);
-}
-
-#[test]
-fn comment_prefixed_arrays_number_each_row_across_splits() {
-    // With allowComments a comment before a top-level array does not hide
-    // it: a split that starts later counts its rows as the main loop does.
-    let text = "/* c */[{\"a\":0},{\"a\":1}]\n/* d */ []\n{\"a\":2}\n";
-    let bytes = text.as_bytes();
-    let schema = ddl("a int");
-    let req = row_indexed(&schema);
-    let size = bytes.len() as u64;
-    let o = options(&serde_json::json!({ "allowComments": "true" }));
-    let indexes = |range: ByteRange| -> Vec<(i64, i32)> {
-        let got = read_split(bytes, &o, &req, range).expect("read");
-        let mut seen = Vec::new();
-        for b in &got {
-            let a = b.column(0).as_primitive::<Int32Type>();
-            let idx = b.column_by_name(ROW_INDEX_COLUMN).expect("row index");
-            let idx = idx.as_primitive::<Int64Type>();
-            seen.extend((0..b.num_rows()).map(|i| (idx.value(i), a.value(i))));
-        }
-        seen
-    };
-    let want = vec![(0, 0), (1, 1), (2, 2)];
-    assert_eq!(indexes(ByteRange::new(0, size)), want);
-    for cut in 1..size {
-        let mut halves = indexes(ByteRange::new(0, cut));
-        halves.extend(indexes(ByteRange::new(cut, size)));
-        halves.sort_unstable();
-        assert_eq!(halves, want, "cut at {cut}");
-    }
-}
-
-#[test]
-fn a_large_list_column_reads_with_large_offsets() {
-    // A caller's schema may hold a LargeList; it builds like a List.
-    let item = Arc::new(Field::new("element", DataType::Int64, true));
-    let schema: SchemaRef = Arc::new(Schema::new(vec![Field::new(
-        "xs",
-        DataType::LargeList(item),
-        true,
-    )]));
-    let o = options(&serde_json::json!({}));
-    let text = "{\"xs\":[1,2]}\n{\"xs\":null}\n{\"xs\":[]}\n{\"xs\":[3]}\n";
-    let got = read(text.as_bytes(), &o, &ScanRequest::all(Arc::clone(&schema))).expect("read");
-    let col = got[0].column(0).as_list::<i64>();
-    assert_eq!(col.len(), 4);
-    assert!(col.is_null(1));
-    assert_eq!(col.value_offsets(), &[0, 2, 2, 2, 3]);
-    let items = col.values().as_primitive::<Int64Type>();
-    assert_eq!(items.values(), &[1, 2, 3]);
-}
-
-#[test]
-fn top_level_arrays_number_each_row_across_splits() {
-    // Each object of a top-level array is its own row with its own index; a
-    // split that starts later counts the array lines before it the same way.
-    let text =
-        "[{\"a\":0},{\"a\":1}]\n[]\n{\"a\":2}\n[{\"a\":3},{\"a\":4},{\"a\":5}]\n[1]\n{\"a\":7}\n";
-    let bytes = text.as_bytes();
-    let schema = ddl("a int");
-    let req = row_indexed(&schema);
-    let size = bytes.len() as u64;
-    for mode in ["PERMISSIVE", "DROPMALFORMED"] {
-        let o = options(&serde_json::json!({ "mode": mode }));
-        let indexes = |range: ByteRange| -> Vec<(i64, Option<i32>)> {
-            let got = read_split(bytes, &o, &req, range).expect("read");
-            let mut seen = Vec::new();
-            for b in &got {
-                let a = b.column(0).as_primitive::<Int32Type>();
-                let idx = b.column_by_name(ROW_INDEX_COLUMN).expect("row index");
-                let idx = idx.as_primitive::<Int64Type>();
-                seen.extend(
-                    (0..b.num_rows()).map(|i| (idx.value(i), (!a.is_null(i)).then(|| a.value(i)))),
-                );
-            }
-            seen
-        };
-        let mut want: Vec<(i64, Option<i32>)> = (0..6).map(|i| (i64::from(i), Some(i))).collect();
-        if mode == "PERMISSIVE" {
-            want.push((6, None));
-        }
-        want.push((7, Some(7)));
-        assert_eq!(indexes(ByteRange::new(0, size)), want, "{mode}");
-        for cut in 1..size {
-            let mut halves = indexes(ByteRange::new(0, cut));
-            halves.extend(indexes(ByteRange::new(cut, size)));
-            halves.sort_unstable();
-            assert_eq!(halves, want, "{mode} cut at {cut}");
-        }
-    }
-}
-
-#[test]
-fn splits_read_each_line_once() {
-    let mut text = String::new();
-    for i in 0..600 {
-        if i % 11 == 0 {
-            text.push('\n');
-        } else if i % 13 == 0 {
-            text.push_str(&format!("{{\"a\":broken{i}}}\n"));
-        } else {
-            text.push_str(&format!("{{\"a\":{i},\"s\":\"v{i}\"}}\n"));
-        }
-    }
-    let bytes = text.as_bytes();
-    let o = options(&serde_json::json!({}));
-    let schema = ddl("a int, s string");
-    let req = row_indexed(&schema);
-    let whole = read(bytes, &o, &req).expect("read");
-    let size = bytes.len() as u64;
-    for cuts in [
-        vec![0, size],
-        vec![0, 7, 100, size / 2, size - 3, size],
-        vec![0, 1, 2, 3, size],
-    ] {
-        let mut seen = Vec::new();
-        for w in cuts.windows(2) {
-            let got = read_split(bytes, &o, &req, ByteRange::new(w[0], w[1])).expect("read");
-            for b in &got {
-                let a = b.column(0).as_primitive::<Int32Type>();
-                let idx = b.column_by_name(ROW_INDEX_COLUMN).expect("row index");
-                let idx = idx.as_primitive::<Int64Type>();
-                seen.extend(
-                    (0..b.num_rows())
-                        .filter(|i| !a.is_null(*i))
-                        .map(|i| (idx.value(i), a.value(i))),
-                );
-            }
-        }
-        seen.sort_unstable();
-        let mut want: Vec<(i64, i32)> = rows_of(&whole)
-            .iter()
-            .enumerate()
-            .filter_map(|(n, r)| r[0].as_deref().map(|v| (n as i64, v.parse().expect("int"))))
-            .collect();
-        want.sort_unstable();
-        assert_eq!(seen, want, "cuts {cuts:?}");
-    }
-    let o = options(&serde_json::json!({"multiLine": "true"}));
-    let all = read(bytes, &o, &ScanRequest::all(Arc::clone(&schema))).expect("read");
-    assert!(!all.is_empty());
-    let later = read_split(
-        bytes,
-        &o,
-        &ScanRequest::all(Arc::clone(&schema)),
-        ByteRange::new(3, size),
-    )
-    .expect("read");
-    assert!(later.is_empty());
-    assert_eq!(
-        JsonFormat.capabilities(&o).splittable,
-        crate::format::Splittable::No
-    );
-    assert_eq!(
-        JsonFormat
-            .capabilities(&options(&serde_json::json!({})))
-            .splittable,
-        crate::format::Splittable::ByCodec
-    );
-}
-
-#[test]
 fn multi_line_records_span_lines() {
     let o = options(&serde_json::json!({"multiLine": "true"}));
     let text = "{\n  \"a\": 1,\n  \"b\": \"x\\ty\"\n}\n{\n\"a\": 2\n}\n";
@@ -1281,21 +1190,40 @@ fn multi_line_records_span_lines() {
 
 #[test]
 fn encodings_and_line_separators() {
-    use ErrorClass::KrishivUnsupportedFeature as Unsupported;
-    // Latin-1 and ASCII decode; invalid bytes become U+FFFD like Spark.
+    // Latin-1 and ASCII decode; a line that is not ASCII is corrupt (Spark 4.3.0).
     let latin = [b'{', b'"', b'a', b'"', b':', b'"', 0xE9, b'"', b'}', b'\n'];
     let schema = ddl("a string");
-    for (name, value) in [("encoding", "ISO-8859-1"), ("charset", "LATIN1")] {
-        let o = options(&serde_json::json!({name: value}));
+    for (name, value) in [("encoding", "ISO-8859-1"), ("charset", "iso-8859-1")] {
+        let o = options(&serde_json::json!({name: value, "lineSep": "\n"}));
         let got = read(&latin, &o, &ScanRequest::all(Arc::clone(&schema))).expect("read");
         assert_eq!(rows_of(&got), [vec![Some("é".into())]]);
     }
-    let o = options(&serde_json::json!({"encoding": "US-ASCII"}));
+    let o = options(&serde_json::json!({"encoding": "US-ASCII", "lineSep": "\n"}));
     let got = read(&latin, &o, &ScanRequest::all(Arc::clone(&schema))).expect("read");
-    assert_eq!(rows_of(&got), [vec![Some("�".into())]]);
+    assert_eq!(rows_of(&got), [vec![None]]);
+    // Lines in these charsets need a `lineSep`; `multiLine` and UTF-8 reads, and
+    // writes, do not (Spark 4.3.0 and 3.5.7). The message has the name as given.
+    let new = |o: serde_json::Value, writing| {
+        super::options::JsonOptions::new(&options(&o), writing).map(|_| ())
+    };
+    for name in ["US-ASCII", "ISO-8859-1", "iso-8859-1"] {
+        for key in ["encoding", "charset"] {
+            let e = new(serde_json::json!({key: name}), false).expect_err("lineSep");
+            assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
+            let text = format!("The lineSep option must be specified for the {name} encoding");
+            assert!(e.to_string().contains(&text), "{e}");
+        }
+        new(
+            serde_json::json!({"encoding": name, "multiLine": "true"}),
+            false,
+        )
+        .expect("whole");
+        new(serde_json::json!({"encoding": name}), true).expect("write");
+    }
+    new(serde_json::json!({"encoding": "utf-8"}), false).expect("UTF-8");
     let o = options(&serde_json::json!({"encoding": "EBCDIC"}));
     let e = read(b"{}\n", &o, &ScanRequest::all(Arc::clone(&schema))).expect_err("charset");
-    assert_eq!(e.error_class(), Unsupported);
+    assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);
     let o = options(&serde_json::json!({"lineSep": ";"}));
     let got = read(b"{\"a\":1};{\"a\":2};", &o, &ScanRequest::all(ddl("a int"))).expect("read");
     assert_eq!(
@@ -1592,16 +1520,6 @@ fn read_path_option_negatives() {
     let o = options(&serde_json::json!({"samplingRatio": "2.0"}));
     let s = infer(b"{\"a\":1}\n", &o).expect("ratio above 1 reads all rows");
     assert_eq!(s.fields().len(), 1);
-    // An invalid `mode` is rejected at option-parse level, like CSV.
-    let user = BTreeMap::from([(
-        "mode".to_owned(),
-        OptionValue::from_user("mode", "WHATEVER"),
-    )]);
-    let e = JsonFormat
-        .options()
-        .parse(&user, &Config::new())
-        .expect_err("bad mode");
-    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
     // An invalid `encoding` fails the read; an empty `lineSep` fails option parsing.
     let e = read(
         b"{}\n",
@@ -1609,7 +1527,7 @@ fn read_path_option_negatives() {
         &ScanRequest::all(ddl("a int")),
     )
     .expect_err("bad charset");
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert_eq!(e.error_class(), ErrorClass::InvalidParameterValueCharset);
     let e = super::options::JsonOptions::new(&options(&serde_json::json!({"lineSep": ""})), false)
         .expect_err("empty lineSep");
     assert_eq!(e.error_class(), ErrorClass::KrishivInvalidFormatOptionValue);
@@ -1632,11 +1550,8 @@ fn read_path_option_negatives() {
 
 #[test]
 fn bad_option_values_are_typed_errors() {
-    use ErrorClass::{
-        KrishivInvalidFormatOptionValue as Invalid, KrishivUnsupportedFeature as Unsupported,
-    };
+    use ErrorClass::KrishivInvalidFormatOptionValue as Invalid;
     for opts in [
-        serde_json::json!({"mode": "WHATEVER"}),
         serde_json::json!({"samplingRatio": "0"}),
         serde_json::json!({"samplingRatio": "-1"}),
         serde_json::json!({"samplingRatio": "x"}),
@@ -1673,7 +1588,11 @@ fn bad_option_values_are_typed_errors() {
     let Err(e) = super::options::JsonOptions::new(&o, true) else {
         panic!("want an error for {opts}")
     };
-    assert_eq!(e.error_class(), Unsupported, "{opts}");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InvalidParameterValueCharset,
+        "{opts}"
+    );
     let o = options(&serde_json::json!({"compression": "zstd"}));
     let Err(e) = super::options::JsonOptions::new(&o, true) else {
         panic!("want an error for zstd")

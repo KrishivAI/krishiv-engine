@@ -14,13 +14,17 @@ impl Resolver<'_> {
     /// aggregate does not compute yet, and grouping attributes it does not
     /// output, are added to it (and passed up through the projections of
     /// lateral aliases above it); the flag says whether its output grew.
+    /// `op` is `"Having"` for a SQL `HAVING` (Spark's `UnresolvedHaving`, which keeps a star) and `"Filter"` for
+    /// any other filter (a DataFrame `filter`, which expands stars as a `WHERE`, checked against Spark 4.2.0);
+    /// both are the operator `Filter` in errors.
     pub(in crate::analyzer) fn over_agg(
         &mut self,
         agg: &Rel,
         exprs: &[Arc<Expr>],
         env: &Arc<Env>,
-        op: &'static str,
+        clause: &'static str,
     ) -> Result<(Vec<Bound>, Rel, bool), AnalysisError> {
+        let op = if clause == "Having" { "Filter" } else { clause };
         let Some(info) = agg.agg.clone() else {
             return Err(unsupported("a plan shape", agg.plan.origin));
         };
@@ -30,7 +34,7 @@ impl Resolver<'_> {
         let mut pin = None;
         let exprs = match &info.metric {
             Some(m) if matches!(op, "Sort" | "Filter") && !info.has_windows() => {
-                deferred = self.deferred_measures(m, exprs, env, op)?;
+                deferred = self.deferred_measures(m, exprs, env, clause)?;
                 pin = m.pin.as_ref().map(|_| Arc::clone(m));
                 deferred.as_slice()
             }
@@ -47,6 +51,12 @@ impl Resolver<'_> {
         cx.lenient = true;
         cx.agg_scope = Some(&info.input.out);
         cx.grouping = info.analytics.is_some();
+        cx.stars = match clause {
+            "Filter" => super::super::exprs::StarUse::Expand,
+            "Having" => super::super::exprs::StarUse::Operator("UnresolvedHaving"),
+            "Qualify" => super::super::exprs::StarUse::Operator("UnresolvedQualify"),
+            other => super::super::exprs::StarUse::Operator(other),
+        };
         if op == "Filter" {
             cx.windows = WindowUse::Having;
         } else if op == "Qualify" {
@@ -71,6 +81,24 @@ impl Resolver<'_> {
         for e in exprs {
             match self.bind(e, &cx) {
                 Ok(b) => bounds.push(b),
+                // An `ORDER BY` path or subscript the output of that name cannot serve
+                // (`SELECT 'a' AS c ... GROUP BY c ORDER BY c.f`) reads the grouping column,
+                // as in Spark; when that fails too, the first error stands. `HAVING` reads the
+                // grouping column first and has no such retry.
+                Err(err)
+                    if op == "Sort"
+                        && matches!(
+                            err.error.error_class().name(),
+                            "INVALID_EXTRACT_BASE_FIELD_TYPE" | "FIELD_NOT_FOUND"
+                        ) =>
+                {
+                    let mut below = Self::cx(&info.keys, &rels, env, op);
+                    below.extra = Some(&agg.out);
+                    below.lenient = true;
+                    below.agg_scope = cx.agg_scope;
+                    below.grouping = cx.grouping;
+                    bounds.push(self.bind(e, &below).map_err(|_| err)?);
+                }
                 // A grouping expression written out in full (`GROUP BY x + 1
                 // ORDER BY x + 1`) is the aggregate's output, wherever it
                 // appears in the expression; names it does not cover stay
@@ -201,70 +229,81 @@ impl Resolver<'_> {
         }
         let mut changed = false;
         let out = Arc::clone(e)
-            .transform_down(&mut |x: Arc<Expr>| -> Result<Arc<Expr>, Infallible> {
-                // Leaves resolve by name; aggregate calls and the rest of
-                // the output are bound by the caller.
-                // A dotted name (`s.a`) may be a field of a grouped struct,
-                // which is a grouping expression, so it is probed.
-                let dotted = matches!(&x.node, ExprNode::Column(c) if c.name.len() > 1);
-                if !dotted
-                    && matches!(
-                        x.node,
-                        ExprNode::Column(_) | ExprNode::Literal(_) | ExprNode::Star(_)
-                    )
-                {
-                    return Ok(x);
-                }
-                let Ok(b) = self.expr(&x, &probe) else {
-                    return Ok(x);
-                };
-                if b.agg.is_some() || b.outer.is_some() || !b.lateral.is_empty() {
-                    return Ok(x);
-                }
-                // The probe's expressions are dropped on return: their
-                // addresses must not outlive them in a memo.
-                let key = semantic_key(&b.expr, &mut HashMap::new());
-                if !grouping.contains(&key) && !st.known.iter().any(|(k, _)| *k == key) {
-                    return Ok(x);
-                }
-                let a = match st.known.iter().find(|(k, _)| *k == key) {
-                    Some((_, a)) => a.clone(),
-                    None => {
-                        let output = self.attr(&pretty(&b.expr, self.ctx.conf.session_zone), &b.ty);
-                        // The aggregate computes the grouping expression
-                        // as written in `GROUP BY`: a commuted spelling
-                        // (`1 + a` for `a + 1`) would read `a` ungrouped.
-                        let computed = info
-                            .grouping
-                            .iter()
-                            .find(|g| semantic_key(g, st.memo) == key)
-                            .map_or_else(|| Arc::clone(&b.expr), Arc::clone);
-                        st.grown
-                            .aggregates
-                            .push(Arc::new(Expr::new(ExprNode::Resolved(
-                                ResolvedExpr::Alias {
-                                    expr: computed,
-                                    output: output.clone(),
-                                },
-                            ))));
-                        let a = Attr {
-                            col: output,
-                            qual: no_qual(),
-                            source: None,
-                            duplicate: false,
-                        };
-                        st.grown.out.push(a.clone());
-                        st.known.push((key, a.clone()));
-                        a
+            .transform_down_pruned(
+                &mut |x: Arc<Expr>| -> Result<(Arc<Expr>, bool), Infallible> {
+                    // Leaves resolve by name; aggregate calls and the rest of
+                    // the output are bound by the caller.
+                    // A dotted name (`s.a`) may be a field of a grouped struct,
+                    // which is a grouping expression, so it is probed.
+                    let dotted = matches!(&x.node, ExprNode::Column(c) if c.name.len() > 1);
+                    if !dotted
+                        && matches!(
+                            x.node,
+                            ExprNode::Column(_) | ExprNode::Literal(_) | ExprNode::Star(_)
+                        )
+                    {
+                        return Ok((x, true));
                     }
-                };
-                if !st.visible.contains(&a.col.id) && !st.pass.iter().any(|p| p.col.id == a.col.id)
-                {
-                    st.pass.push(a.clone());
-                }
-                changed = true;
-                Ok(col_expr(&a.col, x.origin))
-            })
+                    let Ok(b) = self.expr(&x, &probe) else {
+                        return Ok((x, true));
+                    };
+                    if b.agg.is_some() || b.outer.is_some() || !b.lateral.is_empty() {
+                        // An aggregate call's arguments read the input rows: a
+                        // grouping expression inside them stays as written.
+                        let call = matches!(
+                            &b.expr.node,
+                            ExprNode::Resolved(ResolvedExpr::Function(f))
+                                if f.kind == FunctionKind::Aggregate
+                        );
+                        return Ok((x, !call));
+                    }
+                    // The probe's expressions are dropped on return: their
+                    // addresses must not outlive them in a memo.
+                    let key = semantic_key(&b.expr, &mut HashMap::new());
+                    if !grouping.contains(&key) && !st.known.iter().any(|(k, _)| *k == key) {
+                        return Ok((x, true));
+                    }
+                    let a = match st.known.iter().find(|(k, _)| *k == key) {
+                        Some((_, a)) => a.clone(),
+                        None => {
+                            let output =
+                                self.attr(&pretty(&b.expr, self.ctx.conf.session_zone), &b.ty);
+                            // The aggregate computes the grouping expression
+                            // as written in `GROUP BY`: a commuted spelling
+                            // (`1 + a` for `a + 1`) would read `a` ungrouped.
+                            let computed = info
+                                .grouping
+                                .iter()
+                                .find(|g| semantic_key(g, st.memo) == key)
+                                .map_or_else(|| Arc::clone(&b.expr), Arc::clone);
+                            st.grown
+                                .aggregates
+                                .push(Arc::new(Expr::new(ExprNode::Resolved(
+                                    ResolvedExpr::Alias {
+                                        expr: computed,
+                                        output: output.clone(),
+                                    },
+                                ))));
+                            let a = Attr {
+                                col: output,
+                                qual: no_qual(),
+                                source: None,
+                                duplicate: false,
+                            };
+                            st.grown.out.push(a.clone());
+                            st.known.push((key, a.clone()));
+                            a
+                        }
+                    };
+                    if !st.visible.contains(&a.col.id)
+                        && !st.pass.iter().any(|p| p.col.id == a.col.id)
+                    {
+                        st.pass.push(a.clone());
+                    }
+                    changed = true;
+                    Ok((col_expr(&a.col, x.origin), false))
+                },
+            )
             .unwrap_or_else(|never| match never {});
         changed.then_some(out)
     }
@@ -401,6 +440,7 @@ impl Resolver<'_> {
         } else {
             self.group_keys(&c, keys, &items, env)?
         };
+        self.refuse_session_range(group.iter().map(|b| &*b.expr), p.origin)?;
         // No grouping (`HAVING` without `GROUP BY`): Spark's
         // `MISSING_GROUP_BY` for an ungrouped column.
         let global = group.is_empty();
@@ -496,11 +536,14 @@ impl Resolver<'_> {
             if slot.is_none() {
                 let mut cx = Self::cx(&c.out, &rels, env, "Aggregate");
                 cx.aliases = &aliases;
+                // Windows bind, so `check_grouping` refuses them in Spark's order.
+                cx.windows = WindowUse::GroupKey;
+                cx.stars = super::super::exprs::StarUse::Operator("Aggregate");
                 *slot = Some(self.bind(k, &cx)?);
             }
         }
         let group: Vec<Bound> = group.into_iter().flatten().collect();
-        self.check_grouping(&group, items)?;
+        self.check_grouping(&group, items, c)?;
         Ok(group)
     }
 
@@ -515,6 +558,7 @@ impl Resolver<'_> {
         &self,
         group: &[Bound],
         items: &[Bound],
+        c: &Rel,
     ) -> Result<(), AnalysisError> {
         let mut memo = HashMap::new();
         let mut lateral: Vec<u128> = Vec::new();
@@ -527,7 +571,11 @@ impl Resolver<'_> {
             if has_aggregate(&b.expr) {
                 return Err(AnalysisError::new(
                     GroupByAggregate {
-                        sql_expr: pretty(&b.expr, self.ctx.conf.session_zone),
+                        sql_expr: pretty_with(
+                            &qualified(&b.expr, &c.out),
+                            self.ctx.conf.session_zone,
+                            self.ctx.profile.name_rule(),
+                        ),
                     },
                     b.expr.origin,
                 ));
@@ -538,6 +586,25 @@ impl Resolver<'_> {
                     Origin::UNKNOWN,
                 ));
             }
+        }
+        // A window without an aggregate: Spark reports an ungrouped column
+        // of the select list before the window in the grouping.
+        if let Some(w) = group.iter().find(|b| has_window(&b.expr)) {
+            if let Some(name) = ungrouped_column(items, group) {
+                return Err(AnalysisError::new(
+                    MissingAggregation {
+                        expression: format!("\"{name}\""),
+                        expression_any_value: format!("\"any_value({name})\""),
+                    },
+                    Origin::UNKNOWN,
+                ));
+            }
+            return Err(super::super::windows::misplaced(
+                WindowUse::Other,
+                w,
+                "Aggregate",
+                w.expr.origin,
+            ));
         }
         Ok(())
     }
@@ -563,28 +630,25 @@ impl Resolver<'_> {
             ));
         };
         let item = &items[i - 1];
-        if item.win.is_some() {
-            return Err(super::super::windows::misplaced(
-                WindowUse::Other,
-                item,
-                origin,
-            ));
-        }
         if !item.lateral.is_empty() {
             return Err(AnalysisError::new(
                 UnsupportedFeatureLateralColumnAliasInGroupBy {},
                 Origin::UNKNOWN,
             ));
         }
-        // `named` aliases every item with an aggregate.
-        if let (Some(_), ExprNode::Resolved(ResolvedExpr::Alias { expr, output })) =
-            (item.agg, &item.expr.node)
+        // `named` aliases every item with an aggregate, a window's included.
+        if has_aggregate(&item.expr)
+            && let ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) = &item.expr.node
         {
-            let text = pretty(&qualified(expr, &c.out), self.ctx.conf.session_zone);
+            let rule = self.ctx.profile.name_rule();
+            let text = pretty_with(&qualified(expr, &c.out), self.ctx.conf.session_zone, rule);
             return Err(AnalysisError::new(
                 GroupByPosAggregate {
                     index: n.to_string(),
-                    agg_expr: format!("{text} AS {}", quote_if_needed(&output.name)),
+                    agg_expr: format!(
+                        "{text} AS {}",
+                        krishiv_common::names::quote_if_needed(&output.name, rule)
+                    ),
                 },
                 origin,
             ));
@@ -720,4 +784,65 @@ impl Resolver<'_> {
         info.top = Some(top.into());
         self.aggregate_rel(origin, info, &[])
     }
+}
+
+/// The first column the select list reads outside an aggregate call and
+/// outside every subexpression that is a grouping key (semantically equal, so
+/// `a + 1` under `GROUP BY a + 1` reads no ungrouped column). A window's
+/// function is not an aggregate call here: its arguments are read per row.
+/// A key holding a window covers nothing: Spark takes windows out of the
+/// select list before this check.
+fn ungrouped_column(items: &[Bound], group: &[Bound]) -> Option<String> {
+    let mut memo = HashMap::new();
+    let grouped: HashSet<u128> = group
+        .iter()
+        .filter(|b| !has_window(&b.expr))
+        .map(|b| semantic_key(&b.expr, &mut memo))
+        .collect();
+    let mut stack: Vec<(Arc<Expr>, bool)> = items
+        .iter()
+        .rev()
+        .map(|b| (Arc::clone(&b.expr), false))
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some((e, window_function)) = stack.pop() {
+        if !seen.insert((super::super::bind::addr(&*e), window_function)) {
+            continue;
+        }
+        if grouped.contains(&semantic_key(&e, &mut memo)) {
+            continue;
+        }
+        match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Column(c)) => {
+                return Some(c.name.clone());
+            }
+            ExprNode::Resolved(ResolvedExpr::Function(f))
+                if f.kind == FunctionKind::Aggregate && !window_function => {}
+            node => {
+                let function = match node {
+                    ExprNode::Window(w) => Some(super::super::bind::addr(&*w.function)),
+                    _ => None,
+                };
+                let mut kids = Vec::new();
+                e.for_each_child(&mut |k| {
+                    let own = function == Some(super::super::bind::addr(&**k));
+                    kids.push((Arc::clone(k), own));
+                });
+                stack.extend(kids.into_iter().rev());
+            }
+        }
+    }
+    None
+}
+
+/// Whether `e` holds a window expression. Expressions are DAGs, so a shared
+/// one is visited once.
+fn has_window(e: &Arc<Expr>) -> bool {
+    crate::walk::visit_distinct(crate::walk::Node::Expr(e), |n| match n {
+        crate::walk::Node::Expr(x) if matches!(x.node, ExprNode::Window(_)) => {
+            std::ops::ControlFlow::Break(())
+        }
+        _ => std::ops::ControlFlow::Continue(()),
+    })
+    .is_break()
 }

@@ -27,3 +27,11 @@ reason = "unmaintained; dev-only, through loom 0.7.2; no safe upgrade"
 id = "RUSTSEC-2026-0543"
 ignoreUntil = 2027-05-19
 reason = "unmaintained; required by every Arrow crate; no safe upgrade"
+
+# humantime is unmaintained (chronotope/chrono#1768, same announcement as chrono); it has no
+# successor release. It comes through krishiv-store's `cloud` feature, object_store 0.14 and
+# sqllogictest 0.29. Mirrors the deny.toml ignore. Replace it with jiff after 0.3.1 (queue row).
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0542"
+ignoreUntil = 2027-01-31
+reason = "unmaintained; through krishiv-store (cloud), object_store 0.14 and sqllogictest 0.29; no safe upgrade"

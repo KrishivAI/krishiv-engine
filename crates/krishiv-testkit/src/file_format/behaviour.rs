@@ -311,13 +311,16 @@ pub fn options(fx: &dyn FormatFixture) -> SuiteResult {
         class(&e)
     );
     ensure!(e.to_string().contains(first.name), "no suggestion in {e}");
-    // Defaults are typed.
+    // Defaults are typed; `None` and `WhenSet` (a value only when the user sets one) give none.
     let d = FormatOptions::defaults(schema);
     for spec in schema.options {
         let has =
             d.bool(spec.name).is_some() || d.int(spec.name).is_some() || d.str(spec.name).is_some();
         ensure!(
-            has == (spec.default != krishiv_io::OptionDefault::None),
+            has != matches!(
+                spec.default,
+                krishiv_io::OptionDefault::None | krishiv_io::OptionDefault::WhenSet { .. }
+            ),
             "default of {}",
             spec.name
         );
@@ -418,7 +421,10 @@ pub fn options(fx: &dyn FormatFixture) -> SuiteResult {
 /// A value `spec` accepts.
 pub(super) fn valid_text(spec: &krishiv_io::OptionSpec) -> String {
     match spec.kind {
-        OptionKind::Bool | OptionKind::ToBoolean | OptionKind::GetBool => "true".to_owned(),
+        OptionKind::Bool
+        | OptionKind::ToBoolean
+        | OptionKind::GetBool
+        | OptionKind::SourceBoolean => "true".to_owned(),
         OptionKind::Int { min, .. } => min.to_string(),
         OptionKind::Enum(values) => values.first().map_or_else(String::new, |v| (*v).to_owned()),
         OptionKind::String | OptionKind::Secret => "x".to_owned(),

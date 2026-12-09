@@ -22,9 +22,17 @@ pub struct DataFrameWriter {
     /// The write is into a bucketed table ([`Self::for_table_bucket`]): `bucket_by` and `sort_by` are the table's, and
     /// the files are laid out by them. A plain `save` or `insertInto` of a bucketed writer is still refused, as in Spark.
     pub(super) bucket_table: bool,
+    /// `INSERT OVERWRITE DIRECTORY ... USING csv` writes duplicate column names (Spark's command
+    /// path has no name check for csv). `df.write.csv` still refuses them here, which differs from
+    /// Spark (it writes them too); the check moves onto the csv format when that is fixed.
+    pub(crate) skip_duplicate_check: bool,
     /// Whether [`Self::format`] was called: a table writer without one uses
     /// `spark.sql.sources.default`.
     pub(super) format_set: bool,
+    /// [`WriteTarget::replace_under`](crate::session::WriteTarget).
+    pub(crate) replace_under: Option<String>,
+    /// [`WriteTarget::overwrite_dynamic`](crate::session::WriteTarget).
+    pub(crate) overwrite_dynamic: Option<bool>,
 }
 
 impl DataFrameWriter {
@@ -213,6 +221,9 @@ impl DataFrameWriter {
             options: self.options,
             table_options: self.table_options,
             partition_by: self.partition_by,
+            skip_duplicate_check: self.skip_duplicate_check,
+            replace_under: self.replace_under,
+            overwrite_dynamic: self.overwrite_dynamic,
         };
         let df = match &target.bucket {
             Some(b) => b.with_bucket_id(&self.df).await?,
@@ -228,6 +239,12 @@ impl DataFrameWriter {
                     // A write reads the cache like any other action.
                     let (physical, fill) = df.physical_cached(&a).await?;
                     let _lease = fill.into_lease();
+                    // `coalesce(1)` / `repartition(1)`: one task writes, so one file.
+                    let physical = if a.analyzed.single_partition {
+                        physical.gathered()
+                    } else {
+                        physical
+                    };
                     let types: Vec<_> = a
                         .analyzed
                         .output

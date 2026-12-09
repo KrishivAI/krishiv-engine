@@ -19,6 +19,8 @@ pub(super) struct Expander<'a> {
     pub(super) view_namespace: Option<String>,
     /// Inside a stored view: the SQL path frozen with it.
     pub(super) view_path: Option<Vec<Vec<String>>>,
+    /// Inside a SQL temporary view's text: what it bound when it was created.
+    binding: Option<Arc<ViewBinding>>,
     /// Inside a definer view's text: the functions bound when it was created (review r8 item 1).
     pub(super) view_functions: Option<crate::store::BoundFunctions>,
     /// The catalog-store lookups so far, in plan order, without repeats.
@@ -48,6 +50,9 @@ pub(super) struct Expander<'a> {
     reached: Vec<(Option<usize>, ReachedView)>,
     /// The inlined query of each temporary view read, for [`Expansion::temp_texts`].
     temp_texts: Vec<Arc<LogicalPlan>>,
+    /// The inlined query of each temporary view read, with its default collation, for
+    /// [`Expansion::temp_collations`].
+    temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
     /// The stored views whose text the expansion is inside (indexes of [`Self::reached`]).
     open_views: Vec<usize>,
 }
@@ -87,6 +92,7 @@ impl<'a> Expander<'a> {
             inlined_temp: 0,
             view_namespace: namespace,
             view_path,
+            binding: None,
             view_functions: None,
             reads: Vec::new(),
             deferred: None,
@@ -99,6 +105,7 @@ impl<'a> Expander<'a> {
             keeps: Vec::new(),
             reached: Vec::new(),
             temp_texts: Vec::new(),
+            temp_collations: Vec::new(),
             open_views: Vec::new(),
         }
     }
@@ -121,6 +128,7 @@ impl<'a> Expander<'a> {
             keeps: self.keeps,
             reached: self.reached.into_iter().map(|(_, v)| v).collect(),
             temp_texts: self.temp_texts,
+            temp_collations: self.temp_collations,
         }
     }
 }
@@ -167,6 +175,15 @@ impl Expander<'_> {
             ReadSource::Table { name, options }
                 if options.contains_key(krishiv_plan::TIME_TRAVEL_OPTION) =>
             {
+                // A temporary relation named `session.v`, whatever `WITH` defines.
+                if let Some(view) = self.session_view_name(name)
+                    && self.catalog.exists(view, self.case_sensitive)
+                {
+                    return Err(krishiv_common::error::UnsupportedFeatureTimeTravel {
+                        relation_id: quote(view),
+                    }
+                    .into());
+                }
                 let bare = match name.as_slice() {
                     [bare] => bare,
                     [namespace, view] if namespace.eq_ignore_ascii_case(GLOBAL_NAMESPACE) => {
@@ -199,6 +216,15 @@ impl Expander<'_> {
         Err(krishiv_common::error::UnsupportedFeatureTimeTravel { relation_id }.into())
     }
 
+    /// The view of `session.view` or `system.session.view` in the query's own text, where the
+    /// profile takes the qualifier. The caller checks that the temporary view exists.
+    fn session_view_name<'n>(&self, name: &'n [String]) -> Option<&'n str> {
+        if self.view_namespace.is_some() || !self.stored.is_some_and(|s| s.session_qualifier) {
+            return None;
+        }
+        session_view_name(name)
+    }
+
     /// `plan` with its views inlined; `scope` holds the `WITH`
     /// definitions visible where `plan` reads.
     pub(super) fn go(
@@ -212,10 +238,16 @@ impl Expander<'_> {
         // snapshot views read are scans, which pass through untouched
         // below.)
         if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
-            && let [view] = name.as_slice()
-            && !scope
-                .iter()
-                .any(|c| same_name(c, view, self.case_sensitive))
+            && let Some(view) = match name.as_slice() {
+                [view]
+                    if !scope
+                        .iter()
+                        .any(|c| same_name(c, view, self.case_sensitive)) =>
+                {
+                    Some(view.as_str())
+                }
+                _ => self.session_view_name(name),
+            }
             && is_reserved_view_name(view)
         {
             return Err(TableOrViewNotFound {
@@ -269,8 +301,28 @@ impl Expander<'_> {
             }
             return Ok(plan);
         }
+        // Only this walk writes the temporary-table part: a read that arrives holding it is no table.
+        if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
+            && name.iter().any(|p| {
+                p == krishiv_plan::TEMPORARY_TABLE_PART || p == krishiv_plan::VIEW_CATALOG_PART
+            })
+        {
+            return Err(TableOrViewNotFound {
+                relation_name: name.iter().map(|p| quote(p)).collect::<Vec<_>>().join("."),
+                search_path: crate::catalog::search_path_in(
+                    &self
+                        .view_namespace
+                        .clone()
+                        .unwrap_or_else(|| self.catalog.current_namespace()),
+                ),
+            }
+            .into());
+        }
         // After the reserved-name guard: a read of a hidden name is a missing table, options or not.
         self.refuse_time_travel_here(&plan, scope)?;
+        if let Some(bound) = self.bound_table_read(&plan, scope)? {
+            return Ok(bound);
+        }
         // Inside a stored view a bare table name is the view's own namespace's, never a temporary view.
         if let Some(namespace) = &self.view_namespace
             && let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
@@ -307,8 +359,12 @@ impl Expander<'_> {
             && options.is_empty()
         {
             // A bare name (not shadowed by a `WITH` definition) is a temporary view; `global_temp.name`
-            // is a global one.
+            // is a global one, and `session.name` one of the session, before a database `session`.
+            let qualified = self.session_view_name(name);
             let found = match name.as_slice() {
+                _ if qualified.is_some() => {
+                    qualified.map(|view| (view, self.catalog.get(view, self.case_sensitive)))
+                }
                 [view]
                     if !scope
                         .iter()
@@ -330,6 +386,8 @@ impl Expander<'_> {
                     plan: definition,
                     columns,
                     keeps,
+                    binding,
+                    collation,
                     ..
                 } = &*entry
             {
@@ -349,13 +407,16 @@ impl Expander<'_> {
                 self.path.push(key);
                 // A view's definitions are its own: outer `WITH` names do not
                 // reach into it.
+                let outer = std::mem::replace(&mut self.binding, binding.clone());
                 let input = self.go(Arc::clone(definition), &mut Vec::new());
+                self.binding = outer;
                 self.path.pop();
                 let input = input?;
                 self.temp_texts.push(Arc::clone(&input));
+                self.temp_collations.push((*collation, Arc::clone(&input)));
                 let columns = columns.iter().map(|c| c.name.clone()).collect();
                 // A global view's qualifier is `global_temp.v`, two parts (see `ALIAS_PART_SEP`).
-                let alias = if name.len() == 2 {
+                let alias = if name.len() == 2 && qualified.is_none() {
                     format!("{GLOBAL_NAMESPACE}{ALIAS_PART_SEP}{view}")
                 } else {
                     view.to_owned()
@@ -376,6 +437,34 @@ impl Expander<'_> {
                 ));
             }
         }
+        // A temporary table that is no view is read by its bare name. Where a `WITH` definition of
+        // that name would capture it, the analyzer is told it is the temporary table.
+        if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
+            && let Some(view) = self.session_view_name(name)
+            && self.catalog.exists(view, self.case_sensitive)
+        {
+            if scope
+                .iter()
+                .any(|c| same_name(c, view, self.case_sensitive))
+            {
+                let temporary = ReadSource::Table {
+                    name: vec![
+                        krishiv_plan::TEMPORARY_TABLE_PART.to_owned(),
+                        view.to_owned(),
+                    ],
+                    options: options.clone(),
+                };
+                return Ok(Arc::new(
+                    LogicalPlan::new(PlanNode::Read(temporary)).with_origin(plan.origin),
+                ));
+            }
+            let bare = ReadSource::Table {
+                name: vec![view.to_owned()],
+                options: options.clone(),
+            };
+            let plan = Arc::new(LogicalPlan::new(PlanNode::Read(bare)).with_origin(plan.origin));
+            return self.expand_stored(plan, scope);
+        }
         if let PlanNode::WithCte { input, ctes } = &plan.node {
             let (input, ctes) = (Arc::clone(input), ctes.clone());
             return self.go_with_cte(plan.origin, input, ctes, scope);
@@ -385,13 +474,88 @@ impl Expander<'_> {
         self.expand_stored(plan, scope)
     }
 
+    /// Inside a SQL temporary view's text, a read of a bare name that is not (or no longer) one of
+    /// the temporary objects the view bound: it reads the table of the creation's catalog, database
+    /// and path, whatever the session names or uses now. A name of several parts that starts with no
+    /// catalog reads the creation's catalog too. `None` for any other plan.
+    fn bound_table_read(
+        &mut self,
+        plan: &Arc<LogicalPlan>,
+        scope: &mut Vec<String>,
+    ) -> Result<Option<Arc<LogicalPlan>>, KrishivError> {
+        // Inside a stored view the text's names are the stored view's.
+        if self.view_namespace.is_some() {
+            return Ok(None);
+        }
+        let Some(binding) = self.binding.clone() else {
+            return Ok(None);
+        };
+        let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node else {
+            return Ok(None);
+        };
+        let [bare] = name.as_slice() else {
+            let Some(qualified) = binding.qualified_read(self.catalog, name) else {
+                return Ok(None);
+            };
+            let read = |name| {
+                let read = ReadSource::Table {
+                    name,
+                    options: options.clone(),
+                };
+                Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin))
+            };
+            let unexpanded = read(qualified.clone());
+            let expanded = self.expand_stored(Arc::clone(&unexpanded), scope)?;
+            // `format.path` that names no stored view may be files: the analyzer is told so.
+            if name.len() == 2 && Arc::ptr_eq(&expanded, &unexpanded) {
+                let marked = std::iter::once(krishiv_plan::VIEW_CATALOG_PART.to_owned());
+                return Ok(Some(read(marked.chain(qualified).collect())));
+            }
+            return Ok(Some(expanded));
+        };
+        if is_hidden_name(bare)
+            || scope
+                .iter()
+                .any(|c| same_name(c, bare, self.case_sensitive))
+            || binding.reads_temp(self.catalog, bare, self.case_sensitive)
+        {
+            return Ok(None);
+        }
+        if let Some(catalog) = binding.declared_catalog() {
+            let read = ReadSource::Table {
+                name: vec![catalog.to_owned(), binding.namespace.clone(), bare.clone()],
+                options: options.clone(),
+            };
+            let read = Arc::new(LogicalPlan::new(PlanNode::Read(read)).with_origin(plan.origin));
+            return self.expand_stored(read, scope).map(Some);
+        }
+        self.view_namespace = Some(binding.namespace.clone());
+        let outer_path = std::mem::replace(&mut self.view_path, binding.path.clone());
+        let read = self.go(Arc::clone(plan), scope);
+        self.view_namespace = None;
+        self.view_path = outer_path;
+        read.map(Some)
+    }
+
     /// Where the calls of the plan being expanded resolve, when not through the reader's session:
     /// inside a stored view's text, its namespace and frozen path (a view's rule); else, in a stored
     /// function's body, the function's namespace and frozen path (a body's rule, review r7 R7-1).
     /// The last field: the rule, a definer view's text calling only the functions it bound when
     /// it was created (review r8 item 1).
     fn call_scope(&self) -> Option<(&str, &[Vec<String>], CallRule<'_>)> {
-        let namespace = self.view_namespace.as_deref()?;
+        let Some(namespace) = self.view_namespace.as_deref() else {
+            // A SQL temporary view's text, created in the session catalog. A view created under a
+            // declared catalog needs no rule: that catalog has no routines, so each call of its
+            // text was a built-in, which no SQL temporary function replaces, or temporary already.
+            let binding = self.binding.as_deref()?;
+            return binding.declared_catalog().is_none().then(|| {
+                (
+                    binding.namespace.as_str(),
+                    binding.path.as_deref().unwrap_or_default(),
+                    CallRule::TempView(&binding.functions),
+                )
+            });
+        };
         if self.in_stored_view > 0 {
             let rule = match &self.view_functions {
                 Some(bound) => CallRule::Bound(bound),
@@ -692,6 +856,7 @@ impl Expander<'_> {
             query: Arc::clone(&input),
             mode,
             in_definer: definer.is_some() || !self.in_definer.is_empty(),
+            collation: view.collation,
             renamed: projection != crate::view_schema::ReadProjection::Output
                 && view.query_columns.len() == columns.len()
                 && crate::view_schema::repeats_names(&view.query_columns),

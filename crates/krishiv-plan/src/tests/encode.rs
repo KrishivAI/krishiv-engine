@@ -432,8 +432,8 @@ fn keys_are_stable() {
         ))
         .project(vec![Expr::column(["a"]).alias("b")]);
     let (hash, encoding) = key(plan);
-    assert_eq!(encoding.len(), 512, "{encoding:?}");
-    assert_eq!(hash.to_string(), "6caa85d634abbebcc8424cd0f5eed116");
+    assert_eq!(encoding.len(), 514, "{encoding:?}");
+    assert_eq!(hash.to_string(), "59bfe7c060163d7f209ca27183f4754c");
     // Options other than inline secrets, whose keys are per process.
     let options = [
         ("header", OptionValue::Plain("true".to_owned())),
@@ -445,7 +445,7 @@ fn keys_are_stable() {
     }));
     let (hash, encoding) = key(read);
     assert_eq!(encoding.len(), 124, "{encoding:?}");
-    assert_eq!(hash.to_string(), "a281da3cb345bb6658be4d9536a21972");
+    assert_eq!(hash.to_string(), "3649816f9e818190e20b2799e8b08a9d");
 }
 
 /// A plan whose subtrees are shared (`p = p.join(p)` 30 times) is keyed in
@@ -488,6 +488,7 @@ fn shared_expressions_are_encoded_once() {
     let start = Instant::now();
     let e = (0..30).fold(Arc::new(Expr::column(["a"])), |e, _| {
         Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: Builtin::And.name().to_owned(),
             qualifier: Vec::new(),
@@ -516,6 +517,7 @@ fn qualifier_and_arg_names_enter_the_key() {
         Plan::try_new(
             LogicalPlan::table(["t"]).project(vec![Expr::new(ExprNode::Function(
                 crate::FunctionCall {
+                    sql_operator: None,
                     within_group: Vec::new(),
                     name: "mask".to_owned(),
                     qualifier: qualifier.iter().map(|q| (*q).to_owned()).collect(),

@@ -47,6 +47,86 @@ pub(super) fn is_prefix(a: &[String], b: &[String]) -> bool {
     a.len() <= b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
 
+/// Whether `f` is a plain `count(*)` (no `DISTINCT`, one unqualified star), which counts rows: Spark's parser
+/// makes it `count(1)` (`AstBuilder.visitFunctionCall`), so it takes no star in any clause.
+pub(in crate::analyzer) fn is_count_star(f: &crate::FunctionCall) -> bool {
+    !f.distinct
+        && f.unqualified()
+            .is_some_and(|n| n.eq_ignore_ascii_case("count"))
+        && matches!(&f.args[..], [a] if matches!(&a.node, ExprNode::Star(s) if s.qualifier.is_empty() && s.plan_id.is_none()))
+}
+
+/// Spark's `expandStarExpression` over `root`, bottom-up (`transformUp`): a function call takes the columns of
+/// a star argument, `IN` those of a star in its list (a star value stays), and any other expression SQL syntax
+/// builds (`FunctionCall::sql_operator`, a cast, a `COLLATE`, a field access) with a star left below it is
+/// `INVALID_USAGE_OF_STAR_OR_REGEX` naming that expression: the pretty name of the first one in post-order.
+/// A lambda with a star left below it is `lambdafunction`. A star left at the top of a select-list item
+/// (`select_item`) names the item's alias: `alias` when written, else `unresolvedalias`; elsewhere it is the
+/// operator's error ([`Resolver::expr`]). Subquery plans are their own scope. Linear in the distinct nodes,
+/// without recursion.
+pub(super) fn misused_star(root: &Arc<Expr>, select_item: bool) -> Option<String> {
+    let is_star = |e: &Arc<Expr>| matches!(e.node, ExprNode::Star(_));
+    // Per node (by address): whether a star is left below it.
+    let mut left: HashMap<usize, bool> = HashMap::new();
+    let mut stack: Vec<(&Arc<Expr>, bool)> = vec![(root, false)];
+    let mut kids: Vec<&Arc<Expr>> = Vec::new();
+    while let Some((x, visited)) = stack.pop() {
+        if left.contains_key(&addr(&**x)) {
+            continue;
+        }
+        kids.clear();
+        x.for_each_child(&mut |c| kids.push(c));
+        if !visited {
+            stack.push((x, true));
+            // Reversed, so the leftmost child finishes first: `transformUp` maps children left to right.
+            stack.extend(kids.iter().rev().map(|&c| (c, false)));
+            continue;
+        }
+        let below = |c: &Arc<Expr>| left.get(&addr(&**c)).copied().unwrap_or(false);
+        let pretty = match &x.node {
+            ExprNode::Function(f) => f.sql_operator.as_deref().filter(|p| *p != "in"),
+            ExprNode::Cast { mode, .. } => Some(if *mode == CastMode::Try {
+                "try_cast"
+            } else {
+                "cast"
+            }),
+            ExprNode::Collate { .. } => Some("collate"),
+            // `x.f` over an expression (Spark's `UnresolvedExtractValue`; `x[i]` is a marked `__subscript`).
+            ExprNode::Field { .. } => Some("unresolvedextractvalue"),
+            ExprNode::Lambda { .. } => Some("lambdafunction"),
+            _ => None,
+        };
+        let star_left = match (&x.node, pretty) {
+            (ExprNode::Star(_), _) => true,
+            (_, Some(pretty)) => {
+                if kids.iter().any(|&c| is_star(c) || below(c)) {
+                    return Some(pretty.to_owned());
+                }
+                false
+            }
+            (ExprNode::Function(f), None) if f.sql_operator.is_some() => {
+                // `IN`: the list's stars expand, the value's stays.
+                f.args.first().is_some_and(is_star) || kids.iter().any(|&c| !is_star(c) && below(c))
+            }
+            (ExprNode::Function(_), None) => kids.iter().any(|&c| !is_star(c) && below(c)),
+            _ => kids.iter().any(|&c| below(c)),
+        };
+        left.insert(addr(&**x), star_left);
+    }
+    // The item's alias is the first node above a star still left (the parser's `UnresolvedAlias`, or the
+    // written `Alias`); a bare star is the select list's own expansion. A pipe item that is a bare star
+    // (`|> EXTEND *`) is Spark's star under `PipeExpression`, which the resolver reports with its context.
+    let at_top = left.get(&addr(&**root)).copied().unwrap_or(false);
+    let pipe_star = matches!(&root.node, ExprNode::Pipe { expr, .. } if is_star(expr));
+    (select_item && at_top && !pipe_star && !matches!(root.node, ExprNode::Star(_))).then(|| {
+        if matches!(root.node, ExprNode::Alias { .. }) {
+            "alias".to_owned()
+        } else {
+            "unresolvedalias".to_owned()
+        }
+    })
+}
+
 impl Resolver<'_> {
     /// A call with `*` arguments, rewritten: `count(*)` is `count(1)`, any
     /// other call takes the input columns. `count(tbl.*)` with a single
@@ -64,6 +144,11 @@ impl Resolver<'_> {
         let ExprNode::Function(f) = &e.node else {
             return Ok(None);
         };
+        // Outside the clauses Spark expands stars in, only `count(*)` takes one: Spark's parser made it
+        // `count(1)` (`AstBuilder.visitFunctionCall`); any other star is the operator's error.
+        if matches!(cx.stars, super::StarUse::Operator(_)) && !is_count_star(f) {
+            return Ok(None);
+        }
         if f.unqualified()
             .is_some_and(|n| n.eq_ignore_ascii_case("count"))
             && let [a] = &f.args[..]
@@ -83,15 +168,19 @@ impl Resolver<'_> {
                 a.origin,
             ));
         }
-        if !f.args.iter().any(|a| matches!(a.node, ExprNode::Star(_))) {
+        // SQL `IN` expands a star in its list only: a star value is left for the operator's error.
+        let in_value = f.sql_operator.as_deref() == Some("in");
+        if !f
+            .args
+            .iter()
+            .skip(usize::from(in_value))
+            .any(|a| matches!(a.node, ExprNode::Star(_)))
+        {
             return Ok(None);
         }
         // `count(DISTINCT *)` is not `count(1)`: Spark expands the star to
         // the input columns, so only the plain form counts rows.
-        let count_star = !f.distinct
-            && f.unqualified()
-                .is_some_and(|n| n.eq_ignore_ascii_case("count"))
-            && matches!(&f.args[..], [a] if matches!(&a.node, ExprNode::Star(s) if s.qualifier.is_empty() && s.plan_id.is_none()));
+        let count_star = is_count_star(f);
         let struct_star =
             f.name.eq_ignore_ascii_case("struct") || f.name.eq_ignore_ascii_case("named_struct");
         let mut args = Vec::new();
@@ -99,6 +188,10 @@ impl Resolver<'_> {
         for (i, a) in f.args.iter().enumerate() {
             let name = f.arg_names.get(i).cloned().flatten();
             match &a.node {
+                _ if in_value && i == 0 => {
+                    args.push(Arc::clone(a));
+                    arg_names.push(name);
+                }
                 _ if count_star => {
                     args.push(Arc::new(
                         Expr::literal(Literal::Integer(1)).with_origin(a.origin),
@@ -132,6 +225,23 @@ impl Resolver<'_> {
                     }
                 }
                 ExprNode::Star(s) => {
+                    // This query's own struct column `t` comes before an outer `t`.
+                    if cx.outer && self.local_struct(s, cx) {
+                        for (_, field) in self.struct_star(s, cx, a.origin)? {
+                            args.push(field);
+                            arg_names.push(None);
+                        }
+                        continue;
+                    }
+                    // `COALESCE(t.*)` in a subquery where `t` is the
+                    // enclosing query's: the outer references to its columns.
+                    if let Some(outer) = self.outer_star(s, cx, a.origin)? {
+                        for b in outer {
+                            args.push(b.expr);
+                            arg_names.push(None);
+                        }
+                        continue;
+                    }
                     for attr in self.expand(s, cx, a.origin)? {
                         args.push(Arc::new(
                             Expr::new(ExprNode::Resolved(ResolvedExpr::Column(attr.col)))
@@ -286,6 +396,25 @@ impl Resolver<'_> {
             .collect())
     }
 
+    /// Whether `t.*` names a struct column of this query's scope (and no relation of it).
+    fn local_struct(&self, s: &Star, cx: &Cx<'_>) -> bool {
+        let cs = self.ctx.conf.case_sensitive;
+        let Some((name, prefix)) = s.qualifier.split_last() else {
+            return false;
+        };
+        s.plan_id.is_none()
+            && s.except.is_empty()
+            && !cx
+                .scope
+                .iter()
+                .any(|a| qualifier_matches(&a.qual, &s.qualifier, cs))
+            && cx.scope.iter().any(|a| {
+                same(&a.col.name, name, cs)
+                    && matches!(a.col.data_type, DataType::Struct(_))
+                    && (prefix.is_empty() || qualifier_matches(&a.qual, prefix, cs))
+            })
+    }
+
     /// `t.*` in a subquery where `t` is no relation of its own scope but
     /// the enclosing query's: the outer references to that relation's
     /// columns (Spark 4.2 expands an outer star). `None` when the star
@@ -355,10 +484,75 @@ impl Resolver<'_> {
     ) -> Result<Vec<Attr>, AnalysisError> {
         let cs = self.ctx.conf.case_sensitive;
         let out: Vec<Attr> = match s.plan_id {
-            Some(id) => carriers(cx, id)
-                .into_iter()
-                .filter(|a| cx.scope.iter().any(|b| b.col.id == a.col.id))
-                .collect(),
+            Some(id) => {
+                let v4 = self.ctx.profile >= crate::analyzer::SparkProfile::V4_0;
+                let found: Vec<&crate::analyzer::resolve::Carrier> = cx
+                    .rels
+                    .iter()
+                    .filter_map(|r| r.carriers.get(&id))
+                    .flatten()
+                    .collect();
+                let reaches = |a: &Attr| {
+                    cx.scope
+                        .iter()
+                        .chain(cx.rels.iter().flat_map(|r| r.hidden.iter()))
+                        .any(|b| b.col.id == a.col.id)
+                };
+                // A column of the DataFrame as the operator reads it: from its scope, or a
+                // key a `USING` join merged away, which is hidden, not gone (Spark 4.0.5:
+                // `a.join(b, "id").select(b["*"])` is `id, y`), read as `b["id"]` reads it
+                // (`columns.rs`), with the scope's nullability where it has one.
+                let shown = |a: &Attr| {
+                    let seen = cx
+                        .scope
+                        .iter()
+                        .chain(cx.rels.iter().flat_map(|r| r.hidden.iter()))
+                        .find(|b| b.col.id == a.col.id)?;
+                    let mut col = a.col.clone();
+                    col.nullable = seen.col.nullable;
+                    Some(Attr { col, ..a.clone() })
+                };
+                let origin = Origin {
+                    plan_id: origin.plan_id.or(Some(id)),
+                    ..origin
+                };
+                let name = || "\"unresolveddataframestar()\"".to_owned();
+                if v4 {
+                    // Spark 4.0 on keeps a star's result at a node only if every column of the
+                    // DataFrame reaches it (`resolveDataFrameStarRecursively`, v4.2.0 l. 712-724;
+                    // 4.0.5 Connect run: `df.select("id").select(df["*"])` is refused); two inputs
+                    // that both keep it are ambiguous (l. 698-710: `a.union(a).select(a["*"])`).
+                    let kept: Vec<_> = found
+                        .iter()
+                        .filter(|c| c.out.iter().all(&reaches))
+                        .collect();
+                    if kept.len() > 1 || found.iter().any(|c| c.ambiguous) {
+                        return Err(AnalysisError::new(
+                            krishiv_common::error::AmbiguousColumnReference { name: name() },
+                            origin,
+                        ));
+                    }
+                    match kept.first() {
+                        Some(c) => c.out.iter().filter_map(&shown).collect(),
+                        // No column of it reaches the operator, or it is no DataFrame below
+                        // (`df1.select(df2["*"])`, `resolveDataFrameStar` l. 686-696).
+                        None => {
+                            return Err(AnalysisError::new(
+                                krishiv_common::error::CannotResolveDataframeColumn {
+                                    name: name(),
+                                },
+                                origin,
+                            ));
+                        }
+                    }
+                } else {
+                    found
+                        .iter()
+                        .flat_map(|c| c.out.iter())
+                        .filter_map(&shown)
+                        .collect()
+                }
+            }
             None => cx
                 .scope
                 .iter()
@@ -736,6 +930,7 @@ impl Resolver<'_> {
             let call = |name: &str, args: Vec<Arc<Expr>>| {
                 Arc::new(
                     Expr::new(ExprNode::Function(FunctionCall {
+                        sql_operator: None,
                         within_group: Vec::new(),
                         name: name.to_owned(),
                         qualifier: Vec::new(),
@@ -791,6 +986,7 @@ impl Resolver<'_> {
         }
         Ok(Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "named_struct".to_owned(),
                 qualifier: Vec::new(),
