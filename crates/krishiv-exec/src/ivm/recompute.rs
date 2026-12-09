@@ -19,8 +19,8 @@
 //! order, never arrival order**, so order-dependent aggregates (`first`, `last`, `collect_*`) give the same answer
 //! on a replay (§5.4 replay determinism). A group whose rows are gone emits `-1` its stored row and is deleted
 //! (a global aggregate, no group columns, is evaluated over no rows instead: Spark gives one row over an empty
-//! input; the task owning `kg(())` passes `touch_global` so epoch 0 over an empty source emits it); a group whose new row differs emits `-1` the old (if any) and `+1` the new; an unchanged row emits
-//! nothing. The evaluator receives the stored previous row, so it can keep the emitted group-key representative
+//! input; the task owning `kg(())` passes `touch_global` so epoch 0 over an empty source emits it); a group
+//! whose new row differs emits `-1` the old (if any) and `+1` the new; an unchanged row emits nothing. The evaluator receives the stored previous row, so it can keep the emitted group-key representative
 //! while that variant is still among the rows (§3 r6 R1); the rows it receives carry every collation variant.
 
 use std::collections::BTreeMap;
