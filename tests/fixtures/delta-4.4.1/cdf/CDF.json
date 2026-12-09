@@ -1,0 +1,2506 @@
+{
+ "delta_spark": "4.4.1",
+ "format_version": 1,
+ "generator": "tests/scripts/gen_delta_cdf_fixtures.py",
+ "queries": {
+  "all": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     1,
+     "a",
+     10,
+     "insert",
+     1
+    ],
+    [
+     2,
+     "b",
+     20,
+     "insert",
+     1
+    ],
+    [
+     3,
+     "c",
+     30,
+     "insert",
+     1
+    ],
+    [
+     4,
+     "d",
+     40,
+     "insert",
+     2
+    ],
+    [
+     2,
+     "b",
+     21,
+     "update_postimage",
+     3
+    ],
+    [
+     2,
+     "b",
+     20,
+     "update_preimage",
+     3
+    ],
+    [
+     4,
+     "d",
+     41,
+     "update_postimage",
+     3
+    ],
+    [
+     4,
+     "d",
+     40,
+     "update_preimage",
+     3
+    ],
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     4
+    ],
+    [
+     3,
+     "c",
+     33,
+     "update_postimage",
+     5
+    ],
+    [
+     3,
+     "c",
+     30,
+     "update_preimage",
+     5
+    ],
+    [
+     5,
+     "e",
+     50,
+     "insert",
+     5
+    ],
+    [
+     2,
+     "b",
+     21,
+     "delete",
+     6
+    ],
+    [
+     3,
+     "c",
+     33,
+     "delete",
+     6
+    ],
+    [
+     4,
+     "d",
+     41,
+     "delete",
+     6
+    ],
+    [
+     5,
+     "e",
+     50,
+     "delete",
+     6
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 0)",
+   "table": "basic"
+  },
+  "by-path": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     4
+    ],
+    [
+     3,
+     "c",
+     33,
+     "update_postimage",
+     5
+    ],
+    [
+     3,
+     "c",
+     30,
+     "update_preimage",
+     5
+    ],
+    [
+     5,
+     "e",
+     50,
+     "insert",
+     5
+    ],
+    [
+     2,
+     "b",
+     21,
+     "delete",
+     6
+    ],
+    [
+     3,
+     "c",
+     33,
+     "delete",
+     6
+    ],
+    [
+     4,
+     "d",
+     41,
+     "delete",
+     6
+    ],
+    [
+     5,
+     "e",
+     50,
+     "delete",
+     6
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes_by_path('{p}', 4)",
+   "table": "basic"
+  },
+  "dv-all": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     0,
+     "n0",
+     0,
+     "insert",
+     1
+    ],
+    [
+     1,
+     "n1",
+     1,
+     "insert",
+     1
+    ],
+    [
+     2,
+     "n2",
+     2,
+     "insert",
+     1
+    ],
+    [
+     3,
+     "n3",
+     3,
+     "insert",
+     1
+    ],
+    [
+     4,
+     "n4",
+     4,
+     "insert",
+     1
+    ],
+    [
+     5,
+     "n5",
+     5,
+     "insert",
+     1
+    ],
+    [
+     6,
+     "n6",
+     6,
+     "insert",
+     1
+    ],
+    [
+     7,
+     "n7",
+     7,
+     "insert",
+     1
+    ],
+    [
+     8,
+     "n8",
+     8,
+     "insert",
+     1
+    ],
+    [
+     9,
+     "n9",
+     9,
+     "insert",
+     1
+    ],
+    [
+     10,
+     "n10",
+     10,
+     "insert",
+     1
+    ],
+    [
+     11,
+     "n11",
+     11,
+     "insert",
+     1
+    ],
+    [
+     12,
+     "n12",
+     12,
+     "insert",
+     1
+    ],
+    [
+     13,
+     "n13",
+     13,
+     "insert",
+     1
+    ],
+    [
+     14,
+     "n14",
+     14,
+     "insert",
+     1
+    ],
+    [
+     15,
+     "n15",
+     15,
+     "insert",
+     1
+    ],
+    [
+     16,
+     "n16",
+     16,
+     "insert",
+     1
+    ],
+    [
+     17,
+     "n17",
+     17,
+     "insert",
+     1
+    ],
+    [
+     18,
+     "n18",
+     18,
+     "insert",
+     1
+    ],
+    [
+     19,
+     "n19",
+     19,
+     "insert",
+     1
+    ],
+    [
+     0,
+     "n0",
+     0,
+     "delete",
+     2
+    ],
+    [
+     5,
+     "n5",
+     5,
+     "delete",
+     2
+    ],
+    [
+     10,
+     "n10",
+     10,
+     "delete",
+     2
+    ],
+    [
+     15,
+     "n15",
+     15,
+     "delete",
+     2
+    ],
+    [
+     1,
+     "n1",
+     -1,
+     "update_postimage",
+     3
+    ],
+    [
+     1,
+     "n1",
+     1,
+     "update_preimage",
+     3
+    ],
+    [
+     2,
+     "n2",
+     -2,
+     "update_postimage",
+     3
+    ],
+    [
+     2,
+     "n2",
+     2,
+     "update_preimage",
+     3
+    ],
+    [
+     3,
+     "n3",
+     3,
+     "delete",
+     4
+    ],
+    [
+     99,
+     "y",
+     99,
+     "insert",
+     4
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 0)",
+   "table": "dv"
+  },
+  "end-before-start": {
+   "error": {
+    "condition": "DELTA_INVALID_CDC_RANGE",
+    "message": "[DELTA_INVALID_CDC_RANGE] CDC range from start 4 to end 2 was invalid. End cannot be before start.",
+    "parameters": {
+     "end": "2",
+     "start": "4"
+    },
+    "sqlstate": "22003"
+   },
+   "kind": "sql",
+   "sql": "SELECT * FROM table_changes('{t}', 4, 2)",
+   "table": "basic"
+  },
+  "end-past-latest": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     3,
+     "c",
+     33,
+     "update_postimage",
+     5
+    ],
+    [
+     3,
+     "c",
+     30,
+     "update_preimage",
+     5
+    ],
+    [
+     5,
+     "e",
+     50,
+     "insert",
+     5
+    ],
+    [
+     2,
+     "b",
+     21,
+     "delete",
+     6
+    ],
+    [
+     3,
+     "c",
+     33,
+     "delete",
+     6
+    ],
+    [
+     4,
+     "d",
+     41,
+     "delete",
+     6
+    ],
+    [
+     5,
+     "e",
+     50,
+     "delete",
+     6
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 5, 99)",
+   "table": "basic"
+  },
+  "ict-all": {
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version",
+    "_commit_timestamp"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     1,
+     "a",
+     10,
+     "insert",
+     1,
+     {
+      "timestamp": "2026-12-09T21:18:33.652000"
+     }
+    ],
+    [
+     2,
+     "b",
+     20,
+     "insert",
+     1,
+     {
+      "timestamp": "2026-12-09T21:18:33.652000"
+     }
+    ],
+    [
+     2,
+     "bb",
+     20,
+     "update_postimage",
+     2,
+     {
+      "timestamp": "2026-12-09T21:19:13.256000"
+     }
+    ],
+    [
+     2,
+     "b",
+     20,
+     "update_preimage",
+     2,
+     {
+      "timestamp": "2026-12-09T21:19:13.256000"
+     }
+    ],
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     3,
+     {
+      "timestamp": "2026-12-09T21:19:47.828000"
+     }
+    ],
+    [
+     3,
+     null,
+     null,
+     "insert",
+     4,
+     {
+      "timestamp": "2026-12-09T21:19:49.328000"
+     }
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 0)",
+   "table": "ict"
+  },
+  "ict-ts-after-latest": {
+   "error": {
+    "condition": "DELTA_TIMESTAMP_GREATER_THAN_COMMIT",
+    "message": "[DELTA_TIMESTAMP_GREATER_THAN_COMMIT] Timestamp 2999-01-01 00:00:00.0 is after the table's latest version (2026-12-09 21:19:49.328). Use a timestamp at or before 2026-12-09 21:19:49.",
+    "parameters": {
+     "lastCommitTimestamp": "2026-12-09 21:19:49.328",
+     "maximumTimestamp": "2026-12-09 21:19:49",
+     "providedTimestamp": "2999-01-01 00:00:00.0"
+    },
+    "sqlstate": "42816"
+   },
+   "kind": "read",
+   "options": {
+    "startingTimestamp": "2999-01-01 00:00:00"
+   },
+   "table": "ict"
+  },
+  "ict-ts-before-first": {
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version",
+    "_commit_timestamp"
+   ],
+   "kind": "read",
+   "options": {
+    "startingTimestamp": "2000-01-01 00:00:00"
+   },
+   "rows": [
+    [
+     1,
+     "a",
+     10,
+     "insert",
+     1,
+     {
+      "timestamp": "2026-12-09T21:18:33.652000"
+     }
+    ],
+    [
+     2,
+     "b",
+     20,
+     "insert",
+     1,
+     {
+      "timestamp": "2026-12-09T21:18:33.652000"
+     }
+    ],
+    [
+     2,
+     "bb",
+     20,
+     "update_postimage",
+     2,
+     {
+      "timestamp": "2026-12-09T21:19:13.256000"
+     }
+    ],
+    [
+     2,
+     "b",
+     20,
+     "update_preimage",
+     2,
+     {
+      "timestamp": "2026-12-09T21:19:13.256000"
+     }
+    ],
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     3,
+     {
+      "timestamp": "2026-12-09T21:19:47.828000"
+     }
+    ],
+    [
+     3,
+     null,
+     null,
+     "insert",
+     4,
+     {
+      "timestamp": "2026-12-09T21:19:49.328000"
+     }
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "table": "ict"
+  },
+  "ict-ts-between": {
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version",
+    "_commit_timestamp"
+   ],
+   "kind": "read",
+   "options": {
+    "startingTimestamp": "{ts:1+1ms}"
+   },
+   "rows": [
+    [
+     2,
+     "bb",
+     20,
+     "update_postimage",
+     2,
+     {
+      "timestamp": "2026-12-09T21:19:13.256000"
+     }
+    ],
+    [
+     2,
+     "b",
+     20,
+     "update_preimage",
+     2,
+     {
+      "timestamp": "2026-12-09T21:19:13.256000"
+     }
+    ],
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     3,
+     {
+      "timestamp": "2026-12-09T21:19:47.828000"
+     }
+    ],
+    [
+     3,
+     null,
+     null,
+     "insert",
+     4,
+     {
+      "timestamp": "2026-12-09T21:19:49.328000"
+     }
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "table": "ict"
+  },
+  "ict-ts-end-after-latest": {
+   "error": {
+    "condition": "DELTA_TIMESTAMP_GREATER_THAN_COMMIT",
+    "message": "[DELTA_TIMESTAMP_GREATER_THAN_COMMIT] Timestamp 2999-01-01 00:00:00.0 is after the table's latest version (2026-12-09 21:19:49.328). Use a timestamp at or before 2026-12-09 21:19:49.",
+    "parameters": {
+     "lastCommitTimestamp": "2026-12-09 21:19:49.328",
+     "maximumTimestamp": "2026-12-09 21:19:49",
+     "providedTimestamp": "2999-01-01 00:00:00.0"
+    },
+    "sqlstate": "42816"
+   },
+   "kind": "read",
+   "options": {
+    "endingTimestamp": "2999-01-01",
+    "startingTimestamp": "{ts:3}"
+   },
+   "table": "ict"
+  },
+  "ict-ts-exact": {
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version",
+    "_commit_timestamp"
+   ],
+   "kind": "read",
+   "options": {
+    "endingTimestamp": "{ts:3}",
+    "startingTimestamp": "{ts:2}"
+   },
+   "rows": [
+    [
+     2,
+     "bb",
+     20,
+     "update_postimage",
+     2,
+     {
+      "timestamp": "2026-12-09T21:19:13.256000"
+     }
+    ],
+    [
+     2,
+     "b",
+     20,
+     "update_preimage",
+     2,
+     {
+      "timestamp": "2026-12-09T21:19:13.256000"
+     }
+    ],
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     3,
+     {
+      "timestamp": "2026-12-09T21:19:47.828000"
+     }
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "table": "ict"
+  },
+  "ict-ts-sql": {
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version",
+    "_commit_timestamp"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     3,
+     {
+      "timestamp": "2026-12-09T21:19:47.828000"
+     }
+    ],
+    [
+     3,
+     null,
+     null,
+     "insert",
+     4,
+     {
+      "timestamp": "2026-12-09T21:19:49.328000"
+     }
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', '{ts:3}')",
+   "table": "ict"
+  },
+  "ict-ts-sql-cast": {
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version",
+    "_commit_timestamp"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     2,
+     "bb",
+     20,
+     "update_postimage",
+     2,
+     {
+      "timestamp": "2026-12-09T21:19:13.256000"
+     }
+    ],
+    [
+     2,
+     "b",
+     20,
+     "update_preimage",
+     2,
+     {
+      "timestamp": "2026-12-09T21:19:13.256000"
+     }
+    ],
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     3,
+     {
+      "timestamp": "2026-12-09T21:19:47.828000"
+     }
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', TIMESTAMP'{ts:2}', TIMESTAMP'{ts:3}')",
+   "table": "ict"
+  },
+  "ict-ts-unparsable": {
+   "error": {
+    "condition": "DELTA_TIMESTAMP_INVALID",
+    "message": "[DELTA_TIMESTAMP_INVALID] The provided timestamp ('not a time') cannot be converted to a valid timestamp.",
+    "parameters": {
+     "expr": "'not a time'"
+    },
+    "sqlstate": "42816"
+   },
+   "kind": "read",
+   "options": {
+    "startingTimestamp": "not a time"
+   },
+   "table": "ict"
+  },
+  "later-after-disable": {
+   "error": {
+    "condition": "DELTA_MISSING_CHANGE_DATA",
+    "message": "[DELTA_MISSING_CHANGE_DATA] Error getting change data for range [3 , 5] as change data was not",
+    "parameters": {
+     "endVersion": "5",
+     "key": "delta.enableChangeDataFeed",
+     "startVersion": "3",
+     "version": "4"
+    },
+    "sqlstate": "KD002"
+   },
+   "kind": "sql",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 3)",
+   "table": "enabled-later"
+  },
+  "later-at-enable": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "sql",
+   "rows": [],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 2, 2)",
+   "table": "enabled-later"
+  },
+  "later-before-enable": {
+   "error": {
+    "condition": "DELTA_MISSING_CHANGE_DATA",
+    "message": "[DELTA_MISSING_CHANGE_DATA] Error getting change data for range [0 , 5] as change data was not",
+    "parameters": {
+     "endVersion": "5",
+     "key": "delta.enableChangeDataFeed",
+     "startVersion": "0",
+     "version": "0"
+    },
+    "sqlstate": "KD002"
+   },
+   "kind": "sql",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 0)",
+   "table": "enabled-later"
+  },
+  "later-disabled-tail": {
+   "error": {
+    "condition": "DELTA_MISSING_CHANGE_DATA",
+    "message": "[DELTA_MISSING_CHANGE_DATA] Error getting change data for range [5 , 5] as change data was not",
+    "parameters": {
+     "endVersion": "5",
+     "key": "delta.enableChangeDataFeed",
+     "startVersion": "5",
+     "version": "5"
+    },
+    "sqlstate": "KD002"
+   },
+   "kind": "sql",
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 5)",
+   "table": "enabled-later"
+  },
+  "later-enabled-range": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     1,
+     "a",
+     0,
+     "update_postimage",
+     3
+    ],
+    [
+     1,
+     "a",
+     10,
+     "update_preimage",
+     3
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 2, 3)",
+   "table": "enabled-later"
+  },
+  "missing-table": {
+   "error": {
+    "condition": "TABLE_OR_VIEW_NOT_FOUND",
+    "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `no_such_table` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+    "parameters": {
+     "relationName": "`no_such_table`",
+     "searchPath": "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]"
+    },
+    "sqlstate": "42P01"
+   },
+   "kind": "sql",
+   "sql": "SELECT * FROM table_changes('no_such_table', 0)",
+   "table": "basic"
+  },
+  "negative-start": {
+   "error": {
+    "condition": "DELTA_LOG_FILE_NOT_FOUND",
+    "jvm_class": "org.apache.spark.sql.delta.DeltaFileNotFoundException",
+    "message": "[DELTA_LOG_FILE_NOT_FOUND] Unable to retrieve the delta log files to construct table version -1 starting from checkpoint version -1 at file:<path>/_delta_log.",
+    "parameters": {
+     "checkpointVersion": "-1",
+     "logPath": "file:<path>/_delta_log",
+     "version": "-1"
+    },
+    "sqlstate": "42K03"
+   },
+   "kind": "sql",
+   "sql": "SELECT * FROM table_changes('{t}', -1)",
+   "table": "basic"
+  },
+  "no-args": {
+   "error": {
+    "condition": "INTERNAL_ERROR",
+    "jvm_class": "org.apache.spark.SparkException",
+    "message": "[INTERNAL_ERROR] Cannot find main error class 'INCORRECT_NUMBER_OF_ARGUMENTS' SQLSTATE: XX000",
+    "parameters": {
+     "message": "Cannot find main error class 'INCORRECT_NUMBER_OF_ARGUMENTS'"
+    },
+    "sqlstate": "XX000"
+   },
+   "kind": "sql",
+   "sql": "SELECT * FROM table_changes('{t}')",
+   "table": "basic"
+  },
+  "null-start": {
+   "error": {
+    "condition": "DELTA_CDC_READ_NULL_RANGE_BOUNDARY",
+    "message": "[DELTA_CDC_READ_NULL_RANGE_BOUNDARY] CDC read start/end parameters cannot be null. Please provide a valid version or timestamp.",
+    "parameters": {},
+    "sqlstate": "22004"
+   },
+   "kind": "sql",
+   "sql": "SELECT * FROM table_changes('{t}', NULL)",
+   "table": "basic"
+  },
+  "one-version": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     2,
+     "b",
+     21,
+     "update_postimage",
+     3
+    ],
+    [
+     2,
+     "b",
+     20,
+     "update_preimage",
+     3
+    ],
+    [
+     4,
+     "d",
+     41,
+     "update_postimage",
+     3
+    ],
+    [
+     4,
+     "d",
+     40,
+     "update_preimage",
+     3
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 3, 3)",
+   "table": "basic"
+  },
+  "partitioned-all": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     1,
+     "a",
+     1,
+     "insert",
+     1
+    ],
+    [
+     2,
+     "b",
+     1,
+     "insert",
+     1
+    ],
+    [
+     3,
+     "a",
+     2,
+     "insert",
+     1
+    ],
+    [
+     1,
+     "a",
+     1,
+     "delete",
+     2
+    ],
+    [
+     3,
+     "a",
+     2,
+     "delete",
+     2
+    ],
+    [
+     2,
+     "b",
+     9,
+     "update_postimage",
+     3
+    ],
+    [
+     2,
+     "b",
+     1,
+     "update_preimage",
+     3
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 0)",
+   "table": "partitioned"
+  },
+  "projection": {
+   "error": null,
+   "fields": [
+    "id",
+    "_change_type"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     2,
+     "delete"
+    ],
+    [
+     2,
+     "update_postimage"
+    ],
+    [
+     3,
+     "delete"
+    ],
+    [
+     3,
+     "insert"
+    ],
+    [
+     3,
+     "update_postimage"
+    ],
+    [
+     3,
+     "update_preimage"
+    ],
+    [
+     4,
+     "delete"
+    ],
+    [
+     4,
+     "insert"
+    ],
+    [
+     4,
+     "update_postimage"
+    ],
+    [
+     4,
+     "update_preimage"
+    ],
+    [
+     5,
+     "delete"
+    ],
+    [
+     5,
+     "insert"
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ]
+   ],
+   "sql": "SELECT id, _change_type FROM table_changes('{t}', 1) WHERE v > 20",
+   "table": "basic"
+  },
+  "range": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "sql",
+   "rows": [
+    [
+     4,
+     "d",
+     40,
+     "insert",
+     2
+    ],
+    [
+     2,
+     "b",
+     21,
+     "update_postimage",
+     3
+    ],
+    [
+     2,
+     "b",
+     20,
+     "update_preimage",
+     3
+    ],
+    [
+     4,
+     "d",
+     41,
+     "update_postimage",
+     3
+    ],
+    [
+     4,
+     "d",
+     40,
+     "update_preimage",
+     3
+    ],
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     4
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "sql": "SELECT * FROM table_changes('{t}', 2, 4)",
+   "table": "basic"
+  },
+  "read-both-starts": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "read",
+   "options": {
+    "startingTimestamp": "2020-01-01",
+    "startingVersion": "1"
+   },
+   "rows": [
+    [
+     1,
+     "a",
+     10,
+     "insert",
+     1
+    ],
+    [
+     2,
+     "b",
+     20,
+     "insert",
+     1
+    ],
+    [
+     3,
+     "c",
+     30,
+     "insert",
+     1
+    ],
+    [
+     4,
+     "d",
+     40,
+     "insert",
+     2
+    ],
+    [
+     2,
+     "b",
+     21,
+     "update_postimage",
+     3
+    ],
+    [
+     2,
+     "b",
+     20,
+     "update_preimage",
+     3
+    ],
+    [
+     4,
+     "d",
+     41,
+     "update_postimage",
+     3
+    ],
+    [
+     4,
+     "d",
+     40,
+     "update_preimage",
+     3
+    ],
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     4
+    ],
+    [
+     3,
+     "c",
+     33,
+     "update_postimage",
+     5
+    ],
+    [
+     3,
+     "c",
+     30,
+     "update_preimage",
+     5
+    ],
+    [
+     5,
+     "e",
+     50,
+     "insert",
+     5
+    ],
+    [
+     2,
+     "b",
+     21,
+     "delete",
+     6
+    ],
+    [
+     3,
+     "c",
+     33,
+     "delete",
+     6
+    ],
+    [
+     4,
+     "d",
+     41,
+     "delete",
+     6
+    ],
+    [
+     5,
+     "e",
+     50,
+     "delete",
+     6
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "table": "basic"
+  },
+  "read-end-before-start": {
+   "error": {
+    "condition": "DELTA_INVALID_CDC_RANGE",
+    "message": "[DELTA_INVALID_CDC_RANGE] CDC range from start 3 to end 1 was invalid. End cannot be before start.",
+    "parameters": {
+     "end": "1",
+     "start": "3"
+    },
+    "sqlstate": "22003"
+   },
+   "kind": "read",
+   "options": {
+    "endingVersion": "1",
+    "startingVersion": "3"
+   },
+   "table": "basic"
+  },
+  "read-latest": {
+   "error": {
+    "condition": "DELTA_VERSION_INVALID",
+    "message": "[DELTA_VERSION_INVALID] The provided version (latest) is not a valid version.",
+    "parameters": {
+     "version": "latest"
+    },
+    "sqlstate": "42815"
+   },
+   "kind": "read",
+   "options": {
+    "startingVersion": "latest"
+   },
+   "table": "basic"
+  },
+  "read-no-start": {
+   "error": {
+    "condition": "DELTA_NO_START_FOR_CDC_READ",
+    "message": "[DELTA_NO_START_FOR_CDC_READ] No startingVersion or startingTimestamp provided for CDC read.",
+    "parameters": {},
+    "sqlstate": "42601"
+   },
+   "kind": "read",
+   "options": {},
+   "table": "basic"
+  },
+  "read-range": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "read",
+   "options": {
+    "endingVersion": "2",
+    "startingVersion": "1"
+   },
+   "rows": [
+    [
+     1,
+     "a",
+     10,
+     "insert",
+     1
+    ],
+    [
+     2,
+     "b",
+     20,
+     "insert",
+     1
+    ],
+    [
+     3,
+     "c",
+     30,
+     "insert",
+     1
+    ],
+    [
+     4,
+     "d",
+     40,
+     "insert",
+     2
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "table": "basic"
+  },
+  "read-start": {
+   "commit_timestamp_non_null": true,
+   "error": null,
+   "fields": [
+    "id",
+    "name",
+    "v",
+    "_change_type",
+    "_commit_version"
+   ],
+   "kind": "read",
+   "options": {
+    "startingVersion": "3"
+   },
+   "rows": [
+    [
+     2,
+     "b",
+     21,
+     "update_postimage",
+     3
+    ],
+    [
+     2,
+     "b",
+     20,
+     "update_preimage",
+     3
+    ],
+    [
+     4,
+     "d",
+     41,
+     "update_postimage",
+     3
+    ],
+    [
+     4,
+     "d",
+     40,
+     "update_preimage",
+     3
+    ],
+    [
+     1,
+     "a",
+     10,
+     "delete",
+     4
+    ],
+    [
+     3,
+     "c",
+     33,
+     "update_postimage",
+     5
+    ],
+    [
+     3,
+     "c",
+     30,
+     "update_preimage",
+     5
+    ],
+    [
+     5,
+     "e",
+     50,
+     "insert",
+     5
+    ],
+    [
+     2,
+     "b",
+     21,
+     "delete",
+     6
+    ],
+    [
+     3,
+     "c",
+     33,
+     "delete",
+     6
+    ],
+    [
+     4,
+     "d",
+     41,
+     "delete",
+     6
+    ],
+    [
+     5,
+     "e",
+     50,
+     "delete",
+     6
+    ]
+   ],
+   "schema": [
+    [
+     "id",
+     "bigint",
+     true
+    ],
+    [
+     "name",
+     "string",
+     true
+    ],
+    [
+     "v",
+     "int",
+     true
+    ],
+    [
+     "_change_type",
+     "string",
+     true
+    ],
+    [
+     "_commit_version",
+     "bigint",
+     true
+    ],
+    [
+     "_commit_timestamp",
+     "timestamp",
+     true
+    ]
+   ],
+   "table": "basic"
+  },
+  "read-start-past-latest": {
+   "error": {
+    "condition": "DELTA_CDC_START_VERSION_AFTER_LATEST",
+    "message": "[DELTA_CDC_START_VERSION_AFTER_LATEST] Start version 99 for change data feed exceeds the latest table version 6.",
+    "parameters": {
+     "latest": "6",
+     "start": "99"
+    },
+    "sqlstate": "22003"
+   },
+   "kind": "read",
+   "options": {
+    "startingVersion": "99"
+   },
+   "table": "basic"
+  },
+  "start-past-latest": {
+   "error": {
+    "condition": "DELTA_CDC_START_VERSION_AFTER_LATEST",
+    "message": "[DELTA_CDC_START_VERSION_AFTER_LATEST] Start version 99 for change data feed exceeds the latest table version 6.",
+    "parameters": {
+     "latest": "6",
+     "start": "99"
+    },
+    "sqlstate": "22003"
+   },
+   "kind": "sql",
+   "sql": "SELECT * FROM table_changes('{t}', 99)",
+   "table": "basic"
+  },
+  "string-version": {
+   "error": {
+    "condition": "DELTA_TIMESTAMP_INVALID",
+    "message": "[DELTA_TIMESTAMP_INVALID] The provided timestamp ('5') cannot be converted to a valid timestamp.",
+    "parameters": {
+     "expr": "'5'"
+    },
+    "sqlstate": "42816"
+   },
+   "kind": "sql",
+   "sql": "SELECT * FROM table_changes('{t}', '5')",
+   "table": "basic"
+  }
+ },
+ "spark": "4.2.0",
+ "tables": {
+  "basic": {
+   "latest_version": 6,
+   "properties": "'delta.enableChangeDataFeed' = 'true'",
+   "rows": [],
+   "step_errors": {},
+   "steps": [
+    "INSERT INTO {t} VALUES (1, 'a', 10), (2, 'b', 20), (3, 'c', 30)",
+    "INSERT INTO {t} VALUES (4, 'd', 40)",
+    "UPDATE {t} SET v = v + 1 WHERE id IN (2, 4)",
+    "DELETE FROM {t} WHERE id = 1",
+    "MERGE INTO {t} t USING (SELECT * FROM VALUES (3, 'c', 33), (5, 'e', 50) AS s(id, name, v)) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+    "DELETE FROM {t}"
+   ]
+  },
+  "dv": {
+   "latest_version": 4,
+   "properties": "'delta.enableChangeDataFeed' = 'true', 'delta.enableDeletionVectors' = 'true'",
+   "rows": [
+    [
+     1,
+     "n1",
+     -1
+    ],
+    [
+     2,
+     "n2",
+     -2
+    ],
+    [
+     4,
+     "n4",
+     4
+    ],
+    [
+     6,
+     "n6",
+     6
+    ],
+    [
+     7,
+     "n7",
+     7
+    ],
+    [
+     8,
+     "n8",
+     8
+    ],
+    [
+     9,
+     "n9",
+     9
+    ],
+    [
+     11,
+     "n11",
+     11
+    ],
+    [
+     12,
+     "n12",
+     12
+    ],
+    [
+     13,
+     "n13",
+     13
+    ],
+    [
+     14,
+     "n14",
+     14
+    ],
+    [
+     16,
+     "n16",
+     16
+    ],
+    [
+     17,
+     "n17",
+     17
+    ],
+    [
+     18,
+     "n18",
+     18
+    ],
+    [
+     19,
+     "n19",
+     19
+    ],
+    [
+     99,
+     "y",
+     99
+    ]
+   ],
+   "step_errors": {},
+   "steps": [
+    "INSERT INTO {t} SELECT id, concat('n', id), CAST(id AS INT) FROM range(0, 20)",
+    "DELETE FROM {t} WHERE id % 5 = 0",
+    "UPDATE {t} SET v = -v WHERE id IN (1, 2)",
+    "MERGE INTO {t} t USING (SELECT * FROM VALUES (3, 'x', 3), (99, 'y', 99) AS s(id, name, v)) s ON t.id = s.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT *"
+   ]
+  },
+  "enabled-later": {
+   "latest_version": 5,
+   "properties": "'delta.enableChangeDataFeed' = 'false'",
+   "rows": [
+    [
+     1,
+     "a",
+     0
+    ]
+   ],
+   "step_errors": {},
+   "steps": [
+    "INSERT INTO {t} VALUES (1, 'a', 10), (2, 'b', 20)",
+    "ALTER TABLE {t} SET TBLPROPERTIES ('delta.enableChangeDataFeed' = 'true')",
+    "UPDATE {t} SET v = 0 WHERE id = 1",
+    "ALTER TABLE {t} SET TBLPROPERTIES ('delta.enableChangeDataFeed' = 'false')",
+    "DELETE FROM {t} WHERE id = 2"
+   ]
+  },
+  "ict": {
+   "commit_timestamps": {
+    "0": "2026-12-09T21:18:31.755000+00:00",
+    "1": "2026-12-09T21:18:33.652000+00:00",
+    "2": "2026-12-09T21:19:13.256000+00:00",
+    "3": "2026-12-09T21:19:47.828000+00:00",
+    "4": "2026-12-09T21:19:49.328000+00:00"
+   },
+   "latest_version": 4,
+   "properties": "'delta.enableChangeDataFeed' = 'true', 'delta.enableInCommitTimestamps' = 'true'",
+   "rows": [
+    [
+     2,
+     "bb",
+     20
+    ],
+    [
+     3,
+     null,
+     null
+    ]
+   ],
+   "step_errors": {},
+   "steps": [
+    "INSERT INTO {t} VALUES (1, 'a', 10), (2, 'b', 20)",
+    "UPDATE {t} SET name = 'bb' WHERE id = 2",
+    "DELETE FROM {t} WHERE id = 1",
+    "INSERT INTO {t} VALUES (3, NULL, NULL)"
+   ]
+  },
+  "partitioned": {
+   "latest_version": 3,
+   "properties": "'delta.enableChangeDataFeed' = 'true'",
+   "rows": [
+    [
+     2,
+     "b",
+     9
+    ]
+   ],
+   "step_errors": {},
+   "steps": [
+    "INSERT INTO {t} VALUES (1, 'a', 1), (2, 'b', 1), (3, 'a', 2)",
+    "DELETE FROM {t} WHERE name = 'a'",
+    "UPDATE {t} SET v = 9 WHERE name = 'b'"
+   ]
+  }
+ }
+}

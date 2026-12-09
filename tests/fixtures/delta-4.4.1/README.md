@@ -127,3 +127,14 @@ or a classless `NumberFormatException` for `maxRecordsPerFile`) or the commit's 
 `userMetadata`; and for `INSERT .. WITH (..)` (which Spark 4.2.0 parses and delta-spark reads as write options) and the
 4.3 `DELETE`/`UPDATE .. WITH (..)` (a `PARSE_SYNTAX_ERROR` in Spark 4.2.0) the same. Unknown options are accepted;
 `partitionOverwriteMode` is read only for a partitioned table. Consumer: krishiv-session `tests/delta_gaps.rs`.
+
+Change-data-feed oracle (P4-T026; `tests/scripts/gen_delta_cdf_fixtures.py "$OUT" 4.4.1`, a local Spark 4.2.0 with the
+delta-spark 4.4.1 and delta-storage jars, no Docker): `cdf/CDF.json` and the five tables it reads (`basic`, `ict` with
+in-commit timestamps, `enabled-later` with CDF switched on at version 2 and off at 4, `dv` with deletion vectors,
+`partitioned`). Each query is `table_changes` / `table_changes_by_path` or a `readChangeFeed` read; its record is the
+schema and rows (ordered by `_commit_version`, `id`, `_change_type`) or the oracle's error. `_commit_timestamp` is
+kept only for `ict` (elsewhere it is the commit file's modification time, which a checkout does not keep). As it ran:
+a `startingTimestamp` before the first commit reads from version 0 (no error); `table_changes(t)` without a start is
+`INTERNAL_ERROR` (delta-spark 4.4.1 names `INCORRECT_NUMBER_OF_ARGUMENTS`, which Spark 4.2.0 lacks); a quoted
+version (`'5'`) is read as a timestamp; `startingVersion` wins over `startingTimestamp`. The 3.5 profile (Spark 3.5.9,
+delta-spark 3.2.0) is `cdf-3.5/`.
