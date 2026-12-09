@@ -969,8 +969,7 @@ impl Session {
                 self.state.catalog.exists(&key, case_sensitive)
             });
         if let Some(view) = global {
-            // The cache records the view's bare name.
-            self.state.cache.forget_view(view, case_sensitive);
+            self.state.cache.forget_view(view, case_sensitive); // the cache holds the bare name
         } else if self.state.catalog.exists(name, case_sensitive) {
             self.state.cache.forget_view(name, case_sensitive);
         } else {
