@@ -297,7 +297,18 @@ fn comparable(a: &ArrayRef, t: &SparkType) -> ArrayRef {
 fn check(rows: &[Option<Json>], shape: &Shape, req: &VariantRequest) {
     let got = decode(&group(rows, shape), req);
     let want: Vec<_> = req.fields.iter().map(|f| expected(rows, f)).collect();
-    let first_err = want.iter().find_map(|w| w.as_ref().err());
+    // The scan converts a row's fields in order, row after row (Spark's
+    // reader), so the error raised is the first one in row-major order.
+    let first_err = if want.iter().any(Result::is_err) {
+        (0..rows.len()).find_map(|r| {
+            req.fields
+                .iter()
+                .find_map(|f| expected(&rows[r..=r], f).err())
+        })
+    } else {
+        None
+    };
+    let first_err = first_err.as_ref();
     match (got, first_err) {
         (Ok(got), None) => {
             let got = got.as_any().downcast_ref::<StructArray>().unwrap();

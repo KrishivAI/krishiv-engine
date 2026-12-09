@@ -679,7 +679,9 @@ impl VariantRequest {
             self.fields
                 .iter()
                 .enumerate()
-                .map(|(i, f)| Field::new(i.to_string(), f.data_type.to_arrow(), true))
+                // As the plan's struct type converts (a variant field carries
+                // its extension name, which a nested declared type compares).
+                .map(|(i, f)| f.data_type.to_arrow_field(i.to_string(), true))
                 .collect(),
         )
     }
@@ -1132,6 +1134,21 @@ mod variant_request_tests {
         assert_eq!(names, ["0", "1"]);
         assert_eq!(fields[0].data_type(), &DataType::Int32);
         assert!(fields.iter().all(|f| f.is_nullable()));
+    }
+
+    #[test]
+    fn output_type_fields_convert_as_the_plan_types_do() {
+        // A whole-variant field keeps the variant's extension name, so a
+        // struct holding the request compares equal to the plan's type.
+        let r = VariantRequest {
+            column: ColumnPath::nested(["s", "x"]),
+            fields: vec![field("$", krishiv_types::DataType::Variant)],
+        };
+        let want = krishiv_types::DataType::Struct(krishiv_types::StructType::new([
+            krishiv_types::StructField::new("0", krishiv_types::DataType::Variant, true),
+        ]))
+        .to_arrow();
+        assert_eq!(r.output_type(), want);
     }
 
     #[test]
