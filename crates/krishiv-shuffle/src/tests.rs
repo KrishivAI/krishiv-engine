@@ -118,13 +118,6 @@ fn damaged_frames_are_refused() {
     ));
 }
 
-#[test]
-fn crc32c_matches_the_standard_check_value() {
-    // RFC 3720 B.4 / the CRC catalogue's check value for "123456789".
-    assert_eq!(frame::crc32c(b"123456789"), 0xE306_9283);
-    assert_eq!(frame::crc32c(b""), 0);
-}
-
 fn write_and_commit(shuffle: &LocalShuffle, map: u32, attempt: u32, from: i64) {
     let mut w = shuffle.writer(output(map, attempt), 2, schema()).unwrap();
     w.write(0, &batch(from, 5)).unwrap();

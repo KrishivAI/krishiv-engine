@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What a streaming task gets once at start (S0 §2.1, §3): its identity, the run's fixed confs and
+//! the batch engine's task context (memory, spill files, executor).
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use krishiv_exec::TaskContext;
+use krishiv_types::stream::{QueryId, TaskId};
+
+/// The context of one streaming task for one generation. Per-epoch values (batch timestamp,
+/// watermark view) arrive in band with `EpochStart` (S0 §2.1), not here.
+#[derive(Debug, Clone)]
+pub struct StreamTaskContext {
+    /// The query.
+    pub query: QueryId,
+    /// The task.
+    pub task: TaskId,
+    /// The restore generation (S0 §5.1 fencing): in every ack, staged object name and txn.
+    pub generation: u32,
+    /// The confs fixed for the run (the epoch record's `conf`, S0 §2.1).
+    pub conf: Arc<BTreeMap<String, String>>,
+    /// The key groups `[start, end)` the task owns (`key_group_range(p, n)`, S0 §4); stateful
+    /// tasks open their state handles over them.
+    pub key_groups: Range<u32>,
+    /// The batch engine's task context: the memory handle charged for buffers and state caches,
+    /// spill files and the executor.
+    pub exec: Arc<TaskContext>,
+}

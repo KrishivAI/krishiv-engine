@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Manifest round trips and refusals.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use krishiv_exec::exchange::stream::InputState;
+use krishiv_state::{StateNamespace, StateOperatorId, StateSnapshot};
+use krishiv_types::stream::{
+    EpochId, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, SplitId, WatermarkId,
+};
+
+use super::*;
+use crate::checkpoint_file::CheckpointFileError;
+use crate::sink::{PreparedTxn, TxnPayload};
+
+fn split(source: u32, name: &str) -> SourceSplit {
+    SourceSplit {
+        source: SourceId(source),
+        split: SplitId::new(name),
+    }
+}
+
+fn txn(sink: &SinkId, epoch: u64, payload: TxnPayload) -> PreparedTxn {
+    PreparedTxn {
+        sink_id: sink.clone(),
+        epoch: EpochId(epoch),
+        generation: 3,
+        format_version: 1,
+        has_file_actions: true,
+        payload,
+    }
+}
+
+fn sample() -> Manifest {
+    let query = QueryId(0x0123_4567_89ab_cdef_0011_2233_4455_6677);
+    let sink = SinkId::parse("lake_1").unwrap();
+    let ns = StateNamespace {
+        query,
+        operator: StateOperatorId(4),
+        name: Arc::from("agg"),
+    };
+    Manifest {
+        query_id: query,
+        generation: 3,
+        epoch: EpochId(12),
+        source_offsets: BTreeMap::from([
+            (split(0, "topic-0"), SourceOffset::new(1, &[0, 1, 0xff])),
+            (split(1, "log"), SourceOffset::new(2, &[])),
+        ]),
+        state: BTreeMap::from([(
+            StateOperatorId(4),
+            vec![
+                StateSnapshot::new(ns.clone(), 0..2048, "memory", 1, b"h0"),
+                StateSnapshot::new(ns, 2048..4096, "memory", 1, b"h1"),
+            ],
+        )]),
+        watermarks: BTreeMap::from([(WatermarkId(0), -5_000_000)]),
+        split_watermarks: BTreeMap::from([
+            (split(0, "topic-0"), (7, InputState::Active)),
+            (split(1, "log"), (i64::MIN, InputState::Idle)),
+        ]),
+        ended_splits: BTreeMap::from([(SourceId(1), vec![SplitId::new("old")])]),
+        key_group_hash: 1,
+        key_groups: 4096,
+        key_group_ranges: 2,
+        cleaned_through: BTreeMap::from([(SourceId(1), EpochId(10))]),
+        staged_cleanup_floor: Some((2, EpochId(9))),
+        sinks: BTreeMap::from([
+            (
+                sink.clone(),
+                SinkManifest {
+                    committed_through: Some(EpochId(8)),
+                    groups: vec![SinkGroup {
+                        c: EpochId(10),
+                        txns: vec![txn(
+                            &sink,
+                            10,
+                            TxnPayload::Inline(Arc::from(&b"\x01\x02"[..])),
+                        )],
+                    }],
+                    open: vec![txn(
+                        &sink,
+                        12,
+                        TxnPayload::Staged(Arc::from("sinks/lake_1/txns/g3/e12/0-0")),
+                    )],
+                    removed: false,
+                },
+            ),
+            (
+                SinkId::default_single(),
+                SinkManifest {
+                    removed: true,
+                    ..SinkManifest::default()
+                },
+            ),
+        ]),
+    }
+}
+
+#[test]
+fn round_trip() {
+    let m = sample();
+    let bytes = m.encode().unwrap();
+    assert_eq!(Manifest::decode(&bytes).unwrap(), m);
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.starts_with("{\"kind\":\"manifest\",\"format_version\":1,"));
+    assert!(text.contains("\"query_id\":\"01234567-89ab-cdef-0011-223344556677\""));
+    assert!(text.contains("\"epoch_record_ref\":\"epochs/12.json\""));
+    assert_eq!(Manifest::path(EpochId(12)), "manifests/12.json");
+}
+
+#[test]
+fn at_least_once_txn_is_refused() {
+    let mut m = sample();
+    let sink = SinkId::parse("lake_1").unwrap();
+    if let Some(s) = m.sinks.get_mut(&sink) {
+        s.open.push(txn(&sink, 12, TxnPayload::None));
+    }
+    assert!(matches!(m.encode(), Err(CheckpointFileError::Body { .. })));
+}
+
+#[test]
+fn corrupt_and_inconsistent_bodies_are_refused() {
+    let bytes = sample().encode().unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    // A changed body fails the checksum.
+    let tampered = text.replace("epochs/12.json", "epochs/13.json");
+    assert_eq!(
+        Manifest::decode(tampered.as_bytes()),
+        Err(CheckpointFileError::Checksum("manifest"))
+    );
+    // A body that checks out but whose fields disagree is refused too.
+    let m = sample();
+    let mut json = wire::ManifestJson::from_manifest(&m).unwrap();
+    json.set_epoch_record_ref("epochs/1.json");
+    let bad = crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, &json).unwrap();
+    assert!(matches!(
+        Manifest::decode(&bad),
+        Err(CheckpointFileError::Body { .. })
+    ));
+    // A newer format version is not read.
+    let newer =
+        crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION + 1, &json).unwrap();
+    assert!(matches!(
+        Manifest::decode(&newer),
+        Err(CheckpointFileError::Version { .. })
+    ));
+}
+
+#[test]
+fn bad_fields_are_refused() {
+    let m = sample();
+    let good = String::from_utf8(m.encode().unwrap()).unwrap();
+    let body = good.split_once('\n').unwrap().1;
+    for (from, to) in [
+        ("\"lake_1\"", "\"bad sink\""),
+        ("01234567-89ab", "0123456z-89ab"),
+        ("\"groups_end\":4096", "\"groups_end\":4097"),
+        ("\"bytes\":\"0001ff\"", "\"bytes\":\"0001f\""),
+        ("\"bytes\":\"0001ff\"", "\"bytes\":\"0001fg\""),
+    ] {
+        assert!(body.contains(from), "{from}");
+        let changed = body.replacen(from, to, 1);
+        let bytes = reframe(&changed);
+        assert!(
+            matches!(
+                Manifest::decode(&bytes),
+                Err(CheckpointFileError::Body { .. })
+            ),
+            "{from} -> {to}"
+        );
+    }
+}
+
+/// `body` with a fresh header (valid length and checksum).
+fn reframe(body: &str) -> Vec<u8> {
+    let value: serde_json::Value = serde_json::from_str(body).unwrap();
+    crate::checkpoint_file::encode("manifest", MANIFEST_FORMAT_VERSION, &value).unwrap()
+}

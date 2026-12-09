@@ -12,6 +12,16 @@ Streaming runtime: three execution profiles, watermarks, barriers/checkpoints, I
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 
+## Layout (0.4 S0 skeleton 2; interfaces are internal, ADR 0026)
+- `ack.rs`: `BarrierAck`, `EventTimeStats` (S0 §2.2).
+- `context.rs`: `StreamTaskContext` (identity, generation, fixed confs, key-group range, exec `TaskContext`).
+- `operator.rs`: `StreamStateOp`, `EmitTrigger`, `EmitStep` (S0 §3.2).
+- `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1).
+- `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
+  `Delivery` (S0 §6.2).
+- `checkpoint_file.rs`: the file form of every checkpoint file (header line: kind, format version, length, CRC32C).
+- `manifest.rs` (+ `manifest/tests.rs`): `Manifest` (S0 §5.2); its JSON form lives only in the private `wire` module.
+
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018
 

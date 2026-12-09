@@ -12,6 +12,10 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 
+## Layout
+- `snapshot.rs`: `KeyGroup`, `StateOperatorId`, `StateNamespace`, `StateSnapshot` (S0 §4, §5.2; plain data, no
+  serde: the manifest's JSON form is krishiv-stream's).
+
 ## ADRs (in `../krishiv-internal/adr/`)
 0019, 0015, 0026
 

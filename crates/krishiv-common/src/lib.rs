@@ -6,6 +6,7 @@
 pub use principal::{Principal, PrincipalKey, PrincipalKind};
 pub use sketch::SketchRef;
 
+pub mod checksum;
 pub mod config;
 pub mod cpu;
 pub mod error;
