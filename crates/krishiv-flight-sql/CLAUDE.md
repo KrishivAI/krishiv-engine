@@ -30,7 +30,7 @@ Paths are relative to this crate.
   releases and returns `Release`s, the caller runs `release_owned` and drops the handles after the lock; liveness
   (`is_live`) is asked outside it (`snapshot` then `sweep(now, gone)`). `insert` (after the manager created it),
   `enter` (promotes when via the cookie), `promote`, `mark_changed`, `exit(Exit::CookielessFetch)` (rule 1),
-  `release_if_handleless` (rule 3), `close`, `sweep` (rule 2: unchanged provisional past `provisionalTtl`); a rule met
+  `release_if_handleless` (rule 3; also rule 1 once the last prepared handle goes after a cookie-less fetch, so ADBC's cookie-less prepare-per-statement client leaves no session), `close`, `sweep` (rule 2: unchanged provisional past `provisionalTtl`); a rule met
   with calls in flight waits for the last `exit`. Every row op checks the caller's owner; `holds` closures read the
   handle map (lock order: sessions, then handles)
 - `src/metrics.rs` `Requests` (design §7): `krishiv_flight_sql_requests_total{command, outcome}`, fixed `Command` and
@@ -83,6 +83,15 @@ Paths are relative to this crate.
   (a `Basic` login's password as `Bearer`, note §3.1; `Basic` is decoded by Connect's `AuthLayer` on this surface only);
   `GetSqlInfo` without a session; `CancelFlightInfo` and the deprecated `CancelQuery` (a malformed ticket is
   `INVALID_HANDLE.FORMAT`)
+- Read-only sessions (ON-E1): Connect's `AuthLayer` reads `x-krishiv-read-only: true` for Flight SQL too, and the
+  flag is part of `SessionOwner`, so a cookie or prepared handle made with it is unknown to the same caller without it
+  (and the reverse); read statements and prepared reads run; every statement that is not a `READ` (as a statement, an
+  update or a prepared statement or update) and reads by path are refused with
+  `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`; `SetSessionOptions` succeeds as the protocol says and names every option
+  in `errors` as `ERROR` (`catalog`/`schema` too, `use_error`), which carries no class: the class is in the audit
+  record and the log (`tests/service/read_only.rs`); each refusal leaves one `krishiv::audit` record
+  (the session's and Connect's shared refusal, `Session::refuse_read_only`: krishiv-session `tests/access_audit.rs`,
+  krishiv-connect-server `tests/read_only.rs` `each_connect_read_only_refusal_leaves_one_audit_record`)
 - `tests/service.rs` end to end over a Connect listener with token auth (round trip, cookie and cookie-less sessions,
   commands once, re-fetch clock, owner binding, cancel, limits, auth)
 - `src/session_options.rs` Flight's session options (design §3.2; Flight.proto messages declared here with prost,

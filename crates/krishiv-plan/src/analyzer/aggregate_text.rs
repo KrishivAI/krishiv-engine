@@ -53,3 +53,29 @@ pub(super) fn aggregate_calls(e: &Arc<Expr>) -> Vec<String> {
     }
     found
 }
+
+/// The aggregate and window expressions in `e` as Spark's `sql` prints them (columns unqualified), pre-order
+/// and outside subqueries: Spark's `PlanHelper.specialExpressionsInUnsupportedOperator` for an operator that
+/// may hold neither (a join condition), so a window lists its aggregate function after itself.
+pub(super) fn aggregate_and_window_calls(e: &Arc<Expr>) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack = vec![Arc::clone(e)];
+    while let Some(x) = stack.pop() {
+        if !seen.insert(super::bind::addr(&*x)) {
+            continue;
+        }
+        let special = match &x.node {
+            ExprNode::Window(_) => true,
+            ExprNode::Resolved(ResolvedExpr::Function(f)) => f.kind == FunctionKind::Aggregate,
+            _ => false,
+        };
+        if special {
+            found.push(pretty(&x, None));
+        }
+        let mut children = Vec::new();
+        x.for_each_child(&mut |k| children.push(Arc::clone(k)));
+        stack.extend(children.into_iter().rev());
+    }
+    found
+}

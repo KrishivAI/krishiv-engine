@@ -329,7 +329,13 @@ impl Resolver<'_> {
             .into(),
             Mismatch::InvalidOrdering(t) => DatatypeMismatchInvalidOrderingType {
                 sql_expr,
-                function_name: quoted(&[function.to_owned()]),
+                // Spark names a comparison by its symbol: `EqualTo` is `=`
+                // (written `=`, `==`, or under `!=` / `<>`).
+                function_name: quoted(&[match function {
+                    "==" => "=",
+                    other => other,
+                }
+                .to_owned()]),
                 data_type: quoted_type(Some(&t)),
             }
             .into(),
