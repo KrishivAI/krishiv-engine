@@ -84,6 +84,26 @@ impl DataFrameReader {
         self
     }
 
+    /// Several read options at once (PySpark's `options(**options)`).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.read().options([("header", "true")]).csv(["/data/t.csv"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn options(
+        mut self,
+        options: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>,
+    ) -> Self {
+        for (key, value) in options {
+            self.options.insert(
+                key.as_ref().to_owned(),
+                OptionValue::from_user(key.as_ref(), value.as_ref()),
+            );
+        }
+        self
+    }
+
     /// Reads `paths` in the format.
     ///
     /// ```
@@ -110,6 +130,30 @@ impl DataFrameReader {
     #[must_use]
     pub fn parquet<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
         self.format("parquet").load(paths)
+    }
+
+    /// Reads CSV files (PySpark's `read.csv`).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.read().option("header", "true").csv(["/data/t.csv"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn csv<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        self.format("csv").load(paths)
+    }
+
+    /// Reads JSON files (PySpark's `read.json`).
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.read().json(["/data/t.json"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn json<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        self.format("json").load(paths)
     }
 }
 
