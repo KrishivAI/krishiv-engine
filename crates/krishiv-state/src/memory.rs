@@ -173,7 +173,8 @@ struct MemoryHandle {
     flushed: Vec<Op>,
     buffer: Vec<Op>,
     buffered: usize,
-    /// The first write outside the handle's key groups; fails the next commit.
+    /// The first write outside the handle's key groups; fails every later commit (the buffered
+    /// writes can no longer be committed, so a retry must not succeed).
     invalid: Option<String>,
 }
 
@@ -256,8 +257,8 @@ impl MemoryHandle {
     }
 
     fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
-        if let Some(why) = self.invalid.take() {
-            return Err(internal(why));
+        if let Some(why) = &self.invalid {
+            return Err(internal(why.clone()));
         }
         if self.committed.is_some_and(|c| epoch <= c) {
             return Err(internal(format!(

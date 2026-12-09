@@ -632,9 +632,14 @@ impl Drop for LocalReceiver {
     fn drop(&mut self) {
         let mut st = lock(&self.port.state);
         st.receiver_gone = true;
+        // The port outlives the receiver (the channel keeps it): give the
+        // floors, the shared part and any grown excess back now.
+        let memory = st.memory.take();
         for input in st.inputs.values() {
             input.sender_wake.notify_one();
         }
+        drop(st);
+        drop(memory);
     }
 }
 

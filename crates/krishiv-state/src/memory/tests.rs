@@ -216,6 +216,12 @@ fn keys_outside_the_range_and_stale_epochs_fail() {
         block_on(h.commit_epoch(EpochId(1))).is_err(),
         "write outside the range"
     );
+    assert!(
+        block_on(h.commit_epoch(EpochId(1))).is_err(),
+        "a retried commit still fails"
+    );
+    assert_eq!(get(&*h, &encode_key(g(1), b"k"), 1), None);
+    let mut h = open(&be, &n, 0..4, None);
     h.put(encode_key(g(1), b"k"), b("v"));
     commit(&mut *h, 2);
     assert!(

@@ -400,10 +400,12 @@ async fn a_sender_dropped_without_end_fails_the_receiver() {
 #[tokio::test]
 async fn a_dropped_receiver_fails_its_senders() {
     let ch = LocalStreamChannel::new(StreamChannelConfig::default());
-    let (_root, mem) = memory(64 << 20);
+    let (root, mem) = memory(64 << 20);
     let rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
     let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    assert!(root.reserved() > 0);
     drop(rx);
+    assert_eq!(root.reserved(), 0, "the receiver's memory is released");
     assert!(tx.send(barrier(0)).await.is_err());
     assert!(within(tx.send(StreamFrame::Data(batch(1)))).await.is_err());
 }
