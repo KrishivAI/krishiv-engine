@@ -83,6 +83,9 @@ impl IngestTarget {
         if self.temporary && (self.catalog.is_some() || self.schema.is_some()) {
             return refused("a temporary table in a catalog or database");
         }
+        if self.temporary && self.table.contains('.') {
+            return refused("a temporary table whose name has a dot");
+        }
         if self.catalog.is_some() && self.schema.is_none() {
             return refused("a bulk load into a catalog without a database");
         }
@@ -180,6 +183,8 @@ impl Session {
             })
             .collect::<Result<Vec<_>, KrishivError>>()?;
         // Refused before the rows are read: access first, so a refusal tells nothing of the table.
+        // The privilege asked is the one of the arm that will run: INSERT for an append to a table
+        // that exists, CREATE for a new or replaced one.
         let present = if target.temporary {
             if is_reserved_view_name(&target.table) {
                 return Err(reserved_temp_view_name(&target.table));
@@ -188,13 +193,15 @@ impl Session {
         } else {
             let env = self.query_env();
             let name = self.writer_table_name(&target.quoted(), &env)?;
-            self.authorize_table_write(&name, target.if_exists != IfTableExists::Append, &env)
-                .await?;
-            self.state
+            let present = self
+                .state
                 .catalog
                 .store
                 .table(&name.namespace, &name.name)
-                .is_some()
+                .is_some();
+            let appends = present && target.if_exists == IfTableExists::Append;
+            self.authorize_table_write(&name, !appends, &env).await?;
+            present
         };
         target.admits(present, self)?;
         let canonical = crate::carrier::canonical_schema(Arc::clone(&schema));
@@ -222,6 +229,10 @@ impl Session {
             .await?;
         let rows = table.file().num_rows();
         if target.temporary {
+            // Read, union and put under one lock: a concurrent append would lose rows.
+            let _held = self.state.catalog.temp_loads.lock().await;
+            let present = self.state.catalog.get(&target.table, false).is_some();
+            target.admits(present, self)?;
             self.keep_temporary(&target, columns, table, present)
                 .await?;
         } else {

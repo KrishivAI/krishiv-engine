@@ -47,6 +47,16 @@ fn append(table: &str, temporary: bool) -> CommandStatementIngest {
     )
 }
 
+/// ADBC's `create_append`: a table that is absent is created, one that exists is added to.
+fn create_append(table: &str, temporary: bool) -> CommandStatementIngest {
+    command(
+        table,
+        temporary,
+        TableNotExistOption::Create,
+        TableExistsOption::Append,
+    )
+}
+
 fn replace(table: &str, temporary: bool) -> CommandStatementIngest {
     command(
         table,
@@ -80,6 +90,17 @@ async fn load(
     schema: SchemaRef,
     batches: Vec<RecordBatch>,
 ) -> Result<(i64, Option<String>), Status> {
+    load_with(&mut h.client, token, cookie, command, schema, batches).await
+}
+
+async fn load_with(
+    client: &mut FlightServiceClient<Channel>,
+    token: &str,
+    cookie: Option<&str>,
+    command: &CommandStatementIngest,
+    schema: SchemaRef,
+    batches: Vec<RecordBatch>,
+) -> Result<(i64, Option<String>), Status> {
     let data: Vec<_> = FlightDataEncoderBuilder::new()
         .with_schema(schema)
         .with_flight_descriptor(Some(FlightDescriptor::new_cmd(
@@ -89,8 +110,7 @@ async fn load(
         .try_collect()
         .await
         .expect("encode");
-    let response = h
-        .client
+    let response = client
         .do_put(authed(futures::stream::iter(data), token, cookie))
         .await?;
     let id = set_cookie(response.metadata());
@@ -194,6 +214,22 @@ async fn a_permanent_table_is_created_appended_to_and_replaced() {
     assert_eq!(count, 1);
     assert_eq!(read(&mut h, None, "loaded").await, expected(9..10));
 
+    // `create_append` creates an absent table, then adds to it.
+    for (from, rows, want) in [(0, 2, 0..2), (2, 3, 0..5)] {
+        let (count, _) = load(
+            &mut h,
+            OPS,
+            None,
+            &create_append("either", false),
+            schema(),
+            vec![batch(from, rows)],
+        )
+        .await
+        .expect("create_append");
+        assert_eq!(count, rows);
+        assert_eq!(read(&mut h, None, "either").await, expected(want));
+    }
+
     let e = load(
         &mut h,
         OPS,
@@ -273,6 +309,33 @@ async fn a_temporary_table_lives_in_its_session() {
     assert_eq!(read(&mut h, c, "none").await, expected(0..0));
 }
 
+/// Two appends of one session at once both land.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_appends_to_a_temporary_table_keep_every_row() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    let (_, cookie) = load(
+        &mut h,
+        OPS,
+        None,
+        &create("tmp", true),
+        schema(),
+        vec![batch(0, 1)],
+    )
+    .await
+    .expect("create");
+    let cookie = cookie.expect("session state");
+    let (mut a, mut b) = (h.client.clone(), h.client.clone());
+    let c = Some(cookie.as_str());
+    let command = append("tmp", true);
+    let (x, y) = tokio::join!(
+        load_with(&mut a, OPS, c, &command, schema(), vec![batch(1, 4)]),
+        load_with(&mut b, OPS, c, &command, schema(), vec![batch(5, 4)]),
+    );
+    x.expect("first append");
+    y.expect("second append");
+    assert_eq!(read(&mut h, c, "tmp").await, expected(0..9));
+}
+
 /// Many batches pass through a session whose memory pool is far smaller than the data.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_load_larger_than_the_sessions_memory_spills() {
@@ -336,6 +399,8 @@ async fn a_load_needs_a_credential_and_the_right_to_write() {
     .expect("the admin loads");
     for command in [
         create("theirs", false),
+        create_append("theirs", false),
+        create_append("owned", false),
         append("owned", false),
         replace("owned", false),
     ] {

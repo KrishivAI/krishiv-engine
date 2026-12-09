@@ -61,7 +61,7 @@ cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this sessi
 ```
 
 - The server copies the whole stream to its spill directory before it writes, so a load larger than memory works and
-  a stream that fails writes nothing. The spill disk must hold the rows.
+  a stream that fails writes nothing. The spill disk must hold the rows, within `krishiv.spill.maxBytes`, which is shared by the whole server: a temporary table keeps its share of that cap until its session ends or expires.
 - A permanent table is written as `DataFrame.write.saveAsTable` (create and replace) or `writeTo(t).append()` writes
   it, with the same access checks. `append` matches columns by name; `replace` gives the table the stream's columns
   and the default table format.
