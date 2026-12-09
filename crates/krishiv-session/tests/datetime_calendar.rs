@@ -211,14 +211,6 @@ fn check(tally: &mut Tally, s: &Session, case: &Value, mode: &str) {
             // The matrix is a Spark 4.2.0 run, so the session runs the 4.2 profile (the suggestion
             // sub-class and its `ansiConfig` are 4.2's; 4.3 dropped them).
             let mut params = params.clone();
-            // The matrix is a Spark 4.2.0 run; 4.3 (the session's default) dropped the suggestion
-            // sub-class and its `ansiConfig`.
-            let class = &if class == "DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION" {
-                params.remove("ansiConfig");
-                "DATETIME_FIELD_OUT_OF_BOUNDS.WITHOUT_SUGGESTION".to_owned()
-            } else {
-                class.clone()
-            };
             // Spark shows `months_between`'s default `roundOff` in the call.
             if let Some(shown) = params.get_mut("sqlExpr")
                 && let Some(plain) = ours.get("sqlExpr")
