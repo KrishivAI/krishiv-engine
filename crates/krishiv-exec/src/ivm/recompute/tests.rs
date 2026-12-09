@@ -125,7 +125,7 @@ fn evaluate(group: &Group<'_>) -> Result<Vec<u8>> {
 }
 
 fn apply(s: &mut RecomputeGroups, delta: &PreparedDelta) -> Vec<(Out, i64)> {
-    s.apply(delta, evaluate)
+    s.apply(delta, false, evaluate)
         .expect("applies")
         .into_iter()
         .map(|o| (decode_output(&o.row), o.weight))
@@ -214,7 +214,7 @@ fn an_unchanged_row_emits_nothing() {
         .expect("prepares");
     assert!(d.is_empty(), "+1 and -1 of one row consolidate away");
     let first_only = |group: &Group<'_>| Ok(group.rows[0].0.to_vec());
-    assert!(s.apply(&d, first_only).expect("applies").is_empty());
+    assert!(s.apply(&d, false, first_only).expect("applies").is_empty());
     let g: ArrayRef = Arc::new(Int64Array::from(vec![1]));
     let d = s
         .prepare(
@@ -224,13 +224,13 @@ fn an_unchanged_row_emits_nothing() {
             LateRetraction::Error,
         )
         .expect("prepares");
-    assert_eq!(s.apply(&d, first_only).expect("applies").len(), 1);
+    assert_eq!(s.apply(&d, false, first_only).expect("applies").len(), 1);
     // A row sorting after the first one (`RowValue` doubles are little-endian: 1.5 after 1.0): the evaluator's row is
     // unchanged, nothing is emitted.
     let d = s
         .prepare(&[g], &[doubles(&[Some(1.5)])], &[1], LateRetraction::Error)
         .expect("prepares");
-    assert_eq!(s.apply(&d, first_only).expect("applies"), []);
+    assert_eq!(s.apply(&d, false, first_only).expect("applies"), []);
     assert_eq!(s.groups().count(), 2);
 }
 
@@ -346,7 +346,7 @@ fn weight_overflow_is_its_class() {
         LateRetraction::Error,
     );
     // `evaluate` walks each unit of weight: integrate with an evaluator that does not.
-    s.apply(&d, |group| Ok(group.norm_key.to_vec()))
+    s.apply(&d, false, |group| Ok(group.norm_key.to_vec()))
         .expect("applies");
     let error = try_prepare(&s, &[(Some(1.0), Some(1.0), 1)], LateRetraction::Error).err();
     assert_eq!(
@@ -358,32 +358,80 @@ fn weight_overflow_is_its_class() {
 #[test]
 fn a_global_aggregate_is_evaluated_over_no_rows() {
     let mut s = RecomputeGroups::new(7, &[]).expect("state");
-    let count = |group: &Group<'_>| {
-        let n: i64 = group.rows.iter().map(|(_, w)| w).sum();
-        let mut out = Vec::new();
-        encode_row(
-            &[Arc::new(Int64Array::from(vec![n])) as ArrayRef],
-            0,
-            &mut out,
-        )
-        .map_err(|e| internal(e.to_string()))?;
-        Ok(out)
-    };
+    let count = count_rows;
     let x = doubles(&[Some(1.0), Some(2.0)]);
     let d = s
         .prepare(&[], &[Arc::clone(&x)], &[1, 1], LateRetraction::Error)
         .expect("prepares");
-    assert_eq!(s.apply(&d, count).expect("applies").len(), 1);
+    assert_eq!(s.apply(&d, false, count).expect("applies").len(), 1);
     let d = s
         .prepare(&[], &[x], &[-1, -1], LateRetraction::Error)
         .expect("prepares");
-    let out = s.apply(&d, count).expect("applies");
+    let out = s.apply(&d, false, count).expect("applies");
     assert_eq!(
         out.iter().map(|o| o.weight).collect::<Vec<_>>(),
         [-1, 1],
         "the global row over no input replaces the old one"
     );
     assert_eq!((s.groups().count(), s.out().count()), (0, 1));
+}
+
+/// Counts a group's rows as one `bigint` output row.
+fn count_rows(group: &Group<'_>) -> Result<Vec<u8>> {
+    let n: i64 = group.rows.iter().map(|(_, w)| w).sum();
+    let mut out = Vec::new();
+    encode_row(
+        &[Arc::new(Int64Array::from(vec![n])) as ArrayRef],
+        0,
+        &mut out,
+    )
+    .map_err(|e| internal(e.to_string()))?;
+    Ok(out)
+}
+
+#[test]
+fn the_owner_of_the_global_group_emits_its_row_over_an_empty_source() {
+    let mut s = RecomputeGroups::new(7, &[]).expect("state");
+    let empty = s
+        .prepare(&[], &[doubles(&[])], &[], LateRetraction::Error)
+        .expect("prepares");
+    assert_eq!(
+        s.apply(&empty, false, count_rows).expect("applies"),
+        [],
+        "a task that does not own kg(()) emits nothing"
+    );
+    let out = s.apply(&empty, true, count_rows).expect("applies");
+    assert_eq!(out.iter().map(|o| o.weight).collect::<Vec<_>>(), [1]);
+    let zero = count_rows(&Group {
+        norm_key: &[],
+        rows: Vec::new(),
+        previous: None,
+    })
+    .expect("evaluates");
+    assert_eq!(out[0].row, zero, "epoch 0 over no rows");
+    assert_eq!(s.out().collect::<Vec<_>>(), [(&[][..], zero.as_slice())]);
+    assert_eq!(
+        s.apply(&empty, true, count_rows).expect("applies"),
+        [],
+        "a second empty epoch emits nothing"
+    );
+    let d = s
+        .prepare(&[], &[doubles(&[Some(1.0)])], &[1], LateRetraction::Error)
+        .expect("prepares");
+    let out = s.apply(&d, true, count_rows).expect("applies");
+    assert_eq!(out.iter().map(|o| o.weight).collect::<Vec<_>>(), [-1, 1]);
+    assert_eq!(out[0].row, zero);
+}
+
+#[test]
+fn touch_global_on_a_keyed_state_is_internal() {
+    let mut s = recompute();
+    let d = prepare(&s, &[], LateRetraction::Error);
+    let error = s.apply(&d, true, evaluate).err();
+    assert_eq!(
+        error.as_ref().map(KrishivError::error_class),
+        Some(ErrorClass::InternalError)
+    );
 }
 
 #[test]
@@ -403,7 +451,7 @@ fn collated_group_keys_keep_their_variants_and_the_previous_row() {
         let d = s
             .prepare(&[g], &[], weights, LateRetraction::Error)
             .expect("prepares");
-        s.apply(&d, representative)
+        s.apply(&d, false, representative)
             .expect("applies")
             .into_iter()
             .map(|o| {
