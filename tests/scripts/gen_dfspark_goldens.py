@@ -28,14 +28,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE / "dfspark"))
-import pyspark_slt_runner as slt  # noqa: E402  (vendored; imported as a library)
+import pyspark_slt_runner as slt  # noqa: E402  (vendored; imported as a library)  # ty: ignore[unresolved-import]
 
 SETS = "spark.sql.mapKeyDedupPolicy=EXCEPTION,spark.sql.timeType.enabled=true,spark.sql.session.timeZone=UTC"
 # ANSI is off in the datafusion-spark files; the golden runner's `nonansi/` folder rule turns it off.
 FOLDER = "nonansi"
 
 
-def hive_rows(runner: slt.SparkRunner, sql: str) -> tuple[str, str, bool]:
+def hive_rows(runner: slt.SparkRunner, sql: str) -> tuple[str, list[str], bool]:
     """Spark's own text for a query: (schema catalog string, rows text, sorted-by-query)."""
     df = runner.spark.sql(sql)
     jdf = df._jdf
@@ -49,7 +49,7 @@ def hive_rows(runner: slt.SparkRunner, sql: str) -> tuple[str, str, bool]:
 
 def error_block(e: BaseException) -> str:
     """The `-- !query output` body of a failed statement, in the golden format."""
-    from py4j.protocol import Py4JJavaError
+    from py4j.protocol import Py4JJavaError  # ty: ignore[unresolved-import]
     from pyspark.errors import PySparkException
 
     jex = e.java_exception if isinstance(e, Py4JJavaError) else getattr(e, "_origin", None)

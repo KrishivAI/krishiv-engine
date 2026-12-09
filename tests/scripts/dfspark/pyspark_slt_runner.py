@@ -220,7 +220,7 @@ _COLUMN_RE = re.compile(r"column(\d+)", re.IGNORECASE)
 
 
 def _tokenize(sql: str) -> list[tuple[str, str]]:
-    return [(m.lastgroup, m.group()) for m in _TOKEN_RE.finditer(sql)]
+    return [(m.lastgroup, m.group()) for m in _TOKEN_RE.finditer(sql)]  # ty: ignore[invalid-return-type]
 
 
 def _next_significant(tokens: list[tuple[str, str]], start: int) -> int:
@@ -298,7 +298,7 @@ def parse_arrow_type(text: str):
         m = _ARROW_TOKEN_RE.match(text, pos)
         if not m:
             raise ValueError(text)
-        tokens.append((m.lastgroup, m.group(m.lastgroup)))
+        tokens.append((m.lastgroup, m.group(m.lastgroup)))  # ty: ignore[no-matching-overload]
         pos = m.end()
     i = 0
 
@@ -960,7 +960,7 @@ def _ryu(value: float, single: bool) -> str:
         return "-0.0" if math.copysign(1, value) < 0 else "0.0"
     sign, digit_tuple, exponent = Decimal(_shortest_f32(value) if single else repr(value)).as_tuple()
     digits = "".join(map(str, digit_tuple)).rstrip("0")
-    exponent += len(digit_tuple) - len(digits)
+    exponent += len(digit_tuple) - len(digits)  # ty: ignore[unsupported-operator]
     length = len(digits)
     kk = length + exponent
     limit, low = (13, -6) if single else (16, -5)
@@ -1304,7 +1304,7 @@ class SparkRunner:
 
     def run(self, sql: str):
         """Run SQL and return (schema, rows), or raise SparkError."""
-        from py4j.protocol import Py4JJavaError
+        from py4j.protocol import Py4JJavaError  # ty: ignore[unresolved-import]
         from pyspark.errors import ParseException, PySparkException
 
         try:
@@ -1615,7 +1615,7 @@ def main(argv: list[str] | None = None) -> int:
         parse_slt(path)
 
     # Keep the output complete when it is piped to a file and the run dies.
-    sys.stdout.reconfigure(line_buffering=True)
+    sys.stdout.reconfigure(line_buffering=True)  # ty: ignore[unresolved-attribute]
     runner = SparkRunner()
     print(f"Running {len(files)} file(s) on Spark {runner.version}\n")
     statuses, skip_reasons, stopped = run_files(runner, files, args.verbose)
