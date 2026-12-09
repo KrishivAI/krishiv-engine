@@ -171,6 +171,10 @@ fn run(
         WorkloadClass::Batch,
         ExecConfig {
             join_row_layout,
+            // A fixed hash seed: the default draws one per process, which
+            // moves rows between grace partitions and so changes how many
+            // spill (instruction counts of one commit fell in three modes).
+            seed: Some(1),
             ..ExecConfig::default()
         },
         root.child("bench", None),
