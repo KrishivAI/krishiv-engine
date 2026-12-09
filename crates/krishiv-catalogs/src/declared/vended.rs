@@ -145,6 +145,13 @@ impl VendedAnswer {
         }
     }
 
+    /// This answer as received after every other one (tests of a held answer that won a race).
+    #[cfg(all(test, feature = "unity-session"))]
+    pub(crate) fn received_last(mut self) -> Self {
+        self.received = u64::MAX;
+        self
+    }
+
     /// The storage credentials it holds (tests of the catalogs that build answers).
     #[cfg(all(test, feature = "unity-session"))]
     pub(crate) fn credentials(&self) -> &[StorageCredential] {
@@ -386,11 +393,12 @@ impl VendedCache {
         self.lock().drops
     }
 
-    /// Keeps the refreshed `answer` for `key` and returns it, under one lock, unless a live entry fetched later is
-    /// held (another query's newer answer: that one is returned and kept) or a `REFRESH TABLE` dropped answers
-    /// since `drops` was read (the answer is returned for this use only, so no later query reads credentials the
-    /// refresh discarded). Any `REFRESH TABLE` counts, not only this table's: a refresh across one is merely not
-    /// cached.
+    /// Keeps the refreshed `answer` for `key` and returns it, under one lock, unless a live entry fetched later that
+    /// `serves` accepts is held (another query's newer answer for this table: that one is returned and kept) or a
+    /// `REFRESH TABLE` dropped answers since `drops` was read (the answer is returned for this use only, so no later
+    /// query reads credentials the refresh discarded). A newer entry `serves` rejects (an answer for an earlier table
+    /// of this name) is replaced, so later opens do not refetch until it expires (review 32eba71b4 nit). Any
+    /// `REFRESH TABLE` counts, not only this table's: a refresh across one is merely not cached.
     pub(crate) fn publish(
         &self,
         key: Key,
@@ -398,6 +406,7 @@ impl VendedCache {
         default_ttl: Duration,
         max: usize,
         drops: u64,
+        serves: impl Fn(&VendedAnswer) -> bool,
     ) -> Arc<VendedAnswer> {
         let expires = answer.expires_at(default_ttl);
         let mut state = self.lock();
@@ -408,6 +417,7 @@ impl VendedCache {
         if let Some((held, _, held_expires)) = state.entries.get(&key)
             && *held_expires > now
             && held.received > answer.received
+            && serves(held)
         {
             return Arc::clone(held);
         }
@@ -447,6 +457,13 @@ pub(crate) trait VendedFetch: Send + Sync + std::fmt::Debug {
         token: Option<&SecretString>,
         clock: &VendedClock,
     ) -> Result<VendedAnswer, KrishivError>;
+
+    /// Whether a held `answer` was fetched for this table, so it may serve this read. The key names the table by its
+    /// name only; a catalog whose answers are not replaced at each load (Unity's) checks that the name still names
+    /// the same table (review f0a0a3e2c F1). The default serves every held answer.
+    fn serves(&self, _answer: &VendedAnswer) -> bool {
+        true
+    }
 }
 
 /// The location refusal `rule` for `fetch`'s table.
@@ -566,10 +583,16 @@ impl VendedTable {
         &self,
         own: Option<&Arc<VendedAnswer>>,
     ) -> Result<Arc<VendedAnswer>, KrishivError> {
-        if let Some(a) = self.cache.get(&self.key).or_else(|| own.cloned()) {
+        if let Some(a) = self.held().or_else(|| own.cloned()) {
             return Ok(a);
         }
         self.refreshed(None).await
+    }
+
+    /// The cached answer, when it was fetched for this table ([`VendedFetch::serves`]); one that was not is
+    /// replaced by the next refresh, which publishes under the same key.
+    fn held(&self) -> Option<Arc<VendedAnswer>> {
+        self.cache.get(&self.key).filter(|a| self.refetch.serves(a))
     }
 
     /// A new answer, kept; `previous` is the answer it replaces (its table token is sent with the refresh).
@@ -587,13 +610,16 @@ impl VendedTable {
             )
             .await?,
         );
-        Ok(self.cache.publish(
+        let kept = self.cache.publish(
             self.key.clone(),
             fresh,
             self.default_ttl,
             self.max_entries,
             drops,
-        ))
+            // A held answer for an earlier table of this name never serves this one (review 7ab36697b F1).
+            |held| self.refetch.serves(held),
+        );
+        Ok(kept)
     }
 
     /// "No vended credential" for this table.
@@ -716,8 +742,7 @@ impl VendedSource {
         let (served_before, candidate) = {
             let served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
             let candidate = t
-                .cache
-                .get(&t.key)
+                .held()
                 .or_else(|| served.clone())
                 .or_else(|| self.own.clone());
             let before = matches!((&*served, &candidate), (Some(s), Some(c)) if Arc::ptr_eq(s, c));

@@ -3,7 +3,8 @@
 //! through `krishiv-connectors-delta`, or unpartitioned Parquet files as a [`FileTable`].
 //!
 //! Locations are placed by the query's [`ScanInputs::paths`], so the session's confinement
-//! applies to them; with `storage = vended`, by the table's vended paths (`vended.rs`) instead. A catalog-managed Delta table is refused by the connector's feature gate.
+//! applies to them; with `storage = vended`, by the table's vended paths (`vended.rs`) instead. A
+//! catalog-managed Delta table is refused by the connector's feature gate.
 //! CSV and partitioned Parquet tables are refused until goldens from Spark with Unity Catalog's
 //! connector say how it reads their options and partitions.
 

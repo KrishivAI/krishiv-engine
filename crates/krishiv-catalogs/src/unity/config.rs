@@ -169,12 +169,10 @@ impl UnityConfig {
             } => return Err(no_token_endpoint()),
             _ => {}
         }
-        // Unity Catalog's exchange refuses any actor token ("Actor tokens not currently supported", v0.7.0).
-        if let RestAuth::Delegated {
-            forward: false,
-            actor: Some(_),
-            ..
-        } = &self.auth
+        // Unity Catalog's own exchange refuses any actor token ("Actor tokens not currently supported", v0.7.0); a
+        // declared `tokenEndpoint` is an RFC 8693 endpoint that may take one.
+        if let RestAuth::Delegated { actor: Some(_), .. } = &self.auth
+            && self.own_exchange()
         {
             return Err(invalid(
                 "actorToken",
@@ -182,6 +180,19 @@ impl UnityConfig {
             ));
         }
         self.limits.validate()
+    }
+
+    /// Whether the delegated exchange goes to the server's own control-plane route (`auth = delegated`, `exchange`,
+    /// no `tokenEndpoint`): only that one speaks Unity Catalog's form and refuses an actor.
+    pub(crate) fn own_exchange(&self) -> bool {
+        matches!(
+            self.auth,
+            RestAuth::Delegated {
+                forward: false,
+                token_endpoint: None,
+                ..
+            }
+        )
     }
 
     /// The token endpoint of a delegated exchange that names none: the server's own.

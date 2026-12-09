@@ -2,6 +2,11 @@
 //! The Iceberg tables of a declared Unity catalog (design `0.4-unity.md` §0.2, UC-4): Unity Catalog serves their
 //! metadata and credentials through its own Iceberg REST endpoint, so a declared `unity` catalog holds a read-only
 //! [`RestCatalog`] for it, over the same server, authentication, egress rule and storage mode.
+//!
+//! Only the timeout and the response cap of the Unity catalog's limits are copied; the other limits are Iceberg
+//! REST's defaults. `loadTable` vends a READ_WRITE credential to a table owner or a principal with `SELECT` and
+//! `MODIFY` (`getLoadCredentialPrivileges`, v0.7.0) and the endpoint has no way to ask for less: Krishiv only reads
+//! with it, but the credential may be wider than the read.
 
 use std::sync::Arc;
 
@@ -20,8 +25,9 @@ const ICEBERG_PATH: [&str; 4] = ["api", "2.1", "unity-catalog", "iceberg"];
 
 /// The Iceberg REST declaration of the Unity catalog `unity` declares: the warehouse is the UC catalog's name.
 fn config(unity: &UnityConfig, storage: CatalogStorage) -> Result<RestConfig, KrishivError> {
+    // A bad declaration is refused in Unity's words, not Iceberg REST's.
+    unity.validate()?;
     let mut uri = unity.uri.clone();
-    // `UnityConfig::validate` has accepted the URI as a base URL.
     if let Ok(mut path) = uri.path_segments_mut() {
         path.pop_if_empty().extend(ICEBERG_PATH);
     }
@@ -51,7 +57,12 @@ pub(super) fn catalog(
     policy: Arc<dyn LocationPolicy + Send + Sync>,
     vended: Arc<VendedCache>,
 ) -> Result<RestCatalog, KrishivError> {
-    let client = RestClient::for_unity(decl.name.clone(), config(unity, decl.storage)?, policy)?;
+    let client = RestClient::for_unity(
+        decl.name.clone(),
+        config(unity, decl.storage)?,
+        policy,
+        unity.own_exchange(),
+    )?;
     Ok(RestCatalog::new(
         decl,
         Arc::new(client),

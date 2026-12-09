@@ -19,8 +19,13 @@ use krishiv_store::egress::PrivateAddresses;
 
 use super::UnityFactory;
 use super::read_tests::{pairs, rows};
-use super::tests::{FORM, deps, ident, path};
+use super::table::EmbeddedLocations;
+use super::tests::{FORM, deps, ident, oidc_caller, path};
+use super::vended::VendedCache;
+use crate::auth::tokens::RestAuth;
 use crate::http_test_server::{Reply, Seen, Server, serve};
+use crate::location::LocationPolicy;
+use crate::unity::UnityConfig;
 
 const UC_TABLE: &str = "/api/2.1/unity-catalog/tables/lake.db.t";
 const CONFIG: &str = "/api/2.1/unity-catalog/iceberg/v1/config";
@@ -199,6 +204,39 @@ fn time_travel_loads_an_older_snapshot_and_refresh_reloads() {
     assert_eq!(sent(&server, LOAD).len(), 2, "a refresh drops the entry");
 }
 
+/// Review 03bbf05f0 F2: one `refresh` drops the Unity vended answers (the cache counts the drop) and the Iceberg
+/// metadata entry (the next load asks the endpoint again), and moves the epoch.
+#[test]
+fn one_refresh_drops_the_vended_answers_and_the_iceberg_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = server("EXTERNAL", Some(body(&table)));
+    let cache = Arc::new(VendedCache::default());
+    let catalog = UnityFactory::build_with(
+        &decl(&server, &[PREFIXES]),
+        &deps(DeclMode::Embedded, PrivateAddresses::Allow),
+        Arc::clone(&cache),
+    )
+    .unwrap();
+    let caller = CatalogCaller::server("lake");
+    let t = ident(&["db"], "t");
+    assert!(
+        block_on(catalog.load_table(&caller, &t, None, FORM))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(sent(&server, LOAD).len(), 1);
+    let (drops, epoch) = (cache.drops(), catalog.epoch());
+    assert!(block_on(catalog.refresh(&caller, &t)).unwrap());
+    assert!(cache.drops() > drops, "the vended answers were dropped");
+    assert!(catalog.epoch() > epoch);
+    assert_eq!(
+        sent(&server, LOAD).len(),
+        2,
+        "the metadata was loaded again"
+    );
+}
+
 #[test]
 fn a_table_the_iceberg_endpoint_does_not_serve_is_not_found() {
     let server = server("EXTERNAL", None);
@@ -241,9 +279,35 @@ fn an_iceberg_view_is_refused_before_the_iceberg_endpoint() {
     assert!(sent(&server, CONFIG).is_empty());
 }
 
+/// UC and an IdP at `/idp/token`: both token routes answer a token (`t1`, `t2`, ...), UC's tables and Iceberg routes
+/// answer as `server("EXTERNAL", ...)` does, with no table body (the load ends at the Iceberg endpoint's 404).
+fn server_with_tokens() -> Server {
+    let issued = std::sync::atomic::AtomicUsize::new(0);
+    serve(move |r| match path(r) {
+        "/token" | "/idp/token" | "/api/1.0/unity-control/auth/tokens" => {
+            let n = issued.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            Reply::Json(
+                200,
+                format!(
+                    r#"{{"access_token": "t{n}", "token_type": "Bearer", "expires_in": 3600}}"#
+                ),
+            )
+        }
+        UC_TABLE => Reply::Json(200, uc_table("EXTERNAL")),
+        CONFIG => Reply::Json(
+            200,
+            r#"{"defaults": {}, "overrides": {"prefix": "catalogs/lake"}}"#.into(),
+        ),
+        _ => Reply::Json(
+            404,
+            r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#.into(),
+        ),
+    })
+}
+
 #[test]
 fn a_client_credentials_grant_asks_for_unitys_scope() {
-    let server = server("EXTERNAL", None);
+    let server = server_with_tokens();
     let token_endpoint = format!("{}/token", server.base);
     let catalog = built(
         &server,
@@ -260,12 +324,100 @@ fn a_client_credentials_grant_asks_for_unitys_scope() {
         ],
     );
     let caller = CatalogCaller::server("lake");
-    // The scripted server gives no token, so the load fails: what each side asked for is the test.
-    block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM)).unwrap_err();
+    // The load goes on to the Iceberg endpoint (its answer is a 404, so no table): one grant per client.
+    assert!(
+        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !sent(&server, CONFIG).is_empty(),
+        "the Iceberg side was reached"
+    );
     let grants = sent(&server, "/token");
-    assert!(!grants.is_empty());
+    assert!(grants.len() >= 2, "{grants:?}");
     assert!(
         grants.iter().all(|g| g.body.contains("scope=all-apis")),
         "{grants:?}"
     );
+}
+
+/// The exchange bodies the Iceberg client sends to `at`, for a declaration `unity` builds (`built` goes through the
+/// declaration parser, which asks a declared exchange for its `tokenEndpoint`; the server's own route is reached by
+/// `UnityConfig` alone).
+fn exchange_bodies(server: &Server, unity: &UnityConfig, at: &str) -> Vec<String> {
+    let policy: Arc<dyn LocationPolicy + Send + Sync> = Arc::new(EmbeddedLocations::default());
+    let catalog = super::unity_iceberg::catalog(
+        &decl(server, &[PREFIXES]),
+        unity,
+        policy,
+        Arc::new(VendedCache::default()),
+    )
+    .unwrap();
+    let caller = oidc_caller("alice", "alice-jwt");
+    assert!(
+        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !sent(server, CONFIG).is_empty(),
+        "the Iceberg side was reached"
+    );
+    sent(server, at).into_iter().map(|s| s.body).collect()
+}
+
+fn delegated_unity(server: &Server, endpoint: Option<&str>) -> UnityConfig {
+    let mut unity = UnityConfig::new(&server.base, "lake").unwrap();
+    unity.allow_http = true;
+    unity.auth = RestAuth::Delegated {
+        forward: false,
+        audience: "uc".to_owned(),
+        token_endpoint: endpoint.map(|p| url::Url::parse(&format!("{}{p}", server.base)).unwrap()),
+        scope: None,
+        actor: None,
+        limits: crate::auth::delegated::DelegationLimits {
+            max_exchanges_per_minute: 100,
+            max_distinct_exchanges_per_minute: 100,
+        },
+    };
+    unity
+}
+
+/// Design §2 v3 (review 03bbf05f0 F1): the server's own exchange takes Unity Catalog's form, for the Iceberg
+/// endpoint as for every other call of the catalog.
+#[test]
+fn an_iceberg_calls_exchange_at_the_servers_own_route_takes_unitys_form() {
+    let server = server_with_tokens();
+    let unity = delegated_unity(&server, None);
+    let bodies = exchange_bodies(&server, &unity, "/api/1.0/unity-control/auth/tokens");
+    assert!(!bodies.is_empty());
+    for b in &bodies {
+        assert!(b.contains("subject_token=alice-jwt"), "{b}");
+        assert!(
+            b.contains(
+                "subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token"
+            ),
+            "{b}"
+        );
+        assert!(!b.contains("audience="), "{b}");
+    }
+}
+
+/// A declared `tokenEndpoint` is an IdP: RFC 8693's form (a `jwt` subject, the `audience`), also from the Iceberg
+/// client.
+#[test]
+fn an_iceberg_calls_exchange_at_a_declared_endpoint_takes_rfc8693_form() {
+    let server = server_with_tokens();
+    let unity = delegated_unity(&server, Some("/idp/token"));
+    let bodies = exchange_bodies(&server, &unity, "/idp/token");
+    assert!(!bodies.is_empty());
+    for b in &bodies {
+        assert!(b.contains("subject_token=alice-jwt"), "{b}");
+        assert!(
+            b.contains("subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Ajwt"),
+            "{b}"
+        );
+        assert!(b.contains("audience=uc"), "{b}");
+    }
 }

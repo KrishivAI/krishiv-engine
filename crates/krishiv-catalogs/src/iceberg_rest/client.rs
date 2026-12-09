@@ -280,8 +280,10 @@ impl RestClient {
         Self::with_default_scope(name.into(), config, policy, super::config::DEFAULT_SCOPE)
     }
 
-    /// The client of Unity Catalog's Iceberg REST endpoint (design `0.4-unity.md` §0.2): a token exchange takes
-    /// Unity Catalog's own form, and a grant that names no scope asks for `default_scope`.
+    /// The client of Unity Catalog's Iceberg REST endpoint (design `0.4-unity.md` §0.2): a grant that names no
+    /// scope asks for Unity's. A token exchange takes Unity Catalog's own form only when `own_exchange` (the server's
+    /// own control-plane route, `UnityConfig::own_exchange`); a declared `tokenEndpoint` keeps RFC 8693's form
+    /// (design §2 v3, review 58e797d8d F3).
     ///
     /// # Errors
     /// As [`Self::new`].
@@ -290,12 +292,15 @@ impl RestClient {
         name: String,
         config: RestConfig,
         policy: Arc<dyn LocationPolicy + Send + Sync>,
+        own_exchange: bool,
     ) -> Result<Self, KrishivError> {
         let mut client =
             Self::with_default_scope(name, config, policy, crate::unity::config::DEFAULT_SCOPE)?;
-        client
-            .tokens
-            .set_exchange_form(crate::auth::delegated::ExchangeForm::UnityControl);
+        if own_exchange {
+            client
+                .tokens
+                .set_exchange_form(crate::auth::delegated::ExchangeForm::UnityControl);
+        }
         Ok(client)
     }
 

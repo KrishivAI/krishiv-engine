@@ -6,8 +6,9 @@
 //! An Iceberg table (`data_source_format = ICEBERG`) is read through Unity Catalog's Iceberg REST endpoint
 //! (`unity_iceberg.rs`), read-only; time travel works on those only.
 //! A scan of any other table opens what `unity_scan.rs` says it can; `storage = vended` (UC-3) reads with the
-//! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens
-//! from Spark with Unity Catalog's connector say otherwise.
+//! table's `temporary-table-credentials` (`unity_vended.rs`), asked for at the first open; `REFRESH
+//! TABLE` drops them. Error classes stay the client's `KRISHIV_CATALOG_*` until goldens from Spark
+//! with Unity Catalog's connector say otherwise.
 
 use std::sync::Arc;
 
@@ -171,6 +172,12 @@ impl UnityDeclared {
                     caller: rest_caller(caller),
                     table_id: table.table_id.clone(),
                     op: VendedOp::Read,
+                    managed: table
+                        .table_type
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case("MANAGED")),
+                    schema: schema.to_owned(),
+                    name: table.meta.ident.name.clone(),
                     catalog: self.name.clone(),
                     relation: relation.to_owned(),
                     location: table.location.clone(),
@@ -257,15 +264,25 @@ impl CallerCatalog for UnityDeclared {
     }
 
     fn invalidate(&self, caller: &CatalogCaller, id: &TableIdent) {
-        // As asked, and folded as a case-insensitive session loads it.
-        self.iceberg.invalidate(caller, id);
-        let lower = TableIdent {
-            catalog: id.catalog.clone(),
-            namespace: id.namespace.iter().map(|p| p.to_lowercase()).collect(),
-            name: id.name.to_lowercase(),
-        };
-        if lower.namespace != id.namespace || lower.name != id.name {
-            self.iceberg.invalidate(caller, &lower);
+        // The vended key spells the schema and name as UC was asked (folded unless the session is case sensitive,
+        // which `invalidate` is not told): both spellings are dropped, in the vended answers and in the Iceberg
+        // metadata cache.
+        for case_sensitive in [true, false] {
+            let namespace: Vec<String> = id
+                .namespace
+                .iter()
+                .map(|p| folded(p, case_sensitive))
+                .collect();
+            let name = folded(&id.name, case_sensitive);
+            self.vended.drop_table(self.instance.id, &namespace, &name);
+            self.iceberg.invalidate(
+                caller,
+                &TableIdent {
+                    catalog: id.catalog.clone(),
+                    namespace,
+                    name,
+                },
+            );
         }
     }
 
@@ -274,13 +291,16 @@ impl CallerCatalog for UnityDeclared {
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
     ) -> BoxFuture<'a, Result<bool, KrishivError>> {
-        let form = NameForm {
-            case_sensitive: false,
-            qualified: true,
-            temporary_only: false,
-        };
         Box::pin(async move {
             self.invalidate(caller, id);
+            // The trait carries no name form, so the reload folds the name: on a case-sensitive session the answer
+            // says whether the folded name exists, not the name as written. The cache is right either way, since
+            // `invalidate` dropped both spellings (review 7ab36697b nit).
+            let form = NameForm {
+                case_sensitive: false,
+                qualified: true,
+                temporary_only: false,
+            };
             Ok(self.load_table(caller, id, None, form).await?.is_some())
         })
     }
