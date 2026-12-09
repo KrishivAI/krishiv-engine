@@ -23,9 +23,7 @@ impl Instantiation<'_> {
             match &schema {
                 None => schema = Some(Arc::clone(&built.schema)),
                 Some(s) if !crate::physical::same_columns(s, &built.schema) => {
-                    return Err(internal(
-                        "union inputs of different physical types".to_owned(),
-                    ));
+                    return Err(internal(crate::physical::union_mismatch(s, &built.schema)));
                 }
                 // Fields that differ only in labels take the union's.
                 Some(s) if s.fields() != built.schema.fields() => {
