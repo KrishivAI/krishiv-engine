@@ -897,14 +897,6 @@
       "reason": "SELECT typeof(least(CAST(NULL AS MAP<STRING,INT>), CAST(NULL AS INT))) | DATATYPE_MISMATCH.DATA_DIFF_TYPES {\"dataType\": \"(\\\"MAP<STRING, INT>\\\" or \\\"INT\\\")\", \"functionName\": \"`least`\", \"sqlExpr\": \"\\\"least(NULL, CAST(NULL AS INT))\\\"\"} where Spark has DATATYPE_MISMATCH.DATA_DIFF_TYPES {\"dataType\": \"[\\\"MAP<STRING, INT>\\\", \\\"INT\\\"]\", \"functionName\": \"`least`\", \"sqlExpr\": \"\\\"least(NULL, CAST(NULL AS INT))\\\"\"}"
     },
     {
-      "id": "least/MAP<STRING,INT>/MAP<STRING,INT>/ansi_off",
-      "reason": "SELECT typeof(least(CAST(NULL AS MAP<STRING,INT>), CAST(NULL AS MAP<STRING,INT>))) | resolves to map<string,int> where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE"
-    },
-    {
-      "id": "least/MAP<STRING,INT>/MAP<STRING,INT>/ansi_on",
-      "reason": "SELECT typeof(least(CAST(NULL AS MAP<STRING,INT>), CAST(NULL AS MAP<STRING,INT>))) | resolves to map<string,int> where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE"
-    },
-    {
       "id": "least/MAP<STRING,INT>/SMALLINT/ansi_off",
       "reason": "SELECT typeof(least(CAST(NULL AS MAP<STRING,INT>), CAST(NULL AS SMALLINT))) | DATATYPE_MISMATCH.DATA_DIFF_TYPES {\"dataType\": \"(\\\"MAP<STRING, INT>\\\" or \\\"SMALLINT\\\")\", \"functionName\": \"`least`\", \"sqlExpr\": \"\\\"least(NULL, CAST(NULL AS SMALLINT))\\\"\"} where Spark has DATATYPE_MISMATCH.DATA_DIFF_TYPES {\"dataType\": \"[\\\"MAP<STRING, INT>\\\", \\\"SMALLINT\\\"]\", \"functionName\": \"`least`\", \"sqlExpr\": \"\\\"least(NULL, CAST(NULL AS SMALLINT))\\\"\"}"
     },
@@ -951,14 +943,6 @@
     {
       "id": "least/MAP<STRING,INT>/TINYINT/ansi_on",
       "reason": "SELECT typeof(least(CAST(NULL AS MAP<STRING,INT>), CAST(NULL AS TINYINT))) | DATATYPE_MISMATCH.DATA_DIFF_TYPES {\"dataType\": \"(\\\"MAP<STRING, INT>\\\" or \\\"TINYINT\\\")\", \"functionName\": \"`least`\", \"sqlExpr\": \"\\\"least(NULL, CAST(NULL AS TINYINT))\\\"\"} where Spark has DATATYPE_MISMATCH.DATA_DIFF_TYPES {\"dataType\": \"[\\\"MAP<STRING, INT>\\\", \\\"TINYINT\\\"]\", \"functionName\": \"`least`\", \"sqlExpr\": \"\\\"least(NULL, CAST(NULL AS TINYINT))\\\"\"}"
-    },
-    {
-      "id": "least/MAP<STRING,INT>/VOID/ansi_off",
-      "reason": "SELECT typeof(least(CAST(NULL AS MAP<STRING,INT>), CAST(NULL AS VOID))) | resolves to map<string,int> where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE"
-    },
-    {
-      "id": "least/MAP<STRING,INT>/VOID/ansi_on",
-      "reason": "SELECT typeof(least(CAST(NULL AS MAP<STRING,INT>), CAST(NULL AS VOID))) | resolves to map<string,int> where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE"
     },
     {
       "id": "least/SMALLINT/ARRAY<INT>/ansi_off",
@@ -1551,14 +1535,6 @@
     {
       "id": "least/TINYINT/TIMESTAMP_NTZ/ansi_on",
       "reason": "SELECT typeof(least(CAST(NULL AS TINYINT), CAST(NULL AS TIMESTAMP_NTZ))) | DATATYPE_MISMATCH.DATA_DIFF_TYPES {\"dataType\": \"(\\\"TINYINT\\\" or \\\"TIMESTAMP_NTZ\\\")\", \"functionName\": \"`least`\", \"sqlExpr\": \"\\\"least(CAST(NULL AS TINYINT), CAST(NULL AS TIMESTAMP_NTZ))\\\"\"} where Spark has DATATYPE_MISMATCH.DATA_DIFF_TYPES {\"dataType\": \"[\\\"TINYINT\\\", \\\"TIMESTAMP_NTZ\\\"]\", \"functionName\": \"`least`\", \"sqlExpr\": \"\\\"least(CAST(NULL AS TINYINT), CAST(NULL AS TIMESTAMP_NTZ))\\\"\"}"
-    },
-    {
-      "id": "least/VOID/MAP<STRING,INT>/ansi_off",
-      "reason": "SELECT typeof(least(CAST(NULL AS VOID), CAST(NULL AS MAP<STRING,INT>))) | resolves to map<string,int> where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE"
-    },
-    {
-      "id": "least/VOID/MAP<STRING,INT>/ansi_on",
-      "reason": "SELECT typeof(least(CAST(NULL AS VOID), CAST(NULL AS MAP<STRING,INT>))) | resolves to map<string,int> where Spark has DATATYPE_MISMATCH.INVALID_ORDERING_TYPE"
     }
   ],
   "form": "least",
