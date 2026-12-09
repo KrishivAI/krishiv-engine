@@ -11,7 +11,9 @@ use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 use krishiv_common::error::ErrorClass;
 use serde_json::Value;
 
-use super::{AGG_STATE_V1, AggState, AggStateError, GroupState, IvmAggSpec, emit_array};
+use super::{
+    AGG_STATE_V1, AGG_STATE_V2, AggState, AggStateError, GroupState, IvmAggSpec, emit_array,
+};
 use crate::aggregate::{AggregateExpr, AggregateFunction as F, plain};
 
 const FIXTURE: &str = include_str!("../../../../../tests/fixtures/spark-4.2.0/ivm-sum-order.json");
@@ -502,15 +504,35 @@ fn sample() -> GroupState {
     g
 }
 
+/// [`sample`] with a representative (any bytes: the state does not read them).
+fn sample_with_rep() -> GroupState {
+    let mut g = sample();
+    g.set_rep(vec![0xa1, 0xb2, 0xc3]);
+    g
+}
+
+/// [`sample`] in format `0x01` (no representative), as engine 4ca467cd3 wrote it.
+const SAMPLE_V1: &str = "01030000000000000002000000000000000300000000000000fbffffffffffffff0000000000000000feffffffffffffff0000000000000000fdffffffffffffffffffffffffffffff0300000000000000ffffffff3f228a097ac4865aa84c3b4b00000000000000000000000000000000feffffff7f441413f4880db5509976960000000000000000000000000000000001000000c0dd75f6853b79a557b3c4b4ffffffffffffffffffffffffffffffff0200000000000000f6ffffffffffffffffffffffffffffff00000000000000000000000000000000f6ffffffffffffffffffffffffffffff";
+
+#[expect(clippy::expect_used, reason = "a test helper: a failure is the test's")]
+fn unhex(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
 #[test]
 fn the_encoded_state_round_trips() {
-    let g = sample();
+    let g = sample_with_rep();
     let mut bytes = Vec::new();
     g.encode(&specs(), &mut bytes).unwrap();
-    assert_eq!(bytes[0], AGG_STATE_V1);
-    // rows, then count 8 | count 8 + 3 x 16 | count 8 + 3 x 32 | count 8 + 3 x 16.
-    assert_eq!(bytes.len(), 1 + 8 + 8 + 56 + 104 + 56);
-    assert_eq!(GroupState::decode(&specs(), &bytes).unwrap(), g);
+    assert_eq!(bytes[0], AGG_STATE_V2);
+    // rows, then count 8 | count 8 + 3 x 16 | count 8 + 3 x 32 | count 8 + 3 x 16, then rep_len 4 + rep 3.
+    assert_eq!(bytes.len(), 1 + 8 + 8 + 56 + 104 + 56 + 4 + 3);
+    let back = GroupState::decode(&specs(), &bytes).unwrap();
+    assert_eq!(back.rep(), [0xa1, 0xb2, 0xc3]);
+    assert_eq!(back, g);
     let mut empty = Vec::new();
     GroupState::new(4).encode(&specs(), &mut empty).unwrap();
     assert_eq!(
@@ -519,24 +541,54 @@ fn the_encoded_state_round_trips() {
     );
 }
 
-/// The encoded form of [`sample`] is pinned: a change is a new format byte, not an edit (N reads N-1).
+/// The encoded form of [`sample_with_rep`] is pinned: a change is a new format byte, not an edit (N reads N-1).
 #[test]
-fn the_encoded_state_v1_is_pinned() {
+fn the_encoded_state_v2_is_pinned() {
     let mut bytes = Vec::new();
-    sample().encode(&specs(), &mut bytes).unwrap();
+    sample_with_rep().encode(&specs(), &mut bytes).unwrap();
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     insta::assert_snapshot!(hex);
+}
+
+/// A `0x01` value (no representative) still reads, with an empty representative, and `0x02` is `0x01` followed
+/// by the representative.
+#[test]
+fn a_v1_state_still_reads() {
+    let v1 = unhex(SAMPLE_V1);
+    assert_eq!(v1[0], AGG_STATE_V1);
+    let g = GroupState::decode(&specs(), &v1).unwrap();
+    assert_eq!(g, sample());
+    assert!(g.rep().is_empty());
+    let mut v2 = Vec::new();
+    sample_with_rep().encode(&specs(), &mut v2).unwrap();
+    assert_eq!(v2[0], AGG_STATE_V2);
+    assert_eq!(v2[1..v1.len()], v1[1..]);
+    assert_eq!(v2[v1.len()..], [3, 0, 0, 0, 0xa1, 0xb2, 0xc3]);
+    let mut long = v1;
+    long.push(0);
+    assert_eq!(
+        GroupState::decode(&specs(), &long),
+        Err(AggStateError::Trailing(1))
+    );
 }
 
 #[test]
 fn an_unreadable_state_is_state_corrupt() {
     let mut bytes = Vec::new();
-    sample().encode(&specs(), &mut bytes).unwrap();
-    let mut v2 = bytes.clone();
-    v2[0] = 2;
+    sample_with_rep().encode(&specs(), &mut bytes).unwrap();
+    let mut v3 = bytes.clone();
+    v3[0] = 3;
     assert_eq!(
-        GroupState::decode(&specs(), &v2),
-        Err(AggStateError::UnknownVersion(2))
+        GroupState::decode(&specs(), &v3),
+        Err(AggStateError::UnknownVersion(3))
+    );
+    // A representative length past the end.
+    let mut short_rep = bytes.clone();
+    let at = bytes.len() - 7;
+    short_rep[at] = 4;
+    assert_eq!(
+        GroupState::decode(&specs(), &short_rep),
+        Err(AggStateError::Truncated)
     );
     assert_eq!(
         GroupState::decode(&specs(), &bytes[..bytes.len() - 1]),
@@ -633,6 +685,37 @@ fn an_invalid_update_is_a_late_retraction() {
     assert_eq!(e.sql_state(), Some("22000"));
     let e = AggStateError::Overflow("pos").into_error(4, "agg", 9);
     assert_eq!(e.error_class(), ErrorClass::KrishivIvmStateCorrupt);
+}
+
+/// A sum part with no non-NULL row left: `+5` then `-3` into an empty group keeps every count at zero or above and
+/// `pos` positive, yet the `-3` retracts a row the group never held. Insertions first, a whole Δ that only moves
+/// values is fine.
+#[test]
+fn a_sum_without_a_row_is_a_late_retraction() {
+    let mut g = GroupState::new(1);
+    g.apply(&[Some(5)], 1).expect("insert");
+    let before = g.clone();
+    assert_eq!(
+        g.apply(&[Some(3)], -1),
+        Err(AggStateError::Invalid("a sum part without a non-NULL row"))
+    );
+    assert_eq!(g, before);
+    g.apply(&[Some(3)], 1).expect("insert");
+    g.apply(&[Some(5)], -1).expect("retract");
+    g.apply(&[Some(3)], -1).expect("retract");
+    assert_eq!(g, GroupState::new(1));
+    // decode refuses the same value.
+    let specs = [spec(F::Sum, DataType::Int64, true)];
+    let mut v = vec![0x01];
+    v.extend_from_slice(&1i64.to_le_bytes());
+    v.extend_from_slice(&0i64.to_le_bytes());
+    for x in [2i128, 2, 0] {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    assert_eq!(
+        GroupState::decode(&specs, &v),
+        Err(AggStateError::Corrupt("a sum part without a non-NULL row"))
+    );
 }
 
 /// Review 4ca467cd3 F1: decode refuses a negative row count, a negative non-NULL count and a non-NULL count
