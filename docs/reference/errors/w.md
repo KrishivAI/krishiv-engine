@@ -37,7 +37,7 @@ It is not allowed to use window functions inside <clauseName> clause.
 SQLSTATE `54000`.
 
 ~~~text
-Cannot evaluate the window function because the window partition has <numRows> rows, which exceeds the maximum of 2,147,483,647 (2^31 - 1) rows supported per window partition. Reduce the partition size, for example by adding more expressions to the PARTITION BY clause.
+Cannot evaluate the window function because the window partition has <numRows> rows, which exceeds the maximum of 2,147,483,647 (2^31 - 1) rows that at least one of its window functions supports per partition. Reduce the partition size, for example by adding more expressions to the PARTITION BY clause.
 ~~~
 
 ## WINDOW_FUNCTION_WITHOUT_OVER_CLAUSE

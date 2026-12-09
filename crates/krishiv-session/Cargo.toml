@@ -9,6 +9,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = true
+# One aggregate test binary (tests/it.rs) instead of ~300; the feature-gated tests keep their [[test]] entries.
+autotests = false
 
 [dependencies]
 arrow-array.workspace = true
@@ -127,6 +129,10 @@ telemetry-logs = [
     "tracing-subscriber/fmt",
     "tracing-subscriber/json",
 ]
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
 
 [[test]]
 name = "otlp_collector"

@@ -523,6 +523,7 @@ impl Resolver<'_> {
                         Expr::new(ExprNode::Literal(Literal::Integer(1))).with_origin(x.origin);
                     return Ok(Arc::new(
                         Expr::new(ExprNode::Function(FunctionCall {
+                            sql_operator: None,
                             name: f.name.clone(),
                             qualifier: f.qualifier.clone(),
                             args: vec![if_expr(cond, Arc::new(one), x.origin)],
@@ -580,6 +581,7 @@ impl Resolver<'_> {
                 };
                 Ok(Arc::new(
                     Expr::new(ExprNode::Function(FunctionCall {
+                        sql_operator: None,
                         name: f.name.clone(),
                         qualifier: f.qualifier.clone(),
                         args,
@@ -635,6 +637,7 @@ fn as_structs(columns: &[Arc<Expr>], values: &[PivotValue]) -> (Vec<Arc<Expr>>, 
         let origin = args.first().map_or(Origin::UNKNOWN, |a| a.origin);
         Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: name.to_owned(),
                 qualifier: Vec::new(),
                 args: args.to_vec(),
@@ -912,6 +915,7 @@ fn pivot_first_type(t: Option<&DataType>) -> bool {
 fn call(name: &str, args: Vec<Arc<Expr>>, origin: Origin) -> Arc<Expr> {
     Arc::new(
         Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: name.to_owned(),
             qualifier: Vec::new(),
             args,
@@ -953,6 +957,7 @@ struct Cond {
 /// `if(pivot_col <=> value, then, NULL)`.
 fn if_expr(cond: &Cond, then: Arc<Expr>, origin: Origin) -> Arc<Expr> {
     let eq = Expr::new(ExprNode::Function(FunctionCall {
+        sql_operator: None,
         name: Builtin::EqNullSafe.name().to_owned(),
         qualifier: Vec::new(),
         args: vec![Arc::clone(&cond.pivot), Arc::clone(&cond.value)],
@@ -964,6 +969,7 @@ fn if_expr(cond: &Cond, then: Arc<Expr>, origin: Origin) -> Arc<Expr> {
     .with_origin(origin);
     Arc::new(
         Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: "if".to_owned(),
             qualifier: Vec::new(),
             args: vec![

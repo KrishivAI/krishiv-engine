@@ -11,7 +11,9 @@
 //!   (`check_static`), any other key asks the session's policy as SQL `SET` does
 //!   (`Session::authorize_set_key`), as Connect's `Config.set` does. A valueless option unsets
 //!   the key. Each refused option is named in the result's `errors` (the call itself succeeds,
-//!   as the protocol says); the call marks the session changed (§3.2).
+//!   as the protocol says); the call marks the session changed (§3.2). The protocol's per-option
+//!   error carries no class: a refusal (a read-only session's, ON-E1, or a denied key) is `ERROR`,
+//!   its class only in the `krishiv::audit` record and the log.
 //! - `GetSessionOptions`: the explicitly set keys, without the ones `Config` redacts, and the
 //!   current `catalog` and `schema`.
 //! - `CloseSession`: the cookie's session goes, with its handles; without a cookie, or with one
@@ -20,7 +22,7 @@
 use std::collections::HashMap;
 
 use futures::stream;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connect_server::SessionOwner;
 use krishiv_connect_server::config::{check_static, is_redacted};
 use krishiv_session::Session;
@@ -184,6 +186,17 @@ fn set_error(e: &KrishivError) -> ErrorValue {
     }
 }
 
+/// The error a refused `catalog` or `schema` answers: a refusal of the session (read-only, ON-E1)
+/// or of its principal is `ERROR`, anything else (a name that does not resolve) `INVALID_VALUE`.
+fn use_error(e: &KrishivError) -> ErrorValue {
+    match e.error_class() {
+        ErrorClass::KrishivMcpStatementNotAllowed | ErrorClass::KrishivInsufficientPermissions => {
+            ErrorValue::Error
+        }
+        _ => ErrorValue::InvalidValue,
+    }
+}
+
 /// Sets option `name` to `value` on `session`.
 async fn set_option(
     session: &Session,
@@ -200,7 +213,7 @@ async fn set_option(
         } else {
             catalog.set_current_database(target).await
         };
-        return set.map_err(|e| (ErrorValue::InvalidValue, Some(e)));
+        return set.map_err(|e| (use_error(&e), Some(e)));
     }
     let refused = |e: KrishivError| (set_error(&e), Some(e));
     check_static(name).map_err(refused)?;

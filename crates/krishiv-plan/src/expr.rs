@@ -304,6 +304,12 @@ pub struct FunctionCall {
     /// valid one into the aggregate's arguments and keeps this form only
     /// for naming (Spark's `toPrettySQL` renders the call as written).
     pub within_group: Vec<SortOrder>,
+    /// Set only by SQL lowering, for a call that SQL operator syntax builds (`a > b`, `x IS NULL`, `CASE`,
+    /// `LIKE`, `IN`): Spark's pretty name of the expression that syntax becomes (`greaterthan`; empty for
+    /// `IS [NOT] UNKNOWN`). Spark builds those expressions directly, not as function calls, so a star among
+    /// their arguments is `INVALID_USAGE_OF_STAR_OR_REGEX` naming this, where a call written as a function
+    /// (SQL `f(*)`, a Spark Connect unresolved function `>`) takes the star's columns. `None` otherwise.
+    pub sql_operator: Option<String>,
 }
 
 impl FunctionCall {
@@ -732,6 +738,7 @@ impl Expr {
     #[must_use]
     pub fn function(name: impl Into<String>, args: Vec<Self>) -> Self {
         Self::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: name.into(),
             qualifier: Vec::new(),
             args: args.into_iter().map(Arc::new).collect(),
@@ -1170,6 +1177,7 @@ mod tests {
         let inner = Arc::new(Expr::literal(Literal::Integer(3)));
         // Unresolved `negative(x)`.
         let unresolved = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "negative".to_owned(),
             qualifier: Vec::new(),
@@ -1181,6 +1189,7 @@ mod tests {
         assert!(negated(&unresolved).is_some());
         // A qualified name is never an operator.
         let qualified = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "negative".to_owned(),
             qualifier: vec!["session".to_owned()],

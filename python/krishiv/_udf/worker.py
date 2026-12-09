@@ -479,6 +479,33 @@ def scalar_pandas_wrapper(f: Callable[..., Any], return_type: DataType) -> Calla
     return func
 
 
+def _pyarrow_built(result: Any) -> Any:
+    """An ``arrow_udf`` result that is not a ``pyarrow.Array``, built by ``pa.array`` from a ``list``, a ``tuple``,
+    a numpy array or a pandas Series (exact types, so no subclass brings its own Arrow export). Anything else is
+    ``UDF_RETURN_TYPE``. Spark 4.2.1's ``RecordBatch.from_arrays`` also takes other sized sequences (a generator
+    fails there too); the narrower set is a documented difference (docs/concepts/known-differences.md)."""
+    import pyarrow as pa
+
+    built: Any = None
+    if type(result) in (list, tuple):
+        built = pa.array(result)
+    elif not hasattr(result, "__arrow_c_array__"):
+        # A result of a type whose module was never imported is not one of them; neither is required.
+        import sys
+
+        np, pd = sys.modules.get("numpy"), sys.modules.get("pandas")
+        if (np is not None and type(result) is np.ndarray) or (pd is not None and type(result) is pd.Series):
+            built = pa.array(result)
+    if isinstance(built, pa.ChunkedArray):
+        built = built.combine_chunks()
+    if not isinstance(built, pa.Array):
+        raise PySparkTypeError(
+            errorClass="UDF_RETURN_TYPE",
+            messageParameters={"expected": "pyarrow.Array", "actual": type(result).__name__},
+        )
+    return built
+
+
 # --- SQL_SCALAR_ARROW_UDF (250): worker.py:2553-2582, one UDF ---
 def scalar_arrow_wrapper(f: Callable[..., Any], return_type: DataType) -> Callable[..., Any]:
     """``arrow_udf``: the arrays as they are in, a ``pyarrow.Array`` out (no conversion)."""
@@ -491,13 +518,12 @@ def scalar_arrow_wrapper(f: Callable[..., Any], return_type: DataType) -> Callab
     def func(*arrays: Any) -> Any:
         conf = _runner_conf()
         result = udf_func(*[_to_spark(a, conf.timezone) for a in arrays])
-        # Only pyarrow's own arrays are imported (design "Trusted producer"): anything else, even with
-        # `__arrow_c_array__`, is refused here. Spark would fail in `RecordBatch.from_arrays`.
+        # Spark's `RecordBatch.from_arrays` builds an array from a list, tuple, numpy array or pandas Series
+        # with `pa.array`; so does Krishiv, which keeps pyarrow the only producer. Only pyarrow's own arrays
+        # are imported (design "Trusted producer"): any other object, even with `__arrow_c_array__`, is
+        # refused here. Spark would fail in `RecordBatch.from_arrays`.
         if not isinstance(result, pa.Array):
-            raise PySparkTypeError(
-                errorClass="UDF_RETURN_TYPE",
-                messageParameters={"expected": "pyarrow.Array", "actual": type(result).__name__},
-            )
+            result = _pyarrow_built(result)
         arrow_return_type = _arrow_return_type(return_type, conf)
         output_batch = pa.RecordBatch.from_arrays([result], ["_0"])
         output_batch = ArrowBatchTransformer.enforce_schema(

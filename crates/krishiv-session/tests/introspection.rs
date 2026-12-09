@@ -2,7 +2,7 @@
 //! `DESCRIBE` and `SHOW` on the catalog through `Session::sql`; the expected rows are Spark 4.2.0's.
 #![cfg(test)]
 
-mod literal_path;
+use crate::literal_path;
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType as ArrowType;

@@ -161,6 +161,44 @@ fn regr_averages_of_a_decimal_are_decimals() {
     assert!(err.contains("correlated scalar subquery"), "{err}");
 }
 
+/// A string beside the averaged decimal is cast to DOUBLE, in both ANSI modes, and the decimal
+/// still averages as a decimal (Spark 4.2.0 and 4.3.0 runs: `regr_avgx('1', 2.5BD)` is
+/// `decimal(14,6)`). A malformed string drops its pair with ANSI off and fails with it on.
+#[test]
+fn regr_averages_of_a_decimal_beside_a_string_stay_decimals() {
+    let s = Session::new().unwrap();
+    let pairs = "FROM VALUES ('abc', CAST(1.5 AS DECIMAL(10,2))), ('2', CAST(3.5 AS DECIMAL(10,2))) t(y, x)";
+    for ansi in ["false", "true"] {
+        rows(&s, &format!("SET spark.sql.ansi.enabled = {ansi}")).unwrap();
+        assert_eq!(
+            row(
+                &s,
+                &[
+                    "typeof(regr_avgx('1', CAST(2.5 AS DECIMAL(10,2))))",
+                    "regr_avgx('1', CAST(2.5 AS DECIMAL(10,2)))",
+                    "typeof(regr_avgy(CAST(2.5 AS DECIMAL(10,2)), '1'))",
+                    "typeof(regr_avgy('1', CAST(2.5 AS DECIMAL(10,2))))",
+                ],
+                ""
+            ),
+            "decimal(14,6)|2.500000|decimal(14,6)|double",
+            "ansi {ansi}"
+        );
+    }
+    rows(&s, "SET spark.sql.ansi.enabled = false").unwrap();
+    assert_eq!(
+        rows(
+            &s,
+            &format!("SELECT CAST(regr_avgx(y, x) AS STRING) {pairs}")
+        )
+        .unwrap(),
+        ["3.500000"]
+    );
+    rows(&s, "SET spark.sql.ansi.enabled = true").unwrap();
+    let err = rows(&s, &format!("SELECT regr_avgx(y, x) {pairs}")).unwrap_err();
+    assert!(err.contains("CAST_INVALID_INPUT"), "{err}");
+}
+
 #[test]
 fn and_or_in_and_when_are_callable_by_name() {
     let s = Session::new().unwrap();

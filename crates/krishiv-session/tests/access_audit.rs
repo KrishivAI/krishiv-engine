@@ -223,3 +223,168 @@ fn a_withheld_explain_leaves_no_audit_record() {
     .unwrap_err();
     assert_eq!(vee().len(), 1, "{:?}", vee());
 }
+
+/// ON-E1: every refusal the read-only rule makes itself, before any policy is asked (a statement
+/// class, a setting through SQL or `conf()`, a temporary view, a drop through the catalog API),
+/// leaves one `krishiv::audit` record with provider `read_only`.
+#[test]
+fn each_read_only_refusal_leaves_one_audit_record() {
+    let _ = tracing::subscriber::set_global_default(Capture);
+    let base = Session::new().unwrap();
+    let s = base.new_read_only_session_as_with_profile(
+        Principal::new("rho", PrincipalKind::User),
+        Arc::new(krishiv_session::AllowAll),
+        base.spark_profile(),
+    );
+    let take = || {
+        let mut all = RECORDS.lock().unwrap();
+        let (own, rest) = std::mem::take(&mut *all)
+            .into_iter()
+            .partition(|r: &String| r.contains("principal=rho "));
+        *all = rest;
+        own
+    };
+    let df = block_on(s.sql("SELECT 1 AS a")).unwrap();
+    assert!(take().is_empty(), "a read leaves no audit record");
+    let check = |what: &str, class: &str, refused: Option<krishiv_common::error::KrishivError>| {
+        let e = refused.unwrap_or_else(|| panic!("{what} was not refused"));
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+            "{what}"
+        );
+        let records = take();
+        assert_eq!(records.len(), 1, "{what}: {records:?}");
+        let r = &records[0];
+        assert!(
+            r.contains(&format!("statement_class={class}")),
+            "{what}: {r}"
+        );
+        assert!(
+            r.contains("error_class=KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+            "{what}: {r}"
+        );
+        assert!(r.contains("provider=read_only"), "{what}: {r}");
+    };
+    check(
+        "DROP TABLE",
+        "DDL",
+        block_on(s.sql("DROP TABLE IF EXISTS t")).err(),
+    );
+    check("SET", "SESSION", block_on(s.sql("SET a = b")).err());
+    check("conf().set", "SESSION", s.conf().set("a", "b").err());
+    check("conf().unset", "SESSION", s.conf().unset("a").err());
+    check(
+        "temp view",
+        "SESSION",
+        block_on(df.create_temp_view("v")).err(),
+    );
+    check(
+        "drop_global_temp_view",
+        "DDL",
+        block_on(s.catalog().drop_global_temp_view("g")).err(),
+    );
+    check(
+        "authorize_set_key",
+        "SESSION",
+        block_on(s.authorize_set_key("a")).err(),
+    );
+    check("register_udf", "SESSION", s.register_udf(One).err());
+    check("register_udaf", "SESSION", s.register_udaf(Count).err());
+    check(
+        "register_python_udtf",
+        "SESSION",
+        s.register_python_udtf(krishiv_session::PythonUdtfDef {
+            name: "t".to_owned(),
+            eval_type: krishiv_plan::PythonEvalType::TableUdf,
+            return_type: None,
+            deterministic: false,
+        })
+        .err(),
+    );
+    let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+    check(
+        "register_batches",
+        "SESSION",
+        s.register_batches("mem", Arc::clone(&schema), Vec::new())
+            .err(),
+    );
+    let source: krishiv_session::BatchSource = Arc::new(|| Ok(Vec::new()));
+    check(
+        "register_batch_source",
+        "SESSION",
+        s.register_batch_source("src", "test", schema, source).err(),
+    );
+    // A temporary view's drop has no error to give: it answers `false`, audited.
+    assert!(!s.drop_temp_view("v"));
+    let records = take();
+    assert_eq!(records.len(), 1, "drop_temp_view: {records:?}");
+    assert!(records[0].contains("provider=read_only"), "{records:?}");
+}
+
+/// A scalar UDF the read-only session must refuse to register.
+#[derive(Debug)]
+struct One;
+
+impl krishiv_session::ScalarUdf for One {
+    fn name(&self) -> &str {
+        "one"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn signature(&self) -> &krishiv_session::Signature {
+        static SIG: std::sync::OnceLock<krishiv_session::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| krishiv_session::Signature::Exact(Vec::new()))
+    }
+    fn return_field(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<krishiv_session::ReturnField, krishiv_session::UdfError> {
+        Err(krishiv_session::UdfError::new("never called"))
+    }
+    fn invoke(
+        &self,
+        _: &[krishiv_session::UdfArg<'_>],
+        _: usize,
+        _: &krishiv_session::InvokeContext,
+    ) -> Result<arrow_array::ArrayRef, krishiv_session::UdfError> {
+        Err(krishiv_session::UdfError::new("never called"))
+    }
+}
+
+/// An aggregate UDF the read-only session must refuse to register (never run).
+#[derive(Debug)]
+struct Count;
+
+impl krishiv_session::AggregateUdf for Count {
+    fn name(&self) -> &str {
+        "count_udaf"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn signature(&self) -> &krishiv_session::Signature {
+        static SIG: std::sync::OnceLock<krishiv_session::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| krishiv_session::Signature::Exact(Vec::new()))
+    }
+    fn return_field(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<krishiv_session::ReturnField, krishiv_session::UdfError> {
+        Err(krishiv_session::UdfError::new("never called"))
+    }
+    fn state_fields(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<Vec<krishiv_session::StateField>, krishiv_session::UdfError> {
+        Err(krishiv_session::UdfError::new("never called"))
+    }
+    fn accumulator(
+        &self,
+        _: &[krishiv_session::ArgField],
+        _: &krishiv_session::InvokeContext,
+    ) -> Result<Box<dyn krishiv_session::GroupsAccumulator>, krishiv_session::UdfError> {
+        Err(krishiv_session::UdfError::new("never called"))
+    }
+}

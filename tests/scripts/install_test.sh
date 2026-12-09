@@ -104,7 +104,23 @@ attest attestation-gh-not-logged-in "$work/gh-anon" 0 'attestation not checked'
 attest attestation-gh-without-signer-flag "$work/gh-noflag" 0 'attestation not checked'
 grep -q -- '--signer-workflow KrishivAI/krishiv-engine/.github/workflows/publish-release-assets.yml' "$work/gh-good/verify.args" \
   && echo "ok attestation-signer" || { echo "FAIL attestation-signer"; fails=$((fails + 1)); }
-attest attestation-skipped "$work/gh-bad" 0 'checksum ok' KRISHIV_NO_ATTEST=1
+attest attestation-skipped "$work/gh-bad" 0 'attestation not checked: KRISHIV_NO_ATTEST=1' KRISHIV_NO_ATTEST=1
+
+# Without `gh` at all, the script says that nothing checked the attestation.
+mkdir -p "$work/nogh"
+for t in sh uname grep cut cat mktemp rm mkdir cp chmod mv awk sha256sum shasum curl wget sysctl; do
+  p=$(command -v "$t" 2>/dev/null) && ln -s "$p" "$work/nogh/$t"
+done
+rc=0; env PATH="$work/nogh" KRISHIV_NO_ATTEST= KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$work/bin-nogh" KRISHIV_CPU_FLAGS="$v3" sh "$script" >"$work/log-nogh" 2>&1 || rc=$?
+if [ "$rc" = 0 ] && grep -q 'attestation not checked: gh' "$work/log-nogh"; then echo "ok attestation-no-gh"; else echo "FAIL attestation-no-gh: exit $rc"; cat "$work/log-nogh"; fails=$((fails + 1)); fi
+
+# The staged file has a name of its own (another run's file is left alone), the installed binary is
+# mode 755 and no staging file stays behind.
+d="$work/bin-stage"; mkdir -p "$d"; printf other >"$d/.krishiv.new"
+rc=0; env KRISHIV_NO_ATTEST=1 KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$d" KRISHIV_CPU_FLAGS="$v3" sh "$script" >"$work/log-stage" 2>&1 || rc=$?
+# shellcheck disable=SC2012 # the mode string of one known file
+if [ "$rc" = 0 ] && [ "$(cat "$d/.krishiv.new")" = other ] && [ "$(ls -A "$d" | wc -l | tr -d ' ')" = 2 ] \
+  && [ "$(ls -l "$d/krishiv" | cut -c1-10)" = -rwxr-xr-x ]; then echo "ok staging"; else echo "FAIL staging: exit $rc"; ls -la "$d"; fails=$((fails + 1)); fi
 
 # An Intel Mac takes the x86-64 macOS build; a release without it is refused with what to use instead.
 mkdir -p "$work/intelmac"; printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac\n' >"$work/intelmac/uname"; chmod +x "$work/intelmac/uname"

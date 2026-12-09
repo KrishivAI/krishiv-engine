@@ -57,8 +57,12 @@ mod ndv_sampling;
 mod scans;
 mod script_results;
 mod session_catalog;
+mod temp_binding;
+pub(crate) use temp_binding::ViewBinding;
+mod temp_reads;
+pub(crate) use temp_reads::{TempRead, reads_temporary};
 mod view_checks;
-pub(crate) use self::view_checks::{check_view_cycle, reads_temporary, session_view_name};
+pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 
 use self::file_tables::{FileScanOf, reference_key};
 pub(crate) use self::scans::reads_source;
@@ -154,6 +158,9 @@ pub(crate) enum TempTable {
         /// inlines this entry runs its observed nodes, so it completes them. Part of the entry, so a
         /// query reads the handles of the definition it expanded, and they are published with it.
         keeps: ViewKeeps,
+        /// What a SQL view bound when it was created; `None` for a DataFrame view, whose analyzed
+        /// plan already holds its reads.
+        binding: Option<Arc<ViewBinding>>,
         /// The view's `DEFAULT COLLATION` (`UTF8_BINARY` when it has none): the literals of its
         /// text take it, as for a permanent view ([`crate::store::ViewDef::collation`]).
         collation: krishiv_types::Collation,
@@ -162,6 +169,7 @@ pub(crate) enum TempTable {
 
 impl TempTable {
     /// A view `CREATE TEMPORARY VIEW` made over `plan`, with its query `text`: no pins, no keeps.
+    /// The command adds its [`ViewBinding`] with [`Self::bound`].
     pub(crate) fn sql_view(
         plan: Arc<LogicalPlan>,
         columns: Vec<TableColumn>,
@@ -174,8 +182,17 @@ impl TempTable {
             pins: Vec::new(),
             text,
             keeps: ViewKeeps::default(),
+            binding: None,
             collation,
         }
+    }
+
+    /// This view with the `binding` of its creation.
+    pub(crate) fn bound(mut self, binding: Arc<ViewBinding>) -> Self {
+        if let Self::View { binding: slot, .. } = &mut self {
+            *slot = Some(binding);
+        }
+        self
     }
 }
 

@@ -313,6 +313,7 @@ impl Resolver<'_> {
         };
         let shown = Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name,
                 qualifier,
@@ -524,6 +525,7 @@ impl Resolver<'_> {
             kids.push(self.bind(a, &cx)?);
         }
         let call = FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: def.name.clone(),
             qualifier: def.qualifier.clone(),
@@ -675,6 +677,7 @@ impl Resolver<'_> {
             windows: WindowUse::Other,
             env,
             op: "Project",
+            stars: super::exprs::StarUse::Expand,
         }
     }
 

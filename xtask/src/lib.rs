@@ -23,6 +23,7 @@ pub mod docs_io;
 pub mod docs_sql;
 pub mod file_size;
 pub mod format_neutral;
+pub mod hook_scope;
 pub mod layering;
 pub mod lint;
 pub mod map;

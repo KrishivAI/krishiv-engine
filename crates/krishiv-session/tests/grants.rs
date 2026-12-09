@@ -5,7 +5,7 @@
 //! as owner) allow. A revoke takes effect for plans analysed and relations cached before it.
 #![cfg(test)]
 
-mod file_url;
+use crate::file_url;
 use file_url::file_url;
 use std::sync::Arc;
 

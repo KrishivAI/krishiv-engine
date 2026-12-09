@@ -7,6 +7,7 @@
 //! of its rows. [`TopN::detect`] finds the `LIMIT` over a total sort that the
 //! physical planner runs as one top-N operator.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use krishiv_plan::{Expr, ExprNode, Grouping, JoinKind, Literal, LogicalPlan, PlanNode, SortOrder};
@@ -59,10 +60,33 @@ pub(crate) fn limit_value(e: &Expr) -> Option<u64> {
 
 /// The most rows `plan` can return, when bounded.
 pub(crate) fn max_rows(plan: &LogicalPlan) -> Option<u64> {
+    rows_bound(plan, &mut HashMap::new())
+}
+
+/// [`max_rows`] with the bound of each shared subtree computed once (a DAG of
+/// unions reads one node through many parents: without the memo the walk is
+/// exponential in the depth).
+fn rows_bound(
+    plan: &LogicalPlan,
+    memo: &mut HashMap<*const LogicalPlan, Option<u64>>,
+) -> Option<u64> {
+    let key = std::ptr::from_ref(plan);
+    if let Some(known) = memo.get(&key) {
+        return *known;
+    }
+    let bound = rows_bound_of(plan, memo);
+    memo.insert(key, bound);
+    bound
+}
+
+fn rows_bound_of(
+    plan: &LogicalPlan,
+    memo: &mut HashMap<*const LogicalPlan, Option<u64>>,
+) -> Option<u64> {
     match &plan.node {
         PlanNode::Limit { input, limit } | PlanNode::Tail { input, limit } => {
             let n = limit_value(limit)?;
-            Some(max_rows(input).map_or(n, |m| m.min(n)))
+            Some(rows_bound(input, memo).map_or(n, |m| m.min(n)))
         }
         PlanNode::Project { input, .. }
         | PlanNode::Filter { input, .. }
@@ -75,10 +99,10 @@ pub(crate) fn max_rows(plan: &LogicalPlan) -> Option<u64> {
         | PlanNode::JoinHint { input, .. }
         | PlanNode::Sample { input, .. }
         | PlanNode::CollectMetrics { input, .. }
-        | PlanNode::Repartition { input, .. } => max_rows(input),
+        | PlanNode::Repartition { input, .. } => rows_bound(input, memo),
         PlanNode::Union { inputs, .. } => inputs
             .iter()
-            .try_fold(0_u64, |n, i| n.checked_add(max_rows(i)?)),
+            .try_fold(0_u64, |n, i| n.checked_add(rows_bound(i, memo)?)),
         PlanNode::Aggregate {
             grouping: Grouping::GroupBy(keys),
             ..
@@ -87,7 +111,7 @@ pub(crate) fn max_rows(plan: &LogicalPlan) -> Option<u64> {
             left,
             kind: JoinKind::LeftSemi | JoinKind::LeftAnti | JoinKind::Existence(_),
             ..
-        } => max_rows(left),
+        } => rows_bound(left, memo),
         _ => None,
     }
 }
@@ -177,4 +201,28 @@ fn limited(like: &LogicalPlan, input: &Arc<LogicalPlan>, limit: Arc<Expr>) -> Ar
         },
         origin: like.origin,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A union whose two inputs are one shared node, `depth` levels deep: the
+    /// bound is read once per node, not once per path.
+    #[test]
+    fn the_row_bound_of_a_shared_union_dag_is_not_exponential() {
+        let mut plan = Arc::new(LogicalPlan::new(PlanNode::Limit {
+            input: Arc::new(LogicalPlan::new(PlanNode::OneRowRelation)),
+            limit: Arc::new(Expr::new(ExprNode::Literal(Literal::Integer(1)))),
+        }));
+        for _ in 0..64 {
+            plan = Arc::new(LogicalPlan::new(PlanNode::Union {
+                inputs: vec![Arc::clone(&plan), Arc::clone(&plan)],
+                by_name: false,
+                allow_missing_columns: false,
+            }));
+        }
+        // 2^64 overflows u64: the bound is unknown, and it is found at once.
+        assert_eq!(max_rows(&plan), None);
+    }
 }

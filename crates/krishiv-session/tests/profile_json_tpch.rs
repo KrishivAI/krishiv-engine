@@ -5,7 +5,7 @@
 //! (parsed numbers are compared, with room for the display's rounding).
 #![cfg(test)]
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 

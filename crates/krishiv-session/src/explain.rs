@@ -8,12 +8,15 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::planner::{ExplainNode, PhysicalPlan, ProviderStatistics, TableProviderResolver};
 use krishiv_optimizer::PlanStats;
+use krishiv_plan::analyzer::AnalyzedPlan;
 use krishiv_plan::{LogicalPlan, Plan};
 use krishiv_sql::ast::{Explain, SetKind, Statement, TimeZone};
 
+use crate::cache::CacheScan;
 use crate::dataframe::{Analysis, DataFrame, ExplainMode};
 use crate::session::Session;
 
@@ -446,7 +449,7 @@ impl DataFrame {
         // A cached relation with data shows as Spark's `InMemoryTableScan` (PY-036): the plan
         // that would run, its cached subplans replaced by scans of their snapshots.
         self.session.register_pending_caches().await;
-        let (substituted, _lease) = match self.cache_substituted(&analysis) {
+        let (substituted, lease) = match self.cache_substituted(&analysis) {
             Ok(s) => s,
             Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
             Err(e) => return Err(e),
@@ -460,7 +463,12 @@ impl DataFrame {
                             .into_iter()
                             .map(|s| s.table)
                             .collect();
-                    (optimized, physical.explain_all(), scanned)
+                    let mut tree = physical.explain_all();
+                    if substituted.is_some() {
+                        let relations = self.cache_relations(&analysis, &lease.scans).await;
+                        in_memory_scans(&mut tree, &relations);
+                    }
+                    (optimized, tree, scanned)
                 }
                 Err(e) if lenient => return Ok(failed(mode, &parsed, Some(&analysis), &e)),
                 Err(e) => return Err(e),
@@ -782,6 +790,158 @@ fn f64_to_u64(v: f64) -> u64 {
     n
 }
 
+impl DataFrame {
+    /// The `InMemoryRelation` of each cached subplan in `scans`, the caches it reads nested in
+    /// it. A cached plan that no longer plans shows as the relation alone.
+    fn cache_relations<'a>(
+        &'a self,
+        analysis: &'a Analysis,
+        scans: &'a [CacheScan],
+    ) -> BoxFuture<'a, Vec<CacheRelation>> {
+        Box::pin(async move {
+            let mut out = Vec::with_capacity(scans.len());
+            for cached in scans {
+                let tree = self.cached_tree(analysis, cached).await;
+                let columns: Vec<String> = cached
+                    .output
+                    .iter()
+                    .map(|c| format!("{}#{}", c.name, c.id.0))
+                    .collect();
+                // Spark prints the cached plan's whole output before the level, whatever the
+                // query reads: `InMemoryRelation [a#0, b#1], StorageLevel(..)`.
+                let detail = format!("[{}], {}", columns.join(", "), cached.level.spark_text());
+                out.push(CacheRelation {
+                    hidden: cached.name.clone(),
+                    columns,
+                    table: cached
+                        .label
+                        .as_deref()
+                        .unwrap_or("InMemoryTableScan")
+                        .to_owned(),
+                    scan: match &cached.label {
+                        Some(label) => format!("Scan In-memory table {label}"),
+                        None => "InMemoryTableScan".to_owned(),
+                    },
+                    relation: ExplainNode::new(
+                        "InMemoryRelation",
+                        detail,
+                        tree.into_iter().collect(),
+                    ),
+                });
+            }
+            out
+        })
+    }
+
+    /// The physical plan of one cached subplan, reading the caches below it.
+    async fn cached_tree(&self, analysis: &Analysis, cached: &CacheScan) -> Option<ExplainNode> {
+        let plan = Plan::try_new(Arc::clone(&cached.node)).ok()?;
+        let own = AnalyzedPlan {
+            plan,
+            ..(*analysis.analyzed).clone()
+        };
+        let (substituted, lease) = self.cache_substituted_below(analysis, &own).ok()?;
+        let shown = substituted.as_ref().unwrap_or(&own);
+        let (_, physical) = self
+            .session
+            .physical_inspected(shown, &analysis.env)
+            .await
+            .ok()?;
+        let mut tree = physical.explain_all();
+        if substituted.is_some() {
+            let relations = self.cache_relations(analysis, &lease.scans).await;
+            in_memory_scans(&mut tree, &relations);
+        }
+        Some(tree)
+    }
+}
+
+/// What `EXPLAIN` shows for one cache scan: its node name and the `InMemoryRelation` under it.
+struct CacheRelation {
+    hidden: String,
+    scan: String,
+    /// How another node's detail names the cache.
+    table: String,
+    /// The cached plan's output, as `name#id`.
+    columns: Vec<String>,
+    relation: ExplainNode,
+}
+
+/// Names the physical scans of hidden cache snapshots as Spark does (`Scan In-memory table
+/// <name>`, or `InMemoryTableScan` for a cache without a name), with what they read as their
+/// detail and the cached plan under `InMemoryRelation`. Another node that names a snapshot (a
+/// join, in the runtime filter it sends into a cached side) keeps its name and shows the cache's.
+fn in_memory_scans(node: &mut ExplainNode, relations: &[CacheRelation]) {
+    node.children
+        .iter_mut()
+        .for_each(|child| in_memory_scans(child, relations));
+    // A scan's detail starts with the table it reads.
+    if let Some((0, end)) = hidden_name(&node.detail) {
+        let name = node.detail[..end].to_owned();
+        node.detail = node.detail[end..].trim_start().to_owned();
+        let mut named = relations
+            .iter()
+            .filter(|r| r.hidden.eq_ignore_ascii_case(&name));
+        // One snapshot read twice has an entry per read: take the one whose columns the scan reads.
+        let first = named.clone().next();
+        let found = named
+            .find(|r| r.columns.iter().any(|c| lists(&node.detail, c)))
+            .or(first);
+        match found {
+            Some(found) => {
+                node.name.clone_from(&found.scan);
+                node.children.push(found.relation.clone());
+            }
+            None => "InMemoryTableScan".clone_into(&mut node.name),
+        }
+        return;
+    }
+    name_caches(&mut node.detail, |hidden| {
+        relations
+            .iter()
+            .find(|r| r.hidden.eq_ignore_ascii_case(hidden))
+            .map_or("InMemoryTableScan", |r| r.table.as_str())
+    });
+}
+
+/// Replaces each hidden cache name in `detail` by what `table_of` calls that cache. An inserted
+/// name is not read again: it may itself hold such a text.
+fn name_caches<'a>(detail: &mut String, table_of: impl Fn(&str) -> &'a str) {
+    let mut from = 0;
+    while let Some((at, end)) = hidden_name(&detail[from..]) {
+        let (at, end) = (from + at, from + end);
+        let table = table_of(&detail[at..end]);
+        detail.replace_range(at..end, table);
+        from = at + table.len();
+    }
+}
+
+/// Where the first hidden cache name of `detail` starts and ends. A plan writes one at the start,
+/// after a space or a comma, or in brackets: no user name starts with the reserved prefix, but
+/// one may hold it (`v__krishiv_cache_1`, `v-__krishiv_cache_1`).
+fn hidden_name(detail: &str) -> Option<(usize, usize)> {
+    let lower = detail.to_ascii_lowercase();
+    let (at, _) = lower
+        .match_indices(crate::cache::CACHE_PREFIX)
+        .find(|(at, _)| {
+            let before = lower[..*at].chars().next_back();
+            before.is_none_or(|c| matches!(c, ' ' | '[' | '(' | ','))
+        })?;
+    let end = detail[at..]
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(detail.len(), |n| at + n);
+    Some((at, end))
+}
+
+/// Whether `detail` lists the whole column `name#id`: `b#4` is neither `b#41` nor `ab#4`.
+fn lists(detail: &str, column: &str) -> bool {
+    detail.match_indices(column).any(|(at, _)| {
+        let before = detail[..at].chars().next_back();
+        let after = detail[at + column.len()..].chars().next();
+        before.is_none_or(|c| matches!(c, '[' | ' ')) && after.is_none_or(|c| !c.is_ascii_digit())
+    })
+}
+
 /// Renames the scans of hidden cache snapshots (`__krishiv_cache_<n>`) in a rendered plan to
 /// Spark's node names: `InMemoryRelation` in a logical plan section, `InMemoryTableScan` elsewhere.
 fn in_memory_nodes(text: &str) -> String {
@@ -796,12 +956,8 @@ fn in_memory_nodes(text: &str) -> String {
             } else {
                 "InMemoryTableScan"
             };
-            let lower = line.to_ascii_lowercase();
-            match lower.find(crate::cache::CACHE_PREFIX) {
-                Some(at) => {
-                    let end = line[at..]
-                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                        .map_or(line.len(), |n| at + n);
+            match hidden_name(line) {
+                Some((at, end)) => {
                     let head = &line[..at];
                     // `... Scan <provider> __krishiv_cache_1` -> `... <node>`.
                     let cut = head.rfind("Scan").unwrap_or(head.len());
@@ -813,4 +969,38 @@ fn in_memory_nodes(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
         + if text.ends_with('\n') { "\n" } else { "" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{in_memory_nodes, name_caches};
+
+    #[test]
+    fn a_cache_label_holding_a_hidden_name_is_read_once() {
+        let mut detail = "filter __krishiv_cache_1.a, __krishiv_cache_2.b".to_owned();
+        name_caches(&mut detail, |hidden| match hidden {
+            "__krishiv_cache_1" => "v__krishiv_cache_1",
+            _ => "w",
+        });
+        assert_eq!(detail, "filter v__krishiv_cache_1.a, w.b");
+    }
+
+    #[test]
+    fn a_name_holding_the_cache_prefix_is_kept_in_every_section() {
+        let text = "== Optimized Logical Plan ==\n\
+                    SubqueryAlias v__krishiv_cache_1\n\
+                    +- SubqueryAlias v-__krishiv_cache_1\n\
+                    +- Scan memory __krishiv_cache_2\n\
+                    == Physical Plan ==\n\
+                    Scan In-memory table v__krishiv_cache_1\n";
+        assert_eq!(
+            in_memory_nodes(text),
+            "== Optimized Logical Plan ==\n\
+             SubqueryAlias v__krishiv_cache_1\n\
+             +- SubqueryAlias v-__krishiv_cache_1\n\
+             +- InMemoryRelation\n\
+             == Physical Plan ==\n\
+             Scan In-memory table v__krishiv_cache_1\n"
+        );
+    }
 }

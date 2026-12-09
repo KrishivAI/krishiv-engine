@@ -787,12 +787,11 @@ fn a_declared_schema_prints_and_encodes_apart() {
     let enc = |p: LogicalPlan| Plan::try_new(p).unwrap().canonical_encoding();
     let (a, b) = (enc(inferred), enc(plan));
     assert_ne!(a, b);
-    // Pinned: the bytes of a read that infers (source tag 2) never change
-    // (the first is `ENCODING_VERSION`).
+    // Pinned: the bytes of a read that infers (source tag 2) change only with the version (the first two).
     assert_eq!(
         a,
         [
-            14, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 45, 0, 0, 0, 0, 0, 0, 0, 80, 1, 2, 7, 0, 0,
+            15, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 45, 0, 0, 0, 0, 0, 0, 0, 80, 1, 2, 7, 0, 0,
             0, 0, 0, 0, 0, 112, 97, 114, 113, 117, 101, 116, 1, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0,
             0, 0, 0, 0, 47, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ]

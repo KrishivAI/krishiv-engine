@@ -246,6 +246,9 @@ pub(crate) fn exception_classes(
             SPARK_RUNTIME_EXCEPTION,
         ),
         ("INVALID_PARAMETER_VALUE", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
+        // `StorageLevel.fromString` throws a classless `IllegalArgumentException` (the class is
+        // Krishiv's).
+        ("KRISHIV_INVALID_STORAGE_LEVEL", ILLEGAL_ARGUMENT_EXCEPTION),
         // Classes whose SQLSTATE does not say which exception Spark 4.3.0
         // throws, each seen on a Spark 4.3.0 server.
         ("INVALID_INTERVAL_FORMAT", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),

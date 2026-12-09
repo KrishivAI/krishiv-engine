@@ -64,6 +64,7 @@ pub fn decode(bytes: &[u8]) -> Result<PhysicalPlan> {
 /// As [`decode`].
 pub fn decode_with(bytes: &[u8], limits: &Limits, reader: &ReaderFeatures) -> Result<PhysicalPlan> {
     check_size(bytes, limits)?;
+    crate::decode_counts::check_counts(bytes, limits)?;
     from_message(&parse(bytes)?, limits, reader)
 }
 

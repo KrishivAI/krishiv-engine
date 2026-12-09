@@ -135,3 +135,20 @@ jobs:
           name: release-bundle
           path: bundle/
           if-no-files-found: error
+
+  # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
+  rerun-lost-runners:
+    needs: [nightly-green, wheels, binaries, bundle]
+    if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # dispatch the re-run workflow
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run rerun-lost-runners.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f run_id="$GITHUB_RUN_ID"

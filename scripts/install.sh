@@ -103,7 +103,7 @@ pick_artifact() {
       die "Windows is not installed by this script: use  pip install krishiv  (or scripts/install.ps1)" ;;
     Linux)
       if is_musl; then
-        die "no musl (Alpine) build of the krishiv binary yet: use  pip install krishiv  (the musllinux wheel), the Docker image, or a glibc distribution"
+        die "no musl (Alpine) build of the krishiv binary yet: use  pip install krishiv  (the musllinux wheel, x86-64 only), the Docker image, or a glibc distribution"
       fi ;;
   esac
   case "$os/$arch" in
@@ -173,7 +173,7 @@ main() {
     return 0
   fi
   tmp=$(mktemp -d)
-  staged="$dir/.krishiv.new"
+  staged=""
   trap 'rm -rf "$tmp"; rm -f "$staged"' EXIT
   trap 'exit 130' INT TERM
 
@@ -192,7 +192,11 @@ main() {
   [ "$want" = "$got" ] || die "checksum mismatch for $artifact (expected $want, got $got); nothing installed"
   say "checksum ok"
 
-  if have gh && [ "${KRISHIV_NO_ATTEST:-}" != 1 ]; then
+  if [ "${KRISHIV_NO_ATTEST:-}" = 1 ]; then
+    say "attestation not checked: KRISHIV_NO_ATTEST=1"
+  elif ! have gh; then
+    say "attestation not checked: gh (the GitHub CLI) is not installed"
+  else
     check_attestation "$tmp/$artifact" "$artifact"
   fi
 
@@ -200,8 +204,11 @@ main() {
   # Stage inside the target directory (the temporary one may be mounted noexec), run it there, and only
   # then move it into place: a build that cannot run leaves an earlier install as it was, and the move
   # replaces a running `krishiv` atomically.
+  # A name of its own, so that two runs into one directory do not write the same file. `mktemp`
+  # creates it private to the user, hence the explicit mode.
+  staged=$(mktemp "$dir/.krishiv.new.XXXXXX") || die "cannot write to $dir"
   cp "$tmp/$artifact" "$staged"
-  chmod +x "$staged"
+  chmod 755 "$staged"
   version=$("$staged" --version 2>"$tmp/version.err") || {
     cat "$tmp/version.err" >&2
     die "$artifact does not run on this system (an older glibc?); nothing installed. Use  pip install krishiv , the Docker image or  cargo install krishiv-cli"

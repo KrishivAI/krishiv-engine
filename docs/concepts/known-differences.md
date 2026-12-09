@@ -265,6 +265,14 @@ expands the star first, so it leaves the added column out of a bare `*`. Three c
 - A `*` next to a window call in a `WHERE` or `ORDER BY`, and `struct(*)` next to one, are not pinned against a
   Spark run; the star may include a trailing `window` column.
 
+## `session_window` next to a table column named `__sw_start`
+
+`session_window` adds helper columns named `__sw_start`, `__sw_end`, `__sw_prev` and `__sw_id` to its input. Krishiv
+picks names no column of the query spells out, but the columns of a catalog table, a file or Connect read, a view
+or a `SELECT *` are not known before binding. A table with a column of one of those names that the query does not
+name fails with `AMBIGUOUS_REFERENCE` where Spark returns the sessions. Pinned by
+`crates/krishiv-session/tests/time_window_oracle.rs` (`a_catalog_column_named_like_a_helper_is_ambiguous_known_difference`).
+
 ## Grouping a `session_window` column
 
 `session_window(..)` merges sessions when `GROUP BY` names it: the call itself, its select item's position or
@@ -334,6 +342,14 @@ A `mapInArrow` result with more columns than declared is refused by the server t
 and ignores the rest when the setting is off, as the embedded runtime does; with it on, all raise
 `ARROW_TYPE_MISMATCH`). Krishiv does not know the client's Spark version here, so the setting is honoured whatever
 the version: under a Spark 3.5 or 4.0 client, which has no such setting, setting it still turns the check on.
+
+## `arrow_udf` results that are not a `pyarrow.Array`
+
+Spark 4.2.1 hands a scalar `arrow_udf`'s result straight to `pyarrow.RecordBatch.from_arrays`, which builds an
+array from a sized sequence (a `range`, a `list` subclass); a generator has no length and fails there too.
+Krishiv builds one only from an exact `list`, `tuple`, numpy array or pandas Series (no subclass of them), so that
+no other type's own Arrow export runs in the worker; any other result is `UDF_RETURN_TYPE`. Return `list(result)` or a `pyarrow.Array` to keep both engines
+alike.
 
 ## Python UDF workers per session (server mode)
 
@@ -413,6 +429,29 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   (`KRISHIV_UNSUPPORTED_FEATURE`) until its rows are checked against a Spark run; an inner `JOIN LATERAL f(..) ON
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
+
+## Parquet `VARIANT` annotation settings
+
+Krishiv follows Spark 4.1 and later for the Parquet `VARIANT(1)` annotation: writes annotate every variant group
+(`spark.sql.parquet.variant.annotateLogicalType.enabled`, off under the 4.0 profile, whose readers cannot open an
+annotated file), and a read that asks for anything but a `variant` over an annotated group fails with
+`FAILED_READ_FILE.NO_HINT` unless `spark.sql.parquet.ignoreVariantAnnotation` is set. Where Krishiv differs:
+
+- Spark 4.0 accepts any text for either key at `SET` (they are not its settings); Krishiv refuses a value that is not
+  a boolean under every profile.
+- With `ignoreVariantAnnotation` on, a struct read of a **shredded** variant column gives the variant's bytes rebuilt
+  from `value` and `typed_value`; Spark returns the stored `value` column as it is (null where `typed_value` holds the
+  value).
+- A `string` read of a variant group with no annotation, or of an annotated one with `ignoreVariantAnnotation` on,
+  fails in Spark with an internal `ClassCastException` or `NullPointerException`; Krishiv fails with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
+- An `array` or `map` read of a variant group (no annotation, or annotated with `ignoreVariantAnnotation` on) fails in
+  Spark with an internal `ClassCastException`, `NullPointerException` or `AssertionError`; Krishiv fails with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`. An `array` of structs over an annotated group with the key off
+  fails in Spark with an internal `AssertionError`; Krishiv fails with `_LEGACY_ERROR_TEMP_3071`, as Spark does for an
+  `array` of binary or a `map` there.
+- In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
+  of the printed group; Spark prints it as its Parquet form.
 
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 
@@ -581,6 +620,13 @@ A SQL function, scalar or table, evaluates in the `spark.sql.ansi.enabled` mode 
 - A table function's body is pinned in its projections and filters only. Joins, grouping and aggregate arguments, and sort keys inside the body follow the caller's mode (`SELECT max(1 / x)` as a body raises or not by the caller's setting).
 - An aggregate or window call in a scalar function argument reads its operator's mode.
 - Only `spark.sql.ansi.enabled` is captured; Spark captures every SQL configuration.
+
+## `EXPLAIN` of a cached relation
+
+Krishiv names a cached scan and shows the cached plan under `InMemoryRelation` as Spark does, with two
+differences in the details. The formatted form's `Arguments:` of `InMemoryRelation` does not end with the
+cached plan's output ordering (`[a#1 ASC NULLS FIRST]`), and a second read of one cache repeats the
+relation's column ids of the first, where Spark shows fresh ones.
 
 ## The relation cache is per session
 
@@ -1165,6 +1211,24 @@ Krishiv never matches such strings by bytes.
 
 Two smaller differences in `UTF8_LCASE` `LIKE`: case folding uses Rust's Unicode tables, which are newer than the JDK 17/21 tables Spark runs on, so a case pair added after Unicode 15 matches in Krishiv and not in Spark; and a malformed pattern (invalid or trailing escape) is reported with the case-folded pattern text, where Spark reports it as written. Java's matching is one-directional for a few characters (the pattern `ß` matches only `ß`, the pattern `ẞ` matches both), which a folded comparison cannot express: the value `ẞ` against the pattern `ß` matches in Krishiv and not in Spark.
 
+## Comparing arrays and structs of collated strings
+
+Equality (`=`, `<=>`) of an array or struct that holds a collated string is supported where every operand carries
+one collation (or none, deferring to the other's): the values are compared by their collation keys, as Spark does
+(`array(c COLLATE UTF8_LCASE) = array('A')` is true for `c = 'a'`). Operands that mix collations leaf by leaf are
+refused, since Spark's leaf-by-leaf merge of collations is not built. An ordering (`<`, `<=`, `>`, `>=`, `BETWEEN`)
+or an `IN` of such arrays and structs is refused with `KRISHIV_UNSUPPORTED_FEATURE` ("collated comparison"), in a
+filter, a join condition and an `ASOF JOIN` match condition alike: Spark orders the nested strings by their
+collation, and Krishiv does not yet order nested keys. A comparison of collated strings themselves is supported,
+the as-of match condition included (both sides of one collation; two collations are
+`ASOF_JOIN_MATCH_CONDITION_INVALID_TYPE`, as in Spark). Krishiv never compares such values by bytes.
+
+A map is not comparable in Spark at all, whatever the collation of its strings, and Krishiv refuses it with the
+same class and the declared types (Spark 4.2.0 run): `=`, `<=>`, the orderings and `IN` over maps of one type are
+`DATATYPE_MISMATCH.INVALID_ORDERING_TYPE`; over maps whose strings differ in collation
+(`map('a' COLLATE UTF8_LCASE, 1) < map('A', 1)`) they are `DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES` (`IN`:
+`DATA_DIFF_TYPES`). So maps are no part of this difference.
+
 ## `NEAREST BY` joins run as a ranked cross join
 
 Spark rewrites `JOIN ... (APPROX | EXACT) NEAREST [k] BY ...` to a `max_by`/`min_by` of `k` rows over a cross
@@ -1242,6 +1306,9 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
   `krishiv.connect.sparkProfile=3.5` to run every session as Spark 3.5. Under the default `auto`, a PySpark 3.5 client gets
   Spark 3.5 behaviour with ANSI mode off.
 - **Two ASOF JOIN examples over a DST zone** (S2-6) are refused (`KRISHIV_UNSUPPORTED_FEATURE`).
+- **A Spark Connect as-of join on a string compared to a date or timestamp without ANSI mode** is refused with
+  `KRISHIV_UNSUPPORTED_FEATURE` (implicit string casts are refused engine-wide outside ANSI mode), also where Spark
+  raises an analysis error such as `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` on `date_sub`.
 - **`vector_sum` and `vector_avg` of float vectors** (QA3-23 f) differ from Spark from the 7th significant digit on
   about 200 rows per group (`6.349999905` against Spark's `6.350003242`).
 

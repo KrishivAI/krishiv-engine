@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The reference checks of a new temporary or permanent view: a recursive reference
-//! (`RECURSIVE_VIEW`) and a read of a temporary object, moved out of `catalog.rs` unchanged.
+//! The reference checks of a new temporary view: a recursive reference (`RECURSIVE_VIEW`).
 
 use super::*;
 
@@ -32,6 +31,7 @@ pub(crate) fn check_view_cycle(
         target: name,
         stack: vec![name.to_owned()],
         scope: Vec::new(),
+        binding: None,
     }
     .check(plan)
 }
@@ -47,98 +47,6 @@ pub(crate) fn session_view_name(name: &[String]) -> Option<&str> {
     }
 }
 
-/// The first temporary view or table that `plan` reads by its bare name (outside `WITH` definitions that shadow it),
-/// for the check that a permanent view reads none (Spark's `INVALID_TEMP_OBJ_REFERENCE`). With
-/// `session_qualifier` (the profile takes it), `session.v` and `system.session.v` read one too.
-pub(crate) fn reads_temporary(
-    catalog: &SessionCatalog,
-    plan: &Arc<LogicalPlan>,
-    case_sensitive: bool,
-    session_qualifier: bool,
-) -> Option<String> {
-    fn go(
-        catalog: &SessionCatalog,
-        plan: &Arc<LogicalPlan>,
-        cs: bool,
-        qualifier: bool,
-        scope: &mut Vec<String>,
-    ) -> Option<String> {
-        if qualifier
-            && let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
-            && let Some(view) = session_view_name(name)
-            && catalog.exists(view, cs)
-        {
-            return Some(view.to_owned());
-        }
-        if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
-            && let [bare] = name.as_slice()
-            && !scope.iter().any(|c| same_name(c, bare, cs))
-        {
-            return catalog.exists(bare, cs).then(|| bare.clone());
-        }
-        if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
-            && let [namespace, view] = name.as_slice()
-            && namespace.eq_ignore_ascii_case(GLOBAL_NAMESPACE)
-        {
-            return catalog
-                .exists(&global_key(view), cs)
-                .then(|| format!("{GLOBAL_NAMESPACE}`.`{view}"));
-        }
-        if let PlanNode::WithCte { input, ctes } = &plan.node {
-            let outer = scope.len();
-            for cte in ctes.iter() {
-                if let Some(found) = go(catalog, &cte.plan, cs, qualifier, scope) {
-                    return Some(found);
-                }
-                scope.push(cte.name.clone());
-            }
-            let found = go(catalog, input, cs, qualifier, scope);
-            scope.truncate(outer);
-            return found;
-        }
-        let mut children = Vec::new();
-        plan.for_each_child(&mut |child| children.push(Arc::clone(child)));
-        if let Some(found) = children
-            .iter()
-            .find_map(|c| go(catalog, c, cs, qualifier, scope))
-        {
-            return Some(found);
-        }
-        let mut exprs = Vec::new();
-        plan.for_each_expr(&mut |expr| exprs.push(Arc::clone(expr)));
-        exprs
-            .iter()
-            .find_map(|e| in_expr(catalog, e, cs, qualifier, scope))
-    }
-    fn in_expr(
-        catalog: &SessionCatalog,
-        expr: &Arc<Expr>,
-        cs: bool,
-        qualifier: bool,
-        scope: &mut Vec<String>,
-    ) -> Option<String> {
-        let mut children = Vec::new();
-        expr.for_each_child(&mut |child| children.push(Arc::clone(child)));
-        if let Some(found) = children
-            .iter()
-            .find_map(|c| in_expr(catalog, c, cs, qualifier, scope))
-        {
-            return Some(found);
-        }
-        if let ExprNode::Subquery { plan, .. } = &expr.node {
-            return go(catalog, plan, cs, qualifier, scope);
-        }
-        None
-    }
-    go(
-        catalog,
-        plan,
-        case_sensitive,
-        session_qualifier,
-        &mut Vec::new(),
-    )
-}
-
 /// [`check_view_cycle`]: the views on the current expansion path from the
 /// new view down (by name as read), and the `WITH` definitions in scope.
 struct Checker<'a> {
@@ -148,6 +56,8 @@ struct Checker<'a> {
     target: &'a str,
     stack: Vec<String>,
     scope: Vec<String>,
+    /// The binding of the view whose definition is being walked.
+    binding: Option<Arc<ViewBinding>>,
 }
 
 impl Checker<'_> {
@@ -163,7 +73,10 @@ impl Checker<'_> {
                     if !self
                         .scope
                         .iter()
-                        .any(|c| same_name(c, view, self.case_sensitive)) =>
+                        .any(|c| same_name(c, view, self.case_sensitive))
+                        && self.binding.as_ref().is_none_or(|b| {
+                            b.reads_temp(self.catalog, view, self.case_sensitive)
+                        }) =>
                 {
                     Some(view.clone())
                 }
@@ -179,7 +92,9 @@ impl Checker<'_> {
                 }
             } else if let Some(entry) = self.catalog.get(&view, self.case_sensitive)
                 && let TempTable::View {
-                    plan: definition, ..
+                    plan: definition,
+                    binding,
+                    ..
                 } = &*entry
             {
                 let key = view.to_lowercase();
@@ -190,7 +105,9 @@ impl Checker<'_> {
                 // A view's definitions are its own: outer `WITH` names do
                 // not reach into it.
                 let outer = std::mem::take(&mut self.scope);
+                let outer_binding = std::mem::replace(&mut self.binding, binding.clone());
                 let found = self.check(definition);
+                self.binding = outer_binding;
                 self.scope = outer;
                 self.stack.pop();
                 found?;

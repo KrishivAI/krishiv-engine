@@ -167,6 +167,29 @@ pub const NEAREST_BY_ID_COLUMN: &str = "__nearest_qid__";
 /// session writes it during view expansion and refuses a read that already holds it.
 pub const TEMPORARY_TABLE_PART: &str = "\u{1}krishiv_temporary";
 
+/// The first part of a four-part table name `[this, catalog, format, path]`: a temporary view's text
+/// wrote `format.path`, and the session put the view's catalog before it. The analyzer binds the
+/// table `catalog.format.path`, and where the catalog has none reads `format.path` as written, as files
+/// (Spark's `ResolveSQLOnFile`). The session writes it and refuses a read that already holds it.
+pub const VIEW_CATALOG_PART: &str = "\u{1}krishiv_view_catalog";
+
+/// The parts of a table name without [`VIEW_CATALOG_PART`].
+pub(crate) fn table_parts(name: &[String]) -> &[String] {
+    match name {
+        [mark, rest @ ..] if mark == VIEW_CATALOG_PART => rest,
+        _ => name,
+    }
+}
+
+/// The parts of a table name as the query wrote them: [`table_parts`] without the catalog
+/// [`VIEW_CATALOG_PART`] added. Spark's errors name a table this way.
+pub(crate) fn written_parts(name: &[String]) -> &[String] {
+    match name {
+        [mark, _, written @ ..] if mark == VIEW_CATALOG_PART => written,
+        _ => name,
+    }
+}
+
 /// The option key under which a table reference's time-travel clause (`VERSION AS OF`, `@v1`, ...)
 /// rides on its read: no table reads an older version yet, so the session refuses it when the
 /// relation resolves.

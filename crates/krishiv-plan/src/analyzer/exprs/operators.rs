@@ -129,6 +129,56 @@ pub(super) fn date_with_days(
     }
 }
 
+/// Spark's `BooleanEqualityTypeCoercion` (v4.2.0) with ANSI off, for a
+/// boolean compared with a written numeric literal equal to 1 or 0 (in any
+/// numeric type: `1.0D`, `-0.0D` and `1.00BD` count, `-1` does not): the
+/// boolean operand and whether the literal is 1. `b = 1` is `b`, `b = 0` is
+/// `NOT b`, `b <=> 1` is `b IS NOT NULL AND b` and `b <=> 0` is
+/// `b IS NOT NULL AND NOT b`; the output name shows the rewrite (`true = 1`
+/// names its column `true`). Any other boolean-number pair is cast
+/// (`coerce::boolean_equality`).
+fn boolean_literal_equality<'a>(a: &'a Bound, b: &'a Bound) -> Option<(&'a Bound, bool)> {
+    /// Whether the bound expression is a written numeric literal of value 1
+    /// (`Some(true)`) or 0 (`Some(false)`). A session variable binds its
+    /// value as a literal but keeps its name (`shown`), and Spark's rule
+    /// matches a `Literal`, not a `VariableReference`.
+    fn one_or_zero(b: &Bound) -> Option<bool> {
+        if b.shown.is_some() {
+            return None;
+        }
+        let ExprNode::Literal(literal) = &b.expr.node else {
+            return None;
+        };
+        let (one, zero) = match *literal {
+            Literal::Byte(v) => (v == 1, v == 0),
+            Literal::Short(v) => (v == 1, v == 0),
+            Literal::Integer(v) => (v == 1, v == 0),
+            Literal::Long(v) => (v == 1, v == 0),
+            Literal::Float(v) => (v == 1.0, v == 0.0),
+            Literal::Double(v) => (v == 1.0, v == 0.0),
+            Literal::Decimal {
+                unscaled,
+                data_type,
+            } => (
+                10_i128
+                    .checked_pow(u32::from(data_type.scale()))
+                    .is_some_and(|one| unscaled == one),
+                unscaled == 0,
+            ),
+            _ => return None,
+        };
+        (one || zero).then_some(one)
+    }
+    let boolean = |x: &Bound| x.ty.data_type == Some(DataType::Boolean);
+    if boolean(a) {
+        one_or_zero(b).map(|one| (a, one))
+    } else if boolean(b) {
+        one_or_zero(a).map(|one| (b, one))
+    } else {
+        None
+    }
+}
+
 impl Resolver<'_> {
     /// A call of operator `op` on `kids`, typed as Spark types it.
     /// `BETWEEN` is Spark's replacement, `>=` and `<=` joined by `AND`,
@@ -141,7 +191,8 @@ impl Resolver<'_> {
     ) -> Result<Bound, AnalysisError> {
         // The execution guard of collations unit 2a: a comparison compares bytes, so it refuses
         // a collated operand until unit 3a (collation keys) lifts this. With at most one
-        // operand that isn't void, no two strings are ever compared.
+        // operand that isn't void, no two strings are ever compared. An operand holding a map
+        // is no comparison Spark allows at all: the type check below refuses it as Spark does.
         let strings = kids
             .iter()
             .filter(|k| k.ty.data_type != Some(DataType::Null))
@@ -162,6 +213,7 @@ impl Resolver<'_> {
                     .as_ref()
                     .is_some_and(DataType::contains_collation)
             })
+            && !kids.iter().any(|k| holds_map(k.ty.data_type.as_ref()))
         {
             let icu = kids.iter().any(|k| {
                 k.ty.data_type.as_ref().is_some_and(|t| {
@@ -247,6 +299,23 @@ impl Resolver<'_> {
                     return self.operator_call(op, origin, &rewritten);
                 }
             }
+        }
+        if !self.ctx.conf.ansi
+            && matches!(op, Builtin::Eq | Builtin::EqNullSafe)
+            && let [a, b] = kids
+            && let Some((boolean, truth)) = boolean_literal_equality(a, b)
+        {
+            let boolean = boolean.clone();
+            let value = if truth {
+                boolean.clone()
+            } else {
+                self.operator_call(Builtin::Not, origin, std::slice::from_ref(&boolean))?
+            };
+            if op == Builtin::Eq {
+                return Ok(value);
+            }
+            let known = self.operator_call(Builtin::IsNotNull, origin, &[boolean])?;
+            return self.operator_call(Builtin::And, origin, &[known, value]);
         }
         // `ApplyCharTypePadding`: a bare `char(n)` operand of a comparison pads (see `char_varchar`).
         if matches!(
@@ -376,4 +445,9 @@ impl Resolver<'_> {
             ..b.clone()
         }
     }
+}
+
+/// Whether a type holds a map anywhere: Spark orders and compares no map (`INVALID_ORDERING_TYPE`).
+pub(in crate::analyzer) fn holds_map(t: Option<&DataType>) -> bool {
+    t.is_some_and(|t| t.any_type(&|x| matches!(x, DataType::Map(_))))
 }

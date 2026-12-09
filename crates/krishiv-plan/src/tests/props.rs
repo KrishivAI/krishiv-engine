@@ -233,6 +233,7 @@ impl Gen<'_> {
                 let name = ["+", "sum", "and", "in"][usize::from(self.pick(4))].to_owned();
                 let (args, distinct, filter) = self.args(d);
                 ExprNode::Function(FunctionCall {
+                    sql_operator: None,
                     within_group: Vec::new(),
                     name,
                     qualifier: Vec::new(),
@@ -997,9 +998,17 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
             arg_names,
             distinct,
             filter,
+            sql_operator,
         }) => {
             site!(w, name.push('x'));
             site!(w, *distinct = !*distinct);
+            site!(
+                w,
+                *sql_operator = match sql_operator {
+                    Some(_) => None,
+                    None => Some("greaterthan".to_owned()),
+                }
+            );
             m_strings(qualifier, w)
                 || m_arg_names(arg_names, args.len(), w)
                 || m_exprs(args, w)

@@ -11,7 +11,7 @@ use krishiv_types::batch::Batch;
 
 use super::global_ref;
 use crate::MorselCursor;
-use crate::context::TaskContext;
+use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, internal};
 use crate::morsel::Lane;
 use crate::operator::{GlobalState, LocalState};
@@ -66,6 +66,9 @@ struct RangeLocal {
     base: u32,
     /// The current slice's split (`base` + the slice index).
     split: u32,
+    /// Checked between slices: a run of empty ones returns no batch, so the
+    /// driver cannot see a cancellation by itself.
+    query: Arc<QueryContext>,
 }
 
 fn range_schema() -> SchemaRef {
@@ -87,11 +90,16 @@ impl crate::operator::Source for Range {
             Some(n) => n.max(1),
             None => u32::try_from(ctx.layout_parallelism().max(1)).unwrap_or(u32::MAX),
         };
-        // Slices beyond the row count are empty: they only cost the
-        // morsel cursor (a seeded one allocates a permutation of them).
+        // Spark keeps every requested slice, the empty ones too: the rows
+        // sit in partitions `i * n / slices` apart, which `spark_partition_id()`
+        // and `monotonically_increasing_id()` show. The empty slices only cost
+        // the cursor's counter (the cursor is built unseeded). A count past 2^24
+        // claims its empty slices one by one (tens of seconds for 2^31, as in
+        // Spark; a cancellation stops the walk), and split ids past the runner's 2^24 span can overlap a
+        // following `UNION ALL` member's.
         let rows =
             krishiv_plan::analyzer::table_functions::range_count(self.start, self.end, self.step);
-        let partitions = u32::try_from(rows.clamp(1, i128::from(wanted))).unwrap_or(wanted);
+        let partitions = wanted;
         Ok(Arc::new(RangeGlobal {
             start: self.start,
             end: self.end,
@@ -134,6 +142,7 @@ impl crate::operator::Source for Range {
             taken: 0,
             base: ctx.partition_base(),
             split: ctx.partition(),
+            query: Arc::clone(ctx.query()),
         }))
     }
 
@@ -167,6 +176,7 @@ impl Range {
         loop {
             match local.current {
                 None => {
+                    local.query.check_cancelled()?;
                     let Some((ordinal, index)) = g.cursor.claim_for(local.lane, &mut local.taken)
                     else {
                         return Ok(None);
@@ -230,7 +240,7 @@ mod tests {
     use krishiv_memory::{MemoryConfig, MemoryPool as _, SpillOwner, TreePool};
     use std::sync::Arc;
 
-    use crate::{ExecConfig, ExecutorConfig, OperatorId, QueryContext, QueryId, WorkloadClass};
+    use crate::{ExecConfig, ExecutorConfig, OperatorId, QueryId, WorkloadClass};
 
     fn ctx_with(config: ExecConfig) -> (Arc<TreePool>, TaskContext) {
         let root = TreePool::new(&MemoryConfig::default());
@@ -336,28 +346,53 @@ mod tests {
         assert!(source.max_parallelism(&g) >= 1);
     }
 
-    /// More slices than rows are clamped to the row count, so a huge
-    /// `numSlices` costs nothing and still returns every row once.
+    /// `range(0, 1, 1, 2^31 - 1)` walks two billion empty slices before its
+    /// row: a cancellation stops the walk.
     #[test]
-    fn range_clamps_slices_to_the_row_count() {
+    fn a_cancelled_query_stops_the_walk_over_empty_slices() {
+        let (_root, ctx) = ctx_with(ExecConfig::default());
+        let source = Range::new(0, 1, 1, Some(2_147_483_647));
+        let g = source
+            .global_state(&ctx)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let mut local = source
+            .local_state(&ctx, &g)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        ctx.query().cancel();
+        let err = source
+            .get_data(&mut local, &g)
+            .now_or_never()
+            .unwrap_or_else(|| unreachable!("range does not wait"))
+            .err()
+            .unwrap_or_else(|| unreachable!("a cancelled range ends with an error"));
+        assert_eq!(err.to_string(), ctx.query().cancellation().to_string());
+        assert_eq!(source.morsels_claimed(&local), 0);
+    }
+
+    /// Every requested slice is kept, the empty ones too (Spark's partition
+    /// numbering shows them), past any bound: the rows still come once.
+    #[test]
+    fn range_keeps_every_requested_slice() {
         let (_root, ctx) = ctx_with(ExecConfig {
             seed: Some(7),
             ..ExecConfig::default()
         });
-        let source = Range::new(0, 5, 1, Some(i32::MAX.cast_unsigned()));
+        for slices in [1_000_u32, 70_000] {
+            let source = Range::new(0, 5, 1, Some(slices));
+            let g = source
+                .global_state(&ctx)
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            assert_eq!(source.max_parallelism(&g), slices as usize);
+            let mut got = values(&drain(&source, &ctx));
+            got.sort_unstable();
+            assert_eq!(got, vec![0, 1, 2, 3, 4]);
+        }
+        // An empty range keeps its slices as well.
+        let source = Range::new(5, 5, 1, Some(100));
         let g = source
             .global_state(&ctx)
             .unwrap_or_else(|e| unreachable!("{e}"));
-        assert_eq!(source.max_parallelism(&g), 5);
-        let mut got = values(&drain(&source, &ctx));
-        got.sort_unstable();
-        assert_eq!(got, vec![0, 1, 2, 3, 4]);
-        // An empty range keeps one (empty) slice.
-        let source = Range::new(5, 5, 1, Some(1_000_000));
-        let g = source
-            .global_state(&ctx)
-            .unwrap_or_else(|e| unreachable!("{e}"));
-        assert_eq!(source.max_parallelism(&g), 1);
+        assert_eq!(source.max_parallelism(&g), 100);
         assert!(drain(&source, &ctx).is_empty());
     }
 

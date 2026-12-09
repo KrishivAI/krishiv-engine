@@ -16,6 +16,7 @@ use crate::{
 fn and_chain(leaf: Expr) -> Arc<Expr> {
     (0..30).fold(Arc::new(leaf), |e, _| {
         Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: Builtin::And.name().to_owned(),
             qualifier: Vec::new(),
@@ -233,28 +234,65 @@ fn debug_prints_shared_nodes_once() {
 
 /// Two lowerings of one recursive query differ only in the raw loop
 /// identifiers (a process-wide counter): the normalized hash must not.
+/// A loop `id` over `recursive`, anchored on one row.
+fn union_loop(id: u32, recursive: crate::LogicalPlan) -> crate::LogicalPlan {
+    use crate::{LogicalPlan, PlanNode};
+    LogicalPlan::new(PlanNode::UnionLoop {
+        id,
+        anchor: Arc::new(LogicalPlan::new(PlanNode::OneRowRelation)),
+        recursive: Arc::new(recursive),
+        max_level: None,
+        limit: None,
+        output: Vec::new(),
+    })
+}
+
+fn loop_ref(id: u32) -> crate::LogicalPlan {
+    crate::LogicalPlan::new(crate::PlanNode::UnionLoopRef {
+        id,
+        output: Vec::new(),
+    })
+}
+
 #[test]
 fn loop_identifiers_do_not_change_the_normalized_hash() {
-    use crate::{LogicalPlan, Plan, PlanNode, normalized_plan_hash};
+    use crate::{Plan, normalized_plan_hash};
 
-    fn looped(id: u32) -> Plan {
-        let one = || Arc::new(LogicalPlan::new(PlanNode::OneRowRelation));
-        let reference = Arc::new(LogicalPlan::new(PlanNode::UnionLoopRef {
-            id,
-            output: Vec::new(),
-        }));
-        let node = PlanNode::UnionLoop {
-            id,
-            anchor: one(),
-            recursive: reference,
-            max_level: None,
-            limit: None,
-            output: Vec::new(),
-        };
-        Plan::try_new(LogicalPlan::new(node)).unwrap()
-    }
+    let looped = |id: u32| Plan::try_new(union_loop(id, loop_ref(id))).unwrap();
     assert_eq!(
         normalized_plan_hash(&looped(3)),
         normalized_plan_hash(&looped(11))
+    );
+}
+
+/// Lowering takes loop ids from a process-wide counter, so the encoding numbers them by first appearance
+/// (#1193): two lowerings of one recursive query encode and hash the same.
+#[test]
+fn loop_identifiers_do_not_change_the_encoding() {
+    use crate::Plan;
+
+    let looped = |id: u32| Plan::try_new(union_loop(id, loop_ref(id))).unwrap();
+    let (a, b) = (looped(3), looped(11));
+    assert_eq!(a.canonical_encoding(), b.canonical_encoding());
+    assert_eq!(a.structural_hash(), b.structural_hash());
+    assert!(a.structurally_eq(&b));
+    let subtrees = |p: &Plan| {
+        p.subtree_hashes()
+            .into_iter()
+            .map(|(_, h)| h)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(subtrees(&a), subtrees(&b));
+
+    // Renumbering keeps loops apart: a reference to the outer loop is not one to the inner loop.
+    let nested = |outer: u32, inner: u32, target: u32| {
+        Plan::try_new(union_loop(outer, union_loop(inner, loop_ref(target)))).unwrap()
+    };
+    assert!(nested(5, 9, 9).structurally_eq(&nested(20, 7, 7)));
+    assert!(nested(5, 9, 5).structurally_eq(&nested(20, 7, 20)));
+    assert!(!nested(5, 9, 9).structurally_eq(&nested(5, 9, 5)));
+    assert_ne!(
+        nested(5, 9, 9).structural_hash(),
+        nested(5, 9, 5).structural_hash()
     );
 }

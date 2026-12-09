@@ -14,13 +14,17 @@ impl Resolver<'_> {
     /// aggregate does not compute yet, and grouping attributes it does not
     /// output, are added to it (and passed up through the projections of
     /// lateral aliases above it); the flag says whether its output grew.
+    /// `op` is `"Having"` for a SQL `HAVING` (Spark's `UnresolvedHaving`, which keeps a star) and `"Filter"` for
+    /// any other filter (a DataFrame `filter`, which expands stars as a `WHERE`, checked against Spark 4.2.0);
+    /// both are the operator `Filter` in errors.
     pub(in crate::analyzer) fn over_agg(
         &mut self,
         agg: &Rel,
         exprs: &[Arc<Expr>],
         env: &Arc<Env>,
-        op: &'static str,
+        clause: &'static str,
     ) -> Result<(Vec<Bound>, Rel, bool), AnalysisError> {
+        let op = if clause == "Having" { "Filter" } else { clause };
         let Some(info) = agg.agg.clone() else {
             return Err(unsupported("a plan shape", agg.plan.origin));
         };
@@ -30,7 +34,7 @@ impl Resolver<'_> {
         let mut pin = None;
         let exprs = match &info.metric {
             Some(m) if matches!(op, "Sort" | "Filter") && !info.has_windows() => {
-                deferred = self.deferred_measures(m, exprs, env, op)?;
+                deferred = self.deferred_measures(m, exprs, env, clause)?;
                 pin = m.pin.as_ref().map(|_| Arc::clone(m));
                 deferred.as_slice()
             }
@@ -47,6 +51,12 @@ impl Resolver<'_> {
         cx.lenient = true;
         cx.agg_scope = Some(&info.input.out);
         cx.grouping = info.analytics.is_some();
+        cx.stars = match clause {
+            "Filter" => super::super::exprs::StarUse::Expand,
+            "Having" => super::super::exprs::StarUse::Operator("UnresolvedHaving"),
+            "Qualify" => super::super::exprs::StarUse::Operator("UnresolvedQualify"),
+            other => super::super::exprs::StarUse::Operator(other),
+        };
         if op == "Filter" {
             cx.windows = WindowUse::Having;
         } else if op == "Qualify" {
@@ -526,11 +536,14 @@ impl Resolver<'_> {
             if slot.is_none() {
                 let mut cx = Self::cx(&c.out, &rels, env, "Aggregate");
                 cx.aliases = &aliases;
+                // Windows bind, so `check_grouping` refuses them in Spark's order.
+                cx.windows = WindowUse::GroupKey;
+                cx.stars = super::super::exprs::StarUse::Operator("Aggregate");
                 *slot = Some(self.bind(k, &cx)?);
             }
         }
         let group: Vec<Bound> = group.into_iter().flatten().collect();
-        self.check_grouping(&group, items)?;
+        self.check_grouping(&group, items, c)?;
         Ok(group)
     }
 
@@ -545,6 +558,7 @@ impl Resolver<'_> {
         &self,
         group: &[Bound],
         items: &[Bound],
+        c: &Rel,
     ) -> Result<(), AnalysisError> {
         let mut memo = HashMap::new();
         let mut lateral: Vec<u128> = Vec::new();
@@ -557,7 +571,11 @@ impl Resolver<'_> {
             if has_aggregate(&b.expr) {
                 return Err(AnalysisError::new(
                     GroupByAggregate {
-                        sql_expr: pretty(&b.expr, self.ctx.conf.session_zone),
+                        sql_expr: pretty_with(
+                            &qualified(&b.expr, &c.out),
+                            self.ctx.conf.session_zone,
+                            self.ctx.profile.name_rule(),
+                        ),
                     },
                     b.expr.origin,
                 ));
@@ -568,6 +586,25 @@ impl Resolver<'_> {
                     Origin::UNKNOWN,
                 ));
             }
+        }
+        // A window without an aggregate: Spark reports an ungrouped column
+        // of the select list before the window in the grouping.
+        if let Some(w) = group.iter().find(|b| has_window(&b.expr)) {
+            if let Some(name) = ungrouped_column(items, group) {
+                return Err(AnalysisError::new(
+                    MissingAggregation {
+                        expression: format!("\"{name}\""),
+                        expression_any_value: format!("\"any_value({name})\""),
+                    },
+                    Origin::UNKNOWN,
+                ));
+            }
+            return Err(super::super::windows::misplaced(
+                WindowUse::Other,
+                w,
+                "Aggregate",
+                w.expr.origin,
+            ));
         }
         Ok(())
     }
@@ -593,22 +630,15 @@ impl Resolver<'_> {
             ));
         };
         let item = &items[i - 1];
-        if item.win.is_some() {
-            return Err(super::super::windows::misplaced(
-                WindowUse::Other,
-                item,
-                origin,
-            ));
-        }
         if !item.lateral.is_empty() {
             return Err(AnalysisError::new(
                 UnsupportedFeatureLateralColumnAliasInGroupBy {},
                 Origin::UNKNOWN,
             ));
         }
-        // `named` aliases every item with an aggregate.
-        if let (Some(_), ExprNode::Resolved(ResolvedExpr::Alias { expr, output })) =
-            (item.agg, &item.expr.node)
+        // `named` aliases every item with an aggregate, a window's included.
+        if has_aggregate(&item.expr)
+            && let ExprNode::Resolved(ResolvedExpr::Alias { expr, output }) = &item.expr.node
         {
             let rule = self.ctx.profile.name_rule();
             let text = pretty_with(&qualified(expr, &c.out), self.ctx.conf.session_zone, rule);
@@ -754,4 +784,65 @@ impl Resolver<'_> {
         info.top = Some(top.into());
         self.aggregate_rel(origin, info, &[])
     }
+}
+
+/// The first column the select list reads outside an aggregate call and
+/// outside every subexpression that is a grouping key (semantically equal, so
+/// `a + 1` under `GROUP BY a + 1` reads no ungrouped column). A window's
+/// function is not an aggregate call here: its arguments are read per row.
+/// A key holding a window covers nothing: Spark takes windows out of the
+/// select list before this check.
+fn ungrouped_column(items: &[Bound], group: &[Bound]) -> Option<String> {
+    let mut memo = HashMap::new();
+    let grouped: HashSet<u128> = group
+        .iter()
+        .filter(|b| !has_window(&b.expr))
+        .map(|b| semantic_key(&b.expr, &mut memo))
+        .collect();
+    let mut stack: Vec<(Arc<Expr>, bool)> = items
+        .iter()
+        .rev()
+        .map(|b| (Arc::clone(&b.expr), false))
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some((e, window_function)) = stack.pop() {
+        if !seen.insert((super::super::bind::addr(&*e), window_function)) {
+            continue;
+        }
+        if grouped.contains(&semantic_key(&e, &mut memo)) {
+            continue;
+        }
+        match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Column(c)) => {
+                return Some(c.name.clone());
+            }
+            ExprNode::Resolved(ResolvedExpr::Function(f))
+                if f.kind == FunctionKind::Aggregate && !window_function => {}
+            node => {
+                let function = match node {
+                    ExprNode::Window(w) => Some(super::super::bind::addr(&*w.function)),
+                    _ => None,
+                };
+                let mut kids = Vec::new();
+                e.for_each_child(&mut |k| {
+                    let own = function == Some(super::super::bind::addr(&**k));
+                    kids.push((Arc::clone(k), own));
+                });
+                stack.extend(kids.into_iter().rev());
+            }
+        }
+    }
+    None
+}
+
+/// Whether `e` holds a window expression. Expressions are DAGs, so a shared
+/// one is visited once.
+fn has_window(e: &Arc<Expr>) -> bool {
+    crate::walk::visit_distinct(crate::walk::Node::Expr(e), |n| match n {
+        crate::walk::Node::Expr(x) if matches!(x.node, ExprNode::Window(_)) => {
+            std::ops::ControlFlow::Break(())
+        }
+        _ => std::ops::ControlFlow::Continue(()),
+    })
+    .is_break()
 }

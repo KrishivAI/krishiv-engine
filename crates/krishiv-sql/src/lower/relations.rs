@@ -110,6 +110,7 @@ impl Lowerer {
             let inner = arc(self.expr(q)?);
             let predicate = arc(self.ex(
                 ExprNode::Function(FunctionCall {
+                    sql_operator: None,
                     qualifier: Vec::new(),
                     name: "qualify".to_owned(),
                     args: vec![inner],

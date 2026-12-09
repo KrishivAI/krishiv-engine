@@ -325,7 +325,8 @@ impl Session {
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a column type Spark has no equivalent of;
-    /// `KRISHIV_RESERVED_TEMP_VIEW_NAME` for a reserved name.
+    /// `KRISHIV_RESERVED_TEMP_VIEW_NAME` for a reserved name; `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a
+    /// read-only session (ON-E1), as a temporary view is refused there.
     pub fn register_batch_source(
         &self,
         name: &str,
@@ -350,6 +351,9 @@ impl Session {
         source: BatchSource,
         planner: Option<Arc<dyn SourcePlanner>>,
     ) -> Result<(), KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         if crate::catalog::is_reserved_view_name(name) {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }

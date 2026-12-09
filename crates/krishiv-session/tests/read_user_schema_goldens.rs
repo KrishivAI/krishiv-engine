@@ -8,7 +8,7 @@
 //! decided to differ on; they must still differ too.
 #![expect(clippy::unwrap_used, reason = "test code")]
 
-mod file_url;
+use crate::file_url;
 use file_url::file_url;
 use std::collections::BTreeMap;
 use std::path::Path;

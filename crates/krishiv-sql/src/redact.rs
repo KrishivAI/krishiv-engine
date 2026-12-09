@@ -52,6 +52,8 @@ enum State {
         start: Option<usize>,
         end: usize,
         reference: bool,
+        /// Parentheses open inside a reference, and whether its call closed.
+        calls: (usize, bool),
     },
 }
 
@@ -84,6 +86,7 @@ fn marks(sql: &str) -> Vec<Mark> {
             start: Some(start),
             end,
             reference: false,
+            ..
         } = *state
         {
             marks.push(Mark::Secret(start..end));
@@ -136,6 +139,7 @@ fn marks(sql: &str) -> Vec<Mark> {
                     start: None,
                     end: 0,
                     reference: false,
+                    calls: (0, false),
                 };
             }
             State::Key(key) if at_list && key_part && !value_starts(&code, i, &key[0]) => {
@@ -150,17 +154,30 @@ fn marks(sql: &str) -> Vec<Mark> {
                     start: Some(t.span.start),
                     end: t.span.end,
                     reference: is_reference(sql, &code, i),
+                    calls: (0, false),
                 };
             }
             State::Value {
                 start,
                 end,
                 reference,
+                calls,
                 ..
             } => {
                 if start.is_none() {
                     *start = Some(t.span.start);
                     *reference = at_list && is_reference(sql, &code, i);
+                } else if *reference {
+                    // Only the bare call is a reference: text after its
+                    // closing parenthesis (`secret(..) || 'x'`) is a value.
+                    if calls.1 {
+                        *reference = false;
+                    } else if t.kind == TokenKind::Sym(Sym::LParen) {
+                        calls.0 += 1;
+                    } else if t.kind == TokenKind::Sym(Sym::RParen) {
+                        calls.0 = calls.0.saturating_sub(1);
+                        calls.1 = calls.0 == 0;
+                    }
                 }
                 *end = t.span.end;
             }

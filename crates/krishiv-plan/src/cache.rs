@@ -406,6 +406,10 @@ impl Encoder {
                         self.text(name);
                     }
                 }
+                self.flag(f.sql_operator.is_some());
+                if let Some(pretty) = &f.sql_operator {
+                    self.text(pretty);
+                }
                 self.flag(f.distinct);
                 self.flag(f.filter.is_some());
                 if let Some(filter) = &f.filter {
@@ -919,7 +923,12 @@ impl Encoder {
                 columns,
             } => {
                 self.tag("SubqueryAlias");
-                self.text(alias);
+                // A relation cache finds a view in any letter case of its name, as Spark does.
+                if self.unversioned {
+                    self.text(&alias.to_lowercase());
+                } else {
+                    self.text(alias);
+                }
                 self.num(columns.len() as u64);
                 for c in columns {
                     self.text(c);

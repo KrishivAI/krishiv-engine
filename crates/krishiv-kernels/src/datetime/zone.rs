@@ -30,6 +30,13 @@ use krishiv_common::error::{InvalidTimezone, KrishivError};
 
 use crate::cast::{FixedOffset, TimeZoneRules};
 
+/// Microseconds in a second.
+const MICROS: i128 = 1_000_000;
+
+/// The most two UTC offsets can differ by: `jiff` offsets lie within ±25:59:59, so an instant
+/// reads a local date-time at most this far from another's across any transitions.
+const MAX_OFFSET_SPAN_SECONDS: i64 = 2 * 26 * 3600;
+
 /// The id `java.time.ZoneId.of` gives a `spark.sql.session.timeZone` value,
 /// which `VV` and `z` patterns print: an offset in full (`+05` is `+05:00`,
 /// `GMT+5` is `GMT+05:00`), a zero offset as its prefix or `Z`. Anything
@@ -184,6 +191,62 @@ impl ZoneRef {
             offset = transition.offset();
         }
         true
+    }
+
+    /// Whether another instant on one side of `utc_micros` reads a local
+    /// date-time in this zone at least as near: with `later`, an instant
+    /// after it whose local date-time is not after its own; without, an
+    /// instant before it whose local date-time is not before its own. Only a
+    /// transition that lowers the offset makes one (a DST fallback repeats
+    /// local times), and only within the offset's drop of it, so the
+    /// transitions within 52 hours of it are read. An as-of join
+    /// whose distance subtracts local date-times (Spark's
+    /// `subtractTimestamps`) can pick another row than the nearest instant
+    /// only where this holds for the instant matched. A fixed offset never
+    /// does; an instant outside the zone database's range always does (no
+    /// claim is made there).
+    #[must_use]
+    pub fn local_time_turns_back_near(&self, utc_micros: i64, later: bool) -> bool {
+        let Self::Named(zone) = self else {
+            return false;
+        };
+        let Ok(at) = Timestamp::from_microsecond(utc_micros) else {
+            return true;
+        };
+        let x = i128::from(utc_micros);
+        let local_x = x + i128::from(zone.to_offset(at).seconds()) * MICROS;
+        let span = i128::from(MAX_OFFSET_SPAN_SECONDS) * MICROS;
+        if later {
+            // A transition at `t` to offset `o`: its earliest instant reads `t + o`.
+            for transition in zone.following(at) {
+                let t = i128::from(transition.timestamp().as_second()) * MICROS;
+                if t - x > span {
+                    return false;
+                }
+                if t + i128::from(transition.offset().seconds()) * MICROS <= local_x {
+                    return true;
+                }
+            }
+            false
+        } else {
+            // A transition at `t <= x` from offset `o`: the instant just before it,
+            // `t - 1µs`, reads the latest local date-time of the period it ends.
+            let after = Timestamp::from_microsecond(utc_micros.saturating_add(1)).unwrap_or(at);
+            for transition in zone.preceding(after) {
+                let t = i128::from(transition.timestamp().as_second()) * MICROS;
+                if x - t > span {
+                    return false;
+                }
+                let before = transition
+                    .timestamp()
+                    .checked_sub(jiff::SignedDuration::from_secs(1))
+                    .map_or(transition.offset(), |b| zone.to_offset(b));
+                if t - 1 + i128::from(before.seconds()) * MICROS >= local_x {
+                    return true;
+                }
+            }
+            false
+        }
     }
 
     /// `java.util.TimeZone`'s raw (standard) offset at `utc_seconds`, which
@@ -511,6 +574,40 @@ const SHORT_IDS: [(&str, &str); 28] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `America/Los_Angeles` falls back at 2024-11-03 09:00 UTC (01:59:59 PDT, then 01:00 PST).
+    #[test]
+    fn local_time_turns_back_only_within_a_fallbacks_reach() {
+        let la = resolve_zone("America/Los_Angeles").expect("zone");
+        let micros = |s: &str| s.parse::<Timestamp>().expect("instant").as_microsecond();
+        // 01:55 PDT: 01:10 PST, later, reads earlier.
+        assert!(la.local_time_turns_back_near(micros("2024-11-03T08:55:00Z"), true));
+        // 00:59:59.999999 PDT: the earliest PST instant reads 01:00, after it.
+        assert!(!la.local_time_turns_back_near(micros("2024-11-03T07:59:59.999999Z"), true));
+        // 01:00 PDT: exactly the first PST instant's local date-time.
+        assert!(la.local_time_turns_back_near(micros("2024-11-03T08:00:00Z"), true));
+        // Backward: 01:10 PST has 01:55 PDT before it reading later.
+        assert!(la.local_time_turns_back_near(micros("2024-11-03T09:10:00Z"), false));
+        // 02:00 PST: the last PDT instant reads 01:59:59.999999, before it.
+        assert!(!la.local_time_turns_back_near(micros("2024-11-03T10:00:00Z"), false));
+        // 01:59:59.999999 PST: the last PDT instant reads the same.
+        assert!(la.local_time_turns_back_near(micros("2024-11-03T09:59:59.999999Z"), false));
+        // Away from any fallback, and across the spring gap, either way.
+        for at in [
+            "2024-07-01T17:00:00Z",
+            "2024-12-01T18:00:00Z",
+            "2024-03-10T10:30:00Z",
+        ] {
+            assert!(!la.local_time_turns_back_near(micros(at), true), "{at}");
+            assert!(!la.local_time_turns_back_near(micros(at), false), "{at}");
+        }
+        // The PST hour itself, forward: no later instant reads earlier.
+        assert!(!la.local_time_turns_back_near(micros("2024-11-03T09:10:00Z"), true));
+        let utc = resolve_zone("UTC").expect("zone");
+        assert!(!utc.local_time_turns_back_near(micros("2024-11-03T08:55:00Z"), true));
+        // Past the database's range no claim is made.
+        assert!(la.local_time_turns_back_near(i64::MAX, true));
+    }
 
     /// `resolve_zone` and [`TimeZoneRules`] agree with Spark's documented
     /// DST behavior; results are asserted, unverified against a Spark run

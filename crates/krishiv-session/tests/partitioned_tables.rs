@@ -5,8 +5,8 @@
 //! `describe`, `describe-part-after-analyze`, `change-column`, `explain`, `identifier-clause` and
 //! `show-create-table` (rows as `SQLQueryTestSuite` prints them, cells joined by a tab and trimmed).
 #![cfg(test)]
-mod file_url;
-mod literal_path;
+use crate::file_url;
+use crate::literal_path;
 use file_url::file_url;
 use literal_path::sql_path;
 

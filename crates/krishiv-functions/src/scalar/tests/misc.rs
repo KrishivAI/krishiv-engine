@@ -4,13 +4,13 @@
 
 use std::sync::Arc;
 
-use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
+use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
 use krishiv_common::error::ErrorClass;
 
-use super::{BindOptions, bind, bind_scalar, class, strs};
+use super::{BindOptions, bind, bind_scalar, bind_with, class, col, strs};
 
 fn strings(f: &Arc<dyn super::ScalarFunction>, rows: usize, partition: u32) -> Vec<String> {
     let out = f.invoke_in(&[], rows, partition).unwrap();
@@ -144,4 +144,24 @@ fn a_full_match_regex_keeps_its_anchors_outside_the_pattern_text() {
             .is_match("foo")
             .unwrap()
     );
+}
+
+/// `hash` and `xxhash64` of a calendar interval, against Spark runs over a
+/// table: 4.0 to 4.2.1 skip the days, 4.3.0 hashes them.
+#[test]
+fn calendar_interval_hash_follows_the_spark_version() {
+    use krishiv_kernels::{KernelCtx, SparkVersion};
+    use krishiv_types::calendar::{CalendarValue, calendar_array};
+
+    let a: ArrayRef = calendar_array([Some(CalendarValue::new(1, 2, 3_000_000))]);
+    for (version, murmur, xx) in [
+        (SparkVersion::V4_0, 1_663_026_100, 611_644_546_468_299_894),
+        (SparkVersion::V4_2, 1_663_026_100, 611_644_546_468_299_894),
+        (SparkVersion::V4_3, 432_748_207, 6_591_761_114_503_791_841),
+    ] {
+        let opts = BindOptions::new().with_kernel(KernelCtx::new().with_spark_version(version));
+        let hashed = |name| bind_with(name, &[&a], &opts).invoke(&[col(&a)], 1).unwrap();
+        assert_eq!(hashed("hash").as_primitive::<Int32Type>().value(0), murmur);
+        assert_eq!(hashed("xxhash64").as_primitive::<Int64Type>().value(0), xx);
+    }
 }

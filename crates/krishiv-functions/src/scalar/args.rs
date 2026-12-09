@@ -232,6 +232,8 @@ impl<'a> Inputs<'a> {
 
     /// Argument `i` as a string column of `rows` values.
     pub(super) fn strings(&self, i: usize) -> Result<StringArray, KrishivError> {
+        #[cfg(test)]
+        STRINGS_CALLS.with(|c| c.set(c.get() + 1));
         to_utf8(self.column(i)?.as_ref())
     }
 
@@ -316,4 +318,10 @@ impl<'a> Inputs<'a> {
             .cloned()
             .ok_or_else(|| internal(format!("a timestamp argument of type {}", a.data_type())))
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Calls to `Inputs::strings` on this thread: a test counts them to show a kernel converts a column once.
+    pub(super) static STRINGS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

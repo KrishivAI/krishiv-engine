@@ -86,6 +86,14 @@ fn query_text_never_holds_the_canary() {
     // Only secrets are replaced; references and other options stay.
     let reference = "SELECT a FROM t WITH ('password' = secret('scope', 'Canary-ref'), 'x' = 'y')";
     assert_eq!(redact_sql(reference).as_str(), reference);
+    // Text after the reference's call is a value, not the reference.
+    let appended =
+        "SELECT a FROM t WITH ('password' = secret('s', 'k') || 'Canary7f3a9c', 'x' = 'y')";
+    let r = redact_sql(appended);
+    assert_eq!(
+        r.as_str(),
+        "SELECT a FROM t WITH ('password' = *********(redacted), 'x' = 'y')"
+    );
     let plain = "SELECT 'Canary7f3a9c' AS s FROM t WITH ('path' = 's3a://b/k', n = -1)";
     assert_eq!(redact_sql(plain).as_str(), plain);
     let reset = "RESET spark.hadoop.fs.s3a.secret.key";

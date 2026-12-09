@@ -347,6 +347,19 @@ impl SessionCatalog {
         Self::holds(&tables, name, case_sensitive)
     }
 
+    /// The name `name` was registered under, when an entry it names [`exists`](Self::exists).
+    pub(crate) fn registered_name(&self, name: &str, case_sensitive: bool) -> Option<String> {
+        let tables = self
+            .map_of(name)
+            .0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !Self::holds(&tables, name, case_sensitive) {
+            return None;
+        }
+        tables.get(&name.to_lowercase()).map(|(n, _)| n.clone())
+    }
+
     /// The number of catalog entries, snapshot pins included: tests only.
     /// [`names`](Self::names) stays the user-visible count.
     #[cfg(test)]
