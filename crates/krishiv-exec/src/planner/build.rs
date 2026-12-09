@@ -952,7 +952,7 @@ impl<'a> Planner<'a> {
             .resolved_output()
             .ok_or_else(|| internal("a union without output"))?;
         let layout: Vec<AttrId> = out.iter().map(|c| c.id).collect();
-        let nullable: Vec<bool> = out.iter().map(|c| c.nullable).collect();
+        let mut nullable: Vec<bool> = out.iter().map(|c| c.nullable).collect();
         let mut branches = Vec::with_capacity(inputs.len());
         for input in inputs {
             let cols = input
@@ -964,6 +964,18 @@ impl<'a> Planner<'a> {
             branches.push((cols, self.plan(input)?));
         }
         let carriers = union_carriers(&out, &branches)?;
+        // A branch's expression can be nullable where the union's column is not (an array holding a NULL
+        // element, with ANSI off): every branch takes the nullability of the most nullable one.
+        for (cols, planned) in &branches {
+            for (n, c) in nullable.iter_mut().zip(cols) {
+                let index = planned.column(c.id)?;
+                *n |= planned
+                    .schema
+                    .fields()
+                    .get(index)
+                    .is_some_and(|f| f.is_nullable());
+            }
+        }
         let mut schema: Option<SchemaRef> = None;
         let mut nodes = Vec::with_capacity(inputs.len());
         let mut explain = Vec::with_capacity(inputs.len());
@@ -1675,6 +1687,8 @@ impl<'a> Planner<'a> {
         order: &[SortOrder],
     ) -> Result<(Planned, Vec<SortKey>)> {
         let exprs: Vec<Arc<Expr>> = order.iter().map(|o| Arc::clone(&o.expr)).collect();
+        // Keys calling Python UDFs read the calls' columns of a `PythonEval` below (R1-E-6).
+        let (input, exprs) = self.extract_python(input, &exprs)?;
         let input = self.with_columns(input, &exprs)?;
         let keys = order
             .iter()

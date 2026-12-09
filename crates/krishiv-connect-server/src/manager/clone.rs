@@ -18,8 +18,9 @@
 //!
 //! **The copy.** The engine's `Session::clone_session` is not atomic
 //! against statements running on the source, so the source's statement gate
-//! is held exclusively while the session is copied and its artifacts are
-//! listed (both synchronous, no `await` under the guard). The artifacts
+//! is held exclusively while the session is copied, its Python UDF state
+//! copied and its artifacts listed (all synchronous, no `await` under the
+//! guard). The artifacts
 //! listed are then copied without the gate, on the blocking pool, charged to
 //! the clone's quota and to the server-wide `maxTotalBytes`; a copy that does
 //! not fit fails, and the clone, never published, is closed (its directory
@@ -94,19 +95,29 @@ impl SessionManager {
             }
             .into()
         };
-        let (session, snapshot) = {
+        let (session, snapshot, python) = {
             let _gate = source.exclusive().await;
             let session = source.session().clone_session()?;
+            // ON-E1, fail closed as on create: a read-only caller's clone only reads, even if a
+            // future key change let it reach a writable source.
+            let session = if caller.read_only && !session.is_read_only() {
+                session.new_read_only_session_with_profile(session.spark_profile())
+            } else {
+                session
+            };
             let snapshot = source.artifacts().snapshot();
-            (session, snapshot)
+            // The clone's own Python UDF runtime, never the source's (its workers serve one
+            // owner), taken under the same gate as the registry: a `DROP FUNCTION` or a new
+            // registration on the source between the two would leave the clone's registry naming
+            // a payload it never got.
+            let python = source.python().copy_for(
+                &super::principal_id(caller),
+                caller.principal.tenant.as_deref(),
+                caller.method != Method::None,
+                &session,
+            );
+            (session, snapshot, python)
         };
-        // The clone's own Python UDF runtime, never the source's (its workers serve one owner).
-        let python = source.python().copy_for(
-            &super::principal_id(caller),
-            caller.principal.tenant.as_deref(),
-            caller.method != Method::None,
-            &session,
-        );
         let entry = self.new_entry(
             caller,
             session,

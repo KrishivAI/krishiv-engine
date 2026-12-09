@@ -181,6 +181,9 @@ fn format_number() -> Binding {
         let rows = x.rows();
         let at = |len: usize, i: usize| if len == 1 { 0 } else { i };
         let mut out = Vec::with_capacity(rows);
+        // The pattern column is converted once, on the first row that needs it (an all-null
+        // numeric batch never converts it).
+        let mut patterns = None;
         for i in 0..rows {
             if values.is_null(i) {
                 out.push(None);
@@ -197,7 +200,12 @@ fn format_number() -> Binding {
                     default_pattern(v)
                 }
                 t if is_string(t) => {
-                    let a = x.strings(1)?;
+                    if patterns.is_none() {
+                        patterns = Some(x.strings(1)?);
+                    }
+                    let a = patterns
+                        .as_ref()
+                        .ok_or_else(|| internal("format_number: no pattern column".to_owned()))?;
                     let v = a.value(at(a.len(), i));
                     if a.is_null(at(a.len(), i)) {
                         out.push(None);

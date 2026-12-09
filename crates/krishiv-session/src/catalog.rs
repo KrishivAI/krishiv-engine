@@ -57,6 +57,12 @@ mod ndv_sampling;
 mod scans;
 mod script_results;
 mod session_catalog;
+mod temp_binding;
+pub(crate) use temp_binding::ViewBinding;
+mod temp_reads;
+pub(crate) use temp_reads::{TempRead, reads_temporary};
+mod view_checks;
+pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 
 use self::file_tables::{FileScanOf, reference_key};
 pub(crate) use self::scans::reads_source;
@@ -152,15 +158,23 @@ pub(crate) enum TempTable {
         /// inlines this entry runs its observed nodes, so it completes them. Part of the entry, so a
         /// query reads the handles of the definition it expanded, and they are published with it.
         keeps: ViewKeeps,
+        /// What a SQL view bound when it was created; `None` for a DataFrame view, whose analyzed
+        /// plan already holds its reads.
+        binding: Option<Arc<ViewBinding>>,
+        /// The view's `DEFAULT COLLATION` (`UTF8_BINARY` when it has none): the literals of its
+        /// text take it, as for a permanent view ([`crate::store::ViewDef::collation`]).
+        collation: krishiv_types::Collation,
     },
 }
 
 impl TempTable {
     /// A view `CREATE TEMPORARY VIEW` made over `plan`, with its query `text`: no pins, no keeps.
+    /// The command adds its [`ViewBinding`] with [`Self::bound`].
     pub(crate) fn sql_view(
         plan: Arc<LogicalPlan>,
         columns: Vec<TableColumn>,
         text: Option<String>,
+        collation: krishiv_types::Collation,
     ) -> Self {
         Self::View {
             plan,
@@ -168,7 +182,17 @@ impl TempTable {
             pins: Vec::new(),
             text,
             keeps: ViewKeeps::default(),
+            binding: None,
+            collation,
         }
+    }
+
+    /// This view with the `binding` of its creation.
+    pub(crate) fn bound(mut self, binding: Arc<ViewBinding>) -> Self {
+        if let Self::View { binding: slot, .. } = &mut self {
+            *slot = Some(binding);
+        }
+        self
     }
 }
 
@@ -1372,6 +1396,10 @@ pub(crate) fn expand_temp_views(
 /// What expanding a permanent view needs: its SQL is parsed again with the session's parser options.
 pub(crate) struct StoredViews<'a> {
     pub(crate) parser: krishiv_sql::ParserOptions,
+    /// Whether `session.v` and `system.session.v` in the query's own text, or in a temporary
+    /// function's body, name the temporary view `v` (Spark 4.2 on). Never inside a stored view's
+    /// text or a stored function's body, which must not read the reader's temporary views.
+    pub(crate) session_qualifier: bool,
     pub(crate) next_source: &'a dyn Fn() -> krishiv_plan::SourceId,
     /// The current namespace as the query snapshot saw it: bare names resolve here, whatever `USE` does later.
     pub(crate) namespace: String,
@@ -1505,210 +1533,9 @@ pub(crate) struct Expansion {
     pub(crate) reached: Vec<ReachedView>,
     /// The inlined query of each temporary view read (`AnalysisContext::temp_view_texts`).
     pub(crate) temp_texts: Vec<Arc<LogicalPlan>>,
-}
-
-/// Whether creating the temporary view `name` over `plan` would close a
-/// recursive reference: `plan` reads `name` itself, or a view that reads
-/// it transitively. Spark reports that when the view is created, as
-/// `RECURSIVE_VIEW`; the read-time guard in [`expand_temp_views`] stays
-/// for anything analysis meets another way.
-///
-/// A read of `name` counts only when the view exists (an `OR REPLACE`
-/// whose query sees the old definition): a fresh view over its own name
-/// resolves nowhere, and analysis reports it as missing.
-///
-/// # Errors
-/// `RECURSIVE_VIEW` naming the view and the cycle.
-pub(crate) fn check_view_cycle(
-    catalog: &SessionCatalog,
-    name: &str,
-    plan: &Arc<LogicalPlan>,
-    case_sensitive: bool,
-) -> Result<(), KrishivError> {
-    Checker {
-        catalog,
-        case_sensitive,
-        target: name,
-        stack: vec![name.to_owned()],
-        scope: Vec::new(),
-    }
-    .check(plan)
-}
-
-/// The first temporary view or table that `plan` reads by its bare name (outside `WITH` definitions that shadow it),
-/// for the check that a permanent view reads none (Spark's `INVALID_TEMP_OBJ_REFERENCE`).
-pub(crate) fn reads_temporary(
-    catalog: &SessionCatalog,
-    plan: &Arc<LogicalPlan>,
-    case_sensitive: bool,
-) -> Option<String> {
-    fn go(
-        catalog: &SessionCatalog,
-        plan: &Arc<LogicalPlan>,
-        cs: bool,
-        scope: &mut Vec<String>,
-    ) -> Option<String> {
-        if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
-            && let [bare] = name.as_slice()
-            && !scope.iter().any(|c| same_name(c, bare, cs))
-        {
-            return catalog.exists(bare, cs).then(|| bare.clone());
-        }
-        if let PlanNode::Read(ReadSource::Table { name, .. }) = &plan.node
-            && let [namespace, view] = name.as_slice()
-            && namespace.eq_ignore_ascii_case(GLOBAL_NAMESPACE)
-        {
-            return catalog
-                .exists(&global_key(view), cs)
-                .then(|| format!("{GLOBAL_NAMESPACE}`.`{view}"));
-        }
-        if let PlanNode::WithCte { input, ctes } = &plan.node {
-            let outer = scope.len();
-            for cte in ctes.iter() {
-                if let Some(found) = go(catalog, &cte.plan, cs, scope) {
-                    return Some(found);
-                }
-                scope.push(cte.name.clone());
-            }
-            let found = go(catalog, input, cs, scope);
-            scope.truncate(outer);
-            return found;
-        }
-        let mut children = Vec::new();
-        plan.for_each_child(&mut |child| children.push(Arc::clone(child)));
-        if let Some(found) = children.iter().find_map(|c| go(catalog, c, cs, scope)) {
-            return Some(found);
-        }
-        let mut exprs = Vec::new();
-        plan.for_each_expr(&mut |expr| exprs.push(Arc::clone(expr)));
-        exprs.iter().find_map(|e| in_expr(catalog, e, cs, scope))
-    }
-    fn in_expr(
-        catalog: &SessionCatalog,
-        expr: &Arc<Expr>,
-        cs: bool,
-        scope: &mut Vec<String>,
-    ) -> Option<String> {
-        let mut children = Vec::new();
-        expr.for_each_child(&mut |child| children.push(Arc::clone(child)));
-        if let Some(found) = children.iter().find_map(|c| in_expr(catalog, c, cs, scope)) {
-            return Some(found);
-        }
-        if let ExprNode::Subquery { plan, .. } = &expr.node {
-            return go(catalog, plan, cs, scope);
-        }
-        None
-    }
-    go(catalog, plan, case_sensitive, &mut Vec::new())
-}
-
-/// [`check_view_cycle`]: the views on the current expansion path from the
-/// new view down (by name as read), and the `WITH` definitions in scope.
-struct Checker<'a> {
-    catalog: &'a SessionCatalog,
-    case_sensitive: bool,
-    target: &'a str,
-    stack: Vec<String>,
-    scope: Vec<String>,
-}
-
-impl Checker<'_> {
-    fn check(&mut self, plan: &Arc<LogicalPlan>) -> Result<(), KrishivError> {
-        if let PlanNode::Read(ReadSource::Table { name, options }) = &plan.node
-            && options.is_empty()
-            && let Some(view) = match name.as_slice() {
-                [view]
-                    if !self
-                        .scope
-                        .iter()
-                        .any(|c| same_name(c, view, self.case_sensitive)) =>
-                {
-                    Some(view.clone())
-                }
-                [namespace, view] if namespace.eq_ignore_ascii_case(GLOBAL_NAMESPACE) => {
-                    Some(global_key(view))
-                }
-                _ => None,
-            }
-        {
-            if same_name(&view, self.target, self.case_sensitive) {
-                if self.catalog.get(self.target, self.case_sensitive).is_some() {
-                    return Err(recursive_view(self.target, &self.stack));
-                }
-            } else if let Some(entry) = self.catalog.get(&view, self.case_sensitive)
-                && let TempTable::View {
-                    plan: definition, ..
-                } = &*entry
-            {
-                let key = view.to_lowercase();
-                if self.stack.iter().any(|v| v.to_lowercase() == key) {
-                    return Err(recursive_view(self.target, &self.stack));
-                }
-                self.stack.push(view);
-                // A view's definitions are its own: outer `WITH` names do
-                // not reach into it.
-                let outer = std::mem::take(&mut self.scope);
-                let found = self.check(definition);
-                self.scope = outer;
-                self.stack.pop();
-                found?;
-            }
-            return Ok(());
-        }
-        if let PlanNode::WithCte { input, ctes } = &plan.node {
-            let outer = self.scope.len();
-            for cte in ctes.iter() {
-                self.check(&cte.plan)?;
-                self.scope.push(cte.name.clone());
-            }
-            self.check(input)?;
-            self.scope.truncate(outer);
-            return Ok(());
-        }
-        let mut children = Vec::new();
-        plan.for_each_child(&mut |child| children.push(Arc::clone(child)));
-        for child in &children {
-            self.check(child)?;
-        }
-        let mut exprs = Vec::new();
-        plan.for_each_expr(&mut |expr| exprs.push(Arc::clone(expr)));
-        for expr in &exprs {
-            self.check_expr(expr)?;
-        }
-        Ok(())
-    }
-
-    /// `expr` with the views read by the subquery plans inside it checked.
-    fn check_expr(&mut self, expr: &Arc<Expr>) -> Result<(), KrishivError> {
-        let mut children = Vec::new();
-        expr.for_each_child(&mut |child| children.push(Arc::clone(child)));
-        for child in &children {
-            self.check_expr(child)?;
-        }
-        if let ExprNode::Subquery { plan, .. } = &expr.node {
-            self.check(plan)?;
-        }
-        Ok(())
-    }
-}
-
-/// A view's catalog key as Spark names it in errors (`` `global_temp`.`v` `` for a global view).
-fn shown_view(key: &str) -> String {
-    match key.strip_prefix(GLOBAL_PREFIX) {
-        Some(view) => format!("{}.{}", quote(GLOBAL_NAMESPACE), quote(view)),
-        None => quote(key),
-    }
-}
-
-/// `RECURSIVE_VIEW` for a cycle through `stack` back to `target`.
-fn recursive_view(target: &str, stack: &[String]) -> KrishivError {
-    let mut path: Vec<String> = stack.iter().map(|v| shown_view(v)).collect();
-    path.push(shown_view(target));
-    RecursiveView {
-        view_ident: shown_view(target),
-        new_path: path.join(" -> "),
-    }
-    .into()
+    /// The inlined query of each temporary view read that has a default collation of its own,
+    /// with it (beside the stored views', [`crate::view_schema::StoredRead::collation`]).
+    pub(crate) temp_collations: Vec<(krishiv_types::Collation, Arc<LogicalPlan>)>,
 }
 
 /// The pinned plan, the hidden names it reads (the new view owns them,

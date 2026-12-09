@@ -12,6 +12,7 @@ use super::lexer::{TokenKind, tokenize, unescape_string};
 use super::*;
 
 mod asof;
+mod bare_alias;
 mod commands;
 mod function;
 mod golden_syntax;
@@ -20,6 +21,7 @@ mod metric_view;
 mod probe;
 mod sample;
 mod tail;
+mod work;
 
 /// The tree of `sql`, without Spark's post-parse checks (tree shapes).
 fn ok(sql: &str) -> ast::Query {

@@ -110,7 +110,8 @@ fn set_srid(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
 
 pub(super) fn specs() -> Vec<Spec> {
     let wkb = |with_srid: bool| {
-        let mut v = vec![InputType::Strict(DataType::Binary)];
+        // A string is cast to its bytes (Spark 4.3.0 run); other types are refused.
+        let mut v = vec![InputType::Exact(DataType::Binary)];
         if with_srid {
             v.push(InputType::Exact(DataType::Integer));
         }

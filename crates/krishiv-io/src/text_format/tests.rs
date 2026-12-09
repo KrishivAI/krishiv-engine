@@ -527,3 +527,29 @@ fn rows_of_splits(batches: &[RecordBatch]) -> Vec<(i64, Option<String>)> {
     }
     rows
 }
+
+/// An encoded surrogate (`ED A0 80`) is one U+FFFD, as Java's decoder makes
+/// it from Spark's bytes, by line and whole (Spark 4.2.0).
+#[test]
+fn an_encoded_surrogate_is_one_replacement_character() {
+    let bytes = b"a\xed\xa0\x80b\n\"q\xed\xa0\x80\"\n";
+    let req = ScanRequest::all(value_schema());
+    let lines = read(bytes, &options(&serde_json::json!({})), &req).expect("read");
+    assert_eq!(
+        rows_of(&lines),
+        [
+            Some("a\u{fffd}b".to_owned()),
+            Some("\"q\u{fffd}\"".to_owned())
+        ]
+    );
+    let whole = read(
+        bytes,
+        &options(&serde_json::json!({"wholetext": "true"})),
+        &req,
+    )
+    .expect("read");
+    assert_eq!(
+        rows_of(&whole),
+        [Some("a\u{fffd}b\n\"q\u{fffd}\"\n".to_owned())]
+    );
+}

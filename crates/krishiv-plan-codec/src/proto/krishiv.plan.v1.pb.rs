@@ -1001,6 +1001,11 @@ pub struct AggregateNode {
     /// feature: finalize_state
     #[prost(bool, tag = "6")]
     pub unique_keys: bool,
+    /// ignorable: the input column of the one grouping key that may run as
+    /// sorted runs (a hint; the scan proves it at run time, and a reader that
+    /// skips it runs the hash aggregate with the same result).
+    #[prost(uint64, optional, tag = "7")]
+    pub sorted_key: ::core::option::Option<u64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AggregateExpr {
@@ -1267,6 +1272,9 @@ pub struct AsOfMerge {
     /// Forward on TIMESTAMP values in a session time zone whose local time runs backwards: the zone's
     /// id. A left row moves on from its first passing right row while the next passing row's local
     /// date-time is strictly smaller (Spark 4.3.0's forward scan by `R - L` over local date-times).
+    /// With `distance_on_every_pair` (the Connect form, either direction; feature
+    /// as_of_join_local_check) the merge instead raises on a match an instant beyond a DST fallback
+    /// could undercut, where Spark's `min_by` ranks by local date-times.
     #[prost(string, optional, tag = "10")]
     pub local_zone: ::core::option::Option<::prost::alloc::string::String>,
 }

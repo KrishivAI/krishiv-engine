@@ -785,6 +785,10 @@ message AggregateNode {
   // F-C2b); only a hash aggregate breaker runs such a plan.
   // feature: finalize_state
   bool unique_keys = 6;
+  // ignorable: the input column of the one grouping key that may run as
+  // sorted runs (a hint; the scan proves it at run time, and a reader that
+  // skips it runs the hash aggregate with the same result).
+  optional uint64 sorted_key = 7;
 }
 
 enum AggregateOutput {
@@ -1177,6 +1181,9 @@ message AsOfMerge {
   // Forward on TIMESTAMP values in a session time zone whose local time runs backwards: the zone's
   // id. A left row moves on from its first passing right row while the next passing row's local
   // date-time is strictly smaller (Spark 4.3.0's forward scan by `R - L` over local date-times).
+  // With `distance_on_every_pair` (the Connect form, either direction; feature
+  // as_of_join_local_check) the merge instead raises on a match an instant beyond a DST fallback
+  // could undercut, where Spark's `min_by` ranks by local date-times.
   optional string local_zone = 10;
 }
 

@@ -56,16 +56,16 @@ impl Catalog for OneTable {
             DataType::Integer
         };
         Box::pin(async move {
-            Ok(
-                (id.namespace == ["db"] && id.name == "t").then(|| TableMeta {
+            Ok(((id.namespace == ["db"] && id.name == "t")
+                || (id.namespace == ["default"] && id.name == "bare"))
+                .then(|| TableMeta {
                     ident: id.clone(),
                     columns: vec![TableColumn::new("x", ty, true)],
                     version: None,
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
                     column_comments: Default::default(),
-                }),
-            )
+                }))
         })
     }
 }
@@ -184,6 +184,89 @@ fn declared_catalog_resolves_through_its_factory() {
     run(&s, "USE lake").unwrap();
     assert_eq!(strings(&s, "SELECT current_catalog()", 0), ["lake"]);
     assert_eq!(strings(&s, "SHOW CURRENT NAMESPACE", 0), ["lake"]);
+}
+
+/// A temporary view created while a declared catalog is current keeps reading that catalog by a
+/// bare name, with calls in its text, after the session leaves the catalog.
+#[test]
+fn a_temporary_view_binds_the_declared_catalog_it_was_created_in() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    run(&s, "USE lake").unwrap();
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW lv AS SELECT x, upper('a') AS u FROM bare",
+    )
+    .unwrap();
+    run(&s, "USE spark_catalog").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM lv").unwrap(), ["x", "u"]);
+}
+
+/// A two-part name in a temporary view's text is a namespace of the catalog the view was created
+/// in (Spark's `expandIdentifier`), whatever catalog the reader uses.
+#[test]
+fn a_temporary_view_resolves_a_two_part_name_in_its_creation_catalog() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    run(&s, "CREATE TABLE default.n (y INT) USING parquet").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW here AS SELECT * FROM default.n").unwrap();
+    run(&s, "USE lake").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW there AS SELECT * FROM db.t").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
+    run(&s, "USE spark_catalog").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["x"]);
+    assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["y"]);
+}
+
+/// `` format.`path` `` with neither `/` nor `:` in a temporary view's text stays a file read when the
+/// view's catalog has no such table (Spark's `ResolveSQLOnFile`), and the table wins when it has one.
+#[test]
+fn a_temporary_view_reads_a_relative_file_path_as_written() {
+    let rt = runtime(DeclMode::Server, &LAKE);
+    let s = session_as(&rt, None, Role::Admin);
+    // Cargo.toml of this crate, read from the test's working directory.
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW here AS SELECT * FROM text.`Cargo.toml`",
+    )
+    .unwrap();
+    run(&s, "USE lake").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM here").unwrap(), ["value"]);
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW there AS SELECT * FROM text.`Cargo.toml`",
+    )
+    .unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["value"]);
+    run(&s, "USE spark_catalog").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM there").unwrap(), ["value"]);
+    // A table `parquet.t` of the creation's catalog is read before any path `t`.
+    run(&s, "CREATE DATABASE parquet").unwrap();
+    run(&s, "CREATE TABLE parquet.t (y INT) USING parquet").unwrap();
+    run(
+        &s,
+        "CREATE TEMPORARY VIEW table_first AS SELECT * FROM parquet.t",
+    )
+    .unwrap();
+    run(&s, "USE lake").unwrap();
+    assert_eq!(schema_of(&s, "SELECT * FROM table_first").unwrap(), ["y"]);
+    run(&s, "DROP TABLE spark_catalog.parquet.t").unwrap();
+    let gone = schema_of(&s, "SELECT * FROM table_first").unwrap_err();
+    // Spark 4.2.0: with the table gone the view's `parquet.t` is read as the path `t`.
+    assert_eq!(gone.error_class().name(), "PATH_NOT_FOUND", "{gone}");
+    assert!(!gone.to_string().contains('\u{1}'), "{gone}");
+    // A table that is no path is named as the view wrote it, not under the creation's catalog.
+    run(&s, "USE spark_catalog").unwrap();
+    run(&s, "CREATE DATABASE d").unwrap();
+    run(&s, "CREATE TABLE d.u (y INT) USING parquet").unwrap();
+    run(&s, "CREATE TEMPORARY VIEW du AS SELECT * FROM d.u").unwrap();
+    run(&s, "DROP TABLE d.u").unwrap();
+    run(&s, "USE lake").unwrap();
+    let gone = schema_of(&s, "SELECT * FROM du").unwrap_err().to_string();
+    assert!(
+        gone.contains("The table or view `d`.`u` cannot be found"),
+        "{gone}"
+    );
 }
 
 /// A declared catalog whose factory serves no procedures refuses `CALL` with Spark's class,
@@ -488,6 +571,41 @@ fn sql_namespace_commands_never_answer_for_a_declared_catalog() {
     assert!(block_on(s.catalog().is_cached("e")).unwrap());
 }
 
+/// SK3 E5: a command on a table named `cat.ns.t` of a declared catalog names that catalog; it is
+/// not resolved as the namespace `cat.ns` of `spark_catalog` (`REQUIRES_SINGLE_PART_NAMESPACE`).
+/// A query still reads the table, and a name nobody declared keeps Spark's error.
+#[test]
+fn a_command_on_a_declared_catalogs_table_names_the_catalog() {
+    let rt = runtime(DeclMode::Embedded, &LAKE);
+    let s = Session::builder().runtime(rt).build().unwrap();
+    run(&s, "CREATE TABLE default.e (x INT) USING parquet").unwrap();
+    let mut wrong = Vec::new();
+    for sql in [
+        "INSERT INTO lake.db.t VALUES (1)",
+        "INSERT INTO LAKE.db.t SELECT * FROM default.e",
+        "INSERT OVERWRITE lake.db.t SELECT 1",
+        "CREATE TABLE lake.db.t2 (a INT) USING parquet",
+        "DROP TABLE lake.db.t",
+        "ALTER TABLE lake.db.t ADD COLUMNS (b INT)",
+        "DESCRIBE TABLE lake.db.t",
+        "SHOW TBLPROPERTIES lake.db.t",
+    ] {
+        match run(&s, sql) {
+            Err(e)
+                if e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE"
+                    && e.to_string().contains("`lake`") => {}
+            other => wrong.push(format!("{sql}: {other:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let frame = block_on(s.sql("SELECT 1 AS x")).unwrap();
+    let e = block_on(frame.write().insert_into("lake.db.t")).unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    assert_eq!(schema_of(&s, "SELECT * FROM lake.db.t").unwrap(), ["x"]);
+    let e = run(&s, "INSERT INTO nocat.db.t VALUES (1)").unwrap_err();
+    assert_eq!(e.error_class().name(), "REQUIRES_SINGLE_PART_NAMESPACE");
+}
+
 /// With a declared catalog current, a two-part name in a query resolves in that catalog, as in
 /// Spark, never as the embedded catalog's view or function; a table the declared catalog has is
 /// refused before it is read (the catalog resolves names only for now). `spark_catalog.` names, and
@@ -524,27 +642,24 @@ fn queries_under_a_declared_catalog_never_read_embedded_views_or_functions() {
     }
     assert_eq!(schema_of(&s, "SELECT * FROM db.t").unwrap(), ["x"]);
     // No write statement reaches a declared catalog's table in 0.3 (docs/guides/lakehouse-tables.md says so): it is
-    // refused, whatever the catalog's `option.write`, and nothing of the embedded catalog changes.
+    // refused naming the catalog (SK3 E5), whatever its `option.write`, and nothing of the embedded catalog changes.
     for (sql, expected) in [
         (
             "INSERT INTO lake.db.t VALUES (1)",
-            "REQUIRES_SINGLE_PART_NAMESPACE",
+            "KRISHIV_UNSUPPORTED_FEATURE",
         ),
         (
             "INSERT OVERWRITE lake.db.t VALUES (1)",
-            "REQUIRES_SINGLE_PART_NAMESPACE",
+            "KRISHIV_UNSUPPORTED_FEATURE",
         ),
         (
             "DELETE FROM lake.db.t WHERE x = 1",
-            "REQUIRES_SINGLE_PART_NAMESPACE",
+            "KRISHIV_UNSUPPORTED_FEATURE",
         ),
-        (
-            "UPDATE lake.db.t SET x = 2",
-            "REQUIRES_SINGLE_PART_NAMESPACE",
-        ),
+        ("UPDATE lake.db.t SET x = 2", "KRISHIV_UNSUPPORTED_FEATURE"),
         (
             "MERGE INTO lake.db.t USING default.e ON x = a WHEN MATCHED THEN DELETE",
-            "REQUIRES_SINGLE_PART_NAMESPACE",
+            "KRISHIV_UNSUPPORTED_FEATURE",
         ),
     ] {
         // `error` panics when the statement succeeds; the class says which refusal it is.

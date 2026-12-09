@@ -8,6 +8,7 @@ use crate::error::ErrorClass;
 
 mod handled_booleans;
 mod readiness;
+mod spark_value_errors;
 
 #[test]
 fn defaults_are_returned_when_unset() {
@@ -259,6 +260,22 @@ fn bloom_memory_tier_defaults_on_and_parses() {
 }
 
 #[test]
+fn the_server_role_defaults_to_standalone_and_takes_only_its_three_values() {
+    let role = |c: &Config| {
+        c.get(&SERVER_ROLE)
+            .and_then(ConfigValue::as_str)
+            .map(str::to_owned)
+    };
+    let mut c = Config::new();
+    assert_eq!(role(&c).as_deref(), Some("standalone"));
+    for v in ["standalone", "coordinator", "worker"] {
+        c.set("krishiv.server.role", v).unwrap();
+        assert_eq!(role(&c).as_deref(), Some(v));
+    }
+    assert!(c.set("krishiv.server.role", "executor").is_err());
+}
+
+#[test]
 fn spill_entries_parse_and_default() {
     let mut c = Config::new();
     let get = |c: &Config| {
@@ -421,12 +438,16 @@ fn invalid_values_are_typed_errors() {
         ("spark.sql.legacy.ctePrecedencePolicy", "sometimes"),
     ] {
         let e = c.set(k, v).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivInvalidConfigValue,
-            "{k}"
-        );
-        assert_eq!(e.sql_state(), Some("22023"));
+        // A Spark key fails with Spark's class and state (Spark 4.2.0 and 4.3.0 runs).
+        let (class, state) = match k {
+            "spark.sql.ansi.enabled" => (ErrorClass::InvalidConfValueTypeMismatch, "22022"),
+            "spark.sql.legacy.ctePrecedencePolicy" => {
+                (ErrorClass::InvalidConfValueOutOfRangeOfOptions, "22022")
+            }
+            _ => (ErrorClass::KrishivInvalidConfigValue, "22023"),
+        };
+        assert_eq!(e.error_class(), class, "{k}");
+        assert_eq!(e.sql_state(), Some(state), "{k}");
     }
     // A failed set leaves the previous value in place.
     assert_eq!(c.get(&ANSI_ENABLED), Some(&ConfigValue::Bool(true)));
@@ -454,7 +475,11 @@ fn cte_precedence_policy_parses_and_defaults() {
     let e = c
         .set("spark.sql.legacy.ctePrecedencePolicy", "sometimes")
         .unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
+    // Spark 4.2.0 and 4.3.0 (run 2026-12-01) raise this class and list the same three options.
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InvalidConfValueOutOfRangeOfOptions
+    );
     assert!(e.message().contains("sometimes"), "{e}");
     assert!(e.message().contains("EXCEPTION, LEGACY, CORRECTED"), "{e}");
     // A rejected value leaves the previous one in place.
@@ -763,7 +788,10 @@ fn partition_overwrite_mode_defaults_to_static() {
     let e = c
         .set("spark.sql.sources.partitionOverwriteMode", "SMART")
         .unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::KrishivInvalidConfigValue);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InvalidConfValueOutOfRangeOfOptions
+    );
 }
 
 #[test]
@@ -826,28 +854,6 @@ fn the_lookup_index_is_sorted_and_complete() {
     want.sort_unstable_by_key(|(n, _)| (n.len(), *n));
     let got: Vec<(&str, &str)> = INDEX.iter().map(|(n, e)| (*n, e.key)).collect();
     assert_eq!(got, want, "INDEX must hold exactly every key and alias");
-}
-
-#[test]
-fn positive_ints_reject_zero_and_negatives() {
-    for key in [
-        "spark.sql.files.minPartitionNum",
-        "spark.sql.files.maxPartitionNum",
-        "spark.sql.leafNodeDefaultParallelism",
-        "spark.sql.sources.bucketing.maxBuckets",
-    ] {
-        let mut c = Config::new();
-        for bad in ["0", "-3", "x"] {
-            let e = c.set(key, bad).unwrap_err();
-            assert_eq!(
-                e.error_class(),
-                crate::error::ErrorClass::KrishivInvalidConfigValue,
-                "{key}={bad}"
-            );
-        }
-        assert!(c.set(key, "4").is_ok());
-    }
-    assert_eq!(ValueType::PositiveInt.to_string(), "positive int");
 }
 
 #[test]
@@ -1502,6 +1508,7 @@ fn late_payload_join_defaults_on_and_parses() {
 
 mod flight_sql;
 mod payload_above;
+mod server;
 
 #[test]
 fn history_entries_parse_and_default() {
@@ -1625,203 +1632,6 @@ fn python_worker_tenant_entries_parse_and_default() {
         PYTHON_WORKER_MAX_PER_TENANT.settable_by,
         SettableBy::Startup
     );
-}
-
-#[test]
-fn access_provider_is_unset_and_startup_only() {
-    let mut c = Config::new();
-    assert_eq!(c.get(&ACCESS_PROVIDER), None);
-    assert_eq!(ACCESS_PROVIDER.scope, Scope::Cluster);
-    assert_eq!(ACCESS_PROVIDER.settable_by, SettableBy::Startup);
-    c.set("krishiv.access.provider", "grants").unwrap();
-    assert_eq!(
-        c.get(&ACCESS_PROVIDER).and_then(ConfigValue::as_str),
-        Some("grants")
-    );
-}
-
-#[test]
-fn path_confinement_entries_default_to_empty_and_are_startup_only() {
-    let mut c = Config::new();
-    for entry in [&IO_LOCAL_ALLOWED_ROOTS, &IO_OBJECT_STORE_ALLOWED_PREFIXES] {
-        assert_eq!(c.get(entry), None, "{}", entry.key);
-        assert_eq!(entry.scope, Scope::Cluster, "{}", entry.key);
-        assert_eq!(entry.settable_by, SettableBy::Startup, "{}", entry.key);
-    }
-    c.set(
-        "krishiv.io.objectStore.allowedPrefixes",
-        "s3://lake/data, gs://shared",
-    )
-    .unwrap();
-    assert_eq!(
-        c.get(&IO_OBJECT_STORE_ALLOWED_PREFIXES)
-            .and_then(ConfigValue::as_str),
-        Some("s3://lake/data, gs://shared")
-    );
-}
-
-#[test]
-fn egress_entries_are_startup_only_and_parse() {
-    let mut c = Config::new();
-    for entry in [
-        &IO_EGRESS_PRIVATE_ADDRESSES,
-        &IO_EGRESS_ALLOWED_CIDRS,
-        &IO_EGRESS_PROXY,
-    ] {
-        assert_eq!(c.get(entry), None, "{}", entry.key);
-        assert_eq!(entry.scope, Scope::Cluster, "{}", entry.key);
-        assert_eq!(entry.settable_by, SettableBy::Startup, "{}", entry.key);
-    }
-    // `deny` keeps certificate verification on, embedded too (review #803 n1).
-    assert!(
-        IO_EGRESS_PRIVATE_ADDRESSES
-            .doc
-            .contains("certificate verification stays on"),
-        "{}",
-        IO_EGRESS_PRIVATE_ADDRESSES.doc
-    );
-    c.set("krishiv.io.egress.privateAddresses", "deny").unwrap();
-    assert!(
-        c.set("krishiv.io.egress.privateAddresses", "maybe")
-            .is_err()
-    );
-    c.set("krishiv.io.egress.allowedCidrs", "10.0.0.0/8")
-        .unwrap();
-    assert_eq!(
-        c.get(&IO_EGRESS_ALLOWED_CIDRS)
-            .and_then(ConfigValue::as_str),
-        Some("10.0.0.0/8")
-    );
-}
-
-#[test]
-fn connect_max_plan_depth_defaults_and_rejects_non_positive() {
-    let mut c = Config::new();
-    assert_eq!(
-        c.get(&CONNECT_MAX_PLAN_DEPTH).and_then(ConfigValue::as_int),
-        Some(1024)
-    );
-    c.set("krishiv.connect.maxPlanDepth", "2048").unwrap();
-    assert_eq!(
-        c.get(&CONNECT_MAX_PLAN_DEPTH).and_then(ConfigValue::as_int),
-        Some(2048)
-    );
-    assert!(c.set("krishiv.connect.maxPlanDepth", "0").is_err());
-    assert!(c.set("krishiv.connect.maxPlanDepth", "abc").is_err());
-}
-
-#[test]
-fn server_entries_parse_default_and_take_sparks_names() {
-    let mut c = Config::new();
-    assert_eq!(
-        c.get(&CONNECT_PORT).and_then(ConfigValue::as_int),
-        Some(15002)
-    );
-    assert_eq!(
-        c.get(&CONNECT_ADDRESS).and_then(ConfigValue::as_str),
-        Some("127.0.0.1")
-    );
-    assert_eq!(
-        c.get(&CONNECT_MAX_INBOUND_MESSAGE_SIZE)
-            .and_then(ConfigValue::as_size),
-        Some(128 << 20)
-    );
-    assert_eq!(
-        c.get(&CONNECT_SESSION_IDLE_TIMEOUT)
-            .and_then(ConfigValue::as_duration),
-        Some(Duration::from_secs(3600))
-    );
-    assert_eq!(
-        c.get(&SERVER_SHUTDOWN_TIMEOUT)
-            .and_then(ConfigValue::as_duration),
-        Some(Duration::from_secs(30))
-    );
-    c.set("spark.connect.grpc.binding.port", "16000").unwrap();
-    c.set("spark.connect.session.manager.maintenanceInterval", "5s")
-        .unwrap();
-    // Spark's timeConf(MILLISECONDS): a bare number is milliseconds.
-    let mut ms = Config::new();
-    ms.set("spark.connect.session.manager.maintenanceInterval", "30000")
-        .unwrap();
-    assert_eq!(
-        ms.get(&CONNECT_SESSION_MAINTENANCE_INTERVAL)
-            .and_then(ConfigValue::as_duration),
-        Some(Duration::from_secs(30))
-    );
-    // keepAlive.* is timeConf(SECONDS) in Spark 4.3.0: a bare number is seconds.
-    ms.set("spark.connect.grpc.keepAlive.time", "45").unwrap();
-    assert_eq!(
-        ms.get(&CONNECT_KEEPALIVE_TIME)
-            .and_then(ConfigValue::as_duration),
-        Some(Duration::from_secs(45))
-    );
-    c.set("krishiv.connect.maxSessions", "7").unwrap();
-    assert_eq!(
-        c.get(&CONNECT_PORT).and_then(ConfigValue::as_int),
-        Some(16000)
-    );
-    assert_eq!(
-        c.get(&CONNECT_SESSION_MAINTENANCE_INTERVAL)
-            .and_then(ConfigValue::as_duration),
-        Some(Duration::from_secs(5))
-    );
-    assert_eq!(
-        c.get(&CONNECT_MAX_SESSIONS).and_then(ConfigValue::as_int),
-        Some(7)
-    );
-    assert!(c.set("krishiv.connect.maxSessions", "0").is_err());
-    assert!(c.set("krishiv.connect.port", "-1").is_err());
-    assert_eq!(
-        Config::new()
-            .get(&CONNECT_MAX_OPERATIONS_PER_SESSION)
-            .and_then(ConfigValue::as_int),
-        Some(100)
-    );
-    assert_eq!(
-        Config::new()
-            .get(&CONNECT_EXECUTE_AHEAD_BYTES)
-            .and_then(ConfigValue::as_size),
-        Some(64 << 20)
-    );
-    c.set("krishiv.connect.maxOperationsPerSession", "3")
-        .unwrap();
-    c.set("krishiv.connect.execute.aheadBytes", "1m").unwrap();
-    assert_eq!(
-        c.get(&CONNECT_MAX_OPERATIONS_PER_SESSION)
-            .and_then(ConfigValue::as_int),
-        Some(3)
-    );
-    assert_eq!(
-        c.get(&CONNECT_EXECUTE_AHEAD_BYTES)
-            .and_then(ConfigValue::as_size),
-        Some(1 << 20)
-    );
-    assert!(
-        c.set("krishiv.connect.maxOperationsPerSession", "0")
-            .is_err()
-    );
-    assert_eq!(
-        CONNECT_MAX_OPERATIONS_PER_SESSION.settable_by,
-        SettableBy::Startup
-    );
-    assert_eq!(CONNECT_PORT.settable_by, SettableBy::Startup);
-}
-
-/// P3-T020b: one catalog request is bounded, 30 s by default, fixed at startup.
-#[test]
-fn the_catalog_request_timeout_defaults_parses_and_rejects() {
-    use std::time::Duration;
-    let mut c = Config::new();
-    let get = |c: &Config| {
-        c.get(&CATALOG_REQUEST_TIMEOUT)
-            .and_then(ConfigValue::as_duration)
-    };
-    assert_eq!(get(&c), Some(Duration::from_secs(30)));
-    c.set("krishiv.catalog.requestTimeout", "5s").unwrap();
-    assert_eq!(get(&c), Some(Duration::from_secs(5)));
-    assert!(c.set("krishiv.catalog.requestTimeout", "soon").is_err());
-    assert_eq!(CATALOG_REQUEST_TIMEOUT.scope, Scope::Cluster);
-    assert_eq!(CATALOG_REQUEST_TIMEOUT.settable_by, SettableBy::Startup);
 }
 
 #[test]
@@ -1980,20 +1790,4 @@ fn a_registered_value_keeps_the_text_it_was_set_to() {
     assert_eq!(c.text(&REPL_EAGER_EVAL_ENABLED).as_deref(), Some(" TRUE "));
 }
 
-#[test]
-fn the_connect_spark_profile_parses_and_defaults_to_auto() {
-    let mut c = Config::new();
-    let get = |c: &Config| {
-        c.get(&CONNECT_SPARK_PROFILE)
-            .and_then(ConfigValue::as_str)
-            .map(str::to_owned)
-    };
-    assert_eq!(get(&c).as_deref(), Some("auto"));
-    for v in ["3.5", "4.0", "4.1", "4.2", "4.3", "auto"] {
-        c.set("krishiv.connect.sparkProfile", v).unwrap();
-        assert_eq!(get(&c).as_deref(), Some(v));
-    }
-    for bad in ["3.4", "4", "4.4", "latest", ""] {
-        assert!(c.set("krishiv.connect.sparkProfile", bad).is_err(), "{bad}");
-    }
-}
+mod profile_aliases;

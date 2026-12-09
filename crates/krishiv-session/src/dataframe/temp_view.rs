@@ -86,10 +86,23 @@ impl DataFrame {
     }
 
     async fn temp_view(&self, name: &str, global: bool, replace: bool) -> Result<(), KrishivError> {
+        // ON-E1: a read-only session changes nothing, its own temporary views included, as
+        // `CREATE TEMPORARY VIEW` is refused there.
+        if self.session.is_read_only() {
+            return Err(self
+                .session
+                .refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let (df, name) = (self.clone(), name.to_owned());
         self.session
             .on_executor(async move { df.temp_view_here(&name, global, replace).await })
             .await
+    }
+
+    /// Whether `analyzed` (this frame's analysis) is registered in the relation cache.
+    async fn persisted(&self, analyzed: &krishiv_plan::analyzer::AnalyzedPlan) -> bool {
+        self.session.register_pending_caches().await;
+        self.session.state.cache.would_substitute(analyzed)
     }
 
     async fn temp_view_here(
@@ -153,8 +166,13 @@ impl DataFrame {
         // A view over files keeps listing them: files added or changed
         // later show up in the next query. A global view is no such file table: the readers
         // find a file table by its bare name, and a global view is read as `global_temp.v`,
-        // so it keeps the analyzed plan like any other view (QA2-8).
-        if !global && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node {
+        // so it keeps the analyzed plan like any other view (QA2-8). Nor is a persisted read: its
+        // view keeps the frame's plan, so its reads match the cache entry, as Spark's view over a
+        // persisted frame reads the cached data.
+        if !global
+            && let PlanNode::Read(source @ ReadSource::Files { .. }) = &self.plan.node
+            && !self.persisted(&analysis.analyzed).await
+        {
             let files = TempTable::Files {
                 source: source.clone(),
                 columns,
@@ -194,6 +212,8 @@ impl DataFrame {
             keeps: crate::catalog::ViewKeeps(
                 self.observation_handles_with(&analysis.env.observers),
             ),
+            binding: None,
+            collation: krishiv_types::Collation::UTF8_BINARY,
         };
         if !self
             .session
