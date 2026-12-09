@@ -304,6 +304,39 @@ fn collated_keys_join_by_collation() {
     assert_eq!(out.len(), 2);
 }
 
+/// Review 0f02213b8 P3: sides with other key types or edges are refused before anything is integrated.
+#[test]
+fn sides_with_other_key_tuples_are_refused() {
+    let cases = [
+        (key("int", false), key("bigint", false)),
+        (key("double", true), key("double", false)),
+    ];
+    for (lk, rk) in cases {
+        let (mut l, mut r) = (
+            arrangement(0, std::slice::from_ref(&lk)),
+            arrangement(1, std::slice::from_ref(&rk)),
+        );
+        let dl = PreparedDelta::default();
+        let dr = PreparedDelta::default();
+        let error = delta_join(&mut l, &mut r, &dl, &dr).err();
+        assert_eq!(
+            error.as_ref().map(KrishivError::error_class),
+            Some(ErrorClass::InternalError),
+            "{lk:?} {rk:?}"
+        );
+    }
+    let mut l = arrangement(0, &[key("double", false)]);
+    let mut r = arrangement(1, &[key("double", true)]);
+    let dl = prepare(&l, &[(Some(1.0), 1, 1)], LateRetraction::Error);
+    let dr = prepare(&r, &[(Some(1.0), 2, 1)], LateRetraction::Error);
+    assert!(delta_join(&mut l, &mut r, &dl, &dr).is_err());
+    assert!(
+        stored(&l).is_empty() && stored(&r).is_empty(),
+        "nothing integrated"
+    );
+    assert_eq!(l.keys(), [key("double", false)]);
+}
+
 #[test]
 fn a_state_key_past_the_cap_is_refused() {
     let a = arrangement(0, &[key("bigint", false)]);

@@ -120,7 +120,7 @@ pub struct Arrangement {
     operator_id: u32,
     state_name: String,
     encoder: NormKeyEncoder,
-    null_safe: Vec<bool>,
+    keys: Vec<JoinKey>,
     entries: BTreeMap<Vec<u8>, i64>,
 }
 
@@ -138,7 +138,7 @@ impl Arrangement {
             operator_id,
             state_name,
             encoder,
-            null_safe: keys.iter().map(|k| k.null_safe).collect(),
+            keys: keys.to_vec(),
             entries: BTreeMap::new(),
         })
     }
@@ -147,6 +147,12 @@ impl Arrangement {
     #[must_use]
     pub fn state_name(&self) -> &str {
         &self.state_name
+    }
+
+    /// The key tuple: each column's type and `=` / `<=>` edge.
+    #[must_use]
+    pub fn keys(&self) -> &[JoinKey] {
+        &self.keys
     }
 
     /// The stored entries: (`norm(key)` ‖ `RowValue(row)`, weight), in key order.
@@ -169,9 +175,7 @@ impl Arrangement {
         policy: LateRetraction,
     ) -> Result<PreparedDelta> {
         let num_rows = weights.len();
-        if keys.len() != self.null_safe.len()
-            || keys.iter().chain(rows).any(|c| c.len() != num_rows)
-        {
+        if keys.len() != self.keys.len() || keys.iter().chain(rows).any(|c| c.len() != num_rows) {
             return Err(internal(format!(
                 "arrangement {}: {} key columns and rows of other lengths than {num_rows} weights",
                 self.state_name,
@@ -183,8 +187,8 @@ impl Arrangement {
         for (row, (key, &weight)) in norm.into_iter().zip(weights).enumerate() {
             let null_dropped = keys
                 .iter()
-                .zip(&self.null_safe)
-                .any(|(c, &safe)| !safe && c.is_null(row));
+                .zip(&self.keys)
+                .any(|(c, k)| !k.null_safe && c.is_null(row));
             if null_dropped {
                 delta.null_keys_dropped += 1;
                 continue;
@@ -290,15 +294,26 @@ pub struct JoinedRow {
 /// prepared against `left` and `right` as they stand, so neither can be late here. The output is not
 /// consolidated: a pair met by both terms appears twice.
 ///
+/// The two sides must have the same key tuple: `norm v1` bytes compare raw, so an `int` key never equals a
+/// `bigint` one and a `<=>` side keeps NULL keys an `=` side drops (the planner coerces both sides to one type,
+/// and a key class with any `=` edge is `=` on every input, §2 r7).
+///
 /// # Errors
-/// `INTERNAL_ERROR` when a product weight overflows `i64` or a Δ was prepared against another state; the
-/// arrangements are then left as the failing step found them (the epoch is aborted and its state discarded).
+/// `INTERNAL_ERROR` when the sides' key types or `=` / `<=>` edges differ (before anything is integrated), a
+/// product weight overflows `i64` or a Δ was prepared against another state; the arrangements are then left as
+/// the failing step found them (the epoch is aborted and its state discarded).
 pub fn delta_join(
     left: &mut Arrangement,
     right: &mut Arrangement,
     delta_left: &PreparedDelta,
     delta_right: &PreparedDelta,
 ) -> Result<Vec<JoinedRow>> {
+    if left.keys != right.keys {
+        return Err(internal(format!(
+            "delta join of {} and {}: the sides' key tuples differ ({:?} and {:?})",
+            left.state_name, right.state_name, left.keys, right.keys
+        )));
+    }
     let mut out = Vec::new();
     term(delta_left, right, &mut out, |d, s, w| (d, s, w))?;
     left.integrate(delta_left)?;
