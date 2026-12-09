@@ -95,7 +95,7 @@ for (const alias of exported) {
 const page =
   [
     "---",
-    'description: "The API of the krishiv npm package: sessions, DataFrames, columns, results and errors."',
+    'description: "The API of the @krishivai/krishiv npm package: sessions, DataFrames, columns, results and errors."',
     "---",
     "",
     "# JavaScript and TypeScript API",

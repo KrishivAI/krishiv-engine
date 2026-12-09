@@ -1,5 +1,5 @@
 ---
-description: "Install the krishiv npm package and run SQL from JavaScript or TypeScript, embedded in Node or against a server."
+description: "Install the @krishivai/krishiv npm package and run SQL from JavaScript or TypeScript, embedded in Node or against a server."
 ---
 
 # JavaScript and TypeScript
