@@ -248,9 +248,21 @@ fn a_pool_of_write_bytes_takes_the_write() {
             .collect();
         Batch::new(RecordBatch::try_new(schema, vec![Arc::new(column.slice(100, 50))]).unwrap())
     };
+    // Views over many 8 KiB blocks, half of them referenced: compaction
+    // copies the referenced bytes into one buffer far larger than any block.
+    let blocks = {
+        let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8View, true)]));
+        let mut b = arrow_array::builder::StringViewBuilder::new().with_fixed_block_size(8 << 10);
+        for i in 0..20_000 {
+            b.append_value(format!("{i:0>100}"));
+        }
+        let column = b.finish();
+        assert!(column.data_buffers().len() > 200);
+        Batch::new(RecordBatch::try_new(schema, vec![Arc::new(column.slice(0, 10_000))]).unwrap())
+    };
     let weighted = int_batch(0, 3_000, Weights::Column(Int64Array::from(vec![2; 3_000])));
     for codec in [SpillCodec::None, SpillCodec::Lz4, SpillCodec::Zstd] {
-        for batch in [&wide, &views, &weighted] {
+        for batch in [&wide, &views, &blocks, &weighted] {
             let (_dir, _manager, scope, unlimited) = env(codec);
             let probe = scope
                 .writer(batch.schema(), unlimited.reservation())

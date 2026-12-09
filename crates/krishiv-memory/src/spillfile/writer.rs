@@ -172,6 +172,11 @@ impl SpillWriter {
         // bytes their rows reference (the copy is scratch too), so the frame
         // holds this batch's rows, not the buffers it shares.
         let copy = copy_bytes(batch);
+        // Scratch by the rows' bytes as written, measured here as
+        // `write_bytes` measures them (a view column by the bytes the copy
+        // holds): `decoded` below (the reader's bound, kept in the frame
+        // header) counts a sliced list's whole child, which is not written.
+        let written = u64::try_from(Self::frame_bytes(batch)).unwrap_or(u64::MAX);
         self.reservation.try_grow(copy)?;
         let compacted = if copy == 0 {
             None
@@ -187,7 +192,7 @@ impl SpillWriter {
         let batch = compacted.as_ref().unwrap_or(batch);
         let decoded = decoded_bytes(batch);
         let compressed = self.scope.manager().codec() != SpillCodec::None;
-        let scratch = scratch_bytes(batch, decoded, compressed);
+        let scratch = scratch_bytes(batch, written, compressed);
         if let Err(e) = self.reservation.try_grow(scratch) {
             self.reservation.shrink(copy);
             return Err(e.into());
@@ -215,7 +220,8 @@ impl SpillWriter {
     }
 
     /// The buffers a frame of [`scratch_bound`](Self::scratch_bound) holds at
-    /// most (IPC counts validity, offsets and values: 16 primitive columns).
+    /// most: 16 primitive columns (IPC writes two buffers for each, validity
+    /// and values).
     pub const BOUND_BUFFERS: usize = 32;
 
     /// Bytes a [`write`](Self::write) of `batch` reserves besides the batch
@@ -226,7 +232,16 @@ impl SpillWriter {
     pub fn write_bytes(&self, batch: &Batch) -> usize {
         let compressed = self.scope.manager().codec() != SpillCodec::None;
         let frame = u64::try_from(Self::frame_bytes(batch)).unwrap_or(u64::MAX);
-        copy_bytes(batch).saturating_add(scratch_bytes(batch, frame, compressed))
+        let copy = copy_bytes(batch);
+        // A batch `write` compacts is encoded as compacted: its view data in
+        // one new buffer, which may be larger than any buffer it shares now
+        // (at most the frame, the bound `scratch_bytes` takes then).
+        let scratch = if copy > 0 {
+            compressed_scratch(batch, frame, compressed, Largest::Frame)
+        } else {
+            scratch_bytes(batch, frame, compressed)
+        };
+        copy.saturating_add(scratch)
     }
 
     /// Bytes `batch`'s rows take in a spill frame (weights included): view
@@ -581,7 +596,26 @@ fn weight_bytes(batch: &Batch) -> usize {
 /// of the body moves it (old and new capacity side by side), a transient of
 /// the allocator. An uncompressed write streams through `StreamWriter` and
 /// keeps the plain bound.
+///
+/// The largest buffer counts only what the frame writes of it, at most the
+/// frame's bytes: a slice of a column whose buffers it shares with the rest
+/// of the batch (byte and list values, a dictionary's) writes its rows'
+/// share, not the whole buffer.
 fn scratch_bytes(batch: &Batch, decoded: u64, compressed: bool) -> usize {
+    compressed_scratch(batch, decoded, compressed, Largest::Measured)
+}
+
+/// How [`compressed_scratch`] takes the largest buffer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Largest {
+    /// Measured on the batch as it is written, at most the frame.
+    Measured,
+    /// The frame's bytes: the batch is compacted before it is written.
+    Frame,
+}
+
+/// [`scratch_bytes`], the largest buffer taken as `largest` says.
+fn compressed_scratch(batch: &Batch, decoded: u64, compressed: bool, how: Largest) -> usize {
     let decoded = usize::try_from(decoded).unwrap_or(usize::MAX);
     if !compressed {
         return decoded.saturating_mul(2).saturating_add(BUF_BYTES);
@@ -597,6 +631,10 @@ fn scratch_bytes(batch: &Batch, decoded: u64, compressed: bool) -> usize {
         buffers = buffers.saturating_add(2);
         largest = largest.max(weight_bytes(batch));
     }
+    let largest = match how {
+        Largest::Measured => largest.min(decoded),
+        Largest::Frame => decoded,
+    };
     let body = decoded.saturating_add(buffers.saturating_mul(BODY_BYTES_PER_BUFFER));
     body.saturating_mul(2)
         .saturating_add(copy_bytes_bound(largest))
@@ -856,6 +894,48 @@ mod scratch_tests {
         Batch::with_weights(record, Weights::Const(1)).unwrap_or_else(|e| unreachable!("{e}"))
     }
 
+    /// The frame bytes of `batch`, as a write sizes its scratch.
+    fn frame(batch: &Batch) -> u64 {
+        u64::try_from(SpillWriter::frame_bytes(batch)).unwrap_or(u64::MAX)
+    }
+
+    /// The first slice of `batch` cut by frame bytes into 64 KiB slices, as
+    /// exec's `write_in_slices` cuts it.
+    fn first_slice(batch: &Batch) -> Batch {
+        let (rows, bytes) = (batch.num_rows(), SpillWriter::frame_bytes(batch));
+        let per = (rows * (64 << 10) / bytes.max(1)).clamp(1, rows);
+        batch.slice(0, per).unwrap_or_else(|e| unreachable!("{e}"))
+    }
+
+    /// A slice of 20,000 `Utf8` strings of 100 bytes: it shares the whole
+    /// 2 MB values buffer.
+    fn utf8_slice() -> Batch {
+        let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8, true)]));
+        let values: StringArray = (0..20_000).map(|i| Some(format!("{i:0>100}"))).collect();
+        let record = RecordBatch::try_new(schema, vec![Arc::new(values)])
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        first_slice(
+            &Batch::with_weights(record, Weights::Const(1)).unwrap_or_else(|e| unreachable!("{e}")),
+        )
+    }
+
+    /// A slice of 20,000 `List<Int64>` rows of 10 values: it shares the whole
+    /// 1.6 MB child.
+    fn list_slice() -> Batch {
+        let rows = (0..20_000_i64).map(|i| Some((0..10).map(move |j| Some(i * 10 + j))));
+        let values =
+            arrow_array::ListArray::from_iter_primitive::<arrow_array::types::Int64Type, _, _>(
+                rows,
+            );
+        let field = Field::new("l", values.data_type().clone(), true);
+        let record =
+            RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![Arc::new(values)])
+                .unwrap_or_else(|e| unreachable!("{e}"));
+        first_slice(
+            &Batch::with_weights(record, Weights::Const(1)).unwrap_or_else(|e| unreachable!("{e}")),
+        )
+    }
+
     /// `rows` pseudo-random `Int64` values (a xorshift), which no codec
     /// shrinks: each buffer is written raw.
     fn random(rows: usize) -> Batch {
@@ -910,6 +990,8 @@ mod scratch_tests {
             ("strings", strings()),
             ("weighted", weighted()),
             ("random", random(100_000)),
+            ("utf8 slice", utf8_slice()),
+            ("list slice", list_slice()),
         ];
         assert_eq!(
             largest_buffer(&shapes[4].1.data().column(0).to_data()),
@@ -927,14 +1009,17 @@ mod scratch_tests {
                     &options,
                     &mut ctx,
                 )?;
-                let reserved = scratch_bytes(batch, decoded_bytes(batch), true);
+                let reserved = scratch_bytes(batch, frame(batch), true);
                 let largest = batch
                     .data()
                     .columns()
                     .iter()
                     .map(|c| largest_buffer(&c.to_data()))
                     .max()
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+                    // A slice's encoder writes only its rows' share of a
+                    // shared buffer, at most the frame.
+                    .min(SpillWriter::frame_bytes(batch));
                 let held = data.arrow_data.capacity() + 2 * (8 + largest) + BUF_BYTES;
                 assert!(
                     reserved >= held,
@@ -976,9 +1061,15 @@ mod scratch_tests {
     /// reserves for scratch, compressed or not: one 64 KiB column of raw
     /// values (the largest buffer is the whole frame), the same bytes in
     /// eight nullable columns, and a frame of `BOUND_BUFFERS` short buffers
-    /// (IPC gives a primitive column two: validity and values).
+    /// (IPC gives a primitive column two: validity and values); and the
+    /// first slice of a large `Utf8` batch and of a `List<Int64>` batch, cut
+    /// by frame bytes into 64 KiB slices as exec's `write_in_slices` cuts
+    /// them: a slice shares its values buffer with the whole batch but
+    /// writes only its rows' share.
     #[test]
     fn scratch_bound_covers_a_slice_of_its_size() {
+        let (utf8, list) = (utf8_slice(), list_slice());
+        assert!(largest_buffer(&utf8.data().column(0).to_data()) >= 2_000_000);
         let eight = {
             let fields: Vec<_> = (0..8)
                 .map(|i| Field::new(format!("c{i}"), DataType::Int64, true))
@@ -992,10 +1083,13 @@ mod scratch_tests {
             ("one column", random(8_192)),
             ("eight columns", eight),
             ("short buffers", wide(SpillWriter::BOUND_BUFFERS / 2, false)),
+            ("utf8 slice", utf8),
+            ("list slice", list),
         ];
         for (name, batch) in &shapes {
-            let decoded = decoded_bytes(batch);
-            let slice = usize::try_from(decoded).unwrap_or(usize::MAX);
+            let slice = SpillWriter::frame_bytes(batch);
+            let decoded = frame(batch);
+            assert!(slice <= 64 << 10, "{name}: a slice of {slice} bytes");
             let bound = SpillWriter::scratch_bound(slice);
             for compressed in [false, true] {
                 let reserved = scratch_bytes(batch, decoded, compressed);

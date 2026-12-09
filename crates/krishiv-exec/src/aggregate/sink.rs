@@ -71,11 +71,14 @@ pub(super) use parts::{HANDBACKS, PANICS};
 
 /// Groups per state batch when spilling and merging (one finalize step).
 const CHUNK: usize = 1024;
-/// Memory a spillable table keeps reserved for the scratch of spill I/O
-/// (a writer needs about four times the batch it encodes plus a 64 KiB
-/// buffer, [`krishiv_memory::SpillWriter::scratch_bound`]; batches are cut
-/// to fit, `chunking::spill_chunk`).
-const HEADROOM: usize = 128 << 10;
+/// Memory a spillable table keeps reserved for the scratch of spill I/O:
+/// one write of a [`chunking::SPILL_FRAME`] batch
+/// ([`krishiv_memory::SpillWriter::scratch_bound`], about 156 KiB; a
+/// compressed write's scratch is about four times the batch plus a 64 KiB
+/// buffer). A table of more than 16 state columns (32 IPC buffers,
+/// `SpillWriter::BOUND_BUFFERS`) needs about 142 bytes a buffer more, which
+/// its writes take from the pool's spill-scratch floor.
+const HEADROOM: usize = krishiv_memory::SpillWriter::scratch_bound(chunking::SPILL_FRAME);
 /// Fewest rows of an input batch applied at once: a batch whose worst case
 /// (every row a new group) the pool refuses is applied in halves down to
 /// this size, so a driver's reservation is a slice's worst case, not a

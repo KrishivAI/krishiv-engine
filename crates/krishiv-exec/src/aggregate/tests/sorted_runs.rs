@@ -550,7 +550,9 @@ async fn a_drivers_run_table_is_offered_to_its_spill() {
     let (hash, _) = filtered(None, None);
     let want = run_cut(hash, 1, 1 << 30, 500, GROUP).await.unwrap();
     assert_eq!(want.len(), 240, "{want:?}");
-    for limit in [192 << 10, 256 << 10] {
+    // One and a half and two spill headrooms (192 KiB and 256 KiB when a
+    // headroom was 128 KiB).
+    for limit in [3 * HEADROOM_FOR_TESTS / 2, 2 * HEADROOM_FOR_TESTS] {
         let (_dir, scope) = spill_dir();
         let (plan, agg) = filtered(Some(cell(&ranges)), Some(scope));
         let got = run_cut(plan, 2, limit, 500, GROUP).await.unwrap();

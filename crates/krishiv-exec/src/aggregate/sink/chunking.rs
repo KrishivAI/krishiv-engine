@@ -13,10 +13,10 @@ pub(super) fn spill_chunk(memory: usize, groups: usize) -> usize {
     (SPILL_FRAME / per_group.max(1)).clamp(16, CHUNK)
 }
 
-/// Bytes of a spilled batch whose write scratch fits [`HEADROOM`]: a write
-/// of `f` bytes reserves [`SpillWriter::scratch_bound`]`(f)`, its value at
-/// 0 plus at most `4f + f/64 + 2`.
-pub(super) const SPILL_FRAME: usize = (HEADROOM - SpillWriter::scratch_bound(0) - 2) * 64 / 257;
+/// Bytes of a spilled batch: a third of 64 KiB, so frames stay as large as
+/// they were when a write's scratch was counted as three times the batch
+/// (fewer frames, less per-frame cost). [`HEADROOM`] is sized from it.
+pub(super) const SPILL_FRAME: usize = (64 << 10) / 3;
 const _: () = assert!(SpillWriter::scratch_bound(SPILL_FRAME) <= HEADROOM);
 
 /// Group ids of `table` in chunks of at most `size`; a row table's chunks
