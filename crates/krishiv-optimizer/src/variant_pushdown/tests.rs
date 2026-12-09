@@ -365,3 +365,92 @@ fn the_session_switch_reads_false_only() {
         assert_eq!(crate::variant_pushdown_enabled(&config), on, "{value}");
     }
 }
+
+fn null_test(op: Builtin, of: &BoundColumn) -> Arc<Expr> {
+    call(op, vec![column(of)], DataType::Boolean)
+}
+
+/// The placeholder struct of a variant read only for its nullness.
+fn placeholder() -> DataType {
+    DataType::Struct(StructType::new([StructField::new(
+        krishiv_io::VARIANT_PLACEHOLDER_FIELD,
+        DataType::Boolean,
+        true,
+    )]))
+}
+
+#[test]
+fn a_null_test_requests_no_field_and_reads_the_struct() {
+    // Spark's `IsNull(StructPath)` arm: no field, the struct tested instead.
+    let root = project(
+        filter(scan(), null_test(Builtin::IsNotNull, &v())),
+        vec![alias(
+            null_test(Builtin::IsNull, &v()),
+            10,
+            "n",
+            DataType::Boolean,
+        )],
+    );
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(requested(&out), Vec::<VariantField>::new());
+    let s = BoundColumn {
+        data_type: placeholder(),
+        ..v()
+    };
+    let expected = project(
+        filter(
+            node(PlanNode::Scan(the_scan(&out))),
+            null_test(Builtin::IsNotNull, &s),
+        ),
+        vec![alias(
+            null_test(Builtin::IsNull, &s),
+            10,
+            "n",
+            DataType::Boolean,
+        )],
+    );
+    assert_eq!(out, expected);
+    assert_eq!(the_scan(&out).output[0].data_type, placeholder());
+}
+
+#[test]
+fn a_null_test_beside_a_field_tests_the_struct_of_that_field() {
+    let a = get("variant_get", "$.a", DataType::Integer);
+    let root = project(
+        filter(scan(), null_test(Builtin::IsNotNull, &v())),
+        vec![alias(a, 10, "a", DataType::Integer)],
+    );
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        requested(&out),
+        vec![field("$.a", DataType::Integer, true, ZONE)]
+    );
+    let st = struct_of(&[DataType::Integer]);
+    let s = BoundColumn {
+        data_type: st.clone(),
+        ..v()
+    };
+    let expected = project(
+        filter(
+            node(PlanNode::Scan(the_scan(&out))),
+            null_test(Builtin::IsNotNull, &s),
+        ),
+        vec![alias(
+            read(0, DataType::Integer, &st),
+            10,
+            "a",
+            DataType::Integer,
+        )],
+    );
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn a_null_test_of_another_column_is_not_an_arm() {
+    let root = project(
+        filter(scan(), null_test(Builtin::IsNull, &k())),
+        vec![column(&k())],
+    );
+    let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(Arc::ptr_eq(&out, &root));
+}

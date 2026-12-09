@@ -18,8 +18,8 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_io::{ColumnPath, VariantField, VariantFieldKind, VariantRequest};
 use krishiv_plan::{
-    AttrId, BoundColumn, CastMode, Expr, ExprNode, FunctionId, Literal, LogicalPlan, PlanNode,
-    ReadSource, ResolvedExpr, Scan,
+    AttrId, BoundColumn, Builtin, CastMode, Expr, ExprNode, FunctionId, Literal, LogicalPlan,
+    PlanNode, ReadSource, ResolvedExpr, Scan,
 };
 use krishiv_types::{DataType, StructField, StructType};
 
@@ -178,6 +178,10 @@ struct Requests<'a> {
     time_zone: &'a str,
     /// Per variant column, its distinct fields in first-seen order.
     columns: HashMap<AttrId, Vec<VariantField>>,
+    /// Whether an `isnull`/`isnotnull` of a variant column was seen: it
+    /// requests no field but reads the struct's nullness, so a rewrite with
+    /// no field (the placeholder struct) still pays.
+    nullness: bool,
 }
 
 impl<'a> Requests<'a> {
@@ -192,11 +196,13 @@ impl<'a> Requests<'a> {
             scan,
             time_zone,
             columns,
+            nullness: false,
         })
     }
 
+    /// Nothing read from a variant column: no field and no nullness test.
     fn is_empty(&self) -> bool {
-        self.field_count() == 0
+        self.field_count() == 0 && !self.nullness
     }
 
     fn field_count(&self) -> usize {
@@ -248,6 +254,21 @@ impl<'a> Requests<'a> {
         }
     }
 
+    /// The variant column `e` tests for `NULL` (`isnull`/`isnotnull`,
+    /// Spark's `IsNull(StructPath)` arm): it requests no field, and the
+    /// struct the scan returns is `NULL` exactly where the variant is.
+    fn null_test<'e>(&self, e: &'e Expr) -> Option<&'e BoundColumn> {
+        let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node else {
+            return None;
+        };
+        match (&f.id, f.args.as_slice()) {
+            (FunctionId::Builtin(Builtin::IsNull | Builtin::IsNotNull), [a]) => {
+                self.variant_column(a)
+            }
+            _ => None,
+        }
+    }
+
     /// The variant column `e` is, when it is one of the scan's.
     fn variant_column<'e>(&self, e: &'e Expr) -> Option<&'e BoundColumn> {
         match &e.node {
@@ -270,12 +291,18 @@ impl<'a> Requests<'a> {
     /// Records the fields `e` reads.
     fn collect(&mut self, e: &Arc<Expr>) {
         let mut found = Vec::new();
+        let mut nullness = false;
         let Ok(_) = Arc::clone(e).transform_down_pruned(&mut |x: Arc<Expr>| {
+            if self.null_test(&x).is_some() {
+                nullness = true;
+                return Ok::<_, Infallible>((x, false));
+            }
             let hit = self.hit(&x);
             let descend = hit.is_none();
             found.extend(hit);
             Ok::<_, Infallible>((x, descend))
         });
+        self.nullness |= nullness;
         for (c, f) in found {
             self.add(c.id, f);
         }
@@ -285,6 +312,9 @@ impl<'a> Requests<'a> {
     /// already collected); `e` itself when it reads none.
     fn rewrite(&self, e: &Arc<Expr>) -> Arc<Expr> {
         let Ok(out) = Arc::clone(e).transform_down_pruned(&mut |x: Arc<Expr>| {
+            if let Some(c) = self.null_test(&x) {
+                return Ok::<_, Infallible>((self.on_struct(&x, c), false));
+            }
             let Some((c, f)) = self.hit(&x) else {
                 return Ok::<_, Infallible>((x, true));
             };
@@ -308,6 +338,22 @@ impl<'a> Requests<'a> {
             Ok((Arc::new(read), false))
         });
         out
+    }
+
+    /// The null test `x` of variant column `c`, testing the struct instead.
+    fn on_struct(&self, x: &Expr, c: &BoundColumn) -> Arc<Expr> {
+        let ExprNode::Resolved(ResolvedExpr::Function(f)) = &x.node else {
+            return Arc::new(x.clone());
+        };
+        let column = Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
+            self.struct_column(c),
+        ))));
+        let mut f = f.clone();
+        f.args = vec![column];
+        Arc::new(Expr {
+            node: ExprNode::Resolved(ResolvedExpr::Function(f)),
+            origin: x.origin,
+        })
     }
 
     /// Column `c` as the scan returns it: the struct of its fields.

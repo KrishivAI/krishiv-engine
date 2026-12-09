@@ -412,6 +412,9 @@ fn pushed_variant_extractions_return_the_same_rows() {
          WHERE try_variant_get(v, '$.a', 'bigint') IS NULL",
         "SELECT to_json(named_struct('id', id, 's', try_cast(v AS STRING), \
          'c', try_variant_get(v, '$.a', 'string'))) FROM t ORDER BY id",
+        // Only null tests: no field, the placeholder struct's nullness.
+        "SELECT to_json(named_struct('id', id, 'n', v IS NULL)) FROM t \
+         WHERE v IS NOT NULL OR id > 2 ORDER BY id",
     ];
     let s = session();
     for name in FILES {
