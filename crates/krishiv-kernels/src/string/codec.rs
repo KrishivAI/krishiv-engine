@@ -1141,7 +1141,7 @@ pub fn url_decode<O: OffsetSizeTrait>(
             if !ok {
                 break;
             }
-            scratch.push_str(&String::from_utf8_lossy(&run));
+            super::java_utf8::decode_into(&run, &mut scratch);
         }
         if ok {
             sink.push(&scratch)?;

@@ -402,6 +402,8 @@ mod nearest_by_join;
 mod nested_cast_zone;
 #[path = "nested_nullability_union.rs"]
 mod nested_nullability_union;
+#[path = "nested_parity.rs"]
+mod nested_parity;
 #[path = "nested_string_carriers.rs"]
 mod nested_string_carriers;
 #[path = "nested_types.rs"]
