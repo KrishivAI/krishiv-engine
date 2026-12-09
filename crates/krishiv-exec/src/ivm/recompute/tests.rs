@@ -15,6 +15,7 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_types::parse_data_type;
 
 use super::*;
+use crate::ivm::testing::Lcg;
 use crate::rows::row_value::{decode_rows, encode_row};
 
 fn ty(s: &str) -> DataType {
@@ -422,19 +423,6 @@ fn collated_group_keys_keep_their_variants_and_the_previous_row() {
         [("b".to_owned(), -1), ("B".to_owned(), 1)]
     );
     assert_eq!(s.groups().count(), 1);
-}
-
-/// A small deterministic generator (an LCG), so the oracle needs no new dependency.
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self, n: u64) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 33) % n
-    }
 }
 
 const GROUPS: [Option<f64>; 5] = [None, Some(-0.0), Some(0.0), Some(1.5), Some(f64::NAN)];
