@@ -27,7 +27,7 @@ use url::Url;
 use crate::iceberg_rest::{
     DelegationLimits, RestAuth, RestCaller, RestClient, RestConfig, SubjectToken,
 };
-use crate::location::RemoteLocationPolicy;
+use crate::location::{RemoteLocationPolicy, ServerLocations};
 
 /// Builds `iceberg-rest` catalogs over Krishiv's own REST client.
 #[derive(Debug, Default, Clone, Copy)]
@@ -179,10 +179,13 @@ impl IcebergRestFactory {
     ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
         let config = Self::config(decl, deps, true)?;
         // Embedded use reads local tables too (as reads by path are not confined there); a
-        // server never reads its own disk for a catalog (`FileFromRemoteCatalog`).
+        // server reads its own disk for a catalog only under its allowed roots, and only for a
+        // catalog read with the server's I/O (`ServerLocations`; else `FileFromRemoteCatalog`).
         let policy: Arc<dyn crate::location::LocationPolicy + Send + Sync> =
             if deps.mode == DeclMode::Embedded {
                 Arc::new(table::EmbeddedLocations::default())
+            } else if decl.storage == CatalogStorage::AllowedPrefixes {
+                Arc::new(ServerLocations::new(deps.local_roots.clone()))
             } else {
                 Arc::new(RemoteLocationPolicy::default())
             };

@@ -38,6 +38,9 @@ pub enum LocationRule {
     NoVendedCredential,
     /// `storage = vended`: a file of the table lies outside every prefix the catalog vended credentials for.
     OutsideVendedPrefixes,
+    /// `file://` from a remote catalog of a server, outside every `krishiv.io.local.allowedRoots` directory (or
+    /// written in a way the comparison would not read as the path it names: `%`, a relative path).
+    OutsideAllowedRoots,
 }
 
 impl LocationRule {
@@ -55,6 +58,7 @@ impl LocationRule {
             Self::MissingHost => "no bucket or host",
             Self::NoVendedCredential => "no vended credential",
             Self::OutsideVendedPrefixes => "outside the vended credential prefixes",
+            Self::OutsideAllowedRoots => "file location outside the allowed roots",
         }
     }
 }
@@ -174,6 +178,84 @@ impl LocationPolicy for RemoteLocationPolicy {
     }
 }
 
+/// The rules for a remote catalog of a **server** whose tables are read with the server's own I/O
+/// (`storage = allowed-prefixes`): [`RemoteLocationPolicy`], plus `file://` locations under one of
+/// the server's `krishiv.io.local.allowedRoots` directories (ADR 0046 §3a). A platform keeps a
+/// workspace's managed tables in a local folder its computes mount at the same path; the catalog
+/// names them as `file://` locations there.
+///
+/// The roots come from the server's own configuration, never from the catalog. A local location
+/// passes only when it is an absolute `file:/` or `file:///` path with no `..` segment and no `%`
+/// (text a decoder would read differently from the comparison), whose path lies under a root by
+/// whole components, and whose longest existing part, links resolved, does as well. With
+/// no roots every `file://` location is refused, as by [`RemoteLocationPolicy`]. The scan's own I/O
+/// stays confined to the same roots by the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerLocations {
+    remote: RemoteLocationPolicy,
+    roots: Vec<std::path::PathBuf>,
+}
+
+impl ServerLocations {
+    /// The remote rules with `roots` (canonical absolute directories) as the allowed local roots.
+    #[must_use]
+    pub fn new(roots: Vec<std::path::PathBuf>) -> Self {
+        Self {
+            remote: RemoteLocationPolicy::default(),
+            roots,
+        }
+    }
+}
+
+impl LocationPolicy for ServerLocations {
+    fn check_scheme(&self, scheme: &str) -> Result<(), LocationRule> {
+        if scheme.eq_ignore_ascii_case("file") && !self.roots.is_empty() {
+            return Ok(());
+        }
+        self.remote.check_scheme(scheme)
+    }
+
+    fn check(&self, location: &str) -> Result<(), LocationRule> {
+        let is_file = location
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("file:"));
+        if !is_file || self.roots.is_empty() {
+            return self.remote.check(location);
+        }
+        if location.chars().any(|c| c.is_control() || c == '\\') {
+            return Err(LocationRule::Malformed);
+        }
+        let rest = location.get(5..).unwrap_or_default();
+        // `file:/p` or `file:///p`; `file://host/p` names another machine's disk.
+        let path = match rest.strip_prefix("//") {
+            Some(after) if after.starts_with('/') => after,
+            Some(_) => return Err(LocationRule::OutsideAllowedRoots),
+            None => rest,
+        };
+        if !path.starts_with('/') || path.contains('%') {
+            return Err(LocationRule::OutsideAllowedRoots);
+        }
+        if path.split(['/', '?', '#']).any(|segment| segment == "..") {
+            return Err(LocationRule::PathEscape);
+        }
+        if path.contains(['?', '#']) {
+            return Err(LocationRule::Malformed);
+        }
+        let path = std::path::Path::new(path);
+        let under = |p: &std::path::Path| self.roots.iter().any(|root| p.starts_with(root));
+        if !under(path) {
+            return Err(LocationRule::OutsideAllowedRoots);
+        }
+        // The longest part of the path that exists, links resolved, must stay under a root too: a
+        // link inside a root may point out of it, also for a table that is not written yet.
+        let real = path.ancestors().find_map(|p| std::fs::canonicalize(p).ok());
+        match real {
+            Some(real) if under(&real) => Ok(()),
+            _ => Err(LocationRule::OutsideAllowedRoots),
+        }
+    }
+}
+
 /// Checks a location `catalog` returned for `relation_name` (the quoted table name) before anything reads it.
 ///
 /// # Errors
@@ -248,6 +330,92 @@ mod tests {
 
     fn rule(location: &str) -> Result<(), LocationRule> {
         RemoteLocationPolicy::default().check(location)
+    }
+
+    /// A server policy whose one root is a fresh directory (canonical), with the directory.
+    fn server_policy() -> (tempfile::TempDir, ServerLocations, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let text = root.display().to_string();
+        (dir, ServerLocations::new(vec![root]), text)
+    }
+
+    #[test]
+    fn a_server_reads_file_locations_under_its_roots_only() {
+        let (_dir, policy, root) = server_policy();
+        for ok in [
+            format!("file://{root}/ws/samples/tpch/lineitem"),
+            format!("file:{root}/ws/t/metadata/v1.metadata.json"),
+            format!("FILE://{root}"),
+            "s3://bucket/wh/t".to_owned(),
+        ] {
+            assert_eq!(policy.check(&ok), Ok(()), "{ok}");
+        }
+        assert_eq!(policy.check_scheme("file"), Ok(()));
+        for (bad, want) in [
+            // A sibling whose name starts with the root's is not under it.
+            (
+                format!("file://{root}-other/t"),
+                LocationRule::OutsideAllowedRoots,
+            ),
+            (
+                "file:///etc/passwd".to_owned(),
+                LocationRule::OutsideAllowedRoots,
+            ),
+            (format!("file://{root}/../x"), LocationRule::PathEscape),
+            (
+                format!("file://{root}/a/%2e%2e/x"),
+                LocationRule::OutsideAllowedRoots,
+            ),
+            (
+                format!("file://{root}/a%20b"),
+                LocationRule::OutsideAllowedRoots,
+            ),
+            (
+                format!("file://host{root}/t"),
+                LocationRule::OutsideAllowedRoots,
+            ),
+            (
+                "file:relative/t".to_owned(),
+                LocationRule::OutsideAllowedRoots,
+            ),
+            (format!("file://{root}/t?x=1"), LocationRule::Malformed),
+            (format!("file://{root}/t\\x"), LocationRule::Malformed),
+            ("http://h/t".to_owned(), LocationRule::SchemeNotAllowed),
+        ] {
+            assert_eq!(policy.check(&bad), Err(want), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_root_is_refused() {
+        let (dir, policy, root) = server_policy();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("out")).unwrap();
+        assert_eq!(
+            policy.check(&format!("file://{root}/out")),
+            Err(LocationRule::OutsideAllowedRoots)
+        );
+        assert_eq!(
+            policy.check(&format!("file://{root}/out/t")),
+            Err(LocationRule::OutsideAllowedRoots),
+            "a path under the link that does not exist yet"
+        );
+    }
+
+    #[test]
+    fn a_server_without_roots_refuses_every_file_location() {
+        let policy = ServerLocations::new(Vec::new());
+        assert_eq!(
+            policy.check("file:///data/managed/t"),
+            Err(LocationRule::FileFromRemoteCatalog)
+        );
+        assert_eq!(
+            policy.check_scheme("file"),
+            Err(LocationRule::FileFromRemoteCatalog)
+        );
+        assert_eq!(policy.check("s3://b/t"), Ok(()));
     }
 
     #[test]

@@ -507,6 +507,11 @@ pub struct CatalogDeps {
     pub max_exchanges_per_minute: usize,
     /// `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`.
     pub max_distinct_exchanges_per_minute: usize,
+    /// In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories a
+    /// declared catalog with `storage = allowed-prefixes` may name `file://` locations under
+    /// (ADR 0046 §3a). Empty in embedded mode, when unset, or when a root is invalid (the
+    /// runtime refuses that at startup): a remote catalog's `file://` location is then refused.
+    pub local_roots: Vec<std::path::PathBuf>,
 }
 
 impl fmt::Debug for CatalogDeps {
@@ -522,6 +527,7 @@ impl fmt::Debug for CatalogDeps {
                 "max_distinct_exchanges_per_minute",
                 &self.max_distinct_exchanges_per_minute,
             )
+            .field("local_roots", &self.local_roots.len())
             .finish()
     }
 }
@@ -541,7 +547,15 @@ impl CatalogDeps {
             max_response_bytes: 256 << 20,
             max_exchanges_per_minute: 60,
             max_distinct_exchanges_per_minute: 20,
+            local_roots: Vec::new(),
         }
+    }
+
+    /// The same with `roots` as the server's canonical local roots ([`Self::local_roots`]).
+    #[must_use]
+    pub fn with_local_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
+        self.local_roots = roots;
+        self
     }
 
     /// The same with the admin's egress proxy.
@@ -578,6 +592,11 @@ impl CatalogDeps {
         }
         if let Some(n) = count(&CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE) {
             deps.max_distinct_exchanges_per_minute = n;
+        }
+        if mode == DeclMode::Server {
+            // An invalid root fails the runtime's start (`allowed_roots` there); here it only
+            // keeps the list empty, which refuses every `file://` location.
+            deps.local_roots = crate::access::allowed_roots(config).unwrap_or_default();
         }
         deps
     }

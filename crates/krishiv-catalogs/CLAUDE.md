@@ -11,7 +11,11 @@ input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it retur
 - `src/location.rs` the locations a catalog returns: `LocationPolicy`, `RemoteLocationPolicy` (object-store schemes only; no
   `file://`, no credentials in the URL, no `..`), `check_location` (raises `KRISHIV_CATALOG_LOCATION_REFUSED`, which names the
   catalog and the table and never the location, and logs a catalog fault on `krishiv::catalog`; it is not an authorization
-  denial). The allowlists of ADR 0046 §3a and the egress policy join through the trait when they exist.
+  denial). `ServerLocations` (a server's declared `iceberg-rest` catalog with `storage = allowed-prefixes`) adds `file://`
+  locations under `krishiv.io.local.allowedRoots` (whole components, no `..` or `%`, the longest existing part
+  canonical and under a root too; no roots = refused as `RemoteLocationPolicy` does): a platform's managed tables in a
+  local folder its computes mount. Object-store `allowedPrefixes` and the egress policy join through the trait when
+  they exist.
 - HMS egress (P3-T067 §5.2 S10): `HmsConfig::egress` (an `EgressScope` of `krishiv-store`) makes `HmsClient` dial only the
   resolved addresses the rule allows for the declared host (exempt by name); `None` is no rule (embedded).
 - `src/hive/` (feature `hive`; the plain `thrift` runtime, default features off) the Hive metastore: `types.rs` the structs of
