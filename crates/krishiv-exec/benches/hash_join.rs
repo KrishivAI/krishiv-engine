@@ -20,6 +20,10 @@
 //!   budget: partitions spill, are reloaded and joined (the spill path).
 //! - `…_row_layout`: the same joins with `krishiv.exec.join.rowLayout` on
 //!   (P2-T158: row-layout keys and the size-adaptive index).
+//!
+//! Every run pins the key-hash seed (`ExecConfig::seed`): the spill benches
+//! must replay the same partitions, or CodSpeed's instruction counts jump
+//! between a few modes on one commit.
 
 #![expect(
     missing_docs,
@@ -170,6 +174,11 @@ fn run(
         QueryId(1),
         WorkloadClass::Batch,
         ExecConfig {
+            // A fixed key-hash seed: a random one (the default) moves rows
+            // between grace partitions, so the number of spill files, and
+            // with it the instruction count, differed by up to 20 % between
+            // runs of the same binary.
+            seed: Some(0x6b72_6973_6869_7601),
             join_row_layout,
             ..ExecConfig::default()
         },
