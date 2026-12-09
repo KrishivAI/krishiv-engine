@@ -137,4 +137,4 @@ kept only for `ict` (elsewhere it is the commit file's modification time, which 
 a `startingTimestamp` before the first commit reads from version 0 (no error); `table_changes(t)` without a start is
 `INTERNAL_ERROR` (delta-spark 4.4.1 names `INCORRECT_NUMBER_OF_ARGUMENTS`, which Spark 4.2.0 lacks); a quoted
 version (`'5'`) is read as a timestamp; `startingVersion` wins over `startingTimestamp`. The 3.5 profile (Spark 3.5.9,
-delta-spark 3.2.0) is `cdf-3.5/`.
+delta-spark 3.2.0) is `tests/fixtures/delta-3.2.0/cdf/`.
