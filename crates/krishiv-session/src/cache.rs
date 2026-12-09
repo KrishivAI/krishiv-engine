@@ -1268,6 +1268,7 @@ impl RelationCache {
     /// [`substitute_shown`](Self::substitute_shown) of the nodes below the root only, uncounted:
     /// the caches a cached plan reads.
     pub(crate) fn substitute_below(&self, analyzed: &AnalyzedPlan) -> Option<Substituted> {
+        // No statistics on purpose: a cache read inside a cached plan is shown, never planned over.
         self.substitute_counting(analyzed, false, true, true, None)
     }
 
@@ -1328,15 +1329,21 @@ impl RelationCache {
                     return Ok::<_, Infallible>(node);
                 };
                 let held = held.or_else(|| {
-                    let rows = unfilled_stats.map(|stats| {
-                        // The estimate is at least 1 row: never claim a cache is empty.
+                    let rows = unfilled_stats.and_then(|stats| {
+                        // Rows only when a table below reports statistics: a default guess is not
+                        // a count (Spark's `statsOfPlanToCache` has no `rowCount` then).
+                        let plan_stats = krishiv_optimizer::PlanStats::compute(&node, stats);
+                        if !plan_stats.has_statistics(&node) {
+                            return None;
+                        }
+                        // `rows` is at least 1 (`rows_for_costing`'s floor): never claim a cache is empty.
                         #[expect(
                             clippy::cast_possible_truncation,
                             clippy::cast_sign_loss,
                             reason = "a row estimate is a finite, positive count"
                         )]
-                        let rows = krishiv_optimizer::estimated_rows(&node, stats).ceil() as u64;
-                        rows
+                        let rows = plan_stats.rows(&node).ceil() as u64;
+                        Some(rows)
                     });
                     let table = tier::UnfilledTable::over(&output, rows)?;
                     let n = self.hidden.fetch_add(1, Ordering::AcqRel);

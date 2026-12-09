@@ -1548,3 +1548,47 @@ fn an_unfilled_cache_reports_its_plans_row_estimate() {
     let after = cost(&s);
     assert!(after.contains("rowCount=3"), "{after}");
 }
+
+/// A source without statistics gives its unfilled cache none: the default row guess is not a
+/// measured count (Spark's `statsOfPlanToCache` has no `rowCount`), and the join `EXPLAIN` plans is the
+/// same before and after the first action.
+#[test]
+fn an_unfilled_cache_over_a_source_without_statistics_keeps_the_default_row_guess() {
+    let s = int_session(vec![1, 2, 3]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.csv");
+    std::fs::write(&path, "id\n1\n2\n3\n").unwrap();
+    run_sql(
+        &s,
+        &format!(
+            "CREATE TEMPORARY VIEW f USING csv OPTIONS (path '{}', header 'true', inferSchema 'true')",
+            path.display()
+        ),
+    );
+    run_sql(&s, "CACHE LAZY TABLE c AS SELECT * FROM f");
+    let explain = |s: &Session, sql: &str, mode| {
+        let df = block_on(s.sql(sql)).unwrap();
+        block_on(df.explain(mode)).unwrap()
+    };
+    let join = "SELECT * FROM t JOIN c ON t.id = c.id";
+    let joins = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| l.contains("Join"))
+            .map(|l| {
+                let l = l.split('#').next().unwrap_or(l);
+                l.trim_start_matches([' ', '+', '-', ':']).to_owned()
+            })
+            .collect()
+    };
+    // `EXPLAIN COST` prints the default guess for any source without statistics, a plain scan
+    // of the file included; the cache must print the same guess, not a measured count.
+    let cost = explain(&s, "SELECT * FROM c", krishiv_session::ExplainMode::Cost);
+    let plain = explain(&s, "SELECT * FROM f", krishiv_session::ExplainMode::Cost);
+    let count = |text: &str| text.split("rowCount=").nth(1).map(|t| t[..8].to_owned());
+    assert_eq!(count(&cost), count(&plain), "{cost}\n{plain}");
+    let before = joins(&explain(&s, join, krishiv_session::ExplainMode::Simple));
+    run_sql(&s, "SELECT count(*) FROM c");
+    let after = joins(&explain(&s, join, krishiv_session::ExplainMode::Simple));
+    assert!(!before.is_empty(), "{before:?}");
+    assert_eq!(before, after);
+}
