@@ -467,6 +467,10 @@ pub struct Window {
     partitions: AtomicU64,
     rows: AtomicU64,
     counters: Arc<spill::Counters>,
+    /// The first function whose frame runs over a growing state (`collect_list`, `mode`, `listagg`): it
+    /// snapshots a copy per row, quadratic in the partition, which no per-partition headroom covers, so a
+    /// partition with it is never evaluated from its own file. Fixed per plan, found once.
+    growing: Option<usize>,
 }
 
 /// What evaluating a window takes, shared with the steps that run on the
@@ -680,6 +684,15 @@ impl Window {
             let (t, nullable) = f.output()?;
             fields.push(Field::new(&f.name, t, nullable));
         }
+        let mut growing = None;
+        for (i, f) in plan.functions.iter().enumerate() {
+            if let WindowFunction::Aggregate(a) = &f.function
+                && eval::snapshots_grow(a, f.shape()?)
+            {
+                growing = Some(i);
+                break;
+            }
+        }
         let encoder = |keys: &[SortKey]| {
             (!keys.is_empty())
                 .then(|| KeyEncoder::new(&input, keys))
@@ -701,6 +714,7 @@ impl Window {
             partitions: AtomicU64::new(0),
             rows: AtomicU64::new(0),
             counters: Arc::default(),
+            growing,
         })
     }
 
@@ -753,14 +767,14 @@ impl Window {
     /// flags against the rows before it, and what evaluating its rows
     /// holds ([`eval::cost`], exact for its rows, partitions and peer
     /// groups). `ingest`: the rows are the operator's input (counted in its
-    /// metrics), not spilled rows read back in the flush phase. Bytes past
-    /// `room` are refused as the pool would refuse them.
+    /// metrics), not spilled rows read back in the flush phase. Bytes
+    /// `admit` refuses are refused as the pool would refuse them.
     fn append(
         &self,
         l: &mut Local,
         batch: RecordBatch,
         ingest: bool,
-        room: usize,
+        admit: &mut dyn FnMut(usize) -> bool,
     ) -> Result<Result<(), usize>> {
         let n = batch.num_rows();
         let flags = |enc: &Option<Arc<KeyEncoder>>,
@@ -802,7 +816,7 @@ impl Window {
             .get_array_memory_size()
             .saturating_add(2 * n)
             .saturating_add(eval::cost(&env.plan, n, parts, peers, snapshot_bytes)?);
-        if cost > room || l.reservation.try_grow(cost).is_err() {
+        if !admit(cost) || l.reservation.try_grow(cost).is_err() {
             return Ok(Err(cost));
         }
         l.open_len = open_len;
@@ -1040,7 +1054,7 @@ impl Operator for Window {
         // After a refused flush the driver passes the same batch again: it
         // is appended already.
         if !l.flush_due
-            && let Err(bytes) = self.append(l, input.data().clone(), true, usize::MAX)?
+            && let Err(bytes) = self.append(l, input.data().clone(), true, &mut |_| true)?
         {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }

@@ -1410,6 +1410,84 @@ async fn flushing_drivers_together_leave_a_quarter_of_the_pool_free() {
     assert_eq!(root.reserved(), 0, "the query pool is empty at the end");
 }
 
+/// A driver that enters its flush phase after another one read back rows does not get a share of its own: what
+/// the first holds is counted, so the two together still leave a quarter of the limit free (review of 55958cf89,
+/// finding 1: the divisor rose after the first driver had taken three quarters).
+#[tokio::test]
+async fn a_driver_flushing_later_counts_what_the_first_holds() {
+    let limit = 8 << 20;
+    let inputs: Vec<Vec<Batch>> = (0..2_i64)
+        .map(|p| {
+            let rows: Vec<Row> = (0..40_000)
+                .map(|i| (Some(p), Some(i), p * 100_000 + i, Some(i % 1_000)))
+                .collect();
+            rows.chunks(1_000).map(batch).collect()
+        })
+        .collect();
+    let window = plan(functions(), true);
+    let plain = Window::new(schema(), window.clone(), true, None).unwrap();
+    let (_r, plain_ctx) = task(1 << 30);
+    let want: Vec<Vec<String>> = inputs
+        .iter()
+        .map(|input| {
+            outputs(
+                &drive(&plain, &plain_ctx, input).unwrap(),
+                window.functions.len(),
+            )
+        })
+        .collect();
+    let (_dir, scope) = spill_scope();
+    let op = Window::new(schema(), window.clone(), true, Some(scope)).unwrap();
+    let (root, first) = task(limit);
+    let second = TaskContext::new(
+        Arc::clone(first.query()),
+        TokioExecutor::deterministic(1).unwrap(),
+        SpillOwner::new(),
+        OperatorId(0),
+        "window",
+    );
+    let ctxs = [first, second];
+    let mut locals: Vec<crate::operator::LocalState> =
+        ctxs.iter().map(|c| op.local_state(c).unwrap()).collect();
+    let mut got = [Vec::new(), Vec::new()];
+    // Driver 0 alone: its input ends and it reads back until it holds more than half of the limit.
+    got[0] = ingest(&op, &mut locals[0], &ctxs[0], &inputs[0], 1).await;
+    let mut done = [false, false];
+    let mut peak = 0;
+    while root.reserved() <= limit / 2 {
+        done[0] = flush_step(&op, &mut locals[0], &ctxs[0], &mut got[0])
+            .await
+            .unwrap();
+        peak = peak.max(root.reserved());
+        assert!(!done[0], "driver 0 read back more than half of the limit");
+    }
+    // Then driver 1's input ends, and both flush.
+    got[1] = ingest(&op, &mut locals[1], &ctxs[1], &inputs[1], 1).await;
+    while !(done[0] && done[1]) {
+        for d in 0..2 {
+            if !done[d] {
+                done[d] = flush_step(&op, &mut locals[d], &ctxs[d], &mut got[d])
+                    .await
+                    .unwrap();
+                peak = peak.max(root.reserved());
+            }
+        }
+    }
+    assert!(
+        peak <= limit - limit / 4,
+        "the flush phases of two drivers held {peak} of {limit} bytes"
+    );
+    for d in 0..2 {
+        assert_eq!(outputs(&got[d], window.functions.len()), want[d]);
+    }
+    drop((got, locals));
+    for c in &ctxs {
+        c.consumer().consumer().release_credit();
+    }
+    drop(ctxs);
+    assert_eq!(root.reserved(), 0, "the query pool is empty at the end");
+}
+
 /// A running `collect_list` cannot be evaluated from a file, so the flush phase's bound does not apply to it: a
 /// spilled partition whose read-back takes between three quarters of the limit and the limit is evaluated in memory,
 /// as the pool grants it (review of db82e9f60, finding 2: the bound sent it to its file, which refuses it).
@@ -1447,14 +1525,15 @@ async fn a_growing_state_reads_back_past_three_quarters_of_the_limit() {
                     }
                 }
             }
-            (result.map(|()| outputs(&got, 1)), peak)
+            (result.map(|()| outputs(&got, 1)), peak, external(&op))
         }
     };
-    let (out, need) = flush_peak(1 << 30).await;
+    let (out, need, _) = flush_peak(1 << 30).await;
     assert_eq!(out.unwrap(), want);
     // The partition's read-back is past three quarters of this limit and within it.
     let limit = need + need / 5;
     assert!(need > limit - limit / 4 && need <= limit);
-    let (out, _) = flush_peak(limit).await;
+    let (out, _, external) = flush_peak(limit).await;
     assert_eq!(out.unwrap(), want, "the partition is evaluated in memory");
+    assert_eq!(external, 0, "no partition was evaluated from its own file");
 }
