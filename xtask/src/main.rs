@@ -34,7 +34,7 @@ use xtask::registry_coverage;
 use xtask::release_bump;
 use xtask::release_check;
 
-const USAGE: &str = "usage: cargo xtask <layering | admin-api [--write] [--base REF] [--allow-breaking-before-release] | qerror [--data DIR] [--scale N] [--suite tpch|tpcds]... [--ndv exact|theta] | metrics-gate | docs-config [PATH] | docs-errors [--check | PATH] | docs-metrics [PATH] | docs-analyze [--check [--base REF]] | docs-sql [--check] | docs-io [--check] | docs-examples [--check] | docs-python [--check] | package-pages [--check] | packaging [--check] | docs-rust [--check] | compat-summary --name N --report FILE --known DIR [--skips FILE]... | docs-compat [--report FILE] [--data FILE] [PATH] | budgets [--build-time] [--measure-only | --write-baseline] | budgets --compare FILE [--baseline FILE] | budgets --precheck [--base REF] [--repo DIR] | budgets --cache-main [--repo DIR] | wheel-sizes DIR [--budgets FILE] [--write | --measure-only FILE] | wheel-sizes --compare FILE [--budgets FILE | --baseline FILE] | setup [--install] | doctor | stack up|down|status [--kafka] | coverage [--no-branch] [--all-features] [--html] [--keep-build] [-p PKG]... | coverage-summary [--markdown] [--json] [--check FLOORS [--previous SUMMARY]] [PATH] | coverage-scope [--tests] --base REF [--head REF] [--repo DIR] | hook-scope --base REF [--head REF] [--repo DIR]| diff-coverage --base REF [--head REF] [--lcov PATH[:PREFIX]]... [--fail-under PCT] | pr-size|pr-size-value|changes|dco --base REF [--head REF] [--repo DIR] | changelog check --base REF [--head REF] [--labels a,b] | changelog pending | changelog assemble VERSION [--highlights FILE] | workflow-lint [DIR] | spdx [ROOT] | source-guard [ROOT] | registry-coverage | connect-coverage [--check] | quarantine [--list | --flaky LOG] | release-check [VERSION] | release-bump VERSION [--check] | ci-time [--workflow F] [--limit N] [--event E] [--file FILE] [--compare BEFORE AFTER] | file-size [--write-baseline [--base REF] [--only PATH]...] | map CRATE | maps-check [--report] | tokio-console-check | check-format-neutral [ROOT] | pgo train [--sf N] | pgo use | pgo runner | pgo check-ids DIR | profile <QUERY | -f FILE> [--table NAME=PATH]... [--conf KEY=VALUE]... [--tool auto|perf|samply] [--out DIR] [--no-flamegraph] | precheck [--base REF] [--fast] [--full] [--allow-stale] [--coverage-dependents] [--memory-cap SIZE] | codeql-proxy [--base REF] | golden [--tag T] [--jdk 17|21] [--manifest F] [--out F] [--engine reject-all|sql-parse|session] [--cases F] [--ratchet check|update] [--reclassify CATEGORY] [--known-failures F]>";
+const USAGE: &str = "usage: cargo xtask <layering | admin-api [--write] [--base REF] [--allow-breaking-before-release] | qerror [--data DIR] [--scale N] [--suite tpch|tpcds]... [--ndv exact|theta] | metrics-gate | docs-config [PATH] | docs-errors [--check | PATH] | docs-metrics [PATH] | docs-analyze [--check [--base REF]] | docs-sql [--check] | docs-io [--check] | docs-examples [--check] | docs-python [--check] | package-pages [--check] | packaging [--check] | docs-rust [--check] | compat-summary --name N --report FILE --known DIR [--skips FILE]... | docs-compat [--report FILE] [--data FILE] [PATH] | budgets [--build-time] [--measure-only | --write-baseline] | budgets --compare FILE [--baseline FILE] | budgets --precheck [--base REF] [--repo DIR] | budgets --cache-main [--repo DIR] | wheel-sizes DIR [--budgets FILE] [--write | --measure-only FILE] | wheel-sizes --compare FILE [--budgets FILE | --baseline FILE] | artifact-sizes --measure-only OUT KEY=PATH... | artifact-sizes --compare DIR [--baseline DIR] | setup [--install] | doctor | stack up|down|status [--kafka] | coverage [--no-branch] [--all-features] [--html] [--keep-build] [-p PKG]... | coverage-summary [--markdown] [--json] [--check FLOORS [--previous SUMMARY]] [PATH] | coverage-scope [--tests] --base REF [--head REF] [--repo DIR] | hook-scope --base REF [--head REF] [--repo DIR]| diff-coverage --base REF [--head REF] [--lcov PATH[:PREFIX]]... [--fail-under PCT] | pr-size|pr-size-value|changes|dco --base REF [--head REF] [--repo DIR] | changelog check --base REF [--head REF] [--labels a,b] | changelog pending | changelog assemble VERSION [--highlights FILE] | workflow-lint [DIR] | spdx [ROOT] | source-guard [ROOT] | registry-coverage | connect-coverage [--check] | quarantine [--list | --flaky LOG] | release-check [VERSION] | release-bump VERSION [--check] | ci-time [--workflow F] [--limit N] [--event E] [--file FILE] [--compare BEFORE AFTER] | file-size [--write-baseline [--base REF] [--only PATH]...] | map CRATE | maps-check [--report] | tokio-console-check | check-format-neutral [ROOT] | pgo train [--sf N] | pgo use | pgo runner | pgo check-ids DIR | profile <QUERY | -f FILE> [--table NAME=PATH]... [--conf KEY=VALUE]... [--tool auto|perf|samply] [--out DIR] [--no-flamegraph] | precheck [--base REF] [--fast] [--full] [--allow-stale] [--coverage-dependents] [--memory-cap SIZE] | codeql-proxy [--base REF] | golden [--tag T] [--jdk 17|21] [--manifest F] [--out F] [--engine reject-all|sql-parse|session] [--cases F] [--ratchet check|update] [--reclassify CATEGORY] [--known-failures F]>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -68,6 +68,13 @@ fn main() -> ExitCode {
             run_wheel_sizes_compare(Path::new(file), flags)
         }
         ["wheel-sizes", dir, flags @ ..] => run_wheel_sizes(Path::new(dir), flags),
+        ["artifact-sizes", "--measure-only", out, pairs @ ..] => {
+            run_artifact_sizes_measure(Path::new(out), pairs)
+        }
+        ["artifact-sizes", "--compare", dir, "--baseline", base] => {
+            run_artifact_sizes_compare(Path::new(dir), Some(Path::new(base)))
+        }
+        ["artifact-sizes", "--compare", dir] => run_artifact_sizes_compare(Path::new(dir), None),
         ["setup"] => dev::run_setup_full(&workspace_root(), false),
         ["setup", "--install"] => dev::run_setup_full(&workspace_root(), true),
         ["doctor"] => dev::run_doctor(&workspace_root()),
@@ -477,6 +484,93 @@ fn run_wheel_sizes(dir: &Path, flags: &[&str]) -> Result<(), String> {
     gate_wheel_sizes(&base.wheel_bytes.unwrap_or_default(), &measured)
 }
 
+/// `artifact-sizes --measure-only OUT KEY=PATH...` (0.4 IE-13c): writes the
+/// size of each `PATH` under its `KEY` (`<column>:<platform>`, column one of
+/// the packaging matrix's sized artifacts) as JSON to `OUT`. The release
+/// binaries, image and npm workflows upload it; the gate reads every file of a
+/// folder with `artifact-sizes --compare`.
+fn run_artifact_sizes_measure(out: &Path, pairs: &[&str]) -> Result<(), String> {
+    if pairs.is_empty() {
+        return Err(USAGE.to_owned());
+    }
+    let mut measured = std::collections::BTreeMap::new();
+    for pair in pairs {
+        let (key, path) = pair.split_once('=').ok_or_else(|| USAGE.to_owned())?;
+        xtask::packaging::check_size_key(key)?;
+        let bytes = std::fs::metadata(path)
+            .map_err(|e| format!("cannot stat {path}: {e}"))?
+            .len();
+        if measured.insert(key.to_owned(), bytes).is_some() {
+            return Err(format!("artifact size key {key} given twice"));
+        }
+    }
+    let json = serde_json::to_string_pretty(&measured).map_err(|e| e.to_string())? + "\n";
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(out, json).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    println!(
+        "measured {} artifacts into {}",
+        measured.len(),
+        out.display()
+    );
+    Ok(())
+}
+
+/// Reads every `*.json` measurement in `dir` into one map; a key measured
+/// twice, an invalid key or an empty folder is an error.
+fn read_artifact_sizes(dir: &Path) -> Result<std::collections::BTreeMap<String, u64>, String> {
+    let mut all = std::collections::BTreeMap::new();
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    for file in files {
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let sizes: std::collections::BTreeMap<String, u64> =
+            serde_json::from_str(&text).map_err(|e| format!("bad {}: {e}", file.display()))?;
+        for (key, bytes) in sizes {
+            xtask::packaging::check_size_key(&key)?;
+            if all.insert(key.clone(), bytes).is_some() {
+                return Err(format!(
+                    "artifact {key} measured twice in {}",
+                    dir.display()
+                ));
+            }
+        }
+    }
+    if all.is_empty() {
+        return Err(format!("no artifact sizes in {}", dir.display()));
+    }
+    Ok(all)
+}
+
+/// `artifact-sizes --compare DIR [--baseline DIR]`: gates the sizes measured
+/// in `DIR` against the measurement of main in `--baseline DIR`; without one
+/// (no main measurement yet) it only reports. Growth past
+/// [`xtask::budgets::MAX_GROWTH_PERCENT`] or a new artifact fails unless
+/// `BUDGET_APPROVED=1` (the `budget-approved` label).
+fn run_artifact_sizes_compare(dir: &Path, baseline: Option<&Path>) -> Result<(), String> {
+    let measured = read_artifact_sizes(dir)?;
+    let recorded = match baseline {
+        Some(b) => read_artifact_sizes(b)?,
+        None => std::collections::BTreeMap::new(),
+    };
+    let cmp = xtask::wheels::compare_named(
+        "artifact",
+        "has no size in the main measurement",
+        &recorded,
+        &measured,
+    );
+    gate_sizes("Artifact sizes", "artifact size", &cmp)
+}
+
 /// Reads a `--measure-only` file: wheel key to bytes.
 fn read_wheel_sizes(file: &Path) -> Result<std::collections::BTreeMap<String, u64>, String> {
     let text = std::fs::read_to_string(file)
@@ -528,7 +622,13 @@ fn gate_wheel_sizes(
     measured: &std::collections::BTreeMap<String, u64>,
 ) -> Result<(), String> {
     let cmp = xtask::wheels::compare(recorded, measured);
-    let summary = format!("## Wheel sizes\n\n{}", cmp.markdown);
+    gate_sizes("Wheel sizes", "wheel size", &cmp)
+}
+
+/// Prints a size comparison under `## {title}`; a violation fails unless
+/// `BUDGET_APPROVED=1`.
+fn gate_sizes(title: &str, what: &str, cmp: &xtask::wheels::WheelComparison) -> Result<(), String> {
+    let summary = format!("## {title}\n\n{}", cmp.markdown);
     println!("{summary}");
     append_step_summary(&summary);
     if cmp.violations.is_empty() {
@@ -543,10 +643,9 @@ fn gate_wheel_sizes(
         append_step_summary(note);
         Ok(())
     } else {
-        Err(
-            "wheel size budget exceeded; add the `budget-approved` label or set BUDGET_APPROVED=1"
-                .to_owned(),
-        )
+        Err(format!(
+            "{what} budget exceeded; add the `budget-approved` label or set BUDGET_APPROVED=1"
+        ))
     }
 }
 

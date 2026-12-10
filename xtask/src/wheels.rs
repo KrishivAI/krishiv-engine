@@ -42,8 +42,26 @@ pub fn compare(
     recorded: &BTreeMap<String, u64>,
     measured: &BTreeMap<String, u64>,
 ) -> WheelComparison {
+    compare_named(
+        "wheel",
+        "has no recorded size in budgets.json",
+        recorded,
+        measured,
+    )
+}
+
+/// Compares `measured` sizes with `recorded` ones; `noun` names what is
+/// measured (the table's first column and each violation), `missing` ends the
+/// violation of an entry with no recorded size.
+#[must_use]
+pub fn compare_named(
+    noun: &str,
+    missing: &str,
+    recorded: &BTreeMap<String, u64>,
+    measured: &BTreeMap<String, u64>,
+) -> WheelComparison {
     let mut out = WheelComparison {
-        markdown: String::from("| wheel | recorded | current | change |\n|---|---|---|---|\n"),
+        markdown: format!("| {noun} | recorded | current | change |\n|---|---|---|---|\n"),
         ..WheelComparison::default()
     };
     if recorded.is_empty() {
@@ -72,16 +90,15 @@ pub fn compare(
                     .push_str(&format!("| {key} | {base} | {now} | {change} |\n"));
                 if over {
                     out.violations.push(format!(
-                        "wheel {key} grew from {base} to {now} bytes (more than {MAX_GROWTH_PERCENT}%)"
+                        "{noun} {key} grew from {base} to {now} bytes (more than {MAX_GROWTH_PERCENT}%)"
                     ));
                 }
             }
             None => {
                 out.markdown
                     .push_str(&format!("| {key} | — | {now} | new |\n"));
-                out.violations.push(format!(
-                    "wheel {key} ({now} bytes) has no recorded size in budgets.json"
-                ));
+                out.violations
+                    .push(format!("{noun} {key} ({now} bytes) {missing}"));
             }
         }
     }

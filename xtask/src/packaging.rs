@@ -61,6 +61,33 @@ const WHEEL: &str = "bytes per wheel tag (`wheel-sizes`), third-party crates (`b
 const BINARY: &str = "`dist` binary bytes, third-party crates (`budgets`)";
 /// The budget every artifact has: its third-party crate count, gated by `cargo xtask budgets` (0.4 IE-13c).
 const CRATES: &str = "third-party crates (`budgets`)";
+/// Release binaries, the image and the npm addon: their bytes too, per platform (`cargo xtask artifact-sizes`).
+const SIZED: &str = "bytes per platform (`artifact-sizes`), third-party crates (`budgets`)";
+
+/// The matrix columns whose bytes `cargo xtask artifact-sizes` gates; a size key is `<column>:<platform>`.
+pub const SIZED_ARTIFACTS: &[&str] = &["cli-release", "docker", "npm"];
+
+/// Checks an `artifact-sizes` key: `<column>:<platform>`, the column one of [`SIZED_ARTIFACTS`] and the
+/// platform non-empty without spaces.
+///
+/// # Errors
+/// Names the key and the columns allowed.
+pub fn check_size_key(key: &str) -> Result<(), String> {
+    let ok = key.split_once(':').is_some_and(|(column, platform)| {
+        SIZED_ARTIFACTS.contains(&column)
+            && !platform.is_empty()
+            && !platform.contains(char::is_whitespace)
+            && !platform.contains(':')
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "artifact size key `{key}` is not `<column>:<platform>` with a column of {}",
+            SIZED_ARTIFACTS.join(", ")
+        ))
+    }
+}
 
 const BUILDS: &[Build] = &[
     Build {
@@ -82,14 +109,14 @@ const BUILDS: &[Build] = &[
         title: "CLI release binaries (install.sh, GitHub releases)",
         package: "krishiv-cli",
         extra: Extra::ReleaseFeatures,
-        budget: CRATES,
+        budget: SIZED,
     },
     Build {
         key: "docker",
         title: "Container image",
         package: "krishiv-cli",
         extra: Extra::DockerArg,
-        budget: CRATES,
+        budget: SIZED,
     },
     Build {
         key: "cargo-install",
@@ -117,7 +144,7 @@ const BUILDS: &[Build] = &[
         title: "npm addon (`npm install krishiv`)",
         package: "krishiv-node",
         extra: Extra::NodeAddon,
-        budget: CRATES,
+        budget: SIZED,
     },
 ];
 
@@ -846,6 +873,33 @@ pub fn run(root: &Path, check: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn size_keys_name_a_sized_column_and_a_platform() {
+        assert!(check_size_key("cli-release:x86_64-unknown-linux-gnu").is_ok());
+        assert!(check_size_key("docker:linux/amd64").is_ok());
+        assert!(check_size_key("npm:linux-x64-gnu").is_ok());
+        for bad in [
+            "wheel:x",
+            "cli-release",
+            "cli-release:",
+            "npm:a b",
+            "npm:a:b",
+            "docker",
+        ] {
+            let err = check_size_key(bad).expect_err(bad);
+            assert!(err.contains("cli-release, docker, npm"), "{err}");
+        }
+        let keys: Vec<&str> = BUILDS
+            .iter()
+            .filter(|b| b.budget == SIZED)
+            .map(|b| b.key)
+            .collect();
+        assert_eq!(
+            keys, SIZED_ARTIFACTS,
+            "the page and the gate name the same columns"
+        );
+    }
+
     use super::*;
 
     fn resolved(entries: &[(&str, &[&str])]) -> Resolved {

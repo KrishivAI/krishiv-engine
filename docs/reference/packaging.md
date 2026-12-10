@@ -133,9 +133,9 @@ Each artifact's size is gated: a pull request that grows a measure by more than 
 |---|---|---|---|
 | Python wheel (`pip install krishiv`) | `krishiv-python` | `default` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
 | Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
-| CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` | third-party crates (`budgets`) |
-| Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest` | third-party crates (`budgets`) |
+| CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest` | bytes per platform (`artifact-sizes`), third-party crates (`budgets`) |
+| Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest` | bytes per platform (`artifact-sizes`), third-party crates (`budgets`) |
 | `cargo install krishiv-cli` | `krishiv-cli` | `default` | `dist` binary bytes, third-party crates (`budgets`) |
 | `krishiv` crate (default features) | `krishiv` | `default` | third-party crates (`budgets`) |
 | `krishiv` crate (`full`) | `krishiv` | `--features full` | third-party crates (`budgets`) |
-| npm addon (`npm install krishiv`) | `krishiv-node` | `default` | third-party crates (`budgets`) |
+| npm addon (`npm install krishiv`) | `krishiv-node` | `default` | bytes per platform (`artifact-sizes`), third-party crates (`budgets`) |
