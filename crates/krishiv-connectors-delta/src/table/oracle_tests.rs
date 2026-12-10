@@ -127,7 +127,7 @@ impl Env {
     }
 
     /// Every batch `source` returns, or the first error.
-    pub(super) fn try_run(
+    pub(crate) fn try_run(
         &self,
         source: Arc<dyn Source>,
     ) -> Result<Vec<RecordBatch>, KrishivError> {
@@ -160,7 +160,7 @@ impl Env {
     }
 
     /// Every batch `source` returns, run by the deterministic executor with two drivers.
-    pub(super) fn run(&self, source: Arc<dyn Source>) -> Vec<RecordBatch> {
+    pub(crate) fn run(&self, source: Arc<dyn Source>) -> Vec<RecordBatch> {
         let ct = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

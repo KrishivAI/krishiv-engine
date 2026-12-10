@@ -92,6 +92,16 @@ impl ChangeFeed {
         })
     }
 
+    /// The same feed with its kernel calls bound to the running query's cancellation (a scan's
+    /// reads), not the planning token it was opened with.
+    #[must_use]
+    pub fn for_query(&self, query: &Arc<krishiv_exec::QueryContext>) -> Self {
+        Self {
+            engine: self.engine.for_query(query),
+            ..self.clone()
+        }
+    }
+
     /// The feed's columns: the table's at the end version, then [`CHANGE_COLUMNS`].
     #[must_use]
     pub fn schema(&self) -> SchemaRef {

@@ -8,9 +8,11 @@
 
 pub mod bounds;
 pub mod read;
+pub mod table;
 
 pub use self::bounds::{ChangeBound, ChangeRange};
 pub use self::read::{ChangeBatches, ChangeFeed};
+pub use self::table::ChangeFeedTable;
 
 #[cfg(test)]
 mod tests;

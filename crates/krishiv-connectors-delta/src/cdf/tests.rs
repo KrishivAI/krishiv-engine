@@ -12,8 +12,10 @@ use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::DataType as ArrowType;
 use chrono::{DateTime, Duration};
 use krishiv_common::error::KrishivError;
+use krishiv_exec::ScanPushdowns;
+use krishiv_io::ColumnPath;
 use krishiv_kernels::datetime::{FixedOffset, ZoneRef};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::{ChangeBound, ChangeFeed, ChangeRange};
 use crate::table::oracle_tests::{Env, fixtures};
@@ -385,4 +387,51 @@ fn cdf_instant_edges_match_delta_spark() {
     ]) {
         assert!(got.contains(&w), "{w:?} in {got:?}");
     }
+}
+
+/// Every row and column of each table's whole feed, read through the executor as a
+/// [`ChangeFeedTable`] scan: the rows [`ChangeFeed::batches`] gives, in the feed's schema.
+#[test]
+fn the_table_scans_what_the_feed_reads() {
+    // `enabled-later` has the feed off on some versions: the oracle test covers its errors.
+    for name in ["basic", "dv", "partitioned", "ict"] {
+        let env = Env::fixture(&format!("cdf/{name}"));
+        let range = || ChangeRange::versions(0, None);
+        let (names, direct) = read(&env, range()).unwrap();
+        let feed = env
+            .block_on(ChangeFeed::open(env.engine.clone(), range(), None))
+            .unwrap();
+        let table = super::ChangeFeedTable::new(feed);
+        let scan = krishiv_exec::planner::TableProvider::scan(&table).unwrap();
+        let scanned = env.run(scan.build(ScanPushdowns::default()).unwrap());
+        let fields: Vec<Value> = names.iter().cloned().map(Value::String).collect();
+        assert_eq!(scanned[0].schema(), table.feed().schema(), "{name}");
+        assert_eq!(rows(&scanned, &fields), rows(&direct, &fields), "{name}");
+    }
+}
+
+/// A projection of data and change columns, in its own order; filters stay above the scan.
+#[test]
+fn the_table_scan_takes_a_projection() {
+    let env = Env::fixture("cdf/basic");
+    let feed = env
+        .block_on(ChangeFeed::open(
+            env.engine.clone(),
+            ChangeRange::versions(1, None),
+            None,
+        ))
+        .unwrap();
+    let table = super::ChangeFeedTable::new(feed);
+    let scan = krishiv_exec::planner::TableProvider::scan(&table).unwrap();
+    let pushdowns = ScanPushdowns {
+        projection: Some(vec![ColumnPath::new("_change_type"), ColumnPath::new("id")]),
+        ..ScanPushdowns::default()
+    };
+    let batches = env.run(scan.build(pushdowns).unwrap());
+    let schema = batches[0].schema();
+    let got: Vec<&String> = schema.fields().iter().map(|f| f.name()).collect();
+    assert_eq!(got, ["_change_type", "id"]);
+    let fields = [json!("_change_type"), json!("id")];
+    let (_, direct) = read(&env, ChangeRange::versions(1, None)).unwrap();
+    assert_eq!(rows(&batches, &fields), rows(&direct, &fields));
 }
