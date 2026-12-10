@@ -319,7 +319,7 @@ impl Infer<'_> {
         };
         if self.time_type && matches!(self.dt.parse_time(p()), Ok(Some(_))) {
             Ty::Time
-        } else if self.default_ntz && matches!(self.dt.parse_ntz_exact(p()), Ok(Some(_))) {
+        } else if self.default_ntz && matches!(self.dt.parse_ntz(p()), Ok(Some(_))) {
             Ty::Ntz
         } else if matches!(self.dt.parse_timestamp_exact(p()), Ok(Some(_)))
             || (self.legacy && krishiv_kernels::text::spark_string_to_timestamp_ntz(s).is_some())

@@ -757,6 +757,9 @@ pub enum TableFactorKind {
         dynamic_name: Option<DynamicName>,
         /// The arguments (`TABLE(...)` ones included).
         args: Vec<FunctionArg>,
+        /// As [`Function::builtin`]: the name is qualified `builtin.` or `system.builtin.`
+        /// under Spark 4.2's grammar, so a generator so named lowers as the bare one.
+        builtin: bool,
     },
     /// `JSON_TABLE(input, 'path' COLUMNS (...) [NULL | ERROR ON ERROR])` (Spark 4.3, the flat form: no `NESTED PATH`).
     JsonTable(Box<JsonTable>),
@@ -1377,6 +1380,11 @@ pub struct Function {
     /// `IDENTIFIER(expr)` written as the function's name, which `name`
     /// then holds as the word `IDENTIFIER`.
     pub dynamic_name: Option<DynamicName>,
+    /// The name is qualified `builtin.` or `system.builtin.` and the grammar is Spark 4.2's
+    /// ([`ParserOptions::qualified_temp_functions`](crate::ParserOptions)), where such a
+    /// qualifier names the built-in function: lowering then reads a generator call so
+    /// qualified as the unqualified one. Before 4.2 it is `false` and the call stays a call.
+    pub builtin: bool,
     /// Source text.
     pub span: Span,
 }

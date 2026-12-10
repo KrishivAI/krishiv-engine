@@ -39,6 +39,7 @@ mod hof;
 mod in_prefix;
 mod interval;
 pub(crate) mod logic;
+mod narrow;
 mod nested_cast;
 #[cfg(test)]
 mod short_circuit_tests;
@@ -128,7 +129,7 @@ pub(crate) fn eval_where(
     if selected == 0 {
         return Ok(new_null_array(e.data_type(), rows));
     }
-    let chosen = select_rows(batch, mask)?;
+    let chosen = narrow::selected_rows(batch, mask, e.columns_read())?;
     eval_chosen(e, &chosen, mask, partition)
 }
 
@@ -141,7 +142,7 @@ pub(crate) fn select_rows(
         .map_err(|err| internal(&err.to_string()))
 }
 
-/// `e` over `chosen`, the rows [`select_rows`] took by `mask`, spread back
+/// `e` over `chosen`, the rows of a batch selected by `mask`, spread back
 /// over the mask's rows (NULL where it is unset).
 pub(crate) fn eval_chosen(
     e: &dyn PhysExpr,
@@ -207,6 +208,11 @@ pub(crate) trait PhysExpr: Send + Sync + fmt::Debug {
     /// This expression with a row's own arithmetic overflow as NULL instead of
     /// an error, if it can do that without running again by row (`TryEval`).
     fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
+        None
+    }
+    /// The input columns it reads, by index, when it is known to read no
+    /// others: [`eval_where`] then copies only those (see [`narrow`]).
+    fn columns_read(&self) -> Option<&[bool]> {
         None
     }
 }
@@ -638,8 +644,11 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 if variant_cast::is_variant_cast(child.data_type(), to) {
                     return variant_cast::compile(child, to, *mode, input.env);
                 }
+                let forced = expr
+                    .resolved_type()
+                    .map(|from| krishiv_plan::analyzer::cast_may_yield_null(&from, to, *mode));
                 Ok(nested_cast::narrowed(
-                    cast::compile(child, to, *mode, input)?,
+                    cast::compile(child, to, *mode, forced, input)?,
                     to,
                 ))
             }
@@ -709,6 +718,13 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 }),
                 order => order.map(|order| placeholders(&mut args, order)),
             };
+            // An argument held back runs over a copy of the rows left to it: only the columns it reads.
+            let held = held.map(|held| {
+                held.into_iter()
+                    .zip(&f.args)
+                    .map(|(arg, ir)| narrow::operand(ir, input, arg))
+                    .collect::<Vec<_>>()
+            });
             let built = match &f.id {
                 FunctionId::Builtin(b) => builtin(*b, f, args, input, e),
                 FunctionId::Registry { name, .. } => {
@@ -1003,8 +1019,11 @@ fn builtin(
     let env = input.env;
     Ok(match (b, args.len()) {
         (Builtin::And | Builtin::Or, 2) => {
-            let r = args.pop().ok_or_else(arity)?;
+            let mut r = args.pop().ok_or_else(arity)?;
             let l = args.pop().ok_or_else(arity)?;
+            if let Some(right_ir) = f.args.get(1) {
+                r = narrow::operand(right_ir, input, r);
+            }
             let r_never_raises = runs_anywhere(f, 1, env.ansi);
             let r_costly = f.args.get(1).is_some_and(|a| cost::costly(a));
             logic::and_or(b == Builtin::And, l, r, r_never_raises, r_costly)
@@ -1141,7 +1160,7 @@ fn conjunction_of(f: &ResolvedFunction, input: Input<'_>) -> Result<Arc<dyn Phys
         .into_iter()
         .map(|c| {
             Ok(conjunction::Part {
-                expr: compile(c, input)?,
+                expr: narrow::operand(c, input, compile(c, input)?),
                 movable: !krishiv_plan::may_raise(c, input.env.ansi)
                     && krishiv_plan::is_deterministic(c),
                 cost: cost::class(c),

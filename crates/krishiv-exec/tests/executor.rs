@@ -1897,6 +1897,53 @@ async fn small_batches_are_joined_before_operators_and_sinks_that_allow_it() {
     }
 }
 
+/// A sink that says no at the start but allows joining later
+/// (`Sink::coalesce_input_now`, a sorted-runs aggregate's driver that left
+/// the run path): from the batch after it says yes, the driver joins the
+/// small batches before the sink and the operators that ask; not under
+/// `krishiv.exec.coalesceInput=false`.
+#[tokio::test]
+async fn a_sink_that_allows_joining_later_gets_joined_batches_from_then_on() {
+    let runner = QueryRunner::new(executor(2));
+    let root = root(1 << 30);
+    for (id, key) in [(1, true), (2, false)] {
+        let q = query(
+            &root,
+            id,
+            ExecConfig {
+                batch_size: 1000,
+                morsel_rows: 1 << 20,
+                coalesce_input: key,
+                ..ExecConfig::default()
+            },
+        );
+        let (_, scan) = scan(105_000);
+        let sizes = Arc::new(Sizes(std::sync::Mutex::new(Vec::new())));
+        let filtered = pipe(scan, Filter::new(|v| v % 100 == 0));
+        let plan_input = pipe(filtered, Arc::clone(&sizes) as Arc<dyn Operator>);
+        let buffer = Buffer::new(false, None);
+        buffer.joins_after.store(20, Ordering::Relaxed);
+        let plan = Arc::new(Break(plan_input, Arc::clone(&buffer), true));
+        let out = run(&runner, plan, &q).await.unwrap();
+        let expected: Vec<i64> = (0..105_000).step_by(100).collect();
+        assert_eq!(values(&out), expected, "case {id}");
+        let seen = sizes.0.lock().unwrap().clone();
+        let sunk = buffer.sunk.load(Ordering::Relaxed);
+        if key {
+            // 20 batches alone; the other 85 (850 rows, under the batch
+            // size) are held and go on before `finish`.
+            let mut want = vec![10; 20];
+            want.push(850);
+            assert_eq!(seen, want, "case {id}");
+            assert_eq!(sunk, 21, "case {id}");
+        } else {
+            assert_eq!(seen, vec![10; 105], "case {id}");
+            assert_eq!(sunk, 105, "case {id}");
+        }
+        assert_released(&root);
+    }
+}
+
 /// Passes the first `n` rows on and then finishes, as a limit does.
 struct TakeN {
     n: usize,

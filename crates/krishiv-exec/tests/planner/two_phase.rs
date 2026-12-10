@@ -65,7 +65,7 @@ fn an_aggregate_over_rows_that_move_has_a_partial_phase() {
     let env = env();
     insta::assert_snapshot!(explain(&env, "SELECT a, count(*), sum(b) FROM t GROUP BY a"), @"
     Project [a#0, count(1)#4611686018427387904 AS count(1)#3, sum(b#1)#4611686018427387905 AS sum(b)#4]
-    +- HashAggregate keys=[a#0], functions=[count(1), sum(b#1)]
+    +- HashAggregate keys=[a#0], functions=[count(1), sum(b#1)], sorted runs candidate: [a#0]
        +- Exchange hashpartitioning(a#0)
           +- PartialHashAggregate keys=[a#0], functions=[count(1), sum(b#1)]
              +- Scan spark_catalog.default.t [a#0, b#1]

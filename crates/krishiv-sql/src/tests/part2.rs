@@ -1273,3 +1273,18 @@ fn collate_types_and_nameless_aliases() {
     };
     assert!(t.as_query.is_some());
 }
+
+#[test]
+fn replace_table_is_replace_only() {
+    let d = ParserOptions::default();
+    let create = |sql: &str| match parse_statement(sql, &d).unwrap() {
+        ast::Statement::CreateTable(t) => t,
+        other => panic!("{sql} is {other:?}"),
+    };
+    let t = create("REPLACE TABLE t (a INT) USING delta");
+    assert!(t.or_replace && t.replace_only);
+    let t = create("CREATE OR REPLACE TABLE t (a INT) USING delta");
+    assert!(t.or_replace && !t.replace_only);
+    let t = create("CREATE TABLE t (a INT)");
+    assert!(!t.or_replace && !t.replace_only);
+}

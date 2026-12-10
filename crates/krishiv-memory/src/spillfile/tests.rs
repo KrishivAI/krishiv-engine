@@ -37,6 +37,8 @@ use super::format::{self, FILE_HEADER_LEN, FRAME_HEADER_LEN};
 use super::*;
 use crate::{ConsumerId, MemoryConfig, MemoryPool, Reservation, TreePool};
 
+mod spill_dir;
+
 /// A fresh path (not created yet) inside a temporary directory of its own.
 /// The whole temporary directory is removed on drop, also when the test
 /// panics, whatever the test left at the path (a directory, a file, a
@@ -222,6 +224,60 @@ fn max_read_reservation_is_what_reading_back_needs() {
             read_all(&file, &short),
             Err(SpillError::Memory(_))
         ));
+    }
+}
+
+/// `write_bytes` covers what a write reserves: a pool of exactly that size
+/// takes the write (a view column's copy, a wide nullable frame's
+/// compressed body and a weighted batch), for every codec.
+#[test]
+fn a_pool_of_write_bytes_takes_the_write() {
+    let wide = {
+        let fields: Vec<_> = (0..2_000)
+            .map(|i| Field::new(format!("c{i}"), DataType::Int64, true))
+            .collect();
+        let column: ArrayRef = Arc::new(Int64Array::from(vec![None::<i64>]));
+        Batch::new(
+            RecordBatch::try_new(Arc::new(Schema::new(fields)), vec![column; 2_000]).unwrap(),
+        )
+    };
+    let views = {
+        let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8View, true)]));
+        let column: StringViewArray = (0..2_000)
+            .map(|i| Some(format!("a longer string value {i}")))
+            .collect();
+        Batch::new(RecordBatch::try_new(schema, vec![Arc::new(column.slice(100, 50))]).unwrap())
+    };
+    // Views over many 8 KiB blocks, half of them referenced: compaction
+    // copies the referenced bytes into one buffer far larger than any block.
+    let blocks = {
+        let schema = Arc::new(Schema::new(vec![Field::new("s", DataType::Utf8View, true)]));
+        let mut b = arrow_array::builder::StringViewBuilder::new().with_fixed_block_size(8 << 10);
+        for i in 0..20_000 {
+            b.append_value(format!("{i:0>100}"));
+        }
+        let column = b.finish();
+        assert!(column.data_buffers().len() > 200);
+        Batch::new(RecordBatch::try_new(schema, vec![Arc::new(column.slice(0, 10_000))]).unwrap())
+    };
+    let weighted = int_batch(0, 3_000, Weights::Column(Int64Array::from(vec![2; 3_000])));
+    for codec in [SpillCodec::None, SpillCodec::Lz4, SpillCodec::Zstd] {
+        for batch in [&wide, &views, &blocks, &weighted] {
+            let (_dir, _manager, scope, unlimited) = env(codec);
+            let probe = scope
+                .writer(batch.schema(), unlimited.reservation())
+                .unwrap();
+            let need = probe.write_bytes(batch);
+            drop(probe);
+            assert!(
+                need >= 2 * SpillWriter::frame_bytes(batch),
+                "{codec:?}: {need}"
+            );
+            let exact = Pool::new(Some(need));
+            let mut w = scope.writer(batch.schema(), exact.reservation()).unwrap();
+            w.write(batch)
+                .unwrap_or_else(|e| panic!("{codec:?}: {need}: {e}"));
+        }
     }
 }
 
@@ -831,256 +887,6 @@ fn a_directory_removed_under_a_writer_is_an_io_error() {
     assert!(is_io(&err, "create"), "{err:?}");
 }
 
-#[test]
-fn open_removes_sessions_of_dead_processes_only() {
-    let dir = TestDir::new();
-    dir.create();
-    // A crashed process's session: lock file nobody holds, directory with data.
-    fs::create_dir_all(dir.0.join("krishiv-spill-123-abc-0/q0")).unwrap();
-    fs::write(dir.0.join("krishiv-spill-123-abc-0/q0/0.spill"), b"junk").unwrap();
-    fs::write(dir.0.join("krishiv-spill-123-abc-0.lock"), b"").unwrap();
-    // A lock whose directory is already gone, and a directory whose lock is.
-    fs::write(dir.0.join("krishiv-spill-124-abc-0.lock"), b"").unwrap();
-    fs::create_dir_all(dir.0.join("krishiv-spill-125-abc-0/q0")).unwrap();
-    // Not ours: other names, bad ids, plain files with our prefix.
-    fs::write(dir.0.join("notes.txt"), b"keep").unwrap();
-    fs::create_dir_all(dir.0.join("krishiv-spill-NOT_AN_ID")).unwrap();
-    fs::write(dir.0.join("krishiv-spill-NOT_AN_ID.lock"), b"").unwrap();
-    fs::write(dir.0.join("krishiv-spill-126"), b"a file, not a session").unwrap();
-
-    let live = SpillManager::open(&dir.config(SpillCodec::Lz4)).unwrap();
-    assert_eq!(live.stale_sessions_removed(), 3);
-    let live_session = live.session_dir().to_path_buf();
-    let live_name = live_session
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let mut expected = vec![
-        "krishiv-spill-126".to_owned(),
-        "krishiv-spill-NOT_AN_ID".to_owned(),
-        "krishiv-spill-NOT_AN_ID.lock".to_owned(),
-        live_name.clone(),
-        format!("{live_name}.lock"),
-        "notes.txt".to_owned(),
-    ];
-    expected.sort();
-    assert_eq!(entries(&dir.0), expected);
-
-    // A second process-like opener must leave the live session alone.
-    let scope = live.scope().unwrap();
-    let second = SpillManager::open(&dir.config(SpillCodec::Lz4)).unwrap();
-    assert_eq!(second.stale_sessions_removed(), 0);
-    assert!(scope.dir().exists());
-    drop(second);
-    assert!(live_session.exists());
-    drop((scope, live));
-    assert!(!live_session.exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn open_never_follows_planted_symlinks() {
-    let dir = TestDir::new();
-    let victim = TestDir::new();
-    dir.create();
-    victim.create();
-    fs::write(victim.0.join("precious"), b"data").unwrap();
-    std::os::unix::fs::symlink(&victim.0, dir.0.join("krishiv-spill-777-a-0")).unwrap();
-    fs::write(dir.0.join("krishiv-spill-777-a-0.lock"), b"").unwrap();
-    let manager = SpillManager::open(&dir.config(SpillCodec::Lz4)).unwrap();
-    assert!(victim.0.join("precious").exists());
-    drop(manager);
-    assert!(victim.0.join("precious").exists());
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn check_spill_root_agrees_with_open_without_touching_the_directory() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = TestDir::new();
-    dir.create();
-    for (mode, ok) in [(0o777, false), (0o770, false), (0o700, true)] {
-        fs::set_permissions(&dir.0, fs::Permissions::from_mode(mode)).unwrap();
-        assert_eq!(super::check_spill_root(&dir.0).is_ok(), ok, "{mode:o}");
-        // No session, lock or probe was left behind.
-        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
-    }
-    // Missing: created private at start, so it passes.
-    assert!(super::check_spill_root(&dir.0.join("missing")).is_ok());
-}
-
-#[cfg(unix)]
-#[test]
-fn open_checks_who_owns_and_can_write_the_directory() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let dir = TestDir::new();
-    dir.create();
-    for (mode, ok) in [
-        (0o777, false),
-        (0o775, false),
-        (0o757, false),
-        (0o755, true),
-    ] {
-        fs::set_permissions(&dir.0, fs::Permissions::from_mode(mode)).unwrap();
-        let opened = SpillManager::open(&dir.config(SpillCodec::Lz4));
-        match (opened, ok) {
-            (Ok(_), true) => {}
-            (Err(e), false) => {
-                assert!(is_io(&e, "use"), "{mode:o}: {e:?}");
-                // QA3-3: the refusal says what to change.
-                assert!(e.to_string().contains("chmod go-w"), "{mode:o}: {e}");
-            }
-            (other, _) => panic!("mode {mode:o}: {other:?}"),
-        }
-    }
-    // A shared sticky directory (mode 1777, like `/tmp` for its owner, root) is refused too, but
-    // the advice is a private subdirectory: `chmod go-w` there would break every other user.
-    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o1777)).unwrap();
-    let e = SpillManager::open(&dir.config(SpillCodec::Lz4)).unwrap_err();
-    assert!(is_io(&e, "use"), "{e:?}");
-    assert!(e.to_string().contains("mkdir -m 700"), "{e}");
-    assert!(!e.to_string().contains("chmod"), "{e}");
-    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
-    // Another owner is refused, whatever the mode.
-    let meta = fs::metadata(&dir.0).unwrap();
-    assert!(dir::validate_owner_and_mode(&meta, meta.uid()).is_ok());
-    assert!(dir::validate_owner_and_mode(&meta, meta.uid() + 1).is_err());
-    // A symlink is refused, not followed.
-    let link = TestDir::new();
-    std::os::unix::fs::symlink(&dir.0, &link.0).unwrap();
-    let err = SpillManager::open(&dir.config(SpillCodec::Lz4).with_dir(&link.0)).unwrap_err();
-    assert!(is_io(&err, "use"), "{err:?}");
-    // What we create is private.
-    let manager = SpillManager::open(&dir.config(SpillCodec::Lz4)).unwrap();
-    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(manager.session_dir()), 0o700);
-    let scope = manager.scope().unwrap();
-    let file = write_file(
-        &scope,
-        &Pool::new(None),
-        &[int_batch(0, 3, Weights::Const(1))],
-    );
-    assert_eq!((mode(scope.dir()), mode(file.path())), (0o700, 0o600));
-    let fresh = TestDir::new();
-    SpillManager::open(&fresh.config(SpillCodec::Lz4)).unwrap();
-    assert_eq!(mode(&fresh.0), 0o700);
-}
-
-#[test]
-fn network_file_systems_are_recognised() {
-    let mounts = "/dev/sda1 / ext4 rw 0 0\nsrv:/x /mnt/nfs nfs4 rw 0 0\nsrv:/y /mnt/nfs/local ext4 rw 0 0\nfuse /home/u/fs fuse.sshfs rw 0 0\n";
-    let at = |p: &str| dir::network_fs_in(mounts, Path::new(p));
-    assert_eq!(at("/mnt/nfs/spill"), Some("nfs4".to_owned()));
-    assert_eq!(at("/home/u/fs/q"), Some("fuse.sshfs".to_owned()));
-    assert_eq!(at("/mnt/nfs/local/q"), None, "the longest mount point wins");
-    assert_eq!(at("/var/tmp"), None);
-}
-
-#[test]
-fn mount_types_are_found_by_longest_mount_point() {
-    let mounts = "/dev/sda1 / ext4 rw 0 0\ntmpfs /run/user/1000 tmpfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n/dev/sda2 /var/tmp ext4 rw 0 0\n";
-    let at = |p: &str| dir::mount_type_in(mounts, Path::new(p));
-    assert_eq!(at("/run/user/1000/krishiv-spill").as_deref(), Some("tmpfs"));
-    assert_eq!(at("/tmp/x").as_deref(), Some("tmpfs"));
-    assert_eq!(at("/var/tmp/krishiv-spill-1000").as_deref(), Some("ext4"));
-    assert_eq!(at("/home/u/.cache").as_deref(), Some("ext4"));
-}
-
-#[test]
-fn the_default_spill_dir_avoids_ram_file_systems() {
-    let c = |s: &str| std::path::PathBuf::from(s);
-    let candidates = [
-        c("/home/u/.cache/krishiv/spill"),
-        c("/var/tmp/s"),
-        c("/tmp/s"),
-    ];
-    // The first disk-backed candidate wins.
-    let on_ram = |p: &Path| p.starts_with("/home/u") || p.starts_with("/tmp");
-    let all = |_: &Path| true;
-    assert_eq!(
-        dir::choose_default(&candidates, on_ram, all),
-        c("/var/tmp/s")
-    );
-    assert_eq!(
-        dir::choose_default(&candidates, |_| false, all),
-        candidates[0]
-    );
-    // All on RAM: still a usable directory (the first preference).
-    assert_eq!(
-        dir::choose_default(&candidates, |_| true, all),
-        candidates[0]
-    );
-    assert_eq!(
-        dir::choose_default(&[], |_| true, all),
-        std::env::temp_dir()
-    );
-}
-
-#[test]
-fn the_default_spill_dir_skips_unwritable_candidates() {
-    // QA3-1: `docker run --read-only --tmpfs /tmp`: the home cache and
-    // /var/tmp are on the read-only root, /tmp is a writable tmpfs. Spark
-    // spills under /tmp there; so does the default.
-    let c = |s: &str| std::path::PathBuf::from(s);
-    let candidates = [
-        c("/root/.cache/krishiv/spill"),
-        c("/var/tmp/s"),
-        c("/tmp/s"),
-    ];
-    let on_ram = |p: &Path| p.starts_with("/tmp");
-    let only_tmp = |p: &Path| p.starts_with("/tmp");
-    assert_eq!(
-        dir::choose_default(&candidates, on_ram, only_tmp),
-        c("/tmp/s")
-    );
-    // A writable disk still beats a writable RAM file system.
-    let not_home = |p: &Path| !p.starts_with("/root");
-    assert_eq!(
-        dir::choose_default(&candidates, on_ram, not_home),
-        c("/var/tmp/s")
-    );
-    // Nothing writable: the first, whose creation error names it.
-    assert_eq!(
-        dir::choose_default(&candidates, on_ram, |_| false),
-        candidates[0]
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn writable_reads_the_nearest_existing_ancestor() {
-    let tmp = tempfile::tempdir().unwrap();
-    assert!(dir::writable(&tmp.path().join("a/b/c")));
-    let ro = tmp.path().join("ro");
-    std::fs::create_dir(&ro).unwrap();
-    std::fs::set_permissions(&ro, std::os::unix::fs::PermissionsExt::from_mode(0o500)).unwrap();
-    // root ignores the mode bits, so only assert the refusal for others.
-    if rustix::process::geteuid().as_raw() != 0 {
-        assert!(!dir::writable(&ro.join("x")));
-    }
-    // A file where a directory would go cannot be created under.
-    let f = tmp.path().join("f");
-    std::fs::write(&f, b"").unwrap();
-    assert!(!dir::writable(&f.join("x")));
-    std::fs::set_permissions(&ro, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-}
-
-#[test]
-fn open_fails_typed_when_the_directory_is_unusable() {
-    let dir = TestDir::new();
-    fs::write(&dir.0, b"a file").unwrap();
-    let err = SpillManager::open(&dir.config(SpillCodec::Lz4)).unwrap_err();
-    assert!(matches!(err, SpillError::Io { .. }), "{err:?}");
-    assert_eq!(class(&err), ErrorClass::KrishivSpillIoError);
-    // Below a file nothing can be created either.
-    let nested = SpillConfig {
-        dir: dir.0.join("sub"),
-        ..SpillConfig::default()
-    };
-    assert!(is_io(&SpillManager::open(&nested).unwrap_err(), "create"));
-}
-
 /// A finished two-frame file plus the bookkeeping to reopen modified bytes.
 struct Sample {
     _dir: TestDir,
@@ -1416,6 +1222,183 @@ fn writer_scratch_is_reserved_in_full_and_returned() {
     let mut w = scope.writer(schema_i64(), reservation).unwrap();
     let err = w.write(&batch).unwrap_err();
     assert_eq!(class(&err), ErrorClass::UnableToAcquireMemory);
+}
+
+/// Codec state follows the writes, not the writers: writers that take
+/// turns (a fan-out's partitions) share one kept context, and a context too
+/// large to keep is dropped after its write.
+#[test]
+fn write_contexts_are_shared_by_writers_and_large_ones_dropped() {
+    let (_dir, manager, scope, pool) = env(SpillCodec::Lz4);
+    let mut writers: Vec<_> = (0..8)
+        .map(|_| scope.writer(schema_i64(), pool.reservation()).unwrap())
+        .collect();
+    for round in 0..3 {
+        for w in &mut writers {
+            w.write(&int_batch(round * 10, 10, Weights::Const(1)))
+                .unwrap();
+        }
+    }
+    assert_eq!(manager.kept_contexts(), 1);
+    for w in writers {
+        assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 3);
+    }
+    assert_eq!(pool.root.reserved(), 0);
+    assert_eq!(manager.kept_contexts(), 1, "kept for the next spill");
+
+    // zstd at level 19 after a 2.4 MB frame holds about 52 MB: dropped.
+    let dir = TestDir::new();
+    let manager = SpillManager::open(&SpillConfig {
+        zstd_level: 19,
+        ..dir.config(SpillCodec::Zstd)
+    })
+    .unwrap();
+    let scope = manager.scope().unwrap();
+    let mut w = scope.writer(schema_i64(), pool.reservation()).unwrap();
+    w.write(&int_batch(0, 100, Weights::Const(1))).unwrap();
+    assert_eq!(manager.kept_contexts(), 1);
+    w.write(&int_batch(0, 300_000, Weights::Const(1))).unwrap();
+    assert_eq!(manager.kept_contexts(), 0);
+    assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 2);
+}
+
+/// A manager keeping zstd contexts of 2 to 4 MiB after a `largest`-byte
+/// frame, with the bytes one such context holds; it keeps up to 16, more
+/// than the byte budget fits, whatever the core count.
+fn zstd_manager(dir: &TestDir, largest: usize) -> (SpillManager, usize) {
+    (1..=22)
+        .find_map(|zstd_level| {
+            let manager = SpillManager::open(&SpillConfig {
+                zstd_level,
+                ..dir.config(SpillCodec::Zstd)
+            })
+            .unwrap()
+            .keeping(16);
+            let each = manager.inner().context_bytes(buffer_use(largest));
+            ((2 << 20) < each && each <= dir::KEEP_CONTEXT_MAX).then_some((manager, each))
+        })
+        .unwrap()
+}
+
+/// A write that compressed buffers of at most `largest` bytes and finished
+/// no metadata.
+fn buffer_use(largest: usize) -> dir::ContextUse {
+    dir::ContextUse {
+        buffer: largest,
+        metadata: 0,
+    }
+}
+
+fn offer_contexts(manager: &SpillManager, n: usize, largest: usize) {
+    for _ in 0..n {
+        manager.inner().keep_context(
+            arrow_ipc::writer::IpcWriteContext::default(),
+            buffer_use(largest),
+        );
+    }
+}
+
+// The budget is process-wide and nextest runs each test in its own process,
+// so these tests start from an empty budget.
+
+/// The contexts kept between writes stay under one process-wide total,
+/// whatever the core count: zstd contexts of 2 to 4 MiB fit at most 7 times.
+#[test]
+fn kept_contexts_stay_under_the_total_budget() {
+    let largest = 1 << 20;
+    let dir = TestDir::new();
+    let (manager, each) = zstd_manager(&dir, largest);
+    offer_contexts(&manager, 16, largest);
+    let fit = dir::KEEP_CONTEXTS_TOTAL / each;
+    assert!(fit < 8, "{each}");
+    assert_eq!(manager.inner().keep, 16);
+    let kept = fit;
+    assert_eq!(
+        manager.kept_contexts(),
+        kept,
+        "the byte budget, not the count"
+    );
+    assert_eq!(dir::kept_context_bytes(), kept * each);
+    let _ = manager.inner().take_context();
+    assert_eq!(dir::kept_context_bytes(), (kept - 1) * each);
+    drop(manager);
+    assert_eq!(
+        dir::kept_context_bytes(),
+        0,
+        "a dropped manager gives its share back"
+    );
+}
+
+/// Managers share the one budget (a session's and each reliable
+/// checkpoint's): a second manager keeps only what the first left, and gets
+/// the first's share once that one is dropped.
+#[test]
+fn managers_share_the_total_budget() {
+    let largest = 1 << 20;
+    let (dir_a, dir_b) = (TestDir::new(), TestDir::new());
+    let (a, each) = zstd_manager(&dir_a, largest);
+    let (b, each_b) = zstd_manager(&dir_b, largest);
+    assert_eq!(each, each_b);
+    let fit = dir::KEEP_CONTEXTS_TOTAL / each;
+    offer_contexts(&a, 16, largest);
+    offer_contexts(&b, 16, largest);
+    let (keep_a, keep_b) = (a.kept_contexts(), b.kept_contexts());
+    assert_eq!(keep_a, fit);
+    assert_eq!(keep_b, 0, "the first manager took the whole budget");
+    assert_eq!(dir::kept_context_bytes(), (keep_a + keep_b) * each);
+    assert!(dir::kept_context_bytes() <= dir::KEEP_CONTEXTS_TOTAL);
+    drop(a);
+    assert_eq!(dir::kept_context_bytes(), keep_b * each);
+    offer_contexts(&b, 16, largest);
+    assert_eq!(b.kept_contexts(), fit);
+    drop(b);
+    assert_eq!(dir::kept_context_bytes(), 0);
+}
+
+/// Compressed writes running at once in several managers, each writer under
+/// a tight scratch limit, all finish and read back, and the kept contexts
+/// stay under the one total throughout.
+#[test]
+fn concurrent_compressed_writes_in_several_managers_stay_under_the_budget() {
+    let dirs: Vec<_> = (0..3).map(|_| TestDir::new()).collect();
+    let managers: Vec<_> = dirs
+        .iter()
+        .map(|d| {
+            SpillManager::open(&SpillConfig {
+                zstd_level: 3,
+                ..d.config(SpillCodec::Zstd)
+            })
+            .unwrap()
+        })
+        .collect();
+    std::thread::scope(|s| {
+        for manager in &managers {
+            for t in 0..4_i64 {
+                s.spawn(move || {
+                    let pool = Pool::new(Some(4 << 20));
+                    let scope = manager.scope().unwrap();
+                    for round in 0..4_i64 {
+                        let mut w = scope.writer(schema_i64(), pool.reservation()).unwrap();
+                        for i in 0..4_i64 {
+                            w.write(&int_batch(
+                                (t * 16 + round * 4 + i) * 50_000,
+                                50_000,
+                                Weights::Const(1),
+                            ))
+                            .unwrap();
+                            assert!(dir::kept_context_bytes() <= dir::KEEP_CONTEXTS_TOTAL);
+                        }
+                        let file = w.finish().unwrap();
+                        assert_eq!(read_all(&file, &pool).unwrap().len(), 4);
+                    }
+                    assert_eq!(pool.root.reserved(), 0);
+                });
+            }
+        }
+    });
+    assert!(dir::kept_context_bytes() <= dir::KEEP_CONTEXTS_TOTAL);
+    drop(managers);
+    assert_eq!(dir::kept_context_bytes(), 0);
 }
 
 #[test]
@@ -1800,115 +1783,110 @@ fn spill_reads_and_writes_are_outside_the_resident_guards_cut() {
     assert_eq!(pool.root.reserved(), 0);
 }
 
-#[test]
-fn a_lock_not_yet_published_is_never_reclaimed_and_a_dead_one_is() {
-    let dir = TestDir::new();
-    dir.create();
-    // A start in progress holds its unpublished lock: another start must not
-    // touch it (the race that let concurrent starts exhaust their ids).
-    let held = dir.0.join(".krishiv-spill-new-1-a-0-0");
-    let held_file = fs::File::create(&held).unwrap();
-    held_file.lock().unwrap();
-    // One whose process died, and one that is not ours.
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    for name in [".krishiv-spill-new-2-a-0-0", ".krishiv-spill-new-NOT_AN_ID"] {
-        let f = fs::File::create(dir.0.join(name)).unwrap();
-        f.set_modified(old).unwrap();
-    }
-    // And a fresh unlocked one: its creator may be about to lock it.
-    fs::write(dir.0.join(".krishiv-spill-new-3-a-0-0"), b"").unwrap();
+/// A batch of one row in `columns` Int64 columns: its metadata message
+/// carries a field node and two buffers per column.
+fn wide_batch(columns: usize) -> Batch {
+    let fields: Vec<_> = (0..columns)
+        .map(|i| Field::new(format!("c{i}"), DataType::Int64, false))
+        .collect();
+    let column: arrow_array::ArrayRef = Arc::new(Int64Array::from(vec![7_i64]));
+    let record =
+        RecordBatch::try_new(Arc::new(Schema::new(fields)), vec![column; columns]).unwrap();
+    Batch::with_weights(record, Weights::Const(1)).unwrap()
+}
 
-    let manager = SpillManager::open(&dir.config(SpillCodec::Lz4)).unwrap();
-    let names = entries(&dir.0);
-    assert!(names.contains(&".krishiv-spill-new-1-a-0-0".to_owned()));
-    assert!(names.contains(&".krishiv-spill-new-NOT_AN_ID".to_owned()));
-    assert!(names.contains(&".krishiv-spill-new-3-a-0-0".to_owned()));
-    assert!(!names.contains(&".krishiv-spill-new-2-a-0-0".to_owned()));
-    // Opening leaves no unpublished lock of its own behind.
+/// A kept context is charged for the metadata its FlatBuffer builder holds,
+/// at the builder's power-of-two capacity, besides its codec state.
+#[test]
+fn a_kept_context_is_charged_for_its_metadata_builder() {
+    let (_dir, manager, _scope, _pool) = env(SpillCodec::Lz4);
+    let codec = manager.inner().context_bytes(buffer_use(1 << 20));
+    let charged = |metadata| {
+        manager.inner().context_bytes(dir::ContextUse {
+            buffer: 1 << 20,
+            metadata,
+        })
+    };
+    assert_eq!(charged(0), codec);
+    assert_eq!(charged(1), codec + 1);
+    assert_eq!(charged(1 << 20), codec + (1 << 20));
+    assert_eq!(charged((1 << 20) + 1), codec + (2 << 20));
+    assert_eq!(charged(usize::MAX), usize::MAX);
+}
+
+/// A write of many columns leaves megabytes of metadata in the context's
+/// builder: kept and charged when it fits, dropped past the per-context
+/// maximum, while a narrow write's context is still kept.
+#[test]
+fn metadata_heavy_writes_are_charged_or_their_context_dropped() {
+    let (_dir, manager, scope, pool) = env(SpillCodec::Lz4);
+    // About 48 bytes of metadata a column: 20,000 columns stay under 1 MiB.
+    let batch = wide_batch(20_000);
+    let mut w = scope.writer(batch.schema(), pool.reservation()).unwrap();
+    w.write(&batch).unwrap();
+    assert_eq!(manager.kept_contexts(), 1);
+    let lz4 = manager.inner().context_bytes(buffer_use(0));
+    assert_eq!(dir::kept_context_bytes(), lz4 + (1 << 20));
+    assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
+
+    // A narrow frame on the same kept context keeps the earlier charge: the
+    // builder still holds the wide frame's capacity.
+    let mut w = scope.writer(schema_i64(), pool.reservation()).unwrap();
+    w.write(&int_batch(0, 10, Weights::Const(1))).unwrap();
+    assert_eq!(manager.kept_contexts(), 1);
+    assert_eq!(dir::kept_context_bytes(), lz4 + (1 << 20));
+    drop(w);
+
+    // 100,000 columns: about 4.8 MB of metadata, an 8 MiB builder.
+    let batch = wide_batch(100_000);
+    let mut w = scope.writer(batch.schema(), pool.reservation()).unwrap();
+    w.write(&batch).unwrap();
+    assert_eq!(manager.kept_contexts(), 0, "over KEEP_CONTEXT_MAX: dropped");
+    assert_eq!(dir::kept_context_bytes(), 0);
+    assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
+
+    let mut w = scope.writer(schema_i64(), pool.reservation()).unwrap();
+    w.write(&int_batch(0, 10, Weights::Const(1))).unwrap();
     assert_eq!(
-        names
-            .iter()
-            .filter(|n| n.starts_with(".krishiv-spill-new-"))
-            .count(),
-        3
+        manager.kept_contexts(),
+        1,
+        "a fresh context for narrow writes"
     );
-    drop(manager);
+    assert!(dir::kept_context_bytes() < 1 << 20);
 }
 
+/// A compressed frame's IPC body is built in one buffer, each column buffer
+/// with a length prefix and padded to 64 bytes: for 20,000 one-row columns
+/// that is about 1.3 MB against 160,000 decoded bytes. The write reserves it
+/// (refused when the pool cannot grant it), while an uncompressed frame,
+/// which streams its buffers, does not need it.
 #[test]
-fn a_stale_session_that_is_a_plain_file_is_reclaimed() {
-    let dir = TestDir::new();
-    dir.create();
-    // A session "directory" that is a regular file (damaged or planted): the
-    // unlocked lock lets it go, and both the file and the lock are removed.
-    let id = "9-a-0-0";
-    let session = dir.0.join(format!("{}{id}", dir::PREFIX));
-    let lock = dir
-        .0
-        .join(format!("{}{id}{}", dir::PREFIX, dir::LOCK_SUFFIX));
-    fs::write(&session, b"not a directory").unwrap();
-    fs::write(&lock, b"").unwrap();
-    assert!(dir::reclaim(&dir.0, id, &lock));
-    assert!(!session.exists());
-    assert!(!lock.exists());
-}
+fn a_compressed_write_reserves_its_padded_body() {
+    let batch = wide_batch(20_000);
+    // Twice the decoded bytes plus the write buffer and 1 MiB: short of the body.
+    let limit = 2 * 160_000 + (64 << 10) + (1 << 20);
+    for (codec, fits) in [
+        (SpillCodec::None, true),
+        (SpillCodec::Lz4, false),
+        (SpillCodec::Zstd, false),
+    ] {
+        let (_dir, _manager, scope, _) = env(codec);
+        let pool = Pool::new(Some(limit));
+        let mut w = scope.writer(batch.schema(), pool.reservation()).unwrap();
+        match w.write(&batch) {
+            Ok(()) => assert!(fits, "{codec:?}"),
+            Err(e) => {
+                assert!(!fits, "{codec:?}: {e}");
+                assert!(matches!(e, SpillError::Memory(_)), "{codec:?}: {e}");
+            }
+        }
+        assert_eq!(pool.root.reserved(), 0, "{codec:?}");
+        drop(w);
 
-#[test]
-fn the_default_candidates_ignore_empty_cache_and_home_values() {
-    use std::ffi::OsString;
-    let os = |s: &str| Some(OsString::from(s));
-    let first = |c: Vec<PathBuf>| c.first().cloned().unwrap();
-    // XDG_CACHE_HOME wins when set.
-    let c = dir::candidates_for("u", os("/x"), os("/h"));
-    assert_eq!(first(c), PathBuf::from("/x/krishiv/spill"));
-    // Empty XDG falls back to HOME/.cache.
-    let c = dir::candidates_for("u", os(""), os("/h"));
-    assert_eq!(first(c), PathBuf::from("/h/.cache/krishiv/spill"));
-    // A relative XDG value ("." included) is ignored (XDG spec): HOME/.cache, never `./krishiv/spill`.
-    for xdg in [".", "rel", "./cache"] {
-        let c = dir::candidates_for("u", os(xdg), os("/h"));
-        assert_eq!(first(c), PathBuf::from("/h/.cache/krishiv/spill"), "{xdg}");
+        // With room for the body the write goes through and reads back.
+        let pool = Pool::new(Some(limit + (8 << 20)));
+        let mut w = scope.writer(batch.schema(), pool.reservation()).unwrap();
+        w.write(&batch).unwrap();
+        assert_eq!(read_all(&w.finish().unwrap(), &pool).unwrap().len(), 1);
     }
-    // Both empty, relative or unset: no cache candidate, only the temporary ones.
-    for (xdg, home) in [(os(""), os("")), (None, None), (os("."), os("."))] {
-        let c = dir::candidates_for("u", xdg, home);
-        assert!(c.iter().all(|p| !p.ends_with("krishiv/spill")), "{c:?}");
-        assert!(c.last().unwrap().ends_with("krishiv-spill-u"));
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_ram_file_system_is_named_and_a_disk_one_is_not() {
-    // /dev/shm is tmpfs on Linux hosts that have it.
-    let shm = Path::new("/dev/shm");
-    let mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
-    let shm_is_tmpfs = shm.is_dir()
-        && dir::mount_type_in(&mounts, &fs::canonicalize(shm).unwrap()).as_deref() == Some("tmpfs");
-    if shm_is_tmpfs {
-        assert_eq!(dir::unsuitable_fs(shm).as_deref(), Some("tmpfs"));
-        // A path below it that does not exist yet is judged by its ancestor.
-        assert_eq!(
-            dir::unsuitable_fs(&shm.join("krishiv-not-yet-created/x")).as_deref(),
-            Some("tmpfs")
-        );
-    }
-    // The build directory is on a disk (overlay or ext4/xfs): not unsuitable,
-    // unless this checkout itself sits on a RAM disk.
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let ty = dir::mount_type_in(&mounts, &fs::canonicalize(here).unwrap());
-    if !matches!(ty.as_deref(), Some("tmpfs" | "ramfs"))
-        && dir::network_fs_in(&mounts, here).is_none()
-    {
-        assert_eq!(dir::unsuitable_fs(here), None);
-    }
-}
-
-/// A relative candidate (a relative `$XDG_CACHE_HOME`, which the XDG spec says to ignore) is never
-/// writable: it is not resolved against the working directory.
-#[cfg(target_os = "linux")]
-#[test]
-fn relative_spill_candidate_is_not_writable() {
-    assert!(!dir::writable(Path::new("relative/krishiv/spill")));
-    assert!(dir::writable(&std::env::temp_dir()));
 }

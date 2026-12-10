@@ -746,3 +746,39 @@ fn the_alias_and_all_merge_over_a_table_a_join_and_a_star_unless_a_column_shadow
     }
     Ok(())
 }
+
+#[test]
+fn an_over_clause_does_not_cover_the_inner_window_of_a_nested_group() -> R {
+    // Spark 4.3.0: the function of an `OVER` clause is not a group aggregate, so its `window` is
+    // read per group row and is missing from the grouping; an aggregate inside it covers it.
+    let s = utc()?;
+    let query = |item: &str| {
+        format!(
+            "SELECT CAST({item} AS STRING) FROM VALUES (TIMESTAMP '2020-01-01 00:00:00') AS t(ts) \
+             GROUP BY window(window(ts, '1 minute'), '5 minutes')"
+        )
+    };
+    for item in [
+        "count(window) OVER ()",
+        "any_value(window) OVER ()",
+        "max(window.start) OVER ()",
+        "count(*) OVER (PARTITION BY window)",
+    ] {
+        let Err(error) = rows(&s, &query(item)) else {
+            return Err(format!("{item} must be refused").into());
+        };
+        let error = error.to_string();
+        assert!(
+            error.contains("[MISSING_AGGREGATION] The non-aggregating expression \"window\""),
+            "{item}: {error}"
+        );
+    }
+    for item in [
+        "count(window)",
+        "sum(count(window)) OVER ()",
+        "row_number() OVER (ORDER BY count(window))",
+    ] {
+        assert_eq!(rows(&s, &query(item))?, ["1"], "{item}");
+    }
+    Ok(())
+}

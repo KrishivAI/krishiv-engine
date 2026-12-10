@@ -140,3 +140,50 @@ fn lineage_reads_the_analyzed_plan_not_the_optimized_one() {
     }
     assert!(compared > 0, "no optimized plan had a lineage to compare");
 }
+
+/// A metric view over `base`: dimension `a`, measure `total` = `sum(b)`.
+fn metric_session() -> crate::Session {
+    let s = session();
+    block_on(s.sql(
+        "CREATE VIEW mv WITH METRICS LANGUAGE YAML AS $$\nversion: 0.1\nsource: base\n\
+         dimensions:\n  - name: a\n    expr: a\nmeasures:\n  - name: total\n    expr: sum(b)\n$$",
+    ))
+    .unwrap();
+    s
+}
+
+/// An aggregate over a metric view reads the source's columns as if written over the source: the
+/// read leaves no view side-table entry (design note `P3-metric-views.md` §4; review of the
+/// metric-view read, finding 5), so no source carries `via_view`.
+#[test]
+fn lineage_of_an_aggregate_over_a_metric_view() {
+    let s = metric_session();
+    let l = lineage(&analyzed(
+        &block_on(s.sql("SELECT a, measure(total) FROM mv GROUP BY a")).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(
+        columns(&l),
+        [
+            "a: [base.a] -> expression",
+            "measure(total): [base.b] -> aggregate"
+        ]
+    );
+    assert_eq!(filters(&l), ["group_by base.a"]);
+    assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+}
+
+/// A read of a metric view outside an aggregate (a leftover read) analyzes, is never planned, and
+/// its lineage is opaque over every source column, with the opaque warning.
+#[test]
+fn lineage_of_a_leftover_metric_view_read() {
+    let s = metric_session();
+    let l = lineage(&analyzed(&block_on(s.sql("SELECT a FROM mv")).unwrap())).unwrap();
+    assert_eq!(columns(&l), ["a: [base.a, base.b] -> opaque"]);
+    assert!(
+        l.warnings
+            .contains(&krishiv_plan::analyzer::lineage::LineageWarning::LineageOpaqueUdf),
+        "{:?}",
+        l.warnings
+    );
+}

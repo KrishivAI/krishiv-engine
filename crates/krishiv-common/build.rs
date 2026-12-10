@@ -3,8 +3,8 @@
 //! `spark-error-conditions.json` (Spark 4.3.0's `error-conditions.json`) and
 //! `spark-error-conditions-4.2.1.json` (Spark 4.2.1's), both vendored verbatim
 //! by `tests/scripts/gen_error_classes.py`; a Spark class is the union of the
-//! two releases: its default text and parameters are the 4.2.1 ones (the
-//! default profile is 4.2) or the 4.3.0 ones for a class only 4.3.0 has, and
+//! two releases: its default text and parameters are the 4.3.0 ones (the
+//! default profile is 4.3) or the 4.2.1 ones for a class only 4.2.1 has, and
 //! each release's own text is kept for `message_template_for`,
 //! `delta-error-classes.json` (the subset of delta-spark 4.4.1's
 //! `delta-error-classes.json` that Krishiv raises, each entry copied verbatim:
@@ -85,7 +85,7 @@ fn main() -> Result<(), BoxError> {
 }
 
 /// The union of Spark 4.3.0's and 4.2.1's classes. A class in both keeps the
-/// 4.2.1 text and parameters as its default (the default profile is 4.2) and
+/// 4.3.0 text and parameters as its default (the default profile is 4.3) and
 /// records each release's own; the SQLSTATE must agree, so one accessor
 /// serves both.
 fn merge_releases(v4_3: Vec<Leaf>, v4_2: Vec<Leaf>) -> Result<Vec<Leaf>, BoxError> {
@@ -104,6 +104,8 @@ fn merge_releases(v4_3: Vec<Leaf>, v4_2: Vec<Leaf>) -> Result<Vec<Leaf>, BoxErro
                 )
                 .into());
             }
+            existing.template = l.template;
+            existing.params = l.params;
             existing.in_4_3 = Some(entry);
         } else {
             l.in_4_3 = Some(entry);

@@ -28,6 +28,12 @@ The parameters inside an error message follow Spark 4.x, also for a Spark
 (`` `spark_catalog`.`dummy` ``) where Spark 3.5 names it without
 (`` `dummy` ``).
 
+The same holds for the Spark 4.0 and 4.1 profiles where the registry has only the
+newer shape: `REQUIRES_SINGLE_PART_NAMESPACE` for a function such as
+`system.builtin.abs` (a two-part namespace before Spark 4.2) carries the
+parameter `identifier` (`` `system`.`builtin` ``, the namespace only), where
+Spark 3.5, 4.0 and 4.1 carry `namespace` (`` `system`.`builtin` ``).
+
 ## Python UDF errors with an older PySpark client
 
 In server mode a Python UDF worker runs the result checks of Spark 4.2.0 with every client version. Where the
@@ -163,6 +169,15 @@ column with an alias to read it by name.
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
   zone that does not exist give NULL; Spark refuses the zone.
+
+## Spark internal errors, reproduced by class
+
+Some statements fail in Spark with `INTERNAL_ERROR` (SQLSTATE `XX000`): a read of a metric view with no aggregate,
+`measure()` left outside one, `measure()` of a dimension, a metric view expression over 1,024 characters, and
+`SHOW CREATE TABLE ... AS SERDE` of a metric view. Krishiv fails them with the same class, SQLSTATE and the start of
+Spark's message; the rest of Spark's text (plan dumps, `ExprId` numbers, Java exception text) is not reproduced.
+These errors are not Krishiv bugs: unlike Krishiv's own internal errors, their message is sent to Spark Connect and
+Flight SQL clients, and servers log them as a user's error.
 
 ## JARs, archives and ORC
 
@@ -429,6 +444,29 @@ analysis time. They match PySpark 4.2.0's answers (`python/tests/pyspark_udf/udt
   (`KRISHIV_UNSUPPORTED_FEATURE`) until its rows are checked against a Spark run; an inner `JOIN LATERAL f(..) ON
   cond` runs as Spark runs it, and `LEFT JOIN LATERAL f(..)` without a condition gives Spark's rows (those of the
   inner join).
+
+## Parquet `VARIANT` annotation settings
+
+Krishiv follows Spark 4.1 and later for the Parquet `VARIANT(1)` annotation: writes annotate every variant group
+(`spark.sql.parquet.variant.annotateLogicalType.enabled`, off under the 4.0 profile, whose readers cannot open an
+annotated file), and a read that asks for anything but a `variant` over an annotated group fails with
+`FAILED_READ_FILE.NO_HINT` unless `spark.sql.parquet.ignoreVariantAnnotation` is set. Where Krishiv differs:
+
+- Spark 4.0 accepts any text for either key at `SET` (they are not its settings); Krishiv refuses a value that is not
+  a boolean under every profile.
+- With `ignoreVariantAnnotation` on, a struct read of a **shredded** variant column gives the variant's bytes rebuilt
+  from `value` and `typed_value`; Spark returns the stored `value` column as it is (null where `typed_value` holds the
+  value).
+- A `string` read of a variant group with no annotation, or of an annotated one with `ignoreVariantAnnotation` on,
+  fails in Spark with an internal `ClassCastException` or `NullPointerException`; Krishiv fails with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`.
+- An `array` or `map` read of a variant group (no annotation, or annotated with `ignoreVariantAnnotation` on) fails in
+  Spark with an internal `ClassCastException`, `NullPointerException` or `AssertionError`; Krishiv fails with
+  `FAILED_READ_FILE.PARQUET_COLUMN_DATA_TYPE_MISMATCH`. An `array` of structs over an annotated group with the key off
+  fails in Spark with an internal `AssertionError`; Krishiv fails with `_LEGACY_ERROR_TEMP_3071`, as Spark does for an
+  `array` of binary or a `map` there.
+- In the `_LEGACY_ERROR_TEMP_3071` message, a read-schema field missing from the file whose type is a variant is left out
+  of the printed group; Spark prints it as its Parquet form.
 
 ## `schema_of_variant` with `spark.sql.caseSensitive=true`
 

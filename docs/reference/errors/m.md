@@ -348,7 +348,7 @@ SQLSTATE `42000`.
 SQLSTATE `42K0E`.
 
 ~~~text
-Cannot specify time travel in both the time travel clause and options.
+Cannot specify time travel in more than one of: the '@' suffix in the table name, the time travel clause, and the read options.
 ~~~
 
 ## MULTIPLE_XML_DATA_SOURCE

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# This file was originally created by a porting script from:
+#   https://github.com/lakehq/sail/tree/43b6ed8221de5c4c4adbedbb267ae1351158b43c/crates/sail-spark-connect/tests/gold_data/function
+# This file is part of the implementation of the datafusion-spark function library.
+# For more information, please see:
+#   https://github.com/apache/datafusion/issues/15914
+
+## Original Query: SELECT csc(1);
+## PySpark 3.5.5 Result: {'CSC(1)': 1.1883951057781212, 'typeof(CSC(1))': 'double', 'typeof(1)': 'int'}
+
+query R
+SELECT csc(CAST(1 AS INT));
+----
+1.1883951057781212
+
+query R
+SELECT csc(a) FROM (VALUES (CAST(0 AS INT)), (CAST(1 AS INT)), (-CAST(1 AS INT)), (null)) AS t(a);
+----
+Infinity
+1.1883951057781212
+-1.1883951057781212
+NULL
+
+query R
+SELECT csc(a) FROM (VALUES (pi()), (-pi()), (pi()/2) , (CAST('NAN' AS FLOAT))) AS t(a);
+----
+8165619676597685
+-8165619676597685
+1
+NaN

@@ -361,8 +361,13 @@ impl Resolver<'_> {
             if !seen.insert(Arc::as_ptr(&e) as usize) {
                 continue;
             }
+            // A window binds first, so its error shows the resolved frame
+            // (`check_inline_bound` refuses it).
+            if matches!(e.node, ExprNode::Window(_)) {
+                continue;
+            }
             let reject = match &e.node {
-                ExprNode::Subquery { .. } | ExprNode::Window(_) => true,
+                ExprNode::Subquery { .. } => true,
                 ExprNode::Function(f)
                     if f.unqualified()
                         .is_none_or(|n| Builtin::from_name(n).is_none()) =>

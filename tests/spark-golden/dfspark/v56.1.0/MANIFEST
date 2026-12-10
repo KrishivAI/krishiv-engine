@@ -1,0 +1,4 @@
+source: datafusion-spark v56.1.0 (records), Apache Spark 4.2.0 (expected results)
+generator: tests/scripts/gen_dfspark_goldens.py
+sql_files: 76
+settings: ANSI off (folder nonansi/), as the .slt files run

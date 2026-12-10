@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# This file was originally created by a porting script from:
+#   https://github.com/lakehq/sail/tree/43b6ed8221de5c4c4adbedbb267ae1351158b43c/crates/sail-spark-connect/tests/gold_data/function
+# This file is part of the implementation of the datafusion-spark function library.
+# For more information, please see:
+#   https://github.com/apache/datafusion/issues/15914
+
+## Original Query: SELECT sha1('Spark');
+## PySpark 3.5.5 Result: {'sha1(Spark)': '85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c', 'typeof(sha1(Spark))': 'string', 'typeof(Spark)': 'string'}
+
+# Basic sha1 tests
+query T
+SELECT sha1('Spark');
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query T
+SELECT sha('Spark');
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query T
+SELECT sha1('');
+----
+da39a3ee5e6b4b0d3255bfef95601890afd80709
+
+# Test with different types
+query T
+SELECT sha1(NULL);
+----
+NULL
+
+query T
+SELECT sha1(arrow_cast('Spark', 'LargeUtf8'));
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query T
+SELECT sha1(CAST('Spark' AS STRING));
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query T
+SELECT sha1(arrow_cast('Spark', 'Utf8'));
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query T
+SELECT sha1(CAST('Spark' AS BINARY));
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query T
+SELECT sha1(arrow_cast(CAST('Spark' AS BINARY), 'FixedSizeBinary(5)'));
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query T
+SELECT sha1(arrow_cast('Spark', 'LargeBinary'));
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query T
+SELECT sha1(arrow_cast('Spark', 'BinaryView'));
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query T
+SELECT sha1(arrow_cast('Spark', 'Dictionary(Int32, Utf8)'));
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query T
+SELECT sha1(v) FROM (VALUES ('Spark'), (NULL), ('Spark')) AS t(v);
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+NULL
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+# Spark's `Sha1.inputTypes` is BINARY. Only a STRING argument is cast to it.
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `sha1` requires the "BINARY" type, however it has the type "INT"\. SQLSTATE: 42K09
+SELECT sha1(CAST(1 AS INT));
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `sha1` requires the "BINARY" type, however it has the type "BIGINT"\. SQLSTATE: 42K09
+SELECT sha1(1);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `sha1` requires the "BINARY" type, however it has the type "DOUBLE"\. SQLSTATE: 42K09
+SELECT sha1(CAST(1.5 AS DOUBLE));
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `sha1` requires the "BINARY" type, however it has the type "BOOLEAN"\. SQLSTATE: 42K09
+SELECT sha1(true);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `sha1` requires the "BINARY" type, however it has the type "DATE"\. SQLSTATE: 42K09
+SELECT sha1(DATE '2024-01-01');
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `sha1` requires the "BINARY" type, however it has the type "ARRAY<STRING>"\. SQLSTATE: 42K09
+SELECT sha1(array('a'));
+
+query error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The `sha1` requires 1 parameters but the actual number is 2\.
+SELECT sha1('a', 'b');
+
+# With ANSI mode on, a STRING argument is still cast to BINARY, and an INT is still rejected.
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query T
+SELECT sha1('Spark');
+----
+85f5955f4b27a9a4c2aab6ffe5d7189fc298b92c
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `sha1` requires the "BINARY" type, however it has the type "INT"\. SQLSTATE: 42K09
+SELECT sha1(CAST(1 AS INT));
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;

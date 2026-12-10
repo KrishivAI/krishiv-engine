@@ -66,16 +66,12 @@ const REPLACE: &str = "regexp_replace";
 const FIELDS: [&str; 3] = ["file_path", "file_block_start", "file_block_length"];
 
 /// Which of [`NAMES`] an unresolved call is (`builtin.` qualifiers included).
-fn unresolved_call(e: &Expr) -> Option<usize> {
+fn unresolved_call(e: &Expr, profile: super::SparkProfile) -> Option<usize> {
     let ExprNode::Function(f) = &e.node else {
         return None;
     };
-    let builtin = match f.qualifier.as_slice() {
-        [] => true,
-        [b] => b.eq_ignore_ascii_case("builtin"),
-        [s, b] => s.eq_ignore_ascii_case("system") && b.eq_ignore_ascii_case("builtin"),
-        _ => false,
-    };
+    let builtin =
+        f.qualifier.is_empty() || super::bind::is_builtin_qualifier(&f.qualifier, profile);
     if !builtin || !f.args.is_empty() {
         return None;
     }
@@ -98,7 +94,7 @@ fn resolved_call(e: &Expr) -> Option<usize> {
 /// The first call `is_call` finds in `e` (not inside subquery plans), and every subquery plan `e` holds.
 fn calls_in<'a>(
     e: &'a Expr,
-    is_call: fn(&Expr) -> Option<usize>,
+    is_call: &dyn Fn(&Expr) -> Option<usize>,
     plans: &mut Vec<&'a Arc<LogicalPlan>>,
 ) -> Option<(usize, Origin)> {
     let mut found = None;
@@ -224,7 +220,11 @@ impl Checker<'_> {
                         && self.bodies.insert(def.routine_name())
                     {
                         let mut body = Vec::new();
-                        let _ = calls_in(&def.body, unresolved_call, &mut body);
+                        let _ = calls_in(
+                            &def.body,
+                            &|x| unresolved_call(x, self.ctx.profile),
+                            &mut body,
+                        );
                         next.extend(body.into_iter().map(|b| (Arc::clone(b), Arc::clone(&none))));
                     }
                     p.for_each_child(&mut |c| next.push((Arc::clone(c), Arc::clone(&ctes))));
@@ -254,7 +254,7 @@ impl Checker<'_> {
                 continue;
             }
             if found.is_none()
-                && let Some(k) = unresolved_call(x)
+                && let Some(k) = unresolved_call(x, self.ctx.profile)
             {
                 found = Some((k, x.origin));
             }
@@ -314,7 +314,11 @@ impl Checker<'_> {
                 match super::bind::sql_table_function(self.ctx, name) {
                     Some(def) => {
                         let mut plans = Vec::new();
-                        let _ = calls_in(&def.body, unresolved_call, &mut plans);
+                        let _ = calls_in(
+                            &def.body,
+                            &|x| unresolved_call(x, self.ctx.profile),
+                            &mut plans,
+                        );
                         let plans: Vec<Arc<LogicalPlan>> = plans.into_iter().cloned().collect();
                         let n = plans
                             .iter()
@@ -484,7 +488,7 @@ fn holds_call(p: &LogicalPlan) -> bool {
     let mut found = false;
     let mut plans = Vec::new();
     p.for_each_expr(&mut |e| {
-        found |= calls_in(e, resolved_call, &mut plans).is_some();
+        found |= calls_in(e, &resolved_call, &mut plans).is_some();
     });
     found
 }
@@ -586,7 +590,7 @@ impl Binder<'_> {
             let mut plans = Vec::new();
             if !keys
                 .iter()
-                .any(|k| calls_in(k, resolved_call, &mut plans).is_some())
+                .any(|k| calls_in(k, &resolved_call, &mut plans).is_some())
             {
                 return Self::constants(x);
             }

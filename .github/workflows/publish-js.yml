@@ -185,7 +185,8 @@ jobs:
           path: npm-out/*.tgz
           if-no-files-found: error
 
-  # The packed tarballs installed in a scratch project, as a user gets them (.github/scripts/node-smoke.sh).
+  # The packed tarballs unpacked over the pinned peer dependency in a scratch project (.github/scripts/node-smoke.sh;
+  # npm's os/cpu/libc check of the platform package is not exercised).
   smoke-linux-x64-gnu:
     needs: [main, addon-linux-x64]
     runs-on: ubuntu-24.04
@@ -218,6 +219,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "${{ matrix.node }}"
+      # Pinned releases of the other runtimes a user installs (Scorecard PinnedDependencies; Renovate moves them).
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: contains(matrix.runtimes, 'bun')
+        with:
+          bun-version: "1.4.5"
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        if: contains(matrix.runtimes, 'deno')
+        with:
+          deno-version: "2.9.9"
       - name: Smoke (${{ matrix.runtimes }})
         env:
           RUNTIMES: ${{ matrix.runtimes }}

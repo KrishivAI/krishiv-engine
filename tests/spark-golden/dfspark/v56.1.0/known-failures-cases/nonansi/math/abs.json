@@ -1,0 +1,10 @@
+{
+  "cases": {
+    "dfs-error-expected-none": [
+      11,
+      25
+    ]
+  },
+  "file": "nonansi/math/abs",
+  "format_version": 1
+}

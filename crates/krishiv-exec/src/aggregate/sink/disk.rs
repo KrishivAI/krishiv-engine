@@ -272,9 +272,9 @@ impl DiskTask {
             match r {
                 Ok(()) => *written += 1,
                 Err(SpillError::Memory(_)) => {
-                    // About what the write reserves: its encoding scratch
-                    // and buffer.
-                    let need = 3 * SpillWriter::frame_bytes(&b) + (64 << 10);
+                    // What the write reserves: its view copy, encoding
+                    // scratch and buffer.
+                    let need = w.write_bytes(&b);
                     *io = (*io).max(need);
                     // The unfinished file goes (a writer dropped unfinished
                     // discards it): the task holds only its merged table

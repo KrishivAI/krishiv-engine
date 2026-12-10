@@ -248,9 +248,13 @@ impl<O: Eq + Clone> Sessions<O> {
     }
 
     /// Releases provisional session `id` once it holds no handle (rule 3: `CancelFlightInfo` or
-    /// `ClosePreparedStatement` of its last handle; v4 review m4: an eviction of it). With calls
-    /// in flight the release waits for the last one's [`Self::exit`]. `None` for a cookie
-    /// session, one that still holds a handle, an unknown id or another owner's.
+    /// `ClosePreparedStatement` of its last handle; v4 review m4: an eviction of it), or no
+    /// prepared handle after a cookie-less fetch ended (rule 1, which only its prepared handles
+    /// held off: a cookie-less client that prepares every statement, as ADBC's Python DB-API
+    /// does, keeps the statement tickets it fetched). With calls in flight the release waits
+    /// for the last one's [`Self::exit`]. `None` for a cookie session, one that still holds a
+    /// handle (a prepared one, or any before a cookie-less fetch), an unknown id or another
+    /// owner's.
     pub fn release_if_handleless(
         &self,
         owner: &O,
@@ -259,7 +263,12 @@ impl<O: Eq + Clone> Sessions<O> {
     ) -> Option<Release<O>> {
         let mut rows = self.lock();
         let row = rows.get_mut(id).filter(|r| r.owner == *owner)?;
-        if !matches!(row.state, SessionState::Provisional { .. }) || holds(id).handles > 0 {
+        if !matches!(row.state, SessionState::Provisional { .. }) {
+            return None;
+        }
+        let held = holds(id);
+        let fetched_unheld = row.release_after_fetch && held.prepared == 0;
+        if held.handles > 0 && !fetched_unheld {
             return None;
         }
         if row.in_flight > 0 {
@@ -576,6 +585,50 @@ mod tests {
         s.insert(&"a", "c", SessionState::Cookie, t0);
         s.exit("c", Exit::Call, t0, none);
         assert_eq!(s.release_if_handleless(&"a", "c", none), None);
+        assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn closing_the_last_prepared_handle_after_a_cookieless_fetch_releases_it() {
+        // ADBC's Python DB-API without cookies: prepare, fetch, close; the fetched statement
+        // ticket is still held when the prepared handle goes (rule 1 was held off only by it).
+        let s: Sessions<&str> = Sessions::new(TTL);
+        let t0 = Instant::now();
+        let ticket = |_: &str| Holds {
+            handles: 1,
+            prepared: 0,
+        };
+        let both = |_: &str| Holds {
+            handles: 2,
+            prepared: 1,
+        };
+        s.insert(&"a", "p", SessionState::Provisional { changed: true }, t0);
+        s.exit("p", Exit::Call, t0, none);
+        assert!(s.enter(&"a", "p", false));
+        assert_eq!(s.exit("p", Exit::CookielessFetch, t0, both), None);
+        assert_eq!(
+            s.release_if_handleless(&"a", "p", both),
+            None,
+            "another prepared handle"
+        );
+        assert_eq!(s.release_if_handleless(&"b", "p", ticket), None);
+        assert_eq!(
+            s.release_if_handleless(&"a", "p", ticket),
+            Some(released("p", "a", true))
+        );
+        // Not fetched without a cookie: the ticket keeps it (rule 3 needs the last handle).
+        s.insert(&"a", "q", SessionState::Provisional { changed: true }, t0);
+        s.exit("q", Exit::Call, t0, none);
+        assert_eq!(s.release_if_handleless(&"a", "q", ticket), None);
+        // With a call in flight the release waits for its end.
+        s.insert(&"a", "r", SessionState::Provisional { changed: true }, t0);
+        assert_eq!(s.exit("r", Exit::CookielessFetch, t0, both), None);
+        assert!(s.enter(&"a", "r", false));
+        assert_eq!(s.release_if_handleless(&"a", "r", ticket), None);
+        assert_eq!(
+            s.exit("r", Exit::Call, t0, ticket),
+            Some(released("r", "a", true))
+        );
         assert_eq!(s.len(), 1);
     }
 

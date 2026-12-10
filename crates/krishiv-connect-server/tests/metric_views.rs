@@ -232,12 +232,73 @@ async fn a_read_with_no_aggregate_fails_at_planning_as_sparks_does() {
     let r = start().await;
     execute(&r, sql(CREATE)).await.expect("create");
     let status = run(&r, table("mv")).await.expect_err("no aggregate");
-    // The class and SQLSTATE are Spark's; the server withholds an internal error's text from
-    // clients (design note §5's `spark_internal_reproduced` marker, which would show Spark's text,
-    // is not built yet).
+    // The class, SQLSTATE and message are Spark's: a Spark internal error reproduced on purpose
+    // is marked (design note §5, `spark_internal_reproduced`), so the server sends its text as
+    // Spark does, where a Krishiv internal error's text is withheld.
     assert!(
-        status.message().starts_with("[INTERNAL_ERROR]") && status.message().contains("XX000"),
+        status.message().starts_with("[INTERNAL_ERROR]")
+            && status.message().contains("phase planning failed")
+            && status.message().contains("XX000"),
         "{}",
         status.message()
     );
+}
+
+/// A `spark.sql(text)` relation.
+fn sql_relation(text: &str) -> pb::Relation {
+    relation(RelType::Sql(pb::Sql {
+        query: text.to_owned(),
+        ..Default::default()
+    }))
+}
+
+/// `df.createOrReplaceTempView(name)`.
+fn temp_view(input: pb::Relation, name: &str) -> pb::Plan {
+    pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(pb::command::CommandType::CreateDataframeView(Box::new(
+                pb::CreateDataFrameViewCommand {
+                    input: Some(input),
+                    name: name.to_owned(),
+                    is_global: false,
+                    replace: true,
+                },
+            ))),
+        }))),
+    }
+}
+
+/// Follow-up F1 (goldens `read_temp_view_api`, Spark 4.2.1 and 4.3.0): a temporary view made by
+/// `createOrReplaceTempView` over an aggregated read keeps the measures' values; one over a read
+/// with no aggregate is created, and reading it fails as Spark's planning does, also under a
+/// `measure()` aggregate outside the view.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dataframe_temp_view_over_a_metric_view_reads_as_sparks_does() {
+    let r = start().await;
+    execute(&r, sql(CREATE)).await.expect("create");
+    execute(&r, temp_view(by_region(), "agg"))
+        .await
+        .expect("aggregate view");
+    let rows = run(&r, table("agg")).await.expect("read");
+    assert_eq!(rows, strings(&[&["a", "3", "2"], &["b", "5", "1"]]));
+    for (input, then) in [
+        (
+            "SELECT * FROM mv",
+            "SELECT region, measure(total) FROM r GROUP BY region",
+        ),
+        ("SELECT region FROM mv", "SELECT * FROM r"),
+    ] {
+        execute(&r, temp_view(sql_relation(input), "r"))
+            .await
+            .expect("view");
+        let status = run(&r, sql_relation(then)).await.expect_err(then);
+        assert!(
+            status.message().starts_with("[INTERNAL_ERROR]")
+                && (status.message().contains("phase planning failed")
+                    || status.message().contains("UnevaluableAggregateFunc"))
+                && status.message().contains("XX000"),
+            "{then}: {}",
+            status.message()
+        );
+    }
 }

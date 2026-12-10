@@ -18,7 +18,8 @@ impl Resolver<'_> {
         let ExprNode::Function(f) = &w.function.node else {
             return None;
         };
-        if !(f.unqualified().is_some() || super::super::bind::is_builtin_qualifier(&f.qualifier))
+        if !(f.unqualified().is_some()
+            || super::super::bind::is_builtin_qualifier(&f.qualifier, self.ctx.profile))
             || f.distinct
         {
             return None;

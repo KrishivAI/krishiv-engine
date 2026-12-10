@@ -613,8 +613,8 @@ Cannot create generated column <fieldName> with generation expression <expressio
 SQLSTATE `42K0E`.
 
 ~~~text
-A query operator contains one or more unsupported expressions.
-Consider to rewrite it to avoid window functions, aggregate functions, and generator functions in the WHERE clause.
+The query operator <operator> contains one or more unsupported expressions.
+Consider to rewrite it to avoid window functions, aggregate functions, and generator functions in the <operator> operator.
 Invalid expressions: [<invalidExprSqls>]
 ~~~
 
@@ -1128,7 +1128,7 @@ The feature is not supported: <property> is a reserved namespace property, <msg>
 SQLSTATE `0A000`.
 
 ~~~text
-The feature is not supported: Cannot have MAP type columns in DataFrame which calls set operations (INTERSECT, EXCEPT, etc.), but the type of column <colName> is <dataType>.
+The feature is not supported: Cannot have MAP type columns in a set operation (INTERSECT, EXCEPT, etc.), but the type of column <colName> is <dataType>.
 ~~~
 
 ## UNSUPPORTED_FEATURE.SET_OPERATION_ON_VARIANT_TYPE
@@ -1136,7 +1136,7 @@ The feature is not supported: Cannot have MAP type columns in DataFrame which ca
 SQLSTATE `0A000`.
 
 ~~~text
-The feature is not supported: Cannot have VARIANT type columns in DataFrame which calls set operations (INTERSECT, EXCEPT, etc.), but the type of column <colName> is <dataType>.
+The feature is not supported: Cannot have VARIANT type columns in a set operation (INTERSECT, EXCEPT, etc.), but the type of column <colName> is <dataType>.
 ~~~
 
 ## UNSUPPORTED_FEATURE.SET_PATH_WHEN_DISABLED
@@ -1843,7 +1843,7 @@ The table change <change> is not supported for the JDBC catalog on table <tableN
 SQLSTATE `0A001`.
 
 ~~~text
-The seconds precision <precision> of the TIME data type is out of the supported range [0, 6].
+The seconds precision <precision> of the TIME data type is out of the supported range [0, 9].
 ~~~
 
 ## UNSUPPORTED_TIME_TYPE

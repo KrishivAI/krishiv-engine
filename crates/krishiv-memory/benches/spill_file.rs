@@ -133,5 +133,77 @@ fn bench_spill(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_spill);
+/// Small frames (500 rows of two `Int64`, about 8 KB), as an aggregate's
+/// sorted runs spill them: here the codec's per-frame setup is the cost.
+#[expect(
+    clippy::expect_used,
+    reason = "a bench that cannot spill must fail loudly"
+)]
+fn bench_small_frames(c: &mut Criterion) {
+    const FRAME_ROWS: usize = 500;
+    const FRAMES: usize = 2_000;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int64, false),
+        Field::new("v", DataType::Int64, false),
+    ]));
+    let input: Vec<Batch> = (0..FRAMES)
+        .map(|f| {
+            let r = (f * FRAME_ROWS) as i64..((f + 1) * FRAME_ROWS) as i64;
+            let columns: Vec<ArrayRef> = vec![
+                Arc::new(Int64Array::from_iter_values(r.clone())),
+                Arc::new(Int64Array::from_iter_values(r.map(|i| i * 3))),
+            ];
+            Batch::new(RecordBatch::try_new(Arc::clone(&schema), columns).expect("valid batch"))
+        })
+        .collect();
+    let root = tempfile::Builder::new()
+        .prefix("krishiv-bench-spill-small-")
+        .tempdir()
+        .expect("temporary directory");
+    let pool = TreePool::new(&MemoryConfig::default()).child("bench", None);
+    let id = pool.register("spill", None);
+
+    let mut group = c.benchmark_group("spill_small_frames");
+    group.sample_size(10);
+    group.throughput(Throughput::Elements(FRAMES as u64));
+    for (name, codec) in [("lz4", SpillCodec::Lz4), ("zstd", SpillCodec::Zstd)] {
+        let manager = SpillManager::open(&SpillConfig {
+            dir: root.path().join(name),
+            codec,
+            ..SpillConfig::default()
+        })
+        .expect("spill dir");
+        let scope = manager.scope().expect("scope");
+        let spill = || {
+            let mut writer = scope
+                .writer(Arc::clone(&schema), Reservation::new(Arc::clone(&pool), id))
+                .expect("writer");
+            for batch in &input {
+                writer.write(batch).expect("write");
+            }
+            writer.finish().expect("finish")
+        };
+        group.bench_function(format!("write_{name}"), |b| {
+            b.iter(|| black_box(spill().bytes()));
+        });
+        // The read side: arrow-ipc decodes each LZ4 buffer through a new
+        // `FrameDecoder`, which zero-fills a 64 KiB block buffer per buffer.
+        let file = spill();
+        group.bench_function(format!("read_{name}"), |b| {
+            b.iter(|| {
+                let reader = file
+                    .reader(Reservation::new(Arc::clone(&pool), id))
+                    .expect("reader");
+                black_box(
+                    reader
+                        .map(|batch| batch.expect("read").num_rows())
+                        .sum::<usize>(),
+                )
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_spill, bench_small_frames);
 criterion_main!(benches);
