@@ -20,19 +20,19 @@
 
 use std::sync::Arc;
 
-use crate::encoding::integer::RleVersion;
-use crate::proto::{column_encoding::Kind as ProtoColumnKind, ColumnEncoding, StripeFooter};
-use crate::schema::DataType;
+use crate::orc::encoding::integer::RleVersion;
+use crate::orc::proto::{ColumnEncoding, StripeFooter, column_encoding::Kind as ProtoColumnKind};
+use crate::orc::schema::DataType;
 
 #[derive(Clone, Debug)]
-pub struct Column {
+pub(crate) struct Column {
     footer: Arc<StripeFooter>,
     name: String,
     data_type: DataType,
 }
 
 impl Column {
-    pub fn new(name: String, data_type: DataType, footer: Arc<StripeFooter>) -> Self {
+    pub(crate) fn new(name: String, data_type: DataType, footer: Arc<StripeFooter>) -> Self {
         Self {
             footer,
             data_type,
@@ -40,19 +40,19 @@ impl Column {
         }
     }
 
-    pub fn dictionary_size(&self) -> usize {
+    pub(crate) fn dictionary_size(&self) -> usize {
         let column = self.data_type.column_index();
         self.footer.columns[column]
             .dictionary_size
             .unwrap_or_default() as usize
     }
 
-    pub fn encoding(&self) -> ColumnEncoding {
+    pub(crate) fn encoding(&self) -> ColumnEncoding {
         let column = self.data_type.column_index();
         self.footer.columns[column].clone()
     }
 
-    pub fn rle_version(&self) -> RleVersion {
+    pub(crate) fn rle_version(&self) -> RleVersion {
         // TODO: Validity check for this? e.g. ensure INT column isn't dictionary encoded.
         //       Or maybe check that at init time; to ensure we catch at earliest opportunity?
         match self.encoding().kind() {
@@ -61,19 +61,20 @@ impl Column {
         }
     }
 
-    pub fn data_type(&self) -> &DataType {
+    pub(crate) fn data_type(&self) -> &DataType {
         &self.data_type
     }
 
-    pub fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         &self.name
     }
 
-    pub fn column_id(&self) -> u32 {
-        self.data_type.column_index() as u32
+    pub(crate) fn column_id(&self) -> u32 {
+        // From the footer's u32 type ids, so it fits.
+        u32::try_from(self.data_type.column_index()).unwrap_or(u32::MAX)
     }
 
-    pub fn children(&self) -> Vec<Column> {
+    pub(crate) fn children(&self) -> Vec<Column> {
         match &self.data_type {
             DataType::Boolean { .. }
             | DataType::Byte { .. }
@@ -93,14 +94,14 @@ impl Column {
             DataType::Struct { children, .. } => children
                 .iter()
                 .map(|col| Column {
-                    footer: self.footer.clone(),
+                    footer: std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(&self.footer),
                     name: col.name().to_string(),
                     data_type: col.data_type().clone(),
                 })
                 .collect(),
             DataType::List { child, .. } => {
                 vec![Column {
-                    footer: self.footer.clone(),
+                    footer: std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(&self.footer),
                     name: "item".to_string(),
                     data_type: *child.clone(),
                 }]
@@ -108,12 +109,16 @@ impl Column {
             DataType::Map { key, value, .. } => {
                 vec![
                     Column {
-                        footer: self.footer.clone(),
+                        footer: std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(
+                            &self.footer,
+                        ),
                         name: "key".to_string(),
                         data_type: *key.clone(),
                     },
                     Column {
-                        footer: self.footer.clone(),
+                        footer: std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(
+                            &self.footer,
+                        ),
                         name: "value".to_string(),
                         data_type: *value.clone(),
                     },
@@ -125,7 +130,9 @@ impl Column {
                     .iter()
                     .enumerate()
                     .map(|(index, data_type)| Column {
-                        footer: self.footer.clone(),
+                        footer: std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(
+                            &self.footer,
+                        ),
                         name: format!("{index}"),
                         data_type: data_type.clone(),
                     })

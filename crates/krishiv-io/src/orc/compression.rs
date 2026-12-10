@@ -21,26 +21,18 @@
 // Modified from https://github.com/DataEngineeringLabs/orc-format/blob/416490db0214fc51d53289253c0ee91f7fc9bc17/src/read/decompress/mod.rs
 //! Related code for handling compression and decompression of ORC files.
 
-use std::{
-    borrow::Cow,
-    io::{Read, Write},
-};
+use std::io::Read;
 
-use bytes::{Bytes, BytesMut};
-use fallible_streaming_iterator::FallibleStreamingIterator;
-use snafu::ResultExt;
+use bytes::Bytes;
 
-use crate::error::{self, OrcError, Result};
-use crate::proto::{self, CompressionKind};
+use crate::orc::error::{self, Result, ResultExt};
+use crate::orc::proto::{self, CompressionKind};
 
 // Spec states default is 256K
 const DEFAULT_COMPRESSION_BLOCK_SIZE: u64 = 256 * 1024;
 
-/// Bits 1..23 of the 3-byte header store the payload length.
-const MAX_COMPRESSION_BLOCK_SIZE: u64 = 1 << 23;
-
 #[derive(Clone, Copy, Debug)]
-pub struct Compression {
+pub(crate) struct Compression {
     compression_type: CompressionType,
     /// No compression chunk will decompress to larger than this size.
     /// Use to size the scratch buffer appropriately.
@@ -57,7 +49,7 @@ impl std::fmt::Display for Compression {
 }
 
 impl Compression {
-    pub fn compression_type(&self) -> CompressionType {
+    pub(crate) fn compression_type(&self) -> CompressionType {
         self.compression_type
     }
 
@@ -65,8 +57,13 @@ impl Compression {
         kind: proto::CompressionKind,
         compression_block_size: Option<u64>,
     ) -> Option<Self> {
-        let max_decompressed_block_size =
-            compression_block_size.unwrap_or(DEFAULT_COMPRESSION_BLOCK_SIZE) as usize;
+        // Krishiv: the footer's block size is file input; Java's reader holds it in an `int`.
+        let max_decompressed_block_size = usize::try_from(
+            compression_block_size
+                .unwrap_or(DEFAULT_COMPRESSION_BLOCK_SIZE)
+                .min(i32::MAX as u64),
+        )
+        .unwrap_or(i32::MAX as usize);
         match kind {
             CompressionKind::None => None,
             CompressionKind::Zlib => Some(Self {
@@ -94,7 +91,7 @@ impl Compression {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum CompressionType {
+pub(crate) enum CompressionType {
     Zlib,
     Snappy,
     Lzo,
@@ -142,52 +139,70 @@ impl CompressionHeader {
             Self::Compressed(length)
         }
     }
-
-    fn encode(self) -> [u8; 3] {
-        let (length, is_original) = match self {
-            Self::Original(length) => (length, 1),
-            Self::Compressed(length) => (length, 0),
-        };
-        debug_assert!((length as u64) < MAX_COMPRESSION_BLOCK_SIZE);
-        let encoded = (length << 1) | is_original;
-        let bytes = encoded.to_le_bytes();
-        [bytes[0], bytes[1], bytes[2]]
-    }
 }
 
+/// One codec's block decompression. Krishiv: every codec is bounded by the footer's block size, so a
+/// corrupt or hostile block cannot inflate past it.
 trait DecompressorVariant: Send {
     fn decompress_block(&self, compressed_bytes: &[u8], scratch: &mut Vec<u8>) -> Result<()>;
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Zlib;
+struct Zlib {
+    max_decompressed_block_size: usize,
+}
 #[derive(Debug, Clone, Copy)]
-struct Zstd;
+struct Zstd {
+    max_decompressed_block_size: usize,
+}
 #[derive(Debug, Clone, Copy)]
-struct Snappy;
+struct Snappy {
+    max_decompressed_block_size: usize,
+}
 #[derive(Debug, Clone, Copy)]
-struct Lzo;
+struct Lzo {
+    max_decompressed_block_size: usize,
+}
 #[derive(Debug, Clone, Copy)]
 struct Lz4 {
     max_decompressed_block_size: usize,
 }
 
+/// Reads `reader` to its end into `scratch`, failing past `max` bytes.
+fn read_bounded(reader: impl Read, max: usize, scratch: &mut Vec<u8>) -> Result<()> {
+    scratch.clear();
+    let limit = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+    reader
+        .take(limit)
+        .read_to_end(scratch)
+        .context(error::IoSnafu)?;
+    if scratch.len() > max {
+        return oversized(max);
+    }
+    Ok(())
+}
+
+fn oversized<T>(max: usize) -> Result<T> {
+    error::OutOfSpecSnafu {
+        msg: format!("a compressed block decompresses to more than the block size {max}"),
+    }
+    .fail()
+}
+
 impl DecompressorVariant for Zlib {
     fn decompress_block(&self, compressed_bytes: &[u8], scratch: &mut Vec<u8>) -> Result<()> {
-        let mut gz = flate2::read::DeflateDecoder::new(compressed_bytes);
-        scratch.clear();
-        gz.read_to_end(scratch).context(error::IoSnafu)?;
-        Ok(())
+        read_bounded(
+            flate2::read::DeflateDecoder::new(compressed_bytes),
+            self.max_decompressed_block_size,
+            scratch,
+        )
     }
 }
 
 impl DecompressorVariant for Zstd {
     fn decompress_block(&self, compressed_bytes: &[u8], scratch: &mut Vec<u8>) -> Result<()> {
-        let mut reader =
-            zstd::Decoder::new(compressed_bytes).context(error::BuildZstdDecoderSnafu)?;
-        scratch.clear();
-        reader.read_to_end(scratch).context(error::IoSnafu)?;
-        Ok(())
+        let reader = zstd::Decoder::new(compressed_bytes).context(error::BuildZstdDecoderSnafu)?;
+        read_bounded(reader, self.max_decompressed_block_size, scratch)
     }
 }
 
@@ -195,34 +210,32 @@ impl DecompressorVariant for Snappy {
     fn decompress_block(&self, compressed_bytes: &[u8], scratch: &mut Vec<u8>) -> Result<()> {
         let len =
             snap::raw::decompress_len(compressed_bytes).context(error::BuildSnappyDecoderSnafu)?;
+        if len > self.max_decompressed_block_size {
+            return oversized(self.max_decompressed_block_size);
+        }
         scratch.resize(len, 0);
-        let mut decoder = snap::raw::Decoder::new();
-        decoder
+        let written = snap::raw::Decoder::new()
             .decompress(compressed_bytes, scratch)
             .context(error::BuildSnappyDecoderSnafu)?;
+        scratch.truncate(written);
         Ok(())
     }
 }
 
 impl DecompressorVariant for Lzo {
     fn decompress_block(&self, compressed_bytes: &[u8], scratch: &mut Vec<u8>) -> Result<()> {
-        let decompressed = lzokay_native::decompress_all(compressed_bytes, None)
-            .context(error::BuildLzoDecoderSnafu)?;
-        // TODO: better way to utilize scratch here
-        scratch.clear();
-        scratch.extend(decompressed);
-        Ok(())
+        crate::orc::lzo::decompress(compressed_bytes, self.max_decompressed_block_size, scratch)
+            .context(error::BuildLzoDecoderSnafu)
     }
 }
 
 impl DecompressorVariant for Lz4 {
     fn decompress_block(&self, compressed_bytes: &[u8], scratch: &mut Vec<u8>) -> Result<()> {
-        let decompressed =
-            lz4_flex::block::decompress(compressed_bytes, self.max_decompressed_block_size)
-                .context(error::BuildLz4DecoderSnafu)?;
-        // TODO: better way to utilize scratch here
         scratch.clear();
-        scratch.extend(decompressed);
+        scratch.resize(self.max_decompressed_block_size, 0);
+        let written = lz4_flex::block::decompress_into(compressed_bytes, scratch)
+            .context(error::BuildLz4DecoderSnafu)?;
+        scratch.truncate(written);
         Ok(())
     }
 }
@@ -235,13 +248,21 @@ fn get_decompressor_variant(
     }: Compression,
 ) -> Box<dyn DecompressorVariant> {
     match compression_type {
-        CompressionType::Zlib => Box::new(Zlib),
-        CompressionType::Snappy => Box::new(Snappy),
-        CompressionType::Lzo => Box::new(Lzo),
+        CompressionType::Zlib => Box::new(Zlib {
+            max_decompressed_block_size,
+        }),
+        CompressionType::Snappy => Box::new(Snappy {
+            max_decompressed_block_size,
+        }),
+        CompressionType::Lzo => Box::new(Lzo {
+            max_decompressed_block_size,
+        }),
         CompressionType::Lz4 => Box::new(Lz4 {
             max_decompressed_block_size,
         }),
-        CompressionType::Zstd => Box::new(Zstd),
+        CompressionType::Zstd => Box::new(Zstd {
+            max_decompressed_block_size,
+        }),
     }
 }
 
@@ -250,8 +271,10 @@ enum State {
     Compressed(Vec<u8>),
 }
 
+/// The blocks of a stream, one at a time. Krishiv: inherent `advance`/`get` in place of the
+/// `fallible-streaming-iterator` trait, and a header or length past the stream's end is an error.
 struct DecompressorIter {
-    stream: BytesMut,
+    stream: Bytes,
     current: Option<State>, // when we have compression but the value is original
     compression: Option<Box<dyn DecompressorVariant>>,
     scratch: Vec<u8>,
@@ -260,55 +283,61 @@ struct DecompressorIter {
 impl DecompressorIter {
     fn new(stream: Bytes, compression: Option<Compression>, scratch: Vec<u8>) -> Self {
         Self {
-            stream: BytesMut::from(stream.as_ref()),
+            stream,
             current: None,
             compression: compression.map(get_decompressor_variant),
             scratch,
         }
     }
-}
 
-impl FallibleStreamingIterator for DecompressorIter {
-    type Item = [u8];
-
-    type Error = OrcError;
+    fn take_bytes(&mut self, length: usize) -> Result<Bytes> {
+        if length > self.stream.len() {
+            return error::OutOfSpecSnafu {
+                msg: format!(
+                    "a compressed stream block needs {length} bytes, {} remain",
+                    self.stream.len()
+                ),
+            }
+            .fail();
+        }
+        Ok(self.stream.split_to(length))
+    }
 
     #[inline]
-    fn advance(&mut self) -> Result<(), Self::Error> {
+    fn advance(&mut self) -> Result<()> {
         if self.stream.is_empty() {
             self.current = None;
             return Ok(());
         }
 
-        match &self.compression {
-            Some(compression) => {
-                // TODO: take stratch from current State::Compressed for re-use
-                let header = self.stream.split_to(3);
-                let header = [header[0], header[1], header[2]];
-                match CompressionHeader::decode(header) {
-                    CompressionHeader::Original(length) => {
-                        let original = self.stream.split_to(length as usize);
-                        self.current = Some(State::Original(original.into()));
-                    }
-                    CompressionHeader::Compressed(length) => {
-                        let compressed = self.stream.split_to(length as usize);
-                        compression.decompress_block(&compressed, &mut self.scratch)?;
-                        self.current = Some(State::Compressed(std::mem::take(&mut self.scratch)));
-                    }
-                };
-                Ok(())
+        if self.compression.is_none() {
+            self.current = Some(State::Original(std::mem::take(&mut self.stream)));
+            return Ok(());
+        }
+        let header = self.take_bytes(3)?;
+        let header = CompressionHeader::decode([header[0], header[1], header[2]]);
+        match header {
+            CompressionHeader::Original(length) => {
+                let original = self.take_bytes(length as usize)?;
+                self.current = Some(State::Original(original));
             }
-            None => {
-                // TODO: take stratch from current State::Compressed for re-use
-                self.current = Some(State::Original(self.stream.clone().into()));
-                self.stream.clear();
-                Ok(())
+            CompressionHeader::Compressed(length) => {
+                let compressed = self.take_bytes(length as usize)?;
+                // Reuse the previous block's buffer.
+                if let Some(State::Compressed(previous)) = self.current.take() {
+                    self.scratch = previous;
+                }
+                if let Some(compression) = &self.compression {
+                    compression.decompress_block(&compressed, &mut self.scratch)?;
+                }
+                self.current = Some(State::Compressed(std::mem::take(&mut self.scratch)));
             }
         }
+        Ok(())
     }
 
     #[inline]
-    fn get(&self) -> Option<&Self::Item> {
+    fn get(&self) -> Option<&[u8]> {
         self.current.as_ref().map(|x| match x {
             State::Original(x) => x.as_ref(),
             State::Compressed(x) => x.as_ref(),
@@ -317,7 +346,7 @@ impl FallibleStreamingIterator for DecompressorIter {
 }
 
 /// A [`Read`]er fulfilling the ORC specification of reading compressed data.
-pub struct Decompressor {
+pub(crate) struct Decompressor {
     decompressor: DecompressorIter,
     offset: usize,
     is_first: bool,
@@ -325,7 +354,7 @@ pub struct Decompressor {
 
 impl Decompressor {
     /// Creates a new [`Decompressor`] that will use `scratch` as a temporary region.
-    pub fn new(stream: Bytes, compression: Option<Compression>, scratch: Vec<u8>) -> Self {
+    pub(crate) fn new(stream: Bytes, compression: Option<Compression>, scratch: Vec<u8>) -> Self {
         Self {
             decompressor: DecompressorIter::new(stream, compression, scratch),
             offset: 0,
@@ -334,189 +363,46 @@ impl Decompressor {
     }
 
     // TODO: remove need for this upstream
-    pub fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             decompressor: DecompressorIter::new(Bytes::new(), None, vec![]),
             offset: 0,
             is_first: true,
         }
     }
+
+    fn advance(&mut self) -> std::io::Result<()> {
+        self.decompressor
+            .advance()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
 }
 
-impl std::io::Read for Decompressor {
+impl Read for Decompressor {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.is_first {
             self.is_first = false;
-            self.decompressor.advance().unwrap();
+            self.advance()?;
         }
-        let current = self.decompressor.get();
-        let current = if let Some(current) = current {
-            if current.len() == self.offset {
-                self.decompressor.advance().unwrap();
-                self.offset = 0;
-                let current = self.decompressor.get();
-                if let Some(current) = current {
-                    current
-                } else {
-                    return Ok(0);
+        // Skip exhausted (and empty) blocks.
+        loop {
+            match self.decompressor.get() {
+                None => return Ok(0),
+                Some(current) if current.len() == self.offset => {
+                    self.advance()?;
+                    self.offset = 0;
                 }
-            } else {
-                &current[self.offset..]
+                Some(_) => break,
             }
-        } else {
+        }
+        let Some(current) = self.decompressor.get() else {
             return Ok(0);
         };
-
-        if current.len() >= buf.len() {
-            buf.copy_from_slice(&current[..buf.len()]);
-            self.offset += buf.len();
-            Ok(buf.len())
-        } else {
-            buf[..current.len()].copy_from_slice(current);
-            self.offset += current.len();
-            Ok(current.len())
-        }
-    }
-}
-
-trait CompressorVariant: Send {
-    fn compress_block(&mut self, input: &[u8], output: &mut Vec<u8>) -> Result<()>;
-}
-
-struct ZlibCompressor;
-
-impl CompressorVariant for ZlibCompressor {
-    fn compress_block(&mut self, input: &[u8], output: &mut Vec<u8>) -> Result<()> {
-        let mut encoder =
-            flate2::write::DeflateEncoder::new(output, flate2::Compression::default());
-        encoder.write_all(input).context(error::IoSnafu)?;
-        encoder.finish().context(error::IoSnafu)?;
-        Ok(())
-    }
-}
-
-struct SnappyCompressor(snap::raw::Encoder);
-
-impl CompressorVariant for SnappyCompressor {
-    fn compress_block(&mut self, input: &[u8], output: &mut Vec<u8>) -> Result<()> {
-        output.resize(snap::raw::max_compress_len(input.len()), 0);
-        let written = self
-            .0
-            .compress(input, output)
-            .context(error::CompressSnappySnafu)?;
-        output.truncate(written);
-        Ok(())
-    }
-}
-
-struct Lz4Compressor;
-
-impl CompressorVariant for Lz4Compressor {
-    fn compress_block(&mut self, input: &[u8], output: &mut Vec<u8>) -> Result<()> {
-        output.resize(lz4_flex::block::get_maximum_output_size(input.len()), 0);
-        let written =
-            lz4_flex::block::compress_into(input, output).context(error::CompressLz4Snafu)?;
-        output.truncate(written);
-        Ok(())
-    }
-}
-
-struct ZstdCompressor(zstd::bulk::Compressor<'static>);
-
-impl CompressorVariant for ZstdCompressor {
-    fn compress_block(&mut self, input: &[u8], output: &mut Vec<u8>) -> Result<()> {
-        output.reserve(zstd::zstd_safe::compress_bound(input.len()));
-        self.0
-            .compress_to_buffer(input, output)
-            .context(error::IoSnafu)?;
-        Ok(())
-    }
-}
-
-fn get_compressor_variant(compression: CompressionType) -> Result<Box<dyn CompressorVariant>> {
-    match compression {
-        CompressionType::Zlib => Ok(Box::new(ZlibCompressor)),
-        CompressionType::Snappy => Ok(Box::new(SnappyCompressor(snap::raw::Encoder::new()))),
-        CompressionType::Lz4 => Ok(Box::new(Lz4Compressor)),
-        CompressionType::Zstd => Ok(Box::new(ZstdCompressor(
-            zstd::bulk::Compressor::new(0).context(error::IoSnafu)?,
-        ))),
-        CompressionType::Lzo => error::UnexpectedSnafu {
-            msg: "LZO compression is not supported by the ORC writer",
-        }
-        .fail(),
-    }
-}
-
-pub(crate) struct Compressor {
-    compression: Option<CompressionType>,
-    block_size: Option<usize>,
-    compressor: Option<Box<dyn CompressorVariant>>,
-    scratch: Vec<u8>,
-}
-
-impl Compressor {
-    pub(crate) fn new(
-        compression: Option<CompressionType>,
-        block_size: Option<usize>,
-    ) -> Result<Self> {
-        if let Some(block_size) = block_size {
-            if block_size == 0 || (block_size as u64) >= MAX_COMPRESSION_BLOCK_SIZE {
-                return error::UnexpectedSnafu {
-                    msg: format!(
-                        "compression block size must be in 1..{}, got {}",
-                        MAX_COMPRESSION_BLOCK_SIZE, block_size
-                    ),
-                }
-                .fail();
-            }
-        }
-
-        let (block_size, compressor) = match compression {
-            Some(compression) => {
-                let block_size = block_size.unwrap_or(DEFAULT_COMPRESSION_BLOCK_SIZE as usize);
-                (Some(block_size), Some(get_compressor_variant(compression)?))
-            }
-            None => (None, None),
-        };
-        Ok(Self {
-            compression,
-            block_size,
-            compressor,
-            scratch: Vec::new(),
-        })
-    }
-
-    pub(crate) fn compress<'a>(&mut self, input: &'a [u8]) -> Result<Cow<'a, [u8]>> {
-        let Some(compressor) = self.compressor.as_mut() else {
-            return Ok(Cow::Borrowed(input));
-        };
-        let block_size = self.block_size.expect("enabled compressor has block size");
-        let mut output = Vec::with_capacity(input.len());
-        for block in input.chunks(block_size) {
-            self.scratch.clear();
-            compressor.compress_block(block, &mut self.scratch)?;
-
-            let (payload, header) = if self.scratch.len() < block.len() {
-                (
-                    self.scratch.as_slice(),
-                    CompressionHeader::Compressed(self.scratch.len() as u32),
-                )
-            } else {
-                (block, CompressionHeader::Original(block.len() as u32))
-            };
-            output.extend_from_slice(&header.encode());
-            output.extend_from_slice(payload);
-        }
-        Ok(Cow::Owned(output))
-    }
-
-    pub(crate) fn compression(&self) -> Option<CompressionType> {
-        self.compression
-    }
-
-    pub(crate) fn block_size(&self) -> Option<usize> {
-        self.block_size
+        let current = current.get(self.offset..).unwrap_or_default();
+        let n = current.len().min(buf.len());
+        buf[..n].copy_from_slice(&current[..n]);
+        self.offset += n;
+        Ok(n)
     }
 }
 
@@ -525,84 +411,93 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compression_header_roundtrip() {
-        for (expected, bytes) in [
+    fn decode_compression_header() {
+        let cases = [
             (CompressionHeader::Original(5), [0x0b, 0x00, 0x00]),
             (CompressionHeader::Compressed(100_000), [0x40, 0x0d, 0x03]),
-            (
-                CompressionHeader::Original((MAX_COMPRESSION_BLOCK_SIZE - 1) as u32),
-                [0xff, 0xff, 0xff],
-            ),
-        ] {
-            let decoded = CompressionHeader::decode(bytes);
-            assert_eq!(decoded, expected);
-            assert_eq!(decoded.encode(), bytes);
+        ];
+        for (expected, bytes) in cases {
+            assert_eq!(CompressionHeader::decode(bytes), expected);
         }
     }
 
-    #[test]
-    fn rejects_invalid_writer_compression() {
-        assert!(Compressor::new(Some(CompressionType::Zstd), Some(0)).is_err());
-        assert!(Compressor::new(
-            Some(CompressionType::Zstd),
-            Some(MAX_COMPRESSION_BLOCK_SIZE as usize),
-        )
-        .is_err());
-        assert!(Compressor::new(Some(CompressionType::Lzo), None).is_err());
+    fn compression(compression_type: CompressionType, max: usize) -> Compression {
+        Compression {
+            compression_type,
+            max_decompressed_block_size: max,
+        }
+    }
+
+    fn read_all(stream: &[u8], compression: Option<Compression>) -> std::io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        Decompressor::new(Bytes::copy_from_slice(stream), compression, vec![])
+            .read_to_end(&mut out)?;
+        Ok(out)
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "test arithmetic on small values"
+    )]
+    fn header(length: usize, original: bool) -> [u8; 3] {
+        let v = ((length as u32) << 1) | u32::from(original);
+        let b = v.to_le_bytes();
+        [b[0], b[1], b[2]]
     }
 
     #[test]
-    fn handles_empty_original_and_chunked_blocks() {
-        let mut disabled = Compressor::new(None, None).unwrap();
-        let encoded = disabled.compress(b"uncompressed").unwrap();
-        assert!(matches!(encoded, Cow::Borrowed(b"uncompressed")));
-        assert!(disabled.compression().is_none());
-        assert!(disabled.block_size().is_none());
+    fn reads_original_and_compressed_blocks() {
+        let mut stream = header(3, true).to_vec();
+        stream.extend_from_slice(b"abc");
+        let block = snap::raw::Encoder::new()
+            .compress_vec(b"defdefdef")
+            .unwrap();
+        stream.extend_from_slice(&header(block.len(), false));
+        stream.extend_from_slice(&block);
+        let out = read_all(&stream, Some(compression(CompressionType::Snappy, 64))).unwrap();
+        assert_eq!(out, b"abcdefdefdef");
+    }
 
-        let mut compressor = Compressor::new(Some(CompressionType::Zstd), Some(4)).unwrap();
-        assert!(compressor.compress(&[]).unwrap().is_empty());
+    #[test]
+    fn uncompressed_stream_is_read_whole() {
+        assert_eq!(read_all(b"hello", None).unwrap(), b"hello");
+    }
 
-        for compression_type in [
-            CompressionType::Zlib,
-            CompressionType::Snappy,
-            CompressionType::Lz4,
-            CompressionType::Zstd,
-        ] {
-            let mut compressor = Compressor::new(Some(compression_type), Some(64)).unwrap();
-            let encoded = compressor.compress(b"x").unwrap();
-            assert_eq!(encoded.as_ref(), [3, 0, 0, b'x']);
-        }
+    #[test]
+    fn truncated_block_is_an_error_not_a_panic() {
+        let mut stream = header(10, true).to_vec();
+        stream.extend_from_slice(b"abc");
+        let err = read_all(&stream, Some(compression(CompressionType::Zlib, 64))).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        let err = read_all(&[0x01], Some(compression(CompressionType::Zlib, 64))).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
 
-        let encoded = compressor.compress(b"abcdefghi").unwrap();
+    #[test]
+    fn block_larger_than_the_block_size_is_refused() {
+        let data = vec![7u8; 1000];
+        let mut enc =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, &data).unwrap();
+        let block = enc.finish().unwrap();
+        let mut stream = header(block.len(), false).to_vec();
+        stream.extend_from_slice(&block);
+        assert!(read_all(&stream, Some(compression(CompressionType::Zlib, 999))).is_err());
         assert_eq!(
-            encoded.as_ref(),
-            [9, 0, 0, b'a', b'b', b'c', b'd', 9, 0, 0, b'e', b'f', b'g', b'h', 3, 0, 0, b'i',]
+            read_all(&stream, Some(compression(CompressionType::Zlib, 1000))).unwrap(),
+            data
         );
-    }
-
-    #[test]
-    fn roundtrips_all_writer_codecs() {
-        let input = vec![0; 1024];
-        for compression_type in [
-            CompressionType::Zlib,
-            CompressionType::Snappy,
-            CompressionType::Lz4,
-            CompressionType::Zstd,
-        ] {
-            let mut compressor = Compressor::new(Some(compression_type), Some(64)).unwrap();
-            let encoded = compressor.compress(&input).unwrap();
-            let header = CompressionHeader::decode([encoded[0], encoded[1], encoded[2]]);
-            assert!(
-                matches!(header, CompressionHeader::Compressed(length) if length < 64),
-                "{compression_type} unexpectedly stored a compressible block as original"
-            );
-
-            let compression = Compression::from_proto(compression_type.to_proto(), Some(64));
-            let mut decoded = Vec::new();
-            Decompressor::new(Bytes::from(encoded.into_owned()), compression, Vec::new())
-                .read_to_end(&mut decoded)
-                .unwrap();
-            assert_eq!(decoded, input);
-        }
+        let snappy = snap::raw::Encoder::new().compress_vec(&data).unwrap();
+        let mut stream = header(snappy.len(), false).to_vec();
+        stream.extend_from_slice(&snappy);
+        assert!(read_all(&stream, Some(compression(CompressionType::Snappy, 999))).is_err());
+        let lz4 = lz4_flex::block::compress(&data);
+        let mut stream = header(lz4.len(), false).to_vec();
+        stream.extend_from_slice(&lz4);
+        assert!(read_all(&stream, Some(compression(CompressionType::Lz4, 999))).is_err());
+        assert_eq!(
+            read_all(&stream, Some(compression(CompressionType::Lz4, 1000))).unwrap(),
+            data
+        );
     }
 }

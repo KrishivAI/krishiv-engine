@@ -23,14 +23,14 @@
 //! This module implements predicate evaluation against row group statistics
 //! to determine which row groups should be read or skipped.
 
-use crate::bloom_filter::BloomFilter;
-use crate::error::{Result, UnexpectedSnafu};
-use crate::predicate::{ComparisonOp, Predicate, PredicateValue};
-use crate::row_index::RowGroupEntry;
-use crate::row_index::StripeRowIndex;
-use crate::schema::RootDataType;
-use log::debug;
-use snafu::OptionExt;
+use crate::orc::bloom_filter::BloomFilter;
+use crate::orc::error::OptionExt;
+use crate::orc::error::{Result, UnexpectedSnafu};
+use crate::orc::predicate::{ComparisonOp, Predicate, PredicateValue};
+use crate::orc::row_index::RowGroupEntry;
+use crate::orc::row_index::StripeRowIndex;
+use crate::orc::schema::RootDataType;
+use tracing::debug;
 
 /// Evaluate a predicate against row group statistics
 ///
@@ -54,7 +54,7 @@ use snafu::OptionExt;
 ///
 /// Vector of booleans, one per row group, indicating whether to keep the row group.
 /// Returns an error if column is not found or evaluation fails.
-pub fn evaluate_predicate(
+pub(crate) fn evaluate_predicate(
     predicate: &Predicate,
     row_index: &StripeRowIndex,
     schema: &RootDataType,
@@ -208,11 +208,11 @@ fn evaluate_comparison(
 }
 
 fn evaluate_comparison_with_stats(
-    stats: &crate::statistics::ColumnStatistics,
+    stats: &crate::orc::statistics::ColumnStatistics,
     op: ComparisonOp,
     value: &PredicateValue,
 ) -> Result<bool> {
-    use crate::statistics::TypeStatistics;
+    use crate::orc::statistics::TypeStatistics;
 
     let type_stats = stats.type_statistics().context(UnexpectedSnafu {
         msg: "Statistics missing type-specific information",
@@ -222,9 +222,9 @@ fn evaluate_comparison_with_stats(
         // Integer comparisons
         TypeStatistics::Integer { min, max, .. } => {
             let v = match value {
-                PredicateValue::Int8(Some(v)) => *v as i64,
-                PredicateValue::Int16(Some(v)) => *v as i64,
-                PredicateValue::Int32(Some(v)) => *v as i64,
+                PredicateValue::Int8(Some(v)) => i64::from(*v),
+                PredicateValue::Int16(Some(v)) => i64::from(*v),
+                PredicateValue::Int32(Some(v)) => i64::from(*v),
                 PredicateValue::Int64(Some(v)) => *v,
                 _ => {
                     return Err(UnexpectedSnafu {
@@ -239,7 +239,7 @@ fn evaluate_comparison_with_stats(
         // Float comparisons
         TypeStatistics::Double { min, max, .. } => {
             let v = match value {
-                PredicateValue::Float32(Some(v)) => *v as f64,
+                PredicateValue::Float32(Some(v)) => f64::from(*v),
                 PredicateValue::Float64(Some(v)) => *v,
                 _ => {
                     return Err(UnexpectedSnafu {
@@ -278,7 +278,7 @@ fn evaluate_comparison_with_stats(
         // Date comparisons
         TypeStatistics::Date { min, max } => {
             let v = match value {
-                PredicateValue::Int32(Some(v)) => *v as i64,
+                PredicateValue::Int32(Some(v)) => i64::from(*v),
                 PredicateValue::Int64(Some(v)) => *v,
                 _ => {
                     return Err(UnexpectedSnafu {
@@ -287,7 +287,7 @@ fn evaluate_comparison_with_stats(
                     .build());
                 }
             };
-            evaluate_integer_comparison(*min as i64, *max as i64, op, v)
+            evaluate_integer_comparison(i64::from(*min), i64::from(*max), op, v)
         }
 
         // Timestamp comparisons (using UTC)
@@ -380,9 +380,8 @@ fn row_group_might_match_bloom(
         return true;
     }
 
-    let bloom_filter = match entry.bloom_filter.as_ref() {
-        Some(filter) => filter,
-        None => return true,
+    let Some(bloom_filter) = entry.bloom_filter.as_ref() else {
+        return true;
     };
 
     if let Some(hash) = bloom_value_hash64(value) {
@@ -396,12 +395,12 @@ fn row_group_might_match_bloom(
 fn bloom_value_hash64(value: &PredicateValue) -> Option<u64> {
     match value {
         PredicateValue::Utf8(Some(v)) => Some(BloomFilter::hash_bytes(v.as_bytes())),
-        PredicateValue::Int8(Some(v)) => Some(BloomFilter::hash_long(*v as i64)),
-        PredicateValue::Int16(Some(v)) => Some(BloomFilter::hash_long(*v as i64)),
-        PredicateValue::Int32(Some(v)) => Some(BloomFilter::hash_long(*v as i64)),
+        PredicateValue::Int8(Some(v)) => Some(BloomFilter::hash_long(i64::from(*v))),
+        PredicateValue::Int16(Some(v)) => Some(BloomFilter::hash_long(i64::from(*v))),
+        PredicateValue::Int32(Some(v)) => Some(BloomFilter::hash_long(i64::from(*v))),
         PredicateValue::Int64(Some(v)) => Some(BloomFilter::hash_long(*v)),
         PredicateValue::Float32(Some(v)) => {
-            let as_double = *v as f64;
+            let as_double = f64::from(*v);
             Some(BloomFilter::hash_long(as_double.to_bits() as i64))
         }
         PredicateValue::Float64(Some(v)) => Some(BloomFilter::hash_long(v.to_bits() as i64)),
@@ -578,10 +577,10 @@ fn evaluate_is_not_null(
 
 #[cfg(test)]
 mod tests {
-    use crate::bloom_filter::BloomFilter;
-    use crate::proto;
-    use crate::row_index::{RowGroupEntry, RowGroupIndex, StripeRowIndex};
-    use crate::statistics::ColumnStatistics;
+    use crate::orc::bloom_filter::BloomFilter;
+    use crate::orc::proto;
+    use crate::orc::row_index::{RowGroupEntry, RowGroupIndex, StripeRowIndex};
+    use crate::orc::statistics::ColumnStatistics;
     use std::collections::HashMap;
 
     // Note: Tests are simplified as we can't directly construct RootDataType and NamedColumn
@@ -647,9 +646,9 @@ mod tests {
 
     // Helper function to create a simple schema for testing
     // The schema will have "age" column at index 1 (matching row_index)
-    fn create_test_schema() -> crate::schema::RootDataType {
-        use crate::proto::r#type::Kind;
-        use crate::proto::Type;
+    fn create_test_schema() -> crate::orc::schema::RootDataType {
+        use crate::orc::proto::Type;
+        use crate::orc::proto::r#type::Kind;
 
         // Create proto types:
         // Index 0: root (struct)
@@ -669,12 +668,12 @@ mod tests {
             },
         ];
 
-        crate::schema::RootDataType::from_proto(&types).unwrap()
+        crate::orc::schema::RootDataType::from_proto(&types).unwrap()
     }
 
     #[test]
     fn test_evaluate_predicate_integer_greater_than() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         let row_index = create_test_row_index(10000, 20000);
         let schema = create_test_schema();
@@ -692,7 +691,7 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_integer_greater_than_or_equal() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         let row_index = create_test_row_index(10000, 20000);
         let schema = create_test_schema();
@@ -710,7 +709,7 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_integer_less_than() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         let row_index = create_test_row_index(10000, 20000);
         let schema = create_test_schema();
@@ -728,7 +727,7 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_integer_less_than_or_equal() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         let row_index = create_test_row_index(10000, 20000);
         let schema = create_test_schema();
@@ -746,7 +745,7 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_integer_equal() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         let row_index = create_test_row_index(10000, 20000);
         let schema = create_test_schema();
@@ -764,7 +763,7 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_integer_not_equal() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         let row_index = create_test_row_index(10000, 20000);
         let schema = create_test_schema();
@@ -785,8 +784,8 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_integer_not_equal_single_value() {
-        use crate::predicate::{Predicate, PredicateValue};
-        use crate::row_index::{RowGroupEntry, RowGroupIndex};
+        use crate::orc::predicate::{Predicate, PredicateValue};
+        use crate::orc::row_index::{RowGroupEntry, RowGroupIndex};
         use std::collections::HashMap;
 
         // Create a row index where one row group has min=max=20
@@ -822,7 +821,7 @@ mod tests {
 
     #[test]
     fn test_bloom_filter_rejects_non_matching_value() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         // Build a bloom filter that only contains the value 10
         let num_hash_functions = 3;
@@ -846,7 +845,7 @@ mod tests {
 
     #[test]
     fn test_statistics_short_circuit_before_bloom_filter() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         // Build a bloom filter that claims value 50 may exist
         let num_hash_functions = 3;
@@ -884,7 +883,7 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_and_combination() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         let row_index = create_test_row_index(10000, 20000);
         let schema = create_test_schema();
@@ -906,7 +905,7 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_or_combination() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         let row_index = create_test_row_index(10000, 20000);
         let schema = create_test_schema();
@@ -929,8 +928,8 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_is_null() {
-        use crate::predicate::Predicate;
-        use crate::row_index::{RowGroupEntry, RowGroupIndex};
+        use crate::orc::predicate::Predicate;
+        use crate::orc::row_index::{RowGroupEntry, RowGroupIndex};
         use std::collections::HashMap;
 
         // Create row index with has_null information
@@ -984,8 +983,8 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_is_not_null() {
-        use crate::predicate::Predicate;
-        use crate::row_index::{RowGroupEntry, RowGroupIndex};
+        use crate::orc::predicate::Predicate;
+        use crate::orc::row_index::{RowGroupEntry, RowGroupIndex};
         use std::collections::HashMap;
 
         // Create row index with number_of_values information
@@ -1035,7 +1034,7 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_missing_column() {
-        use crate::predicate::{Predicate, PredicateValue};
+        use crate::orc::predicate::{Predicate, PredicateValue};
 
         let row_index = create_test_row_index(10000, 20000);
         let schema = create_test_schema();
@@ -1049,8 +1048,8 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_missing_row_index() {
-        use crate::predicate::{Predicate, PredicateValue};
-        use crate::row_index::StripeRowIndex;
+        use crate::orc::predicate::{Predicate, PredicateValue};
+        use crate::orc::row_index::StripeRowIndex;
         use std::collections::HashMap;
 
         // Create row index without the column we're querying
@@ -1066,8 +1065,8 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_not_is_null() {
-        use crate::predicate::Predicate;
-        use crate::row_index::{RowGroupEntry, RowGroupIndex};
+        use crate::orc::predicate::Predicate;
+        use crate::orc::row_index::{RowGroupEntry, RowGroupIndex};
         use std::collections::HashMap;
 
         // Create row index with mixed nulls and values
@@ -1102,8 +1101,8 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_not_is_not_null() {
-        use crate::predicate::Predicate;
-        use crate::row_index::{RowGroupEntry, RowGroupIndex};
+        use crate::orc::predicate::Predicate;
+        use crate::orc::row_index::{RowGroupEntry, RowGroupIndex};
         use std::collections::HashMap;
 
         // Create row index with mixed nulls and values
@@ -1159,8 +1158,8 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_not_comparison() {
-        use crate::predicate::{Predicate, PredicateValue};
-        use crate::row_index::{RowGroupEntry, RowGroupIndex};
+        use crate::orc::predicate::{Predicate, PredicateValue};
+        use crate::orc::row_index::{RowGroupEntry, RowGroupIndex};
         use std::collections::HashMap;
 
         let mut columns = HashMap::new();
@@ -1194,8 +1193,8 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_not_and() {
-        use crate::predicate::{Predicate, PredicateValue};
-        use crate::row_index::{RowGroupEntry, RowGroupIndex};
+        use crate::orc::predicate::{Predicate, PredicateValue};
+        use crate::orc::row_index::{RowGroupEntry, RowGroupIndex};
         use std::collections::HashMap;
 
         let mut columns = HashMap::new();
@@ -1255,8 +1254,8 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_not_or() {
-        use crate::predicate::{Predicate, PredicateValue};
-        use crate::row_index::{RowGroupEntry, RowGroupIndex};
+        use crate::orc::predicate::{Predicate, PredicateValue};
+        use crate::orc::row_index::{RowGroupEntry, RowGroupIndex};
         use std::collections::HashMap;
 
         let mut columns = HashMap::new();
@@ -1313,8 +1312,8 @@ mod tests {
 
     #[test]
     fn test_evaluate_predicate_double_negation() {
-        use crate::predicate::{Predicate, PredicateValue};
-        use crate::row_index::{RowGroupEntry, RowGroupIndex};
+        use crate::orc::predicate::{Predicate, PredicateValue};
+        use crate::orc::row_index::{RowGroupEntry, RowGroupIndex};
         use std::collections::HashMap;
 
         let mut columns = HashMap::new();
@@ -1353,7 +1352,7 @@ mod tests {
 
     #[test]
     fn test_evaluate_string_comparison() {
-        use crate::predicate::ComparisonOp;
+        use crate::orc::predicate::ComparisonOp;
 
         // Helper to make the call shorter
         let eval = |lower: &str,

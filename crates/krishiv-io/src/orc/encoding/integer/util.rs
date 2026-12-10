@@ -20,16 +20,19 @@
 
 use std::io::Read;
 
-use bytes::{BufMut, BytesMut};
-use num::Signed;
-use snafu::OptionExt;
+use crate::orc::error::OptionExt;
+use num_traits::Signed;
 
-use crate::{
+use crate::orc::{
     encoding::util::read_u8,
     error::{Result, VarintTooLargeSnafu},
 };
 
 use super::{EncodingSign, NInt, VarintSerde};
+#[cfg(test)]
+use bytes::BufMut;
+#[cfg(test)]
+use bytes::BytesMut;
 
 /// Extracting run length from first two header bytes.
 ///
@@ -37,14 +40,14 @@ use super::{EncodingSign, NInt, VarintSerde};
 /// value in range [1, 512].
 ///
 /// Used for patched base, delta, and direct sub-encodings.
-pub fn extract_run_length_from_header(first_byte: u8, second_byte: u8) -> usize {
-    let length = ((first_byte as u16 & 0x01) << 8) | (second_byte as u16);
+pub(crate) fn extract_run_length_from_header(first_byte: u8, second_byte: u8) -> usize {
+    let length = ((u16::from(first_byte) & 0x01) << 8) | u16::from(second_byte);
     (length + 1) as usize
 }
 
 /// Read bitpacked integers into provided buffer. `bit_size` can be any value from 1 to 64,
 /// inclusive.
-pub fn read_ints<N: NInt>(
+pub(crate) fn read_ints<N: NInt>(
     buffer: &mut Vec<N>,
     expected_no_of_ints: usize,
     bit_size: usize,
@@ -173,7 +176,7 @@ fn unrolled_unpack_unaligned<N: NInt>(
         while bits_left_to_read > bits_left {
             // TODO: explain this logic a bit
             result <<= bits_left;
-            let mask = ((1_u16 << bits_left) - 1) as u8;
+            let mask = u8::try_from((1_u16 << bits_left) - 1).unwrap_or(u8::MAX);
             let mask = N::from_u8(mask);
             result |= current_bits & mask;
             bits_left_to_read -= bits_left;
@@ -188,7 +191,7 @@ fn unrolled_unpack_unaligned<N: NInt>(
             result <<= bits_left_to_read;
             bits_left -= bits_left_to_read;
             let bits = current_bits >> bits_left;
-            let mask = ((1_u16 << bits_left_to_read) - 1) as u8;
+            let mask = u8::try_from((1_u16 << bits_left_to_read) - 1).unwrap_or(u8::MAX);
             let mask = N::from_u8(mask);
             result |= bits & mask;
         }
@@ -222,9 +225,14 @@ fn unrolled_unpack_byte_aligned<N: NInt>(
 
 /// Write bit packed integers, where we expect the `bit_width` to be aligned
 /// by [`get_closest_aligned_bit_width`], and we write the bytes as big endian.
-pub fn write_aligned_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize, values: &[N]) {
+#[cfg(test)]
+pub(crate) fn write_aligned_packed_ints<N: NInt>(
+    writer: &mut BytesMut,
+    bit_width: usize,
+    values: &[N],
+) {
     debug_assert!(
-        bit_width == 1 || bit_width == 2 || bit_width == 4 || bit_width % 8 == 0,
+        bit_width == 1 || bit_width == 2 || bit_width == 4 || bit_width.is_multiple_of(8),
         "bit_width must be 1, 2, 4 or a multiple of 8"
     );
     match bit_width {
@@ -237,18 +245,24 @@ pub fn write_aligned_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usiz
 
 /// Similar to [`write_aligned_packed_ints`] but the `bit_width` allows any value
 /// in the range `[1, 64]`.
-pub fn write_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize, values: &[N]) {
+#[cfg(test)]
+pub(crate) fn write_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize, values: &[N]) {
     debug_assert!(
         (1..=64).contains(&bit_width),
         "bit_width must be in the range [1, 64]"
     );
-    if bit_width == 1 || bit_width == 2 || bit_width == 4 || bit_width % 8 == 0 {
+    if bit_width == 1 || bit_width == 2 || bit_width == 4 || bit_width.is_multiple_of(8) {
         write_aligned_packed_ints(writer, bit_width, values);
     } else {
-        write_unaligned_packed_ints(writer, bit_width, values)
+        write_unaligned_packed_ints(writer, bit_width, values);
     }
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 fn write_unaligned_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize, values: &[N]) {
     debug_assert!(
         (1..=64).contains(&bit_width),
@@ -293,6 +307,11 @@ fn write_unaligned_packed_ints<N: NInt>(writer: &mut BytesMut, bit_width: usize,
     }
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::chunks_exact_to_as_chunks,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 fn unrolled_pack_1<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     let mut iter = values.chunks_exact(8);
     for chunk in &mut iter {
@@ -319,6 +338,11 @@ fn unrolled_pack_1<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     }
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::chunks_exact_to_as_chunks,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 fn unrolled_pack_2<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     let mut iter = values.chunks_exact(4);
     for chunk in &mut iter {
@@ -340,6 +364,11 @@ fn unrolled_pack_2<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     }
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::chunks_exact_to_as_chunks,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 fn unrolled_pack_4<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     let mut iter = values.chunks_exact(2);
     for chunk in &mut iter {
@@ -356,6 +385,7 @@ fn unrolled_pack_4<N: NInt>(writer: &mut BytesMut, values: &[N]) {
     }
 }
 
+#[cfg(test)]
 fn unrolled_pack_bytes<N: NInt>(writer: &mut BytesMut, byte_size: usize, values: &[N]) {
     for num in values {
         let bytes = num.to_be_bytes();
@@ -370,7 +400,7 @@ fn unrolled_pack_bytes<N: NInt>(writer: &mut BytesMut, byte_size: usize, values:
 /// (0 maps to 1), so Delta handles this discrepancy at the caller side.
 ///
 /// Input must be a 5-bit integer (max value is 31).
-pub fn rle_v2_decode_bit_width(encoded: u8) -> usize {
+pub(crate) fn rle_v2_decode_bit_width(encoded: u8) -> usize {
     debug_assert!(encoded < 32, "encoded bit width cannot exceed 5 bits");
     match encoded {
         0..=23 => encoded as usize + 1,
@@ -391,7 +421,12 @@ pub fn rle_v2_decode_bit_width(encoded: u8) -> usize {
 /// Assumes supported bit width is passed in. Will panic on invalid
 /// inputs that aren't defined in the ORC bit width encoding table
 /// (such as 50).
-pub fn rle_v2_encode_bit_width(width: usize) -> u8 {
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
+pub(crate) fn rle_v2_encode_bit_width(width: usize) -> u8 {
     debug_assert!(width <= 64, "bit width cannot exceed 64");
     match width {
         64 => 31,
@@ -407,7 +442,7 @@ pub fn rle_v2_encode_bit_width(width: usize) -> u8 {
     }
 }
 
-pub fn get_closest_fixed_bits(n: usize) -> usize {
+pub(crate) fn get_closest_fixed_bits(n: usize) -> usize {
     match n {
         0 => 1,
         1..=24 => n,
@@ -423,7 +458,8 @@ pub fn get_closest_fixed_bits(n: usize) -> usize {
     }
 }
 
-pub fn encode_bit_width(n: usize) -> usize {
+#[cfg(test)]
+pub(crate) fn encode_bit_width(n: usize) -> usize {
     let n = get_closest_fixed_bits(n);
     match n {
         1..=24 => n - 1,
@@ -456,7 +492,8 @@ fn decode_bit_width(n: usize) -> usize {
 
 /// Converts width of 64 bits or less to an aligned width, either rounding
 /// up to the nearest multiple of 8, or rounding up to 1, 2 or 4.
-pub fn get_closest_aligned_bit_width(width: usize) -> usize {
+#[cfg(test)]
+pub(crate) fn get_closest_aligned_bit_width(width: usize) -> usize {
     debug_assert!(width <= 64, "bit width cannot exceed 64");
     match width {
         0..=1 => 1,
@@ -501,6 +538,7 @@ fn read_varint<N: VarintSerde, R: Read>(reader: &mut R) -> Result<N> {
 }
 
 /// Encode Base 128 Unsigned Varint
+#[cfg(test)]
 fn write_varint<N: VarintSerde>(writer: &mut BytesMut, value: N) {
     // Take max in case value = 0.
     // Divide by 7 as high bit is always used as continuation flag.
@@ -522,21 +560,25 @@ fn write_varint<N: VarintSerde>(writer: &mut BytesMut, value: N) {
     writer.put_slice(&bytes);
 }
 
-pub fn read_varint_zigzagged<N: VarintSerde, R: Read, S: EncodingSign>(
+pub(crate) fn read_varint_zigzagged<N: VarintSerde, R: Read, S: EncodingSign>(
     reader: &mut R,
 ) -> Result<N> {
     let unsigned = read_varint::<N, _>(reader)?;
     Ok(S::zigzag_decode(unsigned))
 }
 
-pub fn write_varint_zigzagged<N: VarintSerde, S: EncodingSign>(writer: &mut BytesMut, value: N) {
+#[cfg(test)]
+pub(crate) fn write_varint_zigzagged<N: VarintSerde, S: EncodingSign>(
+    writer: &mut BytesMut,
+    value: N,
+) {
     let value = S::zigzag_encode(value);
-    write_varint(writer, value)
+    write_varint(writer, value);
 }
 
 /// Zigzag encoding stores the sign bit in the least significant bit.
 #[inline]
-pub fn signed_zigzag_decode<N: VarintSerde + Signed>(encoded: N) -> N {
+pub(crate) fn signed_zigzag_decode<N: VarintSerde + Signed>(encoded: N) -> N {
     let without_sign_bit = encoded.unsigned_shr(1);
     let sign_bit = encoded & N::one();
     // If positive, sign_bit is 0
@@ -550,7 +592,8 @@ pub fn signed_zigzag_decode<N: VarintSerde + Signed>(encoded: N) -> N {
 
 /// Opposite of [`signed_zigzag_decode`].
 #[inline]
-pub fn signed_zigzag_encode<N: VarintSerde + Signed>(value: N) -> N {
+#[cfg(test)]
+pub(crate) fn signed_zigzag_encode<N: VarintSerde + Signed>(value: N) -> N {
     let l = N::BYTE_SIZE * 8 - 1;
     (value << 1_usize) ^ (value >> l)
 }
@@ -559,32 +602,35 @@ pub fn signed_zigzag_encode<N: VarintSerde + Signed>(value: N) -> N {
 /// take the MSB of the encoded number which might be smaller than N, hence
 /// we need the encoded number byte size to find this MSB.
 #[inline]
-pub fn signed_msb_decode<N: NInt + Signed>(encoded: N, encoded_byte_size: usize) -> N {
+pub(crate) fn signed_msb_decode<N: NInt + Signed>(encoded: N, encoded_byte_size: usize) -> N {
     let msb_mask = N::one() << (encoded_byte_size * 8 - 1);
     let is_positive = (encoded & msb_mask) == N::zero();
     let clean_sign_bit_mask = !msb_mask;
     let encoded = encoded & clean_sign_bit_mask;
-    if is_positive {
-        encoded
-    } else {
-        -encoded
-    }
+    if is_positive { encoded } else { -encoded }
 }
 
 /// Inverse of [`signed_msb_decode`].
 #[inline]
 // TODO: bound this to only allow i64 input? might mess up for i32::MIN?
-pub fn signed_msb_encode<N: NInt + Signed>(value: N, encoded_byte_size: usize) -> N {
+#[cfg(test)]
+pub(crate) fn signed_msb_encode<N: NInt + Signed>(value: N, encoded_byte_size: usize) -> N {
     let is_signed = value.is_negative();
     // 0 if unsigned, 1 if signed
-    let sign_bit = N::from_u8(is_signed as u8);
+    let sign_bit = N::from_u8(u8::from(is_signed));
     let value = value.abs();
     let encoded_msb = sign_bit << (encoded_byte_size * 8 - 1);
     encoded_msb | value
 }
 
 /// Get the nth percentile, where input percentile must be in range (0.0, 1.0].
-pub fn calculate_percentile_bits<N: VarintSerde>(values: &[N], percentile: f32) -> usize {
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
+pub(crate) fn calculate_percentile_bits<N: VarintSerde>(values: &[N], percentile: f32) -> usize {
     debug_assert!(
         percentile > 0.0 && percentile <= 1.0,
         "percentile must be in range (0.0, 1.0]"
@@ -615,7 +661,7 @@ pub fn calculate_percentile_bits<N: VarintSerde>(values: &[N], percentile: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
+    use crate::orc::{
         encoding::integer::{SignedEncoding, UnsignedEncoding},
         error::Result,
     };
@@ -698,6 +744,10 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "test arithmetic on small values"
+    )]
     fn generate_msb_test_value<N: NInt + Signed>(
         seed_value: N,
         byte_size: usize,
@@ -711,11 +761,7 @@ mod tests {
         let value = seed_value & mask;
         // This guarantees values that can fit within byte_size when they are msb encoded, both
         // signed and unsigned.
-        if signed {
-            -value
-        } else {
-            value
-        }
+        if signed { -value } else { value }
     }
 
     #[test]
@@ -883,6 +929,10 @@ mod tests {
     /// Easier to generate values then bound them, instead of generating correctly bounded
     /// values. In this case, bounds are that no value will exceed the `bit_width` in terms
     /// of bit size.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "test arithmetic on small values"
+    )]
     fn mask_to_bit_width<N: NInt>(values: &[N], bit_width: usize) -> Vec<N> {
         let shift = N::BYTE_SIZE * 8 - bit_width;
         let mask = N::max_value().unsigned_shr(shift as u32);

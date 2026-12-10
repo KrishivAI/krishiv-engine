@@ -18,13 +18,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::schema::RootDataType;
+use crate::orc::schema::RootDataType;
 
 // TODO: be able to nest project (project columns within struct type)
 
 /// Specifies which column indices to project from an ORC type.
 #[derive(Debug, Clone)]
-pub struct ProjectionMask {
+pub(crate) struct ProjectionMask {
     /// Indices of column in ORC type, can refer to nested types
     /// (not only root level columns)
     indices: Option<Vec<usize>>,
@@ -32,12 +32,15 @@ pub struct ProjectionMask {
 
 impl ProjectionMask {
     /// Project all columns.
-    pub fn all() -> Self {
+    pub(crate) fn all() -> Self {
         Self { indices: None }
     }
 
     /// Project only specific columns from the root type by column index.
-    pub fn roots(root_data_type: &RootDataType, indices: impl IntoIterator<Item = usize>) -> Self {
+    pub(crate) fn roots(
+        root_data_type: &RootDataType,
+        indices: impl IntoIterator<Item = usize>,
+    ) -> Self {
         // TODO: return error if column index not found?
         let input_indices = indices.into_iter().collect::<Vec<_>>();
         // By default always project root
@@ -53,7 +56,7 @@ impl ProjectionMask {
     }
 
     /// Project only specific columns from the root type by column name.
-    pub fn named_roots<T>(root_data_type: &RootDataType, names: &[T]) -> Self
+    pub(crate) fn named_roots<T>(root_data_type: &RootDataType, names: &[T]) -> Self
     where
         T: AsRef<str>,
     {
@@ -72,7 +75,7 @@ impl ProjectionMask {
     }
 
     /// Check if ORC column should is projected or not, by index.
-    pub fn is_index_projected(&self, index: usize) -> bool {
+    pub(crate) fn is_index_projected(&self, index: usize) -> bool {
         match &self.indices {
             Some(indices) => indices.contains(&index),
             None => true,

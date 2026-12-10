@@ -20,22 +20,38 @@
 
 use std::{io::Read, marker::PhantomData};
 
+#[cfg(test)]
+use crate::orc::encoding::PrimitiveValueEncoder;
+#[cfg(test)]
+use crate::orc::encoding::integer::VarintSerde;
+use crate::orc::encoding::rle::GenericRle;
+use crate::orc::encoding::util::try_read_u8;
+use crate::orc::error::OutOfSpecSnafu;
+use crate::orc::error::Result;
+
+use self::delta::read_delta_values;
+#[cfg(test)]
+use self::delta::write_fixed_delta;
+#[cfg(test)]
+use self::delta::write_varying_delta;
+use self::direct::read_direct_values;
+#[cfg(test)]
+use self::direct::write_direct;
+use self::patched_base::read_patched_base;
+#[cfg(test)]
+use self::patched_base::write_patched_base;
+use self::short_repeat::read_short_repeat_values;
+#[cfg(test)]
+use self::short_repeat::write_short_repeat;
+
+use super::EncodingSign;
+use super::NInt;
+#[cfg(test)]
+use super::util::calculate_percentile_bits;
+#[cfg(test)]
+use crate::orc::memory::EstimateMemory;
+#[cfg(test)]
 use bytes::BytesMut;
-
-use crate::{
-    encoding::{rle::GenericRle, util::try_read_u8, PrimitiveValueEncoder},
-    error::{OutOfSpecSnafu, Result},
-    memory::EstimateMemory,
-};
-
-use self::{
-    delta::{read_delta_values, write_fixed_delta, write_varying_delta},
-    direct::{read_direct_values, write_direct},
-    patched_base::{read_patched_base, write_patched_base},
-    short_repeat::{read_short_repeat_values, write_short_repeat},
-};
-
-use super::{util::calculate_percentile_bits, EncodingSign, NInt, VarintSerde};
 
 mod delta;
 mod direct;
@@ -82,7 +98,7 @@ impl EncodingType {
     }
 }
 
-pub struct RleV2Decoder<N: NInt, R: Read, S: EncodingSign> {
+pub(crate) struct RleV2Decoder<N: NInt, R: Read, S: EncodingSign> {
     reader: R,
     decoded_ints: Vec<N>,
     /// Indexes into decoded_ints to make it act like a queue
@@ -92,7 +108,7 @@ pub struct RleV2Decoder<N: NInt, R: Read, S: EncodingSign> {
 }
 
 impl<N: NInt, R: Read, S: EncodingSign> RleV2Decoder<N, R, S> {
-    pub fn new(reader: R) -> Self {
+    pub(crate) fn new(reader: R) -> Self {
         Self {
             reader,
             decoded_ints: Vec::with_capacity(MAX_RUN_LENGTH),
@@ -115,14 +131,11 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> 
     fn decode_batch(&mut self) -> Result<()> {
         self.current_head = 0;
         self.decoded_ints.clear();
-        let header = match try_read_u8(&mut self.reader)? {
-            Some(byte) => byte,
-            None => {
-                return OutOfSpecSnafu {
-                    msg: "not enough values to decode in RLE v2",
-                }
-                .fail();
+        let Some(header) = try_read_u8(&mut self.reader)? else {
+            return OutOfSpecSnafu {
+                msg: "not enough values to decode in RLE v2",
             }
+            .fail();
         };
 
         match EncodingType::from_header(header) {
@@ -132,10 +145,10 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> 
                 header,
             )?,
             EncodingType::Direct => {
-                read_direct_values::<_, _, S>(&mut self.reader, &mut self.decoded_ints, header)?
+                read_direct_values::<_, _, S>(&mut self.reader, &mut self.decoded_ints, header)?;
             }
             EncodingType::PatchedBase => {
-                read_patched_base::<_, _, S>(&mut self.reader, &mut self.decoded_ints, header)?
+                read_patched_base::<_, _, S>(&mut self.reader, &mut self.decoded_ints, header)?;
             }
             EncodingType::Delta => read_delta_values::<_, _, S>(
                 &mut self.reader,
@@ -178,6 +191,7 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV2Decoder<N, R, S> 
     }
 }
 
+#[cfg(test)]
 struct DeltaEncodingCheckResult<N: NInt> {
     base_value: N,
     min: N,
@@ -190,6 +204,7 @@ struct DeltaEncodingCheckResult<N: NInt> {
 }
 
 /// Calculate the necessary values to determine if sequence can be delta encoded.
+#[cfg(test)]
 fn delta_encoding_check<N: NInt>(literals: &[N]) -> DeltaEncodingCheckResult<N> {
     let base_value = literals[0];
     let mut min = base_value.min(literals[1]);
@@ -242,6 +257,7 @@ fn delta_encoding_check<N: NInt>(literals: &[N]) -> DeltaEncodingCheckResult<N> 
 
 /// Runs are guaranteed to have length > 1.
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
+#[cfg(test)]
 enum RleV2EncodingState<N: NInt> {
     #[default]
     /// When buffer is empty and no values to encode.
@@ -255,7 +271,8 @@ enum RleV2EncodingState<N: NInt> {
     VariableRun { literals: Vec<N> },
 }
 
-pub struct RleV2Encoder<N: NInt, S: EncodingSign> {
+#[cfg(test)]
+pub(crate) struct RleV2Encoder<N: NInt, S: EncodingSign> {
     /// Stores the run length encoded sequences.
     data: BytesMut,
     /// Used in state machine for determining which sub-encoding
@@ -264,6 +281,7 @@ pub struct RleV2Encoder<N: NInt, S: EncodingSign> {
     phantom: PhantomData<S>,
 }
 
+#[cfg(test)]
 impl<N: NInt, S: EncodingSign> RleV2Encoder<N, S> {
     // Algorithm adapted from:
     // https://github.com/apache/orc/blob/main/java/core/src/java/org/apache/orc/impl/RunLengthIntegerWriterV2.java
@@ -397,12 +415,14 @@ impl<N: NInt, S: EncodingSign> RleV2Encoder<N, S> {
     }
 }
 
+#[cfg(test)]
 impl<N: NInt, S: EncodingSign> EstimateMemory for RleV2Encoder<N, S> {
     fn estimate_memory_size(&self) -> usize {
         self.data.len()
     }
 }
 
+#[cfg(test)]
 impl<N: NInt, S: EncodingSign> PrimitiveValueEncoder<N> for RleV2Encoder<N, S> {
     fn new() -> Self {
         Self {
@@ -422,6 +442,7 @@ impl<N: NInt, S: EncodingSign> PrimitiveValueEncoder<N> for RleV2Encoder<N, S> {
     }
 }
 
+#[cfg(test)]
 fn determine_variable_run_encoding<N: NInt, S: EncodingSign>(
     writer: &mut BytesMut,
     literals: &mut [N],
@@ -538,12 +559,12 @@ mod tests {
 
     use std::io::Cursor;
 
-    use arrow::datatypes::ToByteSlice;
+    use arrow_buffer::ToByteSlice;
     use proptest::prelude::*;
 
-    use crate::encoding::{
-        integer::{SignedEncoding, UnsignedEncoding},
+    use crate::orc::encoding::{
         PrimitiveValueDecoder,
+        integer::{SignedEncoding, UnsignedEncoding},
     };
 
     use super::*;
@@ -706,7 +727,7 @@ mod tests {
 
         let mut reader = RleV2Decoder::<N, _, S>::new(Cursor::new(data));
         let mut actual = vec![N::zero(); values.len()];
-        reader.decode(&mut actual).unwrap();
+        reader.decode(&mut actual)?;
 
         Ok(actual)
     }

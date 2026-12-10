@@ -20,23 +20,27 @@
 
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, ListArray};
-use arrow::buffer::{NullBuffer, OffsetBuffer};
-use arrow::datatypes::{Field, FieldRef};
-use snafu::ResultExt;
+use arrow_array::ArrayRef;
 
-use crate::array_decoder::derive_present_vec;
-use crate::column::Column;
-use crate::encoding::integer::get_unsigned_int_decoder;
-use crate::encoding::PrimitiveValueDecoder;
-use crate::proto::stream::Kind;
+use crate::orc::error::ResultExt;
+use arrow_array::ListArray;
+use arrow_buffer::NullBuffer;
+use arrow_buffer::OffsetBuffer;
+use arrow_schema::Field;
+use arrow_schema::FieldRef;
 
-use crate::error::{ArrowSnafu, Result};
-use crate::stripe::Stripe;
+use crate::orc::array_decoder::{checked_lengths, derive_present_vec};
+use crate::orc::column::Column;
+use crate::orc::encoding::PrimitiveValueDecoder;
+use crate::orc::encoding::integer::get_unsigned_int_decoder;
+use crate::orc::proto::stream::Kind;
 
-use super::{array_decoder_factory, ArrayBatchDecoder, PresentDecoder};
+use crate::orc::error::{ArrowSnafu, Result};
+use crate::orc::stripe::Stripe;
 
-pub struct ListArrayDecoder {
+use super::{ArrayBatchDecoder, PresentDecoder, array_decoder_factory};
+
+pub(crate) struct ListArrayDecoder {
     inner: Box<dyn ArrayBatchDecoder>,
     present: Option<PresentDecoder>,
     lengths: Box<dyn PrimitiveValueDecoder<i64> + Send>,
@@ -44,7 +48,7 @@ pub struct ListArrayDecoder {
 }
 
 impl ListArrayDecoder {
-    pub fn new(column: &Column, field: Arc<Field>, stripe: &Stripe) -> Result<Self> {
+    pub(crate) fn new(column: &Column, field: Arc<Field>, stripe: &Stripe) -> Result<Self> {
         let present = PresentDecoder::from_stripe(stripe, column);
 
         let child = &column.children()[0];
@@ -77,14 +81,19 @@ impl ArrayBatchDecoder for ListArrayDecoder {
         } else {
             self.lengths.decode(&mut lengths)?;
         }
-        let total_length: i64 = lengths.iter().sum();
+        let (lengths, total_length) = checked_lengths(&lengths, batch_size)?;
         // Fetch child array as one Array with total_length elements
-        let child_array = self.inner.next_batch(total_length as usize, None)?;
-        let offsets = OffsetBuffer::from_lengths(lengths.into_iter().map(|l| l as usize));
+        let child_array = self.inner.next_batch(total_length, None)?;
+        let offsets = OffsetBuffer::from_lengths(lengths);
         let null_buffer = present;
 
-        let array = ListArray::try_new(self.field.clone(), offsets, child_array, null_buffer)
-            .context(ArrowSnafu)?;
+        let array = ListArray::try_new(
+            std::sync::Arc::<arrow_schema::Field>::clone(&self.field),
+            offsets,
+            child_array,
+            null_buffer,
+        )
+        .context(ArrowSnafu)?;
         let array = Arc::new(array);
         Ok(array)
     }
@@ -98,10 +107,10 @@ impl ArrayBatchDecoder for ListArrayDecoder {
         // Decode lengths to determine how many child values to skip
         let mut lengths = vec![0; non_null_count];
         self.lengths.decode(&mut lengths)?;
-        let total_length: i64 = lengths.iter().sum();
+        let (_, total_length) = checked_lengths(&lengths, n)?;
 
         // Skip the child values (children don't have parent_present from list)
-        self.inner.skip_values(total_length as usize, None)?;
+        self.inner.skip_values(total_length, None)?;
 
         Ok(())
     }

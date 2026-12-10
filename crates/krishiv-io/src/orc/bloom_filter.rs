@@ -31,18 +31,21 @@
 //! Bloom filters are attached to row groups and can quickly rule out equality
 //! predicates (e.g. `col = 'abc'`) before any data decoding.
 
-use crate::proto;
+use crate::orc::proto;
+
+/// The most hash functions a probe tests.
+const MAX_TESTED_HASH_FUNCTIONS: u32 = 64;
 
 /// A Bloom filter parsed from the ORC index stream.
 #[derive(Debug, Clone)]
-pub struct BloomFilter {
+pub(crate) struct BloomFilter {
     num_hash_functions: u32,
     bitset: Vec<u64>,
 }
 
 impl BloomFilter {
     /// Create a Bloom filter from a decoded protobuf value.
-    pub fn try_from_proto(proto: &proto::BloomFilter) -> Option<Self> {
+    pub(crate) fn try_from_proto(proto: &proto::BloomFilter) -> Option<Self> {
         // Ensure only one of bitset / utf8bitset is populated
         assert!(
             proto.bitset.is_empty() || proto.utf8bitset.is_none(),
@@ -89,7 +92,7 @@ impl BloomFilter {
 
     #[cfg(test)]
     /// Create a Bloom filter from raw parts (mainly for tests)
-    pub fn from_parts(num_hash_functions: u32, bitset: Vec<u64>) -> Self {
+    pub(crate) fn from_parts(num_hash_functions: u32, bitset: Vec<u64>) -> Self {
         Self {
             num_hash_functions: num_hash_functions.max(1),
             bitset,
@@ -97,7 +100,11 @@ impl BloomFilter {
     }
 
     /// Set bits for the provided 64-bit hash using ORC's double-hash scheme.
-    pub fn add_hash(&mut self, hash64: u64) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "ORC Java's BloomFilter: the hash's low and high 32 bits, and a bit index below bit_count"
+    )]
+    pub(crate) fn add_hash(&mut self, hash64: u64) {
         let bit_count = self.bitset.len() * 64;
         if bit_count == 0 {
             return;
@@ -111,13 +118,19 @@ impl BloomFilter {
             if combined < 0 {
                 combined = !combined;
             }
-            let bit_idx = ((combined as u32 as u64) % (bit_count as u64)) as usize;
+            let bit_idx = (u64::from(combined.cast_unsigned()) % (bit_count as u64)) as usize;
             self.bitset[bit_idx / 64] |= 1u64 << (bit_idx % 64);
         }
     }
 
     /// Returns true if the hash *might* be contained. False means *definitely not*.
-    pub fn test_hash(&self, hash64: u64) -> bool {
+    /// Krishiv: at most [`MAX_TESTED_HASH_FUNCTIONS`] bits are tested (the count is file input;
+    /// testing fewer bits only answers "maybe" more often).
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "ORC Java's BloomFilter: the hash's low and high 32 bits, and a bit index below bit_count"
+    )]
+    pub(crate) fn test_hash(&self, hash64: u64) -> bool {
         let bit_count = self.bitset.len() * 64;
         if bit_count == 0 {
             // Defensive: no bits means we cannot use the filter
@@ -130,20 +143,16 @@ impl BloomFilter {
         // Mirror ORC Java BloomFilter.addHash/testHash:
         // split 64-bit hash into two signed 32-bit ints, combine with i=1..k,
         // flip negative results, then modulo by bit count.
-        for i in 1..=self.num_hash_functions {
+        for i in 1..=self.num_hash_functions.min(MAX_TESTED_HASH_FUNCTIONS) {
             let mut combined = hash1.wrapping_add((i as i32).wrapping_mul(hash2));
             if combined < 0 {
                 combined = !combined;
             }
-            let bit_idx = ((combined as u32 as u64) % (bit_count as u64)) as usize;
+            let bit_idx = (u64::from(combined.cast_unsigned()) % (bit_count as u64)) as usize;
             let word = bit_idx / 64;
             let bit = bit_idx % 64;
             let mask = 1u64 << bit;
-            if self
-                .bitset
-                .get(word)
-                .map_or(true, |bits| (bits & mask) == 0)
-            {
+            if self.bitset.get(word).is_none_or(|bits| (bits & mask) == 0) {
                 return false;
             }
         }
@@ -170,26 +179,26 @@ impl BloomFilter {
             .wrapping_add(key.wrapping_shl(4));
         key ^= key >> 28;
         key = key.wrapping_add(key.wrapping_shl(31));
-        key as u64
+        key.cast_unsigned()
     }
 
     /// Returns the number of hash functions in use.
-    pub fn num_hash_functions(&self) -> u32 {
+    pub(crate) fn num_hash_functions(&self) -> u32 {
         self.num_hash_functions
     }
 
     /// Returns the number of 64-bit words in the backing bitset.
-    pub fn word_count(&self) -> usize {
+    pub(crate) fn word_count(&self) -> usize {
         self.bitset.len()
     }
 
     /// Returns the number of bits in the backing bitset.
-    pub fn bit_count(&self) -> usize {
+    pub(crate) fn bit_count(&self) -> usize {
         self.bitset.len() * 64
     }
 
     /// Returns true if the value might be contained (false means definitely not).
-    pub fn might_contain(&self, value: &[u8]) -> bool {
+    pub(crate) fn might_contain(&self, value: &[u8]) -> bool {
         self.test_hash(Self::hash_bytes(value))
     }
 }
@@ -210,7 +219,8 @@ fn murmur3_64_orc(bytes: &[u8]) -> u64 {
     for i in 0..nblocks {
         let start = i * 8;
         let mut k1 =
-            u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap()).wrapping_mul(C1);
+            u64::from_le_bytes(<[u8; 8]>::try_from(&bytes[start..start + 8]).unwrap_or_default())
+                .wrapping_mul(C1);
         k1 = k1.rotate_left(R1);
         k1 = k1.wrapping_mul(C2);
 
@@ -222,25 +232,25 @@ fn murmur3_64_orc(bytes: &[u8]) -> u64 {
     let mut k1 = 0u64;
     let tail = &bytes[nblocks * 8..];
     if tail.len() >= 7 {
-        k1 ^= (tail[6] as u64) << 48;
+        k1 ^= u64::from(tail[6]) << 48;
     }
     if tail.len() >= 6 {
-        k1 ^= (tail[5] as u64) << 40;
+        k1 ^= u64::from(tail[5]) << 40;
     }
     if tail.len() >= 5 {
-        k1 ^= (tail[4] as u64) << 32;
+        k1 ^= u64::from(tail[4]) << 32;
     }
     if tail.len() >= 4 {
-        k1 ^= (tail[3] as u64) << 24;
+        k1 ^= u64::from(tail[3]) << 24;
     }
     if tail.len() >= 3 {
-        k1 ^= (tail[2] as u64) << 16;
+        k1 ^= u64::from(tail[2]) << 16;
     }
     if tail.len() >= 2 {
-        k1 ^= (tail[1] as u64) << 8;
+        k1 ^= u64::from(tail[1]) << 8;
     }
     if !tail.is_empty() {
-        k1 ^= tail[0] as u64;
+        k1 ^= u64::from(tail[0]);
     }
 
     if !tail.is_empty() {

@@ -20,13 +20,13 @@
 
 use std::io::Read;
 
-use snafu::ResultExt;
+use crate::orc::error::ResultExt;
 
-use crate::error::{self, Result};
+use crate::orc::error::{self, Result};
 
 /// Read single byte.
 #[inline]
-pub fn read_u8(reader: &mut impl Read) -> Result<u8> {
+pub(crate) fn read_u8(reader: &mut impl Read) -> Result<u8> {
     let mut byte = [0];
     reader.read_exact(&mut byte).context(error::IoSnafu)?;
     Ok(byte[0])
@@ -34,7 +34,7 @@ pub fn read_u8(reader: &mut impl Read) -> Result<u8> {
 
 /// Like [`read_u8()`] but returns `Ok(None)` if reader has reached EOF.
 #[inline]
-pub fn try_read_u8(reader: &mut impl Read) -> Result<Option<u8>> {
+pub(crate) fn try_read_u8(reader: &mut impl Read) -> Result<Option<u8>> {
     let mut byte = [0];
     let length = reader.read(&mut byte).context(error::IoSnafu)?;
     Ok((length > 0).then_some(byte[0]))

@@ -20,20 +20,20 @@
 
 use std::io::Read;
 
-use crate::error::Result;
+use crate::orc::error::Result;
 
 use super::{
-    integer::{read_varint_zigzagged, SignedEncoding},
     PrimitiveValueDecoder,
+    integer::{SignedEncoding, read_varint_zigzagged},
 };
 
 /// Read stream of zigzag encoded varints as i128 (unbound).
-pub struct UnboundedVarintStreamDecoder<R: Read> {
+pub(crate) struct UnboundedVarintStreamDecoder<R: Read> {
     reader: R,
 }
 
 impl<R: Read> UnboundedVarintStreamDecoder<R> {
-    pub fn new(reader: R) -> Self {
+    pub(crate) fn new(reader: R) -> Self {
         Self { reader }
     }
 }

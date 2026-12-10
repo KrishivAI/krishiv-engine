@@ -43,6 +43,7 @@ krishiv-store = { path = "../krishiv-store", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 memchr.workspace = true
 # `fs`: the local store reads use wraps `LocalFileSystem` (`io/local_listing.rs`).
+num-traits.workspace = true
 object_store = { workspace = true, features = ["fs"] }
 # The Parquet reader (P2-T080a): arrow-rs's push decoder and the codecs files
 # are written with. Never the `object_store` feature (ADR 0014, deny.toml).
@@ -58,6 +59,7 @@ parquet = { workspace = true, features = [
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 # Runtime-filter Bloom filters hash as Parquet's (XXH64, P2-T163).
 twox-hash = { workspace = true, features = ["xxhash64"] }
+thiserror.workspace = true
 tracing = { workspace = true, features = ["std"] }
 # Zstandard text files (read only), as the Spark 4.1 line sources read them.
 zstd.workspace = true

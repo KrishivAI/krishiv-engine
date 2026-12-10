@@ -22,23 +22,27 @@
 
 use std::{io::Read, marker::PhantomData, ops::RangeInclusive};
 
-use bytes::{BufMut, BytesMut};
-use snafu::OptionExt;
+use crate::orc::error::OptionExt;
 
-use crate::{
-    encoding::{
-        rle::GenericRle,
-        util::{read_u8, try_read_u8},
-        PrimitiveValueEncoder,
-    },
-    error::{OutOfSpecSnafu, Result},
-    memory::EstimateMemory,
-};
+#[cfg(test)]
+use crate::orc::encoding::PrimitiveValueEncoder;
+use crate::orc::encoding::rle::GenericRle;
+use crate::orc::encoding::util::read_u8;
+use crate::orc::encoding::util::try_read_u8;
+use crate::orc::error::OutOfSpecSnafu;
+use crate::orc::error::Result;
+#[cfg(test)]
+use bytes::BufMut;
 
-use super::{
-    util::{read_varint_zigzagged, write_varint_zigzagged},
-    EncodingSign, NInt,
-};
+use super::EncodingSign;
+use super::NInt;
+use super::util::read_varint_zigzagged;
+#[cfg(test)]
+use super::util::write_varint_zigzagged;
+#[cfg(test)]
+use crate::orc::memory::EstimateMemory;
+#[cfg(test)]
+use bytes::BytesMut;
 
 const MIN_RUN_LENGTH: usize = 3;
 const MAX_RUN_LENGTH: usize = 127 + MIN_RUN_LENGTH;
@@ -61,7 +65,7 @@ impl EncodingType {
                 Some(Self::Literals { length })
             }
             Some(header) => {
-                let length = header as u8 as usize + 3;
+                let length = header.cast_unsigned() as usize + 3;
                 let delta = read_u8(reader)? as i8;
                 Some(Self::Run { length, delta })
             }
@@ -72,7 +76,7 @@ impl EncodingType {
 }
 
 /// Decodes a stream of Integer Run Length Encoded version 1 bytes.
-pub struct RleV1Decoder<N: NInt, R: Read, S: EncodingSign> {
+pub(crate) struct RleV1Decoder<N: NInt, R: Read, S: EncodingSign> {
     reader: R,
     decoded_ints: Vec<N>,
     current_head: usize,
@@ -80,7 +84,7 @@ pub struct RleV1Decoder<N: NInt, R: Read, S: EncodingSign> {
 }
 
 impl<N: NInt, R: Read, S: EncodingSign> RleV1Decoder<N, R, S> {
-    pub fn new(reader: R) -> Self {
+    pub(crate) fn new(reader: R) -> Self {
         Self {
             reader,
             decoded_ints: Vec::with_capacity(MAX_RUN_LENGTH),
@@ -122,7 +126,7 @@ fn read_run<N: NInt, R: Read, S: EncodingSign>(
             out_ints.push(base);
         }
     } else {
-        let delta = delta as u8;
+        let delta = delta.cast_unsigned();
         let delta = N::from_u8(delta);
         for _ in 0..length {
             base = base.checked_add(&delta).context(OutOfSpecSnafu {
@@ -250,13 +254,19 @@ enum RleV1EncodingState<N: NInt> {
 }
 
 /// `RleV1Encoder` is responsible for encoding a stream of integers using the Run Length Encoding (RLE) version 1 format.
-pub struct RleV1Encoder<N: NInt, S: EncodingSign> {
+#[cfg(test)]
+pub(crate) struct RleV1Encoder<N: NInt, S: EncodingSign> {
     writer: BytesMut,
     state: RleV1EncodingState<N>,
     buffer: Vec<N>,
     sign: PhantomData<S>,
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 impl<N: NInt, S: EncodingSign> RleV1Encoder<N, S> {
     /// Processes a given value and updates the encoder state accordingly.
     ///
@@ -319,7 +329,7 @@ impl<N: NInt, S: EncodingSign> RleV1Encoder<N, S> {
                 delta,
                 length,
             } => {
-                if run_value.as_i64() + (*delta as i64) * (*length as i64) == value.as_i64() {
+                if run_value.as_i64() + i64::from(*delta) * (*length as i64) == value.as_i64() {
                     // keep run model
                     *length += 1;
                     if *length == MAX_RUN_LENGTH {
@@ -370,29 +380,41 @@ impl<N: NInt, S: EncodingSign> RleV1Encoder<N, S> {
     }
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 fn write_run<N: NInt, S: EncodingSign>(writer: &mut BytesMut, value: N, delta: i8, length: usize) {
     // write header
     writer.put_u8(length as u8 - 3);
-    writer.put_u8(delta as u8);
+    writer.put_u8(delta.cast_unsigned());
     // write run value
     write_varint_zigzagged::<_, S>(writer, value);
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 fn write_literals<N: NInt, S: EncodingSign>(writer: &mut BytesMut, buffer: &[N]) {
     // write header
-    writer.put_u8(-(buffer.len() as i8) as u8);
+    writer.put_u8((-(buffer.len() as i8)).cast_unsigned());
     // write literals
     for literal in buffer {
         write_varint_zigzagged::<_, S>(writer, *literal);
     }
 }
 
+#[cfg(test)]
 impl<N: NInt, S: EncodingSign> EstimateMemory for RleV1Encoder<N, S> {
     fn estimate_memory_size(&self) -> usize {
         self.writer.len()
     }
 }
 
+#[cfg(test)]
 impl<N: NInt, S: EncodingSign> PrimitiveValueEncoder<N> for RleV1Encoder<N, S> {
     fn new() -> Self {
         Self {
@@ -417,7 +439,7 @@ impl<N: NInt, S: EncodingSign> PrimitiveValueEncoder<N> for RleV1Encoder<N, S> {
 mod tests {
     use std::io::Cursor;
 
-    use crate::encoding::{integer::UnsignedEncoding, PrimitiveValueDecoder};
+    use crate::orc::encoding::{PrimitiveValueDecoder, integer::UnsignedEncoding};
 
     use super::*;
 

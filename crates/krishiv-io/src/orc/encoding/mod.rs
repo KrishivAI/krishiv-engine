@@ -20,23 +20,27 @@
 
 //! Encoding/decoding logic for writing/reading primitive values from ORC types.
 
-use arrow::buffer::NullBuffer;
+use arrow_buffer::NullBuffer;
+
+use crate::orc::error::Result;
+#[cfg(test)]
+use crate::orc::memory::EstimateMemory;
+#[cfg(test)]
 use bytes::Bytes;
 
-use crate::{error::Result, memory::EstimateMemory};
-
-pub mod boolean;
-pub mod byte;
-pub mod decimal;
-pub mod float;
-pub mod integer;
+pub(crate) mod boolean;
+pub(crate) mod byte;
+pub(crate) mod decimal;
+pub(crate) mod float;
+pub(crate) mod integer;
 mod rle;
-pub mod timestamp;
+pub(crate) mod timestamp;
 mod util;
 
 /// Encodes primitive values into an internal buffer, usually with a specialized run length
 /// encoding for better compression.
-pub trait PrimitiveValueEncoder<V: Copy>: EstimateMemory {
+#[cfg(test)]
+pub(crate) trait PrimitiveValueEncoder<V: Copy>: EstimateMemory {
     fn new() -> Self
     where
         Self: Sized;
@@ -55,7 +59,7 @@ pub trait PrimitiveValueEncoder<V: Copy>: EstimateMemory {
     fn take_inner(&mut self) -> Bytes;
 }
 
-pub trait PrimitiveValueDecoder<V> {
+pub(crate) trait PrimitiveValueDecoder<V> {
     /// Skip the next `n` values without decoding them, failing if it cannot skip the enough values.
     fn skip(&mut self, n: usize) -> Result<()>;
 
@@ -113,6 +117,10 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "test arithmetic on small values"
+    )]
     impl PrimitiveValueDecoder<i32> for DummyDecoder {
         fn skip(&mut self, n: usize) -> Result<()> {
             self.value += n as i32;
@@ -154,6 +162,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "test arithmetic on small values"
+    )]
     fn decode_spaced_edge_cases() {
         let mut decoder = DummyDecoder::new();
         let len = 10;

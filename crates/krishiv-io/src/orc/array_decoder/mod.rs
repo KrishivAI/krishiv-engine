@@ -20,30 +20,42 @@
 
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, BooleanArray, BooleanBufferBuilder, PrimitiveArray};
-use arrow::buffer::NullBuffer;
-use arrow::datatypes::ArrowNativeTypeOp;
-use arrow::datatypes::ArrowPrimitiveType;
-use arrow::datatypes::DataType as ArrowDataType;
-use arrow::datatypes::{
-    Date32Type, Float32Type, Float64Type, Int16Type, Int32Type, Int64Type, Int8Type, SchemaRef,
-};
-use arrow::record_batch::{RecordBatch, RecordBatchOptions};
-use snafu::{ensure, ResultExt};
+use arrow_array::ArrayRef;
 
-use crate::column::Column;
-use crate::encoding::boolean::BooleanDecoder;
-use crate::encoding::byte::ByteRleDecoder;
-use crate::encoding::float::FloatDecoder;
-use crate::encoding::integer::get_signed_int_decoder;
-use crate::encoding::PrimitiveValueDecoder;
-use crate::error::{
+use arrow_array::BooleanArray;
+
+use arrow_buffer::BooleanBufferBuilder;
+
+use crate::orc::error::{ResultExt, ensure};
+use arrow_array::ArrowNativeTypeOp;
+use arrow_array::PrimitiveArray;
+use arrow_array::RecordBatch;
+use arrow_array::RecordBatchOptions;
+use arrow_array::types::ArrowPrimitiveType;
+use arrow_array::types::Date32Type;
+use arrow_array::types::Float32Type;
+use arrow_array::types::Float64Type;
+use arrow_array::types::Int8Type;
+use arrow_array::types::Int16Type;
+use arrow_array::types::Int32Type;
+use arrow_array::types::Int64Type;
+use arrow_buffer::NullBuffer;
+use arrow_schema::DataType as ArrowDataType;
+use arrow_schema::SchemaRef;
+
+use crate::orc::RowSelection;
+use crate::orc::column::Column;
+use crate::orc::encoding::PrimitiveValueDecoder;
+use crate::orc::encoding::boolean::BooleanDecoder;
+use crate::orc::encoding::byte::ByteRleDecoder;
+use crate::orc::encoding::float::FloatDecoder;
+use crate::orc::encoding::integer::get_signed_int_decoder;
+use crate::orc::error::{
     self, MismatchedSchemaSnafu, Result, UnexpectedSnafu, UnsupportedTypeVariantSnafu,
 };
-use crate::proto::stream::Kind;
-use crate::schema::DataType;
-use crate::stripe::Stripe;
-use crate::RowSelection;
+use crate::orc::proto::stream::Kind;
+use crate::orc::schema::DataType;
+use crate::orc::stripe::Stripe;
 
 use self::decimal::new_decimal_decoder;
 use self::list::ListArrayDecoder;
@@ -61,7 +73,7 @@ mod struct_decoder;
 mod timestamp;
 mod union;
 
-pub trait ArrayBatchDecoder: Send {
+pub(crate) trait ArrayBatchDecoder: Send {
     /// Used as base for decoding ORC columns into Arrow arrays. Provide an input `batch_size`
     /// which specifies the upper limit of the number of values returned in the output array.
     ///
@@ -93,7 +105,7 @@ struct PrimitiveArrayDecoder<T: ArrowPrimitiveType> {
 }
 
 impl<T: ArrowPrimitiveType> PrimitiveArrayDecoder<T> {
-    pub fn new(
+    pub(crate) fn new(
         iter: Box<dyn PrimitiveValueDecoder<T::Native> + Send>,
         present: Option<PresentDecoder>,
     ) -> Self {
@@ -155,7 +167,7 @@ struct BooleanArrayDecoder {
 }
 
 impl BooleanArrayDecoder {
-    pub fn new(
+    pub(crate) fn new(
         iter: Box<dyn PrimitiveValueDecoder<bool> + Send>,
         present: Option<PresentDecoder>,
     ) -> Self {
@@ -231,6 +243,32 @@ fn merge_parent_present(
     Ok(builder.finish().into())
 }
 
+/// Krishiv: a batch's lengths (lists, maps, strings) from the file, checked: none negative and
+/// their total within Arrow's `i32` offsets. Returns the lengths and their total.
+fn checked_lengths(lengths: &[i64], batch_size: usize) -> Result<(Vec<usize>, usize)> {
+    let mut total: i64 = 0;
+    let mut out = Vec::with_capacity(lengths.len());
+    for &length in lengths {
+        let Ok(length_usize) = usize::try_from(length) else {
+            return error::OutOfSpecSnafu {
+                msg: format!("negative length {length}"),
+            }
+            .fail();
+        };
+        total = total.saturating_add(length);
+        ensure!(
+            total <= i64::from(i32::MAX),
+            error::OffsetOverflowSnafu {
+                total_length: total,
+                max_size: i32::MAX,
+                batch_size,
+            }
+        );
+        out.push(length_usize);
+    }
+    Ok((out, usize::try_from(total).unwrap_or(0)))
+}
+
 fn derive_present_vec(
     present: &mut Option<PresentDecoder>,
     parent_present: Option<&NullBuffer>,
@@ -290,7 +328,7 @@ fn skip_present_and_get_non_null_count(
     }
 }
 
-pub struct NaiveStripeDecoder {
+pub(crate) struct NaiveStripeDecoder {
     stripe: Stripe,
     schema_ref: SchemaRef,
     decoders: Vec<Box<dyn ArrayBatchDecoder>>,
@@ -317,7 +355,7 @@ impl NaiveStripeDecoder {
         // Process selectors until we produce a batch or exhaust selection
         loop {
             let (is_skip, row_count) = {
-                let selectors = self.row_selection.as_ref().unwrap().selectors();
+                let selectors = self.row_selection.as_ref()?.selectors();
                 if self.selection_index >= selectors.len() {
                     return None;
                 }
@@ -390,7 +428,7 @@ impl Iterator for NaiveStripeDecoder {
     }
 }
 
-pub fn array_decoder_factory(
+pub(crate) fn array_decoder_factory(
     column: &Column,
     hinted_arrow_type: &ArrowDataType,
     stripe: &Stripe,
@@ -439,16 +477,17 @@ pub fn array_decoder_factory(
             let present = PresentDecoder::from_stripe(stripe, column);
             Box::new(Float64ArrayDecoder::new(iter, present))
         }
-        (DataType::String { .. }, ArrowDataType::Utf8)
-        | (DataType::Varchar { .. }, ArrowDataType::Utf8)
-        | (DataType::Char { .. }, ArrowDataType::Utf8) => new_string_decoder(column, stripe)?,
+        (
+            DataType::String { .. } | DataType::Varchar { .. } | DataType::Char { .. },
+            ArrowDataType::Utf8,
+        ) => new_string_decoder(column, stripe)?,
         (DataType::Binary { .. }, ArrowDataType::Binary) => new_binary_decoder(column, stripe)?,
         (
             DataType::Decimal {
                 precision, scale, ..
             },
             ArrowDataType::Decimal128(a_precision, a_scale),
-        ) if *precision as u8 == *a_precision && *scale as i8 == *a_scale => {
+        ) if precision == a_precision && scale == a_scale => {
             new_decimal_decoder(column, stripe, *precision, *scale)
         }
         (DataType::Timestamp { .. }, field_type) => {
@@ -469,7 +508,11 @@ pub fn array_decoder_factory(
         }
         (DataType::List { .. }, ArrowDataType::List(field)) => {
             // TODO: add support for ArrowDataType::LargeList
-            Box::new(ListArrayDecoder::new(column, field.clone(), stripe)?)
+            Box::new(ListArrayDecoder::new(
+                column,
+                std::sync::Arc::<arrow_schema::Field>::clone(field),
+                stripe,
+            )?)
         }
         (DataType::Map { .. }, ArrowDataType::Map(entries, sorted)) => {
             ensure!(!sorted, UnsupportedTypeVariantSnafu { msg: "Sorted map" });
@@ -488,8 +531,8 @@ pub fn array_decoder_factory(
                     )
                 }
             );
-            let keys_field = entries[0].clone();
-            let values_field = entries[1].clone();
+            let keys_field = std::sync::Arc::<arrow_schema::Field>::clone(&entries[0]);
+            let values_field = std::sync::Arc::<arrow_schema::Field>::clone(&entries[1]);
 
             Box::new(MapArrayDecoder::new(
                 column,
@@ -506,7 +549,7 @@ pub fn array_decoder_factory(
                 orc_type: data_type.clone(),
                 arrow_type: field_type.clone(),
             }
-            .fail()
+            .fail();
         }
     };
 
@@ -566,11 +609,11 @@ impl NaiveStripeDecoder {
         }
     }
 
-    pub fn new(stripe: Stripe, schema_ref: SchemaRef, batch_size: usize) -> Result<Self> {
+    pub(crate) fn new(stripe: Stripe, schema_ref: SchemaRef, batch_size: usize) -> Result<Self> {
         Self::new_with_selection(stripe, schema_ref, batch_size, None)
     }
 
-    pub fn new_with_selection(
+    pub(crate) fn new_with_selection(
         stripe: Stripe,
         schema_ref: SchemaRef,
         batch_size: usize,
@@ -604,5 +647,19 @@ impl NaiveStripeDecoder {
             decoder.skip_values(count, None)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod length_tests {
+    use super::checked_lengths;
+
+    #[test]
+    fn lengths_are_checked() {
+        assert_eq!(checked_lengths(&[1, 0, 3], 3).unwrap(), (vec![1, 0, 3], 4));
+        assert!(checked_lengths(&[1, -1], 2).is_err());
+        assert!(checked_lengths(&[i64::from(i32::MAX), 1], 2).is_err());
+        assert!(checked_lengths(&[i64::MAX, i64::MAX], 2).is_err());
+        assert_eq!(checked_lengths(&[], 0).unwrap(), (vec![], 0));
     }
 }

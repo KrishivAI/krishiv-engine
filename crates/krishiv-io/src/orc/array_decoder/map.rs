@@ -20,22 +20,28 @@
 
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, MapArray, StructArray};
-use arrow::buffer::{NullBuffer, OffsetBuffer};
-use arrow::datatypes::{Field, Fields};
-use snafu::ResultExt;
+use arrow_array::ArrayRef;
 
-use crate::array_decoder::derive_present_vec;
-use crate::column::Column;
-use crate::encoding::integer::get_unsigned_int_decoder;
-use crate::encoding::PrimitiveValueDecoder;
-use crate::error::{ArrowSnafu, Result};
-use crate::proto::stream::Kind;
-use crate::stripe::Stripe;
+use arrow_array::MapArray;
 
-use super::{array_decoder_factory, ArrayBatchDecoder, PresentDecoder};
+use crate::orc::error::ResultExt;
+use arrow_array::StructArray;
+use arrow_buffer::NullBuffer;
+use arrow_buffer::OffsetBuffer;
+use arrow_schema::Field;
+use arrow_schema::Fields;
 
-pub struct MapArrayDecoder {
+use crate::orc::array_decoder::{checked_lengths, derive_present_vec};
+use crate::orc::column::Column;
+use crate::orc::encoding::PrimitiveValueDecoder;
+use crate::orc::encoding::integer::get_unsigned_int_decoder;
+use crate::orc::error::{ArrowSnafu, Result};
+use crate::orc::proto::stream::Kind;
+use crate::orc::stripe::Stripe;
+
+use super::{ArrayBatchDecoder, PresentDecoder, array_decoder_factory};
+
+pub(crate) struct MapArrayDecoder {
     keys: Box<dyn ArrayBatchDecoder>,
     values: Box<dyn ArrayBatchDecoder>,
     present: Option<PresentDecoder>,
@@ -44,7 +50,7 @@ pub struct MapArrayDecoder {
 }
 
 impl MapArrayDecoder {
-    pub fn new(
+    pub(crate) fn new(
         column: &Column,
         keys_field: Arc<Field>,
         values_field: Arc<Field>,
@@ -88,16 +94,15 @@ impl ArrayBatchDecoder for MapArrayDecoder {
         } else {
             self.lengths.decode(&mut lengths)?;
         }
-        let total_length: i64 = lengths.iter().sum();
+        let (lengths, total_length) = checked_lengths(&lengths, batch_size)?;
         // Fetch key and value arrays, each with total_length elements
-        // Fetch child array as one Array with total_length elements
-        let keys_array = self.keys.next_batch(total_length as usize, None)?;
-        let values_array = self.values.next_batch(total_length as usize, None)?;
+        let keys_array = self.keys.next_batch(total_length, None)?;
+        let values_array = self.values.next_batch(total_length, None)?;
         // Compose the keys + values array into a StructArray with two entries
         let entries =
             StructArray::try_new(self.fields.clone(), vec![keys_array, values_array], None)
                 .context(ArrowSnafu)?;
-        let offsets = OffsetBuffer::from_lengths(lengths.into_iter().map(|l| l as usize));
+        let offsets = OffsetBuffer::from_lengths(lengths);
 
         let field = Arc::new(Field::new_struct("entries", self.fields.clone(), false));
         let array =
@@ -115,11 +120,11 @@ impl ArrayBatchDecoder for MapArrayDecoder {
         // Decode lengths to determine how many entries to skip
         let mut lengths = vec![0; non_null_count];
         self.lengths.decode(&mut lengths)?;
-        let total_length: i64 = lengths.iter().sum();
+        let (_, total_length) = checked_lengths(&lengths, n)?;
 
         // Skip both keys and values (they don't have parent_present from map)
-        self.keys.skip_values(total_length as usize, None)?;
-        self.values.skip_values(total_length as usize, None)?;
+        self.keys.skip_values(total_length, None)?;
+        self.values.skip_values(total_length, None)?;
 
         Ok(())
     }

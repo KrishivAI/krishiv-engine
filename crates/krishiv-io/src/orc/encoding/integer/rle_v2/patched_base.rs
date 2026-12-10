@@ -20,33 +20,41 @@
 
 use std::io::Read;
 
-use bytes::{BufMut, BytesMut};
-use snafu::OptionExt;
+use crate::orc::error::OptionExt;
 
-use super::{EncodingType, NInt};
-use crate::{
-    encoding::{
-        integer::{
-            util::{
-                encode_bit_width, extract_run_length_from_header, get_closest_fixed_bits,
-                read_ints, rle_v2_decode_bit_width, signed_msb_encode, write_packed_ints,
-            },
-            EncodingSign, VarintSerde,
-        },
-        util::read_u8,
-    },
-    error::{OutOfSpecSnafu, Result},
-};
+use super::NInt;
+use crate::orc::encoding::integer::EncodingSign;
+#[cfg(test)]
+use crate::orc::encoding::integer::VarintSerde;
+#[cfg(test)]
+use crate::orc::encoding::integer::rle_v2::EncodingType;
+#[cfg(test)]
+use crate::orc::encoding::integer::util::encode_bit_width;
+use crate::orc::encoding::integer::util::extract_run_length_from_header;
+use crate::orc::encoding::integer::util::get_closest_fixed_bits;
+use crate::orc::encoding::integer::util::read_ints;
+use crate::orc::encoding::integer::util::rle_v2_decode_bit_width;
+#[cfg(test)]
+use crate::orc::encoding::integer::util::signed_msb_encode;
+#[cfg(test)]
+use crate::orc::encoding::integer::util::write_packed_ints;
+use crate::orc::encoding::util::read_u8;
+use crate::orc::error::OutOfSpecSnafu;
+use crate::orc::error::Result;
+#[cfg(test)]
+use bytes::BufMut;
+#[cfg(test)]
+use bytes::BytesMut;
 
-pub fn read_patched_base<N: NInt, R: Read, S: EncodingSign>(
+pub(crate) fn read_patched_base<N: NInt, R: Read, S: EncodingSign>(
     reader: &mut R,
     out_ints: &mut Vec<N>,
     header: u8,
 ) -> Result<()> {
     let encoded_bit_width = (header >> 1) & 0x1F;
     let value_bit_width = rle_v2_decode_bit_width(encoded_bit_width);
-    // Bit width derived from u8 above, so impossible to overflow u32
-    let value_bit_width_u32 = u32::try_from(value_bit_width).unwrap();
+    // At most 64 (from a 5-bit code above).
+    let value_bit_width_u32 = u32::try_from(value_bit_width).unwrap_or(64);
 
     let second_byte = read_u8(reader)?;
     let length = extract_run_length_from_header(header, second_byte);
@@ -95,23 +103,34 @@ pub fn read_patched_base<N: NInt, R: Read, S: EncodingSign>(
         reader,
     )?;
 
-    // TODO: document and explain below logic
+    // Each patch entry is a gap (rows since the previous patch) over the patch bits; a gap of
+    // 255 with no patch bits only extends the next gap. Krishiv: every entry read is
+    // bounds-checked, so an empty list or a run ending inside a gap is an error, not a panic.
+    let patch_mask = (1_i64 << patch_bit_width) - 1;
+    let next_patch = |index: &mut usize| -> Result<(i64, i64)> {
+        let mut gap = 0_i64;
+        loop {
+            let Some(&entry) = patches.get(*index) else {
+                return OutOfSpecSnafu {
+                    msg: "patched base run ends inside a patch list",
+                }
+                .fail();
+            };
+            let current_gap = unsigned_shr_64(entry, patch_bit_width);
+            let current_patch = entry & patch_mask;
+            if current_gap == 255 && current_patch == 0 {
+                gap += 255;
+                *index += 1;
+                continue;
+            }
+            return Ok((gap + current_gap, current_patch));
+        }
+    };
     let mut patch_index = 0;
-    let patch_mask = (1 << patch_bit_width) - 1;
-    let mut current_gap = unsigned_shr_64(patches[patch_index], patch_bit_width);
-    let mut current_patch = patches[patch_index] & patch_mask;
-    let mut actual_gap = 0;
-
-    while current_gap == 255 && current_patch == 0 {
-        actual_gap += 255;
-        patch_index += 1;
-        current_gap = unsigned_shr_64(patches[patch_index], patch_bit_width);
-        current_patch = patches[patch_index] & patch_mask;
-    }
-    actual_gap += current_gap;
+    let (mut actual_gap, mut current_patch) = next_patch(&mut patch_index)?;
 
     for (idx, value) in out_ints.iter_mut().enumerate() {
-        if idx == actual_gap as usize {
+        if usize::try_from(actual_gap).ok() == Some(idx) {
             let patch_bits =
                 current_patch
                     .checked_shl(value_bit_width_u32)
@@ -129,19 +148,9 @@ pub fn read_patched_base<N: NInt, R: Read, S: EncodingSign>(
             patch_index += 1;
 
             if patch_index < patches.len() {
-                current_gap = unsigned_shr_64(patches[patch_index], patch_bit_width);
-                current_patch = patches[patch_index] & patch_mask;
-                actual_gap = 0;
-
-                while current_gap == 255 && current_patch == 0 {
-                    actual_gap += 255;
-                    patch_index += 1;
-                    current_gap = unsigned_shr_64(patches[patch_index], patch_bit_width);
-                    current_patch = patches[patch_index] & patch_mask;
-                }
-
-                actual_gap += current_gap;
-                actual_gap += idx as i64;
+                let (gap, patch) = next_patch(&mut patch_index)?;
+                actual_gap = gap + i64::try_from(idx).unwrap_or(i64::MAX);
+                current_patch = patch;
             }
         } else {
             *value = value.checked_add(&base).context(OutOfSpecSnafu {
@@ -154,11 +163,16 @@ pub fn read_patched_base<N: NInt, R: Read, S: EncodingSign>(
 }
 
 fn unsigned_shr_64(x: i64, n: usize) -> i64 {
-    let unsigned_x = x as u64;
+    let unsigned_x = x.cast_unsigned();
     let shifted = unsigned_x >> n;
     shifted as i64
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 fn derive_patches(
     base_reduced_literals: &mut [i64],
     patch_bits_width: usize,
@@ -179,10 +193,10 @@ fn derive_patches(
         .iter_mut()
         .enumerate()
         // Find all values which need to be patched (the 5% of values larger than the others)
-        .filter(|(_, &mut lit)| lit > max_base_value_mask)
+        .filter(|(_, lit)| **lit > max_base_value_mask)
     {
         // Convert to unsigned to ensure leftmost bits are 0
-        let patch_bits = (*lit as u64) >> max_base_value_bit_width;
+        let patch_bits = (*lit).cast_unsigned() >> max_base_value_bit_width;
 
         // Gaps can at most be 255 (since gap bit width cannot exceed 8; in spec it states
         // the header has only 3 bits to encode the size of the patch gap, so 8 is the largest
@@ -228,7 +242,12 @@ fn derive_patches(
     (patches, patch_gap_width)
 }
 
-pub fn write_patched_base(
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
+pub(crate) fn write_patched_base(
     writer: &mut BytesMut,
     base_reduced_literals: &mut [i64],
     base: i64,
@@ -293,7 +312,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use crate::encoding::integer::{util::calculate_percentile_bits, SignedEncoding};
+    use crate::orc::encoding::integer::{SignedEncoding, util::calculate_percentile_bits};
 
     use super::*;
 
@@ -306,6 +325,11 @@ mod tests {
         base_index: usize,
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "test arithmetic on small values"
+    )]
     fn patches_strategy() -> impl Strategy<Value = PatchesStrategy> {
         // TODO: clean this up a bit
         prop::collection::vec(0..1_000_000_i64, 20..=512)
@@ -422,5 +446,15 @@ mod tests {
             )?;
             prop_assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn empty_patch_list_is_an_error_not_a_panic() {
+        // Patched base, 1-bit values, run of 1, 1-byte base, 1-bit patches, no patch entries.
+        let bytes = [0x00, 0x00, 0x00, 0x00, 0x00];
+        let mut out = vec![];
+        let result =
+            read_patched_base::<i64, _, SignedEncoding>(&mut Cursor::new(&bytes), &mut out, 0x80);
+        assert!(result.is_err());
     }
 }

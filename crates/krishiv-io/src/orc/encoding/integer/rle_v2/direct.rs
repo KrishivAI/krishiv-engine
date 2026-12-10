@@ -20,26 +20,29 @@
 
 use std::io::Read;
 
-use bytes::{BufMut, BytesMut};
-
-use crate::{
-    encoding::{
-        integer::{
-            rle_v2::{EncodingType, MAX_RUN_LENGTH},
-            util::{
-                extract_run_length_from_header, read_ints, rle_v2_decode_bit_width,
-                rle_v2_encode_bit_width, write_aligned_packed_ints,
-            },
-            EncodingSign,
-        },
-        util::read_u8,
-    },
-    error::{OutOfSpecSnafu, Result},
-};
+use crate::orc::encoding::integer::EncodingSign;
+use crate::orc::encoding::integer::util::extract_run_length_from_header;
+use crate::orc::encoding::integer::util::read_ints;
+use crate::orc::encoding::integer::util::rle_v2_decode_bit_width;
+#[cfg(test)]
+use crate::orc::encoding::integer::util::rle_v2_encode_bit_width;
+#[cfg(test)]
+use crate::orc::encoding::integer::util::write_aligned_packed_ints;
+use crate::orc::encoding::util::read_u8;
+use crate::orc::error::OutOfSpecSnafu;
+use crate::orc::error::Result;
+#[cfg(test)]
+use bytes::BufMut;
 
 use super::NInt;
+#[cfg(test)]
+use crate::orc::encoding::integer::rle_v2::EncodingType;
+#[cfg(test)]
+use crate::orc::encoding::integer::rle_v2::MAX_RUN_LENGTH;
+#[cfg(test)]
+use bytes::BytesMut;
 
-pub fn read_direct_values<N: NInt, R: Read, S: EncodingSign>(
+pub(crate) fn read_direct_values<N: NInt, R: Read, S: EncodingSign>(
     reader: &mut R,
     out_ints: &mut Vec<N>,
     header: u8,
@@ -69,7 +72,12 @@ pub fn read_direct_values<N: NInt, R: Read, S: EncodingSign>(
 
 /// `values` and `max` must be zigzag encoded. If `max` is not provided, it is derived
 /// by iterating over `values`.
-pub fn write_direct<N: NInt>(writer: &mut BytesMut, values: &[N], max: Option<N>) {
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
+pub(crate) fn write_direct<N: NInt>(writer: &mut BytesMut, values: &[N], max: Option<N>) {
     debug_assert!(
         (1..=MAX_RUN_LENGTH).contains(&values.len()),
         "direct run length cannot exceed 512 values"
@@ -103,7 +111,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use crate::encoding::integer::{SignedEncoding, UnsignedEncoding};
+    use crate::orc::encoding::integer::{SignedEncoding, UnsignedEncoding};
 
     use super::*;
 

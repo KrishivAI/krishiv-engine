@@ -20,31 +20,41 @@
 
 use std::io::Read;
 
-use bytes::{BufMut, BytesMut};
-use snafu::OptionExt;
+use crate::orc::error::OptionExt;
 
-use crate::{
-    encoding::{
-        integer::{
-            rle_v2::{EncodingType, MAX_RUN_LENGTH},
-            util::{
-                extract_run_length_from_header, read_ints, read_varint_zigzagged,
-                rle_v2_decode_bit_width, rle_v2_encode_bit_width, write_aligned_packed_ints,
-                write_varint_zigzagged,
-            },
-            EncodingSign, SignedEncoding, VarintSerde,
-        },
-        util::read_u8,
-    },
-    error::{OrcError, OutOfSpecSnafu, Result},
-};
+use crate::orc::encoding::integer::EncodingSign;
+use crate::orc::encoding::integer::SignedEncoding;
+#[cfg(test)]
+use crate::orc::encoding::integer::VarintSerde;
+use crate::orc::encoding::integer::util::extract_run_length_from_header;
+use crate::orc::encoding::integer::util::read_ints;
+use crate::orc::encoding::integer::util::read_varint_zigzagged;
+use crate::orc::encoding::integer::util::rle_v2_decode_bit_width;
+#[cfg(test)]
+use crate::orc::encoding::integer::util::rle_v2_encode_bit_width;
+#[cfg(test)]
+use crate::orc::encoding::integer::util::write_aligned_packed_ints;
+#[cfg(test)]
+use crate::orc::encoding::integer::util::write_varint_zigzagged;
+use crate::orc::encoding::util::read_u8;
+use crate::orc::error::OrcError;
+use crate::orc::error::OutOfSpecSnafu;
+use crate::orc::error::Result;
+#[cfg(test)]
+use bytes::BufMut;
 
 use super::NInt;
+#[cfg(test)]
+use crate::orc::encoding::integer::rle_v2::EncodingType;
+#[cfg(test)]
+use crate::orc::encoding::integer::rle_v2::MAX_RUN_LENGTH;
+#[cfg(test)]
+use bytes::BytesMut;
 
 /// We use i64 and u64 for delta to make things easier and to avoid edge cases,
 /// as for example for i16, the delta may be too large to represent in an i16.
 // TODO: expand on the above
-pub fn read_delta_values<N: NInt, R: Read, S: EncodingSign>(
+pub(crate) fn read_delta_values<N: NInt, R: Read, S: EncodingSign>(
     reader: &mut R,
     out_ints: &mut Vec<N>,
     deltas: &mut Vec<i64>,
@@ -118,7 +128,8 @@ pub fn read_delta_values<N: NInt, R: Read, S: EncodingSign>(
     Ok(())
 }
 
-pub fn write_varying_delta<N: NInt, S: EncodingSign>(
+#[cfg(test)]
+pub(crate) fn write_varying_delta<N: NInt, S: EncodingSign>(
     writer: &mut BytesMut,
     base_value: N,
     first_delta: i64,
@@ -146,7 +157,8 @@ pub fn write_varying_delta<N: NInt, S: EncodingSign>(
     write_aligned_packed_ints(writer, bit_width, subsequent_deltas);
 }
 
-pub fn write_fixed_delta<N: NInt, S: EncodingSign>(
+#[cfg(test)]
+pub(crate) fn write_fixed_delta<N: NInt, S: EncodingSign>(
     writer: &mut BytesMut,
     base_value: N,
     fixed_delta: i64,
@@ -161,6 +173,11 @@ pub fn write_fixed_delta<N: NInt, S: EncodingSign>(
     write_varint_zigzagged::<_, SignedEncoding>(writer, fixed_delta);
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 fn derive_delta_header(delta_width: usize, run_length: usize) -> [u8; 2] {
     debug_assert!(
         (1..=MAX_RUN_LENGTH).contains(&run_length),
@@ -188,7 +205,7 @@ fn derive_delta_header(delta_width: usize, run_length: usize) -> [u8; 2] {
 mod tests {
     use std::io::Cursor;
 
-    use crate::encoding::integer::UnsignedEncoding;
+    use crate::orc::encoding::integer::UnsignedEncoding;
 
     use super::*;
 
@@ -289,12 +306,12 @@ mod tests {
     #[test]
     fn test_i32_add_sub_i64() {
         let v = i32::MIN;
-        let i = (i32::MAX as i64) * 2;
+        let i = i64::from(i32::MAX) * 2;
         let add_result = v.add_i64(i);
         assert_eq!(add_result, Some(2147483646));
 
         let v = i32::MIN;
-        let i = -(i32::MAX as i64) * 2;
+        let i = -i64::from(i32::MAX) * 2;
         let sub_result = v.sub_i64(i);
         assert_eq!(sub_result, Some(2147483646));
     }
@@ -302,12 +319,12 @@ mod tests {
     #[test]
     fn test_i16_add_sub_i64() {
         let v = i16::MIN;
-        let i = (i16::MAX as i64) * 2;
+        let i = i64::from(i16::MAX) * 2;
         let add_result = v.add_i64(i);
         assert_eq!(add_result, Some(32766i16));
 
         let v = i16::MIN;
-        let i = -(i16::MAX as i64) * 2;
+        let i = -i64::from(i16::MAX) * 2;
         let sub_result = v.sub_i64(i);
         assert_eq!(sub_result, Some(32766i16));
     }

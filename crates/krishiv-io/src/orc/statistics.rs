@@ -18,12 +18,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{error, proto};
+use crate::orc::{error, proto};
 
 /// Contains statistics for a specific column, for the entire file
 /// or for a specific stripe.
 #[derive(Debug, Clone)]
-pub struct ColumnStatistics {
+pub(crate) struct ColumnStatistics {
     number_of_values: u64,
     /// Use aid in 'IS NULL' predicates
     has_null: bool,
@@ -31,21 +31,21 @@ pub struct ColumnStatistics {
 }
 
 impl ColumnStatistics {
-    pub fn number_of_values(&self) -> u64 {
+    pub(crate) fn number_of_values(&self) -> u64 {
         self.number_of_values
     }
 
-    pub fn has_null(&self) -> bool {
+    pub(crate) fn has_null(&self) -> bool {
         self.has_null
     }
 
-    pub fn type_statistics(&self) -> Option<&TypeStatistics> {
+    pub(crate) fn type_statistics(&self) -> Option<&TypeStatistics> {
         self.type_statistics.as_ref()
     }
 }
 
 #[derive(Debug, Clone)]
-pub enum TypeStatistics {
+pub(crate) enum TypeStatistics {
     /// For TinyInt, SmallInt, Int and BigInt
     Integer {
         min: i64,

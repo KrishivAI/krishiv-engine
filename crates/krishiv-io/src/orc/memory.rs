@@ -20,7 +20,7 @@
 
 /// Estimating memory usage is important when writing files, as we finish
 /// writing a stripe according to a set size threshold.
-pub trait EstimateMemory {
+pub(crate) trait EstimateMemory {
     /// Approximate current memory usage in bytes.
     fn estimate_memory_size(&self) -> usize;
 }

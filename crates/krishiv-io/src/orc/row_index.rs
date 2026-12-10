@@ -26,10 +26,10 @@
 
 use std::collections::HashMap;
 
-use crate::bloom_filter::BloomFilter;
-use crate::error::Result;
-use crate::proto;
-use crate::statistics::ColumnStatistics;
+use crate::orc::bloom_filter::BloomFilter;
+use crate::orc::error::Result;
+use crate::orc::proto;
+use crate::orc::statistics::ColumnStatistics;
 
 /// A single row group entry in a row index
 ///
@@ -37,9 +37,9 @@ use crate::statistics::ColumnStatistics;
 /// - Statistics for the row group (min/max/null count)
 /// - Stream positions for seeking to the row group (for future use)
 #[derive(Debug, Clone)]
-pub struct RowGroupEntry {
+pub(crate) struct RowGroupEntry {
     /// Statistics for this row group
-    pub statistics: Option<ColumnStatistics>,
+    pub(crate) statistics: Option<ColumnStatistics>,
 
     /// Stream positions for seeking
     ///
@@ -51,14 +51,14 @@ pub struct RowGroupEntry {
     /// [PRESENT_positions..., DATA_positions..., LENGTH_positions...]
     ///
     /// Note: Dictionary positions are NOT included (dictionary must be fully read)
-    pub positions: Vec<u64>,
+    pub(crate) positions: Vec<u64>,
 
     /// Optional Bloom filter for this row group
-    pub bloom_filter: Option<BloomFilter>,
+    pub(crate) bloom_filter: Option<BloomFilter>,
 }
 
 impl RowGroupEntry {
-    pub fn new(statistics: Option<ColumnStatistics>, positions: Vec<u64>) -> Self {
+    pub(crate) fn new(statistics: Option<ColumnStatistics>, positions: Vec<u64>) -> Self {
         Self {
             statistics,
             positions,
@@ -66,7 +66,7 @@ impl RowGroupEntry {
         }
     }
 
-    pub fn with_bloom_filter(mut self, bloom_filter: Option<BloomFilter>) -> Self {
+    pub(crate) fn with_bloom_filter(mut self, bloom_filter: Option<BloomFilter>) -> Self {
         self.bloom_filter = bloom_filter;
         self
     }
@@ -77,7 +77,7 @@ impl RowGroupEntry {
 /// Only primitive columns have row indexes. Compound types (struct/list/map)
 /// delegate to their child columns.
 #[derive(Debug, Clone)]
-pub struct RowGroupIndex {
+pub(crate) struct RowGroupIndex {
     /// Row group entries, one per row group
     entries: Vec<RowGroupEntry>,
 
@@ -89,7 +89,11 @@ pub struct RowGroupIndex {
 }
 
 impl RowGroupIndex {
-    pub fn new(entries: Vec<RowGroupEntry>, rows_per_group: usize, column_index: usize) -> Self {
+    pub(crate) fn new(
+        entries: Vec<RowGroupEntry>,
+        rows_per_group: usize,
+        column_index: usize,
+    ) -> Self {
         Self {
             entries,
             rows_per_group,
@@ -98,29 +102,29 @@ impl RowGroupIndex {
     }
 
     /// Get the number of row groups in this index
-    pub fn num_row_groups(&self) -> usize {
+    pub(crate) fn num_row_groups(&self) -> usize {
         self.entries.len()
     }
 
     /// Get the number of rows per row group
-    pub fn rows_per_group(&self) -> usize {
+    pub(crate) fn rows_per_group(&self) -> usize {
         self.rows_per_group
     }
 
     /// Get the column index this row index belongs to
-    pub fn column_index(&self) -> usize {
+    pub(crate) fn column_index(&self) -> usize {
         self.column_index
     }
 
     /// Get statistics for a specific row group
-    pub fn row_group_stats(&self, row_group_idx: usize) -> Option<&ColumnStatistics> {
+    pub(crate) fn row_group_stats(&self, row_group_idx: usize) -> Option<&ColumnStatistics> {
         self.entries
             .get(row_group_idx)
             .and_then(|entry| entry.statistics.as_ref())
     }
 
     /// Get an iterator over row group entries
-    pub fn entries(&self) -> impl Iterator<Item = &RowGroupEntry> {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &RowGroupEntry> {
         self.entries.iter()
     }
 
@@ -130,7 +134,7 @@ impl RowGroupIndex {
     }
 
     /// Get a specific row group entry
-    pub fn entry(&self, row_group_idx: usize) -> Option<&RowGroupEntry> {
+    pub(crate) fn entry(&self, row_group_idx: usize) -> Option<&RowGroupEntry> {
         self.entries.get(row_group_idx)
     }
 }
@@ -140,7 +144,7 @@ impl RowGroupIndex {
 /// This structure provides access to row group statistics for all primitive
 /// columns in a stripe, enabling row group-level filtering.
 #[derive(Debug, Clone)]
-pub struct StripeRowIndex {
+pub(crate) struct StripeRowIndex {
     /// Map from column index to its row group index
     columns: HashMap<usize, RowGroupIndex>,
 
@@ -152,7 +156,7 @@ pub struct StripeRowIndex {
 }
 
 impl StripeRowIndex {
-    pub fn new(
+    pub(crate) fn new(
         columns: HashMap<usize, RowGroupIndex>,
         total_rows: usize,
         rows_per_group: usize,
@@ -165,12 +169,12 @@ impl StripeRowIndex {
     }
 
     /// Get the row group index for a column
-    pub fn column(&self, column_idx: usize) -> Option<&RowGroupIndex> {
+    pub(crate) fn column(&self, column_idx: usize) -> Option<&RowGroupIndex> {
         self.columns.get(&column_idx)
     }
 
     /// Get the number of row groups in this stripe
-    pub fn num_row_groups(&self) -> usize {
+    pub(crate) fn num_row_groups(&self) -> usize {
         if self.rows_per_group == 0 {
             return 0;
         }
@@ -178,7 +182,7 @@ impl StripeRowIndex {
     }
 
     /// Get statistics for a specific row group and column
-    pub fn row_group_stats(
+    pub(crate) fn row_group_stats(
         &self,
         column_idx: usize,
         row_group_idx: usize,
@@ -188,17 +192,17 @@ impl StripeRowIndex {
     }
 
     /// Get the total number of rows in this stripe
-    pub fn total_rows(&self) -> usize {
+    pub(crate) fn total_rows(&self) -> usize {
         self.total_rows
     }
 
     /// Get the number of rows per row group
-    pub fn rows_per_group(&self) -> usize {
+    pub(crate) fn rows_per_group(&self) -> usize {
         self.rows_per_group
     }
 
     /// Get an iterator over all column indices that have row indexes
-    pub fn column_indices(&self) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn column_indices(&self) -> impl Iterator<Item = usize> + '_ {
         self.columns.keys().copied()
     }
 }
@@ -209,7 +213,7 @@ fn parse_row_index(
     column_index: usize,
     rows_per_group: usize,
 ) -> Result<RowGroupIndex> {
-    use crate::statistics::ColumnStatistics;
+    use crate::orc::statistics::ColumnStatistics;
 
     let entries: Result<Vec<RowGroupEntry>> = proto
         .entry
@@ -235,16 +239,16 @@ fn parse_row_index(
 /// - Indexes are only loaded when predicate pushdown is used or seeking
 ///
 /// This function parses all ROW_INDEX streams from the stripe's stream map.
-pub fn parse_stripe_row_indexes(
-    stripe_stream_map: &crate::stripe::StreamMap,
-    columns: &[crate::column::Column],
+pub(crate) fn parse_stripe_row_indexes(
+    stripe_stream_map: &crate::orc::stripe::StreamMap,
+    columns: &[crate::orc::column::Column],
     total_rows: usize,
     rows_per_group: usize,
 ) -> Result<StripeRowIndex> {
-    use crate::error::{DecodeProtoSnafu, IoSnafu};
-    use crate::proto::stream::Kind;
-    use prost::Message;
-    use snafu::ResultExt;
+    use crate::orc::error::ResultExt;
+    use crate::orc::error::{DecodeProtoSnafu, IoSnafu};
+    use crate::orc::proto::stream::Kind;
+    use crate::orc::proto::wire::Decode;
 
     let mut row_indexes = HashMap::new();
 
@@ -294,13 +298,13 @@ pub fn parse_stripe_row_indexes(
 
 /// Parse Bloom filter indexes for the provided columns (if present)
 fn parse_bloom_filters(
-    stripe_stream_map: &crate::stripe::StreamMap,
-    columns: &[crate::column::Column],
+    stripe_stream_map: &crate::orc::stripe::StreamMap,
+    columns: &[crate::orc::column::Column],
 ) -> Result<HashMap<usize, Vec<BloomFilter>>> {
-    use crate::error::{DecodeProtoSnafu, IoSnafu};
-    use crate::proto::stream::Kind;
-    use prost::Message;
-    use snafu::ResultExt;
+    use crate::orc::error::ResultExt;
+    use crate::orc::error::{DecodeProtoSnafu, IoSnafu};
+    use crate::orc::proto::stream::Kind;
+    use crate::orc::proto::wire::Decode;
 
     let mut bloom_indexes = HashMap::new();
 

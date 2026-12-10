@@ -20,16 +20,17 @@
 
 use std::{collections::HashMap, io::Read, sync::Arc};
 
+use crate::orc::error::ResultExt;
+use crate::orc::proto::wire::Decode;
 use bytes::Bytes;
-use prost::Message;
-use snafu::ResultExt;
+use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 
-use crate::{
+use crate::orc::{
     column::Column,
     compression::{Compression, Decompressor},
-    error::{self, IoSnafu, Result},
-    proto::{self, stream::Kind, StripeFooter},
-    reader::{metadata::FileMetadata, ChunkReader},
+    error::{self, IoSnafu, OutOfSpecSnafu, Result},
+    proto::{self, StripeFooter, stream::Kind},
+    reader::{ChunkReader, metadata::FileMetadata},
     schema::RootDataType,
     statistics::ColumnStatistics,
 };
@@ -38,7 +39,7 @@ use crate::{
 /// Does not contain the actual stripe bytes, as those are decoded
 /// when they are required.
 #[derive(Debug, Clone)]
-pub struct StripeMetadata {
+pub(crate) struct StripeMetadata {
     /// Statistics of columns across this specific stripe
     column_statistics: Vec<ColumnStatistics>,
     /// Byte offset of start of stripe from start of file
@@ -54,31 +55,31 @@ pub struct StripeMetadata {
 }
 
 impl StripeMetadata {
-    pub fn offset(&self) -> u64 {
+    pub(crate) fn offset(&self) -> u64 {
         self.offset
     }
 
-    pub fn index_length(&self) -> u64 {
+    pub(crate) fn index_length(&self) -> u64 {
         self.index_length
     }
 
-    pub fn data_length(&self) -> u64 {
+    pub(crate) fn data_length(&self) -> u64 {
         self.data_length
     }
 
-    pub fn footer_length(&self) -> u64 {
+    pub(crate) fn footer_length(&self) -> u64 {
         self.footer_length
     }
 
-    pub fn number_of_rows(&self) -> u64 {
+    pub(crate) fn number_of_rows(&self) -> u64 {
         self.number_of_rows
     }
 
-    pub fn column_statistics(&self) -> &[ColumnStatistics] {
+    pub(crate) fn column_statistics(&self) -> &[ColumnStatistics] {
         &self.column_statistics
     }
 
-    pub fn footer_offset(&self) -> u64 {
+    pub(crate) fn footer_offset(&self) -> u64 {
         self.offset + self.index_length + self.data_length
     }
 }
@@ -120,15 +121,15 @@ impl TryFrom<&proto::StripeInformation> for StripeMetadata {
 }
 
 #[derive(Debug)]
-pub struct Stripe {
+pub(crate) struct Stripe {
     columns: Vec<Column>,
     stream_map: StreamMap,
     number_of_rows: usize,
-    tz: Option<chrono_tz::Tz>,
+    tz: Option<ZoneRef>,
 }
 
 impl Stripe {
-    pub fn new<R: ChunkReader>(
+    pub(crate) fn new<R: ChunkReader>(
         reader: &mut R,
         file_metadata: &FileMetadata,
         projected_data_type: &RootDataType,
@@ -149,7 +150,7 @@ impl Stripe {
                 Column::new(
                     col.name().to_string(),
                     col.data_type().clone(),
-                    footer.clone(),
+                    std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(&footer),
                 )
             })
             .collect();
@@ -167,74 +168,19 @@ impl Stripe {
             stream_offset += length;
         }
 
+        // Krishiv: an unknown zone is an error, not a panic.
         let tz = footer
             .writer_timezone
-            .as_ref()
-            // TODO: make this return error
-            .map(|a| a.parse::<chrono_tz::Tz>().unwrap());
-
-        Ok(Self {
-            columns,
-            stream_map: StreamMap {
-                inner: stream_map,
-                compression: file_metadata.compression(),
-            },
-            number_of_rows: info.number_of_rows() as usize,
-            tz,
-        })
-    }
-
-    // TODO: reduce duplication with above
-    #[cfg(feature = "async")]
-    pub async fn new_async<R: crate::reader::AsyncChunkReader>(
-        reader: &mut R,
-        file_metadata: &FileMetadata,
-        projected_data_type: &RootDataType,
-        info: &StripeMetadata,
-    ) -> Result<Self> {
-        let footer = reader
-            .get_bytes(info.footer_offset(), info.footer_length())
-            .await
-            .context(IoSnafu)?;
-        let footer = Arc::new(deserialize_stripe_footer(
-            footer,
-            file_metadata.compression(),
-        )?);
-
-        let columns: Vec<Column> = projected_data_type
-            .children()
-            .iter()
-            .map(|col| {
-                Column::new(
-                    col.name().to_string(),
-                    col.data_type().clone(),
-                    footer.clone(),
-                )
+            .as_deref()
+            .map(|zone| {
+                resolve_zone(zone).map_err(|_| {
+                    OutOfSpecSnafu {
+                        msg: format!("unknown writer time zone {zone:?}"),
+                    }
+                    .build()
+                })
             })
-            .collect();
-
-        let mut stream_map = HashMap::new();
-        let mut stream_offset = info.offset();
-        for stream in &footer.streams {
-            let length = stream.length();
-            let column_id = stream.column();
-            if projected_data_type.contains_column_index(column_id as usize) {
-                let kind = stream.kind();
-                let data = reader
-                    .get_bytes(stream_offset, length)
-                    .await
-                    .context(IoSnafu)?;
-                stream_map.insert((column_id, kind), data);
-            }
-
-            stream_offset += length;
-        }
-
-        let tz = footer
-            .writer_timezone
-            .as_ref()
-            // TODO: make this return error
-            .map(|a| a.parse::<chrono_tz::Tz>().unwrap());
+            .transpose()?;
 
         Ok(Self {
             columns,
@@ -242,25 +188,30 @@ impl Stripe {
                 inner: stream_map,
                 compression: file_metadata.compression(),
             },
-            number_of_rows: info.number_of_rows() as usize,
+            number_of_rows: usize::try_from(info.number_of_rows()).map_err(|_| {
+                OutOfSpecSnafu {
+                    msg: "stripe row count does not fit in memory",
+                }
+                .build()
+            })?,
             tz,
         })
     }
 
-    pub fn number_of_rows(&self) -> usize {
+    pub(crate) fn number_of_rows(&self) -> usize {
         self.number_of_rows
     }
 
-    pub fn stream_map(&self) -> &StreamMap {
+    pub(crate) fn stream_map(&self) -> &StreamMap {
         &self.stream_map
     }
 
-    pub fn columns(&self) -> &[Column] {
+    pub(crate) fn columns(&self) -> &[Column] {
         &self.columns
     }
 
-    pub fn writer_tz(&self) -> Option<chrono_tz::Tz> {
-        self.tz
+    pub(crate) fn writer_tz(&self) -> Option<ZoneRef> {
+        self.tz.clone()
     }
 
     /// Parse row indexes from the stripe index section
@@ -296,13 +247,13 @@ impl Stripe {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn read_row_indexes(
+    pub(crate) fn read_row_indexes(
         &self,
-        file_metadata: &crate::reader::metadata::FileMetadata,
-    ) -> Result<crate::row_index::StripeRowIndex> {
+        file_metadata: &crate::orc::reader::metadata::FileMetadata,
+    ) -> Result<crate::orc::row_index::StripeRowIndex> {
         let rows_per_group = file_metadata.row_index_stride().unwrap_or(10_000); // Default per ORC spec
 
-        crate::row_index::parse_stripe_row_indexes(
+        crate::orc::row_index::parse_stripe_row_indexes(
             &self.stream_map,
             &self.columns,
             self.number_of_rows,
@@ -312,14 +263,14 @@ impl Stripe {
 }
 
 #[derive(Debug)]
-pub struct StreamMap {
+pub(crate) struct StreamMap {
     /// <(ColumnId, Kind), Bytes>
     inner: HashMap<(u32, Kind), Bytes>,
     compression: Option<Compression>,
 }
 
 impl StreamMap {
-    pub fn get(&self, column: &Column, kind: Kind) -> Decompressor {
+    pub(crate) fn get(&self, column: &Column, kind: Kind) -> Decompressor {
         // There is edge case where if column has no data then the stream might be omitted entirely
         // (e.g. if there is only 1 null element, then it'll have present stream, but no data stream)
         // See the integration::meta_data test for an example of this
@@ -328,7 +279,7 @@ impl StreamMap {
             .unwrap_or_else(Decompressor::empty)
     }
 
-    pub fn get_opt(&self, column: &Column, kind: Kind) -> Option<Decompressor> {
+    pub(crate) fn get_opt(&self, column: &Column, kind: Kind) -> Option<Decompressor> {
         let column_id = column.column_id();
 
         self.inner

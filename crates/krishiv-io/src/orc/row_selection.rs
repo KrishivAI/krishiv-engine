@@ -23,7 +23,7 @@
 //! This module provides [`RowSelection`] and [`RowSelector`] types for
 //! efficiently skipping rows when scanning ORC files.
 
-use arrow::array::{Array, BooleanArray};
+use arrow_array::BooleanArray;
 use std::cmp::Ordering;
 use std::ops::Range;
 
@@ -32,17 +32,17 @@ use std::ops::Range;
 ///
 /// A [`RowSelector`] is a building block of [`RowSelection`].
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub struct RowSelector {
+pub(crate) struct RowSelector {
     /// The number of rows
-    pub row_count: usize,
+    pub(crate) row_count: usize,
 
     /// If true, skip `row_count` rows; otherwise select them
-    pub skip: bool,
+    pub(crate) skip: bool,
 }
 
 impl RowSelector {
     /// Create a selector to select `row_count` rows
-    pub fn select(row_count: usize) -> Self {
+    pub(crate) fn select(row_count: usize) -> Self {
         Self {
             row_count,
             skip: false,
@@ -50,7 +50,7 @@ impl RowSelector {
     }
 
     /// Create a selector to skip `row_count` rows
-    pub fn skip(row_count: usize) -> Self {
+    pub(crate) fn skip(row_count: usize) -> Self {
         Self {
             row_count,
             skip: true,
@@ -90,33 +90,26 @@ impl RowSelector {
 /// * It contains no [`RowSelector`] with 0 rows
 /// * Consecutive [`RowSelector`]s alternate between skipping and selecting rows
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
-pub struct RowSelection {
+pub(crate) struct RowSelection {
     selectors: Vec<RowSelector>,
 }
 
 impl RowSelection {
     /// Create a new empty [`RowSelection`]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Create a [`RowSelection`] from a slice of [`BooleanArray`]
     ///
-    /// # Panics
-    ///
-    /// Panics if any of the [`BooleanArray`] contain nulls
-    pub fn from_filters(filters: &[BooleanArray]) -> Self {
+    /// A null filter value does not select its row.
+    pub(crate) fn from_filters(filters: &[BooleanArray]) -> Self {
         let mut next_offset = 0;
-        let total_rows = filters.iter().map(|x| x.len()).sum();
+        let total_rows = filters.iter().map(arrow_array::BooleanArray::len).sum();
 
         let iter = filters.iter().flat_map(|filter| {
             let offset = next_offset;
             next_offset += filter.len();
-            assert_eq!(
-                filter.null_count(),
-                0,
-                "filter arrays must not contain nulls"
-            );
 
             // Find consecutive ranges of true values
             let mut ranges = vec![];
@@ -124,7 +117,7 @@ impl RowSelection {
             for (idx, value) in filter.iter().enumerate() {
                 match (value, start) {
                     (Some(true), None) => start = Some(idx),
-                    (Some(false), Some(s)) | (None, Some(s)) => {
+                    (Some(false) | None, Some(s)) => {
                         ranges.push(s + offset..idx + offset);
                         start = None;
                     }
@@ -158,7 +151,7 @@ impl RowSelection {
     ///     50
     /// );
     /// ```
-    pub fn from_consecutive_ranges<I: Iterator<Item = Range<usize>>>(
+    pub(crate) fn from_consecutive_ranges<I: Iterator<Item = Range<usize>>>(
         ranges: I,
         total_rows: usize,
     ) -> Self {
@@ -166,29 +159,30 @@ impl RowSelection {
         let mut last_end = 0;
 
         for range in ranges {
-            let len = range.end - range.start;
+            // Krishiv: a range overlapping the previous one is clipped to its end (no panic).
+            let start = range.start.max(last_end);
+            let len = range.end.saturating_sub(start);
             if len == 0 {
                 continue;
             }
 
-            match range.start.cmp(&last_end) {
+            match start.cmp(&last_end) {
                 Ordering::Equal => {
                     // Extend the last selector
                     match selectors.last_mut() {
                         Some(last) if !last.skip => {
-                            last.row_count = last.row_count.checked_add(len).unwrap()
+                            last.row_count = last.row_count.saturating_add(len);
                         }
                         _ => selectors.push(RowSelector::select(len)),
                     }
                 }
                 Ordering::Greater => {
                     // Add a skip selector for the gap, then a select selector
-                    selectors.push(RowSelector::skip(range.start - last_end));
+                    selectors.push(RowSelector::skip(start - last_end));
                     selectors.push(RowSelector::select(len));
                 }
-                Ordering::Less => {
-                    panic!("ranges must be provided in order and must not overlap")
-                }
+                // `start >= last_end` after the clip.
+                Ordering::Less => {}
             }
             last_end = range.end;
         }
@@ -202,7 +196,7 @@ impl RowSelection {
     }
 
     /// Create a [`RowSelection`] that selects all `row_count` rows
-    pub fn select_all(row_count: usize) -> Self {
+    pub(crate) fn select_all(row_count: usize) -> Self {
         if row_count == 0 {
             return Self::default();
         }
@@ -212,7 +206,7 @@ impl RowSelection {
     }
 
     /// Create a [`RowSelection`] that skips all `row_count` rows
-    pub fn skip_all(row_count: usize) -> Self {
+    pub(crate) fn skip_all(row_count: usize) -> Self {
         if row_count == 0 {
             return Self::default();
         }
@@ -222,12 +216,12 @@ impl RowSelection {
     }
 
     /// Returns the total number of rows (selected + skipped)
-    pub fn row_count(&self) -> usize {
+    pub(crate) fn row_count(&self) -> usize {
         self.selectors.iter().map(|s| s.row_count).sum()
     }
 
     /// Returns the number of selected rows
-    pub fn selected_row_count(&self) -> usize {
+    pub(crate) fn selected_row_count(&self) -> usize {
         self.selectors
             .iter()
             .filter(|s| !s.skip)
@@ -236,7 +230,7 @@ impl RowSelection {
     }
 
     /// Returns the number of skipped rows
-    pub fn skipped_row_count(&self) -> usize {
+    pub(crate) fn skipped_row_count(&self) -> usize {
         self.selectors
             .iter()
             .filter(|s| s.skip)
@@ -245,17 +239,17 @@ impl RowSelection {
     }
 
     /// Returns true if this selection selects any rows
-    pub fn selects_any(&self) -> bool {
+    pub(crate) fn selects_any(&self) -> bool {
         self.selectors.iter().any(|s| !s.skip)
     }
 
     /// Returns an iterator over the [`RowSelector`]s
-    pub fn iter(&self) -> impl Iterator<Item = &RowSelector> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &RowSelector> {
         self.selectors.iter()
     }
 
     /// Returns a slice of the underlying [`RowSelector`]s
-    pub fn selectors(&self) -> &[RowSelector] {
+    pub(crate) fn selectors(&self) -> &[RowSelector] {
         &self.selectors
     }
 
@@ -278,7 +272,7 @@ impl RowSelection {
     /// assert_eq!(first.row_count(), 25);
     /// assert_eq!(selection.row_count(), 25);
     /// ```
-    pub fn split_off(&mut self, row_count: usize) -> Self {
+    pub(crate) fn split_off(&mut self, row_count: usize) -> Self {
         let mut total_count = 0;
 
         // Find the index where the selector exceeds the row count
@@ -287,19 +281,20 @@ impl RowSelection {
             total_count > row_count
         });
 
-        let split_idx = match find {
-            Some(idx) => idx,
-            None => {
-                // Return all selectors if row_count exceeds total
-                let selectors = std::mem::take(&mut self.selectors);
-                return Self { selectors };
-            }
+        let Some(split_idx) = find else {
+            // Return all selectors if row_count exceeds total
+            let selectors = std::mem::take(&mut self.selectors);
+            return Self { selectors };
         };
 
         let mut remaining = self.selectors.split_off(split_idx);
 
         // Split the selector that crosses the boundary
-        let next = remaining.first_mut().unwrap();
+        let Some(next) = remaining.first_mut() else {
+            return Self {
+                selectors: Vec::new(),
+            };
+        };
         let overflow = total_count - row_count;
 
         if next.row_count != overflow {
@@ -348,7 +343,7 @@ impl RowSelection {
     /// assert_eq!(selection.row_count(), 30000);
     /// assert_eq!(selection.selected_row_count(), 10000);
     /// ```
-    pub fn from_row_group_filter(
+    pub(crate) fn from_row_group_filter(
         row_group_filter: &[bool],
         rows_per_group: usize,
         total_rows: usize,
@@ -370,7 +365,7 @@ impl RowSelection {
             // Merge with previous selector if same type
             match selectors.last_mut() {
                 Some(last) if last.skip == selector.skip => {
-                    last.row_count = last.row_count.checked_add(rows_per_group).unwrap();
+                    last.row_count = last.row_count.saturating_add(rows_per_group);
                 }
                 _ => selectors.push(selector),
             }
@@ -383,7 +378,7 @@ impl RowSelection {
             // Add remaining rows as skip (they're not in any row group)
             match selectors.last_mut() {
                 Some(last) if last.skip => {
-                    last.row_count = last.row_count.checked_add(remaining).unwrap();
+                    last.row_count = last.row_count.saturating_add(remaining);
                 }
                 _ => selectors.push(RowSelector::skip(remaining)),
             }
@@ -397,35 +392,33 @@ impl RowSelection {
     /// Returns a new [`RowSelection`] representing rows that are selected
     /// in both input selections.
     ///
-    /// # Panics
-    ///
-    /// Panics if `other` does not have a length equal to the number of rows
-    /// selected by this RowSelection
-    pub fn and_then(&self, other: &Self) -> Self {
+    /// `other` covers this selection's selected rows; rows of `other` past them are ignored.
+    pub(crate) fn and_then(&self, other: &Self) -> Self {
         let mut selectors = vec![];
         let mut first = self.selectors.iter().cloned().peekable();
         let mut second = other.selectors.iter().cloned().peekable();
 
         let mut to_skip = 0;
         while let Some(b) = second.peek_mut() {
-            let a = first
-                .peek_mut()
-                .expect("selection exceeds the number of selected rows");
+            // Krishiv: `other` longer than this selection's selected rows ends the result there.
+            let Some(a) = first.peek_mut() else {
+                break;
+            };
 
             if b.row_count == 0 {
-                second.next().unwrap();
+                second.next();
                 continue;
             }
 
             if a.row_count == 0 {
-                first.next().unwrap();
+                first.next();
                 continue;
             }
 
             if a.skip {
                 // Records were skipped when producing second
                 to_skip += a.row_count;
-                first.next().unwrap();
+                first.next();
                 continue;
             }
 
@@ -447,15 +440,9 @@ impl RowSelection {
             }
         }
 
-        // Process any remaining selectors from first (should all be skip)
+        // Process any remaining selectors from first: rows `other` did not cover are skipped.
         for v in first {
-            if v.row_count != 0 {
-                assert!(
-                    v.skip,
-                    "selection contains less than the number of selected rows"
-                );
-                to_skip += v.row_count;
-            }
+            to_skip += v.row_count;
         }
 
         if to_skip != 0 {
@@ -607,7 +594,7 @@ mod tests {
 
     #[test]
     fn test_row_selection_from_filters() {
-        use arrow::array::BooleanArray;
+        use arrow_array::BooleanArray;
 
         // Create a boolean filter: [false, false, true, true, false]
         let filter = BooleanArray::from(vec![false, false, true, true, false]);
@@ -632,9 +619,27 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "ranges must be provided in order")]
-    fn test_row_selection_out_of_order() {
-        RowSelection::from_consecutive_ranges(vec![10..20, 5..15].into_iter(), 25);
+    fn test_row_selection_out_of_order_is_clipped() {
+        // Krishiv: an overlapping range is clipped to the previous end, not a panic.
+        let selection = RowSelection::from_consecutive_ranges(vec![10..20, 5..15].into_iter(), 25);
+        assert_eq!(
+            selection.selectors(),
+            &[
+                RowSelector::skip(10),
+                RowSelector::select(10),
+                RowSelector::skip(5)
+            ]
+        );
+    }
+
+    #[test]
+    fn and_then_with_mismatched_lengths_does_not_panic() {
+        let first = RowSelection::from(vec![RowSelector::select(5)]);
+        let longer = RowSelection::from(vec![RowSelector::select(8)]);
+        assert_eq!(first.and_then(&longer).selected_row_count(), 5);
+        let shorter = RowSelection::from(vec![RowSelector::select(2)]);
+        assert_eq!(first.and_then(&shorter).row_count(), 5);
+        assert_eq!(first.and_then(&shorter).selected_row_count(), 2);
     }
 
     #[test]

@@ -18,36 +18,65 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::orc::error::ResultExt;
+use bytes::BytesMut;
+
+use crate::orc::error::{IoSnafu, Result};
+
+use super::PrimitiveValueDecoder;
+#[cfg(test)]
+use super::PrimitiveValueEncoder;
+#[cfg(test)]
+use crate::orc::memory::EstimateMemory;
+#[cfg(test)]
+use bytes::Bytes;
+#[cfg(test)]
 use std::marker::PhantomData;
 
-use bytemuck::{must_cast_slice, must_cast_slice_mut};
-use bytes::{Bytes, BytesMut};
-use snafu::ResultExt;
-
-use crate::{
-    error::{IoSnafu, Result},
-    memory::EstimateMemory,
-};
-
-use super::{PrimitiveValueDecoder, PrimitiveValueEncoder};
-
-/// Collect all the required traits we need on floats.
-pub trait Float:
-    num::Float + std::fmt::Debug + bytemuck::NoUninit + bytemuck::AnyBitPattern
+/// A float ORC stores as its little-endian IEEE 754 bytes. Krishiv: explicit byte conversion in
+/// place of `num` + `bytemuck` casts (which also read the host's byte order).
+pub(crate) trait Float:
+    Copy + Default + std::fmt::Debug + PartialEq + Send + 'static
 {
+    /// Bytes per value.
+    const SIZE: usize;
+    /// The value of `SIZE` little-endian bytes (`bytes.len() == SIZE`).
+    fn from_le_slice(bytes: &[u8]) -> Self;
+    /// Appends the value's little-endian bytes.
+    fn put_le(self, out: &mut BytesMut);
 }
-impl Float for f32 {}
-impl Float for f64 {}
 
-pub struct FloatDecoder<F: Float, R: std::io::Read> {
+impl Float for f32 {
+    const SIZE: usize = 4;
+    fn from_le_slice(bytes: &[u8]) -> Self {
+        <[u8; 4]>::try_from(bytes).map_or(0.0, f32::from_le_bytes)
+    }
+    fn put_le(self, out: &mut BytesMut) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+
+impl Float for f64 {
+    const SIZE: usize = 8;
+    fn from_le_slice(bytes: &[u8]) -> Self {
+        <[u8; 8]>::try_from(bytes).map_or(0.0, f64::from_le_bytes)
+    }
+    fn put_le(self, out: &mut BytesMut) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+
+pub(crate) struct FloatDecoder<F: Float, R: std::io::Read> {
     reader: R,
+    scratch: Vec<u8>,
     phantom: std::marker::PhantomData<F>,
 }
 
 impl<F: Float, R: std::io::Read> FloatDecoder<F, R> {
-    pub fn new(reader: R) -> Self {
+    pub(crate) fn new(reader: R) -> Self {
         Self {
             reader,
+            scratch: Vec::new(),
             phantom: Default::default(),
         }
     }
@@ -55,7 +84,7 @@ impl<F: Float, R: std::io::Read> FloatDecoder<F, R> {
 
 impl<F: Float, R: std::io::Read> PrimitiveValueDecoder<F> for FloatDecoder<F, R> {
     fn skip(&mut self, n: usize) -> Result<()> {
-        let bytes_to_skip = n * std::mem::size_of::<F>();
+        let bytes_to_skip = n.saturating_mul(F::SIZE);
         let mut remaining = bytes_to_skip;
         // TODO: use seek instead of read to avoid copying data
         let mut buf = [0u8; 8192];
@@ -71,8 +100,12 @@ impl<F: Float, R: std::io::Read> PrimitiveValueDecoder<F> for FloatDecoder<F, R>
     }
 
     fn decode(&mut self, out: &mut [F]) -> Result<()> {
-        let bytes = must_cast_slice_mut::<F, u8>(out);
-        self.reader.read_exact(bytes).context(IoSnafu)?;
+        self.scratch.clear();
+        self.scratch.resize(out.len().saturating_mul(F::SIZE), 0);
+        self.reader.read_exact(&mut self.scratch).context(IoSnafu)?;
+        for (value, bytes) in out.iter_mut().zip(self.scratch.chunks_exact(F::SIZE)) {
+            *value = F::from_le_slice(bytes);
+        }
         Ok(())
     }
 }
@@ -80,17 +113,20 @@ impl<F: Float, R: std::io::Read> PrimitiveValueDecoder<F> for FloatDecoder<F, R>
 /// No special run encoding for floats/doubles, they are stored as their IEEE 754 floating
 /// point bit layout. This encoder simply copies incoming floats/doubles to its internal
 /// byte buffer.
-pub struct FloatEncoder<F: Float> {
+#[cfg(test)]
+pub(crate) struct FloatEncoder<F: Float> {
     data: BytesMut,
     _phantom: PhantomData<F>,
 }
 
+#[cfg(test)]
 impl<F: Float> EstimateMemory for FloatEncoder<F> {
     fn estimate_memory_size(&self) -> usize {
         self.data.len()
     }
 }
 
+#[cfg(test)]
 impl<F: Float> PrimitiveValueEncoder<F> for FloatEncoder<F> {
     fn new() -> Self {
         Self {
@@ -104,8 +140,9 @@ impl<F: Float> PrimitiveValueEncoder<F> for FloatEncoder<F> {
     }
 
     fn write_slice(&mut self, values: &[F]) {
-        let bytes = must_cast_slice::<F, u8>(values);
-        self.data.extend_from_slice(bytes);
+        for &value in values {
+            value.put_le(&mut self.data);
+        }
     }
 
     fn take_inner(&mut self) -> Bytes {
@@ -130,12 +167,16 @@ mod tests {
         let bytes = Cursor::new(bytes);
 
         let mut iter = FloatDecoder::<F, _>::new(bytes);
-        let mut actual = vec![F::zero(); input.len()];
+        let mut actual = vec![F::default(); input.len()];
         iter.decode(&mut actual)?;
 
         Ok(actual)
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "test arithmetic on small values"
+    )]
     fn assert_roundtrip<F: Float>(input: Vec<F>) {
         let actual = roundtrip_helper(&input).unwrap();
         assert_eq!(input, actual);
@@ -225,7 +266,7 @@ mod tests {
     #[test]
     fn test_skip_f64() -> Result<()> {
         // Encode 10 f64 values
-        let values: Vec<f64> = (0..10).map(|i| i as f64 * 2.5).collect();
+        let values: Vec<f64> = (0..10).map(|i| f64::from(i) * 2.5).collect();
         let mut encoder = FloatEncoder::<f64>::new();
         encoder.write_slice(&values);
         let bytes = encoder.take_inner();

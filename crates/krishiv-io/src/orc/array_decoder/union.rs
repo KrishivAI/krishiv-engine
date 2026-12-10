@@ -20,23 +20,28 @@
 
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, BooleanBufferBuilder, UnionArray};
-use arrow::buffer::{Buffer, NullBuffer};
-use arrow::datatypes::UnionFields;
-use snafu::ResultExt;
+use arrow_array::ArrayRef;
 
-use crate::column::Column;
-use crate::encoding::byte::ByteRleDecoder;
-use crate::encoding::PrimitiveValueDecoder;
-use crate::error::ArrowSnafu;
-use crate::error::Result;
-use crate::proto::stream::Kind;
-use crate::stripe::Stripe;
+use arrow_buffer::BooleanBufferBuilder;
 
-use super::{array_decoder_factory, derive_present_vec, ArrayBatchDecoder, PresentDecoder};
+use crate::orc::error::ResultExt;
+use arrow_array::UnionArray;
+use arrow_buffer::Buffer;
+use arrow_buffer::NullBuffer;
+use arrow_schema::UnionFields;
+
+use crate::orc::column::Column;
+use crate::orc::encoding::PrimitiveValueDecoder;
+use crate::orc::encoding::byte::ByteRleDecoder;
+use crate::orc::error::ArrowSnafu;
+use crate::orc::error::Result;
+use crate::orc::proto::stream::Kind;
+use crate::orc::stripe::Stripe;
+
+use super::{ArrayBatchDecoder, PresentDecoder, array_decoder_factory, derive_present_vec};
 
 /// Decode ORC Union column into batches of Arrow Sparse UnionArrays.
-pub struct UnionArrayDecoder {
+pub(crate) struct UnionArrayDecoder {
     // fields and variants should have same length
     // TODO: encode this assumption into types
     fields: UnionFields,
@@ -46,7 +51,7 @@ pub struct UnionArrayDecoder {
 }
 
 impl UnionArrayDecoder {
-    pub fn new(column: &Column, fields: UnionFields, stripe: &Stripe) -> Result<Self> {
+    pub(crate) fn new(column: &Column, fields: UnionFields, stripe: &Stripe) -> Result<Self> {
         let present = PresentDecoder::from_stripe(stripe, column);
 
         let tags = stripe.stream_map().get(column, Kind::Data);
@@ -98,7 +103,9 @@ impl ArrayBatchDecoder for UnionArrayDecoder {
                     .enumerate()
                     // Where the parent expects the value of the child, we set to non-null.
                     // Otherwise for the sparse spots, we leave as null in children.
-                    .filter_map(|(idx, &tag)| (tag as usize == index).then_some(idx))
+                    .filter_map(|(idx, &tag)| {
+                        (usize::try_from(tag).ok() == Some(index)).then_some(idx)
+                    })
                 {
                     child_present.set_bit(idx, true);
                 }

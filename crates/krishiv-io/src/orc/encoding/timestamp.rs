@@ -20,28 +20,35 @@
 
 use std::marker::PhantomData;
 
-use arrow::datatypes::{ArrowTimestampType, TimeUnit};
-use bytes::Bytes;
-use snafu::ensure;
+use arrow_array::types::ArrowTimestampType;
 
-use crate::{
-    encoding::{PrimitiveValueDecoder, PrimitiveValueEncoder},
-    error::{DecodeTimestampSnafu, EncodeTimestampSnafu, Result},
-    memory::EstimateMemory,
+use crate::orc::{
+    encoding::PrimitiveValueDecoder,
+    error::{DecodeTimestampSnafu, Result, ensure},
 };
+#[cfg(test)]
+use crate::orc::{
+    encoding::PrimitiveValueEncoder, error::EncodeTimestampSnafu, memory::EstimateMemory,
+};
+use arrow_schema::TimeUnit;
+#[cfg(test)]
+use bytes::Bytes;
 
 const NANOSECONDS_IN_SECOND: i64 = 1_000_000_000;
 
 /// Encodes Arrow timestamps into the two integer streams used by ORC timestamps.
-pub struct TimestampEncoder<T: ArrowTimestampType> {
+/// Krishiv: test-only (the reader's round-trip tests); the fork has no writer.
+#[cfg(test)]
+pub(crate) struct TimestampEncoder<T: ArrowTimestampType> {
     base_from_epoch: i64,
     data: Box<dyn PrimitiveValueEncoder<i64>>,
     secondary: Box<dyn PrimitiveValueEncoder<i64>>,
     _marker: PhantomData<T>,
 }
 
+#[cfg(test)]
 impl<T: ArrowTimestampType> TimestampEncoder<T> {
-    pub fn new(
+    pub(crate) fn new(
         base_from_epoch: i64,
         data: Box<dyn PrimitiveValueEncoder<i64>>,
         secondary: Box<dyn PrimitiveValueEncoder<i64>>,
@@ -54,7 +61,7 @@ impl<T: ArrowTimestampType> TimestampEncoder<T> {
         }
     }
 
-    pub fn encode(&mut self, values: &[T::Native]) -> Result<()> {
+    pub(crate) fn encode(&mut self, values: &[T::Native]) -> Result<()> {
         let (units_per_second, nanoseconds_per_unit) = match T::UNIT {
             TimeUnit::Second => (1, NANOSECONDS_IN_SECOND),
             TimeUnit::Millisecond => (1_000, 1_000_000),
@@ -112,18 +119,19 @@ impl<T: ArrowTimestampType> TimestampEncoder<T> {
         Ok(())
     }
 
-    pub fn take_inner(&mut self) -> (Bytes, Bytes) {
+    pub(crate) fn take_inner(&mut self) -> (Bytes, Bytes) {
         (self.data.take_inner(), self.secondary.take_inner())
     }
 }
 
+#[cfg(test)]
 impl<T: ArrowTimestampType> EstimateMemory for TimestampEncoder<T> {
     fn estimate_memory_size(&self) -> usize {
         self.data.estimate_memory_size() + self.secondary.estimate_memory_size()
     }
 }
 
-pub struct TimestampDecoder<T: ArrowTimestampType> {
+pub(crate) struct TimestampDecoder<T: ArrowTimestampType> {
     base_from_epoch: i64,
     data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
@@ -131,7 +139,7 @@ pub struct TimestampDecoder<T: ArrowTimestampType> {
 }
 
 impl<T: ArrowTimestampType> TimestampDecoder<T> {
-    pub fn new(
+    pub(crate) fn new(
         base_from_epoch: i64,
         data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
         secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
@@ -171,14 +179,14 @@ impl<T: ArrowTimestampType> PrimitiveValueDecoder<T::Native> for TimestampDecode
 /// Arrow TimestampNanosecond type cannot represent the full datetime range of
 /// the ORC Timestamp type, so this iterator provides the ability to decode the
 /// raw nanoseconds without restricting it to the Arrow TimestampNanosecond range.
-pub struct TimestampNanosecondAsDecimalDecoder {
+pub(crate) struct TimestampNanosecondAsDecimalDecoder {
     base_from_epoch: i64,
     data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
 }
 
 impl TimestampNanosecondAsDecimalDecoder {
-    pub fn new(
+    pub(crate) fn new(
         base_from_epoch: i64,
         data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
         secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
@@ -217,7 +225,7 @@ impl PrimitiveValueDecoder<i128> for TimestampNanosecondAsDecimalDecoder {
 fn decode(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> (i128, i64, u64) {
     let data = seconds_since_orc_base;
     // TODO: is this a safe cast?
-    let mut nanoseconds = nanoseconds as u64;
+    let mut nanoseconds = nanoseconds.cast_unsigned();
     // Last 3 bits indicate how many trailing zeros were truncated
     let zeros = nanoseconds & 0x7;
     nanoseconds >>= 3;
@@ -240,7 +248,7 @@ fn decode(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> (i128, i6
     // The timestamp may overflow i64 as ORC encodes them as a pair of (seconds, nanoseconds)
     // while we encode them as a single i64 of nanoseconds in Arrow.
     let nanoseconds_since_epoch =
-        (seconds as i128 * NANOSECONDS_IN_SECOND as i128) + (nanoseconds as i128);
+        (i128::from(seconds) * i128::from(NANOSECONDS_IN_SECOND)) + i128::from(nanoseconds);
     // Returning seconds & nanoseconds only for error message
     // TODO: does the error message really need those details? Can simplify by removing.
     (nanoseconds_since_epoch, seconds, nanoseconds)
@@ -296,14 +304,17 @@ fn decode_timestamp_as_i128(base: i64, seconds_since_orc_base: i64, nanoseconds:
 mod tests {
     use std::io::Cursor;
 
-    use arrow::datatypes::{
-        TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
-        TimestampSecondType,
-    };
+    use arrow_array::types::TimestampMicrosecondType;
 
-    use crate::encoding::integer::{
-        rle_v2::{RleV2Decoder, RleV2Encoder},
+    use arrow_array::types::TimestampMillisecondType;
+
+    use arrow_array::types::TimestampNanosecondType;
+
+    use arrow_array::types::TimestampSecondType;
+
+    use crate::orc::encoding::integer::{
         SignedEncoding, UnsignedEncoding,
+        rle_v2::{RleV2Decoder, RleV2Encoder},
     };
 
     use super::*;

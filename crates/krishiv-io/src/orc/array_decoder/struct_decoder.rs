@@ -20,27 +20,29 @@
 
 use std::sync::Arc;
 
-use arrow::{
-    array::{ArrayRef, StructArray},
-    buffer::NullBuffer,
-    datatypes::Fields,
-};
-use snafu::ResultExt;
+use arrow_array::ArrayRef;
 
-use crate::error::Result;
-use crate::stripe::Stripe;
-use crate::{column::Column, error::ArrowSnafu};
+use arrow_array::StructArray;
 
-use super::{array_decoder_factory, derive_present_vec, ArrayBatchDecoder, PresentDecoder};
+use arrow_buffer::NullBuffer;
 
-pub struct StructArrayDecoder {
+use crate::orc::error::ResultExt;
+use arrow_schema::Fields;
+
+use crate::orc::error::Result;
+use crate::orc::stripe::Stripe;
+use crate::orc::{column::Column, error::ArrowSnafu};
+
+use super::{ArrayBatchDecoder, PresentDecoder, array_decoder_factory, derive_present_vec};
+
+pub(crate) struct StructArrayDecoder {
     fields: Fields,
     decoders: Vec<Box<dyn ArrayBatchDecoder>>,
     present: Option<PresentDecoder>,
 }
 
 impl StructArrayDecoder {
-    pub fn new(column: &Column, fields: Fields, stripe: &Stripe) -> Result<Self> {
+    pub(crate) fn new(column: &Column, fields: Fields, stripe: &Stripe) -> Result<Self> {
         let present = PresentDecoder::from_stripe(stripe, column);
 
         let decoders = column

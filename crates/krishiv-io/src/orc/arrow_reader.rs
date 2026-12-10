@@ -22,24 +22,25 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use arrow::datatypes::SchemaRef;
-use arrow::error::ArrowError;
-use arrow::record_batch::{RecordBatch, RecordBatchReader};
+use arrow_array::RecordBatch;
+use arrow_array::RecordBatchReader;
+use arrow_schema::ArrowError;
+use arrow_schema::SchemaRef;
 
-use crate::array_decoder::NaiveStripeDecoder;
-use crate::error::Result;
-use crate::predicate::Predicate;
-use crate::projection::ProjectionMask;
-use crate::reader::metadata::{read_metadata, FileMetadata};
-use crate::reader::ChunkReader;
-use crate::row_group_filter::evaluate_predicate;
-use crate::row_selection::RowSelection;
-use crate::schema::{ArrowSchemaOptions, RootDataType, TimestampPrecision};
-use crate::stripe::{Stripe, StripeMetadata};
+use crate::orc::array_decoder::NaiveStripeDecoder;
+use crate::orc::error::Result;
+use crate::orc::predicate::Predicate;
+use crate::orc::projection::ProjectionMask;
+use crate::orc::reader::ChunkReader;
+use crate::orc::reader::metadata::{FileMetadata, read_metadata};
+use crate::orc::row_group_filter::evaluate_predicate;
+use crate::orc::row_selection::RowSelection;
+use crate::orc::schema::{ArrowSchemaOptions, RootDataType, TimestampPrecision};
+use crate::orc::stripe::{Stripe, StripeMetadata};
 
 const DEFAULT_BATCH_SIZE: usize = 8192;
 
-pub struct ArrowReaderBuilder<R> {
+pub(crate) struct ArrowReaderBuilder<R> {
     pub(crate) reader: R,
     pub(crate) file_metadata: Arc<FileMetadata>,
     pub(crate) batch_size: usize,
@@ -66,27 +67,27 @@ impl<R> ArrowReaderBuilder<R> {
         }
     }
 
-    pub fn file_metadata(&self) -> &FileMetadata {
+    pub(crate) fn file_metadata(&self) -> &FileMetadata {
         &self.file_metadata
     }
 
-    pub fn with_batch_size(mut self, batch_size: usize) -> Self {
+    pub(crate) fn with_batch_size(mut self, batch_size: usize) -> Self {
         self.batch_size = batch_size;
         self
     }
 
-    pub fn with_projection(mut self, projection: ProjectionMask) -> Self {
+    pub(crate) fn with_projection(mut self, projection: ProjectionMask) -> Self {
         self.projection = projection;
         self
     }
 
-    pub fn with_schema(mut self, schema: SchemaRef) -> Self {
+    pub(crate) fn with_schema(mut self, schema: SchemaRef) -> Self {
         self.schema_ref = Some(schema);
         self
     }
 
     /// Specifies a range of file bytes that will read the strips offset within this range
-    pub fn with_file_byte_range(mut self, range: Range<usize>) -> Self {
+    pub(crate) fn with_file_byte_range(mut self, range: Range<usize>) -> Self {
         self.file_byte_range = Some(range);
         self
     }
@@ -113,7 +114,7 @@ impl<R> ArrowReaderBuilder<R> {
     ///     .with_row_selection(selection)
     ///     .build();
     /// ```
-    pub fn with_row_selection(mut self, row_selection: RowSelection) -> Self {
+    pub(crate) fn with_row_selection(mut self, row_selection: RowSelection) -> Self {
         self.row_selection = Some(row_selection);
         self
     }
@@ -135,7 +136,7 @@ impl<R> ArrowReaderBuilder<R> {
     ///     .with_timestamp_precision(TimestampPrecision::Microsecond)
     ///     .build();
     /// ```
-    pub fn with_timestamp_precision(mut self, precision: TimestampPrecision) -> Self {
+    pub(crate) fn with_timestamp_precision(mut self, precision: TimestampPrecision) -> Self {
         self.timestamp_precision = precision;
         self
     }
@@ -173,7 +174,7 @@ impl<R> ArrowReaderBuilder<R> {
     /// - Predicate evaluation requires row indexes to be present in the ORC file
     /// - If row indexes are missing, the predicate is ignored (all row groups are kept)
     /// - Only primitive columns have row indexes; predicates on compound types may be limited
-    pub fn with_predicate(mut self, predicate: Predicate) -> Self {
+    pub(crate) fn with_predicate(mut self, predicate: Predicate) -> Self {
         self.predicate = Some(predicate);
         self
     }
@@ -182,7 +183,7 @@ impl<R> ArrowReaderBuilder<R> {
     ///
     /// Unless [`with_schema`](Self::with_schema) was called, this is computed dynamically
     /// based on the current projection and the underlying file format.
-    pub fn schema(&self) -> SchemaRef {
+    pub(crate) fn schema(&self) -> SchemaRef {
         let projected_data_type = self
             .file_metadata
             .root_data_type()
@@ -196,18 +197,18 @@ impl<R> ArrowReaderBuilder<R> {
         self.schema_ref.clone().unwrap_or_else(|| {
             let options =
                 ArrowSchemaOptions::new().with_timestamp_precision(self.timestamp_precision);
-            Arc::new(projected_data_type.create_arrow_schema_with_options(&metadata, options))
+            Arc::new(projected_data_type.create_arrow_schema_with_options(&metadata, &options))
         })
     }
 }
 
 impl<R: ChunkReader> ArrowReaderBuilder<R> {
-    pub fn try_new(mut reader: R) -> Result<Self> {
+    pub(crate) fn try_new(mut reader: R) -> Result<Self> {
         let file_metadata = Arc::new(read_metadata(&mut reader)?);
         Ok(Self::new(reader, file_metadata))
     }
 
-    pub fn build(self) -> ArrowReader<R> {
+    pub(crate) fn build(self) -> ArrowReader<R> {
         let schema_ref = self.schema();
         let projected_data_type = self
             .file_metadata
@@ -233,7 +234,7 @@ impl<R: ChunkReader> ArrowReaderBuilder<R> {
     }
 }
 
-pub struct ArrowReader<R> {
+pub(crate) struct ArrowReader<R> {
     cursor: Cursor<R>,
     schema_ref: SchemaRef,
     current_stripe: Option<Box<dyn Iterator<Item = Result<RecordBatch>> + Send>>,
@@ -244,7 +245,7 @@ pub struct ArrowReader<R> {
 }
 
 impl<R> ArrowReader<R> {
-    pub fn total_row_count(&self) -> u64 {
+    pub(crate) fn total_row_count(&self) -> u64 {
         self.cursor.file_metadata.number_of_rows()
     }
 }
@@ -297,22 +298,22 @@ impl<R: ChunkReader> ArrowReader<R> {
 
                 // Combine with existing row_selection if present
                 let mut final_selection = stripe_selection;
-                if let Some(ref mut existing_selection) = self.row_selection {
-                    if existing_selection.row_count() > 0 {
-                        let existing_for_stripe = existing_selection.split_off(stripe_rows);
-                        final_selection = match final_selection {
-                            Some(predicate_selection) => {
-                                // Both predicate and manual selection: combine with AND
-                                Some(existing_for_stripe.and_then(&predicate_selection))
-                            }
-                            None => Some(existing_for_stripe),
-                        };
-                    }
+                if let Some(ref mut existing_selection) = self.row_selection
+                    && existing_selection.row_count() > 0
+                {
+                    let existing_for_stripe = existing_selection.split_off(stripe_rows);
+                    final_selection = match final_selection {
+                        Some(predicate_selection) => {
+                            // Both predicate and manual selection: combine with AND
+                            Some(existing_for_stripe.and_then(&predicate_selection))
+                        }
+                        None => Some(existing_for_stripe),
+                    };
                 }
 
                 let decoder = NaiveStripeDecoder::new_with_selection(
                     stripe,
-                    self.schema_ref.clone(),
+                    std::sync::Arc::<arrow_schema::Schema>::clone(&self.schema_ref),
                     self.batch_size,
                     final_selection,
                 )?;
@@ -326,7 +327,7 @@ impl<R: ChunkReader> ArrowReader<R> {
 
 impl<R: ChunkReader> RecordBatchReader for ArrowReader<R> {
     fn schema(&self) -> SchemaRef {
-        self.schema_ref.clone()
+        std::sync::Arc::<arrow_schema::Schema>::clone(&self.schema_ref)
     }
 }
 
@@ -350,11 +351,11 @@ impl<R: ChunkReader> Iterator for ArrowReader<R> {
 }
 
 pub(crate) struct Cursor<R> {
-    pub reader: R,
-    pub file_metadata: Arc<FileMetadata>,
-    pub projected_data_type: RootDataType,
-    pub stripe_index: usize,
-    pub file_byte_range: Option<Range<usize>>,
+    pub(crate) reader: R,
+    pub(crate) file_metadata: Arc<FileMetadata>,
+    pub(crate) projected_data_type: RootDataType,
+    pub(crate) stripe_index: usize,
+    pub(crate) file_byte_range: Option<Range<usize>>,
 }
 
 impl<R: ChunkReader> Cursor<R> {
@@ -364,10 +365,10 @@ impl<R: ChunkReader> Cursor<R> {
                 .stripe_metadatas()
                 .iter()
                 .filter(|info| {
-                    let offset = info.offset() as usize;
+                    let offset = usize::try_from(info.offset()).unwrap_or(usize::MAX);
                     range.contains(&offset)
                 })
-                .map(|info| info.to_owned())
+                .map(std::borrow::ToOwned::to_owned)
                 .collect::<Vec<_>>()
         } else {
             self.file_metadata.stripe_metadatas().to_vec()

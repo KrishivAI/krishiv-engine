@@ -18,27 +18,29 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use bytemuck::must_cast_slice;
-use bytes::{BufMut, BytesMut};
-use snafu::ResultExt;
+use crate::orc::error::ResultExt;
 
-use crate::{
-    error::{IoSnafu, OutOfSpecSnafu, Result},
-    memory::EstimateMemory,
-};
+use crate::orc::error::{IoSnafu, OutOfSpecSnafu, Result};
 use std::io::Read;
 
-use super::{
-    rle::GenericRle,
-    util::{read_u8, try_read_u8},
-    PrimitiveValueEncoder,
-};
+#[cfg(test)]
+use super::PrimitiveValueEncoder;
+use super::rle::GenericRle;
+use super::util::read_u8;
+use super::util::try_read_u8;
+#[cfg(test)]
+use crate::orc::memory::EstimateMemory;
+#[cfg(test)]
+use bytes::BufMut;
+#[cfg(test)]
+use bytes::BytesMut;
 
 const MAX_LITERAL_LENGTH: usize = 128;
 const MIN_REPEAT_LENGTH: usize = 3;
 const MAX_REPEAT_LENGTH: usize = 130;
 
-pub struct ByteRleEncoder {
+#[cfg(test)]
+pub(crate) struct ByteRleEncoder {
     writer: BytesMut,
     /// Literal values to encode.
     literals: [u8; MAX_LITERAL_LENGTH],
@@ -52,6 +54,7 @@ pub struct ByteRleEncoder {
     run_value: Option<u8>,
 }
 
+#[cfg(test)]
 impl ByteRleEncoder {
     /// Incrementally encode bytes using Run Length Encoding, where the subencodings are:
     ///   - Run: at least 3 repeated values in sequence (up to `MAX_REPEAT_LENGTH`)
@@ -149,6 +152,7 @@ impl ByteRleEncoder {
     }
 }
 
+#[cfg(test)]
 impl EstimateMemory for ByteRleEncoder {
     fn estimate_memory_size(&self) -> usize {
         self.writer.len() + self.num_literals
@@ -156,6 +160,7 @@ impl EstimateMemory for ByteRleEncoder {
 }
 
 /// i8 to match with Arrow Int8 type.
+#[cfg(test)]
 impl PrimitiveValueEncoder<i8> for ByteRleEncoder {
     fn new() -> Self {
         Self {
@@ -168,7 +173,7 @@ impl PrimitiveValueEncoder<i8> for ByteRleEncoder {
     }
 
     fn write_one(&mut self, value: i8) {
-        self.process_value(value as u8);
+        self.process_value(value.cast_unsigned());
     }
 
     fn take_inner(&mut self) -> bytes::Bytes {
@@ -177,6 +182,11 @@ impl PrimitiveValueEncoder<i8> for ByteRleEncoder {
     }
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 fn write_run(writer: &mut BytesMut, value: u8, run_length: usize) {
     debug_assert!(
         (MIN_REPEAT_LENGTH..=MAX_REPEAT_LENGTH).contains(&run_length),
@@ -188,6 +198,12 @@ fn write_run(writer: &mut BytesMut, value: u8, run_length: usize) {
     writer.put_u8(value);
 }
 
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
 fn write_literals(writer: &mut BytesMut, literals: &[u8]) {
     debug_assert!(
         (1..=MAX_LITERAL_LENGTH).contains(&literals.len()),
@@ -199,52 +215,67 @@ fn write_literals(writer: &mut BytesMut, literals: &[u8]) {
     writer.put_slice(literals);
 }
 
-pub struct ByteRleDecoder<R> {
+pub(crate) struct ByteRleDecoder<R> {
     reader: R,
     /// Values that have been decoded but not yet emitted.
-    leftovers: Vec<u8>,
+    leftovers: Vec<i8>,
+    /// Krishiv: the raw bytes of a literal list, read before they become `leftovers`.
+    raw: Vec<u8>,
     /// Index into leftovers to make it act like a queue; indicates the
     /// next element available to read
     index: usize,
 }
 
 impl<R: Read> ByteRleDecoder<R> {
-    pub fn new(reader: R) -> Self {
+    pub(crate) fn new(reader: R) -> Self {
         Self {
             reader,
             leftovers: Vec::with_capacity(MAX_REPEAT_LENGTH),
+            raw: Vec::with_capacity(MAX_REPEAT_LENGTH),
             index: 0,
         }
+    }
+
+    /// Replaces `leftovers` with a run of `length` copies of `value`.
+    fn fill_run(&mut self, value: u8, length: usize) {
+        self.index = 0;
+        self.leftovers.clear();
+        self.leftovers
+            .extend(std::iter::repeat_n(i8::from_ne_bytes([value]), length));
+    }
+
+    /// Replaces `leftovers` with the next `length` literal bytes.
+    fn read_literals(&mut self, length: usize) -> Result<()> {
+        self.index = 0;
+        self.leftovers.clear();
+        self.raw.clear();
+        self.raw.resize(length, 0);
+        self.reader.read_exact(&mut self.raw).context(IoSnafu)?;
+        self.leftovers
+            .extend(self.raw.iter().map(|&b| i8::from_ne_bytes([b])));
+        Ok(())
     }
 }
 
 impl<R: Read> GenericRle<i8> for ByteRleDecoder<R> {
     fn advance(&mut self, n: usize) {
-        self.index += n
+        self.index += n;
     }
 
     fn available(&self) -> &[i8] {
-        let bytes = &self.leftovers[self.index..];
-        must_cast_slice(bytes)
+        self.leftovers.get(self.index..).unwrap_or_default()
     }
 
     fn decode_batch(&mut self) -> Result<()> {
-        self.index = 0;
-        self.leftovers.clear();
-
         let header = read_u8(&mut self.reader)?;
         if header < 0x80 {
             // Run of repeated value
             let length = header as usize + MIN_REPEAT_LENGTH;
             let value = read_u8(&mut self.reader)?;
-            self.leftovers.extend(std::iter::repeat(value).take(length));
+            self.fill_run(value, length);
         } else {
             // List of values
-            let length = 0x100 - header as usize;
-            self.leftovers.resize(length, 0);
-            self.reader
-                .read_exact(&mut self.leftovers)
-                .context(IoSnafu)?;
+            self.read_literals(0x100 - header as usize)?;
         }
         Ok(())
     }
@@ -266,15 +297,12 @@ impl<R: Read> GenericRle<i8> for ByteRleDecoder<R> {
         // Skip by reading headers and efficiently skipping blocks
         while remaining > 0 {
             // Read header to determine the next batch size
-            let header = match try_read_u8(&mut self.reader)? {
-                Some(byte) => byte,
-                None => {
-                    // Stream ended but still have remaining values to skip
-                    return OutOfSpecSnafu {
-                        msg: "not enough values to skip in Byte RLE",
-                    }
-                    .fail();
+            let Some(header) = try_read_u8(&mut self.reader)? else {
+                // Stream ended but still have remaining values to skip
+                return OutOfSpecSnafu {
+                    msg: "not enough values to skip in Byte RLE",
                 }
+                .fail();
             };
 
             if header < 0x80 {
@@ -288,9 +316,7 @@ impl<R: Read> GenericRle<i8> for ByteRleDecoder<R> {
                 } else {
                     // Run exceeds remaining count, decode to buffer then skip from buffer
                     let value = read_u8(&mut self.reader)?;
-                    self.leftovers.clear();
-                    self.index = 0;
-                    self.leftovers.extend(std::iter::repeat(value).take(length));
+                    self.fill_run(value, length);
                     self.advance(remaining);
                     remaining = 0;
                 }
@@ -300,19 +326,13 @@ impl<R: Read> GenericRle<i8> for ByteRleDecoder<R> {
 
                 if length <= remaining {
                     // Skip entire list, read but don't store
-                    let mut discard_buffer = vec![0u8; length];
-                    self.reader
-                        .read_exact(&mut discard_buffer)
-                        .context(IoSnafu)?;
+                    self.raw.clear();
+                    self.raw.resize(length, 0);
+                    self.reader.read_exact(&mut self.raw).context(IoSnafu)?;
                     remaining -= length;
                 } else {
                     // List exceeds remaining count, decode to buffer then skip from buffer
-                    self.leftovers.clear();
-                    self.index = 0;
-                    self.leftovers.resize(length, 0);
-                    self.reader
-                        .read_exact(&mut self.leftovers)
-                        .context(IoSnafu)?;
+                    self.read_literals(length)?;
                     self.advance(remaining);
                     remaining = 0;
                 }
@@ -327,7 +347,7 @@ impl<R: Read> GenericRle<i8> for ByteRleDecoder<R> {
 mod tests {
     use std::io::Cursor;
 
-    use crate::encoding::PrimitiveValueDecoder;
+    use crate::orc::encoding::PrimitiveValueDecoder;
 
     use super::*;
 
@@ -485,7 +505,7 @@ mod tests {
         for sequence in sequences {
             match sequence {
                 ByteSequence::Run(value, length) => {
-                    bytes.extend(std::iter::repeat(value).take(length))
+                    bytes.extend(std::iter::repeat_n(value, length));
                 }
                 ByteSequence::Literals(literals) => bytes.extend(literals),
             }

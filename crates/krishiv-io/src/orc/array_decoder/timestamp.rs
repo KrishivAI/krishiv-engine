@@ -20,31 +20,35 @@
 
 use std::sync::Arc;
 
-use crate::{
+use crate::orc::{
     array_decoder::ArrowDataType,
     column::Column,
     encoding::{
+        PrimitiveValueDecoder,
         integer::{get_signed_int_decoder, get_unsigned_int_decoder},
         timestamp::{TimestampDecoder, TimestampNanosecondAsDecimalDecoder},
-        PrimitiveValueDecoder,
     },
     error::{MismatchedSchemaSnafu, Result},
     proto::stream::Kind,
     stripe::Stripe,
 };
-use arrow::datatypes::{
-    ArrowTimestampType, Decimal128Type, DecimalType, TimeUnit, TimestampMicrosecondType,
-    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType,
-};
-use arrow::{array::ArrayRef, buffer::NullBuffer};
-use chrono::offset::TimeZone;
-use chrono::TimeDelta;
-use chrono_tz::{Tz, UTC};
+use arrow_array::ArrayRef;
+use arrow_array::types::ArrowTimestampType;
+use arrow_array::types::Decimal128Type;
+use arrow_array::types::DecimalType;
+use arrow_array::types::TimestampMicrosecondType;
+use arrow_array::types::TimestampMillisecondType;
+use arrow_array::types::TimestampNanosecondType;
+use arrow_array::types::TimestampSecondType;
+use arrow_buffer::NullBuffer;
+use arrow_schema::TimeUnit;
+use krishiv_kernels::cast::TimeZoneRules;
+use krishiv_kernels::datetime::ZoneRef;
 
 use super::{
-    decimal::DecimalArrayDecoder, ArrayBatchDecoder, PresentDecoder, PrimitiveArrayDecoder,
+    ArrayBatchDecoder, PresentDecoder, PrimitiveArrayDecoder, decimal::DecimalArrayDecoder,
 };
-use crate::error::UnsupportedTypeVariantSnafu;
+use crate::orc::error::UnsupportedTypeVariantSnafu;
 
 const NANOSECONDS_IN_SECOND: i128 = 1_000_000_000;
 const NANOSECOND_DIGITS: i8 = 9;
@@ -100,7 +104,7 @@ fn decimal128_decoder(
     column: &Column,
     stripe: &Stripe,
     seconds_since_unix_epoch: i64,
-    writer_tz: Option<Tz>,
+    writer_tz: Option<ZoneRef>,
 ) -> DecimalArrayDecoder {
     let data = stripe.stream_map().get(column, Kind::Data);
     let data = get_signed_int_decoder(data, column.rle_version());
@@ -113,7 +117,7 @@ fn decimal128_decoder(
     let iter = TimestampNanosecondAsDecimalDecoder::new(seconds_since_unix_epoch, data, secondary);
 
     let iter: Box<dyn PrimitiveValueDecoder<i128> + Send> = match writer_tz {
-        Some(UTC) | None => Box::new(iter),
+        None => Box::new(iter),
         Some(writer_tz) => Box::new(TimestampNanosecondAsDecimalWithTzDecoder(iter, writer_tz)),
     };
 
@@ -128,7 +132,7 @@ fn decimal128_decoder(
 /// Decodes a TIMESTAMP column stripe into batches of Timestamp{Nano,Micro,Milli,}secondArrays
 /// with no timezone. Will convert timestamps from writer timezone to UTC if a writer timezone
 /// is specified for the stripe.
-pub fn new_timestamp_decoder(
+pub(crate) fn new_timestamp_decoder(
     column: &Column,
     field_type: ArrowDataType,
     stripe: &Stripe,
@@ -137,10 +141,10 @@ pub fn new_timestamp_decoder(
         Some(writer_tz) => {
             // If writer timezone exists then we must take the ORC epoch according
             // to that timezone, and find seconds since UTC UNIX epoch for the base.
-            writer_tz
-                .with_ymd_and_hms(2015, 1, 1, 0, 0, 0)
-                .unwrap()
-                .timestamp()
+            // Krishiv: the UTC instant of that wall time, from the zone's offset there.
+            let guess = ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH
+                - offset_seconds(&writer_tz, ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH);
+            ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH - offset_seconds(&writer_tz, guess)
         }
         None => {
             // No writer timezone, we can assume UTC, so we can use known fixed value
@@ -196,7 +200,7 @@ pub fn new_timestamp_decoder(
 
 /// Decodes a TIMESTAMP_INSTANT column stripe into batches of
 /// Timestamp{Nano,Micro,Milli,}secondArrays with UTC timezone.
-pub fn new_timestamp_instant_decoder(
+pub(crate) fn new_timestamp_instant_decoder(
     column: &Column,
     field_type: ArrowDataType,
     stripe: &Stripe,
@@ -238,7 +242,22 @@ pub fn new_timestamp_instant_decoder(
 /// timezone of the writer to their UTC value.
 struct TimestampOffsetArrayDecoder<T: ArrowTimestampType> {
     inner: PrimitiveArrayDecoder<T>,
-    writer_tz: chrono_tz::Tz,
+    writer_tz: ZoneRef,
+}
+
+/// Seconds east of UTC of `zone` at the instant `utc_seconds`.
+fn offset_seconds(zone: &ZoneRef, utc_seconds: i64) -> i64 {
+    i64::from(zone.offset_at_utc(utc_seconds))
+}
+
+/// Units of `unit` per second.
+fn units_per_second(unit: TimeUnit) -> i64 {
+    match unit {
+        TimeUnit::Second => 1,
+        TimeUnit::Millisecond => 1_000,
+        TimeUnit::Microsecond => 1_000_000,
+        TimeUnit::Nanosecond => 1_000_000_000,
+    }
 }
 
 impl<T: ArrowTimestampType> ArrayBatchDecoder for TimestampOffsetArrayDecoder<T> {
@@ -251,31 +270,13 @@ impl<T: ArrowTimestampType> ArrayBatchDecoder for TimestampOffsetArrayDecoder<T>
             .inner
             .next_primitive_batch(batch_size, parent_present)?;
 
-        let convert_timezone = |ts| {
-            // Convert from writer timezone to reader timezone (which we default to UTC)
-            // TODO: more efficient way of doing this?
-            let microseconds_in_timeunit = match T::UNIT {
-                TimeUnit::Second => 1_000_000,
-                TimeUnit::Millisecond => 1_000,
-                TimeUnit::Microsecond => 1,
-                TimeUnit::Nanosecond => -1, // not used in this case
-            };
-
-            match T::UNIT {
-                TimeUnit::Second | TimeUnit::Millisecond | TimeUnit::Microsecond => self
-                    .writer_tz
-                    .timestamp_micros(ts * microseconds_in_timeunit)
-                    .single()
-                    .map(|dt| {
-                        dt.naive_local().and_utc().timestamp_micros() / microseconds_in_timeunit
-                    }),
-                TimeUnit::Nanosecond => self
-                    .writer_tz
-                    .timestamp_nanos(ts)
-                    .naive_local()
-                    .and_utc()
-                    .timestamp_nanos_opt(),
-            }
+        // Krishiv: the writer's wall time read as UTC (instant + the writer zone's offset there).
+        let per_second = units_per_second(T::UNIT);
+        let convert_timezone = |ts: i64| {
+            let offset = offset_seconds(&self.writer_tz, ts.div_euclid(per_second));
+            offset
+                .checked_mul(per_second)
+                .and_then(|o| ts.checked_add(o))
         };
         let array = array
             // first try to convert all non-nullable batches to non-nullable batches
@@ -316,22 +317,14 @@ impl<T: ArrowTimestampType> ArrayBatchDecoder for TimestampInstantArrayDecoder<T
     }
 }
 
-struct TimestampNanosecondAsDecimalWithTzDecoder(TimestampNanosecondAsDecimalDecoder, Tz);
+struct TimestampNanosecondAsDecimalWithTzDecoder(TimestampNanosecondAsDecimalDecoder, ZoneRef);
 
 impl TimestampNanosecondAsDecimalWithTzDecoder {
     fn next_inner(&self, ts: i128) -> i128 {
         let seconds = ts.div_euclid(NANOSECONDS_IN_SECOND);
-        let nanoseconds = ts.rem_euclid(NANOSECONDS_IN_SECOND);
-
-        // The addition may panic, because chrono stores dates in an i32,
-        // which can be overflowed with an i64 of seconds.
-        let dt = (self.1.timestamp_nanos(0)
-            + TimeDelta::new(seconds as i64, nanoseconds as u32)
-                .expect("TimeDelta duration out of bound"))
-        .naive_local()
-        .and_utc();
-
-        (dt.timestamp() as i128) * NANOSECONDS_IN_SECOND + (dt.timestamp_subsec_nanos() as i128)
+        let seconds =
+            i64::try_from(seconds).unwrap_or(if seconds < 0 { i64::MIN } else { i64::MAX });
+        ts + i128::from(offset_seconds(&self.1, seconds)) * NANOSECONDS_IN_SECOND
     }
 }
 

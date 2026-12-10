@@ -20,27 +20,33 @@
 
 use std::io::Read;
 
-use arrow::{
-    array::BooleanBufferBuilder,
-    buffer::{BooleanBuffer, NullBuffer},
-};
+use crate::orc::error::Result;
+
+use super::PrimitiveValueDecoder;
+#[cfg(test)]
+use super::PrimitiveValueEncoder;
+use super::byte::ByteRleDecoder;
+#[cfg(test)]
+use super::byte::ByteRleEncoder;
+#[cfg(test)]
+use crate::orc::memory::EstimateMemory;
+#[cfg(test)]
+use arrow_buffer::BooleanBuffer;
+#[cfg(test)]
+use arrow_buffer::BooleanBufferBuilder;
+#[cfg(test)]
+use arrow_buffer::NullBuffer;
+#[cfg(test)]
 use bytes::Bytes;
 
-use crate::{error::Result, memory::EstimateMemory};
-
-use super::{
-    byte::{ByteRleDecoder, ByteRleEncoder},
-    PrimitiveValueDecoder, PrimitiveValueEncoder,
-};
-
-pub struct BooleanDecoder<R: Read> {
+pub(crate) struct BooleanDecoder<R: Read> {
     decoder: ByteRleDecoder<R>,
     data: u8,
     bits_in_data: usize,
 }
 
 impl<R: Read> BooleanDecoder<R> {
-    pub fn new(reader: R) -> Self {
+    pub(crate) fn new(reader: R) -> Self {
         Self {
             decoder: ByteRleDecoder::new(reader),
             bits_in_data: 0,
@@ -48,7 +54,7 @@ impl<R: Read> BooleanDecoder<R> {
         }
     }
 
-    pub fn value(&mut self) -> bool {
+    pub(crate) fn value(&mut self) -> bool {
         let value = (self.data & 0x80) != 0;
         self.data <<= 1;
         self.bits_in_data -= 1;
@@ -86,7 +92,7 @@ impl<R: Read> PrimitiveValueDecoder<bool> for BooleanDecoder<R> {
             let mut byte = [0i8; 1];
             match self.decoder.decode(&mut byte) {
                 Ok(_) => {
-                    self.data = (byte[0] as u8) << remaining_bits;
+                    self.data = byte[0].cast_unsigned() << remaining_bits;
                     self.bits_in_data = 8 - remaining_bits;
                 }
                 Err(e) => {
@@ -107,7 +113,7 @@ impl<R: Read> PrimitiveValueDecoder<bool> for BooleanDecoder<R> {
             if self.bits_in_data == 0 {
                 let mut data = [0];
                 self.decoder.decode(&mut data)?;
-                self.data = data[0] as u8;
+                self.data = data[0].cast_unsigned();
                 self.bits_in_data = 8;
             }
             *x = self.value();
@@ -119,46 +125,49 @@ impl<R: Read> PrimitiveValueDecoder<bool> for BooleanDecoder<R> {
 /// ORC encodes validity starting from MSB, whilst Arrow encodes it
 /// from LSB. After bytes are filled with the present bits, they are
 /// further encoded via Byte RLE.
-pub struct BooleanEncoder {
+#[cfg(test)]
+pub(crate) struct BooleanEncoder {
     // TODO: can we refactor to not need two separate buffers?
     byte_encoder: ByteRleEncoder,
     builder: BooleanBufferBuilder,
 }
 
+#[cfg(test)]
 impl EstimateMemory for BooleanEncoder {
     fn estimate_memory_size(&self) -> usize {
         self.builder.len() / 8
     }
 }
 
+#[cfg(test)]
 impl BooleanEncoder {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             byte_encoder: ByteRleEncoder::new(),
             builder: BooleanBufferBuilder::new(8),
         }
     }
 
-    pub fn extend(&mut self, null_buffer: &NullBuffer) {
+    pub(crate) fn extend(&mut self, null_buffer: &NullBuffer) {
         let bb = null_buffer.inner();
         self.extend_bb(bb);
     }
 
-    pub fn extend_bb(&mut self, bb: &BooleanBuffer) {
+    pub(crate) fn extend_bb(&mut self, bb: &BooleanBuffer) {
         self.builder.append_buffer(bb);
     }
 
     /// Extend with n true bits.
-    pub fn extend_present(&mut self, n: usize) {
+    pub(crate) fn extend_present(&mut self, n: usize) {
         self.builder.append_n(n, true);
     }
 
-    pub fn extend_boolean(&mut self, b: bool) {
+    pub(crate) fn extend_boolean(&mut self, b: bool) {
         self.builder.append(b);
     }
 
     /// Produce ORC present stream bytes and reset internal builder.
-    pub fn finish(&mut self) -> Bytes {
+    pub(crate) fn finish(&mut self) -> Bytes {
         // TODO: don't throw away allocation?
         let bb = self.builder.finish();
         // We use BooleanBufferBuilder so offset is 0
@@ -184,7 +193,7 @@ mod tests {
         let mut decoder = BooleanDecoder::new(data);
         let mut actual = vec![true; expected.len()];
         decoder.decode(&mut actual).unwrap();
-        assert_eq!(actual, expected)
+        assert_eq!(actual, expected);
     }
 
     #[test]
@@ -198,7 +207,7 @@ mod tests {
         let mut decoder = BooleanDecoder::new(data);
         let mut actual = vec![true; expected.len()];
         decoder.decode(&mut actual).unwrap();
-        assert_eq!(actual, expected)
+        assert_eq!(actual, expected);
     }
 
     #[test]
@@ -210,7 +219,7 @@ mod tests {
         let mut decoder = BooleanDecoder::new(data);
         let mut actual = vec![true; expected.len()];
         decoder.decode(&mut actual).unwrap();
-        assert_eq!(actual, expected)
+        assert_eq!(actual, expected);
     }
 
     #[test]

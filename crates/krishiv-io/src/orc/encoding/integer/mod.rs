@@ -26,33 +26,36 @@ use std::{
     ops::{BitOrAssign, ShlAssign},
 };
 
-use num::traits::{CheckedShl, WrappingAdd};
-use num::{PrimInt, Signed};
+use crate::orc::error::ResultExt;
+use num_traits::{CheckedShl, WrappingAdd};
+use num_traits::{PrimInt, Signed};
 use rle_v1::RleV1Decoder;
 use rle_v2::RleV2Decoder;
-use snafu::ResultExt;
-use util::{
-    get_closest_aligned_bit_width, signed_msb_decode, signed_zigzag_decode, signed_zigzag_encode,
-};
+#[cfg(test)]
+use util::get_closest_aligned_bit_width;
+use util::signed_msb_decode;
+use util::signed_zigzag_decode;
+#[cfg(test)]
+use util::signed_zigzag_encode;
 
-use crate::error::{IoSnafu, Result};
+use crate::orc::error::{IoSnafu, Result};
 
 use super::PrimitiveValueDecoder;
 
-pub mod rle_v1;
-pub mod rle_v2;
+pub(crate) mod rle_v1;
+pub(crate) mod rle_v2;
 mod util;
 
 // TODO: consider having a separate varint.rs
-pub use util::read_varint_zigzagged;
+pub(crate) use util::read_varint_zigzagged;
 
 #[derive(Debug, Clone, Copy)]
-pub enum RleVersion {
+pub(crate) enum RleVersion {
     V1,
     V2,
 }
 
-pub fn get_signed_int_decoder<N: NInt>(
+pub(crate) fn get_signed_int_decoder<N: NInt>(
     reader: impl Read + Send + 'static,
     rle_version: RleVersion,
 ) -> Box<dyn PrimitiveValueDecoder<N> + Send> {
@@ -62,7 +65,7 @@ pub fn get_signed_int_decoder<N: NInt>(
     }
 }
 
-pub fn get_unsigned_int_decoder<N: NInt>(
+pub(crate) fn get_unsigned_int_decoder<N: NInt>(
     reader: impl Read + Send + 'static,
     rle_version: RleVersion,
 ) -> Box<dyn PrimitiveValueDecoder<N> + Send> {
@@ -72,15 +75,16 @@ pub fn get_unsigned_int_decoder<N: NInt>(
     }
 }
 
-pub trait EncodingSign: Send + 'static {
+pub(crate) trait EncodingSign: Send + 'static {
     // TODO: have separate type/trait to represent Zigzag encoded NInt?
     fn zigzag_decode<N: VarintSerde>(v: N) -> N;
+    #[cfg(test)]
     fn zigzag_encode<N: VarintSerde>(v: N) -> N;
 
     fn decode_signed_msb<N: NInt>(v: N, encoded_byte_size: usize) -> N;
 }
 
-pub struct SignedEncoding;
+pub(crate) struct SignedEncoding;
 
 impl EncodingSign for SignedEncoding {
     #[inline]
@@ -89,6 +93,7 @@ impl EncodingSign for SignedEncoding {
     }
 
     #[inline]
+    #[cfg(test)]
     fn zigzag_encode<N: VarintSerde>(v: N) -> N {
         signed_zigzag_encode(v)
     }
@@ -99,7 +104,7 @@ impl EncodingSign for SignedEncoding {
     }
 }
 
-pub struct UnsignedEncoding;
+pub(crate) struct UnsignedEncoding;
 
 impl EncodingSign for UnsignedEncoding {
     #[inline]
@@ -108,6 +113,7 @@ impl EncodingSign for UnsignedEncoding {
     }
 
     #[inline]
+    #[cfg(test)]
     fn zigzag_encode<N: VarintSerde>(v: N) -> N {
         v
     }
@@ -118,7 +124,9 @@ impl EncodingSign for UnsignedEncoding {
     }
 }
 
-pub trait VarintSerde: PrimInt + CheckedShl + BitOrAssign + Signed + WrappingAdd {
+pub(crate) trait VarintSerde:
+    PrimInt + CheckedShl + BitOrAssign + Signed + WrappingAdd
+{
     const BYTE_SIZE: usize;
 
     /// Calculate the minimum bit size required to represent this value, by truncating
@@ -129,6 +137,7 @@ pub trait VarintSerde: PrimInt + CheckedShl + BitOrAssign + Signed + WrappingAdd
     }
 
     /// Feeds [`Self::bits_used`] into a mapping to get an aligned bit width.
+    #[cfg(test)]
     fn closest_aligned_bit_width(self) -> usize {
         get_closest_aligned_bit_width(self.bits_used())
     }
@@ -138,7 +147,7 @@ pub trait VarintSerde: PrimInt + CheckedShl + BitOrAssign + Signed + WrappingAdd
 
 /// Helps generalise the decoder efforts to be specific to supported integers.
 /// (Instead of decoding to u64/i64 for all then downcasting).
-pub trait NInt:
+pub(crate) trait NInt:
     VarintSerde + ShlAssign<usize> + fmt::Debug + fmt::Display + fmt::Binary + Send + Sync + 'static
 {
     type Bytes: AsRef<[u8]> + AsMut<[u8]> + Default + Clone + Copy + fmt::Debug;
@@ -183,7 +192,7 @@ impl VarintSerde for i16 {
 
     #[inline]
     fn from_u8(b: u8) -> Self {
-        b as Self
+        Self::from(b)
     }
 }
 
@@ -192,7 +201,7 @@ impl VarintSerde for i32 {
 
     #[inline]
     fn from_u8(b: u8) -> Self {
-        b as Self
+        Self::from(b)
     }
 }
 
@@ -201,7 +210,7 @@ impl VarintSerde for i64 {
 
     #[inline]
     fn from_u8(b: u8) -> Self {
-        b as Self
+        Self::from(b)
     }
 }
 
@@ -210,7 +219,7 @@ impl VarintSerde for i128 {
 
     #[inline]
     fn from_u8(b: u8) -> Self {
-        b as Self
+        Self::from(b)
     }
 }
 
@@ -222,6 +231,10 @@ impl NInt for i16 {
     type Bytes = [u8; 2];
 
     #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "NInt::from_i64 truncates by contract (ORC Java narrows longs the same way)"
+    )]
     fn from_i64(i: i64) -> Self {
         i as Self
     }
@@ -248,7 +261,7 @@ impl NInt for i16 {
 
     #[inline]
     fn as_i64(self) -> i64 {
-        self as i64
+        i64::from(self)
     }
 }
 
@@ -256,6 +269,10 @@ impl NInt for i32 {
     type Bytes = [u8; 4];
 
     #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "NInt::from_i64 truncates by contract (ORC Java narrows longs the same way)"
+    )]
     fn from_i64(i: i64) -> Self {
         i as Self
     }
@@ -282,7 +299,7 @@ impl NInt for i32 {
 
     #[inline]
     fn as_i64(self) -> i64 {
-        self as i64
+        i64::from(self)
     }
 }
 

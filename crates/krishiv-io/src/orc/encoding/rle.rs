@@ -18,19 +18,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::error::{OutOfSpecSnafu, Result};
+use crate::orc::error::{OutOfSpecSnafu, Result};
 
 use super::PrimitiveValueDecoder;
 
 mod sealed {
     use std::io::Read;
 
-    use crate::encoding::{
+    use crate::orc::encoding::{
         byte::ByteRleDecoder,
-        integer::{rle_v1::RleV1Decoder, rle_v2::RleV2Decoder, EncodingSign, NInt},
+        integer::{EncodingSign, NInt, rle_v1::RleV1Decoder, rle_v2::RleV2Decoder},
     };
 
-    pub trait Rle {}
+    pub(crate) trait Rle {}
 
     impl<R: Read> Rle for ByteRleDecoder<R> {}
     impl<N: NInt, R: Read, S: EncodingSign> Rle for RleV1Decoder<N, R, S> {}
@@ -42,7 +42,7 @@ mod sealed {
 ///
 /// Assumes an internal buffer which acts like a (single headed) queue where values are first
 /// decoded into, before being copied out into the output buffer (usually an Arrow array).
-pub trait GenericRle<V: Copy> {
+pub(crate) trait GenericRle<V: Copy> {
     /// Consume N elements from internal buffer to signify the values having been copied out.
     fn advance(&mut self, n: usize);
 

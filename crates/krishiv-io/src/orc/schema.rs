@@ -22,17 +22,25 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::sync::Arc;
 
-use snafu::{ensure, OptionExt};
+use crate::orc::error::{OptionExt, ensure};
 
-use crate::error::{NoTypesSnafu, Result, UnexpectedSnafu};
-use crate::projection::ProjectionMask;
-use crate::proto;
+use crate::orc::error::{NoTypesSnafu, Result, UnexpectedSnafu};
+use crate::orc::projection::ProjectionMask;
+use crate::orc::proto;
 
-use arrow::datatypes::{DataType as ArrowDataType, Field, Schema, TimeUnit, UnionMode};
+use arrow_schema::DataType as ArrowDataType;
+
+use arrow_schema::Field;
+
+use arrow_schema::Schema;
+
+use arrow_schema::TimeUnit;
+
+use arrow_schema::UnionMode;
 
 /// Configuration for timestamp precision when converting ORC timestamps to Arrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TimestampPrecision {
+pub(crate) enum TimestampPrecision {
     /// Convert timestamps to microseconds (lower precision).
     Microsecond,
     /// Convert timestamps to nanoseconds (default, higher precision).
@@ -42,7 +50,7 @@ pub enum TimestampPrecision {
 
 /// Builder for configuring Arrow schema conversion options.
 #[derive(Debug, Clone)]
-pub struct ArrowSchemaOptions {
+pub(crate) struct ArrowSchemaOptions {
     timestamp_precision: TimestampPrecision,
 }
 
@@ -55,7 +63,7 @@ impl Default for ArrowSchemaOptions {
 impl ArrowSchemaOptions {
     /// Create a new options builder with default values.
     /// - Timestamp precision is [`TimestampPrecision::Nanosecond`]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             timestamp_precision: TimestampPrecision::default(),
         }
@@ -68,7 +76,7 @@ impl ArrowSchemaOptions {
     /// nanosecond precision.
     ///
     /// Default: [`TimestampPrecision::Nanosecond`]
-    pub fn with_timestamp_precision(mut self, precision: TimestampPrecision) -> Self {
+    pub(crate) fn with_timestamp_precision(mut self, precision: TimestampPrecision) -> Self {
         self.timestamp_precision = precision;
         self
     }
@@ -91,38 +99,38 @@ impl ArrowSchemaOptions {
 ///
 /// See: <https://orc.apache.org/docs/types.html>
 #[derive(Debug, Clone)]
-pub struct RootDataType {
+pub(crate) struct RootDataType {
     children: Vec<NamedColumn>,
     all_children: HashSet<usize>,
 }
 
 impl RootDataType {
     /// Root column index is always 0.
-    pub fn column_index(&self) -> usize {
+    pub(crate) fn column_index(&self) -> usize {
         0
     }
 
     /// Base columns of the file.
-    pub fn children(&self) -> &[NamedColumn] {
+    pub(crate) fn children(&self) -> &[NamedColumn] {
         &self.children
     }
 
     /// If specified column index is one of the projected columns in this root data type,
     /// considering transitive children of compound types.
-    pub fn contains_column_index(&self, index: usize) -> bool {
+    pub(crate) fn contains_column_index(&self, index: usize) -> bool {
         self.all_children.contains(&index)
     }
 
     /// Convert into an Arrow schema.
-    pub fn create_arrow_schema(&self, user_metadata: &HashMap<String, String>) -> Schema {
-        self.create_arrow_schema_with_options(user_metadata, ArrowSchemaOptions::new())
+    pub(crate) fn create_arrow_schema(&self, user_metadata: &HashMap<String, String>) -> Schema {
+        self.create_arrow_schema_with_options(user_metadata, &ArrowSchemaOptions::new())
     }
 
     /// Convert into an Arrow schema with custom options.
-    pub fn create_arrow_schema_with_options(
+    pub(crate) fn create_arrow_schema_with_options(
         &self,
         user_metadata: &HashMap<String, String>,
-        options: ArrowSchemaOptions,
+        options: &ArrowSchemaOptions,
     ) -> Schema {
         let fields = self
             .children
@@ -138,13 +146,13 @@ impl RootDataType {
     }
 
     /// Create new root data type based on mask of columns to project.
-    pub fn project(&self, mask: &ProjectionMask) -> Self {
+    pub(crate) fn project(&self, mask: &ProjectionMask) -> Self {
         // TODO: fix logic here to account for nested projection
         let children = self
             .children
             .iter()
             .filter(|col| mask.is_index_projected(col.data_type().column_index()))
-            .map(|col| col.to_owned())
+            .map(std::borrow::ToOwned::to_owned)
             .collect::<Vec<_>>();
         let all_children = get_all_children_indices_set(&children);
         Self {
@@ -156,7 +164,15 @@ impl RootDataType {
     /// Construct from protobuf types.
     pub(crate) fn from_proto(types: &[proto::Type]) -> Result<Self> {
         ensure!(!types.is_empty(), NoTypesSnafu {});
-        let children = parse_struct_children_from_proto(types, 0)?;
+        // Krishiv: a non-struct root (older Hive files) is an error here, not a panic.
+        ensure!(
+            types[0].kind() == proto::r#type::Kind::Struct,
+            UnexpectedSnafu {
+                msg: format!("the root type is {:?}, not a struct", types[0].kind())
+            }
+        );
+        let mut walk = TypeWalk::new(types);
+        let children = parse_struct_children_from_proto(&mut walk, 0, 0)?;
         let all_children = get_all_children_indices_set(&children);
         Ok(Self {
             children,
@@ -183,17 +199,17 @@ fn get_all_children_indices_set(columns: &[NamedColumn]) -> HashSet<usize> {
 }
 
 #[derive(Debug, Clone)]
-pub struct NamedColumn {
+pub(crate) struct NamedColumn {
     name: String,
     data_type: DataType,
 }
 
 impl NamedColumn {
-    pub fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         self.name.as_str()
     }
 
-    pub fn data_type(&self) -> &DataType {
+    pub(crate) fn data_type(&self) -> &DataType {
         &self.data_type
     }
 }
@@ -204,16 +220,56 @@ impl Display for NamedColumn {
     }
 }
 
+/// ORC Java's `TypeDescription.DEFAULT_PRECISION`, used when the footer gives none.
+const DEFAULT_DECIMAL_PRECISION: u32 = 38;
+/// ORC Java's `TypeDescription.DEFAULT_SCALE`, used when the footer gives none.
+const DEFAULT_DECIMAL_SCALE: u32 = 10;
+
+/// Krishiv: the most levels of nested types read (as `protobuf::MAX_NESTING`); deeper is an
+/// error, never a stack overflow here or in the decoders that recurse over the schema.
+const MAX_TYPE_DEPTH: usize = 100;
+
+/// Krishiv: the footer's type list as it is walked from the root. The list is file input, so a
+/// child must come after its parent and be the child of one type only: a cycle, or a type shared
+/// by several parents (a tree exponentially larger than the list), is an error.
+struct TypeWalk<'a> {
+    types: &'a [proto::Type],
+    claimed: Vec<bool>,
+}
+
+impl<'a> TypeWalk<'a> {
+    fn new(types: &'a [proto::Type]) -> Self {
+        Self {
+            types,
+            claimed: vec![false; types.len()],
+        }
+    }
+
+    /// The index of `parent`'s child `sub`, claimed for that parent.
+    fn child(&mut self, parent: usize, sub: u32) -> Result<usize> {
+        let index = sub as usize;
+        ensure!(
+            index > parent && index < self.types.len() && !self.claimed[index],
+            UnexpectedSnafu {
+                msg: format!("type {parent} has an invalid child type index {index}")
+            }
+        );
+        self.claimed[index] = true;
+        Ok(index)
+    }
+}
+
 /// Helper function since this is duplicated for [`RootDataType`] and [`DataType::Struct`]
 /// parsing from proto.
 fn parse_struct_children_from_proto(
-    types: &[proto::Type],
+    walk: &mut TypeWalk<'_>,
     column_index: usize,
+    depth: usize,
 ) -> Result<Vec<NamedColumn>> {
-    // These pre-conditions should always be upheld, especially as this is a private function
-    assert!(column_index < types.len());
-    let ty = &types[column_index];
-    assert!(ty.kind() == proto::r#type::Kind::Struct);
+    let types = walk.types;
+    let ty = types.get(column_index).context(UnexpectedSnafu {
+        msg: format!("Column index out of bounds: {column_index}"),
+    })?;
     ensure!(
         ty.subtypes.len() == ty.field_names.len(),
         UnexpectedSnafu {
@@ -227,9 +283,9 @@ fn parse_struct_children_from_proto(
         .iter()
         .zip(ty.field_names.iter())
         .map(|(&index, name)| {
-            let index = index as usize;
+            let index = walk.child(column_index, index)?;
             let name = name.to_owned();
-            let data_type = DataType::from_proto(types, index)?;
+            let data_type = DataType::from_proto(walk, index, depth + 1)?;
             Ok(NamedColumn { name, data_type })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -241,7 +297,7 @@ fn parse_struct_children_from_proto(
 /// Each variant holds the column index in order to associate the type
 /// with the specific column data present in the stripes.
 #[derive(Debug, Clone)]
-pub enum DataType {
+pub(crate) enum DataType {
     /// 1 bit packed data.
     Boolean { column_index: usize },
     /// 8 bit integer, also called TinyInt.
@@ -273,9 +329,10 @@ pub enum DataType {
     /// Decimal numbers with a fixed precision and scale.
     Decimal {
         column_index: usize,
-        // TODO: narrow to u8
-        precision: u32,
-        scale: u32,
+        /// 1..=38 (Krishiv: checked when the footer is read).
+        precision: u8,
+        /// 0..=precision.
+        scale: i8,
     },
     /// Represents specific date and time, down to the nanosecond, as offset
     /// since 1st January 2015, with no timezone.
@@ -325,32 +382,32 @@ pub enum DataType {
 impl DataType {
     /// Retrieve the column index of this data type, used for getting the specific column
     /// streams/statistics in the file.
-    pub fn column_index(&self) -> usize {
+    pub(crate) fn column_index(&self) -> usize {
         match self {
-            DataType::Boolean { column_index } => *column_index,
-            DataType::Byte { column_index } => *column_index,
-            DataType::Short { column_index } => *column_index,
-            DataType::Int { column_index } => *column_index,
-            DataType::Long { column_index } => *column_index,
-            DataType::Float { column_index } => *column_index,
-            DataType::Double { column_index } => *column_index,
-            DataType::String { column_index } => *column_index,
-            DataType::Varchar { column_index, .. } => *column_index,
-            DataType::Char { column_index, .. } => *column_index,
-            DataType::Binary { column_index } => *column_index,
-            DataType::Decimal { column_index, .. } => *column_index,
-            DataType::Timestamp { column_index } => *column_index,
-            DataType::TimestampWithLocalTimezone { column_index } => *column_index,
-            DataType::Date { column_index } => *column_index,
-            DataType::Struct { column_index, .. } => *column_index,
-            DataType::List { column_index, .. } => *column_index,
-            DataType::Map { column_index, .. } => *column_index,
-            DataType::Union { column_index, .. } => *column_index,
+            DataType::Boolean { column_index }
+            | DataType::Byte { column_index }
+            | DataType::Short { column_index }
+            | DataType::Int { column_index }
+            | DataType::Long { column_index }
+            | DataType::Float { column_index }
+            | DataType::Double { column_index }
+            | DataType::String { column_index }
+            | DataType::Varchar { column_index, .. }
+            | DataType::Char { column_index, .. }
+            | DataType::Binary { column_index }
+            | DataType::Decimal { column_index, .. }
+            | DataType::Timestamp { column_index }
+            | DataType::TimestampWithLocalTimezone { column_index }
+            | DataType::Date { column_index }
+            | DataType::Struct { column_index, .. }
+            | DataType::List { column_index, .. }
+            | DataType::Map { column_index, .. }
+            | DataType::Union { column_index, .. } => *column_index,
         }
     }
 
     /// All children column indices.
-    pub fn children_indices(&self) -> Vec<usize> {
+    pub(crate) fn children_indices(&self) -> Vec<usize> {
         match self {
             DataType::Boolean { .. }
             | DataType::Byte { .. }
@@ -378,21 +435,28 @@ impl DataType {
                 indices
             }
             DataType::Union { variants, .. } => {
-                variants.iter().flat_map(|dt| dt.all_indices()).collect()
+                variants.iter().flat_map(DataType::all_indices).collect()
             }
         }
     }
 
     /// Includes self index and all children column indices.
-    pub fn all_indices(&self) -> Vec<usize> {
+    pub(crate) fn all_indices(&self) -> Vec<usize> {
         let mut indices = vec![self.column_index()];
         indices.extend(self.children_indices());
         indices
     }
 
-    fn from_proto(types: &[proto::Type], column_index: usize) -> Result<Self> {
+    fn from_proto(walk: &mut TypeWalk<'_>, column_index: usize, depth: usize) -> Result<Self> {
         use proto::r#type::Kind;
 
+        ensure!(
+            depth <= MAX_TYPE_DEPTH,
+            UnexpectedSnafu {
+                msg: format!("types nest deeper than {MAX_TYPE_DEPTH} levels")
+            }
+        );
+        let types = walk.types;
         let ty = types.get(column_index).context(UnexpectedSnafu {
             msg: format!("Column index out of bounds: {column_index}"),
         })?;
@@ -418,8 +482,8 @@ impl DataType {
                         )
                     }
                 );
-                let child = ty.subtypes[0] as usize;
-                let child = Box::new(Self::from_proto(types, child)?);
+                let child = walk.child(column_index, ty.subtypes[0])?;
+                let child = Box::new(Self::from_proto(walk, child, depth + 1)?);
                 Self::List {
                     column_index,
                     child,
@@ -436,10 +500,10 @@ impl DataType {
                         )
                     }
                 );
-                let key = ty.subtypes[0] as usize;
-                let key = Box::new(Self::from_proto(types, key)?);
-                let value = ty.subtypes[1] as usize;
-                let value = Box::new(Self::from_proto(types, value)?);
+                let key = walk.child(column_index, ty.subtypes[0])?;
+                let key = Box::new(Self::from_proto(walk, key, depth + 1)?);
+                let value = walk.child(column_index, ty.subtypes[1])?;
+                let value = Box::new(Self::from_proto(walk, value, depth + 1)?);
                 Self::Map {
                     column_index,
                     key,
@@ -447,7 +511,7 @@ impl DataType {
                 }
             }
             Kind::Struct => {
-                let children = parse_struct_children_from_proto(types, column_index)?;
+                let children = parse_struct_children_from_proto(walk, column_index, depth)?;
                 Self::Struct {
                     column_index,
                     children,
@@ -469,8 +533,8 @@ impl DataType {
                     .subtypes
                     .iter()
                     .map(|&index| {
-                        let index = index as usize;
-                        Self::from_proto(types, index)
+                        let index = walk.child(column_index, index)?;
+                        Self::from_proto(walk, index, depth + 1)
                     })
                     .collect::<Result<Vec<_>>>()?;
                 Self::Union {
@@ -478,11 +542,26 @@ impl DataType {
                     variants,
                 }
             }
-            Kind::Decimal => Self::Decimal {
-                column_index,
-                precision: ty.precision(),
-                scale: ty.scale(),
-            },
+            Kind::Decimal => {
+                // Krishiv: ORC Java's `TypeDescription` defaults when the footer has none, and a
+                // precision/scale Arrow cannot hold is an error rather than a wrapped cast.
+                let precision = ty.precision.unwrap_or(DEFAULT_DECIMAL_PRECISION);
+                let scale = ty.scale.unwrap_or(DEFAULT_DECIMAL_SCALE);
+                let valid = (1..=38).contains(&precision) && scale <= precision;
+                ensure!(
+                    valid,
+                    UnexpectedSnafu {
+                        msg: format!(
+                            "decimal column {column_index} has precision {precision} and scale {scale}"
+                        )
+                    }
+                );
+                Self::Decimal {
+                    column_index,
+                    precision: u8::try_from(precision).unwrap_or(38),
+                    scale: i8::try_from(scale).unwrap_or(0),
+                }
+            }
             Kind::Date => Self::Date { column_index },
             Kind::Varchar => Self::Varchar {
                 column_index,
@@ -498,12 +577,15 @@ impl DataType {
     }
 
     /// Convert this ORC data type to an Arrow data type with default options.
-    pub fn to_arrow_data_type(&self) -> ArrowDataType {
+    pub(crate) fn to_arrow_data_type(&self) -> ArrowDataType {
         self.to_arrow_data_type_with_options(ArrowSchemaOptions::new())
     }
 
     /// Convert this ORC data type to an Arrow data type with custom options.
-    pub fn to_arrow_data_type_with_options(&self, options: ArrowSchemaOptions) -> ArrowDataType {
+    pub(crate) fn to_arrow_data_type_with_options(
+        &self,
+        options: ArrowSchemaOptions,
+    ) -> ArrowDataType {
         let timestamp_precision = options.timestamp_precision();
         let time_unit = match timestamp_precision {
             TimestampPrecision::Microsecond => TimeUnit::Microsecond,
@@ -524,7 +606,7 @@ impl DataType {
             DataType::Binary { .. } => ArrowDataType::Binary,
             DataType::Decimal {
                 precision, scale, ..
-            } => ArrowDataType::Decimal128(*precision as u8, *scale as i8), // TODO: safety of cast?
+            } => ArrowDataType::Decimal128(*precision, *scale),
             DataType::Timestamp { .. } => ArrowDataType::Timestamp(time_unit, None),
             DataType::TimestampWithLocalTimezone { .. } => {
                 ArrowDataType::Timestamp(time_unit, Some("UTC".into()))
@@ -568,7 +650,8 @@ impl DataType {
                         // Limited to 127 variants max (in from_proto)
                         // TODO: Support up to including 256
                         //       Need to do Union within Union
-                        let index = index as u8 as i8;
+                        // At most 127 variants (checked when the schema was read).
+                        let index = i8::try_from(index).unwrap_or(i8::MAX);
                         let arrow_dt = variant.to_arrow_data_type_with_options(options.clone());
                         // Name shouldn't matter here (only ORC struct types give names to subtypes anyway)
                         // Using naming convention following PyArrow for easier comparison
@@ -642,5 +725,106 @@ impl Display for DataType {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::r#type::Kind;
+
+    fn ty(kind: Kind, subtypes: &[u32]) -> proto::Type {
+        let mut t = proto::Type {
+            subtypes: subtypes.to_vec(),
+            field_names: subtypes.iter().map(|i| format!("c{i}")).collect(),
+            ..Default::default()
+        };
+        t.set_kind(kind);
+        t
+    }
+
+    fn err(types: &[proto::Type]) -> String {
+        match RootDataType::from_proto(types) {
+            Ok(root) => panic!("expected an error, got {root}"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[test]
+    fn struct_root_with_children_parses() {
+        let types = [
+            ty(Kind::Struct, &[1, 2]),
+            ty(Kind::Int, &[]),
+            ty(Kind::List, &[3]),
+            ty(Kind::String, &[]),
+        ];
+        let root = RootDataType::from_proto(&types).unwrap();
+        assert_eq!(root.children().len(), 2);
+    }
+
+    fn decimal(precision: Option<u32>, scale: Option<u32>) -> proto::Type {
+        let mut t = ty(Kind::Decimal, &[]);
+        t.precision = precision;
+        t.scale = scale;
+        t
+    }
+
+    #[test]
+    fn decimal_precision_and_scale_are_checked_with_java_defaults() {
+        let types = [ty(Kind::Struct, &[1]), decimal(None, None)];
+        let root = RootDataType::from_proto(&types).unwrap();
+        assert!(matches!(
+            root.children()[0].data_type(),
+            DataType::Decimal {
+                precision: 38,
+                scale: 10,
+                ..
+            }
+        ));
+        for (p, s) in [
+            (Some(0), Some(0)),
+            (Some(39), Some(0)),
+            (Some(5), Some(6)),
+            (Some(300), None),
+        ] {
+            let types = [ty(Kind::Struct, &[1]), decimal(p, s)];
+            assert!(err(&types).contains("precision"), "{p:?} {s:?}");
+        }
+    }
+
+    #[test]
+    fn non_struct_root_is_an_error() {
+        assert!(err(&[ty(Kind::Timestamp, &[])]).contains("not a struct"));
+    }
+
+    #[test]
+    fn cycles_shared_children_and_bad_indices_are_errors() {
+        // A struct that lists itself, a list pointing back at the root, a shared child, an
+        // index past the list.
+        assert!(err(&[ty(Kind::Struct, &[0])]).contains("invalid child"));
+        assert!(err(&[ty(Kind::Struct, &[1]), ty(Kind::List, &[0])]).contains("invalid child"));
+        assert!(err(&[ty(Kind::Struct, &[1, 1]), ty(Kind::Int, &[])]).contains("invalid child"));
+        assert!(
+            err(&[
+                ty(Kind::Struct, &[1]),
+                ty(Kind::Map, &[2, 2]),
+                ty(Kind::Int, &[])
+            ])
+            .contains("invalid child")
+        );
+        assert!(err(&[ty(Kind::Struct, &[7])]).contains("invalid child"));
+    }
+
+    #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "test arithmetic on small values"
+    )]
+    fn nesting_past_the_limit_is_an_error() {
+        let n = MAX_TYPE_DEPTH as u32 + 5;
+        let mut types = vec![ty(Kind::Struct, &[1])];
+        types.extend((1..n).map(|i| ty(Kind::List, &[i + 1])));
+        types.push(ty(Kind::Int, &[]));
+        assert!(err(&types).contains("nest deeper"));
     }
 }

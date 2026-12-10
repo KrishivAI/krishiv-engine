@@ -28,7 +28,7 @@
 /// This is a simplified representation of scalar values for predicate evaluation.
 /// In the future, this could be replaced with arrow's ScalarValue if available.
 #[derive(Debug, Clone, PartialEq)]
-pub enum PredicateValue {
+pub(crate) enum PredicateValue {
     /// Boolean value
     Boolean(Option<bool>),
     /// 8-bit signed integer
@@ -49,11 +49,11 @@ pub enum PredicateValue {
 
 // For backward compatibility, we'll use PredicateValue as the value type
 // Users can convert from arrow types if needed
-pub type ScalarValue = PredicateValue;
+pub(crate) type ScalarValue = PredicateValue;
 
 /// Comparison operator for predicates
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ComparisonOp {
+pub(crate) enum ComparisonOp {
     /// Equal to
     Equal,
     /// Not equal to
@@ -70,7 +70,7 @@ pub enum ComparisonOp {
 
 impl ComparisonOp {
     /// Returns the negated comparison operator.
-    pub fn negate(&self) -> Self {
+    pub(crate) fn negate(&self) -> Self {
         match self {
             ComparisonOp::Equal => ComparisonOp::NotEqual,
             ComparisonOp::NotEqual => ComparisonOp::Equal,
@@ -103,7 +103,7 @@ impl ComparisonOp {
 /// ]);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
-pub enum Predicate {
+pub(crate) enum Predicate {
     /// Column comparison: column <op> literal
     Comparison {
         /// Column name to compare
@@ -133,7 +133,7 @@ pub enum Predicate {
 
 impl Predicate {
     /// Create a comparison predicate: column <op> value
-    pub fn comparison(column: &str, op: ComparisonOp, value: ScalarValue) -> Self {
+    pub(crate) fn comparison(column: &str, op: ComparisonOp, value: ScalarValue) -> Self {
         Self::Comparison {
             column: column.to_string(),
             op,
@@ -142,62 +142,61 @@ impl Predicate {
     }
 
     /// Create a predicate for column == value
-    pub fn eq(column: &str, value: ScalarValue) -> Self {
+    pub(crate) fn eq(column: &str, value: ScalarValue) -> Self {
         Self::comparison(column, ComparisonOp::Equal, value)
     }
 
     /// Create a predicate for column != value
-    pub fn ne(column: &str, value: ScalarValue) -> Self {
+    pub(crate) fn ne(column: &str, value: ScalarValue) -> Self {
         Self::comparison(column, ComparisonOp::NotEqual, value)
     }
 
     /// Create a predicate for column < value
-    pub fn lt(column: &str, value: ScalarValue) -> Self {
+    pub(crate) fn lt(column: &str, value: ScalarValue) -> Self {
         Self::comparison(column, ComparisonOp::LessThan, value)
     }
 
     /// Create a predicate for column <= value
-    pub fn lte(column: &str, value: ScalarValue) -> Self {
+    pub(crate) fn lte(column: &str, value: ScalarValue) -> Self {
         Self::comparison(column, ComparisonOp::LessThanOrEqual, value)
     }
 
     /// Create a predicate for column > value
-    pub fn gt(column: &str, value: ScalarValue) -> Self {
+    pub(crate) fn gt(column: &str, value: ScalarValue) -> Self {
         Self::comparison(column, ComparisonOp::GreaterThan, value)
     }
 
     /// Create a predicate for column >= value
-    pub fn gte(column: &str, value: ScalarValue) -> Self {
+    pub(crate) fn gte(column: &str, value: ScalarValue) -> Self {
         Self::comparison(column, ComparisonOp::GreaterThanOrEqual, value)
     }
 
     /// Create a predicate for column IS NULL
-    pub fn is_null(column: &str) -> Self {
+    pub(crate) fn is_null(column: &str) -> Self {
         Self::IsNull {
             column: column.to_string(),
         }
     }
 
     /// Create a predicate for column IS NOT NULL
-    pub fn is_not_null(column: &str) -> Self {
+    pub(crate) fn is_not_null(column: &str) -> Self {
         Self::IsNotNull {
             column: column.to_string(),
         }
     }
 
     /// Combine predicates with AND
-    pub fn and(predicates: Vec<Predicate>) -> Self {
+    pub(crate) fn and(predicates: Vec<Predicate>) -> Self {
         Self::And(predicates)
     }
 
     /// Combine predicates with OR
-    pub fn or(predicates: Vec<Predicate>) -> Self {
+    pub(crate) fn or(predicates: Vec<Predicate>) -> Self {
         Self::Or(predicates)
     }
 
     /// Negate a predicate
-    #[allow(clippy::should_implement_trait)]
-    pub fn not(predicate: Predicate) -> Self {
+    pub(crate) fn not(predicate: Predicate) -> Self {
         Self::Not(Box::new(predicate))
     }
 }

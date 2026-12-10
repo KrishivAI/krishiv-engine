@@ -21,27 +21,29 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use arrow::array::ArrayRef;
-use arrow::buffer::NullBuffer;
-use arrow::datatypes::Decimal128Type;
-use snafu::ResultExt;
+use crate::orc::error::ResultExt;
+use arrow_array::ArrayRef;
+use arrow_array::types::Decimal128Type;
+use arrow_buffer::NullBuffer;
 
-use crate::encoding::decimal::UnboundedVarintStreamDecoder;
-use crate::encoding::integer::get_signed_int_decoder;
-use crate::encoding::PrimitiveValueDecoder;
-use crate::error::ArrowSnafu;
-use crate::proto::stream::Kind;
-use crate::stripe::Stripe;
-use crate::{column::Column, error::Result};
+use crate::orc::encoding::PrimitiveValueDecoder;
+use crate::orc::encoding::decimal::UnboundedVarintStreamDecoder;
+use crate::orc::encoding::integer::get_signed_int_decoder;
+use crate::orc::error::{ArrowSnafu, OutOfSpecSnafu};
+use crate::orc::proto::stream::Kind;
+use crate::orc::stripe::Stripe;
+use crate::orc::{column::Column, error::Result};
 
 use super::{ArrayBatchDecoder, PresentDecoder, PrimitiveArrayDecoder};
 
-pub fn new_decimal_decoder(
+pub(crate) fn new_decimal_decoder(
     column: &Column,
     stripe: &Stripe,
-    precision: u32,
-    fixed_scale: u32,
+    precision: u8,
+    scale: i8,
 ) -> Box<dyn ArrayBatchDecoder> {
+    // `scale` is 0..=precision (checked when the schema was read).
+    let fixed_scale = u32::try_from(scale).unwrap_or(0);
     let varint_iter = stripe.stream_map().get(column, Kind::Data);
     let varint_iter = Box::new(UnboundedVarintStreamDecoder::new(varint_iter));
 
@@ -58,24 +60,19 @@ pub fn new_decimal_decoder(
     };
     let iter = Box::new(iter);
 
-    Box::new(DecimalArrayDecoder::new(
-        precision as u8,
-        fixed_scale as i8,
-        iter,
-        present,
-    ))
+    Box::new(DecimalArrayDecoder::new(precision, scale, iter, present))
 }
 
 /// Wrapper around PrimitiveArrayDecoder to allow specifying the precision and scale
 /// of the output decimal array.
-pub struct DecimalArrayDecoder {
+pub(crate) struct DecimalArrayDecoder {
     precision: u8,
     scale: i8,
     inner: PrimitiveArrayDecoder<Decimal128Type>,
 }
 
 impl DecimalArrayDecoder {
-    pub fn new(
+    pub(crate) fn new(
         precision: u8,
         scale: i8,
         iter: Box<dyn PrimitiveValueDecoder<i128> + Send>,
@@ -131,39 +128,63 @@ impl PrimitiveValueDecoder<i128> for DecimalScaleRepairDecoder {
         let mut scale = vec![0; out.len()];
         self.varint_iter.decode(&mut varint)?;
         self.scale_iter.decode(&mut scale)?;
-        for (index, (&varint, &scale)) in varint.iter().zip(scale.iter()).enumerate() {
-            out[index] = fix_i128_scale(varint, self.fixed_scale, scale);
+        for (slot, (&varint, &scale)) in out.iter_mut().zip(varint.iter().zip(scale.iter())) {
+            *slot = fix_i128_scale(varint, self.fixed_scale, scale)?;
         }
         Ok(())
     }
 }
 
-fn fix_i128_scale(i: i128, fixed_scale: u32, varying_scale: i32) -> i128 {
-    // TODO: Verify with C++ impl in ORC repo, which does this cast
-    //       Not sure why scale stream can be signed if it gets casted to unsigned anyway
-    //       https://github.com/apache/orc/blob/0014bec1e4cdd1206f5bae4f5c2000b9300c6eb1/c%2B%2B/src/ColumnReader.cc#L1459-L1476
-    let varying_scale = varying_scale as u32;
+/// `i` at scale `varying_scale` (from the file's scale stream) rescaled to `fixed_scale`.
+/// Krishiv: checked arithmetic, so a corrupt scale stream is an error rather than an overflow.
+/// Narrowing truncates as orc-rust does (ORC Java rounds half up; see the F7 goldens).
+fn fix_i128_scale(i: i128, fixed_scale: u32, varying_scale: i32) -> Result<i128> {
+    let Ok(varying_scale) = u32::try_from(varying_scale) else {
+        return OutOfSpecSnafu {
+            msg: format!("negative decimal scale {varying_scale} in the scale stream"),
+        }
+        .fail();
+    };
     match fixed_scale.cmp(&varying_scale) {
         Ordering::Less => {
-            // fixed_scale < varying_scale
-            // Current scale of number is greater than scale of the array type
-            // So need to divide to align the scale
-            // TODO: this differs from C++ implementation, need to verify
-            let scale_factor = varying_scale - fixed_scale;
-            // TODO: replace with lookup table?
-            let scale_factor = 10_i128.pow(scale_factor);
-            i / scale_factor
+            // The value has more fractional digits than the column: divide them away. Past
+            // 10^38 every i128 decimal rounds to 0.
+            Ok(10_i128
+                .checked_pow(varying_scale - fixed_scale)
+                .map_or(0, |factor| i / factor))
         }
-        Ordering::Equal => i,
-        Ordering::Greater => {
-            // fixed_scale > varying_scale
-            // Current scale of number is smaller than scale of the array type
-            // So need to multiply to align the scale
-            // TODO: this differs from C++ implementation, need to verify
-            let scale_factor = fixed_scale - varying_scale;
-            // TODO: replace with lookup table?
-            let scale_factor = 10_i128.pow(scale_factor);
-            i * scale_factor
-        }
+        Ordering::Equal => Ok(i),
+        Ordering::Greater => 10_i128
+            .checked_pow(fixed_scale - varying_scale)
+            .and_then(|factor| i.checked_mul(factor))
+            .map_or_else(
+                || {
+                    OutOfSpecSnafu {
+                        msg: format!(
+                            "decimal value {i} at scale {varying_scale} overflows at scale {fixed_scale}"
+                        ),
+                    }
+                    .fail()
+                },
+                Ok,
+            ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fix_i128_scale;
+
+    #[test]
+    fn rescales_up_down_and_refuses_corrupt_scales() {
+        assert_eq!(fix_i128_scale(12_345, 2, 2).unwrap(), 12_345);
+        assert_eq!(fix_i128_scale(12_345, 4, 2).unwrap(), 1_234_500);
+        assert_eq!(fix_i128_scale(12_345, 1, 3).unwrap(), 123);
+        assert_eq!(fix_i128_scale(-12_345, 1, 3).unwrap(), -123);
+        // A scale far past i128's digits: narrowing gives 0, widening is an error, never a panic.
+        assert_eq!(fix_i128_scale(12_345, 0, 1_000).unwrap(), 0);
+        assert!(fix_i128_scale(1, 38, 0).is_ok());
+        assert!(fix_i128_scale(i128::MAX / 10, 38, 0).is_err());
+        assert!(fix_i128_scale(1, 2, -1).is_err());
     }
 }

@@ -20,16 +20,20 @@
 
 use std::io::Read;
 
-use bytes::{BufMut, BytesMut};
-
-use crate::{
-    encoding::integer::{rle_v2::EncodingType, EncodingSign},
+use crate::orc::{
+    encoding::integer::EncodingSign,
     error::{OutOfSpecSnafu, Result},
 };
 
 use super::{NInt, SHORT_REPEAT_MIN_LENGTH};
+#[cfg(test)]
+use crate::orc::encoding::integer::rle_v2::EncodingType;
+#[cfg(test)]
+use bytes::BufMut;
+#[cfg(test)]
+use bytes::BytesMut;
 
-pub fn read_short_repeat_values<N: NInt, R: Read, S: EncodingSign>(
+pub(crate) fn read_short_repeat_values<N: NInt, R: Read, S: EncodingSign>(
     reader: &mut R,
     out_ints: &mut Vec<N>,
     header: u8,
@@ -60,12 +64,21 @@ pub fn read_short_repeat_values<N: NInt, R: Read, S: EncodingSign>(
     let val = N::read_big_endian(reader, byte_width)?;
     let val = S::zigzag_decode(val);
 
-    out_ints.extend(std::iter::repeat(val).take(run_length));
+    out_ints.extend(std::iter::repeat_n(val, run_length));
 
     Ok(())
 }
 
-pub fn write_short_repeat<N: NInt, S: EncodingSign>(writer: &mut BytesMut, value: N, count: usize) {
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test-only ORC writer forked from orc-rust: run lengths and bit widths are bounded by the encoder's own limits"
+)]
+pub(crate) fn write_short_repeat<N: NInt, S: EncodingSign>(
+    writer: &mut BytesMut,
+    value: N,
+    count: usize,
+) {
     debug_assert!((SHORT_REPEAT_MIN_LENGTH..=10).contains(&count));
 
     let value = S::zigzag_encode(value);
@@ -89,7 +102,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use crate::encoding::integer::{SignedEncoding, UnsignedEncoding};
+    use crate::orc::encoding::integer::{SignedEncoding, UnsignedEncoding};
 
     use super::*;
 
