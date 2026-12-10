@@ -155,3 +155,5 @@ AccessControl	ADMIN	GRANT ROLE r TO group:g
 AccessControl	ADMIN	REVOKE ROLE r FROM group:g
 AccessControl	READ	SHOW GRANTS
 AccessControl	READ	SHOW GRANTS ON SCHEMA s TO user:ana
+Undrop	DDL	UNDROP TABLE c.s.t WITH ID 'abc'
+ShowDropped	READ	SHOW TABLES DROPPED IN c.s

@@ -1696,3 +1696,51 @@ impl Expr {
         }
     }
 }
+
+/// What `UNDROP` brings back and `SHOW .. DROPPED` lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DroppedKind {
+    /// `TABLE` / `TABLES`.
+    Table,
+    /// `SCHEMA` / `SCHEMAS`.
+    Schema,
+    /// `CATALOG` / `CATALOGS`.
+    Catalog,
+}
+
+impl DroppedKind {
+    /// The keyword as the statement is written, in the singular.
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Table => "TABLE",
+            Self::Schema => "SCHEMA",
+            Self::Catalog => "CATALOG",
+        }
+    }
+}
+
+/// `UNDROP TABLE|SCHEMA|CATALOG name [WITH ID 'id']` (Databricks SQL; a Krishiv extension: open
+/// Spark has no such grammar). The catalog decides whether it keeps dropped objects.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Undrop {
+    /// What is brought back.
+    pub kind: DroppedKind,
+    /// The name as written.
+    pub name: DdlName,
+    /// `WITH ID '<id>'`: the dropped object's id, when several share the name.
+    pub id: Option<String>,
+    /// Source text.
+    pub span: Span,
+}
+
+/// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (Databricks SQL; a Krishiv extension).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShowDropped {
+    /// What is listed.
+    pub kind: DroppedKind,
+    /// `IN schema` (tables) or `IN catalog` (schemas); never for catalogs.
+    pub scope: Option<DdlName>,
+    /// Source text.
+    pub span: Span,
+}

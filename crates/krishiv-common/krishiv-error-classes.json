@@ -71,6 +71,12 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED" : {
+    "message" : [
+      "<statement> needs a catalog that keeps dropped objects, and <catalog> does not. Dropped objects of this catalog cannot be listed or brought back; re-create the object or restore it from a backup."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_CATALOG_TABLE_UNSUPPORTED" : {
     "message" : [
       "The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read."

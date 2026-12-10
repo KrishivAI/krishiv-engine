@@ -210,6 +210,10 @@ pub enum Statement {
     InsertDirectory(Box<InsertDirectory>),
     /// `GRANT`, `REVOKE`, `SHOW GRANTS` and the role statements (P3-T062; a Krishiv extension).
     AccessControl(Box<AccessControl>),
+    /// `UNDROP TABLE|SCHEMA|CATALOG name [WITH ID 'id']` (a Krishiv extension).
+    Undrop(Undrop),
+    /// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (a Krishiv extension).
+    ShowDropped(ShowDropped),
 }
 
 impl Statement {
@@ -263,6 +267,8 @@ impl Statement {
             Self::LoadData(l) => l.span,
             Self::InsertDirectory(i) => i.span,
             Self::AccessControl(a) => a.span,
+            Self::Undrop(u) => u.span,
+            Self::ShowDropped(s) => s.span,
         }
     }
 }

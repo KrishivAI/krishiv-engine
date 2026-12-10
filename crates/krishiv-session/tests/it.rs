@@ -694,6 +694,8 @@ mod udaf;
 mod udf;
 #[path = "udt_columns.rs"]
 mod udt_columns;
+#[path = "undrop.rs"]
+mod undrop;
 #[path = "union_cast_nullability.rs"]
 mod union_cast_nullability;
 #[path = "union_join_order.rs"]

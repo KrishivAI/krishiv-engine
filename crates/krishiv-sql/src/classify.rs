@@ -22,8 +22,9 @@ use crate::ParserOptions;
 
 use crate::ast::{
     AlterNamespaceAction, AlterTableAction, AlterViewAction, CacheKind, Compound, DdlName,
-    DescribeKind, ExecuteImmediate, ExplainMode, ExprKind, HandlerBody, Literal, MergeSource,
-    ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind, ShowKind, Statement,
+    DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind, HandlerBody, Literal,
+    MergeSource, ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind, ShowKind,
+    Statement,
 };
 
 /// What kind of effect a statement has.
@@ -155,7 +156,8 @@ fn class_of(
         Statement::Query(_)
         | Statement::Show(_)
         | Statement::Describe(_)
-        | Statement::ListResource(_) => StatementClass::Read,
+        | Statement::ListResource(_)
+        | Statement::ShowDropped(_) => StatementClass::Read,
         // `EXPLAIN ANALYZE` runs its statement: it takes that statement's
         // class; any other mode only shows a plan.
         Statement::Explain(e) => match e.mode {
@@ -242,6 +244,7 @@ fn class_of(
         | Statement::AlterView(_)
         | Statement::AlterNamespace(_)
         | Statement::Repair(_)
+        | Statement::Undrop(_)
         | Statement::CreateMetricView(_) => StatementClass::Ddl,
         // `ANALYZE TABLE` and `ANALYZE TABLES` write table statistics.
         Statement::Insert(_)
@@ -436,6 +439,8 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::Call(_)
         | Statement::LoadData(_)
         | Statement::ListResource(_)
+        | Statement::Undrop(_)
+        | Statement::ShowDropped(_)
         | Statement::AccessControl(_) => Vec::new(),
         // A metric view's source and expressions are YAML text, read only when the session creates
         // the view: its reads are not known here, so fail closed (`partial`), as `MERGE` does.
@@ -550,6 +555,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         | Statement::CreateView(_)
         | Statement::DropView(_)
         | Statement::ListResource(_)
+        | Statement::ShowDropped(_)
         // Checked by the grants themselves when they run (P3-T062).
         | Statement::AccessControl(_) => Vec::new(),
         // A temporary function is the session's own; a stored one is catalog
@@ -647,6 +653,14 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             out
         }
         Statement::DropTable(d) => vec![t(O::Table(&d.name), Drop)],
+        // Bringing an object back creates it again: the privilege `CREATE` on what holds it.
+        Statement::Undrop(u) => vec![t(
+            match u.kind {
+                DroppedKind::Table => O::ParentOf(&u.name),
+                DroppedKind::Schema | DroppedKind::Catalog => O::ParentOfNamespace(&u.name),
+            },
+            Create,
+        )],
         Statement::CreateNamespace(c) => {
             let mut out = vec![t(O::ParentOfNamespace(&c.name), Create)];
             out.extend(location(&c.location));
