@@ -57,7 +57,7 @@ pub const MAX_MESSAGE_BYTES: usize = usize::MAX;
 /// The version of [`StreamInputKey`]'s encoding.
 const KEY_VERSION: u8 = 1;
 /// Version, query, generation, edge, from, to.
-const KEY_LEN: usize = 1 + 16 + 8 + 4 + 4 + 4;
+const KEY_LEN: usize = 1 + 16 + 4 + 4 + 4 + 4;
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -70,8 +70,8 @@ pub struct StreamInputKey {
     /// The streaming query.
     pub query: QueryId,
     /// The query's generation: a restored run opens new calls, and a call
-    /// of an older generation finds no input.
-    pub generation: u64,
+    /// of an older generation finds no input. `u32`, as in S0's acks.
+    pub generation: u32,
     /// The exchange edge.
     pub edge: EdgeId,
     /// The sending task's partition.
@@ -81,7 +81,7 @@ pub struct StreamInputKey {
 }
 
 impl StreamInputKey {
-    /// The command bytes: `[1, query u128, generation u64, edge u32, from
+    /// The command bytes: `[1, query u128, generation u32, edge u32, from
     /// u32, to u32]`, little-endian.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
@@ -102,16 +102,16 @@ impl StreamInputKey {
             return None;
         }
         let query = u128::from_le_bytes(bytes[1..17].try_into().ok()?);
-        let generation = u64::from_le_bytes(bytes[17..25].try_into().ok()?);
+        let generation = u32::from_le_bytes(bytes[17..21].try_into().ok()?);
         let u32_at = |at: usize| -> Option<u32> {
             Some(u32::from_le_bytes(bytes[at..at + 4].try_into().ok()?))
         };
         Some(Self {
             query: QueryId(query),
             generation,
-            edge: EdgeId(u32_at(25)?),
-            from: u32_at(29)?,
-            to: u32_at(33)?,
+            edge: EdgeId(u32_at(21)?),
+            from: u32_at(25)?,
+            to: u32_at(29)?,
         })
     }
 
@@ -231,7 +231,7 @@ impl StreamInputs {
     /// Drops every input of `query` that no call took yet, in every
     /// generation up to `generation`, so their receivers fail the epoch;
     /// returns how many.
-    pub fn drop_until(&self, query: QueryId, generation: u64) -> usize {
+    pub fn drop_until(&self, query: QueryId, generation: u32) -> usize {
         let mut map = self.lock();
         let before = map.len();
         map.retain(|k, _| k.query != query || k.generation > generation);
