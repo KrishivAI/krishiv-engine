@@ -35,12 +35,13 @@
 
 mod act_as;
 mod layer;
+mod read_only;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use krishiv_common::config::Config;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, KrishivMcpStatementNotAllowed};
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::command::CommandType;
@@ -161,6 +162,36 @@ impl ConnectAuth {
     /// cannot be checked now; `PERMISSION_DENIED` (`KRISHIV_INSUFFICIENT_PERMISSIONS`) for a
     /// caller with no role.
     pub async fn authenticate(
+        &self,
+        headers: &HeaderMap,
+        peer: Option<SocketAddr>,
+        peer_leaf: Option<&[u8]>,
+        surface: Surface,
+    ) -> Result<Authenticated, Status> {
+        // The caller first, so a request with no credentials is unauthenticated whatever its
+        // headers say, and counted as such.
+        let caller = self
+            .authenticate_caller(headers, peer, peer_leaf, surface)
+            .await?;
+        let read_only = match read_only::asks(headers) {
+            read_only::Asked::Absent => false,
+            read_only::Asked::ReadOnly => true,
+            read_only::Asked::Unreadable => {
+                let error: KrishivError = KrishivMcpStatementNotAllowed {
+                    statement_class: format!(
+                        "unknown: the {} header must be exactly true",
+                        read_only::READ_ONLY
+                    ),
+                }
+                .into();
+                return Err(status_of(&error));
+            }
+        };
+        Ok(caller.with_read_only(read_only))
+    }
+
+    /// [`Self::authenticate`] before the read-only header is applied.
+    async fn authenticate_caller(
         &self,
         headers: &HeaderMap,
         peer: Option<SocketAddr>,
@@ -377,12 +408,15 @@ pub fn provider_sessions(
     policy(None)?;
     Ok(Box::new(
         move |caller: &Authenticated, transport: Transport, profile: Option<SparkProfile>| {
-            let policy = policy(caller.role)?;
-            let session = base.new_session_as_with_profile(
-                caller.principal.clone(),
-                Arc::new(policy),
-                profile.unwrap_or_else(|| base.spark_profile()),
-            );
+            let policy: Arc<dyn AccessPolicy> = Arc::new(policy(caller.role)?);
+            let principal = caller.principal.clone();
+            let profile = profile.unwrap_or_else(|| base.spark_profile());
+            // ON-E1: a caller that asked for less gets a session that only reads, for its life.
+            let session = if caller.read_only {
+                base.new_read_only_session_as_with_profile(principal, policy, profile)
+            } else {
+                base.new_session_as_with_profile(principal, policy, profile)
+            };
             // The manager builds sessions for its listener's services only (Connect, Flight SQL).
             let surface = Surface::of(transport).unwrap_or(Surface::Connect);
             session.count_denials(Arc::clone(&denials), surface);
@@ -405,6 +439,9 @@ pub struct SessionOwner {
     /// pinned per session, P3-T061 §4.2 rule 5); empty for a principal that authenticated
     /// itself, whose groups may change between two tokens.
     act_as_groups: Vec<String>,
+    /// Whether the session only reads (ON-E1): a read-only and a writable session of one caller
+    /// never share a session id.
+    read_only: bool,
 }
 
 impl SessionOwner {
@@ -425,17 +462,20 @@ impl SessionOwner {
             } else {
                 Vec::new()
             },
+            read_only: caller.read_only,
         }
     }
 
     /// The owner `krishiv.connect.maxSessionsPerPrincipal` counts under: this one without the
     /// act-as groups, which are the front end's own claim (review m1), so one front end acting
     /// for one user has one cap whatever groups it sends. Flight SQL's per-principal handle caps
-    /// count under it too (P3-T101 §2 H6, §4.1).
+    /// count under it too (P3-T101 §2 H6, §4.1). The read-only flag is dropped too: a caller's
+    /// read-only and writable sessions count under one cap.
     #[must_use]
     pub fn cap_key(&self) -> Self {
         Self {
             act_as_groups: Vec::new(),
+            read_only: false,
             ..self.clone()
         }
     }
@@ -622,6 +662,7 @@ pub fn check_command(command: &pb::Command) -> Check {
 /// `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501) when the session's principal lacks the
 /// privilege.
 pub async fn enforce(check: &Check, session: &Session) -> Result<(), KrishivError> {
+    read_only::allows(check, session)?;
     match check {
         Check::Privilege {
             securable,

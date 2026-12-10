@@ -179,6 +179,17 @@ pub(super) fn in_order(args: Vec<Arc<dyn PhysExpr>>, op: Arc<dyn PhysExpr>) -> A
 }
 
 impl PhysExpr for InOrder {
+    /// `op` with its overflow as NULL; the arguments still raise. `TryEval` turns any row failure into NULL, an
+    /// argument's too, by going row by row; this form saves that pass when only the operator overflows.
+    fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
+        let op = self.op.null_on_overflow()?;
+        Some(Arc::new(InOrder {
+            args: self.args.clone(),
+            op,
+            schema: Arc::clone(&self.schema),
+        }))
+    }
+
     fn data_type(&self) -> &ArrowType {
         self.op.data_type()
     }
@@ -1124,6 +1135,62 @@ mod tests {
 
     fn env() -> EvalEnv {
         EvalEnv::new(&Config::new(), Arc::from("test"))
+    }
+
+    /// An operator with a form that is NULL on overflow.
+    #[derive(Debug)]
+    struct Overflowing(Col);
+
+    impl PhysExpr for Overflowing {
+        fn data_type(&self) -> &ArrowType {
+            self.0.data_type()
+        }
+
+        fn nullable(&self) -> bool {
+            true
+        }
+
+        fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
+            self.0.eval(batch, partition)
+        }
+
+        fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
+            Some(col(1))
+        }
+    }
+
+    fn col(index: usize) -> Arc<dyn PhysExpr> {
+        Arc::new(Col {
+            index,
+            data_type: ArrowType::Int32,
+        })
+    }
+
+    /// The ordered operands keep their operator's NULL-on-overflow form, so
+    /// `try_*` needs no row-by-row pass for the operator's own overflow.
+    #[test]
+    fn ordered_operands_forward_null_on_overflow() {
+        let op = Arc::new(Overflowing(Col {
+            index: 0,
+            data_type: ArrowType::Int32,
+        }));
+        // The form that runs is the operator's own (its second argument here), not the operator.
+        let batch = RecordBatch::try_from_iter([
+            ("a", Arc::new(Int32Array::from(vec![1, 2])) as ArrayRef),
+            ("b", Arc::new(Int32Array::from(vec![3, 4])) as ArrayRef),
+        ])
+        .unwrap();
+        let form = in_order(vec![col(0), col(1)], op)
+            .null_on_overflow()
+            .unwrap();
+        let got = form.eval(&batch, 0).unwrap().into_array(2).unwrap();
+        let got = got.as_any().downcast_ref::<Int32Array>().unwrap();
+        assert_eq!(got.values().to_vec(), [3, 4]);
+        assert!(
+            in_order(vec![col(0), col(1)], col(0))
+                .null_on_overflow()
+                .is_none()
+        );
     }
 
     /// Operands of one Spark `STRING` in different Arrow encodings compare

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `DISTRIBUTE BY`, `CLUSTER BY` and `SORT BY ... DISTRIBUTE BY` (Spark's `RepartitionByExpression`), in queries
 //! and after `|>`. The expressions are checked as Spark checks them and evaluated as its shuffle evaluates them;
-//! the rows are the input's. Expected results and errors are from a Spark 4.2.0 run.
+//! the rows are the input's. Expected results and errors are from a Spark 4.2.0 run; the operator Spark 4.3.0 names
+//! in `UNSUPPORTED_EXPR_FOR_OPERATOR` is from a 4.3.0 run.
 #![cfg(test)]
 
 use arrow_array::Array;
@@ -9,10 +10,14 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
 use arrow_schema::DataType;
 use futures::executor::block_on;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 
 fn session() -> Session {
-    let s = Session::new().unwrap();
+    with_view(Session::new().unwrap())
+}
+
+fn with_view(s: Session) -> Session {
     block_on(async {
         s.sql("CREATE TEMPORARY VIEW t AS SELECT * FROM VALUES (0, 'abc'), (1, 'def') AS t(x, y)")
             .await?
@@ -175,51 +180,68 @@ fn an_unknown_name_is_unresolved() {
 /// aggregate refuses an aggregate call.
 #[test]
 fn aggregates_windows_and_generators_are_refused() {
-    let s = session();
+    let v4_2 = with_view(
+        Session::builder()
+            .profile(SparkProfile::V4_2)
+            .build()
+            .unwrap(),
+    );
+    let v4_3 = session();
     // The parameters of a Spark 4.2.0 run; the generator's plan text has
     // no attribute ids here (Spark: `explode(array(x#11))`).
-    for (sql, class, param) in [
+    for (sql, class, param, operator) in [
         (
             "SELECT x FROM t DISTRIBUTE BY sum(x)",
             "UNSUPPORTED_EXPR_FOR_OPERATOR",
             "invalidExprSqls=\"sum(x)\"",
+            Some("RepartitionByExpression"),
         ),
         (
             "SELECT x FROM t DISTRIBUTE BY x + sum(x) + max(x)",
             "UNSUPPORTED_EXPR_FOR_OPERATOR",
             "invalidExprSqls=\"sum(x)\", \"max(x)\"",
+            Some("RepartitionByExpression"),
         ),
         (
             "SELECT x FROM t DISTRIBUTE BY row_number() OVER (ORDER BY x)",
             "UNSUPPORTED_EXPR_FOR_OPERATOR",
             "invalidExprSqls=\"row_number() OVER (ORDER BY x ASC NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)\"",
+            Some("RepartitionByExpression"),
         ),
         (
             "SELECT y, count(*) AS c FROM t GROUP BY y DISTRIBUTE BY y SORT BY count(*)",
             "UNSUPPORTED_EXPR_FOR_OPERATOR",
             "invalidExprSqls=\"count(1)\"",
+            Some("Sort"),
         ),
         (
             "SELECT x FROM t ORDER BY sum(x)",
             "UNSUPPORTED_EXPR_FOR_OPERATOR",
             "invalidExprSqls=\"sum(x)\"",
+            Some("Sort"),
         ),
         (
             "SELECT x FROM t SORT BY sum(x)",
             "UNSUPPORTED_EXPR_FOR_OPERATOR",
             "invalidExprSqls=\"sum(x)\"",
+            Some("Sort"),
         ),
         (
             "SELECT x FROM t DISTRIBUTE BY explode(array(x))",
             "UNSUPPORTED_GENERATOR.OUTSIDE_SELECT",
             "plan=RepartitionByExpression [explode(array(x))]",
+            None,
         ),
     ] {
         assert_eq!(
-            params(&s, sql),
+            params(&v4_2, sql),
             (class.to_owned(), vec![param.to_owned()]),
             "{sql}"
         );
+        // Sorted, as `params` returns them: the expressions before the operator.
+        let mut named = vec![param.to_owned()];
+        named.extend(operator.map(|o| format!("operator={o}")));
+        assert_eq!(params(&v4_3, sql), (class.to_owned(), named), "{sql}");
     }
 }
 

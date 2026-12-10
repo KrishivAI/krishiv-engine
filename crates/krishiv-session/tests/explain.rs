@@ -3,7 +3,7 @@
 //! semantics (probed on 4.2.0), and snapshots of TPC-H Q1, Q3, Q9 and Q18.
 #![cfg(test)]
 
-mod common;
+use crate::common;
 
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType as T;

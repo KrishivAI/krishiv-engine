@@ -126,10 +126,17 @@ impl Parser<'_> {
         } else if self.kw_at(0, "CREATE") {
             self.create_command()?
         } else if self.kw_at(0, "REPLACE") && self.kw_at(1, "TABLE") {
-            // `REPLACE TABLE` is `CREATE OR REPLACE TABLE`.
+            // `REPLACE TABLE` is `CREATE OR REPLACE TABLE` that refuses a
+            // missing table.
             let start = self.start();
             self.bump();
-            self.create_table_command(start, true, false, false)?
+            match self.create_table_command(start, true, false, false)? {
+                Statement::CreateTable(mut table) => {
+                    table.replace_only = true;
+                    Statement::CreateTable(table)
+                }
+                other => other,
+            }
         } else if self.kw_at(0, "DROP") {
             self.drop_command()?
         } else if self.kw_at(0, "USE") {
