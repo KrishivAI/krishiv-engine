@@ -136,9 +136,19 @@ impl GlueClient {
         &self.config.limits
     }
 
+    /// The declared `catalogId`, which every request names when it is set.
+    pub(super) fn catalog_id(&self) -> Option<&str> {
+        self.config.catalog_id.as_deref()
+    }
+
     /// One signed call of `action` with `body`; the answer is parsed as JSON when the status is 200, and any other
     /// status is the `Err` it deserves, with the body's error type kept for the caller's absence rule.
-    fn call(&self, action: &str, body: &Value, deadline: Instant) -> Result<Value, GlueError> {
+    pub(super) fn call(
+        &self,
+        action: &str,
+        body: &Value,
+        deadline: Instant,
+    ) -> Result<Value, GlueError> {
         let body = serde_json::to_vec(body).map_err(|e| GlueError::Protocol(e.to_string()))?;
         let date = now_amz_date();
         let target = format!("AWSGlue.{action}");
@@ -332,20 +342,20 @@ impl GlueClient {
         run().map_err(|e| self.fail(e, &relation))
     }
 
-    fn fail(&self, e: GlueError, relation: &str) -> KrishivError {
+    pub(super) fn fail(&self, e: GlueError, relation: &str) -> KrishivError {
         e.into_error(&self.name, relation, &self.config.limits)
     }
 }
 
 /// `now + timeout`, or a timeout when that cannot be represented.
-fn deadline_in(timeout: Duration) -> Result<Instant, GlueError> {
+pub(super) fn deadline_in(timeout: Duration) -> Result<Instant, GlueError> {
     Instant::now()
         .checked_add(timeout)
         .ok_or(GlueError::Timeout)
 }
 
 /// A call that finished after its deadline timed out, whatever it returned.
-fn within(deadline: Instant) -> Result<(), GlueError> {
+pub(super) fn within(deadline: Instant) -> Result<(), GlueError> {
     if Instant::now() > deadline {
         Err(GlueError::Timeout)
     } else {

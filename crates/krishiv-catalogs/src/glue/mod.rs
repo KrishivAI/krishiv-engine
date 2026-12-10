@@ -5,7 +5,7 @@
 //! into code Krishiv does not control; a non-default feature at most).
 //!
 //! [`config`] the declaration (region or endpoint, static keys, catalog id, limits), [`client`] the three read calls,
-//! [`error`] the failures and their Krishiv errors, [`catalog`] `GlueCatalog`, a read-only `Catalog` (no write half:
+//! [`error`] the failures and their Krishiv errors, [`write`] the calls of an Iceberg commit and its DDL (IF-2), [`catalog`] `GlueCatalog`, a read-only `Catalog` (no write half:
 //! writes and DDL are refused by the capability check with `UNSUPPORTED_FEATURE.CATALOG_OPERATION`). `sigv4` and
 //! `transport` are internal and share no code with the other clients, so each feature builds without the others.
 //! The Iceberg table of a Glue catalog is exposed by its metadata location; opening it is the Iceberg connector's job.
@@ -18,8 +18,10 @@ mod sigv4;
 #[cfg(test)]
 mod tests;
 mod transport;
+pub mod write;
 
 pub use catalog::{GlueCatalog, GlueFormat, GlueTable};
 pub use client::GlueClient;
 pub use config::{GlueConfig, GlueLimits};
 pub use error::{GlueError, GlueLimit};
+pub use write::{Created, Dropped, GlueTableValue};
