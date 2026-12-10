@@ -6,6 +6,7 @@
 
 use krishiv_io::key_bounds::key_bounds;
 use krishiv_io::{ColumnPath, ColumnStatistics, FileStatistics, Precision, ScalarValue};
+use krishiv_memory::Spillable;
 
 use super::*;
 use crate::operators::{BoundsRefusal, MemoryScan, SortedBounds};
@@ -258,6 +259,28 @@ async fn a_decrease_moves_pending_runs_to_hash() {
     assert_eq!(sink_metric(&agg, "sorted_fallback_morsels"), 1);
     // 11..=16 of the second morsel.
     assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 6);
+}
+
+#[tokio::test]
+async fn a_layout_decrease_that_moves_pending_runs_counts_towards_leaving() {
+    // One driver, the rows of `a_decrease_moves_pending_runs_to_hash`: the
+    // first morsel's decrease moves the pending runs of 2 and 3 and commits
+    // none. That is the layout, not chance (no weight, no spill), so the
+    // driver leaves after it and the second morsel commits no run.
+    let rows: Vec<_> = [1, 2, 2, 3, 2, 3, 5, 8, 10, 11, 12, 13, 14, 15, 16, 20]
+        .into_iter()
+        .zip(1..)
+        .map(|(k, v)| (Some(k), v))
+        .collect();
+    let ranges = [(1, 8), (10, 20)];
+    let (hash, _) = sorted_plan(&rows, None, None);
+    let want = run_sorted(hash, 1, 1 << 30).await.unwrap();
+    let (plan, agg) = sorted_plan(&rows, Some(cell(&ranges)), None);
+    let got = run_sorted(plan, 1, 1 << 30).await.unwrap();
+    assert_eq!(got, want);
+    assert_eq!(sink_metric(&agg, "sorted_fallback_morsels"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_drivers_left"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
 }
 
 #[tokio::test]
@@ -527,13 +550,213 @@ async fn a_drivers_run_table_is_offered_to_its_spill() {
     let (hash, _) = filtered(None, None);
     let want = run_cut(hash, 1, 1 << 30, 500, GROUP).await.unwrap();
     assert_eq!(want.len(), 240, "{want:?}");
-    for limit in [192 << 10, 256 << 10] {
+    // One and a half and two spill headrooms (192 KiB and 256 KiB when a
+    // headroom was 128 KiB).
+    for limit in [3 * HEADROOM_FOR_TESTS / 2, 2 * HEADROOM_FOR_TESTS] {
         let (_dir, scope) = spill_dir();
         let (plan, agg) = filtered(Some(cell(&ranges)), Some(scope));
         let got = run_cut(plan, 2, limit, 500, GROUP).await.unwrap();
         assert_eq!(got, want, "limit {limit}");
         assert!(sink_metric(&agg, "spill_runs") > 0, "limit {limit}");
     }
+}
+
+#[tokio::test]
+async fn a_driver_whose_morsels_fall_back_with_no_run_leaves_the_run_path() {
+    // Each row group's keys descend (a range layout not sorted inside):
+    // every morsel falls back. One driver leaves the run path after its
+    // first morsel, so its later ones never fall back (and may be
+    // coalesced); the answer is the hash path's.
+    let rows: Vec<_> = (0..6)
+        .flat_map(|g| (0..8).rev().map(move |i| (Some(8 * g + i), i)))
+        .collect();
+    let ranges: Vec<(i64, i64)> = (0..6).map(|g| (8 * g, 8 * g + 7)).collect();
+    let (hash, _) = sorted_plan(&rows, None, None);
+    let want = run_sorted(hash, 1, 1 << 30).await.unwrap();
+    let (plan, agg) = sorted_plan(&rows, Some(cell(&ranges)), None);
+    let got = run_sorted(plan, 1, 1 << 30).await.unwrap();
+    assert_eq!(got, want);
+    assert_eq!(sink_metric(&agg, "sorted_fallback_morsels"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_drivers_left"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
+    // Three drivers: each leaves after its first morsel, whatever morsels
+    // the scheduler gives it. So a driver falls back at most once (at most
+    // 3 fallbacks; a driver that never left would fall back on each of its
+    // morsels), a driver given a second morsel leaves (6 morsels over at
+    // most 3 drivers: at least one), and only a driver that fell back
+    // leaves.
+    let agg = same_as_hash(&rows, &ranges).await;
+    let left = sink_metric(&agg, "sorted_drivers_left");
+    let fallbacks = sink_metric(&agg, "sorted_fallback_morsels");
+    assert!(fallbacks <= 3, "{fallbacks} fallbacks");
+    assert!(
+        (1..=fallbacks).contains(&left),
+        "{left} left, {fallbacks} fallbacks"
+    );
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
+}
+
+/// Each driver's own transitions, with the morsels handed out by the test
+/// rather than a scheduler: every morsel falls back, so a driver falls back
+/// on its first morsel only, leaves at its second, and one given a single
+/// morsel never leaves. The totals of the scheduled test above cannot tell
+/// a driver that never left from one that had one morsel; this can.
+#[tokio::test]
+async fn each_driver_given_morsels_by_hand_leaves_at_its_second() {
+    let s = input_schema();
+    let ranges: Vec<(i64, i64)> = (0..6).map(|g| (8 * g, 8 * g + 7)).collect();
+    // Descending keys: no row group is sorted inside.
+    let batch = |g: i64| {
+        let k: Vec<_> = (8 * g..8 * g + 8).rev().map(Some).collect();
+        Batch::new(RecordBatch::try_new(Arc::clone(&s), vec![i64s(&k), i64s(&k)]).unwrap())
+    };
+    let assignments: [&[&[i64]]; 3] = [
+        &[&[0, 3, 4, 5], &[1, 2]],
+        &[&[0], &[1], &[2, 3, 4, 5]],
+        &[&[0, 1], &[2, 3], &[4, 5]],
+    ];
+    for drivers in assignments {
+        let root = byte_pool(1 << 30);
+        let q = QueryContext::new(
+            QueryId(14),
+            WorkloadClass::Batch,
+            ExecConfig::default(),
+            root.child("q", Some(1 << 30)),
+        );
+        let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+        let ctx = TaskContext::new(q, executor, SpillOwner::new(), OperatorId(0), "agg");
+        let agg = HashAggregate::with_sorted(
+            HashAggregate::new(sorted_spec(None)).unwrap(),
+            SortedRuns::new(cell(&ranges), 0),
+        );
+        let g = Sink::global_state(&*agg, &ctx).unwrap();
+        let mut locals: Vec<_> = drivers
+            .iter()
+            .map(|_| Sink::local_state(&*agg, &ctx, &g).unwrap())
+            .collect();
+        // Round robin over the drivers, each taking its next morsel.
+        let longest = drivers.iter().map(|d| d.len()).max().unwrap();
+        for turn in 0..longest {
+            for (morsels, l) in drivers.iter().zip(&mut locals) {
+                if let Some(&m) = morsels.get(turn) {
+                    Sink::position(&*agg, l, &g, u64::try_from(m).unwrap());
+                    agg.sink(batch(m), l, &g).unwrap();
+                }
+            }
+        }
+        for (morsels, l) in drivers.iter().zip(&locals) {
+            assert_eq!(
+                Sink::coalesce_input_now(&*agg, l),
+                morsels.len() >= 2,
+                "{drivers:?}: driver given {morsels:?}"
+            );
+        }
+        let leavers = drivers.iter().filter(|d| d.len() >= 2).count();
+        assert_eq!(
+            sink_metric(&agg, "sorted_drivers_left"),
+            u64::try_from(leavers).unwrap(),
+            "{drivers:?}"
+        );
+        for l in locals {
+            agg.combine(l, &g).unwrap();
+        }
+        agg.finalize(&g, &ctx).await.unwrap();
+        // One fallback per driver: its first morsel, whatever came after.
+        assert_eq!(
+            sink_metric(&agg, "sorted_fallback_morsels"),
+            u64::try_from(drivers.len()).unwrap(),
+            "{drivers:?}"
+        );
+        assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
+        drop(g);
+        assert_eq!(root.reserved(), 0, "{drivers:?}");
+    }
+}
+
+/// The two answers the driver reads to join a sink's input again
+/// (`Sink::may_coalesce_later`, `Sink::coalesce_input_now`): a driver on
+/// the run path refuses joined batches until the batch that leaves it, and
+/// a driver with no run table (a non-final aggregate over a proved scan)
+/// takes them from the start.
+#[tokio::test]
+async fn a_driver_asks_for_joined_batches_once_it_left_the_run_path() {
+    let s = input_schema();
+    let bounds = || cell(&[(0, 7), (8, 15), (16, 23)]);
+    let root = byte_pool(1 << 30);
+    let q = QueryContext::new(
+        QueryId(13),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("q", Some(1 << 30)),
+    );
+    let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+    let ctx = TaskContext::new(q, executor, SpillOwner::new(), OperatorId(0), "agg");
+    // Descending keys: no row group is sorted inside, every morsel falls back.
+    let batch = |keys: std::ops::Range<i64>| {
+        let k: Vec<_> = keys.rev().map(Some).collect();
+        Batch::new(RecordBatch::try_new(Arc::clone(&s), vec![i64s(&k), i64s(&k)]).unwrap())
+    };
+    let agg = HashAggregate::with_sorted(
+        HashAggregate::new(sorted_spec(None)).unwrap(),
+        SortedRuns::new(bounds(), 0),
+    );
+    let g = Sink::global_state(&*agg, &ctx).unwrap();
+    let mut l = Sink::local_state(&*agg, &ctx, &g).unwrap();
+    assert!(
+        !Sink::coalesce_input(&*agg),
+        "the run path needs morsel batches"
+    );
+    assert!(Sink::may_coalesce_later(&*agg));
+    assert!(!Sink::coalesce_input_now(&*agg, &l), "on the run path");
+    // A driver reports the first position before any batch.
+    Sink::position(&*agg, &mut l, &g, 0);
+    agg.sink(batch(0..8), &mut l, &g).unwrap();
+    assert!(!Sink::coalesce_input_now(&*agg, &l), "morsel 0 not ended");
+    // Morsel 1's first batch ends morsel 0 with no run: the driver leaves.
+    Sink::position(&*agg, &mut l, &g, 1);
+    agg.sink(batch(8..16), &mut l, &g).unwrap();
+    assert!(Sink::coalesce_input_now(&*agg, &l), "left the run path");
+    assert_eq!(sink_metric(&agg, "sorted_drivers_left"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 0);
+    agg.combine(l, &g).unwrap();
+    agg.finalize(&g, &ctx).await.unwrap();
+
+    // A non-final aggregate over the same proved scan keeps no run table.
+    let partial = HashAggregate::with_sorted(
+        HashAggregate::new(AggregateSpec {
+            output: AggregateOutput::Partial,
+            ..sorted_spec(None)
+        })
+        .unwrap(),
+        SortedRuns::new(bounds(), 0),
+    );
+    let g = Sink::global_state(&*partial, &ctx).unwrap();
+    let l = Sink::local_state(&*partial, &ctx, &g).unwrap();
+    assert!(Sink::may_coalesce_later(&*partial));
+    assert!(Sink::coalesce_input_now(&*partial, &l), "no run table");
+    partial.combine(l, &g).unwrap();
+    partial.finalize(&g, &ctx).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_driver_that_committed_a_run_keeps_the_run_path() {
+    // Three row groups are sorted (their interior keys commit), one
+    // descends last: the driver's first morsel commits, so it keeps the
+    // run path and the descending one falls back.
+    let rows: Vec<_> = (0..24)
+        .map(|i| (Some(i), i))
+        .chain((0..8).rev().map(|i| (Some(24 + i), i)))
+        .collect();
+    let ranges: Vec<(i64, i64)> = (0..4).map(|g| (8 * g, 8 * g + 7)).collect();
+    let (hash, _) = sorted_plan(&rows, None, None);
+    let want = run_sorted(hash, 1, 1 << 30).await.unwrap();
+    let (plan, agg) = sorted_plan(&rows, Some(cell(&ranges)), None);
+    let got = run_sorted(plan, 1, 1 << 30).await.unwrap();
+    assert_eq!(got, want);
+    // 1..=6, 9..=14, 17..=22.
+    assert_eq!(sink_metric(&agg, "sorted_runs_committed"), 18);
+    assert_eq!(sink_metric(&agg, "sorted_fallback_morsels"), 1);
+    assert_eq!(sink_metric(&agg, "sorted_drivers_left"), 0);
 }
 
 #[tokio::test]
@@ -733,4 +956,142 @@ async fn every_kind_survives_a_rebuild_and_a_move() {
     }
     // The order-sensitive results saw every row: 6 is [9, 7, 9, 1].
     assert!(want.iter().any(|r| r.starts_with("6|")), "{want:?}");
+}
+
+/// A spill between morsels, with every run committed and none pending,
+/// reports only the bytes the pool gets back: the run table's spare
+/// capacity it drops, not its whole reservation (which it once counted as
+/// freed with nothing moved).
+#[tokio::test]
+async fn a_spill_with_no_pending_run_reports_what_it_frees() {
+    const KEYS: i64 = 1_000;
+    let s = input_schema();
+    let (_m, scope) = spill_dir();
+    let agg = HashAggregate::with_sorted(
+        HashAggregate::new(AggregateSpec {
+            spill: Some(scope),
+            // Weighted rows: no `min` / `max`.
+            ..spec(
+                &s,
+                vec![0],
+                vec![agg(Sum, 1, &s), agg(Count, 1, &s), agg(Avg, 1, &s)],
+            )
+        })
+        .unwrap(),
+        SortedRuns::new(cell(&[(0, KEYS - 1), (KEYS, 2 * KEYS - 1)]), 0),
+    );
+    let root = byte_pool(1 << 30);
+    let q = QueryContext::new(
+        QueryId(11),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("q", Some(1 << 30)),
+    );
+    let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+    let ctx = TaskContext::new(q, executor, SpillOwner::new(), OperatorId(0), "agg");
+    let g = Sink::global_state(&*agg, &ctx).unwrap();
+    let mut l = Sink::local_state(&*agg, &ctx, &g).unwrap();
+    let keys: Vec<_> = (0..KEYS).map(Some).collect();
+    let first = RecordBatch::try_new(Arc::clone(&s), vec![i64s(&keys), i64s(&keys)]).unwrap();
+    agg.sink(Batch::new(first), &mut l, &g).unwrap();
+    // The morsel ends; the next batch commits its runs, and its weights
+    // send its one row to the hash table, so no run is pending.
+    Sink::position(&*agg, &mut l, &g, 1);
+    let one = i64s(&[Some(KEYS)]);
+    let second = RecordBatch::try_new(Arc::clone(&s), vec![Arc::clone(&one), one]).unwrap();
+    let weighted = Batch::with_weights(second, Weights::Column(Int64Array::from(vec![2]))).unwrap();
+    agg.sink(weighted, &mut l, &g).unwrap();
+    // Every key but the row group's two ends (on the hash path).
+    assert_eq!(
+        sink_metric(&agg, "sorted_runs_committed"),
+        u64::try_from(KEYS).unwrap() - 2
+    );
+    let before = root.reserved();
+    // A target past the held rows, so the spill goes on to the runs.
+    let freed = agg.spill(&mut l, 1 << 40, &ctx).await.unwrap();
+    assert!(freed > 0, "the run table's spare capacity is given back");
+    // A pool counting single bytes: exactly what it got back is reported
+    // (before, the run table's 15,968 reserved bytes were reported with
+    // none returned), and nothing stays reserved: the held rows and the
+    // table are on disk and `trim` gave back the run table's spare bytes.
+    let dropped = before - root.reserved();
+    assert_eq!(freed, dropped);
+    assert_eq!(root.reserved(), 0);
+    agg.combine(l, &g).unwrap();
+    agg.finalize(&g, &ctx).await.unwrap();
+}
+
+/// A spill that finds an empty table and nothing combined still clears
+/// the spillable bytes its run table published: once `trim` gave them back
+/// the signal no longer offers them to the next arbitration round.
+#[tokio::test]
+async fn a_spill_of_runs_alone_clears_its_signal() {
+    let s = input_schema();
+    let (_m, scope) = spill_dir();
+    let agg = HashAggregate::with_sorted(
+        HashAggregate::new(AggregateSpec {
+            spill: Some(scope),
+            ..spec(&s, vec![0], vec![agg(Sum, 1, &s), agg(Count, 1, &s)])
+        })
+        .unwrap(),
+        SortedRuns::new(cell(&[(0, 999), (1_000, 1_999), (2_000, 2_999)]), 0),
+    );
+    let root = byte_pool(1 << 30);
+    let q = QueryContext::new(
+        QueryId(12),
+        WorkloadClass::Batch,
+        ExecConfig::default(),
+        root.child("q", Some(1 << 30)),
+    );
+    let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+    let ctx = TaskContext::new(q, executor, SpillOwner::new(), OperatorId(0), "agg");
+    let g = Sink::global_state(&*agg, &ctx).unwrap();
+    let mut l = Sink::local_state(&*agg, &ctx, &g).unwrap();
+    let batch = |keys: std::ops::Range<i64>| {
+        let k: Vec<_> = keys.map(Some).collect();
+        Batch::new(RecordBatch::try_new(Arc::clone(&s), vec![i64s(&k), i64s(&k)]).unwrap())
+    };
+    let empty = || batch(0..0);
+    // Morsel 0, then an empty batch of morsel 1 commits its runs; its two
+    // ends are in the table, which the first spill writes.
+    agg.sink(batch(0..1_000), &mut l, &g).unwrap();
+    Sink::position(&*agg, &mut l, &g, 1);
+    agg.sink(empty(), &mut l, &g).unwrap();
+    agg.spill(&mut l, 1 << 40, &ctx).await.unwrap();
+    // Morsel 1's interior keys only (no end: nothing on the hash path),
+    // committed by morsel 2's empty batch: the table stays empty and the
+    // run table's spare capacity is offered.
+    agg.sink(batch(1_001..1_999), &mut l, &g).unwrap();
+    Sink::position(&*agg, &mut l, &g, 2);
+    agg.sink(empty(), &mut l, &g).unwrap();
+    let signal = ctx.consumer().signal();
+    assert!(
+        signal.spillable_bytes() > 0,
+        "the spare capacity is offered"
+    );
+    let freed = agg.spill(&mut l, 1 << 40, &ctx).await.unwrap();
+    assert!(freed > 0, "the spare capacity is given back");
+    assert_eq!(
+        signal.spillable_bytes(),
+        0,
+        "nothing left to free is still offered"
+    );
+    agg.combine(l, &g).unwrap();
+    agg.finalize(&g, &ctx).await.unwrap();
+}
+
+/// [`pool`] with a quantum of one byte, so a reservation's drop is seen
+/// exactly at the root.
+fn byte_pool(limit: usize) -> Arc<TreePool> {
+    TreePool::with_clock(
+        &MemoryConfig {
+            limit: Some(limit),
+            quantum: 1,
+            spill_wait_timeout: Duration::from_secs(5),
+            abort_release_timeout: Duration::from_secs(30),
+            spill_scratch_reserve: krishiv_memory::DEFAULT_SPILL_SCRATCH_RESERVE,
+            resident_guard: true,
+        },
+        Arc::new(TokioClock),
+    )
 }

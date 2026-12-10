@@ -401,6 +401,21 @@ pub trait Sink: Send + Sync {
     fn coalesce_input(&self) -> bool {
         false
     }
+    /// Whether a driver's state may come to allow joining its input
+    /// although [`coalesce_input`](Self::coalesce_input) says no (a
+    /// sorted-runs aggregate whose driver leaves the run path). Asked once
+    /// per driver; if so, the driver asks
+    /// [`coalesce_input_now`](Self::coalesce_input_now) after each batch the
+    /// sink took. Default `false`.
+    fn may_coalesce_later(&self) -> bool {
+        false
+    }
+    /// Whether this driver's state `l` now allows joining its input, on the
+    /// terms of [`coalesce_input`](Self::coalesce_input), for the rest of
+    /// the driver's input (once `true`, it stays so). Default `false`.
+    fn coalesce_input_now(&self, _l: &LocalState) -> bool {
+        false
+    }
     /// Whether this sink may be fed by several logical-partition drivers
     /// under `krishiv.deterministicOrder` (T094 G1): its `sink` touches only
     /// the driver's own local state (or the result sink's ordered slots), and

@@ -46,7 +46,7 @@ jobs:
           sh scripts/install.sh
           "$KRISHIV_INSTALL_DIR/krishiv" --version
 
-  # What a user runs: the install.sh uploaded to the release, piped to sh.
+  # What a user runs: the install.sh uploaded to the release (checked against the tag, then run).
   linux-uploaded-script:
     name: install (ubuntu-24.04, the uploaded install.sh)
     runs-on: ubuntu-24.04
@@ -56,7 +56,12 @@ jobs:
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
-      - name: Download the uploaded script and run it
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The uploaded script must be byte for byte scripts/install.sh at the release tag; the job then runs that
+      # copy from git, so nothing downloaded is executed (Scorecard Pinned-Dependencies, release retro RR-11).
+      - name: Download the uploaded script, check it against the tag and run it
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
@@ -64,12 +69,20 @@ jobs:
           set -eu
           if [ -n "$INPUT_VERSION" ]; then
             KRISHIV_VERSION="$INPUT_VERSION"; export KRISHIV_VERSION
-            url="https://github.com/$GITHUB_REPOSITORY/releases/download/v${INPUT_VERSION#v}/install.sh"
+            tag="v${INPUT_VERSION#v}"
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/install.sh"
           else
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
             url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/install.sh"
           fi
+          curl -fsSL "$url" -o "$RUNNER_TEMP/uploaded-install.sh"
+          git fetch -q --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
+          git show "$tag:scripts/install.sh" > "$RUNNER_TEMP/install.sh"
+          cmp "$RUNNER_TEMP/uploaded-install.sh" "$RUNNER_TEMP/install.sh" ||
+            { echo "::error::the install.sh uploaded to $tag differs from scripts/install.sh at $tag"; exit 1; }
           KRISHIV_INSTALL_DIR="$RUNNER_TEMP/bin"; export KRISHIV_INSTALL_DIR
-          curl -fsSL "$url" | sh
+          # On stdin, as `curl ... | sh` runs it: a script that reads stdin breaks the piped form.
+          sh < "$RUNNER_TEMP/install.sh"
           "$KRISHIV_INSTALL_DIR/krishiv" --version
 
   linux-compat:
