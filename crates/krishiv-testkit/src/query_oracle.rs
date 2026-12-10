@@ -169,6 +169,18 @@ impl SessionRunner {
         }
         Ok(Self { engine })
     }
+
+    /// A session with no views (the IVM oracle's batch side builds its inputs inline).
+    ///
+    /// # Errors
+    /// When the session cannot be created.
+    pub fn empty() -> Result<Self, String> {
+        let mut engine = SessionEngine::new().map_err(|e| e.message)?;
+        engine
+            .reset(&SessionSetup::plain(TestKind::Regular))
+            .map_err(|e| e.message)?;
+        Ok(Self { engine })
+    }
 }
 
 impl QueryRunner for SessionRunner {

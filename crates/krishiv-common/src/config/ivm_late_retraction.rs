@@ -18,7 +18,7 @@ pub static IVM_LATE_RETRACTION: ConfigEntry = ConfigEntry {
           `late_retraction_full_refresh` as the refresh reason, `warn_drop` drops the \
           retraction, logs a warning and counts it in the refresh metrics (the view may then \
           differ from its query until a full refresh). One default for every source: 0.4's \
-          sources are lake tables (ADR 0017 class (b), default `error`).",
+          sources are lake tables, for which the default is `error`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
