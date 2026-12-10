@@ -126,7 +126,7 @@ Session.def catalog_get_table(self, name: str) -> tuple[str, str | None, list[st
 Session.def catalog_list_catalogs(self) -> list[str]
 Session.def catalog_list_columns(self, name: str) -> list[tuple[str, str | None, str, bool, bool, bool, bool]]
 Session.def catalog_list_databases(self, pattern: str | None=...) -> list[tuple[str, str, str | None, str]]
-Session.def catalog_list_functions(self, pattern: str | None=...) -> list[tuple[str, str | None, list[str] | None, str | None, str, bool]]
+Session.def catalog_list_functions(self, pattern: str | None=..., database: str | None=...) -> list[tuple[str, str | None, list[str] | None, str | None, str, bool]]
 Session.def catalog_list_tables(self, database: str | None=..., pattern: str | None=...) -> list[tuple[str, str | None, list[str] | None, str | None, str, bool]]
 Session.def catalog_set_current_catalog(self, name: str) -> None
 Session.def catalog_set_current_database(self, name: str) -> None
@@ -161,7 +161,7 @@ WindowSpec.def partition_by(self, cols: list[Column]) -> WindowSpec
 WindowSpec.def range_between(self, start: int, end: int) -> WindowSpec
 WindowSpec.def rows_between(self, start: int, end: int) -> WindowSpec
 __all__
-__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__ui__', '__version__', '_pressure_epoch', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
+__all__ = ['AnonymousPythonUdf', 'ArrowStream', 'Column', 'Console', 'DataFrame', 'GroupedData', 'LocalConnectServer', 'Observation', 'Session', 'WindowSpec', '__allocator__', '__allocator_policy__', '__commit__', '__ui__', '__version__', '_pressure_epoch', '_spatial_crs', '_spatial_srid', '_udf_pool_shutdown', '_udf_runner_conf', 'call_function', 'col', 'count_distinct', 'count_star', 'expr', 'lambda_function', 'lit', 'map_literal', 'typed_literal']
 class AnonymousPythonUdf()
 class ArrowStream()
 class Column()
@@ -1863,6 +1863,12 @@ DecimalType.def __init__(self, precision: int=10, scale: int=0) -> None
 DecimalType.def __repr__(self) -> str
 DecimalType.def jsonValue(self) -> str
 DecimalType.def simpleString(self) -> str
+Geography.@classmethod def fromWKB(cls, wkb: bytes, srid: int) -> Geography
+GeographyType.DEFAULT_ALG
+GeographyType.def __init__(self, srid: int | str) -> None
+GeographyType.def jsonValue(self) -> str
+Geometry.@classmethod def fromWKB(cls, wkb: bytes, srid: int) -> Geometry
+GeometryType.def jsonValue(self) -> str
 IntegerType.@classmethod def typeName(cls) -> str
 IntegerType.def simpleString(self) -> str
 LongType.@classmethod def typeName(cls) -> str
@@ -1875,6 +1881,14 @@ MapType.def simpleString(self) -> str
 NullType.@classmethod def typeName(cls) -> str
 ShortType.@classmethod def typeName(cls) -> str
 ShortType.def simpleString(self) -> str
+SpatialType.DEFAULT_CRS
+SpatialType.DEFAULT_SRID
+SpatialType.MIXED_CRS
+SpatialType.MIXED_SRID
+SpatialType.def __init__(self, srid: int | str) -> None
+SpatialType.def __repr__(self) -> str
+SpatialType.def simpleString(self) -> str
+SpatialType.srid: int
 StringType.def __init__(self, collation: str='UTF8_BINARY') -> None
 StringType.def __repr__(self) -> str
 StringType.def jsonValue(self) -> str
@@ -1926,6 +1940,10 @@ class DecimalType(FractionalType)
 class DoubleType(FractionalType)
 class FloatType(FractionalType)
 class FractionalType(NumericType)
+class Geography(_Spatial)
+class GeographyType(SpatialType)
+class Geometry(_Spatial)
+class GeometryType(SpatialType)
 class IntegerType(IntegralType)
 class IntegralType(NumericType)
 class LongType(IntegralType)
@@ -1933,6 +1951,7 @@ class MapType(DataType)
 class NullType(DataType)
 class NumericType(AtomicType)
 class ShortType(IntegralType)
+class SpatialType(AtomicType)
 class StringType(AtomicType)
 class StructField(DataType)
 class StructType(DataType)
