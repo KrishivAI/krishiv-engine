@@ -1,0 +1,442 @@
+[
+  {
+    "name": "delete_update_merge_copy-on-write",
+    "statements": [
+      {
+        "ok": true,
+        "sql": "CREATE TABLE o.db.copy_on_write (id INT, p STRING, v STRING) USING iceberg PARTITIONED BY (p) TBLPROPERTIES ('write.delete.mode'='copy-on-write','write.update.mode'='copy-on-write','write.merge.mode'='copy-on-write','format-version'='2')"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO o.db.copy_on_write VALUES (1,'a','x'),(2,'a','y'),(3,'b','z'),(4,'b','w'),(5,'c','q')"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "deleted-data-files": "1",
+          "deleted-records": "1",
+          "operation": "delete",
+          "total-records": "4"
+        },
+        "sql": "DELETE FROM o.db.copy_on_write WHERE p = 'c'"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"b\", \"v\": \"w\"}"
+        ],
+        "sql": "SELECT * FROM o.db.copy_on_write"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-data-files": "1",
+          "added-records": "1",
+          "deleted-data-files": "1",
+          "deleted-records": "2",
+          "operation": "overwrite",
+          "total-records": "3"
+        },
+        "sql": "DELETE FROM o.db.copy_on_write WHERE id = 1"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "operation": "delete",
+          "total-records": "3"
+        },
+        "sql": "DELETE FROM o.db.copy_on_write WHERE id = 99"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"b\", \"v\": \"w\"}"
+        ],
+        "sql": "SELECT * FROM o.db.copy_on_write"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-data-files": "1",
+          "added-records": "1",
+          "deleted-data-files": "1",
+          "deleted-records": "1",
+          "operation": "overwrite",
+          "total-records": "3"
+        },
+        "sql": "UPDATE o.db.copy_on_write SET v = 'u' WHERE id = 2"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "operation": "overwrite",
+          "total-records": "3"
+        },
+        "sql": "UPDATE o.db.copy_on_write SET v = 'nope' WHERE id = 99"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "2",
+          "deleted-data-files": "1",
+          "deleted-records": "2",
+          "operation": "overwrite",
+          "total-records": "3"
+        },
+        "sql": "UPDATE o.db.copy_on_write SET p = 'z' WHERE id = 3"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"u\"}",
+          "{\"id\": 3, \"p\": \"z\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"b\", \"v\": \"w\"}"
+        ],
+        "sql": "SELECT * FROM o.db.copy_on_write"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "2",
+          "deleted-data-files": "1",
+          "deleted-records": "1",
+          "operation": "overwrite",
+          "total-records": "4"
+        },
+        "sql": "MERGE INTO o.db.copy_on_write t USING (SELECT 2 AS id, 'a' AS p, 'm' AS v UNION ALL SELECT 6, 'd', 'n') s ON t.id = s.id\n                        WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"m\"}",
+          "{\"id\": 3, \"p\": \"z\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"b\", \"v\": \"w\"}",
+          "{\"id\": 6, \"p\": \"d\", \"v\": \"n\"}"
+        ],
+        "sql": "SELECT * FROM o.db.copy_on_write"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "2",
+          "deleted-data-files": "4",
+          "deleted-records": "4",
+          "operation": "overwrite",
+          "total-records": "2"
+        },
+        "sql": "MERGE INTO o.db.copy_on_write t USING (SELECT 4 AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE\n                        WHEN NOT MATCHED BY SOURCE AND t.p = 'd' THEN DELETE"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"m\"}",
+          "{\"id\": 3, \"p\": \"z\", \"v\": \"z\"}"
+        ],
+        "sql": "SELECT * FROM o.db.copy_on_write"
+      },
+      {
+        "error": {
+          "class": "MERGE_CARDINALITY_VIOLATION",
+          "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
+          "sqlstate": "23K01"
+        },
+        "ok": false,
+        "sql": "MERGE INTO o.db.copy_on_write t USING (SELECT 2 AS id, 'q' AS v UNION ALL SELECT 2, 'r') s ON t.id = s.id\n                        WHEN MATCHED THEN UPDATE SET v = s.v"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "deleted-data-files": "1",
+          "deleted-records": "1",
+          "operation": "delete",
+          "total-records": "1"
+        },
+        "sql": "DELETE FROM o.db.copy_on_write WHERE id IN (SELECT id FROM o.db.copy_on_write WHERE v = 'm')"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 3, \"p\": \"z\", \"v\": \"z\"}"
+        ],
+        "sql": "SELECT * FROM o.db.copy_on_write"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "deleted-data-files": "1",
+          "deleted-records": "1",
+          "operation": "delete",
+          "total-records": "0"
+        },
+        "sql": "DELETE FROM o.db.copy_on_write"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"n\": 0}"
+        ],
+        "sql": "SELECT count(*) AS n FROM o.db.copy_on_write"
+      }
+    ]
+  },
+  {
+    "name": "delete_update_merge_merge-on-read",
+    "statements": [
+      {
+        "ok": true,
+        "sql": "CREATE TABLE o.db.merge_on_read (id INT, p STRING, v STRING) USING iceberg PARTITIONED BY (p) TBLPROPERTIES ('write.delete.mode'='merge-on-read','write.update.mode'='merge-on-read','write.merge.mode'='merge-on-read','format-version'='2')"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO o.db.merge_on_read VALUES (1,'a','x'),(2,'a','y'),(3,'b','z'),(4,'b','w'),(5,'c','q')"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "deleted-data-files": "1",
+          "deleted-records": "1",
+          "operation": "delete",
+          "total-records": "4"
+        },
+        "sql": "DELETE FROM o.db.merge_on_read WHERE p = 'c'"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"b\", \"v\": \"w\"}"
+        ],
+        "sql": "SELECT * FROM o.db.merge_on_read"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-delete-files": "1",
+          "operation": "delete",
+          "total-records": "4"
+        },
+        "sql": "DELETE FROM o.db.merge_on_read WHERE id = 1"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "operation": "delete",
+          "total-records": "4"
+        },
+        "sql": "DELETE FROM o.db.merge_on_read WHERE id = 99"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"b\", \"v\": \"w\"}"
+        ],
+        "sql": "SELECT * FROM o.db.merge_on_read"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-data-files": "1",
+          "added-delete-files": "1",
+          "added-records": "1",
+          "operation": "overwrite",
+          "total-records": "5"
+        },
+        "sql": "UPDATE o.db.merge_on_read SET v = 'u' WHERE id = 2"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "operation": "overwrite",
+          "total-records": "5"
+        },
+        "sql": "UPDATE o.db.merge_on_read SET v = 'nope' WHERE id = 99"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-data-files": "1",
+          "added-delete-files": "1",
+          "added-records": "1",
+          "operation": "overwrite",
+          "total-records": "6"
+        },
+        "sql": "UPDATE o.db.merge_on_read SET p = 'z' WHERE id = 3"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"u\"}",
+          "{\"id\": 3, \"p\": \"z\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"b\", \"v\": \"w\"}"
+        ],
+        "sql": "SELECT * FROM o.db.merge_on_read"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-data-files": "2",
+          "added-delete-files": "1",
+          "added-records": "2",
+          "operation": "overwrite",
+          "total-records": "8"
+        },
+        "sql": "MERGE INTO o.db.merge_on_read t USING (SELECT 2 AS id, 'a' AS p, 'm' AS v UNION ALL SELECT 6, 'd', 'n') s ON t.id = s.id\n                        WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"m\"}",
+          "{\"id\": 3, \"p\": \"z\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"b\", \"v\": \"w\"}",
+          "{\"id\": 6, \"p\": \"d\", \"v\": \"n\"}"
+        ],
+        "sql": "SELECT * FROM o.db.merge_on_read"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-delete-files": "2",
+          "operation": "delete",
+          "total-records": "8"
+        },
+        "sql": "MERGE INTO o.db.merge_on_read t USING (SELECT 4 AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE\n                        WHEN NOT MATCHED BY SOURCE AND t.p = 'd' THEN DELETE"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"m\"}",
+          "{\"id\": 3, \"p\": \"z\", \"v\": \"z\"}"
+        ],
+        "sql": "SELECT * FROM o.db.merge_on_read"
+      },
+      {
+        "error": {
+          "class": "MERGE_CARDINALITY_VIOLATION",
+          "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
+          "sqlstate": "23K01"
+        },
+        "ok": false,
+        "sql": "MERGE INTO o.db.merge_on_read t USING (SELECT 2 AS id, 'q' AS v UNION ALL SELECT 2, 'r') s ON t.id = s.id\n                        WHEN MATCHED THEN UPDATE SET v = s.v"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "added-delete-files": "1",
+          "operation": "delete",
+          "total-records": "8"
+        },
+        "sql": "DELETE FROM o.db.merge_on_read WHERE id IN (SELECT id FROM o.db.merge_on_read WHERE v = 'm')"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 3, \"p\": \"z\", \"v\": \"z\"}"
+        ],
+        "sql": "SELECT * FROM o.db.merge_on_read"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshot": {
+          "deleted-data-files": "6",
+          "deleted-records": "8",
+          "operation": "delete",
+          "total-records": "0"
+        },
+        "sql": "DELETE FROM o.db.merge_on_read"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"n\": 0}"
+        ],
+        "sql": "SELECT count(*) AS n FROM o.db.merge_on_read"
+      }
+    ]
+  },
+  {
+    "append": {
+      "ok": true,
+      "sql": "INSERT INTO o.db.race_serializable VALUES (4,'c')"
+    },
+    "delete": {
+      "ok": true,
+      "sql": "DELETE FROM o.db.race_serializable WHERE p = 'a' AND slow(id)"
+    },
+    "isolation": "serializable",
+    "name": "race_serializable_delete_vs_disjoint_append",
+    "rows": [
+      "{\"id\": 3, \"p\": \"b\"}",
+      "{\"id\": 4, \"p\": \"c\"}"
+    ],
+    "snapshots": [
+      {
+        "operation": "append"
+      },
+      {
+        "operation": "append"
+      },
+      {
+        "operation": "delete"
+      }
+    ]
+  },
+  {
+    "append": {
+      "ok": true,
+      "sql": "INSERT INTO o.db.race_snapshot VALUES (4,'c')"
+    },
+    "delete": {
+      "ok": true,
+      "sql": "DELETE FROM o.db.race_snapshot WHERE p = 'a' AND slow(id)"
+    },
+    "isolation": "snapshot",
+    "name": "race_snapshot_delete_vs_disjoint_append",
+    "rows": [
+      "{\"id\": 3, \"p\": \"b\"}",
+      "{\"id\": 4, \"p\": \"c\"}"
+    ],
+    "snapshots": [
+      {
+        "operation": "append"
+      },
+      {
+        "operation": "append"
+      },
+      {
+        "operation": "delete"
+      }
+    ]
+  }
+]
