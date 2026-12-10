@@ -1,0 +1,10 @@
+{
+  "cases": {
+    "dfs-unhex-empty": [
+      4,
+      8
+    ]
+  },
+  "file": "nonansi/math/unhex",
+  "format_version": 1
+}

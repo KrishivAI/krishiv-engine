@@ -134,6 +134,98 @@ fn plans() -> Vec<(LogicalPlan, usize, usize)> {
             3,
             0,
         ),
+        (
+            node(PlanNode::UnionLoop {
+                id: 1,
+                anchor: t("seed"),
+                recursive: t("step"),
+                max_level: Some(10),
+                limit: None,
+                output: vec![bound("n")],
+            }),
+            2,
+            0,
+        ),
+        (
+            LogicalPlan::table(["l"]).as_of_join(
+                LogicalPlan::table(["r"]),
+                JoinKind::LeftOuter,
+                JoinCondition::On(col("k")),
+                crate::AsOfMatch {
+                    left: col("lt"),
+                    right: col("rt"),
+                    direction: crate::AsOfDirection::Backward,
+                    allow_exact: true,
+                    tolerance: Some(int(5)),
+                    distance: None,
+                    distance_on_every_pair: false,
+                    as_written: true,
+                    sort: None,
+                },
+            ),
+            2,
+            4,
+        ),
+        (
+            node(PlanNode::Zip {
+                left: t("l"),
+                right: t("r"),
+            }),
+            2,
+            0,
+        ),
+        (
+            node(PlanNode::Union {
+                inputs: vec![t("a"), t("b"), t("c")],
+                by_name: true,
+                allow_missing_columns: false,
+            }),
+            3,
+            0,
+        ),
+        (
+            node(PlanNode::Offset {
+                input: t("t"),
+                offset: int(2),
+            }),
+            1,
+            1,
+        ),
+        (
+            node(PlanNode::Tail {
+                input: t("t"),
+                limit: int(3),
+            }),
+            1,
+            1,
+        ),
+        (
+            node(PlanNode::ReplicateRows {
+                input: t("t"),
+                count: col("n"),
+            }),
+            1,
+            1,
+        ),
+        (
+            node(PlanNode::PartialAggregate {
+                input: t("t"),
+                keys: vec![col("k")],
+                aggregates: vec![col("a"), col("b")],
+                states: vec![bound("s")],
+                merged: false,
+            }),
+            1,
+            3,
+        ),
+        (
+            node(PlanNode::InlineTable {
+                rows: vec![vec![col("w"), col("x")], vec![col("y"), col("z")]],
+                columns: vec!["a".to_owned(), "b".to_owned()],
+            }),
+            0,
+            4,
+        ),
     ]
 }
 

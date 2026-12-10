@@ -102,6 +102,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Python UDF workers per session (server mode)](../concepts/known-differences.md#python-udf-workers-per-session-server-mode) |
 | [Python artifacts in server mode](../concepts/known-differences.md#python-artifacts-in-server-mode) |
 | [Python table functions (UDTFs)](../concepts/known-differences.md#python-table-functions-udtfs) |
+| [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
 | [`PIVOT` cases Spark answers from undefined state are refused](../concepts/known-differences.md#pivot-cases-spark-answers-from-undefined-state-are-refused) |
 | [`spark.sql` with arguments or DataFrames over Spark Connect](../concepts/known-differences.md#sparksql-with-arguments-or-dataframes-over-spark-connect) |
@@ -113,6 +114,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Correlated subqueries with `spark.sql.optimizer.decorrelateInnerQuery.enabled` off](../concepts/known-differences.md#correlated-subqueries-with-sparksqloptimizerdecorrelateinnerqueryenabled-off) |
 | [SQL scripting](../concepts/known-differences.md#sql-scripting) |
 | [SQL function bodies and the ANSI mode they were created under](../concepts/known-differences.md#sql-function-bodies-and-the-ansi-mode-they-were-created-under) |
+| [`EXPLAIN` of a cached relation](../concepts/known-differences.md#explain-of-a-cached-relation) |
 | [The relation cache is per session](../concepts/known-differences.md#the-relation-cache-is-per-session) |
 | [Checkpoint files and where a checkpoint lives](../concepts/known-differences.md#checkpoint-files-and-where-a-checkpoint-lives) |
 | [`${env:NAME}` and `${system:NAME}` in a server's SQL stay as written](../concepts/known-differences.md#envname-and-systemname-in-a-servers-sql-stay-as-written) |

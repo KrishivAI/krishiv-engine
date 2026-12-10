@@ -1,0 +1,219 @@
+--SET spark.sql.mapKeyDedupPolicy=EXCEPTION,spark.sql.timeType.enabled=true,spark.sql.session.timeZone=UTC
+
+SELECT hash(CAST(1 AS INT));
+
+SELECT hash(CAST(0 AS INT));
+
+SELECT hash(CAST(-1 AS INT));
+
+SELECT hash(CAST(2147483647 AS INT));
+
+SELECT hash(CAST(-2147483648 AS INT));
+
+SELECT hash(CAST(1 AS BIGINT));
+
+SELECT hash(CAST(0 AS BIGINT));
+
+SELECT hash(CAST(-1 AS BIGINT));
+
+SELECT hash(CAST(9223372036854775807 AS BIGINT));
+
+SELECT hash(CAST(-9223372036854775808 AS BIGINT));
+
+SELECT hash(CAST(1.0 AS DOUBLE));
+
+SELECT hash(CAST(0.0 AS DOUBLE));
+
+SELECT hash(CAST(-0.0 AS DOUBLE));
+
+SELECT hash(CAST(-1.0 AS DOUBLE));
+
+SELECT hash(CAST(1.0 AS FLOAT));
+
+SELECT hash(CAST(0.0 AS FLOAT));
+
+SELECT hash(CAST(-0.0 AS FLOAT));
+
+SELECT hash(CAST(-1.0 AS FLOAT));
+
+SELECT hash('hello');
+
+SELECT hash('bar');
+
+SELECT hash('');
+
+SELECT hash('a');
+
+SELECT hash('ab');
+
+SELECT hash('abc');
+
+SELECT hash('abcd');
+
+SELECT hash('abcde');
+
+SELECT hash('😁');
+
+SELECT hash('天地');
+
+SELECT hash(NULL);
+
+SELECT hash(CAST(NULL AS INT));
+
+SELECT hash(1, NULL) = hash(1);
+
+SELECT hash(NULL, 1) = hash(1);
+
+SELECT hash(1, 2) = hash(2, 1);
+
+SELECT hash('Spark', [CAST(123 AS INT)], CAST(2 AS INT));
+
+SELECT hash('Spark', [CAST(123 AS INT)]);
+
+SELECT hash(CAST(1 AS INT), 'x');
+
+SELECT hash(CAST(123.45 AS DECIMAL(10, 2)));
+
+SELECT hash(CAST(-123.45 AS DECIMAL(10, 2)));
+
+SELECT hash(CAST(1 AS DECIMAL(20, 0)));
+
+SELECT hash(CAST(0 AS DECIMAL(20, 0)));
+
+SELECT hash(CAST(-1 AS DECIMAL(20, 0)));
+
+SELECT hash(CAST(127 AS DECIMAL(20, 0)));
+
+SELECT hash(CAST(128 AS DECIMAL(20, 0)));
+
+SELECT hash(CAST(-128 AS DECIMAL(20, 0)));
+
+SELECT hash(CAST(-129 AS DECIMAL(20, 0)));
+
+SELECT hash(CAST(1.5 AS DECIMAL(20, 1)));
+
+SELECT hash(CAST('12345678901234567890.1234567890' AS DECIMAL(38, 10)));
+
+SELECT hash(CAST('-12345678901234567890.1234567890' AS DECIMAL(38, 10)));
+
+SELECT hash(CAST('99999999999999999999999999999999999999' AS DECIMAL(38, 0)));
+
+SELECT hash(CAST('-99999999999999999999999999999999999999' AS DECIMAL(38, 0)));
+
+SELECT hash(CAST(NULL AS DECIMAL(20, 0)));
+
+SELECT hash([CAST(1 AS INT), CAST(2 AS INT), CAST(3 AS INT)]);
+
+SELECT hash([1, 2, 3]);
+
+SELECT hash(['a', 'b']);
+
+SELECT hash([CAST(1 AS INT), NULL, CAST(3 AS INT)]);
+
+SELECT hash(CAST([] AS ARRAY<INT>));
+
+SELECT hash(CAST(NULL AS ARRAY<INT>));
+
+SELECT hash([CAST(1 AS DECIMAL(20, 0)), CAST(-129 AS DECIMAL(20, 0))]);
+
+SELECT hash([CAST(123.45 AS DECIMAL(10, 2))]);
+
+SELECT hash([[CAST(1 AS INT)], [CAST(2 AS INT), CAST(3 AS INT)]]);
+
+SELECT hash(named_struct('a', CAST(1 AS INT), 'b', 'x'));
+
+SELECT hash(named_struct('a', CAST(1 AS INT), 'b', CAST(NULL AS STRING)));
+
+SELECT hash(named_struct('a', CAST(1 AS DECIMAL(20, 0))));
+
+SELECT hash(map([CAST(1 AS INT), CAST(2 AS INT)], ['a', 'b']));
+
+SELECT hash(map(['a'], [CAST(1 AS INT)]));
+
+SELECT hash(CAST('hello' AS STRING));
+
+SELECT hash(CAST(CAST(1 AS INT) AS INT));
+
+SELECT hash(CAST(col1 AS STRING))
+FROM VALUES ('hello'), ('bar'), (NULL), ('hello');
+
+SELECT hash(CAST(1 AS INT), CAST(col1 AS STRING))
+FROM VALUES ('x'), ('x');
+
+SELECT hash(true);
+
+SELECT hash(false);
+
+SELECT hash(CAST(1 AS TINYINT));
+
+SELECT hash(CAST(0 AS TINYINT));
+
+SELECT hash(CAST(-1 AS TINYINT));
+
+SELECT hash(CAST(127 AS TINYINT));
+
+SELECT hash(CAST(-128 AS TINYINT));
+
+SELECT hash(CAST(1 AS SMALLINT));
+
+SELECT hash(CAST(-1 AS SMALLINT));
+
+SELECT hash(CAST(32767 AS SMALLINT));
+
+SELECT hash(CAST(-32768 AS SMALLINT));
+
+SELECT hash(CAST('hello' AS STRING));
+
+SELECT hash(CAST('hello' AS STRING));
+
+SELECT hash(X'0102');
+
+SELECT hash(DATE '2020-01-01');
+
+SELECT hash(CAST('2020-01-01' AS DATE));
+
+SELECT hash(TIMESTAMP '2020-01-01 00:00:00');
+
+SELECT hash(CAST('2020-01-01 00:00:00' AS TIMESTAMP));
+
+SELECT hash(CAST('2020-01-01 00:00:00' AS TIMESTAMP));
+
+SELECT hash(CAST('2020-01-01 00:00:00' AS TIMESTAMP));
+
+SELECT hash(CAST('2020-01-01 00:00:00' AS TIMESTAMP));
+
+SELECT hash([TIMESTAMP '2020-01-01 00:00:00']);
+
+SELECT hash(timestamp_seconds(-1));
+
+SELECT hash(CAST('NaN' AS DOUBLE));
+
+SELECT hash(-CAST('NaN' AS DOUBLE));
+
+SELECT hash(CAST('NaN' AS FLOAT));
+
+SELECT hash(-CAST('NaN' AS FLOAT));
+
+SELECT hash([CAST('NaN' AS DOUBLE), -CAST('NaN' AS DOUBLE)]);
+
+SELECT hash([-CAST('NaN' AS FLOAT)]);
+
+CREATE TEMPORARY VIEW hash_t AS VALUES (1, 'hello'), (NULL, 'bar'), (0, NULL);
+
+SELECT hash(col1) FROM hash_t;
+
+SELECT hash(col2) FROM hash_t;
+
+SELECT hash(col1) FROM (VALUES ([CAST(1 AS INT), CAST(2 AS INT)]), (NULL), ([NULL, CAST(3 AS INT)]), (CAST([] AS ARRAY<INT>)));
+
+SELECT hash(col1) FROM (VALUES ([[CAST(1 AS INT), CAST(2 AS INT)], [CAST(3 AS INT)]]), ([CAST(NULL AS ARRAY<INT>)]), (NULL));
+
+SELECT hash(CASE WHEN i = 2 THEN NULL ELSE named_struct('a', i, 'b', CAST(i AS STRING)) END)
+FROM (SELECT CAST(col1 AS INT) AS i FROM (VALUES (1), (2), (3)));
+
+SELECT hash(CASE WHEN i = 2 THEN NULL ELSE map([i], [CAST(i AS STRING)]) END)
+FROM (SELECT CAST(col1 AS INT) AS i FROM (VALUES (1), (2), (3)));
+
+SELECT hash(TIME '12:00:00');
+
+SELECT hash();

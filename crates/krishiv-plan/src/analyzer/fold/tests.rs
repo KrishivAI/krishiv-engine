@@ -1075,3 +1075,170 @@ fn a_cast_to_a_narrow_time_folds_to_the_cut_value() {
     assert_eq!(via_nanos("12:00:00.123456789", 3), noon + 123_000_000);
     assert_eq!(via_nanos("12:00:00.123456789", 7), noon + 123_456_700);
 }
+
+#[test]
+fn a_large_string_map_folds_and_a_non_string_map_does_not() {
+    use arrow_array::builder::{Int32Builder, LargeStringBuilder, MapBuilder};
+    let mut b = MapBuilder::new(None, LargeStringBuilder::new(), LargeStringBuilder::new());
+    b.keys().append_value("sep");
+    b.values().append_value(";");
+    b.keys().append_value("k");
+    b.values().append_null();
+    b.append(true).unwrap();
+    let m: ArrayRef = Arc::new(b.finish());
+    assert_eq!(
+        string_map(&m),
+        Some(vec![
+            ("sep".to_owned(), Some(";".to_owned())),
+            ("k".to_owned(), None)
+        ])
+    );
+    let mut b = MapBuilder::new(None, Int32Builder::new(), Int32Builder::new());
+    b.keys().append_value(1);
+    b.values().append_value(2);
+    b.append(true).unwrap();
+    let m: ArrayRef = Arc::new(b.finish());
+    assert_eq!(string_map(&m), None);
+    let not_a_map: ArrayRef = Arc::new(Int32Array::from(vec![1]));
+    assert_eq!(string_map(&not_a_map), None);
+}
+
+#[test]
+fn folded_arrays_of_every_constant_type_become_constants() {
+    use arrow_array::{
+        BinaryViewArray, DurationMicrosecondArray, IntervalYearMonthArray, LargeBinaryArray,
+        NullArray, TimestampMicrosecondArray,
+    };
+    let of = |a: ArrayRef| value(&a, false).unwrap();
+    assert_eq!(of(Arc::new(NullArray::new(1))), Constant::Null);
+    assert_eq!(of(Arc::new(Int32Array::from(vec![None]))), Constant::Null);
+    assert_eq!(
+        of(Arc::new(BooleanArray::from(vec![true]))),
+        Constant::Boolean(true)
+    );
+    assert_eq!(
+        of(Arc::new(Int8Array::from(vec![-8i8]))),
+        Constant::Integral(-8)
+    );
+    assert_eq!(
+        of(Arc::new(Int16Array::from(vec![300i16]))),
+        Constant::Integral(300)
+    );
+    assert_eq!(
+        of(Arc::new(Int64Array::from(vec![1i64 << 40]))),
+        Constant::Integral(1 << 40)
+    );
+    assert_eq!(
+        of(Arc::new(StringArray::from(vec!["x"]))),
+        Constant::String("x".to_owned())
+    );
+    assert_eq!(
+        of(Arc::new(LargeBinaryArray::from(vec![&[7u8][..]]))),
+        Constant::Binary(vec![7])
+    );
+    assert_eq!(
+        of(Arc::new(BinaryViewArray::from(vec![&[8u8, 9][..]]))),
+        Constant::Binary(vec![8, 9])
+    );
+    assert_eq!(
+        of(Arc::new(DurationMicrosecondArray::from(vec![5_000_000i64]))),
+        Constant::Interval(5_000_000)
+    );
+    assert_eq!(
+        of(Arc::new(IntervalYearMonthArray::from(vec![14]))),
+        Constant::Interval(14)
+    );
+    assert_eq!(
+        of(Arc::new(
+            TimestampMicrosecondArray::from(vec![86_400_000_000i64]).with_timezone("UTC")
+        )),
+        Constant::Timestamp(86_400_000_000)
+    );
+    assert_eq!(
+        of(Arc::new(Float64Array::from(vec![2.75f64]))),
+        Constant::Fractional(2)
+    );
+    assert_eq!(
+        of(Arc::new(Float32Array::from(vec![-1.5f32]))),
+        Constant::Fractional(-1)
+    );
+    let d: ArrayRef = Arc::new(
+        Decimal128Array::from(vec![12_345i128])
+            .with_precision_and_scale(10, 2)
+            .unwrap(),
+    );
+    assert_eq!(of(d), Constant::Fractional(123));
+    // Out of INT range: saturated without ANSI (Java's `(int)`), the
+    // cast's overflow error with it.
+    let big: ArrayRef = Arc::new(Float64Array::from(vec![1e12f64]));
+    assert_eq!(
+        value(&big, false).unwrap(),
+        Constant::Fractional(i64::from(i32::MAX))
+    );
+    assert!(value(&big, true).is_err());
+    let date: ArrayRef = Arc::new(Date32Array::from(vec![1]));
+    assert!(value(&date, false).is_err());
+}
+
+#[test]
+fn quantile_percentages_read_as_doubles() {
+    use arrow_array::builder::{Float64Builder, ListBuilder};
+    let one = |a: ArrayRef| doubles_of(&a).unwrap();
+    assert_eq!(one(Arc::new(Int8Array::from(vec![1i8]))), vec![Some(1.0)]);
+    assert_eq!(one(Arc::new(Int16Array::from(vec![2i16]))), vec![Some(2.0)]);
+    assert_eq!(one(Arc::new(Int32Array::from(vec![3]))), vec![Some(3.0)]);
+    assert_eq!(one(Arc::new(Int64Array::from(vec![4i64]))), vec![Some(4.0)]);
+    assert_eq!(
+        one(Arc::new(Float32Array::from(vec![0.5f32]))),
+        vec![Some(0.5)]
+    );
+    assert_eq!(
+        one(Arc::new(Float64Array::from(vec![0.25f64]))),
+        vec![Some(0.25)]
+    );
+    assert_eq!(one(Arc::new(Float64Array::from(vec![None]))), vec![None]);
+    assert_eq!(
+        one(Arc::new(Float64Array::from(Vec::<f64>::new()))),
+        vec![None]
+    );
+    let d128: ArrayRef = Arc::new(
+        Decimal128Array::from(vec![-5i128])
+            .with_precision_and_scale(3, 2)
+            .unwrap(),
+    );
+    assert_eq!(one(d128), vec![Some(-0.05)]);
+    let d64: ArrayRef = Arc::new(
+        arrow_array::Decimal64Array::from(vec![75i64])
+            .with_precision_and_scale(4, 1)
+            .unwrap(),
+    );
+    assert_eq!(one(d64), vec![Some(7.5)]);
+    // An array of percentages, one NULL among them.
+    let mut b = ListBuilder::new(Float64Builder::new());
+    b.values().append_value(0.1);
+    b.values().append_null();
+    b.values().append_value(0.9);
+    b.append(true);
+    let list: ArrayRef = Arc::new(b.finish());
+    assert_eq!(one(list), vec![Some(0.1), None, Some(0.9)]);
+    // A NULL array is one NULL percentage, not an empty list.
+    let mut b = ListBuilder::new(Float64Builder::new());
+    b.append(false);
+    let null_list: ArrayRef = Arc::new(b.finish());
+    assert_eq!(one(null_list), vec![None]);
+    let s: ArrayRef = Arc::new(StringArray::from(vec!["0.5"]));
+    // The caller type-checks first: a string here is an internal error.
+    let err = doubles_of(&s).unwrap_err();
+    assert!(err.to_string().contains("quantile percentage"), "{err}");
+}
+
+#[test]
+fn decimals_become_the_nearest_double() {
+    assert_eq!(decimal_to_double(0, 0).unwrap(), 0.0);
+    assert_eq!(decimal_to_double(5, 3).unwrap(), 0.005);
+    assert_eq!(decimal_to_double(-123_456, 2).unwrap(), -1234.56);
+    assert_eq!(decimal_to_double(42, 0).unwrap(), 42.0);
+    assert_eq!(decimal_to_double(1, 38).unwrap(), 1e-38);
+    // A negative scale is read as scale 0 (no Spark decimal has one).
+    assert_eq!(decimal_to_double(7, -2).unwrap(), 7.0);
+}

@@ -286,8 +286,13 @@ impl Session {
     ///
     /// # Errors
     /// `KRISHIV_INSUFFICIENT_PERMISSIONS` (42501) when the principal lacks `Manage`; the
-    /// denial is audited and counted like every other.
+    /// denial is audited and counted like every other. `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for
+    /// any key in a read-only session ([`Self::is_read_only`]).
     pub async fn authorize_set_key(&self, key: &str) -> Result<(), KrishivError> {
+        // ON-E1: a read-only session changes no setting, whatever the key.
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         if krishiv_common::config::lookup(key)
             .or_else(|| {
                 krishiv_common::config::lookup(krishiv_common::config::resolve_alternative(key))
@@ -793,13 +798,17 @@ impl Session {
     /// refuses); `KRISHIV_RESERVED_TEMP_VIEW_NAME` when `name` starts with
     /// the reserved snapshot prefix `` `__krishiv_snapshot_` `` or the cache
     /// prefix `` `__krishiv_cache_` `` (in any letter case), which queries
-    /// cannot spell either.
+    /// cannot spell either. `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session (ON-E1),
+    /// as a temporary view is refused there.
     pub fn register_batches(
         &self,
         name: &str,
         schema: SchemaRef,
         batches: Vec<RecordBatch>,
     ) -> Result<(), KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         if is_reserved_view_name(name) {
             return Err(reserved_temp_view_name(name));
         }

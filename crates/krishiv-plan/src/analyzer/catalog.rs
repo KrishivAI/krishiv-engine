@@ -455,6 +455,7 @@ impl fmt::Display for Securable {
             Self::Table(t) => write!(f, "table {t}"),
             Self::View(t) => write!(f, "view {t}"),
             Self::Function(n) => write!(f, "function {}", quoted(n)),
+            // krishiv-session's `read_only_refusal` matches the `path '` prefix: keep the two in step.
             Self::Path(p) => write!(f, "path '{p}'"),
             Self::Namespace(n) => write!(f, "namespace {}", quoted(n)),
             Self::System(n) => write!(f, "system {}", quoted(std::slice::from_ref(n))),

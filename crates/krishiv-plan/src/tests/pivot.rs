@@ -1135,3 +1135,54 @@ fn unresolved_pivot_nodes_rewrite_children_expressions_and_have_no_output() {
         .unwrap();
     assert!(!Arc::ptr_eq(&touched, &unpivot));
 }
+
+/// A value whose parts do not match the pivot columns is shown as Spark's
+/// `named_struct(col1, ..)` of its parts, with their struct type (Spark 4.2.0 runs).
+#[test]
+fn a_value_of_the_wrong_width_names_its_parts() {
+    let null = || Expr::from(Literal::Null(None));
+    for (cols, parts, pivot_type, value, value_type) in [
+        (
+            &["course", "year"][..],
+            vec![s("x"), int(2012), int(1)],
+            "struct<course:string,year:int>",
+            "named_struct(col1, x, col2, 2012, col3, 1)",
+            "struct<col1:string,col2:int,col3:int>",
+        ),
+        (
+            &["course", "year"][..],
+            vec![s("x"), s("y"), int(3)],
+            "struct<course:string,year:int>",
+            "named_struct(col1, x, col2, y, col3, 3)",
+            "struct<col1:string,col2:string,col3:int>",
+        ),
+        (
+            &["year"][..],
+            vec![int(2012), s("y"), null()],
+            "int",
+            "named_struct(col1, 2012, col2, y, col3, null)",
+            "struct<col1:int,col2:string,col3:void>",
+        ),
+    ] {
+        let r = run(pivot(cols, vec![(parts, None)], vec![sum_earnings()]));
+        assert_eq!(
+            summary(&r),
+            serde_json::json!([
+                "PIVOT_VALUE_DATA_TYPE_MISMATCH",
+                {
+                    "pivotType": pivot_type,
+                    "value": value,
+                    "valueType": value_type,
+                },
+            ]),
+            "{cols:?}"
+        );
+    }
+    // A struct value casts to a string pivot column and names its column `{x, 2012}`.
+    let r = run(pivot(
+        &["course"],
+        vec![(vec![s("x"), int(2012)], None)],
+        vec![sum_earnings()],
+    ));
+    assert_eq!(summary(&r), serde_json::json!(["year", "{x, 2012}"]));
+}
