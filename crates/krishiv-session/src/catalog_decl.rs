@@ -22,7 +22,8 @@
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
 //! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
-//! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false)
+//! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
+//!                                                                                  principal's name only: for a catalog that binds each session's user itself)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!

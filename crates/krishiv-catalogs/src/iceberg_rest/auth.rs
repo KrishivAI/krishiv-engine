@@ -149,7 +149,15 @@ impl Tokens {
             Self::None => Ok(None),
             Self::Delegated(d) => d.token(caller, http, deadline).map(Some),
             Self::Static(t) => Ok(Some(t.clone())),
-            Self::Reread(source) => source.read().map(Some).map_err(RestError::TokenFile),
+            // An empty file (a rotation that truncates before it writes) is refused unsent, never sent as an
+            // empty bearer.
+            Self::Reread(source) => match source.read() {
+                Ok(token) if token.expose_secret().trim().is_empty() => {
+                    Err(RestError::TokenFile("the token file is empty".to_owned()))
+                }
+                Ok(token) => Ok(Some(token)),
+                Err(e) => Err(RestError::TokenFile(e)),
+            },
             Self::ClientCredentials {
                 client_id,
                 client_secret,
@@ -227,6 +235,19 @@ impl Tokens {
             Self::ClientCredentials { .. } | Self::Reread(_) => true,
             Self::Delegated(d) => d.refreshable(),
             Self::None | Self::Static(_) => false,
+        }
+    }
+
+    /// Whether a retry after `refused` was answered 401 could send another token: for a token file, only when the
+    /// file now holds a different one (a token that is simply wrong costs one request, not two); a file that cannot
+    /// be read is retried, so its failure is the answer. Every other refreshable source fetches anew.
+    pub(crate) fn worth_retry(&self, refused: &SecretString) -> bool {
+        match self {
+            Self::Reread(source) => source
+                .read()
+                .ok()
+                .is_none_or(|now| now.expose_secret() != refused.expose_secret()),
+            _ => true,
         }
     }
 

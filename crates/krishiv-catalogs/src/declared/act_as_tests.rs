@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A catalog that takes the server's own token and decides by the user it acts for (a Krishiv
-//! platform's compute-internal Iceberg root, J6-E): `token = file:` read again for every request,
-//! and `option.actAsUser` naming the call's end user in `x-krishiv-act-as-user`.
+//! A catalog that takes the server's own token and decides by the user it acts for: `token =
+//! file:` read again for every request, and `option.actAsUser` naming the call's end user in
+//! `x-krishiv-act-as-user`.
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -102,7 +102,7 @@ fn a_rotated_token_file_is_used_from_the_next_request() {
 }
 
 #[test]
-fn a_401_reads_the_file_again_once() {
+fn a_401_with_the_same_token_still_in_the_file_is_not_sent_again() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("token");
     write_token(&file, "good-1").unwrap();
@@ -110,12 +110,68 @@ fn a_401_reads_the_file_again_once() {
     let built = build(&server, &file, false).unwrap();
     let caller = CatalogCaller::server("lake");
     block_on(built.list_namespaces(&caller, &[])).unwrap();
-    // An expired token: refused, read again, refused again; one retry, then the catalog's failure.
+    // A wrong token: refused, and the file still holds it, so one request and the catalog's failure.
     write_token(&file, "stale").unwrap();
     let before = server.seen().len();
     let e = block_on(built.list_namespaces(&caller, &[])).unwrap_err();
-    assert_eq!(server.seen().len() - before, 2, "one retry");
+    assert_eq!(
+        server.seen().len() - before,
+        1,
+        "no retry with the same token"
+    );
     assert!(!e.to_string().contains("stale"), "{e}");
+}
+
+#[test]
+fn a_401_reads_the_file_again_once_when_it_was_rotated_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("token");
+    write_token(&file, "stale").unwrap();
+    // The catalog refuses the stale token and the issuer rotates the file at that moment.
+    let rotated = file.clone();
+    let server = serve(move |r| {
+        if r.header("authorization") == Some("Bearer good-2") {
+            return match path(r) {
+                "/v1/config" => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
+                "/v1/namespaces" => Reply::Json(200, r#"{"namespaces": [["db"]]}"#.into()),
+                _ => Reply::Json(404, "{}".into()),
+            };
+        }
+        let _ = write_token(&rotated, "good-2");
+        Reply::Json(
+            401,
+            r#"{"error": {"message": "no", "type": "NotAuthorizedException", "code": 401}}"#.into(),
+        )
+    });
+    let built = build(&server, &file, false).unwrap();
+    let caller = CatalogCaller::server("lake");
+    block_on(built.list_namespaces(&caller, &[])).unwrap();
+    let seen = tokens(&server);
+    assert_eq!(seen.first().map(String::as_str), Some("Bearer stale"));
+    assert_eq!(
+        seen.iter().filter(|t| *t == "Bearer stale").count(),
+        1,
+        "one refusal, then the rotated token: {seen:?}"
+    );
+}
+
+#[test]
+fn an_emptied_token_file_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("token");
+    write_token(&file, "good-1").unwrap();
+    let server = catalog();
+    let built = build(&server, &file, false).unwrap();
+    // A rotation that truncates before it writes.
+    std::fs::write(&file, "").unwrap();
+    let caller = CatalogCaller::server("lake");
+    let e = block_on(built.list_namespaces(&caller, &[])).unwrap_err();
+    assert!(
+        server.seen().is_empty(),
+        "nothing sent: {:?}",
+        tokens(&server)
+    );
+    assert!(e.to_string().contains("token file"), "{e}");
 }
 
 #[test]

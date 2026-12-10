@@ -385,7 +385,10 @@ impl RestClient {
                     wipe_bytes(&mut response.body);
                     continue;
                 }
-                401 if !retried && tokens.refreshable() => {
+                401 if !retried
+                    && tokens.refreshable()
+                    && bearer.as_ref().is_none_or(|b| tokens.worth_retry(b)) =>
+                {
                     if let Some(refused) = &bearer {
                         tokens.invalidate(refused);
                     }
@@ -427,8 +430,8 @@ impl RestClient {
                 _ => caller.identity.clone(),
             }
         } else if self.config.act_as_user {
-            // A catalog acting for the call's user may answer per user (a platform scopes its
-            // warehouse to the person), so one user's answer never serves another.
+            // A catalog acting for the call's user may answer per user, so one user's answer
+            // never serves another.
             caller
                 .act_as_user
                 .as_ref()
@@ -859,7 +862,11 @@ impl RestClient {
                     });
                 }
             };
-            if response.status == 401 && !retried && self.tokens.refreshable() {
+            if response.status == 401
+                && !retried
+                && self.tokens.refreshable()
+                && bearer.as_ref().is_none_or(|b| self.tokens.worth_retry(b))
+            {
                 if let Some(refused) = &bearer {
                     self.tokens.invalidate(refused);
                 }

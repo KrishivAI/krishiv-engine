@@ -340,8 +340,8 @@ fn server_session(server: &Server, config: &[(&str, &str)]) -> Session {
     )
 }
 
-/// A platform's managed tables are local folders its computes mount (J6-E): a server reads a
-/// `file://` table the catalog names when it lies under `krishiv.io.local.allowedRoots`.
+/// A catalog whose tables lie on a local mount the server shares: a server reads a `file://`
+/// table the catalog names when it lies under `krishiv.io.local.allowedRoots`.
 #[test]
 fn a_server_reads_a_local_table_under_its_allowed_roots() {
     let root = tempfile::tempdir().unwrap();

@@ -62,9 +62,13 @@ fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
 }
 
 /// `option.actAsUser` of `decl` (default `false`): every request names the call's end user in
-/// `x-krishiv-act-as-user`, for a catalog (a Krishiv platform's) that takes the server's own token
+/// `x-krishiv-act-as-user`, for a catalog (Krishiv Platform's) that takes the server's own token
 /// and decides by the user it acts for. Only with `auth = token`: a delegated catalog sends the
 /// user's own token instead, and a catalog without a token of the server's would take a bare name.
+/// The header carries the principal's name only (no kind, no tenant), and for a `SQL SECURITY
+/// DEFINER` view or a materialized-view refresh it is the definer's or owner's name, not the
+/// reader's: turn it on only for a catalog that binds each session's user itself, never for a
+/// multi-tenant server whose catalog takes bare names.
 fn acts_as_user(decl: &CatalogDecl) -> Result<bool, KrishivError> {
     let on = flag(decl, "actAsUser")?;
     if on && !matches!(decl.auth, CatalogAuth::Token(_)) {
@@ -125,8 +129,8 @@ impl IcebergRestFactory {
         };
         config.auth = match &decl.auth {
             CatalogAuth::None => RestAuth::None,
-            // A token file is read again for every request, so a rotated token (a platform's
-            // short-lived member token) is used at once; it is read here too, so a missing or
+            // A token file is read again for every request, so a token its issuer rotates is
+            // used at once; it is read here too, so a missing or
             // unreadable file still stops the start.
             CatalogAuth::Token(r @ krishiv_session::auth::SecretRef::File(path)) => {
                 secret(r, "token")?;

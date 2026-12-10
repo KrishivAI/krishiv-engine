@@ -161,7 +161,7 @@ pub struct RestConfig {
     pub allow_http: bool,
     /// The limits.
     pub limits: RestLimits,
-    /// Name the call's end user in `x-krishiv-act-as-user` on every request (`option.actAsUser`; a platform's
+    /// Name the call's end user in `x-krishiv-act-as-user` on every request (`option.actAsUser`; a
     /// catalog that takes the server's own token and decides by the user it acts for). A call without an end user
     /// is refused before anything is sent.
     pub act_as_user: bool,

@@ -180,9 +180,9 @@ impl LocationPolicy for RemoteLocationPolicy {
 
 /// The rules for a remote catalog of a **server** whose tables are read with the server's own I/O
 /// (`storage = allowed-prefixes`): [`RemoteLocationPolicy`], plus `file://` locations under one of
-/// the server's `krishiv.io.local.allowedRoots` directories (ADR 0046 §3a). A platform keeps a
-/// workspace's managed tables in a local folder its computes mount at the same path; the catalog
-/// names them as `file://` locations there.
+/// the server's `krishiv.io.local.allowedRoots` directories (ADR 0046 §3a): a catalog service
+/// whose tables lie on a local mount the server shares at the same path names them as `file://`
+/// locations there.
 ///
 /// The roots come from the server's own configuration, never from the catalog. A local location
 /// passes only when it is an absolute `file:/` or `file:///` path with no `..` segment and no `%`
