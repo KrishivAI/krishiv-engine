@@ -72,6 +72,11 @@ variants!(
     LoopRef,
     Sample,
     TableWrite,
+    StreamDeltaScan,
+    StreamDeltaJoin,
+    StreamIncAggregate,
+    StreamDistinct,
+    StreamRecomputeGroups,
 );
 
 fn variant_of(node: &PhysNode) -> Variant {
@@ -111,6 +116,11 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::LateFetch { .. } => Variant::LateFetch,
         PhysNode::Sample { .. } => Variant::Sample,
         PhysNode::TableWrite { .. } => Variant::TableWrite,
+        PhysNode::StreamDeltaScan(_) => Variant::StreamDeltaScan,
+        PhysNode::StreamDeltaJoin(_) => Variant::StreamDeltaJoin,
+        PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
+        PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
+        PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
     }
 }
 
@@ -708,6 +718,12 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "range"
             | "observe"
             | "tail"
+            | "ivm_delta_scan"
+            | "ivm_delta_scan_whole_table"
+            | "ivm_delta_join"
+            | "ivm_inc_aggregate"
+            | "ivm_recompute_groups"
+            | "ivm_distinct"
             | "aggregate_collects"
             | "aggregate_vectors"
             | "aggregate_mode_regr_bit_listagg"

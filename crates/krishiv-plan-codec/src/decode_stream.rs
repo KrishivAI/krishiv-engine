@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The stream nodes of an incremental plan from their wire forms (feature `ivm_v1`, 0.4 M1 design §8), checked on
+//! decode (kept out of `decode.rs`, which is near the file-size cap).
+
+use krishiv_exec::physical::{
+    DeltaJoinInput, OperatorId, PhysNode, StreamAggregatePlan, StreamDeltaJoinPlan,
+    StreamDeltaScanPlan, StreamDistinctPlan,
+};
+use krishiv_plan::TableVersion;
+
+use crate::decode::{Decoder, aggregate, required, usizes};
+use crate::error::{Result, corrupt};
+use crate::proto as pb;
+
+/// A stateful operator's id: the incrementalization pass numbers them from 1 (0 is the serving-index slot).
+fn operator_id(id: u32) -> Result<OperatorId> {
+    if id == 0 {
+        return Err(corrupt("a stream operator with id 0"));
+    }
+    Ok(OperatorId(id))
+}
+
+impl Decoder {
+    /// A change feed: a scan that is not a row-id scan, `from` not past `to`.
+    pub(crate) fn stream_delta_scan(&self, s: &pb::StreamDeltaScanNode) -> Result<PhysNode> {
+        let scan = self.scan(required(&s.scan, "a change feed's scan")?)?;
+        if scan.row_id {
+            return Err(corrupt("a row-id scan in a change feed"));
+        }
+        if let (Some(from), Some(to)) = (s.from_version, s.to_version)
+            && from > to
+        {
+            return Err(corrupt("a change feed whose start is past its end"));
+        }
+        Ok(PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
+            scan,
+            from: s.from_version.map(TableVersion),
+            to: s.to_version.map(TableVersion),
+        })))
+    }
+
+    /// A delta join: at least two inputs, each with one key per `null_safe` entry.
+    pub(crate) fn stream_delta_join(&mut self, j: &pb::StreamDeltaJoinNode) -> Result<PhysNode> {
+        let operator_id = operator_id(j.operator_id)?;
+        if j.inputs.len() < 2 {
+            return Err(corrupt("a delta join of fewer than two inputs"));
+        }
+        let inputs = j
+            .inputs
+            .iter()
+            .map(|i| {
+                let keys = usizes(&i.keys)?;
+                if keys.len() != j.null_safe.len() {
+                    return Err(corrupt("a delta join whose key lists differ in length"));
+                }
+                Ok(DeltaJoinInput {
+                    input: *self.boxed(i.input)?,
+                    keys,
+                    projection: usizes(&i.projection)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(PhysNode::StreamDeltaJoin(StreamDeltaJoinPlan {
+            operator_id,
+            inputs,
+            null_safe: j.null_safe.clone(),
+            residual: self.residual(j.residual.as_ref())?,
+        }))
+    }
+
+    /// An incremental or recompute-per-group aggregate over the aggregate's input.
+    pub(crate) fn stream_aggregate(
+        &mut self,
+        a: &pb::StreamAggregateNode,
+    ) -> Result<StreamAggregatePlan> {
+        let operator_id = operator_id(a.operator_id)?;
+        let node = required(&a.aggregate, "a stream aggregate's aggregate")?;
+        Ok(StreamAggregatePlan {
+            input: self.boxed(node.input)?,
+            operator_id,
+            aggregate: aggregate(node)?,
+        })
+    }
+
+    /// A distinct weight counter.
+    pub(crate) fn stream_distinct(&mut self, d: &pb::StreamDistinctNode) -> Result<PhysNode> {
+        Ok(PhysNode::StreamDistinct(StreamDistinctPlan {
+            operator_id: operator_id(d.operator_id)?,
+            input: self.boxed(d.input)?,
+            keys: usizes(&d.keys)?,
+            args: usizes(&d.args)?,
+        }))
+    }
+}

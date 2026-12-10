@@ -205,6 +205,16 @@ message Node {
     PythonUdtfNode python_udtf = 34;
     // feature: tail
     TailNode tail = 35;
+    // feature: ivm_v1
+    StreamDeltaScanNode stream_delta_scan = 36;
+    // feature: ivm_v1
+    StreamDeltaJoinNode stream_delta_join = 37;
+    // feature: ivm_v1
+    StreamAggregateNode stream_inc_aggregate = 38;
+    // feature: ivm_v1
+    StreamDistinctNode stream_distinct = 39;
+    // feature: ivm_v1
+    StreamAggregateNode stream_recompute_groups = 40;
   }
 }
 
@@ -296,6 +306,60 @@ message SampleNode {
 message TailNode {
   uint32 input = 1;
   uint64 limit = 2;
+}
+
+// feature: ivm_v1
+// A source's change feed between two table versions, `(from_version,
+// to_version]`, for an incremental refresh. `scan` is the source scan as a
+// batch scan writes it (never a row-id scan).
+message StreamDeltaScanNode {
+  ScanNode scan = 1;
+  // Absent: the whole table at `to_version`, read as insertions.
+  optional int64 from_version = 2;
+  // Absent: up to the latest version.
+  optional int64 to_version = 3;
+}
+
+// feature: ivm_v1
+// One arranged input of a delta join.
+message DeltaJoinInput {
+  uint32 input = 1;
+  // The join-key columns, in the join's key order.
+  repeated uint64 keys = 2;
+  // The columns the arrangement stores and the join emits.
+  repeated uint64 projection = 3;
+}
+
+// feature: ivm_v1
+// The n-way inner equi-join delta rule on one key tuple: at least two inputs,
+// each with as many keys as `null_safe` has entries.
+message StreamDeltaJoinNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  repeated DeltaJoinInput inputs = 2;
+  repeated bool null_safe = 3;
+  Residual residual = 4;
+}
+
+// feature: ivm_v1
+// An aggregate maintained per touched group (`stream_inc_aggregate`:
+// invertible accumulators; `stream_recompute_groups`: recomputed from the
+// stored input). `aggregate.input` is the input change stream.
+message StreamAggregateNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  AggregateNode aggregate = 2;
+}
+
+// feature: ivm_v1
+// Weight counts per distinct row, emitting on zero crossings.
+message StreamDistinctNode {
+  uint32 input = 1;
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 2;
+  repeated uint64 keys = 3;
+  // A distinct aggregate's argument columns; empty for `SELECT DISTINCT`.
+  repeated uint64 args = 4;
 }
 
 // feature: observe

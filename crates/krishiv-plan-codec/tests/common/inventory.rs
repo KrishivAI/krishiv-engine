@@ -19,6 +19,10 @@ use krishiv_exec::physical::{
     ScanNode, ScanRuntimeFilter, SortMergeJoinPlan, SubqueryId, SubqueryPlan, SubqueryValueKind,
     TableWriteRequest, WritePlan,
 };
+use krishiv_exec::physical::{
+    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan,
+};
 use krishiv_exec::planner::{
     ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest,
 };
@@ -940,6 +944,55 @@ pub(crate) fn window_range_values() -> WindowPlan {
     }
 }
 
+/// A three-input delta join (two change feeds and a table) on a two-column key, one key null-safe, with a residual.
+pub(crate) fn delta_join() -> StreamDeltaJoinPlan {
+    let feed = |from| {
+        PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
+            scan: table_scan(),
+            from: Some(TableVersion(from)),
+            to: Some(TableVersion(9)),
+        }))
+    };
+    StreamDeltaJoinPlan {
+        operator_id: OperatorId(1),
+        inputs: vec![
+            DeltaJoinInput {
+                input: feed(1),
+                keys: vec![0, 1],
+                projection: vec![0, 2],
+            },
+            DeltaJoinInput {
+                input: feed(4),
+                keys: vec![1, 0],
+                projection: vec![1],
+            },
+            DeltaJoinInput {
+                input: scan(),
+                keys: vec![2, 0],
+                projection: vec![],
+            },
+        ],
+        null_safe: vec![false, true],
+        residual: Some(residual()),
+    }
+}
+
+/// An incremental aggregate over a change feed, keyed on two columns.
+pub(crate) fn stream_aggregate(operator_id: OperatorId) -> StreamAggregatePlan {
+    StreamAggregatePlan {
+        input: boxed(scan()),
+        operator_id,
+        aggregate: AggregatePlan {
+            group_by: vec![0, 2],
+            distinct: vec![false; aggregate_exprs().len()],
+            aggregates: aggregate_exprs(),
+            output: AggregateOutput::Final,
+            unique_keys: false,
+            sorted_key: None,
+        },
+    }
+}
+
 pub(crate) fn residual() -> Residual {
     Residual {
         layout: vec![AttrId(1), AttrId(2), AttrId(3)],
@@ -1396,6 +1449,40 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
                 input: boxed(scan()),
                 limit: 5,
             },
+        ),
+        (
+            "ivm_delta_scan",
+            PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
+                scan: table_scan(),
+                from: Some(TableVersion(3)),
+                to: Some(TableVersion(7)),
+            })),
+        ),
+        (
+            "ivm_delta_scan_whole_table",
+            PhysNode::StreamDeltaScan(Box::new(StreamDeltaScanPlan {
+                scan: file_scan(),
+                from: None,
+                to: None,
+            })),
+        ),
+        ("ivm_delta_join", PhysNode::StreamDeltaJoin(delta_join())),
+        (
+            "ivm_inc_aggregate",
+            PhysNode::StreamIncAggregate(stream_aggregate(OperatorId(2))),
+        ),
+        (
+            "ivm_recompute_groups",
+            PhysNode::StreamRecomputeGroups(stream_aggregate(OperatorId(3))),
+        ),
+        (
+            "ivm_distinct",
+            PhysNode::StreamDistinct(StreamDistinctPlan {
+                input: boxed(scan()),
+                operator_id: OperatorId(4),
+                keys: vec![0, 2],
+                args: vec![1],
+            }),
         ),
         (
             "window_group_limit",
