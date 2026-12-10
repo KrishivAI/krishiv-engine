@@ -46,6 +46,7 @@
 pub(crate) mod data;
 mod instantiate;
 pub mod splits;
+mod stream;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -79,6 +80,9 @@ pub use instantiate::{
     instantiate_task, planned_exchange_schemas,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
+pub use stream::{
+    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+};
 pub use splits::{
     ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges, files_of,
     partitions_of, plan_file_partitions,
@@ -755,6 +759,16 @@ pub enum PhysNode {
         /// The attribute id of each of its output columns here.
         layout: Vec<AttrId>,
     },
+    /// A source's change feed between two versions (`ivm_v1`, [`stream`]).
+    StreamDeltaScan(Box<StreamDeltaScanPlan>),
+    /// The n-way delta join on one key tuple (`ivm_v1`).
+    StreamDeltaJoin(StreamDeltaJoinPlan),
+    /// An incremental aggregate of invertible accumulators (`ivm_v1`).
+    StreamIncAggregate(StreamAggregatePlan),
+    /// Weight counts per distinct row (`ivm_v1`).
+    StreamDistinct(StreamDistinctPlan),
+    /// An aggregate recomputed per touched group from its stored input (`ivm_v1`).
+    StreamRecomputeGroups(StreamAggregatePlan),
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the
@@ -1299,6 +1313,11 @@ plan_data!(enum PhysNode {
     SharedRead { id, layout },
     UnionLoop { id, anchor, recursive, layout, nullable, limits },
     LoopRef { id, layout },
+    StreamDeltaScan(plan),
+    StreamDeltaJoin(plan),
+    StreamIncAggregate(plan),
+    StreamDistinct(plan),
+    StreamRecomputeGroups(plan),
 });
 plan_data!(struct PythonCallPlan { call, output });
 plan_data!(struct PythonRelationPlan { udf, sides, output });
