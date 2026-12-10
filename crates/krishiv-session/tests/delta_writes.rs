@@ -4,7 +4,7 @@
 //! /out writes`): every write mode as SQL and as DataFrame writes, replayed on a Krishiv-created
 //! table and compared with the oracle's rows and commits (`write_modes_match_oracle`), v1
 //! `saveAsTable` overwrite (`delta_v1_save_as_table_overwrite`), the replace refusals
-//! (`delta_replace_is_refused`), the change-data-feed overwrite refusal, and a round trip.
+//! (`delta_replace_commits_in_place`), the change-data-feed overwrite refusal, and a round trip.
 #![cfg(test)]
 
 use std::path::{Path, PathBuf};
@@ -91,6 +91,14 @@ fn last_commit(dir: &Path) -> Vec<Value> {
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// An error's message parameters, by name.
+fn params(e: &KrishivError) -> std::collections::BTreeMap<String, String> {
+    e.message_parameters()
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
         .collect()
 }
 
@@ -449,8 +457,61 @@ fn delta_v1_save_as_table_overwrite() {
     compare(&append, &dir);
 }
 
+/// What a `CREATE OR REPLACE` / `REPLACE TABLE ... USING delta` does before any replace, as Spark
+/// 4.2.0 with delta-spark 4.4.1 does (probe of 2026-12-03): a missing table is created by `OR REPLACE`
+/// and not found by `REPLACE`; a view or a table of another provider is refused by Delta's classes.
 #[test]
-fn delta_replace_is_refused() {
+fn delta_replace_decides_by_what_is_there() {
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        "CREATE OR REPLACE TABLE fresh USING delta AS SELECT CAST(1 AS BIGINT) AS id",
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM fresh"), serde_json::json!([[1]]));
+    let e = run(&s, "REPLACE TABLE gone USING delta AS SELECT 1 AS a").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    // delta-spark 4.4.1: the name's catalog and namespace alone are the search path.
+    assert_eq!(params(&e)["relationName"], "`default`.`gone`");
+    assert_eq!(params(&e)["searchPath"], "[`spark_catalog`.`default`]");
+    run(&s, "CREATE NAMESPACE other").unwrap();
+    let e = run(&s, "REPLACE TABLE other.gone (a INT) USING delta").unwrap_err();
+    assert_eq!(params(&e)["relationName"], "`other`.`gone`");
+    assert_eq!(params(&e)["searchPath"], "[`spark_catalog`.`other`]");
+    run(&s, "CREATE VIEW v8 AS SELECT 1 AS a").unwrap();
+    let e = run(
+        &s,
+        "CREATE OR REPLACE TABLE v8 USING delta AS SELECT 1 AS a",
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DeltaCannotWriteIntoView, "{e}");
+    assert_eq!(params(&e)["table"], "`default`.`v8`");
+    run(&s, "CREATE TABLE t4 (a INT) USING parquet").unwrap();
+    let e = run(
+        &s,
+        "CREATE OR REPLACE TABLE t4 USING delta AS SELECT 1 AS a",
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DeltaNotADeltaTable, "{e}");
+    assert!(e.to_string().contains("t4 is not a Delta table"), "{e}");
+    // The statement's provider decides: another one is refused, missing table or not.
+    let e = run(
+        &s,
+        "CREATE OR REPLACE TABLE t4p USING parquet AS SELECT 1 AS a",
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
+}
+
+/// `REPLACE TABLE` / `CREATE OR REPLACE` over an existing Delta catalog table: one commit each at
+/// the read version + 1 in the table's own location (another location is
+/// `DELTA_TABLE_LOCATION_MISMATCH`); `overwriteSchema` stays refused.
+#[test]
+fn delta_replace_commits_in_place() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("t");
     let path = dir.to_string_lossy().into_owned();
@@ -460,18 +521,51 @@ fn delta_replace_is_refused() {
         &format!("CREATE TABLE r USING delta LOCATION '{path}' AS SELECT CAST(1 AS BIGINT) AS id"),
     )
     .unwrap();
-    for sql in [
-        "REPLACE TABLE r USING delta AS SELECT CAST(2 AS BIGINT) AS id".to_owned(),
-        "CREATE OR REPLACE TABLE r USING delta AS SELECT CAST(2 AS BIGINT) AS id".to_owned(),
-        "REPLACE TABLE r (id BIGINT) USING delta".to_owned(),
-    ] {
-        let e = run(&s, &sql).unwrap_err();
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::UnsupportedFeatureTableOperation,
-            "{sql}: {e}"
-        );
-    }
+    run(
+        &s,
+        "REPLACE TABLE r USING delta AS SELECT CAST(2 AS BIGINT) AS id",
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM r"), serde_json::json!([[2]]));
+    run(
+        &s,
+        "CREATE OR REPLACE TABLE r USING delta AS SELECT 'x' AS name, CAST(3 AS BIGINT) AS id",
+    )
+    .unwrap();
+    assert_eq!(
+        query(&s, "SELECT name, id FROM r"),
+        serde_json::json!([["x", 3]])
+    );
+    run(&s, "REPLACE TABLE r (id BIGINT, v STRING) USING delta").unwrap();
+    assert_eq!(
+        query(&s, "SELECT count(*) FROM r"),
+        serde_json::json!([[0]])
+    );
+    assert_eq!(versions(&dir), 4);
+    let other = tmp.path().join("elsewhere").to_string_lossy().into_owned();
+    let e = run(
+        &s,
+        &format!("REPLACE TABLE r USING delta LOCATION '{other}' AS SELECT 1 AS id"),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::DeltaTableLocationMismatch,
+        "{e}"
+    );
+    assert_eq!(params(&e)["tableName"], "`default`.`r`");
+    assert_eq!(
+        params(&e)["existingTableLocation"],
+        format!("`file:{path}`")
+    );
+    assert_eq!(params(&e)["tableLocation"], format!("`file:{other}`"));
+    // The table's own location, as written, is no mismatch.
+    run(
+        &s,
+        &format!("REPLACE TABLE r USING delta LOCATION '{path}' AS SELECT CAST(5 AS BIGINT) AS id"),
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM r"), serde_json::json!([[5]]));
     let e = block_on(
         block_on(s.sql("SELECT CAST(2 AS BIGINT) AS id"))
             .unwrap()
@@ -487,8 +581,27 @@ fn delta_replace_is_refused() {
         ErrorClass::UnsupportedFeatureTableOperation,
         "{e}"
     );
-    assert_eq!(query(&s, "SELECT id FROM r"), serde_json::json!([[1]]));
-    assert_eq!(versions(&dir), 1);
+    assert_eq!(versions(&dir), 5);
+}
+
+/// A managed Delta table is replaced in its warehouse directory, which a failed replace keeps.
+#[test]
+fn a_managed_delta_table_is_replaced_in_place() {
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        "CREATE TABLE m USING delta AS SELECT CAST(1 AS BIGINT) AS id",
+    )
+    .unwrap();
+    run(
+        &s,
+        "CREATE OR REPLACE TABLE m USING delta AS SELECT CAST(2 AS BIGINT) AS id",
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM m"), serde_json::json!([[2]]));
+    let e = run(&s, "REPLACE TABLE m USING delta AS SELECT 1 / 0 AS id").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DivideByZero, "{e}");
+    assert_eq!(query(&s, "SELECT id FROM m"), serde_json::json!([[2]]));
 }
 
 #[test]
@@ -1218,5 +1331,107 @@ fn a_parquet_write_under_a_symlinked_directory_round_trips() {
     assert_eq!(
         query(&s, &format!("SELECT count(*) FROM parquet.`{path}`")),
         serde_json::json!([[2]])
+    );
+}
+
+/// `writeTo(..).replace()` and `createOrReplace()` replace a Delta table in place as `REPLACE TABLE
+/// AS SELECT` does (one commit each, the location kept); a missing table is `TABLE_OR_VIEW_NOT_FOUND`
+/// for `replace` and created by `createOrReplace`; any other provider stays refused.
+#[test]
+fn write_to_replaces_a_delta_table_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("w");
+    let path = dir.to_string_lossy().into_owned();
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!("CREATE TABLE w USING delta LOCATION '{path}' AS SELECT CAST(1 AS BIGINT) AS id"),
+    )
+    .unwrap();
+    let frame = |sql: &str| block_on(s.sql(sql)).unwrap();
+    block_on(
+        frame("SELECT CAST(2 AS BIGINT) AS id")
+            .write_to_table("w")
+            .using("delta")
+            .replace(),
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM w"), serde_json::json!([[2]]));
+    let info = commit_info(&last_commit(&dir));
+    assert_eq!(info["operation"], "REPLACE TABLE AS SELECT");
+    assert_eq!(info["readVersion"], 0);
+    // delta-spark writes `isBlindAppend: false`; the kernel leaves it out when false (a recorded difference).
+    assert_ne!(info["isBlindAppend"], true);
+    block_on(
+        frame("SELECT 'y' AS name")
+            .write_to_table("w")
+            .using("delta")
+            .create_or_replace(),
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT name FROM w"), serde_json::json!([["y"]]));
+    assert_eq!(versions(&dir), 3);
+    let info = commit_info(&last_commit(&dir));
+    assert_eq!(info["operation"], "CREATE OR REPLACE TABLE AS SELECT");
+    assert_eq!(info["readVersion"], 1);
+    // The table's own location as a `path` option is no mismatch.
+    block_on(
+        frame("SELECT 'z' AS name")
+            .write_to_table("w")
+            .using("delta")
+            .option("path", &path)
+            .replace(),
+    )
+    .unwrap();
+    assert_eq!(versions(&dir), 4);
+    let other = tmp.path().join("elsewhere").to_string_lossy().into_owned();
+    let e = block_on(
+        frame("SELECT 1 AS id")
+            .write_to_table("w")
+            .using("delta")
+            .option("path", &other)
+            .replace(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::DeltaTableLocationMismatch,
+        "{e}"
+    );
+    assert_eq!(
+        params(&e)["existingTableLocation"],
+        format!("`file:{path}`")
+    );
+    assert_eq!(params(&e)["tableLocation"], format!("`file:{other}`"));
+    assert_eq!(versions(&dir), 4);
+    let e = block_on(
+        frame("SELECT 1 AS id")
+            .write_to_table("missing")
+            .using("delta")
+            .replace(),
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    assert_eq!(params(&e)["relationName"], "`default`.`missing`");
+    assert_eq!(params(&e)["searchPath"], "[`spark_catalog`.`default`]");
+    block_on(
+        frame("SELECT CAST(7 AS BIGINT) AS id")
+            .write_to_table("fresh")
+            .using("delta")
+            .create_or_replace(),
+    )
+    .unwrap();
+    assert_eq!(query(&s, "SELECT id FROM fresh"), serde_json::json!([[7]]));
+    let e = block_on(
+        frame("SELECT 1 AS id")
+            .write_to_table("w")
+            .using("parquet")
+            .replace(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
     );
 }

@@ -110,8 +110,13 @@ pub(super) fn window_in_filter(filter: &Bound, origin: Origin) -> AnalysisError 
 }
 
 /// The error for a window expression where `use_` forbids one; `b` holds
-/// it.
-pub(super) fn misplaced(use_: WindowUse, b: &Bound, origin: Origin) -> AnalysisError {
+/// it and `operator` is Spark's name of the plan node.
+pub(super) fn misplaced(
+    use_: WindowUse,
+    b: &Bound,
+    operator: &str,
+    origin: Origin,
+) -> AnalysisError {
     let clause = |name: &str| -> KrishivError {
         WindowFunctionNotAllowedInClause {
             clause_name: name.to_owned(),
@@ -121,11 +126,12 @@ pub(super) fn misplaced(use_: WindowUse, b: &Bound, origin: Origin) -> AnalysisE
     let error = match use_ {
         WindowUse::Where => clause("WHERE"),
         WindowUse::Having => clause("HAVING"),
-        WindowUse::Allowed | WindowUse::Other => {
+        WindowUse::Allowed | WindowUse::GroupKey | WindowUse::Other => {
             // Every aggregate and window expression, pre-order: a window's aggregate function
             // follows it (Spark 4.2.0, `JOIN u ON sum(t.a) OVER () > 1`, #1195).
             let calls = super::aggregate_text::aggregate_and_window_calls(&b.shown());
             UnsupportedExprForOperator {
+                operator: operator.to_owned(),
                 invalid_expr_sqls: calls
                     .iter()
                     .map(|c| format!("\"{c}\""))
@@ -1037,8 +1043,8 @@ impl Resolver<'_> {
             lateral: Vec::new(),
             shown: Some(shown_expr),
         };
-        if cx.windows != WindowUse::Allowed {
-            return Err(misplaced(cx.windows, &b, e.origin));
+        if !matches!(cx.windows, WindowUse::Allowed | WindowUse::GroupKey) {
+            return Err(misplaced(cx.windows, &b, cx.op, e.origin));
         }
         Ok(b)
     }

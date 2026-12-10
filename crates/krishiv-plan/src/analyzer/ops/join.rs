@@ -212,6 +212,7 @@ impl Resolver<'_> {
                 if !special.is_empty() {
                     return Err(AnalysisError::new(
                         UnsupportedExprForOperator {
+                            operator: "Join".to_owned(),
                             invalid_expr_sqls: special
                                 .iter()
                                 .map(|c| format!("\"{c}\""))

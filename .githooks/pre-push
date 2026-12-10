@@ -17,6 +17,10 @@
 # KRISHIV_HOOKS_FULL=1 runs the whole workspace;
 # KRISHIV_SKIP_TESTS=1 skips the tests; a missing cargo-nextest skips them with a message.
 # CI always runs everything.
+# Disk: the test build is large. Measured 2026-12-08 (x86_64 Linux, debug info cut to
+# line-tables-only; full debug info takes more): krishiv-session's one test binary is 654 MB, and
+# building only that target left a 5.0 GB target folder. A push that selects many crates builds
+# far more (workspace total not measured): check free space or set KRISHIV_SKIP_TESTS=1.
 # Install with `cargo xtask setup`.
 set -eu
 

@@ -262,6 +262,8 @@ mod grants_audit;
 mod grants_function_bodies;
 #[path = "grants_matrix.rs"]
 mod grants_matrix;
+#[path = "grants_metric_views.rs"]
+mod grants_metric_views;
 #[path = "grants_nested_views.rs"]
 mod grants_nested_views;
 #[path = "grants_probes.rs"]
@@ -634,6 +636,10 @@ mod tablesample;
 mod tablesample_goldens;
 #[path = "temp_function_commands.rs"]
 mod temp_function_commands;
+#[path = "temp_object_names.rs"]
+mod temp_object_names;
+#[path = "temp_view_binding.rs"]
+mod temp_view_binding;
 #[path = "text_bool_options.rs"]
 mod text_bool_options;
 #[path = "text_charsets.rs"]
@@ -690,6 +696,8 @@ mod udaf;
 mod udf;
 #[path = "udt_columns.rs"]
 mod udt_columns;
+#[path = "union_cast_nullability.rs"]
+mod union_cast_nullability;
 #[path = "union_join_order.rs"]
 mod union_join_order;
 #[path = "union_partition_ids.rs"]
@@ -738,6 +746,8 @@ mod window_any_value_strings;
 mod window_goldens;
 #[path = "window_grouping.rs"]
 mod window_grouping;
+#[path = "window_in_clauses.rs"]
+mod window_in_clauses;
 #[path = "window_range.rs"]
 mod window_range;
 #[path = "window_range_interval_keys.rs"]
