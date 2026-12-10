@@ -31,7 +31,18 @@
 //! for a whole batch, the partition is evaluated in fewer rows per step, as
 //! many as the headroom already held covers (`external_narrowed` in the
 //! metrics): the query slows down instead of failing, and fails only when
-//! one row's evaluation does not fit.
+//! one row's evaluation does not fit. Rows read back and a whole batch's
+//! evaluation cannot spill, so the window's drivers in their flush phase take
+//! them only within three quarters of the pool's limit, together: each such
+//! growth is claimed against what all of them hold (`Seat::claim`) before
+//! it is made, however their flush phases overlap. Past that, a
+//! partition is evaluated from its own file, and a quarter stays for the
+//! operators after the window. A plan with a function that cannot be
+//! evaluated from a file (a frame over a growing state) is not bounded so.
+//! The bound is per window operator: two windows flushing at once in
+//! different pipelines of a query each take up to three quarters, and a
+//! driver that never spilled holds no seat (its rows were taken while it
+//! could still spill).
 //!
 //! # Failure and cancellation
 //! Rows handed to a blocking step are owned by that step. Until it returns
@@ -42,7 +53,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use arrow_array::RecordBatch;
 use krishiv_common::error::{ErrorClass, KrishivError};
@@ -67,6 +78,73 @@ pub(super) struct Counters {
     /// External partitions evaluated in fewer rows per step than a batch, because the headroom for a whole
     /// batch's evaluation was refused.
     pub(super) narrowed: AtomicU64,
+    /// What the window's drivers in their flush phase hold, as each last counted it or claimed more (see
+    /// [`Seat`]): growth by choice is claimed against it.
+    flushing: AtomicUsize,
+}
+
+/// One driver of the window in its flush phase: what it holds is counted in [`Counters::flushing`] until the seat
+/// is dropped (at `FlushOutput::Done`, or with the driver's state).
+struct Seat {
+    counters: Arc<Counters>,
+    /// This driver's part of `flushing`.
+    mine: usize,
+}
+
+impl Seat {
+    fn new(counters: &Arc<Counters>, held: usize) -> Self {
+        counters.flushing.fetch_add(held, Ordering::AcqRel);
+        Self {
+            counters: Arc::clone(counters),
+            mine: held,
+        }
+    }
+
+    /// Counts what the driver holds now: a claim not taken, or memory released, comes back to the other drivers.
+    fn sync(&mut self, held: usize) {
+        if held >= self.mine {
+            self.counters
+                .flushing
+                .fetch_add(held - self.mine, Ordering::AcqRel);
+        } else {
+            self.counters
+                .flushing
+                .fetch_sub(self.mine - held, Ordering::AcqRel);
+        }
+        self.mine = held;
+    }
+
+    /// What is left under `budget`.
+    fn room(&self, budget: usize) -> usize {
+        budget.saturating_sub(self.counters.flushing.load(Ordering::Acquire))
+    }
+
+    /// Claims `bytes` if the drivers together stay within `budget` with them (`usize::MAX`: no bound). One
+    /// compare-and-swap, so two drivers claiming at once never both take the same room.
+    fn claim(&mut self, bytes: usize, budget: usize) -> bool {
+        if budget == usize::MAX {
+            return true;
+        }
+        let taken = self
+            .counters
+            .flushing
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                held.checked_add(bytes).filter(|&total| total <= budget)
+            })
+            .is_ok();
+        if taken {
+            self.mine += bytes;
+        }
+        taken
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.counters
+            .flushing
+            .fetch_sub(self.mine, Ordering::AcqRel);
+    }
 }
 
 /// The spilled rows being read back, in order.
@@ -102,6 +180,13 @@ impl Cursor {
             self.reader = Some(f.reader(self.consumer.reservation().releasing_to_credit())?);
         }
     }
+}
+
+/// The flush phase's seat of `r` (taken when the flush phase starts, dropped only when it is done).
+fn seat(r: &mut Replay) -> Result<&mut Seat> {
+    r.seat
+        .as_mut()
+        .ok_or_else(|| internal("a window flush step after its flush phase ended".to_owned()))
 }
 
 /// The bytes a refused reservation asked for (0 if the error does not say).
@@ -158,6 +243,8 @@ pub(super) struct Replay {
     headroom: Reservation,
     /// What `headroom` holds outside an external partition.
     base: usize,
+    /// Counts what this driver holds among the window's drivers in their flush phase until it is done.
+    seat: Option<Seat>,
 }
 
 /// Runs `f` on the blocking pool with `headroom` lent as grant credit;
@@ -340,6 +427,7 @@ impl Window {
             emit: None,
             headroom,
             base,
+            seat: Some(Seat::new(&self.counters, ctx.consumer().consumer().held())),
         }));
         l.publish();
         Ok(())
@@ -422,6 +510,8 @@ impl Window {
             return self.replay_flush(l);
         }
         if l.finished {
+            // Done: what this driver held is no longer counted against the other drivers' room.
+            r.seat = None;
             return Ok(FlushOutput::Done);
         }
         let batch = match r.carry.take() {
@@ -465,7 +555,21 @@ impl Window {
         if batch.num_rows() == 0 {
             return Ok(FlushOutput::Continue);
         }
-        match self.append(l, batch.clone(), false)? {
+        // Rows buffered in the flush phase cannot spill: past the window's budget (see `optional_budget`) the
+        // partition is evaluated from its own file instead, without asking the driver for memory that would fill
+        // the pool. A window that took the pool whole left the operator above another window driver refused its
+        // first batch (the `udaf` window read-back flake).
+        let budget = self.optional_budget(ctx);
+        let consumer = Arc::clone(ctx.consumer().consumer());
+        let seat = seat(r)?;
+        seat.sync(consumer.held());
+        let room = seat.room(budget);
+        let appended = self.append(l, batch.clone(), false, &mut |cost| {
+            seat.claim(cost, budget)
+        })?;
+        // A claim the pool then refused is given back.
+        seat.sync(consumer.held());
+        match appended {
             Ok(()) => {
                 r.asked = false;
                 if Self::complete_rows(l) >= l.batch_rows {
@@ -480,7 +584,7 @@ impl Window {
                     self.replay_flush(l)
                 } else if !l.out.is_empty() {
                     Ok(FlushOutput::Continue)
-                } else if !r.asked {
+                } else if !r.asked && bytes <= room {
                     r.asked = true;
                     Ok(FlushOutput::NeedMemory { bytes })
                 } else {
@@ -509,25 +613,40 @@ impl Window {
         }
     }
 
+    /// What the window's drivers in their flush phase may hold together when they grow by choice (rows read back,
+    /// a whole batch's evaluation): three quarters of the pool's limit. That memory cannot spill, so a quarter stays
+    /// for the operators after the window, as a nested loop's chunks leave a quarter (`join/nested/probe.rs`
+    /// `chunk_budget`). The bound is on the window's own held bytes, not on the pool's free bytes: other consumers'
+    /// memory does not push a partition to disk. Each growth is claimed against what the drivers hold
+    /// ([`Seat::claim`]), so the bound holds however the drivers' flush phases overlap; memory a driver must hold
+    /// (its readers' frames) is counted but never refused here. Past it, a partition is evaluated from its own
+    /// file, in fewer rows per step if need be. Unbounded without a limit, and when the plan has a function
+    /// [`Self::external`] cannot evaluate from a file: for it the bound would be a failure, not a slower path, so
+    /// the pool alone decides. Bytes the pool grants on a `NeedMemory` wait sit as the driver's grant credit, not
+    /// yet in its flushing bytes, so for one step each waiting driver may pass the bound by one batch.
+    fn optional_budget(&self, ctx: &TaskContext) -> usize {
+        if self.growing.is_some() {
+            return usize::MAX;
+        }
+        ctx.consumer()
+            .consumer()
+            .pool()
+            .effective_limit()
+            .map_or(usize::MAX, |limit| limit - limit / 4)
+    }
+
     /// The buffered partition and `r.carry` do not fit: copies the
     /// partition to a file of its own and starts evaluating it from there.
     async fn external(&self, l: &mut Local, r: &mut Replay, ctx: &TaskContext) -> Result<()> {
+        if let Some(f) = self.growing.and_then(|i| self.env.plan.functions.get(i)) {
+            return Err(crate::aggregate::unsupported(format!(
+                "the window function {} ({:?}) over a partition larger than memory",
+                f.name, f.frame
+            )));
+        }
         let mut readers = 3_usize;
         for f in &self.env.plan.functions {
             readers += super::disk::readers(f)?;
-            // A frame over a growing state (`collect_list`, `mode`,
-            // `listagg`) snapshots a copy per row, quadratic in the
-            // partition, which no per-partition headroom covers.
-            let grows = match &f.function {
-                super::WindowFunction::Aggregate(a) => super::eval::snapshots_grow(a, f.shape()?),
-                _ => false,
-            };
-            if grows {
-                return Err(crate::aggregate::unsupported(format!(
-                    "the window function {} ({:?}) over a partition larger than memory",
-                    f.name, f.frame
-                )));
-            }
         }
         let carry = r
             .carry
@@ -620,16 +739,29 @@ impl Window {
         let spare = r.headroom.size().saturating_sub(full.max(r.base));
         r.headroom.shrink(spare);
         let mut eval_rows = rows;
-        if r.headroom.size() < full
-            && r.headroom
-                .grow_without_abort(full - r.headroom.size())
-                .await
-                .is_err()
-        {
+        let short = full.saturating_sub(r.headroom.size());
+        // A whole batch's evaluation is optional (fewer rows per step is the fallback): it is taken only within the
+        // window's budget (see `optional_budget`), claimed before it is asked of the pool.
+        let budget = self.optional_budget(ctx);
+        let consumer = Arc::clone(ctx.consumer().consumer());
+        seat(r)?.sync(consumer.held());
+        let claimed = short == 0 || seat(r)?.claim(short, budget);
+        if short > 0 && (!claimed || r.headroom.grow_without_abort(short).await.is_err()) {
             // Refused (without aborting any query: this request has a
-            // fallback, ADR 0007): evaluate fewer rows per step, as many as the headroom held covers (the evaluation's need
-            // grows with its rows), so the query slows down instead of failing. Only when one row's evaluation
-            // does not fit is the refusal the query's error.
+            // fallback, ADR 0007), or past the room left: evaluate fewer rows per step, as many as the headroom
+            // held covers (the evaluation's need grows with its rows), so the query slows down instead of failing.
+            // What the room allows is taken first. Only when one row's evaluation does not fit is the refusal the
+            // query's error.
+            // A claim the pool refused is given back before the room left is measured.
+            seat(r)?.sync(consumer.held());
+            let room = seat(r)?.room(budget);
+            // The room may again cover `short` when only another driver's claim in between refused it.
+            let take = short.min(room);
+            if take > 0 && seat(r)?.claim(take, budget) {
+                // A refusal is no error here: the search below works from whatever the headroom holds.
+                let _ = r.headroom.try_grow(take);
+            }
+            seat(r)?.sync(consumer.held());
             let held = r.headroom.size();
             let (mut lo, mut hi) = (1_usize, rows);
             if need(lo)? > held {

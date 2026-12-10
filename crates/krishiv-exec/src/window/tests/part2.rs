@@ -1226,3 +1226,328 @@ fn in_order_sketch_batch_costs_cover_their_unit() {
         }
     }
 }
+
+/// Feeds `input` to `local`, spilling on every refusal and after every `every` batches (0: only on a refusal),
+/// then ends the input.
+#[expect(
+    clippy::panic,
+    reason = "a test helper: an unexpected operator output fails the test"
+)]
+async fn ingest(
+    op: &Window,
+    local: &mut crate::operator::LocalState,
+    ctx: &TaskContext,
+    input: &[Batch],
+    every: usize,
+) -> Vec<Batch> {
+    let mut got = Vec::new();
+    for (k, b) in input.iter().enumerate() {
+        loop {
+            match op.execute(b, local).unwrap() {
+                OperatorOutput::NeedMoreInput(o) => {
+                    got.extend(o);
+                    break;
+                }
+                OperatorOutput::HaveMoreOutput(o) => got.push(o),
+                OperatorOutput::NeedMemory { bytes } => {
+                    assert!(op.spill(local, bytes, ctx).await.unwrap() > 0);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        if every > 0 && (k + 1) % every == 0 {
+            op.spill(local, 1, ctx).await.unwrap();
+        }
+    }
+    while let Some(b) = op.finish(local).unwrap() {
+        got.push(b);
+    }
+    op.end_input(local, ctx).await.unwrap();
+    got
+}
+
+/// One flush step of `local` into `got`, granting what the pool grants on `NeedMemory`; `true` when done.
+async fn flush_step(
+    op: &Window,
+    local: &mut crate::operator::LocalState,
+    ctx: &TaskContext,
+    got: &mut Vec<Batch>,
+) -> crate::Result<bool> {
+    match op.flush(local, ctx).await? {
+        crate::operator::FlushOutput::Batch(b) => got.push(b),
+        crate::operator::FlushOutput::Continue => {}
+        crate::operator::FlushOutput::NeedMemory { bytes } => {
+            let mut r = ctx.consumer().reservation();
+            if r.try_grow(bytes).is_ok() {
+                r.shrink_to_credit(bytes);
+            }
+        }
+        crate::operator::FlushOutput::Done => return Ok(true),
+    }
+    Ok(false)
+}
+
+/// The window's partitions evaluated from their own files so far.
+fn external(op: &Window) -> u64 {
+    op.counters
+        .external
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Rows read back in the flush phase cannot spill, so one driver's flush phase leaves a quarter of the pool's limit
+/// to the operators after the window: a partition that would take more is evaluated from its own file. Before, the
+/// flush phase buffered rows until the pool refused them, and the aggregate above another window driver was refused
+/// its first batch (`krishiv-session` `udaf` `window_partitions_read_back_from_disk_keep_the_udaf_results`, flaky).
+#[tokio::test]
+async fn one_flushing_driver_leaves_a_quarter_of_the_pool_free() {
+    let limit = 8 << 20;
+    let rows: Vec<Row> = (0..40_000)
+        .map(|i| (Some(0), Some(i), i, Some(i % 1_000)))
+        .collect();
+    let input: Vec<Batch> = rows.chunks(1_000).map(batch).collect();
+    let window = plan(functions(), true);
+    let plain = Window::new(schema(), window.clone(), true, None).unwrap();
+    let (_r, plain_ctx) = task(1 << 30);
+    let want = outputs(
+        &drive(&plain, &plain_ctx, &input).unwrap(),
+        window.functions.len(),
+    );
+    let (_dir, scope) = spill_scope();
+    let op = Window::new(schema(), window.clone(), true, Some(scope)).unwrap();
+    let (root, ctx) = task(limit);
+    let mut local = op.local_state(&ctx).unwrap();
+    let mut got = ingest(&op, &mut local, &ctx, &input, 0).await;
+    let mut peak = 0;
+    while !flush_step(&op, &mut local, &ctx, &mut got).await.unwrap() {
+        peak = peak.max(root.reserved());
+    }
+    assert!(
+        external(&op) > 0,
+        "the partition was evaluated from its own file"
+    );
+    assert!(
+        peak <= limit - limit / 4,
+        "the flush phase held {peak} of {limit} bytes"
+    );
+    assert_eq!(outputs(&got, window.functions.len()), want);
+    drop((got, local));
+    ctx.consumer().consumer().release_credit();
+    drop(ctx);
+    assert_eq!(root.reserved(), 0, "the query pool is empty at the end");
+}
+
+/// The window's drivers in their flush phase share the three quarters: two drivers of one window on one pool,
+/// flushing in turn, together leave a quarter of the limit free (review of db82e9f60, finding 1: each driver took
+/// three quarters of its own).
+#[tokio::test]
+async fn flushing_drivers_together_leave_a_quarter_of_the_pool_free() {
+    let limit = 8 << 20;
+    let inputs: Vec<Vec<Batch>> = (0..2_i64)
+        .map(|p| {
+            let rows: Vec<Row> = (0..30_000)
+                .map(|i| (Some(p), Some(i), p * 100_000 + i, Some(i % 1_000)))
+                .collect();
+            rows.chunks(1_000).map(batch).collect()
+        })
+        .collect();
+    let window = plan(functions(), true);
+    let plain = Window::new(schema(), window.clone(), true, None).unwrap();
+    let (_r, plain_ctx) = task(1 << 30);
+    let want: Vec<Vec<String>> = inputs
+        .iter()
+        .map(|input| {
+            outputs(
+                &drive(&plain, &plain_ctx, input).unwrap(),
+                window.functions.len(),
+            )
+        })
+        .collect();
+    let (_dir, scope) = spill_scope();
+    let op = Window::new(schema(), window.clone(), true, Some(scope)).unwrap();
+    let (root, first) = task(limit);
+    let second = TaskContext::new(
+        Arc::clone(first.query()),
+        TokioExecutor::deterministic(1).unwrap(),
+        SpillOwner::new(),
+        OperatorId(0),
+        "window",
+    );
+    let ctxs = [first, second];
+    let mut locals: Vec<crate::operator::LocalState> =
+        ctxs.iter().map(|c| op.local_state(c).unwrap()).collect();
+    let mut got = [Vec::new(), Vec::new()];
+    for d in 0..2 {
+        // Every batch spills, so the drivers' rows are on disk when the flush phase starts.
+        got[d] = ingest(&op, &mut locals[d], &ctxs[d], &inputs[d], 1).await;
+    }
+    let (mut done, mut peak) = ([false, false], 0);
+    while !(done[0] && done[1]) {
+        for d in 0..2 {
+            if !done[d] {
+                done[d] = flush_step(&op, &mut locals[d], &ctxs[d], &mut got[d])
+                    .await
+                    .unwrap();
+                peak = peak.max(root.reserved());
+            }
+        }
+    }
+    assert!(
+        external(&op) > 0,
+        "a partition was evaluated from its own file"
+    );
+    assert!(
+        peak <= limit - limit / 4,
+        "the flush phase of two drivers held {peak} of {limit} bytes"
+    );
+    for d in 0..2 {
+        assert_eq!(outputs(&got[d], window.functions.len()), want[d]);
+    }
+    drop((got, locals));
+    for c in &ctxs {
+        c.consumer().consumer().release_credit();
+    }
+    drop(ctxs);
+    assert_eq!(root.reserved(), 0, "the query pool is empty at the end");
+}
+
+/// A driver that enters its flush phase after another one read back rows does not get a share of its own: what
+/// the first holds is counted, so the two together still leave a quarter of the limit free (review of 55958cf89,
+/// finding 1: the divisor rose after the first driver had taken three quarters).
+#[tokio::test]
+async fn a_driver_flushing_later_counts_what_the_first_holds() {
+    let limit = 8 << 20;
+    let inputs: Vec<Vec<Batch>> = (0..2_i64)
+        .map(|p| {
+            let rows: Vec<Row> = (0..40_000)
+                .map(|i| (Some(p), Some(i), p * 100_000 + i, Some(i % 1_000)))
+                .collect();
+            rows.chunks(1_000).map(batch).collect()
+        })
+        .collect();
+    let window = plan(functions(), true);
+    let plain = Window::new(schema(), window.clone(), true, None).unwrap();
+    let (_r, plain_ctx) = task(1 << 30);
+    let want: Vec<Vec<String>> = inputs
+        .iter()
+        .map(|input| {
+            outputs(
+                &drive(&plain, &plain_ctx, input).unwrap(),
+                window.functions.len(),
+            )
+        })
+        .collect();
+    let (_dir, scope) = spill_scope();
+    let op = Window::new(schema(), window.clone(), true, Some(scope)).unwrap();
+    let (root, first) = task(limit);
+    let second = TaskContext::new(
+        Arc::clone(first.query()),
+        TokioExecutor::deterministic(1).unwrap(),
+        SpillOwner::new(),
+        OperatorId(0),
+        "window",
+    );
+    let ctxs = [first, second];
+    let mut locals: Vec<crate::operator::LocalState> =
+        ctxs.iter().map(|c| op.local_state(c).unwrap()).collect();
+    let mut got = [Vec::new(), Vec::new()];
+    // Driver 0 alone: its input ends and it reads back until it holds more than half of the limit.
+    got[0] = ingest(&op, &mut locals[0], &ctxs[0], &inputs[0], 1).await;
+    let mut done = [false, false];
+    let mut peak = 0;
+    while root.reserved() <= limit / 2 {
+        done[0] = flush_step(&op, &mut locals[0], &ctxs[0], &mut got[0])
+            .await
+            .unwrap();
+        peak = peak.max(root.reserved());
+        assert!(!done[0], "driver 0 read back more than half of the limit");
+    }
+    // Then driver 1's input ends. Driver 0 keeps what it holds (the operator above it takes its time, so it is not
+    // stepped) while driver 1 reads back: driver 1's room is what is left under three quarters, so it goes to its
+    // file rather than take the pool past them.
+    got[1] = ingest(&op, &mut locals[1], &ctxs[1], &inputs[1], 1).await;
+    let before = external(&op);
+    while !done[1] && external(&op) == before {
+        done[1] = flush_step(&op, &mut locals[1], &ctxs[1], &mut got[1])
+            .await
+            .unwrap();
+        peak = peak.max(root.reserved());
+    }
+    // Then both finish.
+    while !(done[0] && done[1]) {
+        for d in 0..2 {
+            if !done[d] {
+                done[d] = flush_step(&op, &mut locals[d], &ctxs[d], &mut got[d])
+                    .await
+                    .unwrap();
+                peak = peak.max(root.reserved());
+            }
+        }
+    }
+    assert!(
+        external(&op) > 0,
+        "a partition was evaluated from its own file"
+    );
+    assert!(
+        peak <= limit - limit / 4,
+        "the flush phases of two drivers held {peak} of {limit} bytes"
+    );
+    for d in 0..2 {
+        assert_eq!(outputs(&got[d], window.functions.len()), want[d]);
+    }
+    drop((got, locals));
+    for c in &ctxs {
+        c.consumer().consumer().release_credit();
+    }
+    drop(ctxs);
+    assert_eq!(root.reserved(), 0, "the query pool is empty at the end");
+}
+
+/// A running `collect_list` cannot be evaluated from a file, so the flush phase's bound does not apply to it: a
+/// spilled partition whose read-back takes between three quarters of the limit and the limit is evaluated in memory,
+/// as the pool grants it (review of db82e9f60, finding 2: the bound sent it to its file, which refuses it).
+#[tokio::test]
+async fn a_growing_state_reads_back_past_three_quarters_of_the_limit() {
+    let running = WindowFrame::running(FrameUnits::Rows);
+    let window = plan(
+        vec![(agg(AggregateFunction::CollectList, Some(3)), running)],
+        true,
+    );
+    let rows: Vec<Row> = (0..1_500).map(|i| (Some(0), Some(i), i, Some(i))).collect();
+    let input: Vec<Batch> = rows.chunks(250).map(batch).collect();
+    let plain = Window::new(schema(), window.clone(), true, None).unwrap();
+    let (_r, plain_ctx) = task(1 << 30);
+    let want = outputs(&drive(&plain, &plain_ctx, &input).unwrap(), 1);
+    // What the flush phase holds for this partition, without a bound to meet.
+    let flush_peak = |limit: usize| {
+        let input = input.clone();
+        let window = window.clone();
+        async move {
+            let (_dir, scope) = spill_scope();
+            let op = Window::new(schema(), window, true, Some(scope)).unwrap();
+            let (root, ctx) = task(limit);
+            let mut local = op.local_state(&ctx).unwrap();
+            let mut got = ingest(&op, &mut local, &ctx, &input, 1).await;
+            let mut peak = 0;
+            let mut result = Ok(());
+            loop {
+                match flush_step(&op, &mut local, &ctx, &mut got).await {
+                    Ok(true) => break,
+                    Ok(false) => peak = peak.max(root.reserved()),
+                    Err(e) => {
+                        result = Err(e);
+                        break;
+                    }
+                }
+            }
+            (result.map(|()| outputs(&got, 1)), peak, external(&op))
+        }
+    };
+    let (out, need, _) = flush_peak(1 << 30).await;
+    assert_eq!(out.unwrap(), want);
+    // The partition's read-back is past three quarters of this limit and within it.
+    let limit = need + need / 5;
+    assert!(need > limit - limit / 4 && need <= limit);
+    let (out, _, external) = flush_peak(limit).await;
+    assert_eq!(out.unwrap(), want, "the partition is evaluated in memory");
+    assert_eq!(external, 0, "no partition was evaluated from its own file");
+}
