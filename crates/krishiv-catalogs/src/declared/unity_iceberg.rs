@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
-use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
+use krishiv_session::catalog_decl::{CatalogAuth, CatalogDecl, CatalogStorage};
 
 use super::table::{METADATA_TTL, RestCatalog};
 use super::vended::VendedCache;
@@ -65,6 +65,7 @@ pub(super) fn catalog(
     )?;
     Ok(RestCatalog::new(
         decl,
+        matches!(decl.auth, CatalogAuth::Delegated { .. }),
         Arc::new(client),
         METADATA_TTL,
         false,

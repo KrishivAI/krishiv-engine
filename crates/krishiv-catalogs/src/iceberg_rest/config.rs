@@ -18,7 +18,7 @@ pub const ONELAKE_URI: &str = "https://onelake.table.fabric.microsoft.com/iceber
 /// The OAuth2 scope the Java client asks for when none is configured (`OAuth2Properties.CATALOG_SCOPE`).
 pub const DEFAULT_SCOPE: &str = "catalog";
 
-pub use crate::auth::tokens::RestAuth;
+pub use crate::auth::tokens::{RestAuth, TokenSource};
 
 /// The limits of one client (design P3-lakehouse §5.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +95,10 @@ pub struct RestConfig {
     pub allow_http: bool,
     /// The limits.
     pub limits: RestLimits,
+    /// Name the call's end user in `x-krishiv-act-as-user` on every request (`option.actAsUser`; a
+    /// catalog that takes the server's own token and decides by the user it acts for). A call without an end user
+    /// is refused before anything is sent.
+    pub act_as_user: bool,
     /// The egress policy connector every request goes out on (design P3-T067 §5.2): the server's policy scoped to
     /// this catalog's declared hosts, no redirects. `None` is a connector under no rule (embedded use, tests), still
     /// with no redirect followed and no ambient proxy.
@@ -123,6 +127,7 @@ impl RestConfig {
             vended_credentials: false,
             allow_http: false,
             limits: RestLimits::default(),
+            act_as_user: false,
             egress: None,
         })
     }

@@ -22,6 +22,8 @@
 //! krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
 //! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+//! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
+//!                                                                                  principal's name only: for a catalog that binds each session's user itself)
 //! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 //! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
 //! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
@@ -144,7 +146,7 @@ impl CatalogType {
     /// The `option.<key>` names this type takes (§2.1: anything else fails startup).
     fn options(self) -> &'static [&'static str] {
         match self {
-            Self::IcebergRest => &["prefix", "write"],
+            Self::IcebergRest => &["prefix", "write", "actAsUser"],
             Self::Hive => &["requestTimeout", "write"],
             Self::Glue => &[
                 "region",

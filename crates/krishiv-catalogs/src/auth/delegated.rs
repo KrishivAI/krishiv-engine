@@ -106,6 +106,8 @@ pub struct RestCaller {
     pub subject: Option<SubjectToken>,
     /// How the session authenticated, for the refusal message (`token`, `mtls`, ...).
     pub authenticated_with: String,
+    /// The end user's name, which `option.actAsUser` sends in `x-krishiv-act-as-user`.
+    pub act_as_user: Option<String>,
 }
 
 impl RestCaller {
@@ -130,7 +132,15 @@ impl RestCaller {
             delegated_by,
             subject,
             authenticated_with: authenticated_with.into(),
+            act_as_user: None,
         }
+    }
+
+    /// The same, naming `name` as the end user for `option.actAsUser`.
+    #[must_use]
+    pub fn with_act_as_user(mut self, name: impl Into<String>) -> Self {
+        self.act_as_user = Some(name.into());
+        self
     }
 }
 

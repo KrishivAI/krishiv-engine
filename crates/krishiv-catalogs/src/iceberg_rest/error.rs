@@ -66,6 +66,11 @@ pub enum RestError {
     },
     /// The egress policy refused the host, before anything was sent (SK3 E1).
     Egress(krishiv_store::egress::EgressRefusal),
+    /// The catalog's `token = file:` could not be read when a request needed it (it is read again for every
+    /// request, so a rotated token is used at once); nothing was sent. The reason names no path and no token.
+    TokenFile(String),
+    /// `option.actAsUser`: the call has no end user to name, so nothing was sent.
+    NoActAsUser,
     /// A delegated catalog has no usable user token, or the IdP refused the exchange (T067 §3.3). The reason is
     /// Krishiv's own text: at most an OAuth `error` code, never a token or `error_description`.
     Delegation(String),
@@ -95,6 +100,7 @@ impl From<HttpError> for RestError {
             },
             HttpError::TokenRefused { status, error } => Self::TokenRefused { status, error },
             HttpError::Protocol(d) => Self::Protocol(d),
+            HttpError::TokenFile(d) => Self::TokenFile(d),
             HttpError::Transport(d) => Self::Transport(d),
             HttpError::Client {
                 detail,
@@ -180,6 +186,8 @@ impl RestError {
             Self::Transport(d) => format!("transport: {}", shortened(d)),
             Self::Client { detail, .. } => format!("HTTP client: {}", shortened(detail)),
             Self::Egress(refusal) => format!("egress policy: {refusal}"),
+            Self::TokenFile(d) => format!("token file: {}", shortened(d)),
+            Self::NoActAsUser => "act-as: the call has no end user".to_owned(),
             Self::Delegation(d) => format!("delegation: {}", shortened(d)),
             Self::DelegationLimit { what, value, .. } => format!("limit exceeded: {value} {what}"),
         }
@@ -213,6 +221,10 @@ impl RestError {
                 .to_owned(),
             Self::Client { .. } => "the HTTP client could not be built".to_owned(),
             Self::Egress(_) => "the egress policy refused the host".to_owned(),
+            Self::TokenFile(_) => "the catalog's token file could not be read".to_owned(),
+            Self::NoActAsUser => {
+                "the catalog acts for the statement's user, and this call has none".to_owned()
+            }
             Self::Delegation(_) | Self::DelegationLimit { .. } => {
                 "delegated access failed".to_owned()
             }

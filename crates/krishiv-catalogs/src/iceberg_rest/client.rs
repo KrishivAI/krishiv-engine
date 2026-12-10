@@ -88,6 +88,10 @@ const NO_SUCH_TABLE: &[&str] = &["NoSuchTableException", "NoSuchNamespaceExcepti
 /// The `absent` kinds that make every 404 of the route itself absence, whatever its error model.
 const ANY_404: &[&str] = &["*"];
 
+/// The header naming the end user a catalog with `option.actAsUser` is called for (the name Krishiv's Connect
+/// listener reads for plain act-as).
+pub const ACT_AS_USER: &str = "x-krishiv-act-as-user";
+
 /// The longest `next-page-token` accepted; a token is an opaque cursor, not a payload.
 const MAX_PAGE_TOKEN_BYTES: usize = 4096;
 
@@ -404,6 +408,7 @@ impl RestClient {
         loop {
             let mut request = Request::get(url.clone());
             request.headers = headers.to_vec();
+            request.headers.extend(self.act_as(caller)?);
             let bearer = match *table_token {
                 Some(t) => Some(t.clone()),
                 None => tokens.token(caller, &self.http, deadline)?,
@@ -418,7 +423,10 @@ impl RestClient {
                     wipe_bytes(&mut response.body);
                     continue;
                 }
-                401 if !retried && tokens.refreshable() => {
+                401 if !retried
+                    && tokens.refreshable()
+                    && bearer.as_ref().is_none_or(|b| tokens.worth_retry(b)) =>
+                {
                     if let Some(refused) = &bearer {
                         tokens.invalidate(refused);
                     }
@@ -459,6 +467,13 @@ impl RestClient {
                 // Refused by the token source before anything is sent.
                 _ => caller.identity.clone(),
             }
+        } else if self.config.act_as_user {
+            // A catalog acting for the call's user may answer per user, so one user's answer
+            // never serves another.
+            caller
+                .act_as_user
+                .as_ref()
+                .map(|u| format!("act-as:{}:{u}", u.len()))
         } else {
             None
         };
@@ -521,10 +536,11 @@ impl RestClient {
         Ok(slot().insert(key, fetched))
     }
 
-    /// The server's merged configuration (after the first call).
+    /// The server's merged configuration (after the first call), as the catalog itself sees it.
     ///
     /// # Errors
-    /// The `/v1/config` call failed.
+    /// The `/v1/config` call failed. On an `actAsUser` catalog it always fails with no request
+    /// sent: this call names no end user, and such a catalog sends nothing that names none.
     pub fn catalog_config(&self) -> Result<CatalogConfig, KrishivError> {
         Ok(self
             .server(&RestCaller::server(), self.deadline())?
@@ -784,6 +800,22 @@ impl RestClient {
     }
 
     /// `X-Iceberg-Access-Delegation` as `loadTable` and a commit send it.
+    /// `x-krishiv-act-as-user` naming `caller`'s end user (percent-encoded, as Krishiv's Connect listener reads
+    /// it) when the catalog acts for its users (`option.actAsUser`); nothing otherwise.
+    ///
+    /// # Errors
+    /// [`RestError::NoActAsUser`] when the catalog acts for its users and `caller` names none: the call would
+    /// otherwise reach the catalog as the server itself.
+    fn act_as(&self, caller: &RestCaller) -> Result<Option<(&'static str, String)>, RestError> {
+        if !self.config.act_as_user {
+            return Ok(None);
+        }
+        match caller.act_as_user.as_deref() {
+            Some(name) if !name.is_empty() => Ok(Some((ACT_AS_USER, path_segment(name)))),
+            _ => Err(RestError::NoActAsUser),
+        }
+    }
+
     fn delegation_headers(&self) -> Vec<(&'static str, String)> {
         if self.config.vended_credentials {
             vec![(
@@ -836,7 +868,11 @@ impl RestClient {
                 self.url(&server, &["namespaces", &ns, "tables", &name])
             })
             .map_err(|e| unsent(e.detail()))?;
-        let headers = self.delegation_headers();
+        let mut headers = self.delegation_headers();
+        headers.extend(
+            self.act_as(caller)
+                .map_err(|e| unsent(format!("no end user: {}", e.detail())))?,
+        );
         let mut retried = false;
         loop {
             let bearer = self
@@ -866,7 +902,11 @@ impl RestClient {
                     });
                 }
             };
-            if response.status == 401 && !retried && self.tokens.refreshable() {
+            if response.status == 401
+                && !retried
+                && self.tokens.refreshable()
+                && bearer.as_ref().is_none_or(|b| self.tokens.worth_retry(b))
+            {
                 if let Some(refused) = &bearer {
                     self.tokens.invalidate(refused);
                 }
