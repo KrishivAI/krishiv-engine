@@ -1,0 +1,10 @@
+[
+  {"spark": "4.0.0", "file": "interop-annotated-shredded.parquet", "allowReadingShredded": false, "query": "to_json(v) where k = 3", "result": {"error": "FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER (KD001)", "root": "NullPointerException: "}},
+  {"spark": "4.0.0", "file": "interop-annotated-shredded.parquet", "allowReadingShredded": true, "query": "to_json(v) where k = 3", "result": {"error": "FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER (KD001)", "root": "NullPointerException: "}},
+  {"spark": "4.0.0", "file": "interop-annotated-unshredded.parquet", "allowReadingShredded": false, "query": "to_json(v) where k = 3", "result": {"error": "FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER (KD001)", "root": "NullPointerException: "}},
+  {"spark": "4.0.0", "file": "interop-annotated-unshredded.parquet", "allowReadingShredded": true, "query": "to_json(v) where k = 3", "result": {"error": "FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER (KD001)", "root": "NullPointerException: "}},
+  {"spark": "4.0.0", "file": "interop-unannotated-shredded.parquet", "allowReadingShredded": false, "query": "to_json(v) where k = 3", "result": {"error": "FAILED_READ_FILE.NO_HINT (KD001) <- INVALID_VARIANT_FROM_PARQUET.WRONG_NUM_FIELDS (22023)", "root": "AnalysisException: [INVALID_VARIANT_FROM_PARQUET.WRONG_NUM_FIELDS] Invalid variant. Variant column must contain exactly two fields. SQLSTATE: 22023"}},
+  {"spark": "4.0.0", "file": "interop-unannotated-shredded.parquet", "allowReadingShredded": true, "query": "to_json(v) where k = 3", "result": {"rows": "[{\"a\":3}]"}},
+  {"spark": "4.0.0", "file": "interop-unannotated-unshredded.parquet", "allowReadingShredded": false, "query": "to_json(v) where k = 3", "result": {"rows": "[{\"a\":3}]"}},
+  {"spark": "4.0.0", "file": "interop-unannotated-unshredded.parquet", "allowReadingShredded": true, "query": "to_json(v) where k = 3", "result": {"rows": "[{\"a\":3}]"}}
+]
