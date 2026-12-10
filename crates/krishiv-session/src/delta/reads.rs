@@ -4,8 +4,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use krishiv_common::config::Config;
+use krishiv_common::config::{Config, ConfigValue, SESSION_TIME_ZONE};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_connectors_delta::cdf::{ChangeFeed, ChangeFeedTable, ChangeRange};
 use krishiv_connectors_delta::engine::pool::LogPool;
 use krishiv_connectors_delta::engine::{DeltaEngine, DeltaLimits};
 use krishiv_connectors_delta::table::{
@@ -15,6 +16,7 @@ use krishiv_exec::CancellationToken;
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
 use krishiv_io::{IoContext, StoreId};
+use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
@@ -25,16 +27,42 @@ use super::DeltaInputs;
 /// The runtime's cross-query snapshot cache (ADR 0037).
 pub(crate) type DeltaCache = SnapshotCache;
 
-/// Delta's read options Krishiv does not take yet (time travel, PR-08b's `TableVersionSpec`; the
-/// change data feed, PR-37e).
-const REFUSED_OPTIONS: &[&str] = &[
-    "versionasof",
-    "timestampasof",
-    "readchangefeed",
-    "readchangedata",
-    "startingversion",
-    "startingtimestamp",
-];
+/// Delta's read options Krishiv does not take yet (time travel, PR-08b's `TableVersionSpec`).
+const REFUSED_OPTIONS: &[&str] = &["versionasof", "timestampasof"];
+
+/// The change data feed's range options, taken only on a `readChangeFeed` read (P4-T026).
+const CHANGE_RANGE_OPTIONS: &[&str] = &["startingversion", "startingtimestamp"];
+
+/// Whether `options` ask for the change data feed: `readChangeFeed` or its older name
+/// `readChangeData` read with Scala's `toBoolean` (delta-spark's `DeltaOptions.readChangeFeed`);
+/// keys without regard to case. A value other than `true`/`false` is refused by name.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a value Scala's `toBoolean` refuses.
+pub(crate) fn reads_change_feed(
+    options: &std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
+) -> Result<bool, KrishivError> {
+    let mut on = false;
+    for (k, v) in options {
+        let key = k.to_ascii_lowercase();
+        if key != "readchangefeed" && key != "readchangedata" {
+            continue;
+        }
+        let Some(text) = v.as_plain() else {
+            return Err(unsupported(&format!(
+                "the Delta read option {k} from a secret"
+            )));
+        };
+        if text.eq_ignore_ascii_case("true") {
+            on = true;
+        } else if !text.eq_ignore_ascii_case("false") {
+            return Err(unsupported(&format!(
+                "the Delta read option {k} = {text} (not true or false)"
+            )));
+        }
+    }
+    Ok(on)
+}
 
 /// What `CREATE TABLE ... USING delta LOCATION` reads of the table at a location.
 #[derive(Debug)]
@@ -76,6 +104,8 @@ pub(crate) struct DeltaReads {
     /// when the token fires, so it never outlives the reads (their drop cancels the token).
     watcher: Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
     opened: Mutex<Vec<(String, Arc<DeltaTable>)>>,
+    /// The change data feeds read, by table key and range options.
+    feeds: Mutex<Vec<(String, Arc<ChangeFeedTable>)>>,
 }
 
 impl std::fmt::Debug for DeltaReads {
@@ -116,6 +146,7 @@ impl DeltaReads {
             cancel,
             watcher: Mutex::new(watcher),
             opened: Mutex::new(Vec::new()),
+            feeds: Mutex::new(Vec::new()),
         }
     }
 
@@ -176,7 +207,16 @@ impl DeltaReads {
             .find(|k| REFUSED_OPTIONS.contains(&k.to_ascii_lowercase().as_str()))
         {
             return Err(unsupported(&format!(
-                "the Delta read option {key} (time travel and the change data feed)"
+                "the Delta read option {key} (time travel)"
+            )));
+        }
+        if !reads_change_feed(options)?
+            && let Some(key) = options
+                .keys()
+                .find(|k| CHANGE_RANGE_OPTIONS.contains(&k.to_ascii_lowercase().as_str()))
+        {
+            return Err(unsupported(&format!(
+                "the Delta read option {key} without readChangeFeed"
             )));
         }
         let [path] = paths.as_slice() else {
@@ -274,6 +314,12 @@ impl DeltaReads {
         scanned: &arrow_schema::SchemaRef,
     ) -> Result<(), KrishivError> {
         let (_, root) = self.root_of(source)?;
+        if is_change_feed(source)? {
+            // The feed's columns are the latest snapshot's plus the change columns: the
+            // analysis read them through `columns` in this query.
+            self.open_feed(source, name).await?;
+            return Ok(());
+        }
         let label = name.clone().unwrap_or_else(|| hadoop_path(&root));
         let table = self.open(source, name).await?;
         let log = columns_of(&table)?;
@@ -297,7 +343,74 @@ impl DeltaReads {
         source: &ReadSource,
         name: Option<String>,
     ) -> Result<Vec<TableColumn>, KrishivError> {
+        if is_change_feed(source)? {
+            return fields_columns(&self.open_feed(source, name).await?.feed().schema());
+        }
         columns_of(&*self.open(source, name).await?)
+    }
+
+    /// The change data feed `source` reads (a `readChangeFeed` read), opened now unless this
+    /// query already did: one feed per store, root and range options per query.
+    ///
+    /// # Errors
+    /// As [`Self::root_of`]; the range options' errors (`ChangeRange::from_options`) and the
+    /// feed's (`ChangeFeed::open`).
+    pub(crate) async fn open_feed(
+        &self,
+        source: &ReadSource,
+        name: Option<String>,
+    ) -> Result<Arc<ChangeFeedTable>, KrishivError> {
+        let (store, root) = self.root_of(source)?;
+        let key = feed_key(&table_key(&store, &root), source);
+        if let Some(t) = self.find_feed(&key) {
+            return Ok(t);
+        }
+        let ReadSource::Files { options, .. } = source else {
+            return Err(internal("a Delta read that is not a read of files"));
+        };
+        let zone = self.session_zone()?;
+        let today = krishiv_kernels::text::today_in(now_micros(), &zone);
+        let range = ChangeRange::from_options(
+            |k| {
+                options
+                    .iter()
+                    .find(|(o, _)| o.eq_ignore_ascii_case(k))
+                    .and_then(|(_, v)| v.as_plain())
+            },
+            zone,
+            today,
+        )?;
+        let engine = self.engine(store, root)?;
+        let feed = Arc::new(ChangeFeedTable::new(
+            ChangeFeed::open(engine, range, name).await?,
+        ));
+        let mut feeds = self.feeds.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, t)) = feeds.iter().find(|(k, _)| *k == key) {
+            return Ok(Arc::clone(t));
+        }
+        feeds.push((key, Arc::clone(&feed)));
+        Ok(feed)
+    }
+
+    fn find_feed(&self, key: &str) -> Option<Arc<ChangeFeedTable>> {
+        self.feeds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, t)| Arc::clone(t))
+    }
+
+    /// The query's session zone (`spark.sql.session.timeZone` of its configuration snapshot,
+    /// where an unset zone is already the local one).
+    fn session_zone(&self) -> Result<ZoneRef, KrishivError> {
+        let name = self
+            .config
+            .get(&SESSION_TIME_ZONE)
+            .and_then(ConfigValue::as_str)
+            .unwrap_or("UTC");
+        resolve_zone(name.trim())
+            .map_err(|e| internal(&format!("the session time zone {name}: {e}")))
     }
 
     /// The table at the location `source` reads, for `CREATE TABLE ... USING delta`: its
@@ -389,7 +502,16 @@ impl DeltaReads {
         source: &ReadSource,
     ) -> Result<Arc<dyn TableProvider>, KrishivError> {
         let (store, root) = self.root_of(source)?;
-        self.find(&table_key(&store, &root))
+        let key = table_key(&store, &root);
+        if is_change_feed(source)? {
+            return self
+                .find_feed(&feed_key(&key, source))
+                .map(|t| t as Arc<dyn TableProvider>)
+                .ok_or_else(|| {
+                    internal("a Delta change feed scan whose feed was not opened before planning")
+                });
+        }
+        self.find(&key)
             .map(|t| t as Arc<dyn TableProvider>)
             .ok_or_else(|| internal("a Delta scan whose table was not opened before planning"))
     }
@@ -397,8 +519,12 @@ impl DeltaReads {
 
 /// The columns of `table`'s schema, nullability kept.
 fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
-    table
-        .schema()
+    fields_columns(&table.schema())
+}
+
+/// The columns of `schema`, nullability kept.
+fn fields_columns(schema: &arrow_schema::SchemaRef) -> Result<Vec<TableColumn>, KrishivError> {
+    schema
         .fields()
         .iter()
         .map(|f| {
@@ -410,6 +536,42 @@ fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
             })
         })
         .collect()
+}
+
+/// Whether `source` is a `readChangeFeed` read.
+fn is_change_feed(source: &ReadSource) -> Result<bool, KrishivError> {
+    match source {
+        ReadSource::Files { options, .. } => reads_change_feed(options),
+        _ => Ok(false),
+    }
+}
+
+/// The query-local key of a change feed read of the table `table` names: its range options
+/// (keys lower-cased, values as written) after the table's key.
+fn feed_key(table: &str, source: &ReadSource) -> String {
+    let mut key = format!("{table}\u{0}cdf");
+    if let ReadSource::Files { options, .. } = source {
+        let mut range: Vec<(String, &str)> = options
+            .iter()
+            .filter_map(|(k, v)| {
+                let k = k.to_ascii_lowercase();
+                (k.starts_with("starting") || k.starts_with("ending"))
+                    .then(|| (k, v.as_plain().unwrap_or("")))
+            })
+            .collect();
+        range.sort_unstable();
+        for (k, v) in range {
+            key.push_str(&format!("\u{0}{k}={v}"));
+        }
+    }
+    key
+}
+
+/// The wall clock in microseconds since the epoch (a time-of-day bound's date).
+fn now_micros() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
 }
 
 fn unsupported(feature: &str) -> KrishivError {

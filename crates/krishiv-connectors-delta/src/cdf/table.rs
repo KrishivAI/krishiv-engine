@@ -4,7 +4,7 @@
 //!
 //! The scan is one driver pulling the kernel's change batches in order (the kernel reads a
 //! commit's files one after another); projections are pushed (nested paths too), filters stay
-//! above it. Each batch is charged to the driver's reservation from the pull until the next one,
+//! above it, and join build sides' runtime filters are applied to each batch. Each batch is charged to the driver's reservation from the pull until the next one,
 //! so a query under its memory limit fails rather than overshoots on a wide commit.
 
 use std::any::Any;
@@ -14,8 +14,8 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::planner::TableProvider;
 use krishiv_exec::{
-    FilterPushdown, GlobalState, LocalState, PushedFilter, ScanPushdown, ScanPushdowns, Source,
-    TaskContext,
+    FilterPushdown, GlobalState, LocalState, PushedFilter, RuntimeFilters, ScanPushdown,
+    ScanPushdowns, Source, SourceRows, TaskContext,
 };
 use krishiv_io::{ColumnPath, MetadataCols};
 use krishiv_memory::Reservation;
@@ -83,6 +83,7 @@ impl ScanPushdown for ChangeScan {
             feed: self.feed.clone(),
             projection: pushdowns.projection,
             output,
+            runtime: pushdowns.dynamic,
         }))
     }
 }
@@ -92,6 +93,9 @@ struct ChangeSource {
     feed: ChangeFeed,
     projection: Option<Vec<ColumnPath>>,
     output: SchemaRef,
+    /// Join build sides' runtime filters, applied last to each batch (a consumer may take the
+    /// row stage over: the driver builds it whatever happens).
+    runtime: RuntimeFilters,
 }
 
 /// Where the scan's one reader is.
@@ -108,6 +112,7 @@ struct Global {
 struct Local {
     /// The last batch returned, held until the next pull.
     memory: Reservation,
+    rows: SourceRows,
 }
 
 impl Source for ChangeSource {
@@ -135,8 +140,11 @@ impl Source for ChangeSource {
         ctx: &TaskContext,
         _global: &GlobalState,
     ) -> krishiv_exec::Result<LocalState> {
+        let mut rows = self.runtime.source_rows(&self.output, ctx.partition());
+        rows.start_partition();
         Ok(Box::new(Local {
             memory: ctx.consumer().reservation(),
+            rows,
         }))
     }
 
@@ -170,6 +178,8 @@ impl Source for ChangeSource {
                 Some(paths) => krishiv_io::project_batch(&batch, paths)?,
                 None => batch,
             };
+            // After every other filter, as Spark evaluates a runtime filter last.
+            let batch = local.rows.apply(batch)?;
             Ok(Some(Batch::new(batch)))
         })
     }
