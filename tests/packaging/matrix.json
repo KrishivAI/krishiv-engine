@@ -1,48 +1,56 @@
 {
   "artifacts": [
     {
+      "budget": "bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`)",
       "flags": "",
       "key": "wheel",
       "package": "krishiv-python",
       "title": "Python wheel (`pip install krishiv`)"
     },
     {
+      "budget": "bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`)",
       "flags": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest",
       "key": "wheel-cp314t",
       "package": "krishiv-python",
       "title": "Free-threaded wheel (cp314t)"
     },
     {
+      "budget": "third-party crates (`budgets`)",
       "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest",
       "key": "cli-release",
       "package": "krishiv-cli",
       "title": "CLI release binaries (install.sh, GitHub releases)"
     },
     {
+      "budget": "third-party crates (`budgets`)",
       "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest",
       "key": "docker",
       "package": "krishiv-cli",
       "title": "Container image"
     },
     {
+      "budget": "`dist` binary bytes, third-party crates (`budgets`)",
       "flags": "",
       "key": "cargo-install",
       "package": "krishiv-cli",
       "title": "`cargo install krishiv-cli`"
     },
     {
+      "budget": "third-party crates (`budgets`)",
       "flags": "",
       "key": "crate",
       "package": "krishiv",
       "title": "`krishiv` crate (default features)"
     },
     {
+      "budget": "third-party crates (`budgets`)",
       "flags": "--features full",
       "key": "crate-full",
       "package": "krishiv",
       "title": "`krishiv` crate (`full`)"
     },
     {
+      "budget": "third-party crates (`budgets`)",
       "flags": "",
       "key": "npm",
       "package": "krishiv-node",
