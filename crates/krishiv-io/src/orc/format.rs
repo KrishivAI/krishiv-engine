@@ -15,13 +15,17 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
-use arrow_array::types::Decimal64Type;
-use arrow_array::{
-    Array, ArrayRef, BinaryArray, BinaryViewArray, Decimal128Array, Int64Array, LargeListArray,
-    ListArray, MapArray, RecordBatch, RecordBatchOptions, StringArray, StringViewArray,
-    StructArray, TimestampMicrosecondArray,
+use arrow_array::types::{
+    Decimal64Type, DurationMicrosecondType, IntervalYearMonthType, TimestampMicrosecondType,
 };
-use arrow_schema::{DataType as ArrowType, Field, FieldRef, Fields, Schema, SchemaRef, TimeUnit};
+use arrow_array::{
+    Array, ArrayRef, BinaryArray, BinaryViewArray, Decimal128Array, Int32Array, Int64Array,
+    LargeListArray, ListArray, MapArray, RecordBatch, RecordBatchOptions, StringArray,
+    StringViewArray, StructArray, TimestampMicrosecondArray,
+};
+use arrow_schema::{
+    DataType as ArrowType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
+};
 use bytes::{Buf, Bytes};
 use futures::future::BoxFuture;
 
@@ -32,7 +36,7 @@ use super::proto::wire::Decode;
 use super::reader::ChunkReader;
 use super::reader::metadata::{FileMetadata as OrcFileMetadata, read_metadata};
 use super::row_selection::RowSelection as OrcSelection;
-use super::schema::{ArrowSchemaOptions, RootDataType, TimestampPrecision};
+use super::schema::{ArrowSchemaOptions, CATALYST_TYPE, RootDataType, TimestampPrecision};
 use super::stripe::Stripe;
 use crate::error::{FormatError, FormatResult, unsupported};
 use crate::format::{
@@ -152,28 +156,61 @@ fn native_schema(root: &RootDataType) -> Schema {
 }
 
 /// The engine type of a decoded type: strings and binary as views, decimals on their carrier,
-/// every timestamp an instant labelled UTC.
-fn spark_type(dt: &ArrowType) -> ArrowType {
-    match dt {
+/// every ORC timestamp an instant labelled UTC, and the type Spark recorded in a column's
+/// `spark.sql.catalyst.type` attribute (`OrcUtils.toCatalystType`): TIMESTAMP_NTZ on a LONG of
+/// microseconds, ANSI intervals on an INT of months or a LONG of microseconds.
+fn spark_type(dt: &ArrowType) -> FormatResult<ArrowType> {
+    Ok(match dt {
         ArrowType::Utf8 => ArrowType::Utf8View,
         ArrowType::Binary => ArrowType::BinaryView,
         ArrowType::Decimal128(p, s) if *p <= krishiv_types::arrow::DECIMAL64_MAX_PRECISION => {
             ArrowType::Decimal64(*p, *s)
         }
         ArrowType::Timestamp(unit, _) => ArrowType::Timestamp(*unit, Some(UTC.into())),
-        ArrowType::Struct(fields) => ArrowType::Struct(spark_fields(fields)),
-        ArrowType::List(f) => ArrowType::List(spark_field(f)),
-        ArrowType::LargeList(f) => ArrowType::LargeList(spark_field(f)),
-        ArrowType::Map(f, sorted) => ArrowType::Map(spark_field(f), *sorted),
+        ArrowType::Struct(fields) => ArrowType::Struct(spark_fields(fields)?),
+        ArrowType::List(f) => ArrowType::List(spark_field(f)?),
+        ArrowType::LargeList(f) => ArrowType::LargeList(spark_field(f)?),
+        ArrowType::Map(f, sorted) => ArrowType::Map(spark_field(f)?, *sorted),
         other => other.clone(),
+    })
+}
+
+fn spark_field(f: &FieldRef) -> FormatResult<FieldRef> {
+    let ty = spark_type(f.data_type())?;
+    let mut metadata = f.metadata().clone();
+    let Some(attr) = metadata.remove(CATALYST_TYPE) else {
+        return Ok(Arc::new(f.as_ref().clone().with_data_type(ty)));
+    };
+    let spark = krishiv_types::parse_data_type(&attr).map_err(FormatError::Other)?;
+    let tagged = spark.to_arrow_field(f.name(), f.is_nullable());
+    let fits = tagged.data_type() == &ty
+        || matches!(
+            (&ty, tagged.data_type()),
+            (
+                ArrowType::Int64,
+                ArrowType::Timestamp(TimeUnit::Microsecond, None)
+                    | ArrowType::Duration(TimeUnit::Microsecond)
+            ) | (
+                ArrowType::Int32,
+                ArrowType::Interval(IntervalUnit::YearMonth)
+            )
+        );
+    if !fits {
+        return Err(FormatError::Other(unsupported(format!(
+            "the ORC column {} of type {ty} that Spark typed {attr}",
+            f.name()
+        ))));
     }
+    metadata.extend(tagged.metadata().clone());
+    Ok(Arc::new(
+        f.as_ref()
+            .clone()
+            .with_data_type(tagged.data_type().clone())
+            .with_metadata(metadata),
+    ))
 }
 
-fn spark_field(f: &FieldRef) -> FieldRef {
-    Arc::new(f.as_ref().clone().with_data_type(spark_type(f.data_type())))
-}
-
-fn spark_fields(fields: &Fields) -> Fields {
+fn spark_fields(fields: &Fields) -> FormatResult<Fields> {
     fields.iter().map(spark_field).collect()
 }
 
@@ -214,6 +251,28 @@ fn retype(array: ArrayRef, to: &ArrowType) -> FormatResult<ArrayRef> {
             })
             .and_then(|a| a.with_precision_and_scale(*p, *s))
             .map(|a| Arc::new(a) as ArrayRef)
+        }
+        ArrowType::Timestamp(TimeUnit::Microsecond, None)
+        | ArrowType::Duration(TimeUnit::Microsecond)
+            if array.data_type() == &ArrowType::Int64 =>
+        {
+            let a = array
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or_else(mismatch)?;
+            Ok(match to {
+                ArrowType::Duration(_) => {
+                    Arc::new(a.reinterpret_cast::<DurationMicrosecondType>()) as ArrayRef
+                }
+                _ => Arc::new(a.reinterpret_cast::<TimestampMicrosecondType>()),
+            })
+        }
+        ArrowType::Interval(IntervalUnit::YearMonth) => {
+            let a = array
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .ok_or_else(mismatch)?;
+            Ok(Arc::new(a.reinterpret_cast::<IntervalYearMonthType>()))
         }
         ArrowType::Timestamp(TimeUnit::Microsecond, tz) => {
             let a = array
@@ -369,7 +428,7 @@ async fn read_meta(io: &IoContext, file: &FileRef) -> FormatResult<OrcMetadata> 
             .ok_or_else(|| corrupt_footer("the stripes' row counts overflow"))?;
     }
     let native = native_schema(meta.root_data_type());
-    let arrow = Arc::new(Schema::new(spark_fields(native.fields())));
+    let arrow = Arc::new(Schema::new(spark_fields(native.fields())?));
     Ok(OrcMetadata {
         file: meta,
         size: file.size,
@@ -518,7 +577,7 @@ impl OrcDecoder {
         let root = meta.file.root_data_type();
         let projected = root.project(&ProjectionMask::named_roots(root, &roots));
         let native = Arc::new(native_schema(&projected));
-        let spark = Arc::new(Schema::new(spark_fields(native.fields())));
+        let spark = Arc::new(Schema::new(spark_fields(native.fields())?));
         let metrics = ScanUnitMetrics {
             units: units.units.len() as u64,
             ..ScanUnitMetrics::default()

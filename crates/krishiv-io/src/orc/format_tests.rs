@@ -3,7 +3,7 @@
 //! by stripe midpoint, selections, `_metadata.row_index`, row-count-only scans and corrupt tails.
 //!
 //! Files: two Apache ORC examples (`tests/fixtures/orc/apache-orc/`). Spark's own reading is
-//! checked by the goldens of the F7 goldens step.
+//! checked by `spark_tests.rs` (Spark 4.2.0 files).
 
 use std::sync::Arc;
 
@@ -31,14 +31,14 @@ const STRIPES: &[u8] = include_bytes!(
 
 const STORE: &str = "memory://orc";
 
-struct Env {
+pub(super) struct Env {
     rt: tokio::runtime::Runtime,
     io: IoContext,
     store: Arc<InMemory>,
 }
 
 impl Env {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
@@ -57,7 +57,7 @@ impl Env {
         }
     }
 
-    fn put(&self, name: &str, bytes: &[u8]) -> FileRef {
+    pub(super) fn put(&self, name: &str, bytes: &[u8]) -> FileRef {
         self.rt.block_on(async {
             let path = Path::from(name);
             object_store::ObjectStoreExt::put(self.store.as_ref(), &path, bytes.to_vec().into())
@@ -81,7 +81,10 @@ impl Env {
             .0
     }
 
-    fn metadata(&self, file: &FileRef) -> Result<Arc<dyn crate::FileMetadata>, KrishivError> {
+    pub(super) fn metadata(
+        &self,
+        file: &FileRef,
+    ) -> Result<Arc<dyn crate::FileMetadata>, KrishivError> {
         self.rt.block_on(self.io.read_metadata(
             &OrcFormat,
             file,
@@ -90,7 +93,7 @@ impl Env {
         ))
     }
 
-    fn scan_split(
+    pub(super) fn scan_split(
         &self,
         file: &FileRef,
         req: &ScanRequest,
@@ -119,7 +122,7 @@ impl Env {
         })
     }
 
-    fn scan(&self, file: &FileRef, req: &ScanRequest) -> Vec<RecordBatch> {
+    pub(super) fn scan(&self, file: &FileRef, req: &ScanRequest) -> Vec<RecordBatch> {
         self.scan_split(file, req, ByteRange::whole(file.size))
             .unwrap()
     }

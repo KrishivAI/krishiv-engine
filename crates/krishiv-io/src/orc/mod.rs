@@ -22,6 +22,8 @@ pub(crate) mod row_group_filter;
 pub(crate) mod row_index;
 pub(crate) mod row_selection;
 pub(crate) mod schema;
+#[cfg(test)]
+mod spark_tests;
 pub(crate) mod statistics;
 pub(crate) mod stripe;
 

@@ -86,11 +86,14 @@ fn get_timestamp_decoder<T: ArrowTimestampType + Send>(
     stripe: &Stripe,
     seconds_since_unix_epoch: i64,
 ) -> Box<dyn ArrayBatchDecoder> {
-    let inner = get_inner_timestamp_decoder::<T>(column, stripe, seconds_since_unix_epoch);
-    match stripe.writer_tz() {
-        Some(writer_tz) => Box::new(TimestampOffsetArrayDecoder { inner, writer_tz }),
-        None => Box::new(inner),
-    }
+    // Krishiv: Spark reads an ORC TIMESTAMP as the instant of the writer's wall time in the
+    // writer zone, which the base (the ORC epoch in that zone) already gives; orc-rust shifted it
+    // back to the wall time here (goldens: `tests/fixtures/orc/spark-4.2.0/`, `spark_tests.rs`).
+    Box::new(get_inner_timestamp_decoder::<T>(
+        column,
+        stripe,
+        seconds_since_unix_epoch,
+    ))
 }
 
 fn get_timestamp_instant_decoder<T: ArrowTimestampType + Send>(
@@ -241,60 +244,9 @@ pub(crate) fn new_timestamp_instant_decoder(
     }
 }
 
-/// Wrapper around PrimitiveArrayDecoder to decode timestamps which are encoded in
-/// timezone of the writer to their UTC value.
-struct TimestampOffsetArrayDecoder<T: ArrowTimestampType> {
-    inner: PrimitiveArrayDecoder<T>,
-    writer_tz: ZoneRef,
-}
-
 /// Seconds east of UTC of `zone` at the instant `utc_seconds`.
 fn offset_seconds(zone: &ZoneRef, utc_seconds: i64) -> i64 {
     i64::from(zone.offset_at_utc(utc_seconds))
-}
-
-/// Units of `unit` per second.
-fn units_per_second(unit: TimeUnit) -> i64 {
-    match unit {
-        TimeUnit::Second => 1,
-        TimeUnit::Millisecond => 1_000,
-        TimeUnit::Microsecond => 1_000_000,
-        TimeUnit::Nanosecond => 1_000_000_000,
-    }
-}
-
-impl<T: ArrowTimestampType> ArrayBatchDecoder for TimestampOffsetArrayDecoder<T> {
-    fn next_batch(
-        &mut self,
-        batch_size: usize,
-        parent_present: Option<&NullBuffer>,
-    ) -> Result<ArrayRef> {
-        let array = self
-            .inner
-            .next_primitive_batch(batch_size, parent_present)?;
-
-        // Krishiv: the writer's wall time read as UTC (instant + the writer zone's offset there).
-        let per_second = units_per_second(T::UNIT);
-        let convert_timezone = |ts: i64| {
-            let offset = offset_seconds(&self.writer_tz, ts.div_euclid(per_second));
-            offset
-                .checked_mul(per_second)
-                .and_then(|o| ts.checked_add(o))
-        };
-        let array = array
-            // first try to convert all non-nullable batches to non-nullable batches
-            .try_unary::<_, T, _>(|ts| convert_timezone(ts).ok_or(()))
-            // in the rare case one of the values was out of the timeunit's range (eg. see
-            // <https://docs.rs/chrono/latest/chrono/struct.DateTime.html#method.timestamp_nanos_opt>),
-            // for nanoseconds), try again by allowing a nullable batch as output
-            .unwrap_or_else(|()| array.unary_opt::<_, T>(convert_timezone));
-        let array = Arc::new(array) as ArrayRef;
-        Ok(array)
-    }
-
-    fn skip_values(&mut self, n: usize, parent_present: Option<&NullBuffer>) -> Result<()> {
-        self.inner.skip_values(n, parent_present)
-    }
 }
 
 /// Wrapper around PrimitiveArrayDecoder to allow specifying the timezone of the output

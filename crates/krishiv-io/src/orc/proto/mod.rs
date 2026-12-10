@@ -641,6 +641,29 @@ impl Decode for StripeFooter {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct StringPair {
+    pub(crate) key: Option<String>,
+    pub(crate) value: Option<String>,
+}
+
+impl StringPair {
+    pub(crate) fn value(&self) -> &str {
+        self.value.as_deref().unwrap_or_default()
+    }
+}
+
+impl Decode for StringPair {
+    fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
+        match tag {
+            1 => self.key = Some(r.string(tag, wire)?),
+            2 => self.value = Some(r.string(tag, wire)?),
+            _ => r.skip(wire)?,
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Type {
     pub(crate) kind: Option<i32>,
     pub(crate) subtypes: Vec<u32>,
@@ -648,6 +671,7 @@ pub(crate) struct Type {
     pub(crate) maximum_length: Option<u32>,
     pub(crate) precision: Option<u32>,
     pub(crate) scale: Option<u32>,
+    pub(crate) attributes: Vec<StringPair>,
 }
 
 impl Type {
@@ -675,6 +699,7 @@ impl Decode for Type {
             4 => self.maximum_length = Some(r.uint32(tag, wire)?),
             5 => self.precision = Some(r.uint32(tag, wire)?),
             6 => self.scale = Some(r.uint32(tag, wire)?),
+            7 => self.attributes.push(r.message(tag, wire)?),
             _ => r.skip(wire)?,
         }
         Ok(())

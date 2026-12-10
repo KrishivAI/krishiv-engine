@@ -54,7 +54,14 @@ pub(crate) enum TimestampPrecision {
 #[derive(Debug, Clone)]
 pub(crate) struct ArrowSchemaOptions {
     timestamp_precision: TimestampPrecision,
+    /// Krishiv: Spark's `spark.sql.catalyst.type` attribute by column index, put on each
+    /// field's metadata under [`CATALYST_TYPE`].
+    catalyst: Arc<HashMap<usize, String>>,
 }
+
+/// The ORC type attribute (and Arrow field metadata key) Spark writes the Catalyst type in:
+/// `OrcUtils.CATALYST_TYPE_ATTRIBUTE_NAME`.
+pub(crate) const CATALYST_TYPE: &str = "spark.sql.catalyst.type";
 
 impl Default for ArrowSchemaOptions {
     fn default() -> Self {
@@ -68,6 +75,7 @@ impl ArrowSchemaOptions {
     pub(crate) fn new() -> Self {
         Self {
             timestamp_precision: TimestampPrecision::default(),
+            catalyst: Arc::default(),
         }
     }
 
@@ -87,6 +95,15 @@ impl ArrowSchemaOptions {
     fn timestamp_precision(&self) -> TimestampPrecision {
         self.timestamp_precision
     }
+
+    /// The Arrow field of the ORC column `col`, with its Catalyst type attribute as metadata.
+    fn field(&self, name: impl Into<String>, col: &DataType, nullable: bool) -> Field {
+        let field = Field::new(name, col.to_arrow_data_type_with_options(self), nullable);
+        match self.catalyst.get(&col.column_index()) {
+            Some(t) => field.with_metadata(HashMap::from([(CATALYST_TYPE.to_owned(), t.clone())])),
+            None => field,
+        }
+    }
 }
 
 /// Represents the root data type of the ORC file. Contains multiple named child types
@@ -104,6 +121,8 @@ impl ArrowSchemaOptions {
 pub(crate) struct RootDataType {
     children: Vec<NamedColumn>,
     all_children: HashSet<usize>,
+    /// Krishiv: the `spark.sql.catalyst.type` attribute of each column that has one.
+    catalyst: Arc<HashMap<usize, String>>,
 }
 
 impl RootDataType {
@@ -134,15 +153,14 @@ impl RootDataType {
         user_metadata: &HashMap<String, String>,
         options: &ArrowSchemaOptions,
     ) -> Schema {
+        let options = ArrowSchemaOptions {
+            catalyst: Arc::clone(&self.catalyst),
+            ..options.clone()
+        };
         let fields = self
             .children
             .iter()
-            .map(|col| {
-                let dt = col
-                    .data_type()
-                    .to_arrow_data_type_with_options(options.clone());
-                Field::new(col.name(), dt, true)
-            })
+            .map(|col| options.field(col.name(), col.data_type(), true))
             .collect::<Vec<_>>();
         Schema::new_with_metadata(fields, user_metadata.clone())
     }
@@ -160,6 +178,7 @@ impl RootDataType {
         Self {
             children,
             all_children,
+            catalyst: Arc::clone(&self.catalyst),
         }
     }
 
@@ -176,9 +195,21 @@ impl RootDataType {
         let mut walk = TypeWalk::new(types);
         let children = parse_struct_children_from_proto(&mut walk, 0, 0)?;
         let all_children = get_all_children_indices_set(&children);
+        let catalyst = types
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                t.attributes
+                    .iter()
+                    .find(|a| a.key.as_deref() == Some(CATALYST_TYPE))
+                    .and_then(|a| a.value.clone())
+                    .map(|v| (i, v))
+            })
+            .collect();
         Ok(Self {
             children,
             all_children,
+            catalyst: Arc::new(catalyst),
         })
     }
 }
@@ -580,13 +611,13 @@ impl DataType {
 
     /// Convert this ORC data type to an Arrow data type with default options.
     pub(crate) fn to_arrow_data_type(&self) -> ArrowDataType {
-        self.to_arrow_data_type_with_options(ArrowSchemaOptions::new())
+        self.to_arrow_data_type_with_options(&ArrowSchemaOptions::new())
     }
 
     /// Convert this ORC data type to an Arrow data type with custom options.
     pub(crate) fn to_arrow_data_type_with_options(
         &self,
-        options: ArrowSchemaOptions,
+        options: &ArrowSchemaOptions,
     ) -> ArrowDataType {
         let timestamp_precision = options.timestamp_precision();
         let time_unit = match timestamp_precision {
@@ -617,28 +648,20 @@ impl DataType {
             DataType::Struct { children, .. } => {
                 let children = children
                     .iter()
-                    .map(|col| {
-                        let dt = col
-                            .data_type()
-                            .to_arrow_data_type_with_options(options.clone());
-                        Field::new(col.name(), dt, true)
-                    })
+                    .map(|col| options.field(col.name(), col.data_type(), true))
                     .collect();
                 ArrowDataType::Struct(children)
             }
             DataType::List { child, .. } => {
-                let child = child.to_arrow_data_type_with_options(options);
-                ArrowDataType::new_list(child, true)
+                ArrowDataType::List(Arc::new(options.field("item", child, true)))
             }
             DataType::Map { key, value, .. } => {
                 // TODO: this needs to be kept in sync with MapArrayDecoder
                 //       move to common location?
                 // TODO: should it be "keys" and "values" (like arrow-rs)
                 //       or "key" and "value" like PyArrow and in Schema.fbs?
-                let key = key.to_arrow_data_type_with_options(options.clone());
-                let key = Field::new("keys", key, false);
-                let value = value.to_arrow_data_type_with_options(options);
-                let value = Field::new("values", value, true);
+                let key = options.field("keys", key, false);
+                let value = options.field("values", value, true);
 
                 let dt = ArrowDataType::Struct(vec![key, value].into());
                 let dt = Arc::new(Field::new("entries", dt, false));
@@ -654,7 +677,7 @@ impl DataType {
                         //       Need to do Union within Union
                         // At most 127 variants (checked when the schema was read).
                         let index = i8::try_from(index).unwrap_or(i8::MAX);
-                        let arrow_dt = variant.to_arrow_data_type_with_options(options.clone());
+                        let arrow_dt = variant.to_arrow_data_type_with_options(options);
                         // Name shouldn't matter here (only ORC struct types give names to subtypes anyway)
                         // Using naming convention following PyArrow for easier comparison
                         let field = Arc::new(Field::new(format!("_union_{index}"), arrow_dt, true));
