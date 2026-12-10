@@ -15,14 +15,14 @@
       "title": "Free-threaded wheel (cp314t)"
     },
     {
-      "budget": "third-party crates (`budgets`)",
+      "budget": "bytes per platform (`artifact-sizes`), third-party crates (`budgets`)",
       "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest",
       "key": "cli-release",
       "package": "krishiv-cli",
       "title": "CLI release binaries (install.sh, GitHub releases)"
     },
     {
-      "budget": "third-party crates (`budgets`)",
+      "budget": "bytes per platform (`artifact-sizes`), third-party crates (`budgets`)",
       "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest",
       "key": "docker",
       "package": "krishiv-cli",
@@ -50,7 +50,7 @@
       "title": "`krishiv` crate (`full`)"
     },
     {
-      "budget": "third-party crates (`budgets`)",
+      "budget": "bytes per platform (`artifact-sizes`), third-party crates (`budgets`)",
       "flags": "",
       "key": "npm",
       "package": "krishiv-node",
