@@ -645,6 +645,18 @@ jobs:
       - name: cargo deny check (one retry, it fetches the advisory database)
         run: |
           cargo deny check || { echo "::warning::cargo deny failed once; retrying"; sleep 30; cargo deny check; }
+      # The fuzz, client-test and protogen workspaces have their own lock files, which osv-scanner scans but the
+      # check above never read (release retro RR-11). Nothing of them ships, so advisories only, with the same ignores.
+      - name: cargo deny check advisories, the other lock files
+        run: |
+          for lock in $(git ls-files '*/Cargo.lock'); do
+            m=$(dirname "$lock")
+            echo "::group::$m"
+            cargo deny --manifest-path "$m/Cargo.toml" --config deny.toml check advisories ||
+              { echo "::warning::cargo deny failed once for $m; retrying"; sleep 30;
+                cargo deny --manifest-path "$m/Cargo.toml" --config deny.toml check advisories; }
+            echo "::endgroup::"
+          done
 
   machete:
     needs: changes
