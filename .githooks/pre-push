@@ -6,16 +6,19 @@
 # Also runs the ruff version pinned in python/uv.lock (via uvx) on the Python
 # files a push changes (format --check + check), as CI does; skipped with a
 # message when uv is not installed (KRISHIV_UVX overrides the command).
-# Scoped checks (merge pipeline): `cargo xtask workflow-lint` when .github changed, and
-# `cargo nextest` for the crates the branch changes since it left its base (origin/main or an origin/release/*
-# branch, whichever is nearest) and their dependents (`cargo xtask hook-scope`; the workspace for a root
-# Cargo.toml, toolchain, .cargo/ or proto/ change). Documentation, scripts, workflows, tests/ and
-# .config/nextest.toml alone run no tests; Cargo.lock or deny.toml alone runs `cargo build` and `cargo deny check`.
+# Scoped checks (merge pipeline; pr-flow "Merge speed" 4): `cargo xtask workflow-lint` when .github changed, then
+# `cargo fmt --check`, `cargo clippy --all-targets -D warnings` and `cargo nextest` for the CHANGED crates only:
+# those the branch changes since it left its base (origin/main or an origin/release/* branch, whichever is nearest),
+# without their dependents (`cargo xtask hook-scope`; the workspace for a root Cargo.toml, toolchain, .cargo/ or
+# proto/ change). Dependents are tested by CI and the merge queue. Documentation, scripts, workflows, tests/ and
+# .config/nextest.toml alone run no Rust checks; a Cargo.lock or deny.toml change runs `cargo build --workspace`
+# and `cargo deny check` (alone, or before the changed crates' checks).
 # All hook builds share one folder, without debug info (hook_folder below):
 #   KRISHIV_HOOK_TARGET_DIR      the folder (default: see hook_folder)
 #   KRISHIV_HOOK_TARGET_MAX_GB   its build is deleted before a run when it is larger (default 70)
-# KRISHIV_HOOKS_FULL=1 runs the whole workspace;
-# KRISHIV_SKIP_TESTS=1 skips the tests; a missing cargo-nextest skips them with a message.
+# KRISHIV_HOOKS_FULL=1 runs fmt, clippy and the tests of the whole workspace (with dependents, as before);
+# KRISHIV_SKIP_TESTS=1 skips the tests (fmt and clippy still run); SKIP_CLIPPY=1 skips clippy (as in pre-commit);
+# a missing cargo-nextest skips the tests with a message.
 # CI always runs everything.
 # Disk: the test build is large. Measured 2026-12-08 (x86_64 Linux, debug info cut to
 # line-tables-only; full debug info takes more): krishiv-session's one test binary is 654 MB, and
@@ -117,9 +120,9 @@ lock_checks() {
   command -v cargo-deny >/dev/null 2>&1 || { echo "pre-push: cargo-deny not installed, skipping cargo deny check (CI still runs it)" >&2; return 0; }
   in_hook_folder cargo deny check || return 1
 }
-# scoped_checks <base> <local sha>: the lint of a changed .github tree, then the build or tests `hook-scope`
-# names (merge pipeline; CI runs more). KRISHIV_HOOKS_FULL=1 runs the whole workspace; KRISHIV_SKIP_TESTS=1
-# skips the build and tests.
+# scoped_checks <base> <local sha>: the lint of a changed .github tree, then the lock checks, fmt, clippy and tests
+# of the scope `hook-scope` names (merge pipeline; CI runs more). KRISHIV_HOOKS_FULL=1 runs the whole workspace;
+# KRISHIV_SKIP_TESTS=1 skips the tests, SKIP_CLIPPY=1 clippy.
 scoped_checks() {
   changed=$(git diff --name-only --no-renames "$1" "$2" 2>/dev/null || true)
   [ -n "$changed" ] || return 0
@@ -131,7 +134,6 @@ scoped_checks() {
   if printf '%s\n' "$changed" | command grep -q '^\.github/'; then
     in_hook_folder cargo xtask workflow-lint || return 1
   fi
-  [ "${KRISHIV_SKIP_TESTS:-0}" = "1" ] && return 0
   if [ "${KRISHIV_HOOKS_FULL:-0}" = "1" ]; then
     scope=workspace
   elif ! printf '%s\n' "$changed" |
@@ -142,11 +144,22 @@ scoped_checks() {
   fi
   case "$scope" in
     none) return 0 ;;
-    lock) lock_checks; return ;;
-    workspace) pkgs=--workspace ;;
-    "packages "*) pkgs=${scope#packages } ;;
+    lock) [ "${KRISHIV_SKIP_TESTS:-0}" = "1" ] && return 0; lock_checks; return ;;
+    workspace) pkgs=--workspace fmt_pkgs=--all ;;
+    "lock packages "*)
+      if [ "${KRISHIV_SKIP_TESTS:-0}" != "1" ]; then lock_checks || return 1; fi
+      pkgs=${scope#lock packages } fmt_pkgs=$pkgs
+      ;;
+    "packages "*) pkgs=${scope#packages } fmt_pkgs=$pkgs ;;
     *) echo "pre-push: unexpected answer of 'cargo xtask hook-scope': $scope" >&2; return 1 ;;
   esac
+  # shellcheck disable=SC2086 # "-p <name>" words
+  in_hook_folder cargo fmt $fmt_pkgs -- --check || { echo "pre-push: cargo fmt found unformatted files (fix with: cargo fmt $fmt_pkgs)" >&2; return 1; }
+  if [ "${SKIP_CLIPPY:-0}" != "1" ]; then
+    # shellcheck disable=SC2086 # "-p <name>" words
+    in_hook_folder cargo clippy $pkgs --all-targets --locked --quiet -- -D warnings || return 1
+  fi
+  [ "${KRISHIV_SKIP_TESTS:-0}" = "1" ] && return 0
   command -v cargo-nextest >/dev/null 2>&1 || { echo "pre-push: cargo-nextest not installed, skipping tests (CI still runs them)" >&2; return 0; }
   # shellcheck disable=SC2086 # "-p <name>" words
   in_hook_folder cargo nextest run $pkgs --locked --no-tests=pass --status-level fail --final-status-level fail || return 1
@@ -173,7 +186,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       echo "pre-push: no merge base with origin/main or a release branch (not fetched, or an orphan branch), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
     fi
     if [ -n "$base" ] && [ "$status" = 0 ] && ! scoped_checks "$base" "$local_sha"; then
-      echo "pre-push: scoped checks failed (KRISHIV_SKIP_TESTS=1 skips the tests only, not workflow-lint; CI runs everything)" >&2
+      echo "pre-push: scoped checks failed (KRISHIV_SKIP_TESTS=1 skips the tests only, SKIP_CLIPPY=1 clippy; fmt and workflow-lint always run; CI runs everything)" >&2
       status=1
     fi
   fi

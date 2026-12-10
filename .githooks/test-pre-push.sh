@@ -89,6 +89,7 @@ cat > "$tmp/fakebin/cargo" <<'FAKE'
 #!/bin/sh
 echo "$*" >> "$FAKE_CARGO_LOG"
 if [ "$2" = hook-scope ]; then echo "$FAKE_SCOPE"; exit 0; fi
+if [ -n "${FAKE_FAIL_SUB:-}" ] && [ "$1" = "$FAKE_FAIL_SUB" ]; then exit 1; fi
 echo "${CARGO_TARGET_DIR:-} ${CARGO_PROFILE_TEST_DEBUG:-}" >> "$FAKE_CARGO_LOG.env"
 exit "${FAKE_CARGO_RC:-0}"
 FAKE
@@ -116,7 +117,9 @@ git switch -q main && git switch -q -c feature/manifest
 echo l > Cargo.lock && echo m > Cargo.toml && git add Cargo.lock Cargo.toml && git commit -q -m manifest
 FAKE_SCOPE=workspace push_logged feature/manifest || fail "manifest push was refused"
 grep -q '^nextest run --workspace' "$FAKE_CARGO_LOG" || fail "a root manifest change did not run the workspace tests"
-echo "ok: manifest change still runs the workspace tests"
+grep -q '^fmt --all -- --check' "$FAKE_CARGO_LOG" || fail "a root manifest change did not run fmt on the workspace"
+grep -q '^clippy --workspace --all-targets' "$FAKE_CARGO_LOG" || fail "a root manifest change did not run clippy on the workspace"
+echo "ok: manifest change still runs fmt, clippy and the workspace tests"
 
 # A branch cut from a release branch is scoped from that branch, not from main.
 git switch -q main && git switch -q -c release/9.9
@@ -135,7 +138,38 @@ mkdir -p crates/a && echo x > crates/a/x.rs && git add crates && git commit -q -
 FAKE_SCOPE="packages -p a -p b" push_logged feature/crate || fail "crate push was refused"
 grep -q '^nextest run -p a -p b --locked' "$FAKE_CARGO_LOG" || fail "tests not scoped as hook-scope said: $(cat "$FAKE_CARGO_LOG")"
 grep -qx "$tmp/hook-target 0" "$FAKE_CARGO_LOG.env" || fail "not built in the shared folder: $(cat "$FAKE_CARGO_LOG.env")"
-echo "ok: tests run for the named packages in the shared folder"
+grep -q '^fmt -p a -p b -- --check' "$FAKE_CARGO_LOG" || fail "fmt not scoped as hook-scope said: $(cat "$FAKE_CARGO_LOG")"
+grep -q '^clippy -p a -p b --all-targets --locked --quiet -- -D warnings' "$FAKE_CARGO_LOG" || fail "clippy not scoped as hook-scope said: $(cat "$FAKE_CARGO_LOG")"
+if grep -q '^build --workspace\|^deny' "$FAKE_CARGO_LOG"; then fail "a crate-only push ran the lock checks"; fi
+echo "ok: fmt, clippy and tests run for the named packages in the shared folder"
+# Changed crates only: hook-scope's packages are passed through, no dependents are added by the hook.
+echo v >> crates/a/x.rs && git commit -q -am crate-only
+FAKE_SCOPE="packages -p a" push_logged feature/crate || fail "crate push was refused"
+grep -qx 'nextest run -p a --locked --no-tests=pass --status-level fail --final-status-level fail' "$FAKE_CARGO_LOG" || fail "tests not limited to the changed crate: $(cat "$FAKE_CARGO_LOG")"
+echo "ok: only the changed crate is tested"
+# A crate change with a lock change runs the lock checks too.
+echo l3 > Cargo.lock && echo u >> crates/a/x.rs && git add Cargo.lock && git commit -q -am crate-lock
+FAKE_SCOPE="lock packages -p a" push_logged feature/crate || fail "crate+lock push was refused"
+grep -q '^build --workspace --locked' "$FAKE_CARGO_LOG" || fail "crate+lock push did not build"
+grep -q '^deny check' "$FAKE_CARGO_LOG" || fail "crate+lock push did not run cargo deny"
+grep -q '^nextest run -p a --locked' "$FAKE_CARGO_LOG" || fail "crate+lock push did not test the crate"
+echo "ok: crate+lock push runs the lock checks and the crate's tests"
+# Failures and switches.
+echo t >> crates/a/x.rs && git commit -q -am crate-fmt
+if FAKE_FAIL_SUB=fmt FAKE_SCOPE="packages -p a" push_logged feature/crate; then fail "push with unformatted code was allowed"; fi
+if grep -q '^nextest' "$FAKE_CARGO_LOG"; then fail "tests ran after fmt failed"; fi
+echo "ok: a fmt failure refuses the push"
+if FAKE_FAIL_SUB=clippy FAKE_SCOPE="packages -p a" push_logged feature/crate; then fail "push with clippy warnings was allowed"; fi
+echo "ok: a clippy failure refuses the push"
+SKIP_CLIPPY=1 FAKE_FAIL_SUB=clippy FAKE_SCOPE="packages -p a" push_logged feature/crate || fail "SKIP_CLIPPY=1 did not skip clippy"
+if grep -q '^clippy' "$FAKE_CARGO_LOG"; then fail "SKIP_CLIPPY=1 ran clippy"; fi
+echo "ok: SKIP_CLIPPY=1 skips clippy"
+echo s >> crates/a/x.rs && git commit -q -am crate-skip
+KRISHIV_SKIP_TESTS=1 FAKE_SCOPE="packages -p a" push_logged feature/crate || fail "KRISHIV_SKIP_TESTS=1 push was refused"
+grep -q '^fmt -p a' "$FAKE_CARGO_LOG" || fail "KRISHIV_SKIP_TESTS=1 skipped fmt"
+grep -q '^clippy -p a' "$FAKE_CARGO_LOG" || fail "KRISHIV_SKIP_TESTS=1 skipped clippy"
+if grep -q '^nextest' "$FAKE_CARGO_LOG"; then fail "KRISHIV_SKIP_TESTS=1 ran tests"; fi
+echo "ok: KRISHIV_SKIP_TESTS=1 skips the tests, keeps fmt and clippy"
 # Over the limit, the folder's build goes before the next run; a folder the hook did not create is left alone.
 mkdir -p "$tmp/hook-target/debug" && echo big > "$tmp/hook-target/debug/f"
 echo y >> crates/a/x.rs && git commit -q -am crate2
