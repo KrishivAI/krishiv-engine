@@ -36,7 +36,8 @@ use arrow_schema::{DataType, Field, SchemaRef, TimeUnit};
 use bytes::Bytes;
 use parquet::DecodeResult;
 use parquet::arrow::arrow_reader::{
-    ArrowReaderMetadata, ParquetRecordBatchReader, RowSelection as ParquetSelection,
+    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader,
+    RowSelection as ParquetSelection,
 };
 use parquet::arrow::push_decoder::{
     ParquetPushDecoder, ParquetPushDecoderBuilder, RowGroupSelection,
@@ -195,6 +196,20 @@ impl std::fmt::Debug for ParquetDecoder {
     }
 }
 
+/// The reader options of `meta`, with the `row_number` virtual column
+/// appended when the scan asks for `_metadata.row_index`.
+fn reader_options(meta: &ParquetMetadata, row_index: bool) -> FormatResult<ArrowReaderOptions> {
+    let options = meta.reader_options.clone();
+    if !row_index {
+        return Ok(options);
+    }
+    let rn =
+        Arc::new(Field::new("row_number", DataType::Int64, false).with_extension_type(RowNumber));
+    options
+        .with_virtual_columns(vec![rn])
+        .map_err(|e| FormatError::Corrupt(e.to_string()))
+}
+
 /// The leaves of `paths`: every leaf under a path through structs, or the
 /// whole top-level column for a path into a list or map (pruned after
 /// decoding).
@@ -317,14 +332,7 @@ impl ParquetDecoder {
             .map(|u| RowGroupSelection::new(u.index, u.selection.clone()))
             .collect();
         let reader = if row_index {
-            let rn = Arc::new(
-                Field::new("row_number", DataType::Int64, false).with_extension_type(RowNumber),
-            );
-            let options = meta
-                .reader_options
-                .clone()
-                .with_virtual_columns(vec![rn])
-                .map_err(|e| FormatError::Corrupt(e.to_string()))?;
+            let options = reader_options(meta, true)?;
             super::contain("planning", FormatError::Corrupt, || {
                 ArrowReaderMetadata::try_new(Arc::clone(meta.reader.metadata()), options)
                     .map_err(|e| FormatError::Corrupt(e.to_string()))
@@ -398,11 +406,12 @@ impl ParquetDecoder {
             .flat_map(|u| u.chunks.iter().cloned())
             .collect();
         chunk_ranges.sort_by_key(|r| (r.start, r.end));
-        // The page index answers only what statistics left undecided, and
-        // only a scan that pushes a filter and allows it.
-        // Not with `_metadata.row_index`: row numbers under a page-skipping
-        // selection are not verified yet (design section 5, stage 3).
-        let page = o.bool("pageIndex").unwrap_or(true) && !row_index;
+        // The page index answers only what statistics left undecided, for a
+        // scan that pushes a filter, and attaches the offset indexes of a
+        // unit that has a selection (a take, a deletion vector: W2a), when
+        // the scan allows it. Row numbers stay file positions when pages
+        // are skipped (`page_stage/take_tests.rs`).
+        let page = o.bool("pageIndex").unwrap_or(true);
         let bloom = o.bool("bloomFilter").unwrap_or(true);
         let dict = o.bool("dictionaryFilter").unwrap_or(true);
         // The row filter reads the predicate's and the runtime filters'
@@ -428,10 +437,22 @@ impl ParquetDecoder {
         attach_leaves.sort_unstable();
         attach_leaves.dedup();
         let pages = if page || bloom || dict {
-            req.predicate.as_ref().and_then(|p| {
-                let units: Vec<usize> = planned.iter().map(|u| u.index).collect();
-                PageStage::plan(meta, &units, p, &attach_leaves, page, bloom, dict)
-            })
+            let units: Vec<usize> = planned.iter().map(|u| u.index).collect();
+            let selected: Vec<usize> = planned
+                .iter()
+                .filter(|u| u.selection.is_some())
+                .map(|u| u.index)
+                .collect();
+            PageStage::plan(
+                meta,
+                &units,
+                req.predicate.as_ref(),
+                &selected,
+                &attach_leaves,
+                page,
+                bloom,
+                dict,
+            )
         } else {
             None
         };
@@ -737,7 +758,9 @@ impl ParquetDecoder {
         self.metrics.units_pruned_dictionary += stage.dict_pruned;
         self.metrics.dictionary_rejected += stage.dict_rejected;
         self.pages = None;
-        if outcome.decisions.is_empty() {
+        // No page pruned and no offset index to attach (a take's units
+        // carry only offsets): the decoder stays as it is.
+        if outcome.decisions.is_empty() && outcome.offsets.is_empty() {
             return Ok(());
         }
         for d in outcome.decisions {
@@ -815,7 +838,8 @@ impl ParquetDecoder {
         }
         let footer = self.meta.reader.metadata();
         let columns = footer.file_metadata().schema_descr().num_columns();
-        let options = self.meta.reader_options.clone();
+        // The rebuilt decoder must still append the row numbers.
+        let options = reader_options(&self.meta, self.row_index)?;
         let planned: Vec<usize> = self.planned.iter().map(|u| u.index).collect();
         super::contain("attaching the offset indexes", FormatError::Corrupt, || {
             let mut builder = PageIndexBuilder::new(footer.num_row_groups(), columns);
