@@ -213,6 +213,10 @@ fn an_undeclared_private_address_is_refused_before_sending() {
     .unwrap();
     let catalog: Arc<dyn CallerCatalog> = Arc::new(super::RestCatalog::new(
         &d,
+        matches!(
+            d.auth,
+            krishiv_session::catalog_decl::CatalogAuth::Delegated { .. }
+        ),
         Arc::new(client),
         super::table::METADATA_TTL,
         false,

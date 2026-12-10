@@ -27,6 +27,9 @@ pub enum RestAuth {
     /// A static bearer token, sent as it is on every request (OneLake: an Entra ID token for
     /// `https://storage.azure.com/`).
     Token(SecretString),
+    /// A bearer token read again for every request (`token = file:/path`), so a token the file's owner rotates is
+    /// used from the next request on.
+    Reread(TokenSource),
     /// The OAuth2 client-credentials grant: the client id and secret go in the form body, as the Java client sends
     /// them (`OAuth2Util.clientCredentialsRequest`), to `token_endpoint`; the token is reused until shortly before
     /// it expires, or until the catalog answers 401.
@@ -120,6 +123,28 @@ impl Default for RestLimits {
     }
 }
 
+/// Where a [`RestAuth::Reread`] token comes from: called once per request. Its error is Krishiv's own text,
+/// never a token.
+#[derive(Clone)]
+pub struct TokenSource(std::sync::Arc<dyn Fn() -> Result<SecretString, String> + Send + Sync>);
+
+impl TokenSource {
+    /// A source that calls `read` for every request.
+    pub fn new(read: impl Fn() -> Result<SecretString, String> + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(read))
+    }
+
+    pub(crate) fn read(&self) -> Result<SecretString, String> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for TokenSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TokenSource(..)")
+    }
+}
+
 /// One Iceberg REST catalog as its declaration describes it.
 #[derive(Debug, Clone)]
 pub struct RestConfig {
@@ -136,6 +161,10 @@ pub struct RestConfig {
     pub allow_http: bool,
     /// The limits.
     pub limits: RestLimits,
+    /// Name the call's end user in `x-krishiv-act-as-user` on every request (`option.actAsUser`; a
+    /// catalog that takes the server's own token and decides by the user it acts for). A call without an end user
+    /// is refused before anything is sent.
+    pub act_as_user: bool,
     /// The egress policy connector every request goes out on (design P3-T067 §5.2): the server's policy scoped to
     /// this catalog's declared hosts, no redirects. `None` is a connector under no rule (embedded use, tests), still
     /// with no redirect followed and no ambient proxy.
@@ -164,6 +193,7 @@ impl RestConfig {
             vended_credentials: false,
             allow_http: false,
             limits: RestLimits::default(),
+            act_as_user: false,
             egress: None,
         })
     }
