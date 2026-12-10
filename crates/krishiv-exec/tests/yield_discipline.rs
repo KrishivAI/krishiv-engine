@@ -235,11 +235,11 @@ fn excused_by_load(what: &str) -> bool {
 /// time: every guest clock, the driver's per-thread schedstat included, counts the pause as time on
 /// a CPU, so a poll that did 5 ms of work can read as a 45 ms stall. No thread clock can tell the
 /// two apart, so the tests measure the pauses in the same run: [`PauseProbe`] spins on a thread of
-/// its own reading the wall clock and its own off-CPU wait (run-queue wait plus CPU-quota throttling,
-/// as the driver counts it), and records every gap that was not such a wait as a pause. A stall is excused only when its charged time minus the most pause
-/// inside any window as long as its slice stays within the threshold ([`excused_by_pause`]). A pause
-/// on the driver's vCPU that the probe's vCPU did not share is not seen: that only makes the check
-/// stricter.
+/// its own reading the wall clock and its own off-CPU wait (run-queue wait plus CPU-quota
+/// throttling, as the driver counts it), and records every gap that was not such a wait as a pause.
+/// A stall is excused only when its charged time minus the most pause inside any window as long as
+/// its slice stays within the threshold ([`excused_by_pause`]). A pause on the driver's vCPU that
+/// the probe's vCPU did not share is not seen: that only makes the check stricter.
 ///
 /// The probe spins rather than sleeps: a sleeping thread cannot tell a late wake-up (the scheduler's
 /// choice) from a pause, and every gap it saw would be one or the other.
@@ -332,20 +332,14 @@ impl PauseProbe {
         let thread = std::thread::spawn(move || {
             let clock = WaitClock::open();
             let origin = Instant::now();
-            // Each sample reads the clock, then the wait. `before` is the wait read before the
-            // previous sample's clock, so a wait that lands between a clock read and its wait read
-            // is inside the interval it is subtracted from (`unexplained_gap`).
-            let mut before = clock.read()?;
-            let mut last = (Instant::now(), clock.read()?);
+            let before = clock.read()?;
+            let mut samples = Samples::new(before, (Instant::now(), clock.read()?));
             let mut pauses = Vec::new();
             while !flag.load(std::sync::atomic::Ordering::Relaxed) {
-                let now = (Instant::now(), clock.read()?);
-                let gap = unexplained_gap(before, last.0, now);
+                let (from, gap) = samples.next((Instant::now(), clock.read()?));
                 if gap >= PAUSE_FLOOR {
-                    pauses.push((last.0.saturating_duration_since(origin), gap));
+                    pauses.push((from.saturating_duration_since(origin), gap));
                 }
-                before = last.1;
-                last = now;
                 std::hint::spin_loop();
             }
             Some(pauses)
@@ -367,6 +361,33 @@ impl PauseProbe {
 impl Drop for PauseProbe {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The probe's samples (clock, then wait) paired into gaps. Each gap subtracts the wait read
+/// before the previous sample's clock, so a wait that lands between a clock read and its wait
+/// read is inside the interval it is subtracted from (`unexplained_gap`).
+struct Samples {
+    /// The wait read before `last`'s clock.
+    before: Duration,
+    last: (Instant, Duration),
+}
+
+impl Samples {
+    fn new(before: Duration, first: (Instant, Duration)) -> Self {
+        Self {
+            before,
+            last: first,
+        }
+    }
+
+    /// Takes the next sample: the previous sample's clock and the unexplained gap since it.
+    fn next(&mut self, now: (Instant, Duration)) -> (Instant, Duration) {
+        let from = self.last.0;
+        let gap = unexplained_gap(self.before, from, now);
+        self.before = self.last.1;
+        self.last = now;
+        (from, gap)
     }
 }
 
@@ -580,19 +601,25 @@ fn a_wait_between_a_clock_read_and_its_wait_read_is_not_a_pause() {
     let us = Duration::from_micros;
     // Sample 0: clock t, wait 100 ms. Sample 1: clock t + 1 ms, then the probe waits 10 ms on a run
     // queue before reading its wait (110 ms). Sample 2: clock t + 11.1 ms, wait 110 ms.
-    let w0 = us(100_000);
-    let (t1, w1) = (t + us(1_000), us(110_000));
-    let t2 = (t + us(11_100), us(110_000));
-    // Pairing each clock with its own wait read would leave the 10 ms wait in the second interval
-    // (10.1 ms of wall time, no wait) and call it a pause.
+    // The probe's first wait read comes before its first clock read.
+    let mut samples = Samples::new(us(100_000), (t, us(100_000)));
+    // The 10 ms wait is read in the second sample, so it is subtracted from the first gap too:
+    // that can only make a pause smaller.
     assert_eq!(
-        t2.0.saturating_duration_since(t1)
-            .saturating_sub(t2.1.saturating_sub(w1)),
-        us(10_100)
+        samples.next((t + us(1_000), us(110_000))),
+        (t, Duration::ZERO)
     );
-    // The wait read before the earlier clock covers it: 0.1 ms, below the floor.
-    assert_eq!(unexplained_gap(w0, t1, t2), us(100));
-    assert!(unexplained_gap(w0, t1, t2) < PAUSE_FLOOR);
+    // Pairing each clock with its own wait read would leave the 10 ms wait in the second interval
+    // (10.1 ms of wall time, no wait) and call it a pause. The wait read before the earlier clock
+    // covers it: 0.1 ms, below the floor.
+    let (from, gap) = samples.next((t + us(11_100), us(110_000)));
+    assert_eq!((from, gap), (t + us(1_000), us(100)));
+    assert!(gap < PAUSE_FLOOR);
+    // A real gap later on is still a pause.
+    assert_eq!(
+        samples.next((t + us(61_100), us(110_000))),
+        (t + us(11_100), us(50_000))
+    );
 }
 
 /// Checks one ended query of a run watched by a [`PauseProbe`]: `false` when it neither stalled nor
