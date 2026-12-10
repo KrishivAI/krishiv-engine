@@ -40,6 +40,7 @@ cargo xtask docs-sql | docs-python | docs-rust [--check]   # docs/reference/{sql
 cargo xtask docs-io [--check]                       # docs/io/<format>.md option tables from each registered format's OptionSchema; fails when a format has no page or an option table is stale
 cargo xtask packaging [--check]                     # docs/reference/packaging.md + tests/packaging/matrix.json: which features each artifact (wheel, CLI, image, crate, npm) links, from their real feature lists via cargo tree; source-guard runs --check
 cargo xtask budgets [--build-time] [--write-baseline]   # crate-count (the CLI and every packaging-matrix artifact) / build-time / size budgets; PRs are gated against CI's measurement of main, `budgets.json` is only a reference record / fallback
+cargo xtask artifact-sizes --measure-only OUT KEY=PATH... | --compare DIR [--baseline DIR]   # bytes of cli-release/docker/npm per platform (KEY `<column>:<platform>`) vs main's measurement; 5% or `budget-approved`
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # docs gate
 (cd bench && uv run pytest)                      # bench harness tests
 (cd python && uv run ruff check && uv run ruff format --check && uv run ty check)   # python-quality gate (also bench/, tests/scripts/, .github/scripts/)
