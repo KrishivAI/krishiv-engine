@@ -1,0 +1,16 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: SELECT * FROM t x JOIN t y ON x.a = y.a JOIN u z ON y.a = z.a
+---
+Linear #1: Project [a#0, b#1, c#2, a#3, b#4, c#5, a#6, d#7]
++- DeltaJoin #2: Join Inner, (a#0 == a#3)
+   :- Arrange #3 [a#3]: Shift +3
+   :  +- Linear #4: Shift +3
+   :     +- Linear #5: Filter isnotnull(a#0)
+   :        +- DeltaScan #6 (-, -]: Scan spark_catalog.default.t [a#0, b#1, c#2]
+   :- Arrange #7 [a#0]: Filter isnotnull(a#0)
+   :  +- Linear #8: Filter isnotnull(a#0)
+   :     +- DeltaScan #9 (-, -]: Scan spark_catalog.default.t [a#0, b#1, c#2]
+   +- Arrange #10 [a#6]: Filter isnotnull(a#6)
+      +- Linear #11: Filter isnotnull(a#6)
+         +- DeltaScan #12 (-, -]: Scan spark_catalog.default.u [a#6, d#7]

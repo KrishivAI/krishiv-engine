@@ -15,7 +15,8 @@ use super::{
     agg_output_filter::EXEC_AGG_OUTPUT_FILTER, agg_sorted_runs::EXEC_AGG_SORTED_RUNS,
     agg_top_n_bound::EXEC_AGG_TOP_N_BOUND, build_projection::EXEC_JOIN_BUILD_PROJECTION,
     direct_keys::EXEC_AGG_DIRECT_KEYS, distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE,
-    join_cost::JOIN_COST, partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
+    ivm_late_retraction::IVM_LATE_RETRACTION, join_cost::JOIN_COST,
+    partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION,
     scan_instance::EXEC_SCAN_INSTANCE_PROJECTION,
 };
 
@@ -282,6 +283,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_MAX_REQUEST_BYTES,
     &IO_PREFETCH_BYTES,
     &IO_LATE_MATERIALIZATION,
+    &IVM_LATE_RETRACTION,
     &IO_PARQUET_PAGE_INDEX_ENABLED,
     &IO_PARQUET_BLOOM_FILTER_ENABLED,
     &IO_PARQUET_DICTIONARY_FILTER_ENABLED,

@@ -1,0 +1,561 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `ivm::classify` over a corpus of reason queries: one query per row of the operator rule table
+//! (design `0.4-M1-incrementalization.md` §2), each with the classification it must get.
+
+use std::collections::HashMap;
+
+use krishiv_common::config::Config;
+use krishiv_optimizer::ivm::{Classification, classify};
+use krishiv_optimizer::{
+    Options, Statistics, TableStats, optimize_with_udfs, optimize_with_udfs_options,
+};
+use krishiv_plan::ivm::reason::Retention;
+use krishiv_plan::{Plan, PlanNode, ReadSource, Scan};
+use krishiv_udf_sdk::UdfLibrary;
+
+use crate::support;
+
+/// What a query classifies as: `Full(<reason as_str>)`, or incremental with its annotations
+/// (`as_str` of each, in order).
+fn class(sql: &str) -> String {
+    class_of(&crate::as_of::resolve(sql), sql)
+}
+
+/// [`class`] of a resolved or optimized plan.
+pub(crate) fn class_of(plan: &Plan, sql: &str) -> String {
+    match classify(plan) {
+        Classification::Full(reason) => format!("full: {reason}"),
+        Classification::Incremental {
+            annotations,
+            retention,
+        } => {
+            assert_eq!(retention, Retention::Unbounded, "{sql}");
+            let notes: Vec<String> = annotations
+                .iter()
+                .map(|a| a.annotation.to_string())
+                .collect();
+            format!("incremental [{}]", notes.join(", "))
+        }
+    }
+}
+
+pub(crate) const INCREMENTAL: &str = "incremental []";
+
+/// The corpus: `(query, expected class)`.
+pub(crate) const CORPUS: &[(&str, &str)] = &[
+    // Linear operators.
+    ("SELECT a, c FROM t WHERE a > 1", INCREMENTAL),
+    ("SELECT a, c + 1 AS c1 FROM t", INCREMENTAL),
+    ("SELECT a, c FROM t ORDER BY a", INCREMENTAL),
+    ("SELECT a FROM t UNION ALL SELECT a FROM u", INCREMENTAL),
+    ("SELECT a, explode(array(c, c)) FROM t", INCREMENTAL),
+    // Constant relations: their rows at epoch 0, no change after.
+    ("SELECT 1 AS one", INCREMENTAL),
+    ("SELECT a FROM t UNION ALL VALUES (1)", INCREMENTAL),
+    ("SELECT id FROM range(3)", INCREMENTAL),
+    // A deterministic WITH definition read twice: the subset inlines it (review 00698d643 N1).
+    (
+        "WITH c AS (SELECT a, c FROM t WHERE c > 0) SELECT x.a FROM c x JOIN c y ON x.a = y.a",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a, b, sum(c) FROM t GROUP BY ROLLUP (a, b)",
+        INCREMENTAL,
+    ),
+    // Distinct.
+    ("SELECT DISTINCT a FROM t", INCREMENTAL),
+    ("SELECT a FROM t UNION SELECT a FROM u", INCREMENTAL),
+    // Inner equi-joins: ON, USING, a comma join's WHERE, three inputs.
+    ("SELECT t.a, d FROM t JOIN u ON t.a = u.a", INCREMENTAL),
+    ("SELECT a, b, d FROM t JOIN u USING (a)", INCREMENTAL),
+    (
+        "SELECT t.a, d FROM t, u WHERE t.a = u.a AND c > 0",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT n_name, count(*) FROM orders, customer, nation \
+         WHERE o_custkey = c_custkey AND c_nationkey = n_nationkey GROUP BY n_name",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT t.a FROM t JOIN u ON t.a = u.a AND t.c > length(u.d)",
+        INCREMENTAL,
+    ),
+    // A join over an aggregate (restriction would reduce the aggregate's input by a semi join).
+    (
+        "SELECT n_name, s FROM nation JOIN \
+         (SELECT c_nationkey, count(*) AS s FROM customer GROUP BY c_nationkey) g \
+         ON n_nationkey = c_nationkey WHERE n_name = 'PERU'",
+        INCREMENTAL,
+    ),
+    // Invertible aggregates.
+    (
+        "SELECT a, count(*), sum(c), try_sum(c) FROM t GROUP BY a",
+        INCREMENTAL,
+    ),
+    ("SELECT count(*) FROM t", INCREMENTAL),
+    (
+        "SELECT sum(dc), avg(dc), try_avg(dw), count(DISTINCT s) FROM n",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a, sum(c) AS s FROM t GROUP BY a HAVING sum(c) > 1",
+        INCREMENTAL,
+    ),
+    // Distinct calls (design §2 r5 F10): one distinct argument set without FILTER is one
+    // aggregate; several sets or a FILTERed distinct call are the analyzer's Expand rewrite.
+    (
+        "SELECT a, count(DISTINCT c), sum(c) FROM t GROUP BY a",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT a, count(DISTINCT c), sum(DISTINCT c) FROM t GROUP BY a",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT count(DISTINCT a), count(DISTINCT c) FROM t",
+        "full: non_incremental_operator(multi_distinct_aggregate)",
+    ),
+    (
+        "SELECT a, count(DISTINCT c), count(DISTINCT b) FROM t GROUP BY a",
+        "full: non_incremental_operator(multi_distinct_aggregate)",
+    ),
+    (
+        "SELECT a, count(DISTINCT c) FILTER (WHERE c > 0), sum(c) FROM t GROUP BY a",
+        "full: non_incremental_operator(multi_distinct_aggregate)",
+    ),
+    // A routing key `H_kg` v1 cannot route (design §2 r8 F2): a whole-row DISTINCT over an array, a
+    // struct group key, a struct join key, a distinct call over an array.
+    (
+        "SELECT DISTINCT * FROM (SELECT a, array(a, a) AS arr FROM t)",
+        "full: non_incremental_operator(unroutable_key_type)",
+    ),
+    (
+        "SELECT s, count(*) FROM (SELECT named_struct('x', a) AS s FROM t) GROUP BY s",
+        "full: non_incremental_operator(unroutable_key_type)",
+    ),
+    (
+        "SELECT x.a FROM (SELECT a, named_struct('x', a) AS s FROM t) x \
+         JOIN (SELECT named_struct('x', a) AS s FROM u) y ON x.s = y.s",
+        "full: non_incremental_operator(unroutable_key_type)",
+    ),
+    (
+        "SELECT a, count(DISTINCT array(c)) FROM t GROUP BY a",
+        "full: non_incremental_operator(unroutable_key_type)",
+    ),
+    // An aggregate over a ROLLUP with an unfiltered call stays incremental.
+    (
+        "SELECT sum(s) FROM (SELECT a, sum(c) AS s FROM t GROUP BY ROLLUP (a))",
+        INCREMENTAL,
+    ),
+    // Recompute-touched-groups annotations.
+    (
+        "SELECT i, sum(d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    // A non-decimal AVG sums in double (Spark 4.2.0 `Average.sumDataType`).
+    (
+        "SELECT i, avg(l), try_avg(i), avg(ti) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    (
+        "SELECT i, stddev(l), avg(f) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    (
+        "SELECT i, first(s), collect_list(s) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
+    ),
+    (
+        "SELECT i, first(s), sum(d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate), \
+         recompute_touched_groups(order_dependent_aggregate)]",
+    ),
+    // A collated group key: the optimizer's collation pass groups by its key and emits
+    // `any_value` of the value, the representative `IncAggregateOp`/`DistinctOp` store (design §3
+    // r6 R1), so it stays incremental before and after the pass subset. A user's `any_value` of the
+    // collated key value is that representative too (review 2f04f7dc1 F1: before the pass the key is
+    // the value, after it `__collation_key` of it). A user's `any_value` or `first` of a collated
+    // value that is no group key, or `first` of the key, stays order-dependent.
+    (
+        "SELECT s COLLATE UTF8_LCASE AS k, count(*) FROM n GROUP BY 1",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT DISTINCT s COLLATE UTF8_LCASE AS k FROM n",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT i, count(DISTINCT s COLLATE UTF8_LCASE) FROM n GROUP BY i",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT s COLLATE UTF8_LCASE AS k, any_value(s COLLATE UTF8_LCASE) AS v FROM n GROUP BY 1",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT s COLLATE UTF8_LCASE AS k, first(s COLLATE UTF8_LCASE) AS v FROM n GROUP BY 1",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
+    ),
+    (
+        "SELECT i, any_value(s COLLATE UTF8_LCASE) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
+    ),
+    (
+        "SELECT s COLLATE UTF8_LCASE AS k, first(i) FROM n GROUP BY 1",
+        "incremental [recompute_touched_groups(order_dependent_aggregate)]",
+    ),
+    // One rule per aggregate node (design r6, review ecba8cc58 F10): a recompute call makes the
+    // whole node recompute, distinct calls included; a fallback call wins over both; a
+    // deterministic FILTER on a regular call is linear.
+    (
+        "SELECT i, sum(i), sum(d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    (
+        "SELECT i, count(DISTINCT s), avg(d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    (
+        "SELECT i, sum(DISTINCT d) FROM n GROUP BY i",
+        "incremental [recompute_touched_groups(float_aggregate)]",
+    ),
+    (
+        "SELECT i, sum(d), min(l) FROM n GROUP BY i",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
+    (
+        "SELECT i, count(DISTINCT s), min(l) FROM n GROUP BY i",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
+    (
+        "SELECT i, sum(l) FILTER (WHERE l > 0) FROM n GROUP BY i",
+        INCREMENTAL,
+    ),
+    // Non-linear aggregates.
+    (
+        "SELECT a, min(c) FROM t GROUP BY a",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
+    (
+        "SELECT a, max(c), sum(c) FROM t GROUP BY a",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
+    (
+        "SELECT percentile(c, 0.5) FROM t",
+        "full: non_incremental_operator(non_linear_aggregate)",
+    ),
+    // Joins with no incremental rule.
+    (
+        "SELECT * FROM t LEFT JOIN u ON t.a = u.a",
+        "full: non_incremental_operator(outer_join)",
+    ),
+    (
+        "SELECT * FROM t FULL OUTER JOIN u ON t.a = u.a",
+        "full: non_incremental_operator(outer_join)",
+    ),
+    (
+        "SELECT * FROM t LEFT SEMI JOIN u ON t.a = u.a",
+        "full: non_incremental_operator(semi_join)",
+    ),
+    (
+        "SELECT * FROM t LEFT ANTI JOIN u ON t.a = u.a",
+        "full: non_incremental_operator(anti_join)",
+    ),
+    (
+        "SELECT * FROM t JOIN u ON t.a < u.a",
+        "full: non_incremental_operator(non_equi_join)",
+    ),
+    (
+        "SELECT * FROM t CROSS JOIN u",
+        "full: non_incremental_operator(cross_join)",
+    ),
+    (
+        "SELECT * FROM t, u",
+        "full: non_incremental_operator(cross_join)",
+    ),
+    (
+        "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d",
+        "full: non_incremental_operator(asof_join)",
+    ),
+    (
+        "SELECT * FROM t JOIN u APPROX NEAREST 2 BY DISTANCE abs(t.a - u.a)",
+        "full: non_incremental_operator(nearest_by_join)",
+    ),
+    (
+        "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 3) \
+         SELECT * FROM r",
+        "full: non_incremental_operator(recursive_cte)",
+    ),
+    // Subqueries: their decorrelated joins.
+    (
+        "SELECT a FROM t WHERE a IN (SELECT a FROM u)",
+        "full: non_incremental_operator(semi_join)",
+    ),
+    (
+        "SELECT a FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE u.a = t.a)",
+        "full: non_incremental_operator(anti_join)",
+    ),
+    // A subquery inside a larger predicate: the analyzer's existence join (a semi join that
+    // outputs a flag).
+    (
+        "SELECT a FROM t WHERE NOT (a IN (SELECT a FROM u) AND c > 0)",
+        "full: non_incremental_operator(semi_join)",
+    ),
+    (
+        "SELECT a FROM t WHERE c > (SELECT count(*) FROM u WHERE u.a = t.a)",
+        "full: non_incremental_operator(outer_join)",
+    ),
+    (
+        "SELECT a, (SELECT count(*) FROM u) FROM t",
+        "full: non_incremental_operator(cross_join)",
+    ),
+    (
+        "SELECT a FROM t INTERSECT SELECT a FROM u",
+        "full: non_incremental_operator(semi_join)",
+    ),
+    (
+        "SELECT a FROM t EXCEPT SELECT a FROM u",
+        "full: non_incremental_operator(anti_join)",
+    ),
+    // Limits, windows.
+    (
+        "SELECT a FROM t LIMIT 3",
+        "full: non_incremental_operator(limit)",
+    ),
+    (
+        "SELECT a FROM t ORDER BY a LIMIT 3",
+        "full: non_incremental_operator(sort_limit)",
+    ),
+    (
+        "SELECT a, row_number() OVER (ORDER BY c) FROM t",
+        "full: non_incremental_operator(window)",
+    ),
+    // Clock and nondeterministic expressions.
+    (
+        "SELECT i FROM n WHERE ts > current_timestamp() - INTERVAL 1 DAY",
+        "full: non_incremental_operator(temporal_filter)",
+    ),
+    (
+        "SELECT a, current_date() FROM t",
+        "full: time_dependent_projection",
+    ),
+    (
+        "SELECT a, rand() FROM t",
+        "full: non_deterministic_expression",
+    ),
+    (
+        "SELECT a FROM t WHERE rand() > 0.5",
+        "full: non_deterministic_expression",
+    ),
+    // Precedence: an operator outranks a nondeterministic expression.
+    (
+        "SELECT rand() FROM t LEFT JOIN u ON t.a = u.a",
+        "full: non_incremental_operator(outer_join)",
+    ),
+];
+
+#[test]
+fn corpus_classifies_by_the_rule_table() {
+    let mut wrong = Vec::new();
+    for (sql, want) in CORPUS {
+        let got = class(sql);
+        if got != *want {
+            wrong.push(format!("{sql}\n  want {want}\n  got  {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn annotations_name_the_aggregate_node() {
+    // Project(Aggregate(Scan)): the aggregate is node 1 in pre-order.
+    let plan = support::resolve("SELECT i, sum(d) FROM n GROUP BY i", &support::ctx());
+    let Classification::Incremental { annotations, .. } = classify(&plan) else {
+        panic!("not incremental");
+    };
+    assert_eq!(annotations.len(), 1);
+    let node = annotations[0].node;
+    let mut seen = 0;
+    let mut stack = vec![plan.root().as_ref()];
+    let mut at = None;
+    while let Some(p) = stack.pop() {
+        if seen == node {
+            at = Some(p);
+            break;
+        }
+        seen += 1;
+        let mut kids = Vec::new();
+        p.for_each_child(&mut |c| kids.push(c.as_ref()));
+        stack.extend(kids.into_iter().rev());
+    }
+    assert!(
+        matches!(
+            at.map(|p| &p.node),
+            Some(krishiv_plan::PlanNode::Aggregate { .. })
+        ),
+        "node {node} is not the aggregate"
+    );
+}
+
+/// Row counts for the corpus tables (a fact table and dimensions), so the rules that need
+/// statistics run.
+#[derive(Debug)]
+pub(crate) struct Rows;
+
+impl Statistics for Rows {
+    fn table(&self, scan: &Scan) -> Option<TableStats> {
+        let ReadSource::Table { name, .. } = &scan.source else {
+            return None;
+        };
+        let rows = match name.last()?.as_str() {
+            "t" | "orders" | "lineitem" => 1_000_000,
+            "nation" | "region" => 25,
+            _ => 10_000,
+        };
+        Some(TableStats {
+            rows,
+            columns: HashMap::new(),
+        })
+    }
+}
+
+/// Whether the plan holds a `WITH` definition or reference (`IvmPlan` has no node for them).
+fn has_cte(plan: &Plan) -> bool {
+    let mut stack = vec![plan.root().as_ref()];
+    while let Some(p) = stack.pop() {
+        if matches!(p.node, PlanNode::WithCte { .. } | PlanNode::CteRef(_)) {
+            return true;
+        }
+        p.for_each_child(&mut |c| stack.push(c.as_ref()));
+    }
+    false
+}
+
+/// The pass subset (design §1): every corpus query classifies the same after
+/// `Options::for_incremental()` as before, and an incremental plan holds no `WITH`
+/// definition or reference.
+#[test]
+fn the_incremental_pass_subset_keeps_every_class() {
+    let library = UdfLibrary::new();
+    let config = Config::new();
+    let mut wrong = Vec::new();
+    for (sql, want) in CORPUS {
+        let plan = crate::as_of::resolve(sql);
+        let optimized = optimize_with_udfs_options(
+            &plan,
+            &Rows,
+            &library,
+            &config,
+            &Options::for_incremental(),
+        )
+        .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        let got = class_of(&optimized, sql);
+        if got != *want {
+            wrong.push(format!("{sql}\n  want {want}\n  got  {got}"));
+        } else if got.starts_with("incremental") && has_cte(&optimized) {
+            wrong.push(format!(
+                "{sql}\n  a WITH node is left:\n{}",
+                optimized.root()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A comma join written with no equality between its first two inputs is a cross join as
+/// written and an equi-join once the subset has ordered the joins (TPC-H q8 and q9): the
+/// refresher classifies the plan the subset optimized.
+#[test]
+fn a_written_cross_pair_is_incremental_after_join_ordering() {
+    let sql = "SELECT n_name, count(*) FROM nation, orders, customer \
+               WHERE o_custkey = c_custkey AND c_nationkey = n_nationkey GROUP BY n_name";
+    let plan = crate::as_of::resolve(sql);
+    assert_eq!(
+        class_of(&plan, sql),
+        "full: non_incremental_operator(cross_join)"
+    );
+    let optimized = optimize_with_udfs_options(
+        &plan,
+        &Rows,
+        &UdfLibrary::new(),
+        &Config::new(),
+        &Options::for_incremental(),
+    )
+    .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    assert_eq!(class_of(&optimized, sql), INCREMENTAL);
+}
+
+/// The default rules are not the subset: restriction turns the join over an aggregate into a
+/// semi join, which the rule table refreshes in full.
+#[test]
+fn the_default_rules_make_a_join_over_an_aggregate_full() {
+    let sql = "SELECT n_name, s FROM nation JOIN \
+               (SELECT c_nationkey, count(*) AS s FROM customer GROUP BY c_nationkey) g \
+               ON n_nationkey = c_nationkey WHERE n_name = 'PERU'";
+    let plan = crate::as_of::resolve(sql);
+    let optimized = optimize_with_udfs(&plan, &Rows, &UdfLibrary::new(), &Config::new())
+        .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    assert_eq!(
+        class_of(&optimized, sql),
+        "full: non_incremental_operator(semi_join)"
+    );
+}
+
+/// TPC-H after the subset, by query number: `I` incremental, else the operator that refreshes
+/// it in full. A query the rule table takes as resolved stays incremental; q8, q9 (joins
+/// ordered) and q17 (its decorrelated outer join turned inner) become incremental.
+const TPCH_AFTER_SUBSET: [&str; 22] = [
+    "I",
+    "sort_limit",
+    "sort_limit",
+    "semi_join",
+    "I",
+    "I",
+    "I",
+    "I",
+    "I",
+    "sort_limit",
+    "cross_join",
+    "I",
+    "outer_join",
+    "I",
+    "cross_join",
+    "anti_join",
+    "I",
+    "sort_limit",
+    "non_equi_join",
+    "semi_join",
+    "sort_limit",
+    "anti_join",
+];
+
+#[test]
+fn the_incremental_pass_subset_keeps_tpch_incremental() {
+    let library = UdfLibrary::new();
+    let config = Config::new();
+    let mut wrong = Vec::new();
+    for (q, want) in (1..=22).zip(TPCH_AFTER_SUBSET) {
+        let sql = support::tpch_sql(q);
+        let plan = support::resolve(&sql, &support::ctx());
+        let before = class_of(&plan, &sql);
+        let optimized = optimize_with_udfs_options(
+            &plan,
+            &Rows,
+            &library,
+            &config,
+            &Options::for_incremental(),
+        )
+        .unwrap_or_else(|e| panic!("q{q}: {e:?}"));
+        let after = class_of(&optimized, &sql);
+        let want = if want == "I" {
+            INCREMENTAL.to_owned()
+        } else {
+            format!("full: non_incremental_operator({want})")
+        };
+        if after != want || (before == INCREMENTAL && after != INCREMENTAL) {
+            wrong.push(format!("q{q}: before {before}, after {after}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -172,6 +172,12 @@ jobs:
             --fixture "$RUNNER_TEMP/diff/expr.json" \
             --known tests/fixtures/spark-4.2.0/expr-differential-known-failures.json \
             --out "$RUNNER_TEMP/diff/expr-mismatches.json"
+      # P4-T040: the IVM state oracles (aggregate, join, distinct, agg_keys, recompute) over eight fresh
+      # seeds; a failure names its seed, replayed with IVM_ORACLE_SEEDS=<seed>.
+      - name: IVM oracles (random seeds)
+        env:
+          IVM_ORACLE_SEEDS: random
+        run: cargo test -p krishiv-testkit --locked --test ivm_oracle
       # P2-T082b: Spark 4.2 writes and reads every partitioned-write case again; a difference from the committed
       # fixture (a Krishiv writer change Spark reads differently) fails the job.
       - name: Partitioned writes Spark reads back (Spark 4.2, local mode)

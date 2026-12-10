@@ -338,6 +338,31 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_IVM_LATE_RETRACTION" : {
+    "message" : [
+      "An incremental refresh retracted a row that operator <operatorId> does not hold in its state <stateName>: the source removed or updated a row the materialized view never saw. Set \"krishiv.ivm.lateRetraction\" to \"full_refresh\" to recompute instead, or run REFRESH MATERIALIZED VIEW ... FULL."
+    ],
+    "sqlState" : "22000"
+  },
+  "KRISHIV_IVM_STATE_CORRUPT" : {
+    "message" : [
+      "The incremental state <stateName> of operator <operatorId> (key group <keyGroup>) cannot be read: <reason>. It is corrupt or was written by a newer build. Run REFRESH MATERIALIZED VIEW ... FULL to rebuild the state."
+    ],
+    "sqlState" : "XX001",
+    "audience" : "operator"
+  },
+  "KRISHIV_IVM_STATE_KEY_TOO_LARGE" : {
+    "message" : [
+      "An incremental refresh needs a state key of <size> bytes in the state <stateName> of operator <operatorId>, over the limit of <limit> bytes: the key holds the whole row the operator keeps, so a row this wide cannot be maintained incrementally. Remove the wide columns from the materialized view's query, or refresh it with REFRESH MATERIALIZED VIEW ... FULL."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_IVM_WEIGHT_OVERFLOW" : {
+    "message" : [
+      "An incremental refresh computed a row weight past the 64-bit range in the state <stateName> of operator <operatorId>: the multiplicity of equal rows, or of their join pairs, is too large to maintain incrementally. Refresh the materialized view with REFRESH MATERIALIZED VIEW ... FULL, or remove the duplicate rows from its query."
+    ],
+    "sqlState" : "22003"
+  },
   "KRISHIV_JOIN_PARTITION_TOO_LARGE" : {
     "message" : [
       "A hash join partition with <buildRows> build rows still does not fit in memory after <depth> rounds of repartitioning: its build side is skewed on very few join keys. Increase \"krishiv.memory.limit\", or rewrite the query so the skewed keys are joined separately."
@@ -373,6 +398,18 @@
       "The read-only MCP server runs one read statement; this statement is of class <statementClass>."
     ],
     "sqlState" : "42501"
+  },
+  "KRISHIV_MV_INCREMENTAL_REFRESH_FAILED" : {
+    "message" : [
+      "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but this refresh cannot run incrementally: <reason>. Run REFRESH MATERIALIZED VIEW <mvName> FULL to recompute it."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_MV_NOT_INCREMENTALIZABLE" : {
+    "message" : [
+      "The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER."
+    ],
+    "sqlState" : "0A000"
   },
   "KRISHIV_NATIVE_ENGINE_UNAVAILABLE" : {
     "message" : [

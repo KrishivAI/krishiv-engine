@@ -1,0 +1,7 @@
+---
+source: crates/krishiv-optimizer/tests/it/ivm_rewrite.rs
+expression: "SELECT a, sum(c) AS s FROM t GROUP BY a HAVING sum(c) > 1"
+---
+Linear #1: Filter (s#3 > 1L)
++- IncAggregate #2: Aggregate [a#0], [a#0, sum(c#2) AS s#3]
+   +- DeltaScan #3 (-, -]: Scan spark_catalog.default.t [a#0, c#2]
