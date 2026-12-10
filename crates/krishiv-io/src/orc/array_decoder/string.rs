@@ -22,7 +22,7 @@ use std::io::Read;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use arrow_array::ArrayRef;
+use arrow_array::{Array, ArrayRef};
 
 use arrow_array::GenericByteArray;
 
@@ -44,7 +44,7 @@ use crate::orc::column::Column;
 use crate::orc::compression::Decompressor;
 use crate::orc::encoding::PrimitiveValueDecoder;
 use crate::orc::encoding::integer::get_unsigned_int_decoder;
-use crate::orc::error::{ArrowSnafu, IoSnafu, Result};
+use crate::orc::error::{ArrowSnafu, IoSnafu, OutOfSpecSnafu, Result};
 use crate::orc::proto::column_encoding::Kind as ColumnEncodingKind;
 use crate::orc::proto::stream::Kind;
 use crate::orc::stripe::Stripe;
@@ -230,6 +230,20 @@ impl ArrayBatchDecoder for DictionaryStringArrayDecoder {
         //       So we can set the is_ordered property here?
         // Krishiv: materialise the dictionary as a plain StringArray (every stripe yields the same
         // type), by `take` on the dictionary values rather than a dictionary cast.
+        // Krishiv: keys are file input; one outside the dictionary is an error, not a panic.
+        let size = i64::try_from(self.dictionary.len()).unwrap_or(i64::MAX);
+        if keys.iter().flatten().any(|k| !(0..size).contains(&k)) {
+            return OutOfSpecSnafu {
+                msg: format!("a dictionary key outside a {size}-entry dictionary"),
+            }
+            .fail();
+        }
+        if size == 0 {
+            return Ok(arrow_array::new_null_array(
+                self.dictionary.data_type(),
+                keys.len(),
+            ));
+        }
         let array = take(self.dictionary.as_ref(), &keys, None).context(ArrowSnafu)?;
         Ok(array)
     }

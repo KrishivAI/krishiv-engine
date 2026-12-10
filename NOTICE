@@ -55,8 +55,15 @@ orc-rust
   Licensed under the Apache License, Version 2.0 (see LICENSE).
   crates/krishiv-io/src/orc/: forked from the reader of orc-rust 0.9.0 (the files under
   src/ except bin/, writer/, arrow_writer.rs and async_arrow_reader.rs), then ported to
-  Krishiv's Arrow, prost and compression versions and error types. Each file keeps its
-  license header and names its source file.
+  Krishiv's Arrow and compression versions, its own protobuf reader and its error types.
+  Each file keeps its license header and names its source file.
+
+--------------------------------------------------------------------------------
+Apache ORC
+  Copyright The Apache Software Foundation (https://orc.apache.org).
+  Licensed under the Apache License, Version 2.0 (see LICENSE).
+  tests/fixtures/orc/apache-orc/: two example files from the examples/ directory of
+  apache/orc, unchanged.
 
 --------------------------------------------------------------------------------
 (Further entries: DataFusion, Feldera and others, if code is copied.)

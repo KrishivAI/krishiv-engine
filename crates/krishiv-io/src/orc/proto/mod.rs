@@ -224,9 +224,6 @@ pub(crate) struct TimestampStatistics {
     pub(crate) maximum: Option<i64>,
     pub(crate) minimum_utc: Option<i64>,
     pub(crate) maximum_utc: Option<i64>,
-    /// store the lower 6 TS digits for min/max to achieve nanosecond precision
-    pub(crate) minimum_nanos: Option<i32>,
-    pub(crate) maximum_nanos: Option<i32>,
 }
 
 impl TimestampStatistics {
@@ -254,8 +251,6 @@ impl Decode for TimestampStatistics {
             2 => self.maximum = Some(r.sint64(tag, wire)?),
             3 => self.minimum_utc = Some(r.sint64(tag, wire)?),
             4 => self.maximum_utc = Some(r.sint64(tag, wire)?),
-            5 => self.minimum_nanos = Some(r.int32(tag, wire)?),
-            6 => self.maximum_nanos = Some(r.int32(tag, wire)?),
             _ => r.skip(wire)?,
         }
         Ok(())
@@ -330,7 +325,6 @@ pub(crate) struct ColumnStatistics {
     pub(crate) binary_statistics: Option<BinaryStatistics>,
     pub(crate) timestamp_statistics: Option<TimestampStatistics>,
     pub(crate) has_null: Option<bool>,
-    pub(crate) bytes_on_disk: Option<u64>,
     pub(crate) collection_statistics: Option<CollectionStatistics>,
 }
 
@@ -390,7 +384,6 @@ impl Decode for ColumnStatistics {
                     .get_or_insert_with(Default::default),
             )?,
             10 => self.has_null = Some(r.bool(tag, wire)?),
-            11 => self.bytes_on_disk = Some(r.uint64(tag, wire)?),
             12 => r.merge_message(
                 tag,
                 wire,
@@ -572,10 +565,6 @@ pub(crate) mod stream {
 pub(crate) struct ColumnEncoding {
     pub(crate) kind: Option<i32>,
     pub(crate) dictionary_size: Option<u32>,
-    /// The encoding of the bloom filters for this column:
-    ///    0 or missing = none or original
-    ///    1            = ORC-135 (utc for timestamps)
-    pub(crate) bloom_encoding: Option<u32>,
 }
 
 impl ColumnEncoding {
@@ -599,7 +588,6 @@ impl Decode for ColumnEncoding {
         match tag {
             1 => self.kind = Some(r.int32(tag, wire)?),
             2 => self.dictionary_size = Some(r.uint32(tag, wire)?),
-            3 => self.bloom_encoding = Some(r.uint32(tag, wire)?),
             _ => r.skip(wire)?,
         }
         Ok(())
@@ -634,29 +622,10 @@ pub(crate) mod column_encoding {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct StripeEncryptionVariant {
-    pub(crate) streams: Vec<Stream>,
-    pub(crate) encoding: Vec<ColumnEncoding>,
-}
-
-impl Decode for StripeEncryptionVariant {
-    fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
-        match tag {
-            1 => self.streams.push(r.message(tag, wire)?),
-            2 => self.encoding.push(r.message(tag, wire)?),
-            _ => r.skip(wire)?,
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct StripeFooter {
     pub(crate) streams: Vec<Stream>,
     pub(crate) columns: Vec<ColumnEncoding>,
     pub(crate) writer_timezone: Option<String>,
-    /// one for each column encryption variant
-    pub(crate) encryption: Vec<StripeEncryptionVariant>,
 }
 
 impl Decode for StripeFooter {
@@ -665,30 +634,6 @@ impl Decode for StripeFooter {
             1 => self.streams.push(r.message(tag, wire)?),
             2 => self.columns.push(r.message(tag, wire)?),
             3 => self.writer_timezone = Some(r.string(tag, wire)?),
-            4 => self.encryption.push(r.message(tag, wire)?),
-            _ => r.skip(wire)?,
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct StringPair {
-    pub(crate) key: Option<String>,
-    pub(crate) value: Option<String>,
-}
-
-impl StringPair {
-    pub(crate) fn value(&self) -> &str {
-        self.value.as_deref().unwrap_or_default()
-    }
-}
-
-impl Decode for StringPair {
-    fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
-        match tag {
-            1 => self.key = Some(r.string(tag, wire)?),
-            2 => self.value = Some(r.string(tag, wire)?),
             _ => r.skip(wire)?,
         }
         Ok(())
@@ -703,7 +648,6 @@ pub(crate) struct Type {
     pub(crate) maximum_length: Option<u32>,
     pub(crate) precision: Option<u32>,
     pub(crate) scale: Option<u32>,
-    pub(crate) attributes: Vec<StringPair>,
 }
 
 impl Type {
@@ -720,14 +664,6 @@ impl Type {
     pub(crate) fn maximum_length(&self) -> u32 {
         self.maximum_length.unwrap_or_default()
     }
-
-    pub(crate) fn precision(&self) -> u32 {
-        self.precision.unwrap_or_default()
-    }
-
-    pub(crate) fn scale(&self) -> u32 {
-        self.scale.unwrap_or_default()
-    }
 }
 
 impl Decode for Type {
@@ -739,7 +675,6 @@ impl Decode for Type {
             4 => self.maximum_length = Some(r.uint32(tag, wire)?),
             5 => self.precision = Some(r.uint32(tag, wire)?),
             6 => self.scale = Some(r.uint32(tag, wire)?),
-            7 => self.attributes.push(r.message(tag, wire)?),
             _ => r.skip(wire)?,
         }
         Ok(())
@@ -815,19 +750,6 @@ pub(crate) struct StripeInformation {
     pub(crate) footer_length: Option<u64>,
     /// the number of rows in this stripe
     pub(crate) number_of_rows: Option<u64>,
-    /// If this is present, the reader should use this value for the encryption
-    /// stripe id for setting the encryption IV. Otherwise, the reader should
-    /// use one larger than the previous stripe's encryptStripeId.
-    /// For unmerged ORC files, the first stripe will use 1 and the rest of the
-    /// stripes won't have it set. For merged files, the stripe information
-    /// will be copied from their original files and thus the first stripe of
-    /// each of the input files will reset it to 1.
-    /// Note that 1 was choosen, because protobuf v3 doesn't serialize
-    /// primitive types that are the default (eg. 0).
-    pub(crate) encrypt_stripe_id: Option<u64>,
-    /// For each encryption variant, the new encrypted local key to use
-    /// until we find a replacement.
-    pub(crate) encrypted_local_keys: Vec<Vec<u8>>,
 }
 
 impl StripeInformation {
@@ -860,8 +782,6 @@ impl Decode for StripeInformation {
             3 => self.data_length = Some(r.uint64(tag, wire)?),
             4 => self.footer_length = Some(r.uint64(tag, wire)?),
             5 => self.number_of_rows = Some(r.uint64(tag, wire)?),
-            6 => self.encrypt_stripe_id = Some(r.uint64(tag, wire)?),
-            7 => r.repeated_bytes(tag, wire, &mut self.encrypted_local_keys)?,
             _ => r.skip(wire)?,
         }
         Ok(())
@@ -929,24 +849,6 @@ impl Decode for Metadata {
     }
 }
 
-/// In ORC v2 (and for encrypted columns in v1), each column has
-/// their column statistics written separately.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ColumnarStripeStatistics {
-    /// one value for each stripe in the file
-    pub(crate) col_stats: Vec<ColumnStatistics>,
-}
-
-impl Decode for ColumnarStripeStatistics {
-    fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
-        match tag {
-            1 => self.col_stats.push(r.message(tag, wire)?),
-            _ => r.skip(wire)?,
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FileStatistics {
     pub(crate) column: Vec<ColumnStatistics>,
@@ -962,119 +864,8 @@ impl Decode for FileStatistics {
     }
 }
 
-/// How was the data masked? This isn't necessary for reading the file, but
-/// is documentation about how the file was written.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct DataMask {
-    /// the kind of masking, which may include third party masks
-    pub(crate) name: Option<String>,
-    /// parameters for the mask
-    pub(crate) mask_parameters: Vec<String>,
-    /// the unencrypted column roots this mask was applied to
-    pub(crate) columns: Vec<u32>,
-}
-
-impl DataMask {
-    pub(crate) fn name(&self) -> &str {
-        self.name.as_deref().unwrap_or_default()
-    }
-}
-
-impl Decode for DataMask {
-    fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
-        match tag {
-            1 => self.name = Some(r.string(tag, wire)?),
-            2 => r.repeated_string(tag, wire, &mut self.mask_parameters)?,
-            3 => r.repeated_uint32(tag, wire, &mut self.columns)?,
-            _ => r.skip(wire)?,
-        }
-        Ok(())
-    }
-}
-
-/// Information about the encryption keys.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct EncryptionKey {
-    pub(crate) key_name: Option<String>,
-    pub(crate) key_version: Option<u32>,
-    pub(crate) algorithm: Option<i32>,
-}
-
-impl Decode for EncryptionKey {
-    fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
-        match tag {
-            1 => self.key_name = Some(r.string(tag, wire)?),
-            2 => self.key_version = Some(r.uint32(tag, wire)?),
-            3 => self.algorithm = Some(r.int32(tag, wire)?),
-            _ => r.skip(wire)?,
-        }
-        Ok(())
-    }
-}
-
-/// The description of an encryption variant.
-/// Each variant is a single subtype that is encrypted with a single key.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct EncryptionVariant {
-    /// the column id of the root
-    pub(crate) root: Option<u32>,
-    /// The master key that was used to encrypt the local key, referenced as
-    /// an index into the Encryption.key list.
-    pub(crate) key: Option<u32>,
-    /// the encrypted key for the file footer
-    pub(crate) encrypted_key: Option<Vec<u8>>,
-    /// the stripe statistics for this variant
-    pub(crate) stripe_statistics: Vec<Stream>,
-    /// encrypted file statistics as a FileStatistics
-    pub(crate) file_statistics: Option<Vec<u8>>,
-}
-
-impl Decode for EncryptionVariant {
-    fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
-        match tag {
-            1 => self.root = Some(r.uint32(tag, wire)?),
-            2 => self.key = Some(r.uint32(tag, wire)?),
-            3 => self.encrypted_key = Some(r.bytes(tag, wire)?),
-            4 => self.stripe_statistics.push(r.message(tag, wire)?),
-            5 => self.file_statistics = Some(r.bytes(tag, wire)?),
-            _ => r.skip(wire)?,
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Encryption {
-    /// all of the masks used in this file
-    pub(crate) mask: Vec<DataMask>,
-    /// all of the keys used in this file
-    pub(crate) key: Vec<EncryptionKey>,
-    /// The encrypted variants.
-    /// Readers should prefer the first variant that the user has access to
-    /// the corresponding key. If they don't have access to any of the keys,
-    /// they should get the unencrypted masked data.
-    pub(crate) variants: Vec<EncryptionVariant>,
-    /// How are the local keys encrypted?
-    pub(crate) key_provider: Option<i32>,
-}
-
-impl Decode for Encryption {
-    fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
-        match tag {
-            1 => self.mask.push(r.message(tag, wire)?),
-            2 => self.key.push(r.message(tag, wire)?),
-            3 => self.variants.push(r.message(tag, wire)?),
-            4 => self.key_provider = Some(r.int32(tag, wire)?),
-            _ => r.skip(wire)?,
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Footer {
-    pub(crate) header_length: Option<u64>,
-    pub(crate) content_length: Option<u64>,
     pub(crate) stripes: Vec<StripeInformation>,
     pub(crate) types: Vec<Type>,
     pub(crate) metadata: Vec<UserMetadataItem>,
@@ -1088,13 +879,6 @@ pub(crate) struct Footer {
     /// 3 = Scritchley Go from <https://github.com/scritchley/orc>
     /// 4 = Trino
     pub(crate) writer: Option<u32>,
-    /// information about the encryption in this file
-    pub(crate) encryption: Option<Encryption>,
-    pub(crate) calendar: Option<i32>,
-    /// informative description about the version of the software that wrote
-    /// the file. It is assumed to be within a given writer, so for example
-    /// ORC 1.7.2 = "1.7.2". It may include suffixes, such as "-SNAPSHOT".
-    pub(crate) software_version: Option<String>,
 }
 
 impl Footer {
@@ -1110,8 +894,6 @@ impl Footer {
 impl Decode for Footer {
     fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
         match tag {
-            1 => self.header_length = Some(r.uint64(tag, wire)?),
-            2 => self.content_length = Some(r.uint64(tag, wire)?),
             3 => self.stripes.push(r.message(tag, wire)?),
             4 => self.types.push(r.message(tag, wire)?),
             5 => self.metadata.push(r.message(tag, wire)?),
@@ -1119,13 +901,6 @@ impl Decode for Footer {
             7 => self.statistics.push(r.message(tag, wire)?),
             8 => self.row_index_stride = Some(r.uint32(tag, wire)?),
             9 => self.writer = Some(r.uint32(tag, wire)?),
-            10 => r.merge_message(
-                tag,
-                wire,
-                self.encryption.get_or_insert_with(Default::default),
-            )?,
-            11 => self.calendar = Some(r.int32(tag, wire)?),
-            12 => self.software_version = Some(r.string(tag, wire)?),
             _ => r.skip(wire)?,
         }
         Ok(())
@@ -1143,42 +918,6 @@ pub(crate) struct PostScript {
     ///    \[0, 12\] = Hive 0.12
     pub(crate) version: Vec<u32>,
     pub(crate) metadata_length: Option<u64>,
-    /// The version of the writer that wrote the file. This number is
-    /// updated when we make fixes or large changes to the writer so that
-    /// readers can detect whether a given bug is present in the data.
-    ///
-    /// Only the Java ORC writer may use values under 6 (or missing) so that
-    /// readers that predate ORC-202 treat the new writers correctly. Each
-    /// writer should assign their own sequence of versions starting from 6.
-    ///
-    /// Version of the ORC Java writer:
-    ///    0 = original
-    ///    1 = HIVE-8732 fixed (fixed stripe/file maximum statistics &
-    ///                         string statistics use utf8 for min/max)
-    ///    2 = HIVE-4243 fixed (use real column names from Hive tables)
-    ///    3 = HIVE-12055 added (vectorized writer implementation)
-    ///    4 = HIVE-13083 fixed (decimals write present stream correctly)
-    ///    5 = ORC-101 fixed (bloom filters use utf8 consistently)
-    ///    6 = ORC-135 fixed (timestamp statistics use utc)
-    ///    7 = ORC-517 fixed (decimal64 min/max incorrect)
-    ///    8 = ORC-203 added (trim very long string statistics)
-    ///    9 = ORC-14 added (column encryption)
-    ///
-    /// Version of the ORC C++ writer:
-    ///    6 = original
-    ///
-    /// Version of the Presto writer:
-    ///    6 = original
-    ///
-    /// Version of the Scritchley Go writer:
-    ///    6 = original
-    ///
-    /// Version of the Trino writer:
-    ///    6 = original
-    ///
-    pub(crate) writer_version: Option<u32>,
-    /// the number of bytes in the encrypted stripe statistics
-    pub(crate) stripe_statistics_length: Option<u64>,
     /// Leave this last in the record
     pub(crate) magic: Option<String>,
 }
@@ -1203,113 +942,10 @@ impl Decode for PostScript {
             3 => self.compression_block_size = Some(r.uint64(tag, wire)?),
             4 => r.repeated_uint32(tag, wire, &mut self.version)?,
             5 => self.metadata_length = Some(r.uint64(tag, wire)?),
-            6 => self.writer_version = Some(r.uint32(tag, wire)?),
-            7 => self.stripe_statistics_length = Some(r.uint64(tag, wire)?),
             8000 => self.magic = Some(r.string(tag, wire)?),
             _ => r.skip(wire)?,
         }
         Ok(())
-    }
-}
-
-/// The contents of the file tail that must be serialized.
-/// This gets serialized as part of OrcSplit, also used by footer cache.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct FileTail {
-    pub(crate) postscript: Option<PostScript>,
-    pub(crate) footer: Option<Footer>,
-    pub(crate) file_length: Option<u64>,
-    pub(crate) postscript_length: Option<u64>,
-}
-
-impl Decode for FileTail {
-    fn merge_field(&mut self, tag: u32, wire: u8, r: &mut Wire<'_>) -> Result<(), ProtoError> {
-        match tag {
-            1 => r.merge_message(
-                tag,
-                wire,
-                self.postscript.get_or_insert_with(Default::default),
-            )?,
-            2 => r.merge_message(tag, wire, self.footer.get_or_insert_with(Default::default))?,
-            3 => self.file_length = Some(r.uint64(tag, wire)?),
-            4 => self.postscript_length = Some(r.uint64(tag, wire)?),
-            _ => r.skip(wire)?,
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[repr(i32)]
-pub(crate) enum EncryptionAlgorithm {
-    /// used for detecting future algorithms
-    #[default]
-    UnknownEncryption = 0,
-    AesCtr128 = 1,
-    AesCtr256 = 2,
-}
-
-impl TryFrom<i32> for EncryptionAlgorithm {
-    type Error = i32;
-
-    fn try_from(value: i32) -> Result<Self, i32> {
-        match value {
-            0 => Ok(Self::UnknownEncryption),
-            1 => Ok(Self::AesCtr128),
-            2 => Ok(Self::AesCtr256),
-            other => Err(other),
-        }
-    }
-}
-
-/// Which KeyProvider encrypted the local keys.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[repr(i32)]
-pub(crate) enum KeyProviderKind {
-    #[default]
-    Unknown = 0,
-    Hadoop = 1,
-    Aws = 2,
-    Gcp = 3,
-    Azure = 4,
-}
-
-impl TryFrom<i32> for KeyProviderKind {
-    type Error = i32;
-
-    fn try_from(value: i32) -> Result<Self, i32> {
-        match value {
-            0 => Ok(Self::Unknown),
-            1 => Ok(Self::Hadoop),
-            2 => Ok(Self::Aws),
-            3 => Ok(Self::Gcp),
-            4 => Ok(Self::Azure),
-            other => Err(other),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[repr(i32)]
-pub(crate) enum CalendarKind {
-    #[default]
-    UnknownCalendar = 0,
-    /// A hybrid Julian/Gregorian calendar with a cutover point in October 1582.
-    JulianGregorian = 1,
-    /// A calendar that extends the Gregorian calendar back forever.
-    ProlepticGregorian = 2,
-}
-
-impl TryFrom<i32> for CalendarKind {
-    type Error = i32;
-
-    fn try_from(value: i32) -> Result<Self, i32> {
-        match value {
-            0 => Ok(Self::UnknownCalendar),
-            1 => Ok(Self::JulianGregorian),
-            2 => Ok(Self::ProlepticGregorian),
-            other => Err(other),
-        }
     }
 }
 
