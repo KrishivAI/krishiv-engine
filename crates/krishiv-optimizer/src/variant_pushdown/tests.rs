@@ -598,3 +598,115 @@ fn filters_alone_push_no_variant_inside_a_struct() {
     let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
     assert!(Arc::ptr_eq(&out, &root));
 }
+
+/// `EXISTS (SELECT .. FROM u WHERE try_variant_get(outer v, '$.b') > 1)`, or
+/// with `correlated` false the same subquery reading `u.j` instead.
+fn exists(correlated: bool) -> Arc<Expr> {
+    let j = col(20, "j", DataType::Integer);
+    let u = node(PlanNode::Scan(Scan {
+        source: ReadSource::files("csv", Vec::new(), BTreeMap::new()),
+        output: vec![j.clone()],
+        version: None,
+        variant_requests: Vec::new(),
+    }));
+    let read = if correlated {
+        let mut outer = get("try_variant_get", "$.b", DataType::Integer);
+        let ExprNode::Resolved(ResolvedExpr::Function(f)) = &mut Arc::make_mut(&mut outer).node
+        else {
+            unreachable!("get is a function call")
+        };
+        f.args[0] = Arc::new(Expr::new(ExprNode::Resolved(
+            ResolvedExpr::OuterColumn(v()),
+        )));
+        outer
+    } else {
+        column(&j)
+    };
+    let plan = filter(u, gt(read, 1));
+    Arc::new(Expr::subquery(
+        krishiv_plan::SubqueryKind::Exists,
+        (*plan).clone(),
+    ))
+}
+
+#[test]
+fn a_subquery_reading_the_variant_as_an_outer_column_stops_the_rewrite() {
+    let a = get("try_variant_get", "$.a", DataType::Integer);
+    let root = project(
+        filter(scan(), exists(true)),
+        vec![alias(Arc::clone(&a), 10, "a", DataType::Integer)],
+    );
+    let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(Arc::ptr_eq(&out, &root), "{out:?}");
+    // Filters alone (the second pass) refuse it too.
+    let root = filter(filter(scan(), gt(a, 1)), exists(true));
+    let out = push(Arc::clone(&root), ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(Arc::ptr_eq(&out, &root), "{out:?}");
+}
+
+#[test]
+fn an_uncorrelated_subquery_keeps_the_rewrite() {
+    let a = get("try_variant_get", "$.a", DataType::Integer);
+    let root = project(
+        filter(scan(), exists(false)),
+        vec![alias(a, 10, "a", DataType::Integer)],
+    );
+    let out = push(root, ZONE, None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        requested(&out),
+        vec![field("$.a", DataType::Integer, false, ZONE)]
+    );
+}
+
+/// `SELECT variant_get(v, '$.a', 'int') AS a, k FROM t WHERE try_variant_get(v, '$.b', 'int') > 1`
+/// through the whole optimizer with a session configuration.
+fn optimized(plan: &krishiv_plan::Plan) -> (krishiv_plan::Plan, Vec<crate::RuleStep>) {
+    crate::optimize_traced_with_udfs(
+        plan,
+        &crate::NoStatistics,
+        &krishiv_udf_sdk::UdfLibrary::new(),
+        &Config::new(),
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn session_query() -> krishiv_plan::Plan {
+    let root = project(
+        filter(
+            scan(),
+            gt(get("try_variant_get", "$.b", DataType::Integer), 1),
+        ),
+        vec![
+            alias(
+                get("variant_get", "$.a", DataType::Integer),
+                10,
+                "a",
+                DataType::Integer,
+            ),
+            column(&k()),
+        ],
+    );
+    krishiv_plan::Plan::try_new(root).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn the_rule_runs_after_the_last_prune_and_tidy_and_before_cse() {
+    let (out, steps) = optimized(&session_query());
+    let at = |pred: &dyn Fn(&crate::RuleStep) -> bool| steps.iter().rposition(pred);
+    let push = at(&|s| s.rule == "VariantPushdown")
+        .unwrap_or_else(|| panic!("no VariantPushdown step: {steps:?}"));
+    if let Some(last) = at(&|s| s.batch == "Prune" || s.batch == "Tidy") {
+        assert!(last < push, "a prune or tidy ran after the rule: {steps:?}");
+    }
+    if let Some(first) = steps.iter().position(|s| s.batch == "Cse") {
+        assert!(push < first, "CSE ran before the rule: {steps:?}");
+    }
+    assert!(!the_scan(out.root()).variant_requests.is_empty());
+}
+
+#[test]
+fn a_second_optimization_changes_nothing() {
+    let (once, _) = optimized(&session_query());
+    let (twice, _) = optimized(&once);
+    assert_eq!(once.root(), twice.root());
+}

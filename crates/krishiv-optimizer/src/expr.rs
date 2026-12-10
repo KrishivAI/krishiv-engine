@@ -227,6 +227,20 @@ pub(crate) fn has_outer_reference(e: &Expr) -> bool {
     found
 }
 
+/// Whether `e` (its subquery plans included) reads, as a column of an
+/// enclosing query, a column `outer` accepts.
+pub(crate) fn reads_outer_column(e: &Expr, outer: impl Fn(AttrId) -> bool) -> bool {
+    let mut found = false;
+    walk(e, |item| {
+        if let Item::Expr(x, _) = item
+            && let ExprNode::Resolved(ResolvedExpr::OuterColumn(c)) = &x.node
+        {
+            found |= outer(c.id);
+        }
+    });
+    found
+}
+
 /// Whether `e` calls an aggregate function.
 pub(crate) fn has_aggregate(e: &Expr) -> bool {
     let mut found = false;

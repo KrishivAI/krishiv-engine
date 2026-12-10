@@ -285,10 +285,19 @@ impl Rewrite<'_> {
                 if output.is_empty() && !reads_rows_without_columns(scan, self.stats) {
                     output.extend(scan.output.first().cloned());
                 }
+                // A variant request of a column the scan no longer reads
+                // leaves with it (as the exec planner's `narrow_scan`).
+                let variant_requests = scan
+                    .variant_requests
+                    .iter()
+                    .filter(|r| output.iter().any(|c| r.column.root() == c.name))
+                    .cloned()
+                    .collect();
                 replace(
                     &rebuilt,
                     PlanNode::Scan(Scan {
                         output,
+                        variant_requests,
                         ..scan.clone()
                     }),
                 )

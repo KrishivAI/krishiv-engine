@@ -58,6 +58,9 @@ fn at_project(
         return None;
     };
     let (filters, scan) = chain(input, stats)?;
+    if exprs.iter().chain(&filters).any(|e| correlated_to(e, scan)) {
+        return None;
+    }
     let mut requests = Requests::new(scan, time_zone, true)?;
     for e in exprs.iter().chain(&filters) {
         requests.collect(e);
@@ -97,6 +100,9 @@ fn at_filter(
         return None;
     }
     let (filters, scan) = chain(p, stats)?;
+    if filters.iter().any(|e| correlated_to(e, scan)) {
+        return None;
+    }
     // The scan's own columns are the output, so a struct holding a variant
     // is read whole: only top-level variants are pushed (Spark's rule drops
     // the nested ones for that reason).
@@ -152,6 +158,15 @@ fn chain<'a>(
             _ => return None,
         }
     }
+}
+
+/// Whether a subquery of `e` reads a column of `scan` as an outer column.
+/// Such a reference is neither collected nor retyped (expression walks do not
+/// enter subquery plans), so a rewrite would leave it typed `VARIANT` over a
+/// struct; Spark never meets it (its subqueries are joins by then), so the
+/// operation is left as it is (design 0.4-VS1 §3 item 1).
+fn correlated_to(e: &Expr, scan: &Scan) -> bool {
+    crate::expr::reads_outer_column(e, |id| scan.output.iter().any(|c| c.id == id))
 }
 
 /// A scan of Parquet files (read by path, or a table whose provider reads

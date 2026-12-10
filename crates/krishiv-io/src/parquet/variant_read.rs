@@ -573,16 +573,24 @@ fn walk<'a>(
             }
         }
         (PathSegment::Index(e), DataType::List(_) | DataType::LargeList(_)) => {
-            let (values, from, to) = match typed.data_type() {
+            // Offsets come from the file: read without indexing.
+            fn bounds<T: Copy + TryInto<usize>>(o: &[T], i: usize) -> FormatResult<(usize, usize)> {
+                let at = |j: usize| {
+                    o.get(j)
+                        .copied()
+                        .ok_or_else(|| corrupt("with a list offset past its row"))
+                        .and_then(to_usize)
+                };
+                Ok((at(i)?, at(i + 1)?))
+            }
+            let (values, (from, to)) = match typed.data_type() {
                 DataType::List(_) => {
                     let l = typed.as_list::<i32>();
-                    let o = l.value_offsets();
-                    (l.values(), to_usize(o[i])?, to_usize(o[i + 1])?)
+                    (l.values(), bounds(l.value_offsets(), i)?)
                 }
                 _ => {
                     let l = typed.as_list::<i64>();
-                    let o = l.value_offsets();
-                    (l.values(), to_usize(o[i])?, to_usize(o[i + 1])?)
+                    (l.values(), bounds(l.value_offsets(), i)?)
                 }
             };
             if *e >= to - from {
