@@ -239,11 +239,12 @@ class SpatialType(AtomicType):
             return
         from krishiv import _native
 
-        in_range = isinstance(srid, int) and -(2**31) <= srid < 2**31
-        crs = _native._spatial_crs(srid, self._GEOGRAPHIC) if in_range else None
-        if crs is None:
+        crs = None
+        if isinstance(srid, int) and -(2**31) <= srid < 2**31:
+            crs = _native._spatial_crs(srid, self._GEOGRAPHIC)
+        if crs is None or not isinstance(srid, int):
             raise _spatial_error("ST_INVALID_SRID_VALUE", "srid", str(srid))
-        self.srid, self._crs = srid, crs  # ty: ignore[invalid-assignment]  # ``crs`` is only set for an int
+        self.srid, self._crs = srid, crs
 
     @classmethod
     def _srid_of(cls, crs: str) -> int | str:
@@ -310,7 +311,7 @@ class GeographyType(SpatialType):
 class _Spatial:
     """A spatial value: well-known binary and its SRID."""
 
-    __hash__: ClassVar[None] = None  # as PySpark's classes: equality only
+    __hash__ = None  # type: ignore[assignment]  # as PySpark's classes: equality only
 
     def __init__(self, wkb: bytes, srid: int) -> None:
         self.wkb = wkb

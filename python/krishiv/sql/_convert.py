@@ -7,6 +7,7 @@ pyarrow is imported lazily: the package works without it, and the actions that n
 from __future__ import annotations
 
 import html
+import importlib
 import math
 import re
 import struct
@@ -194,7 +195,7 @@ def spatial_value(value: Any, data_type: DataType) -> Any:
             return dict(pairs)
         except TypeError:  # a struct or array key from ``to_pylist``: kept as pairs, which ``cell`` prints
             return pairs
-    types = [f.dataType for f in data_type.fields]  # ty: ignore[unresolved-attribute]  # only a struct is left
+    types = [f.dataType for f in data_type.fields]  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]  # only a struct is left
     if isinstance(value, Row):
         return _create_row(value.__fields__, [spatial_value(v, t) for v, t in zip(value, types, strict=True)])
     return {k: spatial_value(v, t) for (k, v), t in zip(value.items(), types, strict=True)}
@@ -204,7 +205,7 @@ def to_pandas(table: Any, schema: Callable[[], StructType]) -> Any:
     """``table`` as a ``pandas.DataFrame``, geometry and geography values as Spark's classes."""
     frame = table.to_pandas()
     if spatial := spatial_columns(table, schema):
-        import pandas as pd  # the caller checked it is installed
+        pd = importlib.import_module("pandas")  # the caller checked it is installed
 
         for i, data_type in spatial:
             values = [spatial_value(v, data_type) for v in table.column(i).to_pylist()]
