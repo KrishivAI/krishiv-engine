@@ -200,3 +200,46 @@ fn a_grouping_column_argument_compares_sorted_with_the_setting_off() -> R {
     assert_eq!(grouped(&s)?, grouped_expected());
     Ok(())
 }
+
+/// A correlated subquery's rebuilt aggregate keeps the entry order of its distinct map argument
+/// (Spark 4.2.1 and 4.3.0 with the setting off, real runs 2026-12-10: q3 2, q4 2, q6 2, q7 one row).
+fn correlated(s: &Session) -> R<Vec<Vec<i64>>> {
+    const D: &str = "(SELECT * FROM VALUES (1, map('a',1,'b',2)), (1, map('b',2,'a',1)), \
+                     (1, map('a',1,'b',2)) AS d(g, m))";
+    let q = [
+        format!(
+            "SELECT (SELECT count(DISTINCT m) FROM {D} d WHERE d.g = o.g) FROM VALUES (1) AS o(g)"
+        ),
+        format!(
+            "SELECT c FROM VALUES (1) AS o(g), LATERAL \
+             (SELECT count(DISTINCT m) c FROM {D} d WHERE d.g = o.g)"
+        ),
+        format!(
+            "SELECT (SELECT count(DISTINCT m) FROM {D} d WHERE d.g = o.g GROUP BY g) \
+             FROM VALUES (1) AS o(g)"
+        ),
+        format!(
+            "SELECT CAST(o.g AS BIGINT) FROM VALUES (1) AS o(g) \
+             WHERE (SELECT count(DISTINCT m) FROM {D} d WHERE d.g = o.g) = 2"
+        ),
+    ];
+    q.iter().map(|sql| row(s, sql)).collect()
+}
+
+#[test]
+fn a_correlated_subquery_keeps_the_entry_order_of_distinct_map_arguments() -> R {
+    let expected = [vec![2], vec![2], vec![2], vec![1]];
+    assert_eq!(
+        correlated(&Session::builder().profile(SparkProfile::V4_2).build()?)?,
+        expected
+    );
+    let s = Session::builder().profile(SparkProfile::V4_3).build()?;
+    block_on(async {
+        s.sql("SET spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled=false")
+            .await?
+            .collect()
+            .await
+    })?;
+    assert_eq!(correlated(&s)?, expected);
+    Ok(())
+}

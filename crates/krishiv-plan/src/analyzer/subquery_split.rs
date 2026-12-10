@@ -201,12 +201,15 @@ impl Rewriter {
             expr,
             output,
         })));
+        let unsorted_map_keys_from = self
+            .keeps_map_order(&[], std::slice::from_ref(&item))
+            .then_some(0);
         Ok(node(
             PlanNode::Aggregate {
                 input: Arc::clone(&c.input),
                 grouping: Grouping::GroupBy(Vec::new()),
                 aggregates: vec![item],
-                unsorted_map_keys_from: None,
+                unsorted_map_keys_from,
             },
             c.origin,
         ))
@@ -420,12 +423,13 @@ impl Rewriter {
                 ResolvedExpr::Alias { expr: k, output },
             ))));
         }
+        let unsorted_map_keys_from = self.keeps_map_order(&[], &items).then_some(0);
         let global = node(
             PlanNode::Aggregate {
                 input: Arc::clone(input),
                 grouping: Grouping::GroupBy(Vec::new()),
                 aggregates: items.clone(),
-                unsorted_map_keys_from: None,
+                unsorted_map_keys_from,
             },
             p.origin,
         );

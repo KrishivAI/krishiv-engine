@@ -38,6 +38,8 @@
 //! of one recursive query encode the same. The numbering is one-to-one within a plan, so distinct loops stay
 //! distinct. An unresolved call encodes its `sql_operator` (version 14): a SQL `a > b` and a Spark Connect
 //! function `>` analyze differently when an argument is a star.
+//! An aggregate encodes its map-order boundary (`unsorted_map_keys_from`, version 15): where a distinct
+//! argument that holds a map keeps its entry order instead of being sorted.
 //!
 //! Plans and expressions can share subtrees through `Arc` (a DAG), so the
 //! encoding is a canonical DAG rather than an expanded tree: one record per
@@ -78,7 +80,7 @@ use crate::{
 };
 
 /// The version of the canonical encoding layout.
-pub const ENCODING_VERSION: u16 = 14;
+pub const ENCODING_VERSION: u16 = 15;
 
 /// The tag that starts a plan node's encoding: one per node kind, never
 /// reused (`plan_tags_are_unique`). A new kind takes the next number; a

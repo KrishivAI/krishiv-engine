@@ -101,6 +101,7 @@ pub(super) fn rewrite(
         legacy_null_in_empty: conf.legacy_null_in_empty_list,
         in_join_as_join: conf.in_join_condition_as_join,
         legacy_scalar_count: conf.legacy_scalar_count,
+        maps_keep_order: profile < SparkProfile::V4_3 || !conf.insert_map_sort_in_distinct,
         nested_count_fix: conf.nested_count_fix(),
         single_join: conf.scalar_single_join && profile != SparkProfile::V3_5,
         legacy_group_by: conf.legacy_group_by_non_equality,
@@ -143,6 +144,8 @@ pub(super) struct Rewriter {
     in_join_as_join: bool,
     /// `spark.sql.optimizer.decorrelateSubqueryLegacyIncorrectCountHandling.enabled`.
     legacy_scalar_count: bool,
+    /// Distinct map arguments keep their entry order (before 4.3, or the sort setting off).
+    maps_keep_order: bool,
     nested_count_fix: bool,
     /// `spark.sql.optimizer.scalarSubqueryUseSingleJoin` (always off for 3.5).
     single_join: bool,
@@ -1613,3 +1616,10 @@ pub(in crate::analyzer) use support::*;
 mod domain;
 
 mod scalar;
+
+impl Rewriter {
+    /// [`Analyzer::distinct_keeps_map_order`] for an aggregate this pass rebuilds.
+    pub(super) fn keeps_map_order(&self, grouping: &[Arc<Expr>], aggregates: &[Arc<Expr>]) -> bool {
+        super::ops::distinct::keeps_map_order(self.maps_keep_order, grouping, aggregates)
+    }
+}

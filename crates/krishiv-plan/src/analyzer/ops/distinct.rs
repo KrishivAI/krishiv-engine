@@ -662,36 +662,9 @@ impl Resolver<'_> {
         grouping: &[Arc<Expr>],
         aggregates: &[Arc<Expr>],
     ) -> bool {
-        if self.ctx.profile >= crate::analyzer::SparkProfile::V4_3
-            && self.ctx.conf.insert_map_sort_in_distinct
-        {
-            return false;
-        }
-        let column = |e: &Expr| match &e.node {
-            ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
-            _ => None,
-        };
-        let keys: HashSet<AttrId> = grouping.iter().filter_map(|g| column(g)).collect();
-        let mut keeps = false;
-        for e in aggregates {
-            let _ = crate::walk::visit_distinct(crate::walk::Node::Expr(e), |n| {
-                if let crate::walk::Node::Expr(x) = n
-                    && let ExprNode::Resolved(ResolvedExpr::Function(f)) = &x.node
-                    && f.kind == FunctionKind::Aggregate
-                    && f.distinct
-                    && f.args.iter().any(|a| {
-                        !column(a).is_some_and(|id| keys.contains(&id))
-                            && a.resolved_type()
-                                .is_some_and(|t| crate::analyzer::holds_map(&t))
-                    })
-                {
-                    keeps = true;
-                    return std::ops::ControlFlow::Break(());
-                }
-                std::ops::ControlFlow::Continue(())
-            });
-        }
-        keeps
+        let maps_keep_order = self.ctx.profile < crate::analyzer::SparkProfile::V4_3
+            || !self.ctx.conf.insert_map_sort_in_distinct;
+        keeps_map_order(maps_keep_order, grouping, aggregates)
     }
 
     pub(in crate::analyzer) fn with_unsorted_map_keys(
@@ -947,5 +920,44 @@ impl Resolver<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether a `DISTINCT` call of `aggregates` keeps the entry order of a map argument (see
+/// [`Analyzer::distinct_keeps_map_order`]), given whether maps keep their order at all.
+pub(in crate::analyzer) fn keeps_map_order(
+    maps_keep_order: bool,
+    grouping: &[Arc<Expr>],
+    aggregates: &[Arc<Expr>],
+) -> bool {
+    {
+        if !maps_keep_order {
+            return false;
+        }
+        let column = |e: &Expr| match &e.node {
+            ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
+            _ => None,
+        };
+        let keys: HashSet<AttrId> = grouping.iter().filter_map(|g| column(g)).collect();
+        let mut keeps = false;
+        for e in aggregates {
+            let _ = crate::walk::visit_distinct(crate::walk::Node::Expr(e), |n| {
+                if let crate::walk::Node::Expr(x) = n
+                    && let ExprNode::Resolved(ResolvedExpr::Function(f)) = &x.node
+                    && f.kind == FunctionKind::Aggregate
+                    && f.distinct
+                    && f.args.iter().any(|a| {
+                        !column(a).is_some_and(|id| keys.contains(&id))
+                            && a.resolved_type()
+                                .is_some_and(|t| crate::analyzer::holds_map(&t))
+                    })
+                {
+                    keeps = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+        }
+        keeps
     }
 }

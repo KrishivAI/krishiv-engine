@@ -1727,7 +1727,7 @@ mod asof;
 
 mod na;
 
-mod distinct;
+pub(in crate::analyzer) mod distinct;
 
 mod aggregate;
 

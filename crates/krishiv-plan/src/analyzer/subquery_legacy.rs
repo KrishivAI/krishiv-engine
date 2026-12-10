@@ -76,7 +76,7 @@ pub(super) fn pull_through_aggregate(plan: &Arc<LogicalPlan>) -> Option<Arc<Logi
             input,
             grouping: Grouping::GroupBy(keys),
             aggregates,
-            unsorted_map_keys_from: _,
+            unsorted_map_keys_from,
         } if keys.is_empty() => {
             let PlanNode::Filter {
                 input: below,
@@ -118,12 +118,15 @@ pub(super) fn pull_through_aggregate(plan: &Arc<LogicalPlan>) -> Option<Arc<Logi
             };
             let mut items = aggregates.clone();
             items.extend(grouping.iter().cloned());
+            // The aggregate had no keys; its distinct arguments keep their entry order
+            // after the new ones.
+            let boundary = unsorted_map_keys_from.map(|_| grouping.len());
             let grouped = node(
                 PlanNode::Aggregate {
                     input,
                     grouping: Grouping::GroupBy(grouping),
                     aggregates: items,
-                    unsorted_map_keys_from: None,
+                    unsorted_map_keys_from: boundary,
                 },
                 plan.origin,
             );

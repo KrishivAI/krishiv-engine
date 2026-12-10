@@ -346,12 +346,13 @@ impl Rewriter {
             Arc::new(Expr::literal(Literal::Boolean(true))),
             &marker,
         ));
+        let unsorted_map_keys_from = self.keeps_map_order(&keys, &grouped).then_some(keys.len());
         let agg = node(
             PlanNode::Aggregate {
                 input: inner,
                 grouping: Grouping::GroupBy(keys.clone()),
                 aggregates: grouped,
-                unsorted_map_keys_from: None,
+                unsorted_map_keys_from,
             },
             plan.origin,
         );
