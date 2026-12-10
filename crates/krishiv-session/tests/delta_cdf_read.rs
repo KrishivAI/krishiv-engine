@@ -180,8 +180,10 @@ fn check(
             let fields = q["fields"].as_array().unwrap();
             assert_eq!(rows(&batches, fields), sorted(&q["rows"]), "{id}: rows");
             for b in &batches {
-                let ts = b.column_by_name("_commit_timestamp").unwrap();
-                assert_eq!(ts.null_count(), 0, "{id}: _commit_timestamp");
+                // A projection may leave it out.
+                if let Some(ts) = b.column_by_name("_commit_timestamp") {
+                    assert_eq!(ts.null_count(), 0, "{id}: _commit_timestamp");
+                }
             }
         }
         (Value::Null, Err(e)) => panic!("{id}: expected rows, got {e}"),
@@ -310,6 +312,97 @@ fn delta_cdf_options_without_the_feed_are_refused() {
             .load([t.path()])
             .collect(),
     )
+    .unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+}
+
+/// Every SQL query of the oracle (`table_changes`, `table_changes_by_path`): `{t}` is a catalog
+/// table `USING delta LOCATION` over the copied table, `{p}` its path.
+#[test]
+fn delta_cdf_sql_matches_delta_spark() {
+    let golden = golden();
+    let mut checked = 0;
+    for (id, q) in golden["queries"].as_object().unwrap() {
+        if q["kind"] != "sql" {
+            continue;
+        }
+        let name = q["table"].as_str().unwrap();
+        let t = Table::copy(name);
+        let s = session();
+        block_on(async {
+            s.sql(&format!(
+                "CREATE TABLE t USING delta LOCATION '{}'",
+                t.path()
+            ))
+            .await?
+            .collect()
+            .await
+        })
+        .unwrap();
+        let text = expand(q["sql"].as_str().unwrap(), &golden["tables"][name])
+            .replace("{t}", "t")
+            .replace("{p}", &t.path());
+        let got = block_on(async {
+            let df = s.sql(&text).await?;
+            let schema = df.schema().await?;
+            let batches = df.collect().await?;
+            Ok::<_, KrishivError>((schema, batches))
+        });
+        let (schema, got) = match got {
+            Ok((schema, batches)) => (
+                schema.fields().iter().map(|f| f.name().clone()).collect(),
+                Ok(batches),
+            ),
+            Err(e) => (Vec::new(), Err(e)),
+        };
+        check(id, q, got, &schema, &t.path());
+        checked += 1;
+    }
+    assert_eq!(checked, 23);
+}
+
+/// A catalog table read as a feed by options (`FROM t WITH ('readChangeFeed' = ..)`) has the
+/// feed's columns too; one query reading the same table as a feed and as a table is refused by
+/// name.
+#[test]
+fn delta_cdf_catalog_table_reads() {
+    let t = Table::copy("basic");
+    let s = session();
+    block_on(async {
+        s.sql(&format!(
+            "CREATE TABLE t USING delta LOCATION '{}'",
+            t.path()
+        ))
+        .await?
+        .collect()
+        .await
+    })
+    .unwrap();
+    let schema = block_on(async {
+        s.sql("SELECT * FROM t WITH ('readChangeFeed' = 'true', 'startingVersion' = '0')")
+            .await?
+            .schema()
+            .await
+    })
+    .unwrap();
+    let names: Vec<_> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "id",
+            "name",
+            "v",
+            "_change_type",
+            "_commit_version",
+            "_commit_timestamp"
+        ]
+    );
+    let e = block_on(async {
+        s.sql("SELECT * FROM t JOIN table_changes('t', 0) USING (id)")
+            .await?
+            .collect()
+            .await
+    })
     .unwrap_err();
     assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
 }

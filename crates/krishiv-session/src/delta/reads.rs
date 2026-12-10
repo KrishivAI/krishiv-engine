@@ -106,6 +106,9 @@ pub(crate) struct DeltaReads {
     opened: Mutex<Vec<(String, Arc<DeltaTable>)>>,
     /// The change data feeds read, by table key and range options.
     feeds: Mutex<Vec<(String, Arc<ChangeFeedTable>)>>,
+    /// The catalog tables the query reads as change feeds (`table_changes`, or a table read
+    /// with `readChangeFeed`), recorded before Bind.
+    pub(crate) feed_reads: super::table_changes::FeedReads,
 }
 
 impl std::fmt::Debug for DeltaReads {
@@ -147,6 +150,7 @@ impl DeltaReads {
             watcher: Mutex::new(watcher),
             opened: Mutex::new(Vec::new()),
             feeds: Mutex::new(Vec::new()),
+            feed_reads: super::table_changes::FeedReads::default(),
         }
     }
 
@@ -315,26 +319,16 @@ impl DeltaReads {
     ) -> Result<(), KrishivError> {
         let (_, root) = self.root_of(source)?;
         if is_change_feed(source)? {
-            // The feed's columns are the latest snapshot's plus the change columns: the
-            // analysis read them through `columns` in this query.
-            self.open_feed(source, name).await?;
-            return Ok(());
+            // The feed's columns are the latest snapshot's plus the change columns: a read by
+            // path took them through `columns` in this query, a catalog table's from its
+            // entry, which must still be the log's.
+            let label = name.clone().unwrap_or_else(|| hadoop_path(&root));
+            let feed = self.open_feed(source, name).await?;
+            return same_columns(&fields_columns(&feed.feed().schema())?, scanned, &label);
         }
         let label = name.clone().unwrap_or_else(|| hadoop_path(&root));
         let table = self.open(source, name).await?;
-        let log = columns_of(&table)?;
-        let same = log.len() == scanned.fields().len()
-            && log.iter().zip(scanned.fields()).all(|(c, f)| {
-                c.name == *f.name() && DataType::from_arrow_field(f).is_ok_and(|t| t == c.data_type)
-            });
-        if same {
-            Ok(())
-        } else {
-            Err(unsupported(&format!(
-                "reading the Delta table {label} after its schema changed in the log (the catalog \
-                 keeps the schema the table was created with; create it again)"
-            )))
-        }
+        same_columns(&columns_of(&table)?, scanned, &label)
     }
 
     /// The columns of the table `source` reads (opening it, see [`Self::open`]).
@@ -518,6 +512,26 @@ impl DeltaReads {
 }
 
 /// The columns of `table`'s schema, nullability kept.
+/// `Ok` when the log's columns `log` are the analyzed ones `scanned` (names and types).
+fn same_columns(
+    log: &[TableColumn],
+    scanned: &arrow_schema::SchemaRef,
+    label: &str,
+) -> Result<(), KrishivError> {
+    let same = log.len() == scanned.fields().len()
+        && log.iter().zip(scanned.fields()).all(|(c, f)| {
+            c.name == *f.name() && DataType::from_arrow_field(f).is_ok_and(|t| t == c.data_type)
+        });
+    if same {
+        Ok(())
+    } else {
+        Err(unsupported(&format!(
+            "reading the Delta table {label} after its schema changed in the log (the catalog \
+             keeps the schema the table was created with; create it again)"
+        )))
+    }
+}
+
 fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
     fields_columns(&table.schema())
 }

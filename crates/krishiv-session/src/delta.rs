@@ -29,7 +29,11 @@ use krishiv_plan::analyzer::{BoxFuture, FileSchemaResolver, SourceKind, TableCol
 #[cfg(feature = "delta")]
 mod reads;
 #[cfg(feature = "delta")]
+mod table_changes;
+#[cfg(feature = "delta")]
 pub(crate) use reads::{DeltaCache, DeltaReads};
+#[cfg(feature = "delta")]
+pub(crate) use table_changes::rewrite_calls as rewrite_table_changes;
 
 /// The data source name of Delta tables.
 pub(crate) const DELTA: &str = "delta";
