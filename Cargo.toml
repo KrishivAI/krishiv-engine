@@ -260,7 +260,7 @@ libmimalloc-sys = { version = "0.1.49", default-features = false }
 clap = { version = "4.6", default-features = false }
 # The platform commands of the `krishiv` binary (`login`, `whoami`, `logout`), built in KrishivAI/krishiv-cli.
 # A git revision while 0.1.0 is not on crates.io; the PR swaps it for the version before it merges.
-krishiv-client = { version = "0.1.0", git = "https://github.com/KrishivAI/krishiv-cli", rev = "6dfecdfbbff1a718cbd7652bdb75ca6d95c3c2db", default-features = false }
+krishiv-client = { version = "0.1.0", git = "https://github.com/KrishivAI/krishiv-cli", rev = "33b17168682ba899722056c61e0603766abc1563", default-features = false }
 # Live async-task diagnostics (`tokio-console`, P2-T129): off by default, see
 # `crates/krishiv-exec/src/console.rs`.
 console-subscriber = { version = "0.5.0", default-features = false }
