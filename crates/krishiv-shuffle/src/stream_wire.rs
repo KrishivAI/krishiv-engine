@@ -10,7 +10,7 @@
 //!
 //! | Kind | Direction | Fields after the two bytes | Body |
 //! |---|---|---|---|
-//! | 1 `Data` | forward | weights `u8` (0 constant, 1 column); constant weight `i64` (0 for a column); CRC32C `u32` of the body | Arrow IPC stream of one batch; a weight column is its last column, [`WEIGHT_COLUMN`] |
+//! | 1 `Data` | forward | weights `u8` (0 constant, 1 column); constant weight `i64` (0 for a column); CRC32C `u32` of the body; credit charged `u64`; excess `u64` (an oversized row's bytes past the credit) | Arrow IPC stream of one batch; a weight column is its last column, [`WEIGHT_COLUMN`] |
 //! | 2 `Barrier` | forward | epoch `u64`, kind `u8` (0 epoch only, 1 checkpoint) | empty |
 //! | 3 `Watermark` | forward | event time `i64` (µs), state `u8` (0 active, 1 paused, 2 idle) | empty |
 //! | 4 `EpochStart` | forward | epoch `u64`, batch timestamp `i64`, late-events watermark `i64`, eviction watermark `i64` | empty |
@@ -61,7 +61,16 @@ pub struct WireMessage {
 /// A decoded message.
 #[derive(Debug, Clone)]
 pub enum WireEvent {
-    /// A frame, sender to receiver.
+    /// A `Data` frame and the credit its sender charged for it.
+    Data {
+        /// The rows.
+        batch: Batch,
+        /// Credit bytes spent.
+        charge: u64,
+        /// Bytes past the credit (an oversized row sent alone); 0 otherwise.
+        excess: u64,
+    },
+    /// A control frame (every kind but `Data`), sender to receiver.
     Frame(StreamFrame),
     /// New credit in bytes, receiver to sender.
     Credit(u64),
@@ -104,13 +113,14 @@ fn control(meta: Vec<u8>) -> WireMessage {
     }
 }
 
-/// `frame` as a message.
+/// `frame` as a message; a `Data` frame charged nothing (a remote sender
+/// uses [`encode_data`]).
 ///
 /// # Errors
 /// [`FrameError::Body`] when Arrow IPC cannot encode a `Data` batch.
 pub fn encode(frame: &StreamFrame) -> Result<WireMessage, FrameError> {
     Ok(match frame {
-        StreamFrame::Data(batch) => encode_data(batch)?,
+        StreamFrame::Data(batch) => encode_data(batch, 0, 0)?,
         StreamFrame::Barrier(b) => {
             let mut meta = vec![FRAME_VERSION, KIND_BARRIER];
             meta.extend_from_slice(&b.epoch.0.to_le_bytes());
@@ -146,7 +156,12 @@ pub fn encode(frame: &StreamFrame) -> Result<WireMessage, FrameError> {
     })
 }
 
-fn encode_data(batch: &Batch) -> Result<WireMessage, FrameError> {
+/// A `Data` message of `batch` charged `charge` bytes of credit and `excess`
+/// bytes past it.
+///
+/// # Errors
+/// [`FrameError::Body`] when Arrow IPC cannot encode the batch.
+pub fn encode_data(batch: &Batch, charge: u64, excess: u64) -> Result<WireMessage, FrameError> {
     let data = batch.data();
     let (flag, constant, rb) = match batch.weights() {
         Weights::Const(w) => (0_u8, *w, data.clone()),
@@ -169,6 +184,8 @@ fn encode_data(batch: &Batch) -> Result<WireMessage, FrameError> {
     let mut meta = vec![FRAME_VERSION, KIND_DATA, flag];
     meta.extend_from_slice(&constant.to_le_bytes());
     meta.extend_from_slice(&crc32c(&body).to_le_bytes());
+    meta.extend_from_slice(&charge.to_le_bytes());
+    meta.extend_from_slice(&excess.to_le_bytes());
     Ok(WireMessage { meta, body })
 }
 
@@ -195,11 +212,17 @@ pub fn decode(version: u8, msg: &WireMessage) -> Result<WireEvent, FrameError> {
             let flag = r.u8()?;
             let constant = r.i64()?;
             let crc = r.u32()?;
+            let charge = r.u64()?;
+            let excess = r.u64()?;
             r.end()?;
             if crc32c(&msg.body) != crc {
                 return Err(FrameError::Checksum);
             }
-            WireEvent::Frame(StreamFrame::Data(decode_data(flag, constant, &msg.body)?))
+            WireEvent::Data {
+                batch: decode_data(flag, constant, &msg.body)?,
+                charge,
+                excess,
+            }
         }
         KIND_BARRIER => {
             let epoch = EpochId(r.u64()?);

@@ -419,3 +419,115 @@ fn defaults_match_the_design() {
     );
     assert_eq!(FRAME_VERSION, 1);
 }
+
+#[tokio::test]
+async fn an_oversized_row_of_a_blocked_input_goes_once_unblocked_without_new_credit() {
+    let config = StreamChannelConfig {
+        min_input_bytes: 16,
+        receiver_bytes: 16,
+        max_frame_bytes: 16,
+    };
+    let ch = LocalStreamChannel::new(config);
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut tx = ch.sender(EDGE, 0, 0, schema()).unwrap();
+    // Blocked while holding its whole grant: the unblock's regrant adds nothing.
+    rx.block(0);
+    let send = async {
+        tx.send(StreamFrame::Data(batch(1))).await.unwrap();
+        tx.send(StreamFrame::End).await.unwrap();
+    };
+    let recv = async {
+        tokio::task::yield_now().await;
+        rx.unblock(0);
+        let mut got = Vec::new();
+        while let Some((_, f)) = rx.recv().await.unwrap() {
+            got.push(kind(&f));
+        }
+        got
+    };
+    let ((), got) = within(async { tokio::join!(send, recv) }).await;
+    assert_eq!(got, ["data1", "end"]);
+}
+
+#[tokio::test]
+async fn a_bridged_input_advertises_its_grant_once_and_refuses_an_overcharge() {
+    let ch = LocalStreamChannel::new(small());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..2, mem).unwrap();
+    let mut input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
+    assert!(
+        ch.sender(EDGE, 0, 0, schema()).is_err(),
+        "one sender per input"
+    );
+    // Its floor plus half the shared part.
+    assert_eq!(input.take_credit().unwrap(), 1024 + 2048);
+    assert_eq!(input.take_credit().unwrap(), 0);
+    let b = batch(10);
+    let charge = rows_bytes(&b, 10);
+    input.push_data(b.clone(), charge, 0).await.unwrap();
+    let err = input.push_data(b, 1 << 20, 0).await.unwrap_err();
+    assert!(err.to_string().contains("advertised"), "{err}");
+    assert!(input.push_control(StreamFrame::Data(batch(1))).is_err());
+    let (_, f) = within(rx.recv()).await.unwrap().unwrap();
+    assert_eq!(kind(&f), "data10");
+    // Reading the frame frees its bytes: they are advertised again.
+    assert_eq!(input.take_credit().unwrap(), charge as u64);
+    input.push_control(StreamFrame::End).unwrap();
+    assert_eq!(input.take_credit().unwrap(), 0, "no credit after End");
+    drop(input);
+    drop(rx);
+}
+
+#[tokio::test]
+async fn a_bridged_oversized_row_waits_for_an_empty_queue() {
+    let config = StreamChannelConfig {
+        min_input_bytes: 16,
+        receiver_bytes: 16,
+        max_frame_bytes: 16,
+    };
+    let ch = LocalStreamChannel::new(config);
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
+    let grant = usize::try_from(input.take_credit().unwrap()).unwrap();
+    assert_eq!(grant, 32);
+    input.push_control(barrier(1)).unwrap();
+    let b = batch(1);
+    let one = rows_bytes(&b, 1);
+    assert!(one > grant, "{one}");
+    let push = async {
+        // Waits: the barrier is still queued.
+        input.push_data(b, grant, one - grant).await.unwrap();
+        input.push_control(StreamFrame::End).unwrap();
+    };
+    let recv = async {
+        let mut got = Vec::new();
+        while let Some((_, f)) = rx.recv().await.unwrap() {
+            got.push(kind(&f));
+        }
+        got
+    };
+    let ((), got) = within(async { tokio::join!(push, recv) }).await;
+    assert_eq!(got, ["barrier1", "data1", "end"]);
+}
+
+#[tokio::test]
+async fn a_dropped_bridged_input_fails_the_receiver_and_a_gone_receiver_fails_it() {
+    let ch = LocalStreamChannel::new(small());
+    let (_root, mem) = memory(64 << 20);
+    let mut rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
+    drop(input);
+    assert!(within(rx.recv()).await.is_err());
+
+    let ch = LocalStreamChannel::new(small());
+    let (_root, mem) = memory(64 << 20);
+    let rx = ch.receiver(EDGE, 0, 0..1, mem).unwrap();
+    let mut input = ch.bridged_input(EDGE, 0, 0, schema()).unwrap();
+    let changed = input.changed();
+    drop(rx);
+    within(changed).await;
+    assert!(input.take_credit().is_err());
+    assert!(input.push_data(batch(1), 0, 0).await.is_err());
+}

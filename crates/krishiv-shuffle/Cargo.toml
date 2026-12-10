@@ -23,5 +23,5 @@ krishiv-types = { path = "../krishiv-types" }
 thiserror.workspace = true
 
 [dev-dependencies]
-futures = { workspace = true, features = ["executor"] }
+futures = { workspace = true, features = ["executor", "std"] }
 tempfile.workspace = true

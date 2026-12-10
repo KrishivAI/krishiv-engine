@@ -11,7 +11,7 @@ use krishiv_exec::exchange::stream::{
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::{EpochContext, EpochId, WatermarkView};
 
-use super::{WireEvent, WireMessage, credit, decode, encode, hello, negotiate};
+use super::{WireEvent, WireMessage, credit, decode, encode, encode_data, hello, negotiate};
 use crate::frame::FrameError;
 
 fn rows() -> RecordBatch {
@@ -32,6 +32,7 @@ fn rows() -> RecordBatch {
 fn frame_of(msg: &WireMessage) -> StreamFrame {
     match decode(FRAME_VERSION, msg).unwrap() {
         WireEvent::Frame(f) => f,
+        WireEvent::Data { batch, .. } => StreamFrame::Data(batch),
         other => panic!("not a frame: {other:?}"),
     }
 }
@@ -254,7 +255,31 @@ fn a_nullable_or_mistyped_weight_column_is_refused() {
         let mut meta = vec![FRAME_VERSION, 1, 1];
         meta.extend_from_slice(&0_i64.to_le_bytes());
         meta.extend_from_slice(&crc32c(&body).to_le_bytes());
+        meta.extend_from_slice(&[0; 16]);
         let err = decode(FRAME_VERSION, &WireMessage { meta, body }).unwrap_err();
         assert!(matches!(err, FrameError::Body(_)), "{err:?}");
     }
+}
+
+#[test]
+fn data_carries_its_charge() {
+    let msg = encode_data(&Batch::new(rows()), 300, 7).unwrap();
+    match decode(FRAME_VERSION, &msg).unwrap() {
+        WireEvent::Data {
+            batch,
+            charge,
+            excess,
+        } => {
+            assert_eq!((charge, excess), (300, 7));
+            assert_eq!(batch.data(), &rows());
+        }
+        other => panic!("not data: {other:?}"),
+    }
+    // A data message cut short of its charge fields.
+    let mut short = msg;
+    short.meta.truncate(short.meta.len() - 8);
+    assert!(matches!(
+        decode(FRAME_VERSION, &short).unwrap_err(),
+        FrameError::Truncated(_)
+    ));
 }

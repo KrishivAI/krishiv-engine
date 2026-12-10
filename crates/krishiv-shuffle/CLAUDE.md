@@ -17,7 +17,12 @@ Paths are relative to this crate.
 - `src/stream_wire.rs` (+ `stream_wire/tests.rs`) the wire form of stream channel messages (0.4 S0 §1.4):
   `meta` = `[frame_version, kind, fields LE]` (Flight `app_metadata`), `body` = Arrow IPC of one batch for `Data`
   only (weights as the last column `__krishiv_weight`, CRC32C in meta); `Credit` reverse, `Hello` both ways with
-  `negotiate` = min of the two highest versions. Becomes an on-disk format with unaligned checkpoints (T014).
+  `negotiate` = min of the two highest versions. Becomes an on-disk format with unaligned checkpoints (T014). `Data` meta
+  also carries the credit the sender charged and an oversized row's excess.
+- `src/stream_remote.rs` (+ `stream_remote/tests.rs`) the remote stream channel (0.4 S1): `RemoteSender` (a
+  `StreamSender` over a `WireTx`/`WireRx` pair, slicing by the credit it was sent with krishiv-exec's `next_slice`)
+  and `bridge` (the receiving host's task: feeds a `LocalStreamChannel::bridged_input`, advertises its grants as
+  `Credit`, charges each frame what its sender charged; a connection that ends before `End` fails the receiver).
 - `src/tests.rs` format and commit tests.
 
 ## Invariants

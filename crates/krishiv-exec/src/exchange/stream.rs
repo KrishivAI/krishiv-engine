@@ -45,6 +45,10 @@ use tokio::sync::Notify;
 use crate::error::{Result, internal};
 use crate::sync::{Mutex, lock};
 
+mod bridge;
+
+pub use bridge::BridgedInput;
+
 /// The frame format version of a stream channel (S0 §1.4).
 pub const FRAME_VERSION: u8 = 1;
 
@@ -206,6 +210,9 @@ struct Input {
     /// Ordering state of the sender.
     last_barrier: Option<EpochId>,
     last_watermark: Option<i64>,
+    /// Credit told to a remote sender and not yet spent (a bridged input,
+    /// [`BridgedInput`]; always ≤ the grant).
+    advertised: usize,
     sender_wake: Arc<Notify>,
 }
 
@@ -252,6 +259,53 @@ impl LocalStreamChannel {
     fn port(&self, edge: EdgeId, to: u32) -> Arc<Port> {
         Arc::clone(lock(&self.ports).entry((edge, to)).or_default())
     }
+
+    /// The port of `(edge, to)` with input `from`'s one sender registered.
+    fn register_sender(&self, edge: EdgeId, from: u32, to: u32) -> Result<Arc<Port>> {
+        let port = self.port(edge, to);
+        let mut st = lock(&port.state);
+        if let Some(range) = &st.range
+            && !range.contains(&from)
+        {
+            return Err(internal(format!(
+                "stream edge {}: input {from} is not an input of task {to}",
+                edge.0
+            )));
+        }
+        let input = st.inputs.entry(from).or_default();
+        if input.has_sender {
+            return Err(internal(format!(
+                "stream edge {}: a second sender for input {from} of task {to}",
+                edge.0
+            )));
+        }
+        input.has_sender = true;
+        drop(st);
+        Ok(port)
+    }
+
+    /// The receiving host's end of input `from` of task `to` whose sender is
+    /// on another host: a bridge feeds it the frames that arrive and tells
+    /// the remote sender the credit it may spend. Takes the place of
+    /// [`sender`](StreamChannel::sender) for that input.
+    ///
+    /// # Errors
+    /// As [`sender`](StreamChannel::sender).
+    pub fn bridged_input(
+        &self,
+        edge: EdgeId,
+        from: u32,
+        to: u32,
+        schema: SchemaRef,
+    ) -> Result<BridgedInput> {
+        let port = self.register_sender(edge, from, to)?;
+        Ok(BridgedInput {
+            port,
+            from,
+            schema,
+            config: self.config,
+        })
+    }
 }
 
 impl StreamChannel for LocalStreamChannel {
@@ -262,26 +316,7 @@ impl StreamChannel for LocalStreamChannel {
         to: u32,
         schema: SchemaRef,
     ) -> Result<Box<dyn StreamSender>> {
-        let port = self.port(edge, to);
-        {
-            let mut st = lock(&port.state);
-            if let Some(range) = &st.range
-                && !range.contains(&from)
-            {
-                return Err(internal(format!(
-                    "stream edge {}: input {from} is not an input of task {to}",
-                    edge.0
-                )));
-            }
-            let input = st.inputs.entry(from).or_default();
-            if input.has_sender {
-                return Err(internal(format!(
-                    "stream edge {}: a second sender for input {from} of task {to}",
-                    edge.0
-                )));
-            }
-            input.has_sender = true;
-        }
+        let port = self.register_sender(edge, from, to)?;
         Ok(Box::new(LocalSender {
             port,
             from,
@@ -363,6 +398,177 @@ fn rows_bytes(batch: &Batch, rows: usize) -> usize {
     total.div_ceil(n).saturating_mul(rows)
 }
 
+/// The next frame a sender cuts from a batch: `rows` rows charged `bytes`
+/// of credit, and `excess` bytes the receiver grows its reservation by (an
+/// oversized row, sent alone).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slice {
+    /// Rows in the frame.
+    pub rows: usize,
+    /// Credit the frame spends.
+    pub bytes: usize,
+    /// Bytes past the credit (an oversized row); 0 otherwise.
+    pub excess: usize,
+}
+
+/// The slicing rule of the module docs, shared by every sender: the frame
+/// to cut from the `rest` rows of `batch` with `grant` bytes of credit, or
+/// `None` to wait for more. `may_oversize` says a row larger than the credit
+/// may go alone now (the receiver's queue for the input is empty and the
+/// input is not blocked; a remote sender says yes and the receiving bridge
+/// waits for that).
+#[must_use]
+pub fn next_slice(
+    batch: &Batch,
+    rest: usize,
+    grant: usize,
+    may_oversize: bool,
+    config: &StreamChannelConfig,
+) -> Option<Slice> {
+    let one = rows_bytes(batch, 1);
+    let want = rows_bytes(batch, rest).min(config.min_input_bytes);
+    if grant >= want.max(1) && one <= grant {
+        let budget = grant.min(config.max_frame_bytes).max(one);
+        let rows = (budget / one.max(1)).clamp(1, rest);
+        Some(Slice {
+            rows,
+            bytes: rows_bytes(batch, rows),
+            excess: 0,
+        })
+    } else if one > grant && may_oversize && grant > 0 {
+        Some(Slice {
+            rows: 1,
+            bytes: grant,
+            excess: one - grant,
+        })
+    } else {
+        None
+    }
+}
+
+/// Checks `frame` against the ordering rules for input `from` and records it.
+fn check_order(
+    input: &mut Input,
+    from: u32,
+    schema: &SchemaRef,
+    frame: &StreamFrame,
+) -> Result<()> {
+    if input.sent_end {
+        return Err(internal(format!("stream input {from}: a frame after End")));
+    }
+    match frame {
+        StreamFrame::Barrier(b) => {
+            if let Some(last) = input.last_barrier
+                && b.epoch.0 != last.0.wrapping_add(1)
+            {
+                return Err(internal(format!(
+                    "stream input {from}: barrier {} after barrier {}",
+                    b.epoch.0, last.0
+                )));
+            }
+            input.last_barrier = Some(b.epoch);
+        }
+        StreamFrame::Watermark(w) => {
+            if input
+                .last_watermark
+                .is_some_and(|last| w.event_time_us < last)
+            {
+                return Err(internal(format!(
+                    "stream input {from}: the watermark fell to {}",
+                    w.event_time_us
+                )));
+            }
+            input.last_watermark = Some(w.event_time_us);
+        }
+        StreamFrame::Data(batch) if batch.schema() != *schema => {
+            return Err(internal(format!(
+                "stream input {from}: a batch with another schema"
+            )));
+        }
+        StreamFrame::Data(_) | StreamFrame::EpochStart(_) | StreamFrame::End => {}
+    }
+    Ok(())
+}
+
+/// Enqueues a control frame of input `from` (no credit).
+fn push_control(
+    port: &Port,
+    config: &StreamChannelConfig,
+    from: u32,
+    schema: &SchemaRef,
+    frame: StreamFrame,
+) -> Result<()> {
+    let mut st = lock(&port.state);
+    if st.receiver_gone {
+        return Err(internal(format!(
+            "stream input {from}: the receiver is gone"
+        )));
+    }
+    let input = st.inputs.entry(from).or_default();
+    check_order(input, from, schema, &frame)?;
+    if matches!(frame, StreamFrame::Watermark(_)) {
+        // Latest wins, never across a barrier.
+        let since = input
+            .queue
+            .iter()
+            .rposition(|q| matches!(q.frame, StreamFrame::Barrier(_)))
+            .map_or(0, |p| p + 1);
+        if let Some(p) = input
+            .queue
+            .iter()
+            .skip(since)
+            .position(|q| matches!(q.frame, StreamFrame::Watermark(_)))
+        {
+            input.queue.remove(since + p);
+        }
+    }
+    let ended = matches!(frame, StreamFrame::End);
+    if ended {
+        input.sent_end = true;
+        input.floor_held -= input.grant_floor;
+        input.shared_held -= input.grant_shared;
+        input.grant_floor = 0;
+        input.grant_shared = 0;
+        input.advertised = 0;
+    }
+    input.queue.push_back(Queued {
+        frame,
+        floor: 0,
+        shared: 0,
+        excess: 0,
+    });
+    if ended {
+        regrant(&mut st, config);
+    }
+    drop(st);
+    port.receiver_wake.notify_one();
+    Ok(())
+}
+
+/// Spends `bytes` of `input`'s credit, the floor first, on `frame`.
+fn enqueue_charged(input: &mut Input, frame: StreamFrame, bytes: usize, excess: usize) {
+    let floor = bytes.min(input.grant_floor);
+    let shared = bytes - floor;
+    input.grant_floor -= floor;
+    input.grant_shared -= shared;
+    input.queue.push_back(Queued {
+        frame,
+        floor,
+        shared,
+        excess,
+    });
+}
+
+/// Marks input `from`'s sender gone and wakes the receiver.
+fn sender_dropped(port: &Port, from: u32) {
+    let mut st = lock(&port.state);
+    if let Some(input) = st.inputs.get_mut(&from) {
+        input.sender_gone = true;
+    }
+    drop(st);
+    port.receiver_wake.notify_one();
+}
+
 struct LocalSender {
     port: Arc<Port>,
     from: u32,
@@ -371,101 +577,16 @@ struct LocalSender {
 }
 
 impl LocalSender {
-    fn check_order(&self, input: &mut Input, frame: &StreamFrame) -> Result<()> {
-        if input.sent_end {
-            return Err(internal(format!(
-                "stream input {}: a frame after End",
-                self.from
-            )));
-        }
-        match frame {
-            StreamFrame::Barrier(b) => {
-                if let Some(last) = input.last_barrier
-                    && b.epoch.0 != last.0.wrapping_add(1)
-                {
-                    return Err(internal(format!(
-                        "stream input {}: barrier {} after barrier {}",
-                        self.from, b.epoch.0, last.0
-                    )));
-                }
-                input.last_barrier = Some(b.epoch);
-            }
-            StreamFrame::Watermark(w) => {
-                if input
-                    .last_watermark
-                    .is_some_and(|last| w.event_time_us < last)
-                {
-                    return Err(internal(format!(
-                        "stream input {}: the watermark fell to {}",
-                        self.from, w.event_time_us
-                    )));
-                }
-                input.last_watermark = Some(w.event_time_us);
-            }
-            StreamFrame::Data(batch) if batch.schema() != self.schema => {
-                return Err(internal(format!(
-                    "stream input {}: a batch with another schema",
-                    self.from
-                )));
-            }
-            StreamFrame::Data(_) | StreamFrame::EpochStart(_) | StreamFrame::End => {}
-        }
-        Ok(())
-    }
-
-    /// Enqueues a control frame (no credit).
-    fn push_control(&self, frame: StreamFrame) -> Result<()> {
-        let mut st = lock(&self.port.state);
-        if st.receiver_gone {
-            return Err(internal(format!(
-                "stream input {}: the receiver is gone",
-                self.from
-            )));
-        }
-        let input = st.inputs.entry(self.from).or_default();
-        self.check_order(input, &frame)?;
-        if matches!(frame, StreamFrame::Watermark(_)) {
-            // Latest wins, never across a barrier.
-            let since = input
-                .queue
-                .iter()
-                .rposition(|q| matches!(q.frame, StreamFrame::Barrier(_)))
-                .map_or(0, |p| p + 1);
-            if let Some(p) = input
-                .queue
-                .iter()
-                .skip(since)
-                .position(|q| matches!(q.frame, StreamFrame::Watermark(_)))
-            {
-                input.queue.remove(since + p);
-            }
-        }
-        if matches!(frame, StreamFrame::End) {
-            input.sent_end = true;
-            input.floor_held -= input.grant_floor;
-            input.shared_held -= input.grant_shared;
-            input.grant_floor = 0;
-            input.grant_shared = 0;
-        }
-        input.queue.push_back(Queued {
-            frame,
-            floor: 0,
-            shared: 0,
-            excess: 0,
-        });
-        if matches!(st.inputs.get(&self.from), Some(i) if i.sent_end) {
-            regrant(&mut st, &self.config);
-        }
-        drop(st);
-        self.port.receiver_wake.notify_one();
-        Ok(())
-    }
-
     async fn send_data(&self, batch: Batch) -> Result<()> {
         {
             let mut st = lock(&self.port.state);
             let input = st.inputs.entry(self.from).or_default();
-            self.check_order(input, &StreamFrame::Data(batch.clone()))?;
+            check_order(
+                input,
+                self.from,
+                &self.schema,
+                &StreamFrame::Data(batch.clone()),
+            )?;
         }
         let mut offset = 0;
         while offset < batch.num_rows() {
@@ -480,38 +601,18 @@ impl LocalSender {
                 }
                 let PortState { inputs, memory, .. } = &mut *st;
                 let input = inputs.entry(self.from).or_default();
-                let grant = input.grant();
-                let one = rows_bytes(&batch, 1);
-                let want = rows_bytes(&batch, rest).min(self.config.min_input_bytes);
-                let sent = if grant >= want.max(1) && one <= grant {
-                    let budget = grant.min(self.config.max_frame_bytes).max(one);
-                    let rows = (budget / one.max(1)).clamp(1, rest);
-                    Some((rows, rows_bytes(&batch, rows), 0))
-                } else if one > grant && input.queue.is_empty() && !input.blocked && grant > 0 {
-                    // Oversized: one row alone, the excess grown on the receiver.
-                    let excess = one - grant;
-                    let memory = memory
-                        .as_mut()
-                        .ok_or_else(|| internal("stream port without memory".into()))?;
-                    memory.try_grow(excess).map_err(KrishivError::from)?;
-                    Some((1, grant, excess))
-                } else {
-                    None
-                };
-                match sent {
-                    Some((rows, bytes, excess)) => {
-                        let floor = bytes.min(input.grant_floor);
-                        let shared = bytes - floor;
-                        input.grant_floor -= floor;
-                        input.grant_shared -= shared;
-                        let frame = StreamFrame::Data(batch.slice(offset, rows)?);
-                        input.queue.push_back(Queued {
-                            frame,
-                            floor,
-                            shared,
-                            excess,
-                        });
-                        offset += rows;
+                let may_oversize = input.queue.is_empty() && !input.blocked;
+                match next_slice(&batch, rest, input.grant(), may_oversize, &self.config) {
+                    Some(slice) => {
+                        if slice.excess > 0 {
+                            let memory = memory
+                                .as_mut()
+                                .ok_or_else(|| internal("stream port without memory".into()))?;
+                            memory.try_grow(slice.excess).map_err(KrishivError::from)?;
+                        }
+                        let frame = StreamFrame::Data(batch.slice(offset, slice.rows)?);
+                        enqueue_charged(input, frame, slice.bytes, slice.excess);
+                        offset += slice.rows;
                         None
                     }
                     None => Some(Arc::clone(&input.sender_wake)),
@@ -531,7 +632,7 @@ impl StreamSender for LocalSender {
         Box::pin(async move {
             match frame {
                 StreamFrame::Data(batch) => self.send_data(batch).await,
-                frame => self.push_control(frame),
+                frame => push_control(&self.port, &self.config, self.from, &self.schema, frame),
             }
         })
     }
@@ -539,12 +640,7 @@ impl StreamSender for LocalSender {
 
 impl Drop for LocalSender {
     fn drop(&mut self) {
-        let mut st = lock(&self.port.state);
-        if let Some(input) = st.inputs.get_mut(&self.from) {
-            input.sender_gone = true;
-        }
-        drop(st);
-        self.port.receiver_wake.notify_one();
+        sender_dropped(&self.port, self.from);
     }
 }
 
@@ -579,6 +675,11 @@ impl LocalReceiver {
                 input.shared_held -= q.shared;
                 if matches!(q.frame, StreamFrame::End) {
                     input.received_end = true;
+                }
+                if input.queue.is_empty() {
+                    // An oversized row waits for an empty queue; a control
+                    // frame frees no credit, so the regrant may not wake it.
+                    input.sender_wake.notify_one();
                 }
                 st.next = range.start + (id - range.start + 1) % len;
                 if q.excess > 0
@@ -621,6 +722,9 @@ impl StreamReceiver for LocalReceiver {
         let mut st = lock(&self.port.state);
         if let Some(i) = st.inputs.get_mut(&input) {
             i.blocked = false;
+            // An oversized row waits for the input to be unblocked even when
+            // the regrant gives it nothing new.
+            i.sender_wake.notify_one();
         }
         regrant(&mut st, &self.config);
         drop(st);
