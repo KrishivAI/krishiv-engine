@@ -162,7 +162,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -261,6 +261,12 @@ pub mod node {
         /// feature: tail
         #[prost(message, tag = "35")]
         Tail(super::TailNode),
+        /// feature: stream_exchange
+        #[prost(message, tag = "36")]
+        StreamExchange(super::StreamExchangeNode),
+        /// feature: stream_exchange
+        #[prost(message, tag = "37")]
+        StreamExchangeSource(super::StreamExchangeSourceNode),
     }
 }
 /// feature: table_write
@@ -562,6 +568,35 @@ pub struct ExchangeSourceNode {
     /// How the exchange placed its rows.
     #[prost(message, optional, tag = "2")]
     pub partitioning: ::core::option::Option<Partitioning>,
+    /// Its columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "3")]
+    pub schema: ::prost::alloc::vec::Vec<u8>,
+}
+/// feature: stream_exchange
+/// A stream exchange (0.4 S1): the rows of `input` sent over the stream edge
+/// `edge` to the task owning each row's key group (key-group hash of `keys`;
+/// none: the owner of the empty key's group). Stream plans only.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamExchangeNode {
+    #[prost(uint32, tag = "1")]
+    pub edge: u32,
+    #[prost(uint32, tag = "2")]
+    pub input: u32,
+    #[prost(uint64, repeated, tag = "3")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
+    /// Its input's columns (Arrow IPC `Schema` flatbuffer).
+    #[prost(bytes = "vec", tag = "4")]
+    pub schema: ::prost::alloc::vec::Vec<u8>,
+}
+/// feature: stream_exchange
+/// The rows a stream task receives on `edge`: a leaf of a stream plan
+/// fragment. Which senders it reads is task data.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamExchangeSourceNode {
+    #[prost(uint32, tag = "1")]
+    pub edge: u32,
+    #[prost(uint64, repeated, tag = "2")]
+    pub keys: ::prost::alloc::vec::Vec<u64>,
     /// Its columns (Arrow IPC `Schema` flatbuffer).
     #[prost(bytes = "vec", tag = "3")]
     pub schema: ::prost::alloc::vec::Vec<u8>,

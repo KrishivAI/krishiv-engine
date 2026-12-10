@@ -41,7 +41,8 @@ use std::sync::Arc;
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, is_moment};
 use krishiv_exec::physical::{
-    HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, TableWriteRequest,
+    HashScheme, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan, StreamExchangePlan,
+    TableWriteRequest,
 };
 use krishiv_exec::planner::WriteMode;
 use krishiv_exec::window::{FrameBound, WindowFrame, WindowFunction};
@@ -185,6 +186,7 @@ registry! {
     (shared_subplan, SharedSubplan, POST_MIGRATION_READER_VERSION, Semantic, "Subplans run once per query and read by several `SharedRead` nodes (`WITH` bodies computed once)."),
     (sort_merge_join, SortMergeJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `SortMergeJoin` node: a join of its inputs sorted on the keys (a `MERGE` hint or `krishiv.exec.join.strategy`)."),
     (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
+    (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
     (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
@@ -562,6 +564,9 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             PhysNode::Range(_) => Some(Feature::Range),
             PhysNode::SharedRead { .. } => Some(Feature::SharedSubplan),
             PhysNode::ExchangeSource { .. } => Some(Feature::ExchangeSource),
+            PhysNode::StreamExchange(_) | PhysNode::StreamExchangeSource { .. } => {
+                Some(Feature::StreamExchange)
+            }
             PhysNode::UnionLoop { .. } | PhysNode::LoopRef { .. } => Some(Feature::UnionLoop),
             PhysNode::SortMergeJoin(j) if j.as_of.is_some() => Some(Feature::AsOfJoin),
             PhysNode::SortMergeJoin(_) => Some(Feature::SortMergeJoin),
@@ -943,6 +948,12 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
                 .iter()
                 .for_each(|field| visit_arrow_field(field, f));
         }
+        // A stream exchange writes its schema, as an exchange source does.
+        PhysNode::StreamExchange(StreamExchangePlan { schema, .. })
+        | PhysNode::StreamExchangeSource { schema, .. } => schema
+            .fields()
+            .iter()
+            .for_each(|field| visit_arrow_field(field, f)),
         PhysNode::Scan(scan) | PhysNode::LateFetch { scan, .. } => {
             visit_read_source(&scan.scan.source, f);
         }
@@ -1229,6 +1240,8 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::WriteFiles { .. }
         | PhysNode::Exchange(_)
         | PhysNode::ExchangeSource { .. }
+        | PhysNode::StreamExchange(_)
+        | PhysNode::StreamExchangeSource { .. }
         | PhysNode::PythonMap { .. }
         | PhysNode::PythonGroupMap { .. }
         | PhysNode::PythonCoGroupMap { .. }

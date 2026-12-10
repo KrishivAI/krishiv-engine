@@ -66,6 +66,8 @@ variants!(
     WriteFiles,
     Exchange,
     ExchangeSource,
+    StreamExchange,
+    StreamExchangeSource,
     SharedRead,
     LateFetch,
     UnionLoop,
@@ -107,6 +109,8 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::WriteFiles { .. } => Variant::WriteFiles,
         PhysNode::Exchange(_) => Variant::Exchange,
         PhysNode::ExchangeSource { .. } => Variant::ExchangeSource,
+        PhysNode::StreamExchange(_) => Variant::StreamExchange,
+        PhysNode::StreamExchangeSource { .. } => Variant::StreamExchangeSource,
         PhysNode::SharedRead { .. } => Variant::SharedRead,
         PhysNode::LateFetch { .. } => Variant::LateFetch,
         PhysNode::Sample { .. } => Variant::Sample,
@@ -740,7 +744,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
                 || n.starts_with("variant_")
                 || n.starts_with("udt_")
                 || n.starts_with("calendar_")
-                || n.starts_with("vector_carrier") =>
+                || n.starts_with("vector_carrier")
+                || n.starts_with("stream_exchange") =>
             {
                 6
             }

@@ -531,3 +531,96 @@ async fn a_dropped_bridged_input_fails_the_receiver_and_a_gone_receiver_fails_it
     assert!(input.take_credit().is_err());
     assert!(input.push_data(batch(1), 0, 0).await.is_err());
 }
+
+fn stream_exchange(keys: Vec<usize>) -> crate::physical::StreamExchangePlan {
+    crate::physical::StreamExchangePlan {
+        edge: EDGE,
+        input: Box::new(crate::physical::PhysNode::OneRow),
+        keys,
+        schema: schema(),
+    }
+}
+
+/// Two writers (tasks 0 and 1 of a stage) into 3 tasks: each task gets the
+/// rows of its key groups only, every control frame of both inputs, and
+/// each input's barrier after its rows.
+#[tokio::test]
+async fn a_writer_routes_rows_by_key_group_and_sends_control_frames_to_every_task() {
+    const TASKS: u32 = 3;
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let mut roots = Vec::new();
+    let mut rxs = Vec::new();
+    for to in 0..TASKS {
+        let (root, mem) = memory(64 << 20);
+        roots.push(root);
+        rxs.push(ch.receiver(EDGE, to, 0..2, mem).unwrap());
+    }
+    let plan = stream_exchange(vec![0]);
+    for from in 0..2 {
+        let mut w = StreamExchangeWriter::open(&ch, &plan, from, TASKS).unwrap();
+        w.send(StreamFrame::EpochStart(context())).await.unwrap();
+        w.send(StreamFrame::Data(batch(100))).await.unwrap();
+        w.send(barrier(0)).await.unwrap();
+        w.send(watermark(1000)).await.unwrap();
+        w.send(StreamFrame::End).await.unwrap();
+    }
+    let mut rows = 0;
+    for (to, rx) in rxs.iter_mut().enumerate() {
+        let mut per_input: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+        while let Some((i, f)) = within(rx.recv()).await.unwrap() {
+            if let StreamFrame::Data(b) = &f {
+                let mut targets = Vec::new();
+                stream_targets(b, &[0], TASKS, &mut targets).unwrap();
+                assert!(targets.iter().all(|&t| t as usize == to), "task {to}");
+                rows += b.num_rows();
+                per_input[i as usize].push("data".into());
+            } else {
+                per_input[i as usize].push(kind(&f));
+            }
+        }
+        for got in &per_input {
+            let got: Vec<_> = got.iter().filter(|k| *k != "data").collect();
+            assert_eq!(got, ["start", "barrier0", "wm1000", "end"], "task {to}");
+        }
+    }
+    assert_eq!(rows, 200);
+}
+
+/// With no key columns every row goes to the owner of the empty key's
+/// group; the other tasks see the control frames only.
+#[tokio::test]
+async fn a_global_writer_sends_every_row_to_one_task() {
+    const TASKS: u32 = 8;
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    let mut roots = Vec::new();
+    let mut rxs = Vec::new();
+    for to in 0..TASKS {
+        let (root, mem) = memory(64 << 20);
+        roots.push(root);
+        rxs.push(ch.receiver(EDGE, to, 0..1, mem).unwrap());
+    }
+    let mut w = StreamExchangeWriter::open(&ch, &stream_exchange(Vec::new()), 0, TASKS).unwrap();
+    assert!(format!("{w:?}").contains("tasks: 8"));
+    w.send(StreamFrame::Data(batch(5))).await.unwrap();
+    w.send(StreamFrame::Data(batch(0))).await.unwrap();
+    w.send(StreamFrame::End).await.unwrap();
+    let owner = route(&batch(1), &[], TASKS).unwrap()[0].0;
+    assert_ne!(owner, 0);
+    for (to, rx) in rxs.iter_mut().enumerate() {
+        let got: Vec<_> = drain(rx).await.into_iter().map(|(_, k)| k).collect();
+        if to == owner as usize {
+            assert_eq!(got, ["data5", "end"]);
+        } else {
+            assert_eq!(got, ["end"], "task {to}");
+        }
+    }
+}
+
+#[test]
+fn a_writer_needs_a_task_and_a_channel_that_builds_its_senders() {
+    let ch = LocalStreamChannel::new(StreamChannelConfig::default());
+    assert!(StreamExchangeWriter::open(&ch, &stream_exchange(vec![0]), 0, 0).is_err());
+    StreamExchangeWriter::open(&ch, &stream_exchange(vec![0]), 0, 2).unwrap();
+    // The same (edge, from, to) twice.
+    assert!(StreamExchangeWriter::open(&ch, &stream_exchange(vec![0]), 0, 2).is_err());
+}

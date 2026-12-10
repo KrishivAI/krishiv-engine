@@ -47,9 +47,11 @@ use crate::sync::{Mutex, lock};
 
 mod bridge;
 mod route;
+mod writer;
 
 pub use bridge::BridgedInput;
 pub use route::{route, stream_targets};
+pub use writer::StreamExchangeWriter;
 
 /// The frame format version of a stream channel (S0 §1.4).
 pub const FRAME_VERSION: u8 = 1;
