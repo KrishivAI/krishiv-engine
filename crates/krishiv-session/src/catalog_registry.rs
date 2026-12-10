@@ -50,7 +50,8 @@ use crate::catalog_decl::{
     DeclMode, Delegation,
 };
 
-/// Who a declared catalog answers: for a `delegated` catalog the catalog,
+/// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
+/// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
 /// the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 /// acting for it; for every other mode the catalog alone (every caller is the server). No token,
 /// token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
@@ -985,7 +986,8 @@ impl CatalogRegistry {
     ///
     /// The catalog `name` (any letter case) as a principal of `tenant` sees it: `None` when it is
     /// not declared or not visible, the same answer either way (hidden means absent).
-    /// It answers as the server: a `delegated` catalog fails every call for want of a user token.
+    /// It answers as the server: a `delegated` catalog fails every call for want of a user token,
+    /// and a catalog with `option.actAsUser` for want of an end user to name.
     #[must_use]
     pub fn catalog(&self, name: &str, tenant: Option<&str>) -> Option<Arc<dyn Catalog>> {
         self.catalog_for(name, tenant, None, None, &Arc::default())
@@ -1032,8 +1034,9 @@ impl CatalogRegistry {
     }
 }
 
-/// Who calls `decl`'s catalog (§3.2): only a delegated catalog tells callers apart; for the others
-/// the key is the catalog and no user token goes anywhere.
+/// Who calls `decl`'s catalog (§3.2): a delegated catalog and a token catalog acting for its users
+/// (`option.actAsUser`) tell callers apart by the session's principal; for the others the key is the
+/// catalog. A user token goes only to a delegated catalog.
 fn caller_of(
     decl: &CatalogDecl,
     principal: Option<&Principal>,
@@ -1045,8 +1048,23 @@ fn caller_of(
             inbound.map(|i| i.method),
             inbound.and_then(|i| i.credential.clone()),
         ),
+        // A catalog that takes the server's token and acts for the call's user (`option.actAsUser`,
+        // checked at build time by its factory) needs the user's identity, and no user token.
+        (CatalogAuth::Token(_), Some(p)) if acts_as_user(decl) => CatalogCaller::new(
+            IdentityKey::of(decl.name.clone(), p),
+            inbound.map(|i| i.method),
+            None,
+        ),
         _ => CatalogCaller::server(decl.name.clone()),
     }
+}
+
+/// `option.actAsUser` of `decl` is on. The factory refuses any value but `true` or `false` when the
+/// catalog is built, so a malformed value never reaches a call.
+fn acts_as_user(decl: &CatalogDecl) -> bool {
+    decl.options
+        .get("actAsUser")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
 }
 
 /// Resolves every secret reference of `decl` once, so a missing variable or an unsafe file stops
@@ -1076,7 +1094,8 @@ fn check_secrets(decl: &CatalogDecl) -> Result<(), KrishivError> {
 pub(crate) struct DeclaredView {
     registry: Arc<CatalogRegistry>,
     tenant: Option<String>,
-    /// The session's principal, for delegated catalogs' identity keys.
+    /// The session's principal, for the identity keys of delegated catalogs and of token catalogs
+    /// with `option.actAsUser`.
     principal: Option<Arc<Principal>>,
     /// The session's latest authentication, snapshotted for this view's query.
     inbound: Option<Inbound>,
