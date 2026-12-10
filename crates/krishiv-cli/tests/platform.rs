@@ -128,3 +128,24 @@ fn a_token_without_a_host_is_a_usage_error() {
         "the token is never printed"
     );
 }
+
+/// `login` with no host (no flag, no `KRISHIV_HOST`, no stored profile) is refused before any request: nothing
+/// on stdout, the reason on stderr, and no credentials file.
+#[cfg(feature = "platform")]
+#[test]
+fn login_without_a_host_is_refused() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let credentials = dir.path().join("credentials.json");
+    let out = krishiv()
+        .arg("login")
+        .arg("--token-stdin")
+        .env("KRISHIV_CREDENTIALS", &credentials)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run krishiv login");
+    assert_ne!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("host"), "stderr: {err}");
+    assert!(!credentials.exists());
+}
