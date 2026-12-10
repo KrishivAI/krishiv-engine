@@ -170,6 +170,15 @@ impl Resolver<'_> {
             .filter(|b| matches!(b.expr.node, ExprNode::Resolved(ResolvedExpr::Column(_))))
             .map(|b| semantic_key(&b.expr, &mut memo))
             .collect();
+        // The arguments equal to a grouping column go first, so the first aggregate's boundary
+        // (keys, then those arguments) keeps them sorted while the others keep their entry order.
+        let (on_key, off_key): (Vec<_>, Vec<_>) = child_exprs
+            .iter()
+            .cloned()
+            .zip(child_keys.iter().copied())
+            .partition(|(_, k)| column_keys.contains(k));
+        let on_key_count = on_key.len();
+        (child_exprs, child_keys) = on_key.into_iter().chain(off_key).unzip();
         let mut map_arg_off_key = false;
         let mut child_cols: Vec<Attr> = Vec::with_capacity(child_exprs.len());
         for (a, k) in child_exprs.iter().zip(&child_keys) {
@@ -512,7 +521,7 @@ impl Resolver<'_> {
             && (self.ctx.profile < crate::analyzer::SparkProfile::V4_3
                 || !self.ctx.conf.insert_map_sort_in_distinct)
         {
-            r1 = self.with_unsorted_map_keys(origin, r1, key_attrs.len())?;
+            r1 = self.with_unsorted_map_keys(origin, r1, key_attrs.len() + on_key_count)?;
         }
         // The second aggregate's calls, keyed by the originals' text.
         let r1_parents = [&r1];
@@ -642,11 +651,6 @@ impl Resolver<'_> {
         Ok(Some(r))
     }
 
-    /// `r` (an aggregate the analyzer built, `Rel::agg` set) rebuilt so its
-    /// grouping keys from `from` on compare map values by entry order
-    /// ([`PlanNode::Aggregate::unsorted_map_keys_from`]): the first
-    /// aggregate of the distinct rewrite under profiles before 4.3, and that
-    /// aggregate analysed again. Any other relation is returned unchanged.
     /// Whether a `DISTINCT` call of `aggregates` keeps the entry order of a map argument, so
     /// the aggregate's distinct arguments group after its keys unsorted
     /// ([`PlanNode::Aggregate::unsorted_map_keys_from`]): only where maps keep their order
@@ -667,6 +671,11 @@ impl Resolver<'_> {
         keeps_map_order(maps_keep_order, grouping, aggregates)
     }
 
+    /// `r` (an aggregate the analyzer built, `Rel::agg` set) rebuilt so its
+    /// grouping keys from `from` on compare map values by entry order
+    /// ([`PlanNode::Aggregate::unsorted_map_keys_from`]): the first
+    /// aggregate of the distinct rewrite under profiles before 4.3, and that
+    /// aggregate analysed again. Any other relation is returned unchanged.
     pub(in crate::analyzer) fn with_unsorted_map_keys(
         &mut self,
         origin: Origin,

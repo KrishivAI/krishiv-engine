@@ -243,3 +243,45 @@ fn a_correlated_subquery_keeps_the_entry_order_of_distinct_map_arguments() -> R 
     assert_eq!(correlated(&s)?, expected);
     Ok(())
 }
+
+/// A distinct argument that is a grouping column stays sorted when another distinct argument is
+/// a map off the key (Spark 4.2.1 and 4.3.0 with the setting off, real runs 2026-12-10:
+/// q2 1 and 2, q8 1 and 2). Not covered: q1 (`count(DISTINCT m, m2) .. GROUP BY m`, Spark 2,
+/// Krishiv 3): the plain path's pairs table cannot tell a key-equal argument from a computed key
+/// the optimizer merged with an equal argument, so the argument keeps its entry order there.
+fn key_beside_off_key(s: &Session) -> R<Vec<Vec<Vec<i64>>>> {
+    const D: &str = "(SELECT * FROM VALUES (map('a',1,'b',2), map('x',1,'y',2)), \
+                     (map('b',2,'a',1), map('x',1,'y',2)), \
+                     (map('a',1,'b',2), map('y',2,'x',1)) AS d(m, m2))";
+    let mut out = Vec::new();
+    for sql in [
+        format!("SELECT count(DISTINCT m), count(DISTINCT m2) FROM {D} GROUP BY m"),
+        format!(
+            "SELECT count(DISTINCT m) FILTER (WHERE m2 IS NOT NULL), count(DISTINCT m2) \
+             FROM {D} GROUP BY m"
+        ),
+    ] {
+        let mut r = rows(s, &sql)?;
+        r.sort();
+        out.push(r);
+    }
+    Ok(out)
+}
+
+#[test]
+fn a_key_argument_stays_sorted_beside_an_off_key_map_argument() -> R {
+    let on_42 = Session::builder().profile(SparkProfile::V4_2).build()?;
+    let off_43 = Session::builder().profile(SparkProfile::V4_3).build()?;
+    block_on(async {
+        off_43
+            .sql("SET spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled=false")
+            .await?
+            .collect()
+            .await
+    })?;
+    for s in [&on_42, &off_43] {
+        let got = key_beside_off_key(s)?;
+        assert_eq!(got, [vec![vec![1, 2]], vec![vec![1, 2]]], "{got:?}");
+    }
+    Ok(())
+}

@@ -374,8 +374,8 @@ impl Instantiation<'_> {
         sorted: Option<SortedRuns>,
     ) -> Result<Arc<dyn ExecNode>> {
         let addr = std::ptr::from_ref(n).addr();
-        // The plan carries whether distinct arguments keep map entry order (the planner decided
-        // from the profile and `insertMapSortInDistinctAggregates`).
+        // The plan carries whether distinct arguments keep map entry order (the analyzer decided
+        // from the profile and `insertMapSortInDistinctAggregates`, `unsorted_map_keys_from`).
         let keep_map_order = spec.unsorted_map_keys_from != usize::MAX;
         if distinct.iter().any(|d| *d)
             || !(self.output_filters.contains_key(&addr)
