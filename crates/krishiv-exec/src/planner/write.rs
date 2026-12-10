@@ -14,6 +14,7 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::UnsupportedFeatureTableOperation;
 use krishiv_plan::Expr;
 
+use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::error::Result;
 
 /// What a write does to the rows already in the table.
@@ -76,11 +77,19 @@ pub struct WriteRequest {
     /// The idempotency key of the commit (ADR 0014, commit semantics item
     /// 5), so a retried write commits once.
     pub write_id: Option<String>,
+    /// The table as the planner pinned it (commit protocol §4); its
+    /// `isolation` is `None` (an overwrite reads the `isolation-level` write
+    /// option instead).
+    pub base: TableBase,
+    /// What the statement read from its own target at the base; `None`: the
+    /// plan has no scan of the target.
+    pub read: Option<ReadContext>,
 }
 
 impl WriteRequest {
     /// A write of `mode` into `table_name` of rows of `input_schema`, with no
-    /// options and no write id.
+    /// options, no write id, an [`TableVersion::Absent`] base (set by
+    /// [`Self::with_base`] once the planner pins the table) and no read.
     #[must_use]
     pub fn new(mode: WriteMode, table_name: impl Into<String>, input_schema: SchemaRef) -> Self {
         Self {
@@ -89,7 +98,23 @@ impl WriteRequest {
             input_schema,
             options: BTreeMap::new(),
             write_id: None,
+            base: TableBase::new(TableVersion::Absent),
+            read: None,
         }
+    }
+
+    /// This request against `base`.
+    #[must_use]
+    pub fn with_base(mut self, base: TableBase) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// This request with what the statement read of its target.
+    #[must_use]
+    pub fn with_read(mut self, read: Option<ReadContext>) -> Self {
+        self.read = read;
+        self
     }
 
     /// The caller's `krishiv.write.idempotencyKey` (E34), carried in the options (the session puts

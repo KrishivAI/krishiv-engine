@@ -318,6 +318,14 @@ pub struct TableWriteRequest {
     pub options: ::prost::alloc::vec::Vec<MapLiteralEntry>,
     #[prost(string, optional, tag = "6")]
     pub write_id: ::core::option::Option<::prost::alloc::string::String>,
+    /// feature: table_write_base
+    /// The table as the planner pinned it; absent: no table yet (`TableVersion` absent).
+    #[prost(message, optional, tag = "7")]
+    pub base: ::core::option::Option<TableBase>,
+    /// feature: table_write_base
+    /// What the statement read from its own target; absent: no scan of the target.
+    #[prost(message, optional, tag = "8")]
+    pub read: ::core::option::Option<ReadContext>,
 }
 /// feature: table_write
 /// A copy-on-write rewrite: the rewriter of the table's row-level table.
@@ -342,6 +350,74 @@ pub struct RowLevelWriteRequest {
     pub options: ::prost::alloc::vec::Vec<MapLiteralEntry>,
     #[prost(string, optional, tag = "7")]
     pub write_id: ::core::option::Option<::prost::alloc::string::String>,
+    /// feature: table_write_base
+    /// As `TableWriteRequest.base`, with the isolation level read at planning.
+    #[prost(message, optional, tag = "8")]
+    pub base: ::core::option::Option<TableBase>,
+    /// feature: table_write_base
+    /// As `TableWriteRequest.read`.
+    #[prost(message, optional, tag = "9")]
+    pub read: ::core::option::Option<ReadContext>,
+}
+/// feature: table_write_base
+/// The table state a write was planned against (commit protocol §4).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TableBase {
+    #[prost(int32, optional, tag = "3")]
+    pub schema_id: ::core::option::Option<i32>,
+    #[prost(int32, optional, tag = "4")]
+    pub spec_id: ::core::option::Option<i32>,
+    #[prost(uint32, optional, tag = "5")]
+    pub format_version: ::core::option::Option<u32>,
+    #[prost(string, optional, tag = "6")]
+    pub metadata_id: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(enumeration = "Isolation", tag = "7")]
+    pub isolation: i32,
+    #[prost(oneof = "table_base::Version", tags = "1, 2")]
+    pub version: ::core::option::Option<table_base::Version>,
+}
+/// Nested message and enum types in `TableBase`.
+pub mod table_base {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Version {
+        #[prost(message, tag = "1")]
+        Iceberg(super::IcebergVersion),
+        #[prost(message, tag = "2")]
+        Delta(super::DeltaVersion),
+    }
+}
+/// feature: table_write_base
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct IcebergVersion {
+    #[prost(string, tag = "1")]
+    pub table_uuid: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub ref_name: ::prost::alloc::string::String,
+    /// Absent: an empty table, or a ref the write creates.
+    #[prost(sint64, optional, tag = "3")]
+    pub snapshot_id: ::core::option::Option<i64>,
+}
+/// feature: table_write_base
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeltaVersion {
+    #[prost(uint64, tag = "1")]
+    pub version: u64,
+}
+/// feature: table_write_base
+/// What a statement read from its own target.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReadContext {
+    /// The OR over every scan of the target (an expression table index); absent: some scan
+    /// read the whole table.
+    #[prost(uint32, optional, tag = "1")]
+    pub filter: ::core::option::Option<u32>,
+    /// The union of the file paths every scan read, each once; meaningful only when
+    /// `files_known`.
+    #[prost(string, repeated, tag = "2")]
+    pub files: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// False: the files read are not known, so every file counts as read.
+    #[prost(bool, tag = "3")]
+    pub files_known: bool,
 }
 /// feature: sample
 /// `TABLESAMPLE` (Spark's Bernoulli `SampleExec`): each row of input
@@ -2200,6 +2276,37 @@ impl TableWriteMode {
             "TABLE_WRITE_MODE_TRUNCATE" => Some(Self::Truncate),
             "TABLE_WRITE_MODE_OVERWRITE_BY_FILTER" => Some(Self::OverwriteByFilter),
             "TABLE_WRITE_MODE_OVERWRITE_DYNAMIC" => Some(Self::OverwriteDynamic),
+            _ => None,
+        }
+    }
+}
+/// feature: table_write_base
+/// An Iceberg row-level write's isolation level; unspecified: none read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Isolation {
+    Unspecified = 0,
+    Serializable = 1,
+    Snapshot = 2,
+}
+impl Isolation {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ISOLATION_UNSPECIFIED",
+            Self::Serializable => "ISOLATION_SERIALIZABLE",
+            Self::Snapshot => "ISOLATION_SNAPSHOT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ISOLATION_UNSPECIFIED" => Some(Self::Unspecified),
+            "ISOLATION_SERIALIZABLE" => Some(Self::Serializable),
+            "ISOLATION_SNAPSHOT" => Some(Self::Snapshot),
             _ => None,
         }
     }

@@ -20,6 +20,7 @@ use krishiv_io::{ColumnPath, FilterId};
 use krishiv_plan::Expr;
 use krishiv_types::batch::Batch;
 
+use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::context::TaskContext;
 use crate::error::Result;
 use crate::operator::{GlobalState, LocalState, Sink, Source};
@@ -143,10 +144,17 @@ pub struct RowLevelWrite {
     pub options: BTreeMap<String, String>,
     /// The idempotency key of the commit.
     pub write_id: Option<String>,
+    /// The table as the planner pinned it, with the isolation level read at planning
+    /// (commit protocol §4).
+    pub base: TableBase,
+    /// What the statement read from its own target at the base; `None`: no scan of the
+    /// target, so no conflict validation.
+    pub read: Option<ReadContext>,
 }
 
 impl RowLevelWrite {
-    /// A rewrite of `touched` in `table_name` by `op`, with no options and no write id.
+    /// A rewrite of `touched` in `table_name` by `op`, with no options, no write id, an
+    /// [`TableVersion::Absent`] base (set by [`Self::with_base`]) and no read context.
     #[must_use]
     pub fn new(
         op: RowLevelOperation,
@@ -163,7 +171,23 @@ impl RowLevelWrite {
             read_filter,
             options: BTreeMap::new(),
             write_id: None,
+            base: TableBase::new(TableVersion::Absent),
+            read: None,
         }
+    }
+
+    /// This rewrite against `base`.
+    #[must_use]
+    pub fn with_base(mut self, base: TableBase) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// This rewrite with what the statement read of its target.
+    #[must_use]
+    pub fn with_read(mut self, read: Option<ReadContext>) -> Self {
+        self.read = read;
+        self
     }
 }
 

@@ -3205,6 +3205,53 @@ fn a_table_write_to_a_declared_schema_source_lists_the_schema_features() {
     assert!(decode(&bytes).is_ok());
 }
 
+/// A write's pinned base and read context need `table_write_base` (semantic: without them a
+/// worker would commit against the head with no conflict check); an unpinned write lists none.
+#[test]
+fn a_pinned_table_write_needs_its_feature() {
+    assert_eq!(Feature::TableWriteBase.kind(), FeatureKind::Semantic);
+    assert_eq!(
+        feature_of(Construct::TableWriteBase),
+        Some(Feature::TableWriteBase)
+    );
+    for name in ["table_write_base_iceberg", "table_write_base_delta"] {
+        let features = message(name).features;
+        assert!(
+            features.contains(&"table_write_base".to_owned()),
+            "{name}: {features:?}"
+        );
+        let root = cases().into_iter().find(|(n, _)| n == name).unwrap().1;
+        let bytes = encode(&root).unwrap();
+        let err = decode_with(
+            &bytes,
+            &Limits::default(),
+            &ReaderFeatures::only(
+                Feature::ALL
+                    .iter()
+                    .copied()
+                    .filter(|f| *f != Feature::TableWriteBase),
+            ),
+        )
+        .unwrap_err();
+        let CodecError::UnsupportedFeatures { missing } = err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(missing, vec!["table_write_base".to_owned()]);
+        assert_eq!(decode(&bytes).unwrap(), root);
+    }
+    for name in [
+        "table_write",
+        "table_write_by_filter",
+        "table_write_row_level",
+    ] {
+        let features = message(name).features;
+        assert!(
+            !features.contains(&"table_write_base".to_owned()),
+            "{name}: {features:?}"
+        );
+    }
+}
+
 #[test]
 fn a_table_write_never_carries_an_inline_secret() {
     use krishiv_exec::physical::TableWriteRequest;

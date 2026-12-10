@@ -19,7 +19,10 @@ use krishiv_exec::physical::{
     ScanFilter, ScanNode, SortMergeJoinPlan, SubqueryPlan, SubqueryValueKind, TableWriteRequest,
     WritePlan,
 };
-use krishiv_exec::planner::{ExplainNode, RowLevelOperation, WriteMode};
+use krishiv_exec::planner::{
+    ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, TableBase,
+    TableVersion as BaseVersion, WriteMode,
+};
 use krishiv_exec::window::{FrameBound, FrameUnits, RankLike, WindowFunction, WindowFunctionPlan};
 use krishiv_exec::{FetchSlot, RowStageSettings, SortKey};
 use krishiv_io::ColumnPath;
@@ -756,6 +759,25 @@ impl Encoder {
         })
     }
 
+    /// A write's read context (feature `table_write_base`).
+    fn read_context(&mut self, read: Option<&ReadContext>) -> Result<Option<pb::ReadContext>> {
+        let Some(read) = read else {
+            return Ok(None);
+        };
+        let (files, files_known) = match &read.files {
+            ReadFiles::Exact(files) => (files.clone(), true),
+            ReadFiles::Unknown => (Vec::new(), false),
+            other => {
+                return Err(CodecError::Unsupported(format!("the read files {other:?}")));
+            }
+        };
+        Ok(Some(pb::ReadContext {
+            filter: read.filter.as_ref().map(|f| self.expr(f)).transpose()?,
+            files,
+            files_known,
+        }))
+    }
+
     fn table_write(
         &mut self,
         input: &PhysNode,
@@ -793,6 +815,8 @@ impl Encoder {
                     input_schema: flagged_schema_bytes(&w.input_schema, &self.nested),
                     options: options(&w.options)?,
                     write_id: w.write_id.clone(),
+                    base: table_base(&w.base)?,
+                    read: self.read_context(w.read.as_ref())?,
                 })
             }
             TableWriteRequest::RowLevel(r) => Request::RowLevel(pb::RowLevelWriteRequest {
@@ -813,6 +837,8 @@ impl Encoder {
                 read_filter: r.read_filter.as_ref().map(|f| self.expr(f)).transpose()?,
                 options: options(&r.options)?,
                 write_id: r.write_id.clone(),
+                base: table_base(&r.base)?,
+                read: self.read_context(r.read.as_ref())?,
             }),
         };
         Ok(pb::TableWriteNode {
@@ -1926,4 +1952,51 @@ fn day_time_field(f: DayTimeField) -> pb::DayTimeField {
         DayTimeField::Minute => pb::DayTimeField::Minute,
         DayTimeField::Second => pb::DayTimeField::Second,
     }
+}
+
+/// A write's pinned base (feature `table_write_base`); `None` for the unpinned base of a table
+/// the write creates, so a plan without one encodes as before.
+fn table_base(base: &TableBase) -> Result<Option<pb::TableBase>> {
+    use pb::table_base::Version;
+    if *base == TableBase::new(BaseVersion::Absent) {
+        return Ok(None);
+    }
+    let version = match &base.version {
+        BaseVersion::Absent => None,
+        BaseVersion::Iceberg {
+            table_uuid,
+            ref_name,
+            snapshot_id,
+        } => Some(Version::Iceberg(pb::IcebergVersion {
+            table_uuid: table_uuid.clone(),
+            ref_name: ref_name.clone(),
+            snapshot_id: *snapshot_id,
+        })),
+        BaseVersion::Delta { version } => {
+            Some(Version::Delta(pb::DeltaVersion { version: *version }))
+        }
+        other => {
+            return Err(CodecError::Unsupported(format!(
+                "the table version {other:?}"
+            )));
+        }
+    };
+    let isolation = match base.isolation {
+        None => pb::Isolation::Unspecified,
+        Some(Isolation::Serializable) => pb::Isolation::Serializable,
+        Some(Isolation::Snapshot) => pb::Isolation::Snapshot,
+        Some(other) => {
+            return Err(CodecError::Unsupported(format!(
+                "the isolation level {other:?}"
+            )));
+        }
+    };
+    Ok(Some(pb::TableBase {
+        version,
+        schema_id: base.schema_id,
+        spec_id: base.spec_id,
+        format_version: base.format_version.map(u32::from),
+        metadata_id: base.metadata_id.clone(),
+        isolation: isolation.into(),
+    }))
 }

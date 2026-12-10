@@ -693,6 +693,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "table_write"
             | "table_write_by_filter"
             | "table_write_row_level"
+            | "table_write_base_iceberg"
+            | "table_write_base_delta"
             | "rust_udaf"
             | "nested_types"
             | "struct_field"
@@ -1682,6 +1684,37 @@ fn a_corrupt_table_write_is_refused() {
             }
         }),
         "an unknown row-level operation",
+    );
+    let on_row_level = |f: &dyn Fn(&mut pb::RowLevelWriteRequest)| {
+        edit("table_write_base_iceberg", &|t| {
+            if let Some(Request::RowLevel(r)) = &mut t.request {
+                f(r);
+            }
+        })
+    };
+    corrupt(
+        &on_row_level(&|r| {
+            if let Some(b) = &mut r.base {
+                b.isolation = 9;
+            }
+        }),
+        "an unknown isolation level",
+    );
+    corrupt(
+        &on_row_level(&|r| {
+            if let Some(b) = &mut r.base {
+                b.format_version = Some(256);
+            }
+        }),
+        "a format version out of range",
+    );
+    corrupt(
+        &on_row_level(&|r| {
+            if let Some(read) = &mut r.read {
+                read.files_known = false;
+            }
+        }),
+        "read files listed but marked unknown",
     );
 }
 

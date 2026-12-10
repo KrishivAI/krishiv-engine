@@ -21,7 +21,8 @@ use krishiv_exec::physical::{
     SharedId, SharedPlan, TableWriteRequest,
 };
 use krishiv_exec::planner::{
-    ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest,
+    ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
+    TableVersion as BaseVersion, WriteMode, WriteRequest,
 };
 use krishiv_exec::window::{
     FrameBound, FrameUnits, GroupLimitPlan, RankLike, WindowFrame, WindowFunction,
@@ -451,6 +452,38 @@ macro_rules! enum_map {
     };
 }
 
+/// A write's pinned base (feature `table_write_base`); absent: no table yet.
+fn table_base(base: Option<&pb::TableBase>) -> Result<TableBase> {
+    use pb::table_base::Version;
+    let Some(base) = base else {
+        return Ok(TableBase::new(BaseVersion::Absent));
+    };
+    let version = match &base.version {
+        None => BaseVersion::Absent,
+        Some(Version::Iceberg(v)) => BaseVersion::Iceberg {
+            table_uuid: v.table_uuid.clone(),
+            ref_name: v.ref_name.clone(),
+            snapshot_id: v.snapshot_id,
+        },
+        Some(Version::Delta(v)) => BaseVersion::Delta { version: v.version },
+    };
+    let mut out = TableBase::new(version);
+    out.schema_id = base.schema_id;
+    out.spec_id = base.spec_id;
+    out.format_version = base
+        .format_version
+        .map(|v| u8::try_from(v).map_err(|_| corrupt("a format version out of range")))
+        .transpose()?;
+    out.metadata_id.clone_from(&base.metadata_id);
+    out.isolation = match pb::Isolation::try_from(base.isolation) {
+        Ok(pb::Isolation::Unspecified) => None,
+        Ok(pb::Isolation::Serializable) => Some(Isolation::Serializable),
+        Ok(pb::Isolation::Snapshot) => Some(Isolation::Snapshot),
+        Err(_) => return Err(corrupt("an unknown isolation level")),
+    };
+    Ok(out)
+}
+
 struct Decoder {
     /// Decoded expressions.
     exprs: Vec<Arc<Expr>>,
@@ -754,6 +787,22 @@ impl Decoder {
         })
     }
 
+    /// A write's read context (feature `table_write_base`).
+    fn read_context(&self, read: Option<&pb::ReadContext>) -> Result<Option<ReadContext>> {
+        let Some(read) = read else {
+            return Ok(None);
+        };
+        let files = if read.files_known {
+            ReadFiles::Exact(read.files.clone())
+        } else if read.files.is_empty() {
+            ReadFiles::Unknown
+        } else {
+            return Err(corrupt("read files listed but marked unknown"));
+        };
+        let filter = read.filter.map(|i| self.expr_ref(i)).transpose()?;
+        Ok(Some(ReadContext::new(filter, files)))
+    }
+
     fn table_write(&mut self, t: &pb::TableWriteNode) -> Result<PhysNode> {
         use pb::table_write_node::Request;
         let table = required(&t.table, "a written table")?;
@@ -781,6 +830,8 @@ impl Decoder {
                     WriteRequest::new(mode, w.table_name.clone(), schema_from(&w.input_schema)?);
                 request.options = options(&w.options);
                 request.write_id.clone_from(&w.write_id);
+                request.base = table_base(w.base.as_ref())?;
+                request.read = self.read_context(w.read.as_ref())?;
                 TableWriteRequest::Write(request)
             }
             Request::RowLevel(r) => {
@@ -798,6 +849,8 @@ impl Decoder {
                 );
                 request.options = options(&r.options);
                 request.write_id.clone_from(&r.write_id);
+                request.base = table_base(r.base.as_ref())?;
+                request.read = self.read_context(r.read.as_ref())?;
                 TableWriteRequest::RowLevel(request)
             }
         };
