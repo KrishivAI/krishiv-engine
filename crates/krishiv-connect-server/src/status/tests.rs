@@ -231,6 +231,11 @@ fn exception_classes_pick_the_python_exception_spark_would_raise() {
         exception_classes(ErrorClass::KrishivInvalidOperationTag, &[])[1],
         "java.lang.IllegalArgumentException"
     );
+    // A circular `${name}` reference is `ConfigReader.substitute`'s `require`.
+    assert_eq!(
+        first(ErrorClass::KrishivSubstitutionCircularReference),
+        "java.lang.IllegalArgumentException"
+    );
     assert_eq!(
         exception_classes(ErrorClass::KrishivUnsupportedFeature, &[])[1],
         "java.lang.UnsupportedOperationException"

@@ -566,6 +566,12 @@
     ],
     "sqlState" : "22023"
   },
+  "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE" : {
+    "message" : [
+      "requirement failed: Circular reference in <text>: <reference>"
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_TIME_TRAVEL_NOT_FOUND" : {
     "message" : [
       "<message>"

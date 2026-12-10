@@ -249,6 +249,12 @@ pub(crate) fn exception_classes(
         // `StorageLevel.fromString` throws a classless `IllegalArgumentException` (the class is
         // Krishiv's).
         ("KRISHIV_INVALID_STORAGE_LEVEL", ILLEGAL_ARGUMENT_EXCEPTION),
+        // `ConfigReader.substitute`'s `require` on a circular `${name}` reference (classless; the
+        // class is Krishiv's).
+        (
+            "KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE",
+            ILLEGAL_ARGUMENT_EXCEPTION,
+        ),
         // Classes whose SQLSTATE does not say which exception Spark 4.3.0
         // throws, each seen on a Spark 4.3.0 server.
         ("INVALID_INTERVAL_FORMAT", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),

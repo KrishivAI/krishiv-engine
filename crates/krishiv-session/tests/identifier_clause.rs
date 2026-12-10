@@ -267,6 +267,10 @@ fn braces_substitute_configuration_values_before_parsing() {
     s.conf().set("loop", "${loop}x").unwrap();
     let e = block_on(async { s.sql("SELECT '${loop}'").await?.collect().await }).unwrap_err();
     assert_eq!(
+        e.error_class(),
+        krishiv_common::error::ErrorClass::KrishivSubstitutionCircularReference
+    );
+    assert_eq!(
         e.message(),
         "requirement failed: Circular reference in ${loop}x: loop"
     );

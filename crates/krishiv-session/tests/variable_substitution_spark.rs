@@ -74,7 +74,10 @@ fn a_circular_reference_fails() {
     // `SET` substitutes its own text (unset: ''), so the loop is stored through the conf API.
     s.conf().set("loop", "${loop}").unwrap();
     let e = run(&s, "SELECT '${loop}'").unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::InternalError);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivSubstitutionCircularReference
+    );
     assert!(
         e.to_string()
             .contains("requirement failed: Circular reference in ${loop}: loop"),

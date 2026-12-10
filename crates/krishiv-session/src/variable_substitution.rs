@@ -8,8 +8,9 @@
 //! the text it was set to, the empty string when it is not set (a registered entry's default is not read;
 //! `SET hivevar:x = v` stores `x`). `env` and `system` read the process environment; a missing variable takes
 //! the default of the registered entry of that name, else stays as written. Any other prefix stays as written.
-//! A value is substituted again; a reference met again inside its own value is Spark's `IllegalArgumentException`
-//! `requirement failed: Circular reference in <text>: <reference>`.
+//! A value is substituted again; a reference met again inside its own value fails with
+//! `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE` and Spark's text `requirement failed: Circular reference in <text>:
+//! <reference>` (Spark's classless `IllegalArgumentException`; Spark Connect sends it as that exception).
 //!
 //! In a served session (`krishiv server`) `${env:..}` and `${system:..}` stay as written unless
 //! `krishiv.server.sql.substituteEnvironment` is on (a recorded difference from Spark: a client must not read the
@@ -33,7 +34,8 @@ impl crate::Session {
     /// (the golden harness); outside semver, like the rest of `unstable-ir`.
     ///
     /// # Errors
-    /// A circular reference, as Spark's `requirement failed: Circular reference in ..`.
+    /// `KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE` for a circular reference (Spark's
+    /// `requirement failed: Circular reference in ..`).
     #[cfg(feature = "unstable-ir")]
     pub fn substitute_variables(&self, query: &str) -> Result<String, KrishivError> {
         self.substituted(query).map(Cow::into_owned)
@@ -128,10 +130,13 @@ fn go(text: &str, sources: &Sources<'_>, used: &mut Vec<String>) -> Result<Strin
             None => found.name.to_owned(),
         };
         if used.contains(&key) {
-            return Err(krishiv_common::error::InternalError {
-                message: format!("requirement failed: Circular reference in {text}: {key}"),
-            }
-            .into());
+            return Err(
+                krishiv_common::error::KrishivSubstitutionCircularReference {
+                    text: text.to_owned(),
+                    reference: key,
+                }
+                .into(),
+            );
         }
         match value(found.prefix, found.name, sources)? {
             Some(v) => {
