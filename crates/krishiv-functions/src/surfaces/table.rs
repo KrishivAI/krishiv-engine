@@ -5,366 +5,363 @@
 //! `python/pyspark/sql/connect/functions/builtin.py`, which sends SQL function calls as the engine
 //! receives them.
 
-use super::Row;
+use super::{Exclusion, Row};
 
-/// Registry names that need no wrapper, with the reason.
-pub(super) const NOT_EXPORTED: &[(&str, &str)] = &[
-    ("&", "operator: `Column.bitwiseAND`"),
-    ("|", "operator: `Column.bitwiseOR`"),
-    ("^", "operator: `Column.bitwiseXOR`"),
-    ("<<", "operator"),
-    (">>", "operator"),
-    (">>>", "operator"),
-    ("if", "no PySpark function"),
-    (
+/// Registry names a surface does not generate, with the reason: no PySpark counterpart (every surface),
+/// or written by hand in `functions.py` (Python only).
+pub(super) const EXCLUSIONS: &[Exclusion] = &[
+    Exclusion::all("&", "operator: `Column.bitwiseAND`"),
+    Exclusion::all("|", "operator: `Column.bitwiseOR`"),
+    Exclusion::all("^", "operator: `Column.bitwiseXOR`"),
+    Exclusion::all("<<", "operator"),
+    Exclusion::all(">>", "operator"),
+    Exclusion::all(">>>", "operator"),
+    Exclusion::all("if", "no PySpark function"),
+    Exclusion::all(
         "from_avro",
         "PySpark has it in `pyspark.sql.avro.functions`, not `pyspark.sql.functions`",
     ),
-    (
+    Exclusion::all(
         "to_avro",
         "PySpark has it in `pyspark.sql.avro.functions`, not `pyspark.sql.functions`",
     ),
-    (
+    Exclusion::all(
         "from_protobuf",
         "PySpark has it in `pyspark.sql.protobuf.functions`, not `pyspark.sql.functions`",
     ),
-    (
+    Exclusion::all(
         "to_protobuf",
         "PySpark has it in `pyspark.sql.protobuf.functions`, not `pyspark.sql.functions`",
     ),
-    ("make_time", "TIME has no Python mapping yet (P2-T181)"),
-    (
+    Exclusion::python("make_time", "TIME has no Python mapping yet (P2-T181)"),
+    Exclusion::all(
         "measure",
         "metric views (Spark 4.2): read through SQL or `F.expr` for now",
     ),
-    ("time", "TIME has no Python mapping yet (P2-T181)"),
-    ("current_time", "TIME has no Python mapping yet (P2-T181)"),
-    (
+    Exclusion::python("time", "TIME has no Python mapping yet (P2-T181)"),
+    Exclusion::python("current_time", "TIME has no Python mapping yet (P2-T181)"),
+    Exclusion::python(
         "st_asbinary",
         "GEOMETRY and GEOGRAPHY have no Python mapping yet (P2-T181)",
     ),
-    (
+    Exclusion::python(
         "st_geogfromwkb",
         "GEOMETRY and GEOGRAPHY have no Python mapping yet (P2-T181)",
     ),
-    (
+    Exclusion::python(
         "st_geomfromwkb",
         "GEOMETRY and GEOGRAPHY have no Python mapping yet (P2-T181)",
     ),
-    (
+    Exclusion::python(
         "st_setsrid",
         "GEOMETRY and GEOGRAPHY have no Python mapping yet (P2-T181)",
     ),
-    (
+    Exclusion::python(
         "st_srid",
         "GEOMETRY and GEOGRAPHY have no Python mapping yet (P2-T181)",
     ),
-    (
+    Exclusion::python(
         "time_from_micros",
         "TIME has no Python mapping yet (P2-T181)",
     ),
-    (
+    Exclusion::python(
         "time_from_millis",
         "TIME has no Python mapping yet (P2-T181)",
     ),
-    (
+    Exclusion::python(
         "time_from_seconds",
         "TIME has no Python mapping yet (P2-T181)",
     ),
-    ("time_to_micros", "TIME has no Python mapping yet (P2-T181)"),
-    ("time_to_millis", "TIME has no Python mapping yet (P2-T181)"),
-    (
+    Exclusion::python("time_to_micros", "TIME has no Python mapping yet (P2-T181)"),
+    Exclusion::python("time_to_millis", "TIME has no Python mapping yet (P2-T181)"),
+    Exclusion::python(
         "time_to_seconds",
         "TIME has no Python mapping yet (P2-T181)",
     ),
-    ("to_time", "TIME has no Python mapping yet (P2-T181)"),
-    ("try_to_time", "TIME has no Python mapping yet (P2-T181)"),
-    ("time_diff", "TIME has no Python mapping yet (P2-T181)"),
-    ("time_trunc", "TIME has no Python mapping yet (P2-T181)"),
-    (
+    Exclusion::python("to_time", "TIME has no Python mapping yet (P2-T181)"),
+    Exclusion::python("try_to_time", "TIME has no Python mapping yet (P2-T181)"),
+    Exclusion::python("time_diff", "TIME has no Python mapping yet (P2-T181)"),
+    Exclusion::python("time_trunc", "TIME has no Python mapping yet (P2-T181)"),
+    Exclusion::all(
         "__subscript",
         "the lowering of `base[index]`; PySpark: `Column.getItem`",
     ),
-    (
+    Exclusion::all(
         "__collation_array_set",
         "internal: array_distinct, union, intersect and except by collation keys",
     ),
-    (
+    Exclusion::all(
         "__window_time",
         "internal: `window_time(w)`, which the analyzer renames the calls to",
     ),
-    (
+    Exclusion::all(
         "__session_time",
         "internal: the time of `session_window(ts, gap)`, built by the analyzer",
     ),
-    (
+    Exclusion::all(
         "__time_windows",
         "internal: the windows of a row, built by the analyzer for `window(ts, ...)`",
     ),
-    (
+    Exclusion::all(
         "__collation_key",
         "internal: the comparison key of a collated value",
     ),
-    (
+    Exclusion::all(
         "__collation_map_keys",
         "internal: a map's keys as collation keys, for lookups",
     ),
-    (
+    Exclusion::all(
         "__collation_greatest",
         "internal: `greatest` over a collated string",
     ),
-    (
+    Exclusion::all(
         "__collation_least",
         "internal: `least` over a collated string",
     ),
-    ("__time_add_interval", "operator: `time + interval`"),
-    ("__subtract_times", "operator: `time - time`"),
-    (
+    Exclusion::all("__time_add_interval", "operator: `time + interval`"),
+    Exclusion::all("__subtract_times", "operator: `time - time`"),
+    Exclusion::all(
         "__contains_lcase",
         "the analyzer's `contains` over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "__startswith_lcase",
         "the analyzer's `startswith` over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "__endswith_lcase",
         "the analyzer's `endswith` over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "__locate_lcase",
         "the analyzer's `locate` over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "__indeterminate_collation",
         "internal: raises `INDETERMINATE_COLLATION` where Spark does at run time",
     ),
-    (
+    Exclusion::all(
         "__find_in_set_lcase",
         "the analyzer's `find_in_set` over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "__icu_case",
         "the analyzer's upper/lower over strings of an ICU collation",
     ),
-    (
+    Exclusion::all(
         "__trim_collated",
         "the analyzer's trim family over `UTF8_LCASE` and `_RTRIM` strings",
     ),
-    (
+    Exclusion::all(
         "__like_fold",
         "the analyzer's `like` and `ilike` over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "__like_fold_pattern",
         "the analyzer's `like ... escape` pattern over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "__replace_lcase",
         "the analyzer's `replace` over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "__translate_lcase",
         "the analyzer's `translate` over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "__json_table_rows",
         "the lowering of `JSON_TABLE`: the row texts of a document",
     ),
-    (
+    Exclusion::all(
         "__json_table_value",
         "the lowering of `JSON_TABLE`: a column's value in a row text",
     ),
-    (
+    Exclusion::all(
         "__json_table_exists",
         "the lowering of `JSON_TABLE`: whether a column's path exists in a row text",
     ),
-    (
+    Exclusion::all(
         "__split_part_lcase",
         "the analyzer's `split_part` over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "__substring_index_lcase",
         "the analyzer's `substring_index` over `UTF8_LCASE` strings",
     ),
-    (
+    Exclusion::all(
         "variant_explode",
         "generator: a `Generate` node, not a DataFrame function yet",
     ),
-    (
+    Exclusion::all(
         "variant_explode_outer",
         "generator: a `Generate` node, not a DataFrame function yet",
     ),
-    ("mod", "no PySpark function"),
-    ("any", "no PySpark function"),
-    ("len", "no PySpark function; use `length`"),
-    ("luhn_check", "no PySpark function"),
-    (
+    Exclusion::all("mod", "no PySpark function"),
+    Exclusion::all("any", "no PySpark function"),
+    Exclusion::all("len", "no PySpark function; use `length`"),
+    Exclusion::all("luhn_check", "no PySpark function"),
+    Exclusion::all(
         "percentile_cont",
         "ordered-set aggregate: SQL-only, needs WITHIN GROUP (ORDER BY ...)",
     ),
-    (
+    Exclusion::all(
         "percentile_disc",
         "ordered-set aggregate: SQL-only, needs WITHIN GROUP (ORDER BY ...)",
     ),
     // The cast-named functions (`float(x)`, `int(x)`, ...): the analyzer
     // rewrites every call to a `CAST`, so there is no call to send.
-    (
+    Exclusion::all(
         "boolean",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "tinyint",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "smallint",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "int",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "bigint",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "float",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "double",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "decimal",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "string",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "binary",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "date",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    (
+    Exclusion::all(
         "timestamp",
         "cast-named function; the analyzer rewrites the call to a cast",
     ),
-    ("space", "no PySpark function"),
-    (
+    Exclusion::all("space", "no PySpark function"),
+    Exclusion::all(
         "mean",
         "an alias of `avg`; the exported `mean` is a row that sends `avg`",
     ),
-    (
+    Exclusion::all(
         "pow",
         "an alias of `power`; the exported `pow` is a row that sends `power`",
+    ),
+    Exclusion::python("explode", "generator: written by hand in `functions.py`"),
+    Exclusion::python(
+        "explode_outer",
+        "generator: written by hand in `functions.py`",
+    ),
+    Exclusion::python("posexplode", "generator: written by hand in `functions.py`"),
+    Exclusion::python(
+        "posexplode_outer",
+        "generator: written by hand in `functions.py`",
+    ),
+    Exclusion::python("inline", "generator: written by hand in `functions.py`"),
+    Exclusion::python(
+        "inline_outer",
+        "generator: written by hand in `functions.py`",
+    ),
+    Exclusion::python("stack", "generator: written by hand in `functions.py`"),
+    Exclusion::python(
+        "transform",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "filter",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "exists",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "forall",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "aggregate",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "reduce",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "zip_with",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "map_filter",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "map_zip_with",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "transform_keys",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "transform_values",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "array_sort",
+        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+    ),
+    Exclusion::python(
+        "make_ym_interval",
+        "an omitted field is `lit(0)`, wherever it falls, so `None` can't just drop it",
+    ),
+    Exclusion::python(
+        "make_dt_interval",
+        "an omitted field is `lit(0)`, wherever it falls, so `None` can't just drop it",
+    ),
+    Exclusion::python(
+        "make_interval",
+        "an omitted field is `lit(0)`, wherever it falls, so `None` can't just drop it",
+    ),
+    Exclusion::python(
+        "try_make_interval",
+        "an omitted field is `lit(0)`, wherever it falls, so `None` can't just drop it",
+    ),
+    Exclusion::python("count", "`count(\"*\")` is `count(*)`"),
+    Exclusion::python("log", "`log(col)` is `ln(col)`; `log(base, col)` is `log`"),
+    Exclusion::python(
+        "convert_timezone",
+        "the first parameter is `Optional[Column]` without a default, so `None` omits it",
+    ),
+    Exclusion::python(
+        "unix_timestamp",
+        "`unix_timestamp()` takes no arguments: the default format must not become the timestamp",
     ),
 ];
 
 /// Catalog-only names the analyzer handles itself (`like`/`ilike`/`rlike` become the operators,
 /// `grouping`/`grouping_id` are rewritten over grouping sets), so their wrappers send the call.
 pub(super) const ANALYZER_HANDLED: &[&str] = &["like", "ilike", "rlike", "grouping", "grouping_id"];
-
-/// Registry names whose wrapper is written by hand in `functions.py`.
-pub(super) const HANDWRITTEN: &[(&str, &str)] = &[
-    ("explode", "generator: written by hand in `functions.py`"),
-    (
-        "explode_outer",
-        "generator: written by hand in `functions.py`",
-    ),
-    ("posexplode", "generator: written by hand in `functions.py`"),
-    (
-        "posexplode_outer",
-        "generator: written by hand in `functions.py`",
-    ),
-    ("inline", "generator: written by hand in `functions.py`"),
-    (
-        "inline_outer",
-        "generator: written by hand in `functions.py`",
-    ),
-    ("stack", "generator: written by hand in `functions.py`"),
-    (
-        "transform",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "filter",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "exists",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "forall",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "aggregate",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "reduce",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "zip_with",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "map_filter",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "map_zip_with",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "transform_keys",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "transform_values",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "array_sort",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
-    ),
-    (
-        "make_ym_interval",
-        "an omitted field is `lit(0)`, wherever it falls, so `None` can't just drop it",
-    ),
-    (
-        "make_dt_interval",
-        "an omitted field is `lit(0)`, wherever it falls, so `None` can't just drop it",
-    ),
-    (
-        "make_interval",
-        "an omitted field is `lit(0)`, wherever it falls, so `None` can't just drop it",
-    ),
-    (
-        "try_make_interval",
-        "an omitted field is `lit(0)`, wherever it falls, so `None` can't just drop it",
-    ),
-    ("count", "`count(\"*\")` is `count(*)`"),
-    ("log", "`log(col)` is `ln(col)`; `log(base, col)` is `log`"),
-    (
-        "convert_timezone",
-        "the first parameter is `Optional[Column]` without a default, so `None` omits it",
-    ),
-    (
-        "unix_timestamp",
-        "`unix_timestamp()` takes no arguments: the default format must not become the timestamp",
-    ),
-];
 
 const C: &str = "col: ColumnOrName";
 const S: &str = "str: ColumnOrName";

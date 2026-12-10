@@ -17,10 +17,10 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(test)]
-mod python_wrappers;
 pub mod registry;
 pub mod scalar;
 pub mod signature;
 pub mod sketch;
+#[cfg(test)]
+mod surfaces;
 pub(crate) mod uniform;

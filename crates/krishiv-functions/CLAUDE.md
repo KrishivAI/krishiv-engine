@@ -29,11 +29,17 @@ Spark-compatible function library: scalar, aggregate, window and generator funct
 
 - `from_protobuf` / `to_protobuf` (P3-T087): `registry/protobuf.rs` (Spark's argument rules and result types: the descriptor and options are constants, read through `Constant::Binary`/`StringMap`; a string path's `Constant::Binary` is the file the analyzer read under the access policy, `DescriptorArg::File`, and its `Constant::Error` the read failure, raised after the argument checks) and `scalar/protobuf.rs` (the binding), both on `krishiv_io::protobuf::Call`. A call with no descriptor is Spark's Java-class form (`CANNOT_LOAD_PROTOBUF_CLASS`); a first argument that is not binary is a type mismatch where Spark raises `INTERNAL_ERROR`. Goldens: `krishiv-session/tests/protobuf_goldens.rs`.
 
-- `python_wrappers`: generates `python/krishiv/sql/_generated_functions.py` and `.pyi` (PySpark names and parameters) from the
-  registry. Test-only code (not in the library): `the_checked_in_wrappers_match_the_registry` fails when they are stale and
-  `KRISHIV_REGENERATE_PYTHON=1 cargo test -p krishiv-functions python_wrappers` rewrites them. `python_wrappers/table.rs` is the PySpark
-  signature table (data) and `table_catalog.rs` its second half: functions added later, including the ones only Spark's catalog lists (sketches, bitmaps, `xpath`, ...), whose wrapper raises the unsupported-feature error when called (listed in `_ENGINE_UNSUPPORTED`). Generators and the lambda functions are hand-written in `python/krishiv/sql/functions.py` (`HANDWRITTEN`). Every registered function must have a row, or be listed as not exported / hand-written there, or
-  generation fails (and with it the crate's tests). Never edit the generated files by hand.
+- `surfaces` (ADR 0063, IE-1): the generated function surfaces. One signature table (`surfaces/table.rs` and its second
+  half `table_catalog.rs`: PySpark's name and parameters per registry function, including the ones only Spark's catalog
+  lists, whose wrapper raises the unsupported-feature error when called, listed in `_ENGINE_UNSUPPORTED`) is parsed into
+  surface-neutral `Param { name, kind, optional, default }` (`surfaces/mod.rs`); a back end per surface renders it
+  (`surfaces/python.rs`: `python/krishiv/sql/_generated_functions.py` and `.pyi`). `table.rs` `EXCLUSIONS` lists, per
+  surface, the registry names a surface does not generate, each with a reason (operators, internal names, generators and
+  lambda functions hand-written in `python/krishiv/sql/functions.py`, TIME/GEOMETRY for Python only). Every registered
+  function must, for each surface, have a row or an exclusion, or generation fails (and with it the crate's tests).
+  Test-only code (not in the library): `the_checked_in_surfaces_match_the_registry` fails when a generated file is stale
+  and `KRISHIV_REGENERATE_SURFACES=1 cargo test -p krishiv-functions surfaces` rewrites them (`KRISHIV_REGENERATE_PYTHON`
+  is an alias for one release). Never edit the generated files by hand.
 
 ## Key files
 Paths are relative to this crate.
@@ -56,7 +62,7 @@ Paths are relative to this crate.
 
 ## Extension points
 - New scalar function: a signature in `src/registry/`, a catalog row (regenerate with `tests/scripts/gen_function_registry.py`), a binding in its family module under `src/scalar/`, tests in `src/scalar/tests/`.
-- A new registry function also needs a row in `src/python_wrappers/table.rs` (PySpark's parameters, from `pyspark/sql/functions/builtin.py`), then regenerate the Python wrappers (`F.__all__` follows by itself; add the name to `python/tests/_pyspark_signatures.py`); a function PySpark lacks goes in `NOT_EXPORTED`.
+- A new registry function also needs a row in `src/surfaces/table.rs` (PySpark's parameters, from `pyspark/sql/functions/builtin.py`), then regenerate the surfaces (`F.__all__` follows by itself; add the name to `python/tests/_pyspark_signatures.py`); a function PySpark lacks gets an `Exclusion` with a reason in `EXCLUSIONS`.
 - New function family: a `src/scalar/<family>.rs` with `NAMES` and `bind`, wired into `bind_scalar` in `src/scalar/mod.rs`.
 
 - `scalar/datetime`: the field accessors (`year` ... `second`, `dayofweek`, `weekday`, `weekofyear`, `quarter`), `monthname`/`dayname`,

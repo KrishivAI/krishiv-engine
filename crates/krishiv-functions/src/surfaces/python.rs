@@ -1,23 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The Python wrappers of the registry (`python/krishiv/sql/_generated_functions.py` and `.pyi`).
+//! The Python back end: `python/krishiv/sql/_generated_functions.py` and its `.pyi` stub.
 //!
 //! A wrapper exists for every registered function that `pyspark.sql.functions` also has, under PySpark's
-//! name and parameters (`table.rs` is that signature table, as data). Registered functions PySpark lacks
-//! are not exported; PySpark functions that are not registered are not generated. A registered function
-//! that is in neither list makes [`generate`] fail, so a new registry entry cannot be forgotten.
-//!
-//! This is development tooling, compiled for the crate's tests only (not part of the library): the test
-//! `the_checked_in_wrappers_match_the_registry` fails when the files are out of date, and
-//! `KRISHIV_REGENERATE_PYTHON=1 cargo test -p krishiv-functions python_wrappers` rewrites them.
-
-mod table;
-mod table_catalog;
-#[cfg(test)]
-mod tests;
+//! name and parameters. Registered functions PySpark lacks, or that `functions.py` writes by hand, are
+//! Python exclusions; PySpark functions that are not registered are not generated.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
+
+use super::{Check, Kind, Param, Row, Surface, Ty, parse_params, table, unaccounted};
 
 /// The generated module, relative to the workspace root.
 pub(crate) const PY_PATH: &str = "python/krishiv/sql/_generated_functions.py";
@@ -55,104 +47,7 @@ pub(crate) struct Generated {
     pub names: Vec<String>,
 }
 
-/// A check a wrapper makes before it builds the call.
-#[derive(Debug, Clone, Copy)]
-enum Check {
-    None,
-    /// At least this many positional columns (`greatest`, `least`).
-    AtLeast(usize),
-    /// The parameter is one of these values (`sha2`'s `numBits`).
-    OneOf(&'static str, &'static [i64]),
-}
-
-/// One PySpark function and the registry function it calls.
-#[derive(Debug, Clone)]
-pub(crate) struct Row {
-    py: &'static str,
-    registry: &'static str,
-    params: &'static str,
-    check: Check,
-    reversed: bool,
-    deprecated: Option<&'static str>,
-    /// A parameter with a `None` default that is sent even when `None` (as a SQL NULL) instead
-    /// of being left out of the call: `lag`/`lead`'s `default`, which the parser fills with NULL,
-    /// so the wrapper builds the same call the SQL form builds.
-    always: Option<&'static str>,
-    /// An integer parameter left out is a random one, as Spark's `count_min_sketch(col, eps, confidence)`
-    /// draws its seed (`_random_int`), so the call keeps the four arguments the function requires.
-    random: Option<&'static str>,
-    /// Optional parameters with a SQL default, in order: one left out while a later optional
-    /// parameter is given sends its default, so every argument keeps its position
-    /// (`aes_encrypt(c, k, aad=a)` sends `GCM`, `DEFAULT` and an empty IV before the AAD).
-    fill: &'static [(&'static str, &'static str)],
-}
-
-impl Row {
-    /// A function that calls the registry function of its own name.
-    pub(crate) const fn new(py: &'static str, params: &'static str) -> Self {
-        Self {
-            py,
-            registry: py,
-            params,
-            check: Check::None,
-            reversed: false,
-            deprecated: None,
-            always: None,
-            random: None,
-            fill: &[],
-        }
-    }
-
-    /// Sends the default of each `(param, default)` when a later optional parameter is given.
-    pub(crate) const fn filled(mut self, fill: &'static [(&'static str, &'static str)]) -> Self {
-        self.fill = fill;
-        self
-    }
-
-    /// Calls this registry function instead.
-    pub(crate) const fn to(mut self, registry: &'static str) -> Self {
-        self.registry = registry;
-        self
-    }
-
-    /// Sends the arguments to the registry in reverse order.
-    pub(crate) const fn reversed(mut self) -> Self {
-        self.reversed = true;
-        self
-    }
-
-    /// Sends `param` even when it is `None` (as a SQL NULL).
-    pub(crate) const fn always(mut self, param: &'static str) -> Self {
-        self.always = Some(param);
-        self
-    }
-
-    /// Sends a random integer for `param` when it is `None`.
-    pub(crate) const fn random(mut self, param: &'static str) -> Self {
-        self.random = Some(param);
-        self
-    }
-
-    /// Requires at least `n` columns.
-    pub(crate) const fn at_least(mut self, n: usize) -> Self {
-        self.check = Check::AtLeast(n);
-        self
-    }
-
-    /// Requires `param` to be one of `values`.
-    pub(crate) const fn one_of(mut self, param: &'static str, values: &'static [i64]) -> Self {
-        self.check = Check::OneOf(param, values);
-        self
-    }
-
-    /// Warns that the function is deprecated, with PySpark's message.
-    pub(crate) const fn deprecated(mut self, message: &'static str) -> Self {
-        self.deprecated = Some(message);
-        self
-    }
-}
-
-/// How a parameter reaches the registry.
+/// How a parameter reaches the registry (the helper of `_function_support.py` that converts it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Conv {
     /// A `Column`, or a `str` naming one.
@@ -169,19 +64,17 @@ enum Conv {
 }
 
 impl Conv {
-    fn of_annotation(annotation: &str) -> Option<Self> {
-        match annotation {
-            "ColumnOrName" | "Column" => Some(Self::Column),
-            "ColumnOrName | float" => Some(Self::Number),
-            "ColumnOrName | int" => Some(Self::Int),
+    /// The conversion of a kind (of a variadic one: of each value).
+    fn of(kind: &Kind) -> Self {
+        match kind {
+            Kind::Column | Kind::ColumnOrName => Self::Column,
+            Kind::ColumnOrNameOrLiteral(Ty::Int) => Self::Int,
+            Kind::ColumnOrNameOrLiteral(_) => Self::Number,
             // (`Column | float` is `lit(percentage)` / `lit(rsd)` in PySpark: a
             // Column stays, anything else is a literal.)
-            "Column | int" | "Column | float" | "Column | str" | "int | Column"
-            | "str | Column" | "bool | Column" | "int" | "str" | "bool" | "Any" => {
-                Some(Self::Literal)
-            }
-            "dict[str, str]" => Some(Self::Opts),
-            _ => None,
+            Kind::ColumnOrLiteral(_) | Kind::Literal(_) => Self::Literal,
+            Kind::Options => Self::Opts,
+            Kind::Varargs(inner) => Self::of(inner),
         }
     }
 
@@ -196,105 +89,36 @@ impl Conv {
     }
 }
 
-#[derive(Debug)]
-struct Param {
-    name: String,
-    annotation: String,
-    conv: Conv,
-    /// Python source of the default; `None` is an argument that is left out of the call.
-    default: Option<String>,
-    variadic: bool,
+/// The parameter as `def` declares it.
+pub(super) fn declaration(p: &Param) -> String {
+    let (name, annotation) = (&p.name, &p.annotation);
+    match (&p.kind, &p.default) {
+        (Kind::Varargs(_), _) => format!("*{name}: {annotation}"),
+        (_, Some(d)) => format!("{name}: {annotation} = {d}"),
+        _ if p.optional => format!("{name}: {annotation} | None = None"),
+        _ => format!("{name}: {annotation}"),
+    }
 }
 
-impl Param {
-    fn declaration(&self) -> String {
-        match (&self.default, self.variadic) {
-            (_, true) => format!("*{}: {}", self.name, self.annotation),
-            (Some(d), _) if d == "None" => {
-                format!("{}: {} | None = None", self.name, self.annotation)
-            }
-            (Some(d), _) => format!("{}: {} = {d}", self.name, self.annotation),
-            (None, _) => format!("{}: {}", self.name, self.annotation),
-        }
-    }
-
-    fn argument(&self, always: bool) -> String {
-        let (name, helper) = (&self.name, self.conv.helper());
-        if self.variadic && self.conv == Conv::Literal {
-            // `*fields: str`: every value is a literal (a key name), never a column.
+/// The argument the wrapper passes for the parameter; `always` sends it even when `None`.
+pub(super) fn argument(p: &Param, always: bool) -> String {
+    let (name, helper) = (&p.name, Conv::of(&p.kind).helper());
+    match &p.kind {
+        // `*fields: str`: every value is a literal (a key name), never a column.
+        Kind::Varargs(inner) if matches!(**inner, Kind::Literal(_)) => {
             format!("*[_lit(value, \"{name}\") for value in {name}]")
-        } else if self.variadic {
-            format!("*_cols({name})")
-        } else if !always && self.default.as_deref() == Some("None") {
+        }
+        Kind::Varargs(_) => format!("*_cols({name})"),
+        _ if !always && p.dropped_when_omitted() => {
             format!("*_opt({helper}, {name}, \"{name}\")")
-        } else {
-            format!("{helper}({name}, \"{name}\")")
         }
+        _ => format!("{helper}({name}, \"{name}\")"),
     }
-}
-
-/// Parses `name: annotation [= default]` items; `*name: ColumnOrName` and
-/// `*name: str` (literals) are variadic.
-/// Annotations may hold `[...]` (as `dict[str, str]` does): items split on
-/// commas outside brackets.
-fn parse_params(spec: &str) -> Result<Vec<Param>, String> {
-    let mut out = Vec::new();
-    for item in split_params(spec) {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        let (head, default) = match item.split_once('=') {
-            Some((h, d)) => (h.trim(), Some(d.trim().to_owned())),
-            None => (item, None),
-        };
-        let (name, annotation) = head
-            .split_once(':')
-            .map(|(n, a)| (n.trim(), a.trim()))
-            .ok_or_else(|| format!("parameter `{item}` has no annotation"))?;
-        let variadic = name.starts_with('*');
-        let name = name.trim_start_matches('*');
-        let conv = Conv::of_annotation(annotation)
-            .ok_or_else(|| format!("parameter `{item}`: unknown annotation `{annotation}`"))?;
-        if variadic && (!matches!(annotation, "ColumnOrName" | "str") || default.is_some()) {
-            return Err(format!(
-                "`*{name}` must be `ColumnOrName` or `str` without a default"
-            ));
-        }
-        out.push(Param {
-            name: name.to_owned(),
-            annotation: annotation.to_owned(),
-            conv,
-            default,
-            variadic,
-        });
-    }
-    Ok(out)
-}
-
-/// `spec` split on commas outside `[...]` (so `dict[str, str]` survives).
-fn split_params(spec: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut depth = 0_usize;
-    let mut start = 0_usize;
-    for (i, c) in spec.char_indices() {
-        match c {
-            '[' => depth = depth.saturating_add(1),
-            ']' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                out.push(spec.get(start..i).unwrap_or_default());
-                start = i.saturating_add(1);
-            }
-            _ => {}
-        }
-    }
-    out.push(spec.get(start..).unwrap_or_default());
-    out
 }
 
 /// `head` + `args` + `tail`, laid out as `ruff format` does: on one line if it fits, else the
 /// arguments on one indented line, else one per line with a trailing comma.
-fn wrap(head: &str, args: &[String], tail: &str, indent: usize) -> String {
+pub(super) fn wrap(head: &str, args: &[String], tail: &str, indent: usize) -> String {
     let joined = args.join(", ");
     let one = format!("{head}{joined}{tail}");
     if args.is_empty() || one.len() <= MAX_LINE {
@@ -313,7 +137,7 @@ fn split_digits(s: &[u8]) -> (&[u8], &[u8]) {
 }
 
 /// The ordering `ruff` uses for `__all__`: digit runs compare as numbers (`log2` before `log10`).
-fn natural_cmp(a: &str, b: &str) -> Ordering {
+pub(super) fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
     loop {
         match (a.split_first(), b.split_first()) {
@@ -340,16 +164,16 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
 
 /// One wrapper: the definition, and its stub.
 fn render_function(row: &Row, params: &[Param], unsupported: bool) -> (String, String) {
-    let declarations: Vec<String> = params.iter().map(Param::declaration).collect();
+    let declarations: Vec<String> = params.iter().map(declaration).collect();
     let head = format!("def {}(", row.py);
     let mut args: Vec<String> = params
         .iter()
-        .map(|p| p.argument(row.always == Some(p.name.as_str())))
+        .map(|p| argument(p, row.always == Some(p.name.as_str())))
         .collect();
     if let Some(name) = row.random
         && let Some(at) = params.iter().position(|p| p.name == name)
     {
-        let helper = params[at].conv.helper();
+        let helper = Conv::of(&params[at].kind).helper();
         args[at] = format!("{helper}(_random_int() if {name} is None else {name}, \"{name}\")");
     }
     let mut prelude = String::new();
@@ -359,13 +183,13 @@ fn render_function(row: &Row, params: &[Param], unsupported: bool) -> (String, S
         };
         let later: Vec<String> = params[at + 1..]
             .iter()
-            .filter(|p| p.default.as_deref() == Some("None"))
+            .filter(|p| p.dropped_when_omitted())
             .map(|p| format!("{} is not None", p.name))
             .collect();
         if later.is_empty() {
             continue;
         }
-        let helper = params[at].conv.helper();
+        let helper = Conv::of(&params[at].kind).helper();
         // A numeric default is an int literal (`lgNomEntries` 12), any other a string.
         let value = if !default.is_empty() && default.bytes().all(|b| b.is_ascii_digit()) {
             (*default).to_owned()
@@ -456,7 +280,7 @@ fn render_function(row: &Row, params: &[Param], unsupported: bool) -> (String, S
 ///
 /// # Errors
 /// Returns a message when a registered function has neither a PySpark signature nor an entry in the
-/// not-exported or hand-written lists, or when the table is malformed.
+/// Python exclusions (`table::EXCLUSIONS`), or when the table is malformed.
 pub(crate) fn generate(registered: &BTreeSet<&str>) -> Result<Generated, String> {
     generate_with(registered, &BTreeSet::new())
 }
@@ -472,21 +296,11 @@ pub(crate) fn generate_with(
     unsupported: &BTreeSet<&str>,
 ) -> Result<Generated, String> {
     let rows = table::rows();
-    let known: BTreeSet<&str> = rows
-        .iter()
-        .map(|r| r.registry)
-        .chain(table::NOT_EXPORTED.iter().map(|(n, _)| *n))
-        .chain(table::HANDWRITTEN.iter().map(|(n, _)| *n))
-        .collect();
-    let unaccounted: Vec<&str> = registered
-        .iter()
-        .copied()
-        .filter(|n| !known.contains(n))
-        .collect();
+    let unaccounted = unaccounted(registered, &rows, table::EXCLUSIONS, Surface::Python);
     if !unaccounted.is_empty() {
         return Err(format!(
             "registered functions without a PySpark signature: {}; add a row to \
-             crates/krishiv-functions/src/python_wrappers/table.rs, or list them in NOT_EXPORTED",
+             crates/krishiv-functions/src/surfaces/table.rs, or an exclusion with a reason to its EXCLUSIONS",
             unaccounted.join(", ")
         ));
     }
@@ -523,7 +337,10 @@ pub(crate) fn generate_with(
     } else {
         ""
     };
-    let marker = "# @generated by `KRISHIV_REGENERATE_PYTHON=1 cargo test -p krishiv-functions python_wrappers`; do not edit.";
+    let marker = format!(
+        "# @generated by `{}`; do not edit.",
+        super::REGENERATE_COMMAND
+    );
     let py = format!(
         "# SPDX-License-Identifier: Apache-2.0\n{marker}\n\
          \"\"\"The registered functions under their ``pyspark.sql.functions`` names and signatures.\n\n\
@@ -550,22 +367,7 @@ pub(crate) fn generate_with(
 /// # Errors
 /// As [`generate`].
 pub(crate) fn generate_for_registry() -> Result<Generated, String> {
-    let registry = crate::registry::builtins();
-    let mut names: BTreeSet<&str> = registry.functions().iter().map(|d| d.name).collect();
-    let implemented = names.clone();
-    // A function only Spark's catalog lists is wrapped too: the call reaches the analyzer, which refuses
-    // it as unsupported until the registry implements it.
-    names.extend(
-        table::rows()
-            .iter()
-            .map(|r| r.registry)
-            .filter(|n| registry.spark_function(n).is_some()),
-    );
-    let unsupported: BTreeSet<&str> = names
-        .difference(&implemented)
-        .copied()
-        .filter(|n| !table::ANALYZER_HANDLED.contains(n))
-        .collect();
+    let (names, unsupported) = super::registry_names();
     generate_with(&names, &unsupported)
 }
 

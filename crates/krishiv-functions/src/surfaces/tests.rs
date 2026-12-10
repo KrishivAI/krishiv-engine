@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tests of the wrapper generator.
+//! Tests of the surface generator: the neutral parameters, the exclusions and the Python back end.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use super::python::{
+    Generated, PY_PATH, PYI_PATH, argument, declaration, generate, generate_for_registry,
+    natural_cmp, out_of_date, wrap,
+};
 use super::{
-    Generated, PY_PATH, PYI_PATH, generate, generate_for_registry, natural_cmp, out_of_date,
-    parse_params, table, wrap,
+    Exclusion, Kind, REGENERATE_COMMAND, REGENERATE_VARS, Row, Surface, Ty, parse_params, table,
+    unaccounted,
 };
 
-/// The names in `table::NOT_EXPORTED` and `HANDWRITTEN` need no row; this is the registry in miniature.
+/// The names `table::EXCLUSIONS` excludes from Python need no row; this is the registry in miniature.
 fn generated_for(names: &[&str]) -> Generated {
     let registered: BTreeSet<&str> = names.iter().copied().collect();
     generate(&registered).expect("generates")
@@ -21,23 +25,23 @@ fn parses_optional_defaulted_and_variadic_parameters() {
     let p = parse_params("col: ColumnOrName, scale: Column | int = None, flag: bool = False")
         .expect("parses");
     assert_eq!(
-        p.iter().map(super::Param::declaration).collect::<Vec<_>>(),
+        p.iter().map(declaration).collect::<Vec<_>>(),
         [
             "col: ColumnOrName",
             "scale: Column | int | None = None",
             "flag: bool = False"
         ]
     );
-    assert_eq!(p[1].argument(false), "*_opt(_lit, scale, \"scale\")");
-    assert_eq!(p[2].argument(false), "_lit(flag, \"flag\")");
+    assert_eq!(argument(&p[1], false), "*_opt(_lit, scale, \"scale\")");
+    assert_eq!(argument(&p[2], false), "_lit(flag, \"flag\")");
     let v = parse_params("*cols: ColumnOrName").expect("parses");
-    assert_eq!(v[0].declaration(), "*cols: ColumnOrName");
-    assert_eq!(v[0].argument(false), "*_cols(cols)");
+    assert_eq!(declaration(&v[0]), "*cols: ColumnOrName");
+    assert_eq!(argument(&v[0], false), "*_cols(cols)");
     // A variadic `str` is a list of literals (`json_tuple`'s key names).
     let f = parse_params("*fields: str").expect("parses");
-    assert_eq!(f[0].declaration(), "*fields: str");
+    assert_eq!(declaration(&f[0]), "*fields: str");
     assert_eq!(
-        f[0].argument(false),
+        argument(&f[0], false),
         "*[_lit(value, \"fields\") for value in fields]"
     );
     assert!(parse_params("").expect("parses").is_empty());
@@ -200,22 +204,31 @@ fn the_registry_is_fully_accounted_for_and_the_table_is_not_stale() {
             row.registry
         );
     }
-    for (name, _) in table::NOT_EXPORTED.iter().chain(table::HANDWRITTEN) {
+    for exclusion in table::EXCLUSIONS {
         assert!(
-            registered.contains(name),
-            "`{name}` is not registered; remove it from the table"
+            registered.contains(exclusion.name),
+            "`{}` is not registered; remove it from the exclusions",
+            exclusion.name
+        );
+        assert!(
+            !exclusion.reason.is_empty(),
+            "`{}` has no reason",
+            exclusion.name
         );
     }
     let g = generate_for_registry().expect("every registered function is accounted for");
     assert!(g.names.len() > 150, "{}", g.names.len());
 }
 
-/// The checked-in files are the registry's output. With `KRISHIV_REGENERATE_PYTHON` set the test writes them
-/// instead (the generated files are never edited by hand).
+/// The checked-in files are the registry's output. With `KRISHIV_REGENERATE_SURFACES` (or its older name
+/// `KRISHIV_REGENERATE_PYTHON`) set the test writes them instead (the generated files are never edited by hand).
 #[test]
-fn the_checked_in_wrappers_match_the_registry() {
+fn the_checked_in_surfaces_match_the_registry() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if std::env::var_os("KRISHIV_REGENERATE_PYTHON").is_some() {
+    if REGENERATE_VARS
+        .iter()
+        .any(|v| std::env::var_os(v).is_some())
+    {
         let g = generate_for_registry().expect("generates");
         for (path, text) in [(PY_PATH, g.py), (PYI_PATH, g.pyi)] {
             std::fs::write(root.join(path), text).expect("writes the generated file");
@@ -225,7 +238,56 @@ fn the_checked_in_wrappers_match_the_registry() {
     let stale = out_of_date(&root).expect("generates");
     assert!(
         stale.is_empty(),
-        "{stale:?} out of date: run `KRISHIV_REGENERATE_PYTHON=1 cargo test -p krishiv-functions python_wrappers`"
+        "{stale:?} out of date: run `{REGENERATE_COMMAND}`"
+    );
+}
+
+#[test]
+fn parameters_parse_into_surface_neutral_kinds() {
+    let p = parse_params(
+        "col: ColumnOrName, n: ColumnOrName | int, x: ColumnOrName | float, s: Column | str, \
+         flag: bool = False, o: dict[str, str] = None, *cols: ColumnOrName",
+    )
+    .expect("parses");
+    let kinds: Vec<&Kind> = p.iter().map(|p| &p.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            &Kind::ColumnOrName,
+            &Kind::ColumnOrNameOrLiteral(Ty::Int),
+            &Kind::ColumnOrNameOrLiteral(Ty::Float),
+            &Kind::ColumnOrLiteral(Ty::Str),
+            &Kind::Literal(Ty::Bool),
+            &Kind::Options,
+            &Kind::Varargs(Box::new(Kind::ColumnOrName)),
+        ]
+    );
+    // `= False` is a default; `= None` is optional with no default (left out of the call).
+    assert!(p[4].optional && p[4].default.as_deref() == Some("False"));
+    assert!(p[5].optional && p[5].default.is_none() && p[5].dropped_when_omitted());
+    assert!(!p[0].optional && !p[0].dropped_when_omitted());
+    let keys = parse_params("*fields: str").expect("parses");
+    assert_eq!(
+        keys[0].kind,
+        Kind::Varargs(Box::new(Kind::Literal(Ty::Str)))
+    );
+}
+
+/// A registered name must be covered per surface: an exclusion for another surface does not count.
+#[test]
+fn an_exclusion_covers_only_its_own_surfaces() {
+    let registered: BTreeSet<&str> = ["abs", "f_rust_only", "f_python", "f_all"].into();
+    let rows = [Row::new("abs", "col: ColumnOrName")];
+    let mut rust_only = Exclusion::all("f_rust_only", "a test");
+    rust_only.surfaces.python = false;
+    let exclusions = [
+        rust_only,
+        Exclusion::python("f_python", "a test"),
+        Exclusion::all("f_all", "a test"),
+    ];
+    assert_eq!(
+        unaccounted(&registered, &rows, &exclusions, Surface::Python),
+        ["f_rust_only"]
     );
 }
 
