@@ -83,6 +83,21 @@ pub(super) struct Answer {
     pub(super) is_command: bool,
 }
 
+/// The statement of a plan whose root relation is `spark.sql` text, as a `SqlCommand`: Spark
+/// analyzes a root `Sql` relation through `session.sql`, so a command in it (`SHOW TABLES`,
+/// `CREATE ..`) runs once, when the plan executes (Spark 4.2.0: `ExecutePlan` of a root `sql`).
+pub(super) fn of_root(plan: &pb::Plan) -> Option<pb::SqlCommand> {
+    match &plan.op_type {
+        Some(OpType::Root(relation)) if matches!(relation.rel_type, Some(RelType::Sql(_))) => {
+            Some(pb::SqlCommand {
+                input: Some((**relation).clone()),
+                ..Default::default()
+            })
+        }
+        _ => None,
+    }
+}
+
 /// The relation of a `sql_command` over DataFrame arguments (`WithRelations`), when it is one.
 pub(super) fn referencing(command: &pb::SqlCommand) -> Option<pb::Relation> {
     command
