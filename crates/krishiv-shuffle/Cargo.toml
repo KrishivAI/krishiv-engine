@@ -13,6 +13,8 @@ workspace = true
 
 [dependencies]
 arrow-array.workspace = true
+# Flight `DoExchange` for the remote stream channel (S1); no features: the base crate is the generated service.
+arrow-flight.workspace = true
 arrow-ipc.workspace = true
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["alloc"] }
@@ -21,7 +23,10 @@ krishiv-exec = { path = "../krishiv-exec" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-types = { path = "../krishiv-types" }
 thiserror.workspace = true
+tonic = { workspace = true, features = ["channel", "codegen"] }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["executor", "std"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tonic = { workspace = true, features = ["channel", "codegen", "server"] }

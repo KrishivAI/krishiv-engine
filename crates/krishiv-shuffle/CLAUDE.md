@@ -25,6 +25,12 @@ Paths are relative to this crate.
   `Credit`, charges each frame what its sender charged; a connection that ends before `End` fails the receiver).
   After `End` the sender reads until the bridge closes (closing with unread credit would make TCP reset the
   connection and could lose the `End`; found by `krishiv-sim/tests/stream_sim.rs`).
+- `src/stream_flight.rs` (+ `stream_flight/tests.rs`, a real tonic server on loopback) the remote stream channel
+  over Flight `DoExchange`: one call per `StreamInputKey` (query, generation, edge, from, to; a command descriptor
+  on the first message); `WireMessage` = `app_metadata` + `data_body`. The receiving host registers each remote
+  `BridgedInput` in `StreamInputs` and serves `StreamExchangeService` (`DoExchange` only); the bridge is polled by
+  the call's response stream, so a cancelled call drops the input. `connect` gives the sending task its
+  `RemoteSender`. Decoded message size is uncapped (credit bounds all but an oversized row).
 - `src/tests.rs` format and commit tests.
 
 ## Invariants

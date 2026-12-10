@@ -3740,6 +3740,7 @@ name = "krishiv-shuffle"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-flight",
  "arrow-ipc 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
@@ -3749,6 +3750,8 @@ dependencies = [
  "krishiv-types",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tonic",
 ]
 
 [[package]]
