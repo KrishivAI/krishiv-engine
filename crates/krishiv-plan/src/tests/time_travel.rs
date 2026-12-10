@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use krishiv_types::DataType;
 
 use super::analyzer::run;
-use super::dsl::{c, date, f, int, s};
+use super::dsl::{add, c, date, f, int, s};
 use crate::analyzer::testing::context;
 use crate::analyzer::{MemoryCatalog, ResolutionConf, SessionZone, TableColumn, timestamp_micros};
 use crate::{
@@ -22,6 +22,10 @@ const NEW_YEAR_UTC: i64 = 1_704_067_200_000_000;
 const HOUR: i64 = 3_600_000_000;
 
 fn analyzed_travel(travel: TimeTravel, zone: SessionZone) -> Option<TimeTravel> {
+    analyzed_travel_ansi(travel, zone, true)
+}
+
+fn analyzed_travel_ansi(travel: TimeTravel, zone: SessionZone, ansi: bool) -> Option<TimeTravel> {
     let catalog = MemoryCatalog::new("spark_catalog").with_table(
         &["default"],
         "t",
@@ -30,6 +34,7 @@ fn analyzed_travel(travel: TimeTravel, zone: SessionZone) -> Option<TimeTravel> 
     );
     let conf = ResolutionConf {
         session_zone: Some(zone),
+        ansi,
         ..ResolutionConf::default()
     };
     let read = LogicalPlan::new(PlanNode::Read(ReadSource::Table {
@@ -78,6 +83,19 @@ fn a_constant_timestamp_folds_in_the_session_zone() {
         ),
         micros(NEW_YEAR_UTC)
     );
+    // The peeled cast is applied again in the session zone.
+    assert_eq!(
+        analyzed_travel(
+            timestamp(s("2024-01-01 00:00:00").cast(DataType::Timestamp)),
+            plus_one
+        ),
+        micros(NEW_YEAR_UTC - HOUR)
+    );
+    // A number is seconds since the epoch (the ANSI cast takes numbers to timestamps).
+    assert_eq!(
+        analyzed_travel(timestamp(int(1_704_067_200)), plus_one),
+        micros(NEW_YEAR_UTC)
+    );
     assert_eq!(
         analyzed_travel(
             timestamp(f("date_sub", vec![date("2024-01-02"), int(1)])),
@@ -95,6 +113,13 @@ fn what_does_not_fold_stays_unevaluated() {
         Literal::Null(Some(DataType::String)).into(),
         // A column: no relation is in scope for the clause.
         c("a"),
+        // Types the ANSI cast does not take to a timestamp: Spark's `.INPUT` (the legacy cast would
+        // make `true` one microsecond).
+        Literal::Boolean(true).into(),
+        Literal::Binary(b"2024-01-01".to_vec()).into(),
+        // Valid in Spark (`ComputeCurrentTime` makes it constant first), but this folder has no
+        // query start: unevaluated, not invalid.
+        f("current_timestamp", vec![]),
     ] {
         let travel = timestamp(e);
         assert_eq!(
@@ -158,5 +183,21 @@ fn reader_options_map_to_the_same_spec() {
     assert_eq!(
         timestamp_micros("2024-01-01 00:00:00", None),
         Some(NEW_YEAR_UTC)
+    );
+}
+
+#[test]
+fn the_expression_folds_under_the_session_ansi_mode() {
+    let utc = SessionZone::Fixed(0);
+    let overflow = || timestamp(add(int(i32::MAX), int(1)));
+    // ANSI on: `ARITHMETIC_OVERFLOW` in Spark; the fold fails, so the clause stays unevaluated.
+    assert_eq!(
+        analyzed_travel_ansi(overflow(), utc, true),
+        Some(overflow())
+    );
+    // ANSI off: the sum wraps and the outer cast takes it.
+    assert_eq!(
+        analyzed_travel_ansi(overflow(), utc, false),
+        micros(i64::from(i32::MIN) * 1_000_000)
     );
 }

@@ -184,7 +184,7 @@ impl super::Expander<'_> {
         if self.view_namespace.is_some()
             && self.outside_session()
             && let PlanNode::Read(ReadSource::Table {
-                time_travel: _,
+                time_travel,
                 name,
                 options,
             }) = &plan.node
@@ -194,7 +194,7 @@ impl super::Expander<'_> {
         {
             let name = vec![super::CATALOG.to_owned(), namespace.clone(), table.clone()];
             let read = ReadSource::Table {
-                time_travel: None,
+                time_travel: time_travel.clone(),
                 name,
                 options: options.clone(),
             };
@@ -278,7 +278,7 @@ impl super::Expander<'_> {
     pub(super) fn system_table_in_path(&self, plan: &Arc<LogicalPlan>) -> Option<Arc<LogicalPlan>> {
         let path = self.view_path.as_deref()?;
         let PlanNode::Read(ReadSource::Table {
-            time_travel: _,
+            time_travel,
             name,
             options,
         }) = &plan.node
@@ -300,7 +300,7 @@ impl super::Expander<'_> {
             return None;
         }
         let read = ReadSource::Table {
-            time_travel: None,
+            time_travel: time_travel.clone(),
             name: qualified,
             options: options.clone(),
         };

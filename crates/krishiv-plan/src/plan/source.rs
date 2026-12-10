@@ -196,7 +196,11 @@ pub struct TableVersion(pub i64);
 pub enum TimeTravel {
     /// A version or a timestamp already evaluated.
     Spec(TableVersionSpec),
-    /// `TIMESTAMP AS OF expr` before analysis evaluates it ([`TimeTravel::evaluated`]).
+    /// `TIMESTAMP AS OF expr` before analysis evaluates it ([`TimeTravel::evaluated`]). After
+    /// analysis, a clause analysis did not evaluate: either one Spark refuses
+    /// (`INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.*`) or a valid one the folder cannot evaluate yet (a
+    /// clock function such as `current_timestamp()`, an expression reading a named session zone).
+    /// Never read it as invalid.
     Timestamp(Arc<Expr>),
     /// A clause the SQL lowering cannot represent as an expression (a timestamp expression
     /// with a construct it does not lower); it is refused like any other.

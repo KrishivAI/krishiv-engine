@@ -1570,6 +1570,21 @@ fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSourc
             .map(|(k, v)| Ok((k.clone(), option(k, v)?)))
             .collect::<Result<_>>()
     };
+    // A time travel clause has no codec feature yet (ADR 0040): refused, never read at the current version.
+    if matches!(
+        source,
+        ReadSource::Table {
+            time_travel: Some(_),
+            ..
+        } | ReadSource::Files {
+            time_travel: Some(_),
+            ..
+        }
+    ) {
+        return Err(CodecError::Unsupported(
+            "a read with a time travel clause".to_owned(),
+        ));
+    }
     let kind = match source {
         ReadSource::Table {
             time_travel: _,

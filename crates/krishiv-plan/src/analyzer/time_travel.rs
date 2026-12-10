@@ -4,11 +4,20 @@
 //! `TimeTravelSpec.create` evaluates it (a cast to `TIMESTAMP` with ANSI off in the session time
 //! zone), and [`timestamp_micros`], the same cast of a `timestampAsOf` read option's text.
 //!
+//! The expression itself is evaluated under the session's ANSI mode (only the outer cast is ANSI
+//! off), and only when its type is one Spark's ANSI cast takes to a timestamp
+//! (`Cast.canAnsiCast(_, TimestampType)`, v4.3.0): boolean and binary are not.
+//!
 //! No table reads an older version yet: the session refuses a read with a clause
 //! (`UNSUPPORTED_FEATURE.TIME_TRAVEL`) whatever it evaluates to. A clause that does not fold here
-//! (not constant, NULL, not a timestamp, or an expression that does not resolve) stays
-//! [`TimeTravel::Timestamp`]; Spark raises `INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.*` for those, an
-//! order against the relation's own errors that waits on the D1 §6 Spark run.
+//! stays [`TimeTravel::Timestamp`]. That is either a clause Spark refuses
+//! (`INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.*`: not constant, NULL, not a timestamp, a type the ANSI
+//! cast refuses, an expression that does not resolve or that fails, an ANSI overflow say; an order
+//! against the relation's own errors that waits on the D1 §6 Spark run), or a valid one this
+//! folder cannot evaluate yet: the clock functions (`current_timestamp()`, which Spark's
+//! `ComputeCurrentTime` makes constant first; the folder has no query start) and an expression that
+//! reads a named (not fixed-offset) session zone. A consumer must not read an unevaluated clause as
+//! invalid.
 
 use std::sync::Arc;
 
@@ -52,6 +61,31 @@ fn cast_to_micros(array: &ArrayRef, zone: Option<SessionZone>) -> Option<i64> {
     (micros.len() == 1 && micros.is_valid(0)).then(|| micros.value(0))
 }
 
+/// Whether Spark's ANSI cast takes `from` to `TIMESTAMP` (`Cast.canAnsiCast(from, TimestampType)`,
+/// v4.3.0): its type check before `TIMESTAMP AS OF` is evaluated, `INVALID_TIME_TRAVEL_TIMESTAMP_EXPR.INPUT`
+/// otherwise.
+fn ansi_casts_to_timestamp(from: &DataType) -> bool {
+    matches!(
+        from,
+        DataType::Null
+            | DataType::String
+            | DataType::CollatedString(_)
+            | DataType::Byte
+            | DataType::Short
+            | DataType::Integer
+            | DataType::Long
+            | DataType::Float
+            | DataType::Double
+            | DataType::Decimal(_)
+            | DataType::Date
+            | DataType::Timestamp
+            | DataType::TimestampNtz
+            | DataType::TimestampNanos { .. }
+            | DataType::TimestampNtzNanos { .. }
+            | DataType::Time { .. }
+    )
+}
+
 /// `e` without the casts to `TIMESTAMP` around it: the folder leaves a cast to a timestamp
 /// unfolded (it reads the session zone), and the clause casts to one in the session zone anyway.
 fn without_timestamp_casts(mut e: &Arc<Expr>) -> &Arc<Expr> {
@@ -77,7 +111,17 @@ impl Resolver<'_> {
         let micros = self
             .expr(e, &cx)
             .ok()
-            .and_then(|bound| self.fold_array(without_timestamp_casts(&bound.expr), false))
+            .filter(|bound| {
+                bound
+                    .ty
+                    .data_type
+                    .as_ref()
+                    .is_none_or(ansi_casts_to_timestamp)
+            })
+            // The user's expression under the session's ANSI mode; a failure leaves it unevaluated.
+            .and_then(|bound| {
+                self.fold_array(without_timestamp_casts(&bound.expr), self.ctx.conf.ansi)
+            })
             .and_then(Result::ok)
             .and_then(|array| cast_to_micros(&array, self.ctx.conf.session_zone));
         travel.evaluated(micros)

@@ -320,7 +320,7 @@ impl Expander<'_> {
         // Inside a stored view a bare table name is the view's own namespace's, never a temporary view.
         if let Some(namespace) = &self.view_namespace
             && let PlanNode::Read(ReadSource::Table {
-                time_travel: _,
+                time_travel,
                 name,
                 options,
             }) = &plan.node
@@ -346,7 +346,7 @@ impl Expander<'_> {
                 })
                 .unwrap_or_else(|| namespace.clone());
             let qualified = ReadSource::Table {
-                time_travel: None,
+                time_travel: time_travel.clone(),
                 name: self.view_read_name(namespace, bare.clone()),
                 options: options.clone(),
             };
@@ -447,6 +447,7 @@ impl Expander<'_> {
             && let Some(view) = self.session_view_name(name)
             && self.catalog.exists(view, self.case_sensitive)
         {
+            // `refuse_time_travel_here` above refused a clause on a temporary relation, so there is none to carry.
             if scope
                 .iter()
                 .any(|c| same_name(c, view, self.case_sensitive))

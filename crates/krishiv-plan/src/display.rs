@@ -791,7 +791,8 @@ impl Display for SourceText<'_> {
         match self.0.time_travel() {
             None => {}
             Some(crate::TimeTravel::Spec(crate::TableVersionSpec::Version(v))) => {
-                write!(f, " VERSION AS OF {v}")?;
+                // Spark's `AsOfVersion` quotes the version, a number too.
+                write!(f, " VERSION AS OF '{v}'")?;
             }
             Some(crate::TimeTravel::Spec(crate::TableVersionSpec::TimestampMicros(m))) => {
                 write!(f, " TIMESTAMP AS OF {m}us")?;

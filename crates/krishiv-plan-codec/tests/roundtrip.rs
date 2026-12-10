@@ -13,7 +13,7 @@ use std::sync::Arc;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{AggregatePlan, PhysNode, PhysicalPlan, ProjectItemPlan};
-use krishiv_plan::{AttrId, Expr, Literal, ReadSource};
+use krishiv_plan::{AttrId, Expr, Literal, ReadSource, TableVersionSpec, TimeTravel};
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
     CodecError, FORMAT_VERSION, Feature, FeatureKind, Limits, MIN_READER_VERSION,
@@ -525,6 +525,37 @@ fn a_write_without_a_write_plan_is_the_baseline() {
         }
     }
     assert_eq!(round_trip(&plan), plan);
+}
+
+#[test]
+fn a_scan_with_a_time_travel_clause_does_not_encode() {
+    // Review 909a1de2c finding 4: no codec feature carries the clause yet, so a worker must never get the
+    // scan without it (it would read the current version).
+    let travel = || TimeTravel::Spec(TableVersionSpec::Version("1".to_owned()));
+    let table = {
+        let mut scan = inventory::table_scan();
+        scan.scan.source = scan.scan.source.clone().with_time_travel(travel());
+        plan_of(PhysNode::Scan(scan))
+    };
+    let files = {
+        let mut scan = inventory::table_scan();
+        scan.scan.source = ReadSource::files(
+            "parquet",
+            vec![OptionValue::from_user("path", "/data/t")],
+            BTreeMap::new(),
+        )
+        .with_time_travel(travel());
+        plan_of(PhysNode::Scan(scan))
+    };
+    for plan in [table, files] {
+        let err = encode(&plan).unwrap_err();
+        assert!(
+            matches!(&err, CodecError::Unsupported(m) if m.contains("time travel")),
+            "{err:?}"
+        );
+    }
+    // Without the clause both encode.
+    assert!(encode(&scan_with(BTreeMap::new())).is_ok());
 }
 
 #[test]
