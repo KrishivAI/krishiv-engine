@@ -11,8 +11,8 @@ use arrow_flight::sql::{
     CommandGetCatalogs, CommandGetCrossReference, CommandGetDbSchemas, CommandGetExportedKeys,
     CommandGetImportedKeys, CommandGetPrimaryKeys, CommandGetSqlInfo, CommandGetTableTypes,
     CommandGetTables, CommandGetXdbcTypeInfo, CommandPreparedStatementQuery,
-    CommandPreparedStatementUpdate, CommandStatementQuery, CommandStatementUpdate, ProstMessageExt,
-    TicketStatementQuery,
+    CommandPreparedStatementUpdate, CommandStatementIngest, CommandStatementQuery,
+    CommandStatementUpdate, ProstMessageExt, TicketStatementQuery,
 };
 use arrow_flight::{
     Action, ActionType, Criteria, Empty, FlightData, FlightDescriptor, FlightInfo,
@@ -69,6 +69,8 @@ pub(crate) enum FlightRpc {
     PreparedBind,
     /// `DoPut(CommandPreparedStatementUpdate)`.
     PreparedUpdate,
+    /// `DoPut(CommandStatementIngest)`: a bulk load.
+    Ingest,
     /// The `SetSessionOptions` action.
     SetSessionOptions,
     /// The `GetSessionOptions` action.
@@ -131,6 +133,7 @@ impl FlightRpc {
         };
         match Any::decode(descriptor.cmd.as_ref()) {
             Ok(any) if any.type_url == CommandStatementUpdate::type_url() => Self::Update,
+            Ok(any) if any.type_url == CommandStatementIngest::type_url() => Self::Ingest,
             Ok(any) if any.type_url == CommandPreparedStatementQuery::type_url() => {
                 Self::PreparedBind
             }
@@ -175,6 +178,7 @@ pub(crate) fn check_flight(rpc: &FlightRpc) -> Result<(), Status> {
         | FlightRpc::PreparedInfo
         | FlightRpc::PreparedBind
         | FlightRpc::PreparedUpdate
+        | FlightRpc::Ingest
         | FlightRpc::SetSessionOptions
         | FlightRpc::GetSessionOptions
         | FlightRpc::CloseSession => Ok(()),
@@ -374,6 +378,16 @@ impl FlightService for FlightGate {
                 };
                 self.0.counted(Command::PreparedUpdate, result)
             }
+            FlightRpc::Ingest => {
+                let load = command
+                    .and_then(|any| any.unpack::<CommandStatementIngest>().ok().flatten())
+                    .ok_or_else(|| Status::invalid_argument("a malformed CommandStatementIngest"));
+                let result = match load {
+                    Ok(load) => self.0.do_put_ingest(load, stream, &request).await,
+                    Err(s) => Err(s),
+                };
+                self.0.counted(Command::Ingest, result)
+            }
             _ => self.refuse("DoPut"),
         }
     }
@@ -567,10 +581,7 @@ mod tests {
         let info = FlightDescriptor::new_cmd(any_of(&CommandPreparedStatementQuery::default()));
         assert_eq!(FlightRpc::of_descriptor(&info), FlightRpc::PreparedInfo);
         let ingest = put(any_of(&arrow_flight::sql::CommandStatementIngest::default()));
-        assert!(matches!(
-            FlightRpc::of_put(Some(&ingest)),
-            FlightRpc::Unsupported(_)
-        ));
+        assert_eq!(FlightRpc::of_put(Some(&ingest)), FlightRpc::Ingest);
         assert!(matches!(
             FlightRpc::of_put(Some(&FlightData::new())),
             FlightRpc::Malformed(_)

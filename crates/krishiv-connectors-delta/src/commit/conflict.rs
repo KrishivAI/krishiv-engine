@@ -423,7 +423,7 @@ impl Checker {
     }
 }
 
-fn concurrent_transaction(winner: &WinningCommit) -> KrishivError {
+pub(crate) fn concurrent_transaction(winner: &WinningCommit) -> KrishivError {
     DeltaConcurrentTransaction {
         conflicting_commit: winner.conflicting_commit(),
         doc_link: DOC_LINK.to_owned(),
