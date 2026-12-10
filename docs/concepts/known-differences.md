@@ -28,6 +28,12 @@ The parameters inside an error message follow Spark 4.x, also for a Spark
 (`` `spark_catalog`.`dummy` ``) where Spark 3.5 names it without
 (`` `dummy` ``).
 
+The same holds for the Spark 4.0 and 4.1 profiles where the registry has only the
+newer shape: `REQUIRES_SINGLE_PART_NAMESPACE` for a function such as
+`system.builtin.abs` (a two-part namespace before Spark 4.2) carries the
+parameter `identifier` (`` `system`.`builtin` ``, the namespace only), where
+Spark 3.5, 4.0 and 4.1 carry `namespace` (`` `system`.`builtin` ``).
+
 ## Python UDF errors with an older PySpark client
 
 In server mode a Python UDF worker runs the result checks of Spark 4.2.0 with every client version. Where the
@@ -163,6 +169,15 @@ column with an alias to read it by name.
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
   zone that does not exist give NULL; Spark refuses the zone.
+
+## Spark internal errors, reproduced by class
+
+Some statements fail in Spark with `INTERNAL_ERROR` (SQLSTATE `XX000`): a read of a metric view with no aggregate,
+`measure()` left outside one, `measure()` of a dimension, a metric view expression over 1,024 characters, and
+`SHOW CREATE TABLE ... AS SERDE` of a metric view. Krishiv fails them with the same class, SQLSTATE and the start of
+Spark's message; the rest of Spark's text (plan dumps, `ExprId` numbers, Java exception text) is not reproduced.
+These errors are not Krishiv bugs: unlike Krishiv's own internal errors, their message is sent to Spark Connect and
+Flight SQL clients, and servers log them as a user's error.
 
 ## JARs, archives and ORC
 
