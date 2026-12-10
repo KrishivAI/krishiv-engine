@@ -1,0 +1,834 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `cargo xtask packaging [--check]` (0.4 IE-13a): which user feature each shipped artifact carries.
+//!
+//! The artifacts are the Python wheel (and its free-threaded build), the CLI release binaries, the container image,
+//! `cargo install krishiv-cli`, the `krishiv` crate (default and `full`) and the npm addon. Their feature lists are
+//! read from where the release builds take them (`Cargo.toml` defaults, `RELEASE_FEATURES` in binaries.yml,
+//! `KRISHIV_FEATURES` in docker/Dockerfile, `FT_ARGS` in wheels.yml, the addon build script), and `cargo tree` resolves
+//! each to the crates and crate features it links. A row is available in an artifact when the crate (or crate
+//! feature) that implements it is linked, so a reserved Cargo feature with no effect never counts.
+//!
+//! Every cell that is not available carries a reason in [`ROWS`]; a reason on a cell that is available is an error, so
+//! the reasons stay true. The command writes `docs/reference/packaging.md` and `tests/packaging/matrix.json`;
+//! `--check` (also run by `source-guard`) fails when either differs, so a feature-list change that drops or adds a
+//! row in some artifact fails CI until the matrix (and its reasons) is regenerated.
+
+#![expect(clippy::print_stdout, reason = "command output is the interface")]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::Path;
+use std::process::Command;
+
+const MD: &str = "docs/reference/packaging.md";
+const JSON: &str = "tests/packaging/matrix.json";
+/// The platform the matrix is resolved for: target-specific dependencies differ by platform, and the release
+/// artifacts are built for this one first.
+const TARGET: &str = "x86_64-unknown-linux-gnu";
+
+/// Where an artifact's extra features come from.
+#[derive(Clone, Copy)]
+enum Extra {
+    /// Only the package's default features.
+    Defaults,
+    /// These features on top of the defaults.
+    Fixed(&'static str),
+    /// `RELEASE_FEATURES:` in `.github/workflows/binaries.yml`, on top of the defaults.
+    ReleaseFeatures,
+    /// `ARG KRISHIV_FEATURES=` in `docker/Dockerfile`, on top of the defaults.
+    DockerArg,
+    /// `FT_ARGS:` in `.github/workflows/wheels.yml` (`--no-default-features --features ...`).
+    FreeThreadedWheel,
+    /// The addon build in `.github/scripts/node-addon-build.sh` (`cargo build -p krishiv-node`, default features).
+    NodeAddon,
+}
+
+/// One shipped artifact: a column of the matrix.
+struct Build {
+    key: &'static str,
+    title: &'static str,
+    package: &'static str,
+    extra: Extra,
+}
+
+const BUILDS: &[Build] = &[
+    Build {
+        key: "wheel",
+        title: "Python wheel (`pip install krishiv`)",
+        package: "krishiv-python",
+        extra: Extra::Defaults,
+    },
+    Build {
+        key: "wheel-cp314t",
+        title: "Free-threaded wheel (cp314t)",
+        package: "krishiv-python",
+        extra: Extra::FreeThreadedWheel,
+    },
+    Build {
+        key: "cli-release",
+        title: "CLI release binaries (install.sh, GitHub releases)",
+        package: "krishiv-cli",
+        extra: Extra::ReleaseFeatures,
+    },
+    Build {
+        key: "docker",
+        title: "Container image",
+        package: "krishiv-cli",
+        extra: Extra::DockerArg,
+    },
+    Build {
+        key: "cargo-install",
+        title: "`cargo install krishiv-cli`",
+        package: "krishiv-cli",
+        extra: Extra::Defaults,
+    },
+    Build {
+        key: "crate",
+        title: "`krishiv` crate (default features)",
+        package: "krishiv",
+        extra: Extra::Defaults,
+    },
+    Build {
+        key: "crate-full",
+        title: "`krishiv` crate (`full`)",
+        package: "krishiv",
+        extra: Extra::Fixed("full"),
+    },
+    Build {
+        key: "npm",
+        title: "npm addon (`npm install krishiv`)",
+        package: "krishiv-node",
+        extra: Extra::NodeAddon,
+    },
+];
+
+/// What implements a row: linked when the crate (or the crate with that feature) is in the artifact's build.
+#[derive(Clone, Copy)]
+enum Source {
+    /// The crate is linked.
+    Crate(&'static str),
+    /// The crate is linked with this feature on.
+    Feature(&'static str, &'static str),
+    /// No crate implements it yet.
+    Nothing,
+}
+
+/// One user feature: a row of the matrix.
+struct Row {
+    key: &'static str,
+    name: &'static str,
+    source: Source,
+    /// The reason for every cell that is not available and has no entry in `reasons`.
+    everywhere: Option<&'static str>,
+    /// `(build key, reason)` for the cells that are not available.
+    reasons: &'static [(&'static str, &'static str)],
+}
+
+const ROWS: &[Row] = &[
+    Row {
+        key: "delta",
+        name: "Delta Lake tables (read, write, DML, MERGE)",
+        source: Source::Feature("krishiv-session", "delta"),
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "the CLI's default features have no `delta`; `cargo install krishiv-cli --features delta`",
+            ),
+            ("crate", "opt-in feature `delta`"),
+        ],
+    },
+    Row {
+        key: "iceberg-rest",
+        name: "Iceberg tables through declared `iceberg-rest` catalogs",
+        source: Source::Feature("krishiv-catalogs", "session"),
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "the CLI's default features have no `catalog-iceberg-rest`; `cargo install krishiv-cli --features catalog-iceberg-rest`",
+            ),
+            (
+                "crate",
+                "the facade has no catalog feature (its `iceberg` feature is reserved); depend on `krishiv-catalogs` with `session`",
+            ),
+            (
+                "crate-full",
+                "the facade has no catalog feature (its `iceberg` feature is reserved); depend on `krishiv-catalogs` with `session`",
+            ),
+            ("npm", "the addon has no catalog support yet"),
+        ],
+    },
+    Row {
+        key: "unity",
+        name: "Unity Catalog",
+        source: Source::Feature("krishiv-catalogs", "unity"),
+        everywhere: Some("no artifact enables `krishiv-catalogs/unity` yet"),
+        reasons: &[],
+    },
+    Row {
+        key: "hive",
+        name: "Hive metastore catalogs",
+        source: Source::Feature("krishiv-catalogs", "hive"),
+        everywhere: Some("no artifact enables `krishiv-catalogs/hive` yet"),
+        reasons: &[],
+    },
+    Row {
+        key: "kafka",
+        name: "Kafka sources and sinks",
+        source: Source::Crate("krishiv-connectors-kafka"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "cdc",
+        name: "Change data capture sources",
+        source: Source::Crate("krishiv-connectors-cdc"),
+        everywhere: Some(
+            "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "connect",
+        name: "Spark Connect server",
+        source: Source::Crate("krishiv-connect-server"),
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "the CLI's default features have no `server`; `cargo install krishiv-cli --features server`",
+            ),
+            (
+                "crate",
+                "the facade has no server (its `connect` feature is reserved); depend on `krishiv-connect-server`",
+            ),
+            (
+                "crate-full",
+                "the facade has no server (its `connect` feature is reserved); depend on `krishiv-connect-server`",
+            ),
+            ("npm", "the addon runs in-process only"),
+        ],
+    },
+    Row {
+        key: "flight-sql",
+        name: "Arrow Flight SQL server",
+        source: Source::Crate("krishiv-flight-sql"),
+        everywhere: None,
+        reasons: &[
+            (
+                "wheel",
+                "the wheel's in-process Connect server has no Flight SQL; run `krishiv server`",
+            ),
+            (
+                "wheel-cp314t",
+                "the wheel's in-process Connect server has no Flight SQL; run `krishiv server`",
+            ),
+            (
+                "cargo-install",
+                "the CLI's default features have no `flight-sql`; `cargo install krishiv-cli --features flight-sql`",
+            ),
+            (
+                "crate",
+                "the facade's `flight-sql` feature is reserved; depend on `krishiv-flight-sql`",
+            ),
+            (
+                "crate-full",
+                "the facade's `flight-sql` feature is reserved; depend on `krishiv-flight-sql`",
+            ),
+            ("npm", "the addon runs in-process only"),
+        ],
+    },
+    Row {
+        key: "mcp",
+        name: "MCP server (`krishiv mcp`)",
+        source: Source::Crate("krishiv-mcp"),
+        everywhere: None,
+        reasons: &[
+            ("wheel", "the MCP server is a CLI command"),
+            ("wheel-cp314t", "the MCP server is a CLI command"),
+            (
+                "cli-release",
+                "`mcp` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features mcp`",
+            ),
+            (
+                "docker",
+                "`mcp` is not in the image's `KRISHIV_FEATURES` yet",
+            ),
+            (
+                "cargo-install",
+                "the CLI's default features have no `mcp`; `cargo install krishiv-cli --features mcp`",
+            ),
+            (
+                "crate",
+                "the facade's `mcp` feature is reserved; depend on `krishiv-mcp`",
+            ),
+            (
+                "crate-full",
+                "the facade's `mcp` feature is reserved; depend on `krishiv-mcp`",
+            ),
+            ("npm", "the MCP server is a CLI command"),
+        ],
+    },
+    Row {
+        key: "ui",
+        name: "Web console (UI)",
+        source: Source::Crate("krishiv-ui-assets"),
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "the CLI's default features have no `ui`; `cargo install krishiv-cli --features ui`",
+            ),
+            ("crate", "opt-in feature `ui`"),
+            ("npm", "the addon has no web console yet"),
+        ],
+    },
+    Row {
+        key: "cloud",
+        name: "Cloud object stores (`s3://`, `gs://`, `az://`)",
+        source: Source::Feature("krishiv-io", "cloud"),
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "opt-in feature `cloud` (dependency and size budgets); `cargo install krishiv-cli --features cloud`",
+            ),
+            (
+                "crate",
+                "opt-in feature `cloud` (dependency and size budgets)",
+            ),
+        ],
+    },
+    Row {
+        key: "collations-icu",
+        name: "ICU collations (`COLLATE 'UNICODE'`, locales)",
+        source: Source::Feature("krishiv-kernels", "collations-icu"),
+        everywhere: None,
+        reasons: &[
+            (
+                "wheel",
+                "the wheel does not enable `collations-icu` yet; ICU-backed collations fail",
+            ),
+            (
+                "wheel-cp314t",
+                "the wheel does not enable `collations-icu` yet; ICU-backed collations fail",
+            ),
+            (
+                "npm",
+                "the addon does not enable `collations-icu` yet; ICU-backed collations fail",
+            ),
+        ],
+    },
+    Row {
+        key: "python-udf",
+        name: "Python UDFs",
+        source: Source::Crate("krishiv-udf-pool"),
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "Python UDFs run in the Connect server; `cargo install krishiv-cli --features server`",
+            ),
+            (
+                "crate",
+                "the facade's `python` feature is reserved; Rust code registers Rust UDFs",
+            ),
+            (
+                "crate-full",
+                "the facade's `python` feature is reserved; Rust code registers Rust UDFs",
+            ),
+            ("npm", "the addon registers JavaScript functions only"),
+        ],
+    },
+    Row {
+        key: "python-function-catalog",
+        name: "Persisted Python functions (SQLite function catalog)",
+        source: Source::Feature("krishiv-connect-server", "function-catalog"),
+        everywhere: Some(
+            "opt-in CLI feature `python-function-catalog` (a C build, bundled SQLite); no artifact enables it",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "wasm-udf",
+        name: "WASM UDFs",
+        source: Source::Nothing,
+        everywhere: Some(
+            "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved",
+        ),
+        reasons: &[],
+    },
+    Row {
+        key: "telemetry-logs",
+        name: "JSON logs with query and trace ids (`KRISHIV_LOG=json`)",
+        source: Source::Feature("krishiv-session", "telemetry-logs"),
+        everywhere: None,
+        reasons: &[
+            (
+                "wheel",
+                "the wheel logs through Python's `logging`, not the engine's JSON records",
+            ),
+            (
+                "wheel-cp314t",
+                "the wheel logs through Python's `logging`, not the engine's JSON records",
+            ),
+            (
+                "cli-release",
+                "`telemetry-logs` is not in `RELEASE_FEATURES` yet",
+            ),
+            (
+                "docker",
+                "`telemetry-logs` is not in the image's `KRISHIV_FEATURES` yet",
+            ),
+            ("cargo-install", "opt-in feature `telemetry-logs`"),
+            ("crate", "opt-in feature `telemetry-logs`"),
+            (
+                "crate-full",
+                "`full` does not include `telemetry-logs`; enable it by name",
+            ),
+            ("npm", "the addon does not enable `telemetry-logs`"),
+        ],
+    },
+    Row {
+        key: "telemetry-otlp",
+        name: "OTLP export of query spans and engine metrics",
+        source: Source::Feature("krishiv-session", "telemetry-otlp"),
+        everywhere: None,
+        reasons: &[
+            ("wheel", "the wheel does not enable `telemetry-otlp` yet"),
+            (
+                "wheel-cp314t",
+                "the wheel does not enable `telemetry-otlp` yet",
+            ),
+            (
+                "cli-release",
+                "`telemetry-otlp` is not in `RELEASE_FEATURES` yet",
+            ),
+            (
+                "docker",
+                "`telemetry-otlp` is not in the image's `KRISHIV_FEATURES` yet",
+            ),
+            ("cargo-install", "opt-in feature `telemetry-otlp`"),
+            ("crate", "opt-in feature `telemetry-otlp`"),
+            (
+                "crate-full",
+                "`full` does not include `telemetry-otlp`; enable it by name",
+            ),
+            ("npm", "the addon does not enable `telemetry-otlp`"),
+        ],
+    },
+];
+
+/// The value after `marker` on the first line (trimmed) that starts with it, in `rel`.
+fn line_value(root: &Path, rel: &str, marker: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix(marker))
+        .map(|v| v.trim().to_owned())
+        .ok_or_else(|| format!("{rel}: no line starting with `{marker}`"))
+}
+
+/// `(default features on, extra features)` of a build, read from the files the release builds read.
+fn build_features(root: &Path, build: &Build) -> Result<(bool, String), String> {
+    Ok(match build.extra {
+        Extra::Defaults => (true, String::new()),
+        Extra::Fixed(f) => (true, f.to_owned()),
+        Extra::ReleaseFeatures => (
+            true,
+            line_value(root, ".github/workflows/binaries.yml", "RELEASE_FEATURES:")?,
+        ),
+        Extra::DockerArg => (
+            true,
+            line_value(root, "docker/Dockerfile", "ARG KRISHIV_FEATURES=")?,
+        ),
+        Extra::FreeThreadedWheel => {
+            let args = line_value(root, ".github/workflows/wheels.yml", "FT_ARGS:")?;
+            let words: Vec<&str> = args.split_whitespace().collect();
+            let features = words
+                .iter()
+                .position(|w| *w == "--features")
+                .and_then(|i| words.get(i + 1))
+                .ok_or_else(|| format!("wheels.yml FT_ARGS has no `--features`: {args}"))?;
+            (
+                !words.contains(&"--no-default-features"),
+                (*features).to_owned(),
+            )
+        }
+        Extra::NodeAddon => {
+            let rel = ".github/scripts/node-addon-build.sh";
+            let text =
+                std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+            let line = text
+                .lines()
+                .find(|l| l.trim_start().starts_with("cargo build -p krishiv-node"))
+                .ok_or_else(|| format!("{rel}: no `cargo build -p krishiv-node` line"))?;
+            if line.contains("--features") || line.contains("--no-default-features") {
+                return Err(format!(
+                    "{rel}: the addon build sets features (`{}`); teach xtask/src/packaging.rs to read them",
+                    line.trim()
+                ));
+            }
+            (true, String::new())
+        }
+    })
+}
+
+/// Crate name -> the features `cargo tree` resolves for it in one build.
+type Resolved = BTreeMap<String, BTreeSet<String>>;
+
+/// Parses `cargo tree --prefix none -f '{p}|{f}'` output.
+fn parse_tree(out: &str) -> Resolved {
+    let mut crates = Resolved::new();
+    for line in out.lines() {
+        let Some((package, features)) = line.split_once('|') else {
+            continue;
+        };
+        let Some(name) = package.split_whitespace().next() else {
+            continue;
+        };
+        let set = crates.entry(name.to_owned()).or_default();
+        let features = features.trim().trim_end_matches("(*)").trim();
+        set.extend(
+            features
+                .split(',')
+                .filter(|f| !f.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    crates
+}
+
+fn resolve(root: &Path, build: &Build) -> Result<(String, Resolved), String> {
+    let (defaults, features) = build_features(root, build)?;
+    let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    cmd.current_dir(root).args([
+        "tree",
+        "--locked",
+        "-p",
+        build.package,
+        "-e",
+        "normal",
+        "--target",
+        TARGET,
+        "--prefix",
+        "none",
+        "-f",
+        "{p}|{f}",
+    ]);
+    if !defaults {
+        cmd.arg("--no-default-features");
+    }
+    if !features.is_empty() {
+        cmd.args(["--features", &features]);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("cannot run cargo tree: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cargo tree -p {} failed:\n{}",
+            build.package,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let mut flags = if defaults {
+        String::new()
+    } else {
+        "--no-default-features ".to_owned()
+    };
+    if !features.is_empty() {
+        let _ = write!(flags, "--features {features}");
+    }
+    Ok((
+        flags.trim_end().to_owned(),
+        parse_tree(&String::from_utf8_lossy(&out.stdout)),
+    ))
+}
+
+fn available(source: Source, crates: &Resolved) -> bool {
+    match source {
+        Source::Crate(name) => crates.contains_key(name),
+        Source::Feature(name, feature) => crates.get(name).is_some_and(|f| f.contains(feature)),
+        Source::Nothing => false,
+    }
+}
+
+/// One evaluated cell: `None` when available, else the reason.
+type Cell = Option<&'static str>;
+
+/// The cells of every row (in [`BUILDS`] order), or every inconsistency between [`ROWS`] and the builds.
+fn evaluate(rows: &[Row], resolved: &[Resolved]) -> Result<Vec<Vec<Cell>>, String> {
+    let mut errors = Vec::new();
+    let mut table = Vec::new();
+    for row in rows {
+        for (key, _) in row.reasons {
+            if !BUILDS.iter().any(|b| b.key == *key) {
+                errors.push(format!(
+                    "row `{}`: a reason for an unknown artifact `{key}`",
+                    row.key
+                ));
+            }
+        }
+        let mut cells = Vec::new();
+        for (build, crates) in BUILDS.iter().zip(resolved) {
+            let own = row
+                .reasons
+                .iter()
+                .find(|(k, _)| *k == build.key)
+                .map(|(_, r)| *r);
+            if available(row.source, crates) {
+                if own.is_some() {
+                    errors.push(format!(
+                        "row `{}`: `{}` now has it; drop its reason in xtask/src/packaging.rs",
+                        row.key, build.key
+                    ));
+                }
+                cells.push(None);
+            } else if let Some(reason) = own.or(row.everywhere) {
+                cells.push(Some(reason));
+            } else {
+                errors.push(format!(
+                    "row `{}`: `{}` does not have it; add the reason to xtask/src/packaging.rs",
+                    row.key, build.key
+                ));
+                cells.push(Some(""));
+            }
+        }
+        table.push(cells);
+    }
+    if errors.is_empty() {
+        Ok(table)
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+fn render_md(flags: &[String], table: &[Vec<Cell>]) -> String {
+    let mut md = String::from(
+        "---\ntitle: Packaging matrix\ndescription: Which features each Krishiv artifact (wheel, CLI, image, crate, npm) carries.\n---\n\n\
+         <!-- Generated by `cargo xtask packaging`; do not edit. -->\n\n\
+         # Packaging matrix\n\n\
+         Which user features each Krishiv artifact carries. A feature is listed as available when the crate that \
+         implements it is linked into the artifact's release build, read from the feature lists the release builds \
+         use. Every feature an artifact lacks has its reason below the table.\n\n",
+    );
+    md.push_str("| Feature |");
+    for b in BUILDS {
+        let _ = write!(md, " {} |", b.title);
+    }
+    md.push_str("\n|---|");
+    for _ in BUILDS {
+        md.push_str("---|");
+    }
+    md.push('\n');
+    for (row, cells) in ROWS.iter().zip(table) {
+        let _ = write!(md, "| {} |", row.name);
+        for c in cells {
+            md.push_str(if c.is_none() { " yes |" } else { " no |" });
+        }
+        md.push('\n');
+    }
+    md.push_str("\n## Why a feature is missing\n");
+    for (row, cells) in ROWS.iter().zip(table) {
+        if cells.iter().all(Option::is_none) {
+            continue;
+        }
+        let _ = write!(md, "\n### {}\n\n", row.name);
+        let mut by_reason: Vec<(&str, Vec<&str>)> = Vec::new();
+        for (b, c) in BUILDS.iter().zip(cells) {
+            if let Some(reason) = c {
+                match by_reason.iter_mut().find(|(r, _)| r == reason) {
+                    Some((_, titles)) => titles.push(b.title),
+                    None => by_reason.push((reason, vec![b.title])),
+                }
+            }
+        }
+        for (reason, titles) in by_reason {
+            let _ = writeln!(md, "- {}: {reason}.", titles.join(", "));
+        }
+    }
+    md.push_str("\n## Build flags\n\n| Artifact | Package | Features |\n|---|---|---|\n");
+    for (b, f) in BUILDS.iter().zip(flags) {
+        let f = if f.is_empty() { "default" } else { f.as_str() };
+        let _ = writeln!(md, "| {} | `{}` | `{f}` |", b.title, b.package);
+    }
+    md
+}
+
+fn render_json(flags: &[String], table: &[Vec<Cell>]) -> Result<String, String> {
+    let builds: Vec<_> = BUILDS
+        .iter()
+        .zip(flags)
+        .map(|(b, f)| {
+            serde_json::json!({ "key": b.key, "title": b.title, "package": b.package, "flags": f })
+        })
+        .collect();
+    let rows: Vec<_> = ROWS
+        .iter()
+        .zip(table)
+        .map(|(row, cells)| {
+            let cells: Vec<_> = BUILDS
+                .iter()
+                .zip(cells)
+                .map(|(b, c)| serde_json::json!({ "artifact": b.key, "available": c.is_none(), "reason": c }))
+                .collect();
+            serde_json::json!({ "key": row.key, "name": row.name, "cells": cells })
+        })
+        .collect();
+    let mut s =
+        serde_json::to_string_pretty(&serde_json::json!({ "artifacts": builds, "features": rows }))
+            .map_err(|e| e.to_string())?;
+    s.push('\n');
+    Ok(s)
+}
+
+/// The generated `(path, text)` pairs.
+fn generate(root: &Path) -> Result<[(&'static str, String); 2], String> {
+    let mut flags = Vec::new();
+    let mut resolved = Vec::new();
+    for b in BUILDS {
+        let (f, r) = resolve(root, b)?;
+        flags.push(f);
+        resolved.push(r);
+    }
+    let table = evaluate(ROWS, &resolved)?;
+    Ok([
+        (MD, render_md(&flags, &table)),
+        (JSON, render_json(&flags, &table)?),
+    ])
+}
+
+/// The generated files that differ from the committed ones, as `source-guard` hits; nothing outside a Krishiv
+/// checkout (no `crates/krishiv-cli`).
+///
+/// # Errors
+/// Returns an error when a feature list cannot be read, `cargo tree` fails or the matrix is inconsistent.
+pub fn stale(root: &Path) -> Result<Vec<String>, String> {
+    if !root.join("crates/krishiv-cli/Cargo.toml").is_file() {
+        return Ok(Vec::new());
+    }
+    Ok(generate(root)?
+        .into_iter()
+        .filter(|(path, text)| {
+            std::fs::read_to_string(root.join(path)).ok().as_deref() != Some(text.as_str())
+        })
+        .map(|(path, _)| format!("{path} is stale; run `cargo xtask packaging`"))
+        .collect())
+}
+
+/// Writes the matrix, or with `check` compares it with the committed files.
+///
+/// # Errors
+/// Returns an error when generation fails, a write fails, or (`check`) a file is stale.
+pub fn run(root: &Path, check: bool) -> Result<(), String> {
+    if check {
+        let hits = stale(root)?;
+        return if hits.is_empty() {
+            println!("packaging: OK");
+            Ok(())
+        } else {
+            Err(hits.join("\n"))
+        };
+    }
+    for (path, text) in generate(root)? {
+        let p = root.join(path);
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+        println!("wrote {path}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolved(entries: &[(&str, &[&str])]) -> Resolved {
+        entries
+            .iter()
+            .map(|(n, f)| ((*n).to_owned(), f.iter().map(|s| (*s).to_owned()).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn tree_lines_give_crates_and_their_features() {
+        let out = "krishiv-io v0.3.0 (/x/crates/krishiv-io)|cloud\n\
+                   krishiv-io v0.3.0 (/x/crates/krishiv-io)|cloud (*)\n\
+                   krishiv-session v0.3.0 (/x)|delta,tls\n\
+                   arrow v57.0.0|\n";
+        let got = parse_tree(out);
+        assert_eq!(got["krishiv-io"], BTreeSet::from(["cloud".to_owned()]));
+        assert_eq!(got["krishiv-session"].len(), 2);
+        assert!(got["arrow"].is_empty());
+    }
+
+    #[test]
+    fn a_crate_or_crate_feature_decides_a_cell() {
+        let crates = resolved(&[("krishiv-session", &["delta"]), ("krishiv-mcp", &[])]);
+        assert!(available(Source::Crate("krishiv-mcp"), &crates));
+        assert!(!available(
+            Source::Crate("krishiv-connectors-kafka"),
+            &crates
+        ));
+        assert!(available(
+            Source::Feature("krishiv-session", "delta"),
+            &crates
+        ));
+        assert!(!available(
+            Source::Feature("krishiv-session", "telemetry-otlp"),
+            &crates
+        ));
+        assert!(!available(Source::Nothing, &crates));
+    }
+
+    fn one_row(
+        reasons: &'static [(&'static str, &'static str)],
+        everywhere: Option<&'static str>,
+    ) -> Row {
+        Row {
+            key: "x",
+            name: "X",
+            source: Source::Crate("x"),
+            everywhere,
+            reasons,
+        }
+    }
+
+    #[test]
+    fn a_missing_cell_needs_a_reason_and_an_available_one_must_not_have_one() {
+        let with: Vec<Resolved> = BUILDS.iter().map(|_| resolved(&[("x", &[])])).collect();
+        let without: Vec<Resolved> = BUILDS.iter().map(|_| Resolved::new()).collect();
+
+        let err = evaluate(&[one_row(&[], None)], &without).unwrap_err();
+        assert!(
+            err.contains("`wheel` does not have it; add the reason"),
+            "{err}"
+        );
+        let err = evaluate(&[one_row(&[("wheel", "because")], None)], &with).unwrap_err();
+        assert!(err.contains("`wheel` now has it; drop its reason"), "{err}");
+        let err = evaluate(&[one_row(&[("nope", "r")], Some("all"))], &without).unwrap_err();
+        assert!(err.contains("unknown artifact `nope`"), "{err}");
+
+        let table = evaluate(&[one_row(&[("npm", "own")], Some("all"))], &without).unwrap();
+        assert_eq!(table[0][0], Some("all"));
+        assert_eq!(table[0][BUILDS.len() - 1], Some("own"));
+        assert!(
+            evaluate(&[one_row(&[], None)], &with).unwrap()[0]
+                .iter()
+                .all(Option::is_none)
+        );
+    }
+
+    /// The committed matrix is what the feature lists give (the CI form of `cargo xtask packaging --check`).
+    #[test]
+    fn committed_matrix_is_current() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let hits = stale(&root).unwrap();
+        assert!(hits.is_empty(), "{}", hits.join("\n"));
+    }
+}

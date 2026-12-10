@@ -1,0 +1,836 @@
+{
+  "artifacts": [
+    {
+      "flags": "",
+      "key": "wheel",
+      "package": "krishiv-python",
+      "title": "Python wheel (`pip install krishiv`)"
+    },
+    {
+      "flags": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest",
+      "key": "wheel-cp314t",
+      "package": "krishiv-python",
+      "title": "Free-threaded wheel (cp314t)"
+    },
+    {
+      "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest",
+      "key": "cli-release",
+      "package": "krishiv-cli",
+      "title": "CLI release binaries (install.sh, GitHub releases)"
+    },
+    {
+      "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest",
+      "key": "docker",
+      "package": "krishiv-cli",
+      "title": "Container image"
+    },
+    {
+      "flags": "",
+      "key": "cargo-install",
+      "package": "krishiv-cli",
+      "title": "`cargo install krishiv-cli`"
+    },
+    {
+      "flags": "",
+      "key": "crate",
+      "package": "krishiv",
+      "title": "`krishiv` crate (default features)"
+    },
+    {
+      "flags": "--features full",
+      "key": "crate-full",
+      "package": "krishiv",
+      "title": "`krishiv` crate (`full`)"
+    },
+    {
+      "flags": "",
+      "key": "npm",
+      "package": "krishiv-node",
+      "title": "npm addon (`npm install krishiv`)"
+    }
+  ],
+  "features": [
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `delta`; `cargo install krishiv-cli --features delta`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "opt-in feature `delta`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "npm",
+          "available": true,
+          "reason": null
+        }
+      ],
+      "key": "delta",
+      "name": "Delta Lake tables (read, write, DML, MERGE)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `catalog-iceberg-rest`; `cargo install krishiv-cli --features catalog-iceberg-rest`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "the facade has no catalog feature (its `iceberg` feature is reserved); depend on `krishiv-catalogs` with `session`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "the facade has no catalog feature (its `iceberg` feature is reserved); depend on `krishiv-catalogs` with `session`"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon has no catalog support yet"
+        }
+      ],
+      "key": "iceberg-rest",
+      "name": "Iceberg tables through declared `iceberg-rest` catalogs"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/unity` yet"
+        }
+      ],
+      "key": "unity",
+      "name": "Unity Catalog"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/hive` yet"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/hive` yet"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/hive` yet"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/hive` yet"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/hive` yet"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/hive` yet"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/hive` yet"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact enables `krishiv-catalogs/hive` yet"
+        }
+      ],
+      "key": "hive",
+      "name": "Hive metastore catalogs"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved"
+        }
+      ],
+      "key": "kafka",
+      "name": "Kafka sources and sinks"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved"
+        }
+      ],
+      "key": "cdc",
+      "name": "Change data capture sources"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `server`; `cargo install krishiv-cli --features server`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "the facade has no server (its `connect` feature is reserved); depend on `krishiv-connect-server`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "the facade has no server (its `connect` feature is reserved); depend on `krishiv-connect-server`"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon runs in-process only"
+        }
+      ],
+      "key": "connect",
+      "name": "Spark Connect server"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "the wheel's in-process Connect server has no Flight SQL; run `krishiv server`"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "the wheel's in-process Connect server has no Flight SQL; run `krishiv server`"
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `flight-sql`; `cargo install krishiv-cli --features flight-sql`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "the facade's `flight-sql` feature is reserved; depend on `krishiv-flight-sql`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "the facade's `flight-sql` feature is reserved; depend on `krishiv-flight-sql`"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon runs in-process only"
+        }
+      ],
+      "key": "flight-sql",
+      "name": "Arrow Flight SQL server"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "the MCP server is a CLI command"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "the MCP server is a CLI command"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "`mcp` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features mcp`"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "`mcp` is not in the image's `KRISHIV_FEATURES` yet"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `mcp`; `cargo install krishiv-cli --features mcp`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "the facade's `mcp` feature is reserved; depend on `krishiv-mcp`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "the facade's `mcp` feature is reserved; depend on `krishiv-mcp`"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the MCP server is a CLI command"
+        }
+      ],
+      "key": "mcp",
+      "name": "MCP server (`krishiv mcp`)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "the CLI's default features have no `ui`; `cargo install krishiv-cli --features ui`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "opt-in feature `ui`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon has no web console yet"
+        }
+      ],
+      "key": "ui",
+      "name": "Web console (UI)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "opt-in feature `cloud` (dependency and size budgets); `cargo install krishiv-cli --features cloud`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "opt-in feature `cloud` (dependency and size budgets)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "npm",
+          "available": true,
+          "reason": null
+        }
+      ],
+      "key": "cloud",
+      "name": "Cloud object stores (`s3://`, `gs://`, `az://`)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "the wheel does not enable `collations-icu` yet; ICU-backed collations fail"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "the wheel does not enable `collations-icu` yet; ICU-backed collations fail"
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "crate",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "crate-full",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon does not enable `collations-icu` yet; ICU-backed collations fail"
+        }
+      ],
+      "key": "collations-icu",
+      "name": "ICU collations (`COLLATE 'UNICODE'`, locales)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cli-release",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "docker",
+          "available": true,
+          "reason": null
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "Python UDFs run in the Connect server; `cargo install krishiv-cli --features server`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "the facade's `python` feature is reserved; Rust code registers Rust UDFs"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "the facade's `python` feature is reserved; Rust code registers Rust UDFs"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon registers JavaScript functions only"
+        }
+      ],
+      "key": "python-udf",
+      "name": "Python UDFs"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "opt-in CLI feature `python-function-catalog` (a C build, bundled SQLite); no artifact enables it"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "opt-in CLI feature `python-function-catalog` (a C build, bundled SQLite); no artifact enables it"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "opt-in CLI feature `python-function-catalog` (a C build, bundled SQLite); no artifact enables it"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "opt-in CLI feature `python-function-catalog` (a C build, bundled SQLite); no artifact enables it"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "opt-in CLI feature `python-function-catalog` (a C build, bundled SQLite); no artifact enables it"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "opt-in CLI feature `python-function-catalog` (a C build, bundled SQLite); no artifact enables it"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "opt-in CLI feature `python-function-catalog` (a C build, bundled SQLite); no artifact enables it"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "opt-in CLI feature `python-function-catalog` (a C build, bundled SQLite); no artifact enables it"
+        }
+      ],
+      "key": "python-function-catalog",
+      "name": "Persisted Python functions (SQLite function catalog)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+        }
+      ],
+      "key": "wasm-udf",
+      "name": "WASM UDFs"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "the wheel logs through Python's `logging`, not the engine's JSON records"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "the wheel logs through Python's `logging`, not the engine's JSON records"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "`telemetry-logs` is not in `RELEASE_FEATURES` yet"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "`telemetry-logs` is not in the image's `KRISHIV_FEATURES` yet"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "opt-in feature `telemetry-logs`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "opt-in feature `telemetry-logs`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "`full` does not include `telemetry-logs`; enable it by name"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon does not enable `telemetry-logs`"
+        }
+      ],
+      "key": "telemetry-logs",
+      "name": "JSON logs with query and trace ids (`KRISHIV_LOG=json`)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "the wheel does not enable `telemetry-otlp` yet"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "the wheel does not enable `telemetry-otlp` yet"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "`telemetry-otlp` is not in `RELEASE_FEATURES` yet"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "`telemetry-otlp` is not in the image's `KRISHIV_FEATURES` yet"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "opt-in feature `telemetry-otlp`"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "opt-in feature `telemetry-otlp`"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "`full` does not include `telemetry-otlp`; enable it by name"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "the addon does not enable `telemetry-otlp`"
+        }
+      ],
+      "key": "telemetry-otlp",
+      "name": "OTLP export of query spans and engine metrics"
+    }
+  ]
+}
