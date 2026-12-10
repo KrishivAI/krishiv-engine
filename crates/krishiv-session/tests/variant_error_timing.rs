@@ -19,6 +19,17 @@ use serde_json::Value;
 
 const TABLES: &[&str] = &["t1", "t2", "t3", "u"];
 
+/// Cases where Krishiv differs from Spark on purpose, with Krishiv's answer
+/// (`docs/concepts/known-differences.md`, "Variant fields read in the scan,
+/// and which partitions raise"): Spark broadcasts `u` here by its size
+/// estimate and prunes t3's partitions by it; Krishiv prunes dynamically
+/// only under a `BROADCAST` hint, so it reads, and raises on, partition 7.
+const DIVERGENT: &[(bool, &str, &str)] = &[(
+    true,
+    "select x.a from (select p, variant_get(v, '$.a', 'int') a from t3) x join u on x.p = u.p where u.x = 1",
+    r#"error ["FAILED_READ_FILE.NO_HINT","INVALID_VARIANT_CAST"]"#,
+)];
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/parquet/variant-error-timing")
 }
@@ -80,6 +91,10 @@ fn strict_variant_get_raises_where_spark_raises() {
             },
             |e| format!("error {e}"),
         );
+        let want = DIVERGENT
+            .iter()
+            .find(|d| d.0 == push && d.1 == sql)
+            .map_or(want, |d| d.2.to_owned());
         let got = match got {
             Ok(b) => format!("rows {:?}", last_column(&b)),
             Err(e) => format!("error {}", serde_json::json!(chain(&e))),
