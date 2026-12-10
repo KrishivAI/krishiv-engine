@@ -3297,6 +3297,7 @@ dependencies = [
  "bytes",
  "codspeed-criterion-compat",
  "datasketches",
+ "flate2",
  "foldhash",
  "futures",
  "hashbrown 0.17.1",

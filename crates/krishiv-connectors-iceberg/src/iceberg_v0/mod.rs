@@ -73,6 +73,8 @@ mod mor_sink_tests;
 mod mor_tests;
 // The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
 #[cfg(test)]
+mod metastore_commit_tests;
+#[cfg(test)]
 #[cfg(unix)]
 mod oracle_tests;
 #[cfg(test)]

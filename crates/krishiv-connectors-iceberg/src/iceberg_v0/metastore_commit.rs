@@ -88,7 +88,9 @@ impl MetastoreCommit {
         )
     }
 
-    /// Writes `metadata` at `location`, refusing to replace a file that is there.
+    /// Writes `metadata` at `location`, refusing to replace a file that is there. A retried put
+    /// that landed is settled inside `put_if_absent`, so `Exists` means another file took the
+    /// name (a uuid collision): the commit fails before any swap, with nothing to undo.
     async fn write_new(
         &self,
         metadata: &TableMetadata,
