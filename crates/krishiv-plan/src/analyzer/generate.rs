@@ -773,7 +773,7 @@ impl ExtractedGenerator {
 /// Whether an unresolved builtin generator call (unqualified, `builtin.` or
 /// `system.builtin.`) sits anywhere below `e` (not `e` itself). A temporary
 /// function of the same name does not shadow the built-in (Spark 4.2.0).
-fn holds_generator_call(e: &Arc<Expr>) -> bool {
+fn holds_generator_call(e: &Arc<Expr>, profile: super::SparkProfile) -> bool {
     let mut seen: crate::walk::PtrSet<*const ()> = crate::walk::PtrSet::default();
     let mut stack = Vec::new();
     e.for_each_child(&mut |c| stack.push(Arc::clone(c)));
@@ -782,7 +782,7 @@ fn holds_generator_call(e: &Arc<Expr>) -> bool {
             continue;
         }
         if let ExprNode::Function(f) = &x.node
-            && (f.qualifier.is_empty() || is_builtin_qualifier(&f.qualifier))
+            && (f.qualifier.is_empty() || is_builtin_qualifier(&f.qualifier, profile))
             && (is_generator_name(&f.name)
                 || f.name.eq_ignore_ascii_case("json_tuple")
                 || f.name.eq_ignore_ascii_case("stack"))
@@ -796,9 +796,9 @@ fn holds_generator_call(e: &Arc<Expr>) -> bool {
 
 /// `e` with `builtin.` and `system.builtin.` dropped from its calls: Spark
 /// prints a built-in by its bare name.
-fn unqualify_builtins(e: &Arc<Expr>) -> Arc<Expr> {
+fn unqualify_builtins(e: &Arc<Expr>, profile: super::SparkProfile) -> Arc<Expr> {
     let Ok(out) = Arc::clone(e).transform_up::<Infallible>(&mut |mut x| {
-        if matches!(&x.node, ExprNode::Function(f) if is_builtin_qualifier(&f.qualifier))
+        if matches!(&x.node, ExprNode::Function(f) if is_builtin_qualifier(&f.qualifier, profile))
             && let ExprNode::Function(f) = &mut Arc::make_mut(&mut x).node
         {
             f.qualifier.clear();
@@ -830,14 +830,17 @@ impl Resolver<'_> {
             .error_class()
             .name()
             .starts_with("DATATYPE_MISMATCH")
-            || !holds_generator_call(inner)
+            || !holds_generator_call(inner, self.ctx.profile)
         {
             return err;
         }
         let zone = self.ctx.conf.session_zone;
         AnalysisError::new(
             UnsupportedGeneratorNestedInExpressions {
-                expression: format!("\"{}\"", pretty(&unqualify_builtins(inner), zone)),
+                expression: format!(
+                    "\"{}\"",
+                    pretty(&unqualify_builtins(inner, self.ctx.profile), zone)
+                ),
             },
             inner.origin,
         )
