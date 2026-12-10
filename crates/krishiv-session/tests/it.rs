@@ -710,6 +710,8 @@ mod using_hidden;
 mod using_hidden_columns;
 #[path = "v35_percentile_grammar.rs"]
 mod v35_percentile_grammar;
+#[path = "variable_substitution_spark.rs"]
+mod variable_substitution_spark;
 #[path = "variant_casts.rs"]
 mod variant_casts;
 #[path = "variant_edit_named.rs"]
