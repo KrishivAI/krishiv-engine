@@ -441,7 +441,7 @@ fn oracle(keys: &[Option<i8>], xs: &[Option<i32>]) -> Vec<String> {
 }
 
 /// The spill headroom a spillable table keeps reserved (`sink::HEADROOM`).
-const HEADROOM_FOR_TESTS: usize = 128 << 10;
+const HEADROOM_FOR_TESTS: usize = krishiv_memory::SpillWriter::scratch_bound((64 << 10) / 3);
 
 /// Sinks `b` through `drivers` local states, combines, optionally asks
 /// `spill_global`, finalizes and reads the source side.
