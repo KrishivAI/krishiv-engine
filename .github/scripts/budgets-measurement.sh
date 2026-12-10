@@ -18,7 +18,7 @@
 # RETRY_BASE_SECS doubling: 5, 10, 20, 40) when it fails transiently (HTTP 5xx,
 # network or stream errors, timeouts), never past the WAIT_SECS deadline. Real
 # errors (404, auth, bad request) fail at once.
-# Env: GH_TOKEN, REPO, HEAD_SHA, OUT_DIR, WAIT_SECS (default 4500),
+# Env: GH_TOKEN, REPO, HEAD_SHA, EVENT (the CI run's event, default pull_request), OUT_DIR, WAIT_SECS (default 4500),
 #      POLL_SECS (default 30), RETRY_ATTEMPTS (default 5),
 #      RETRY_BASE_SECS (default 5), NO_WAIT (1: see above), JOB, ARTIFACT, SKIP_JOB.
 set -euo pipefail
@@ -71,7 +71,7 @@ gh_retry() {
   done
 }
 while :; do
-  run=$(gh_retry api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=1" \
+  run=$(gh_retry api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=${EVENT:-pull_request}&per_page=1" \
     --jq '.workflow_runs[0].id // empty')
   if [ -n "$run" ]; then
     job=$(gh_retry api "repos/$REPO/actions/runs/$run/jobs?filter=latest&per_page=100" \

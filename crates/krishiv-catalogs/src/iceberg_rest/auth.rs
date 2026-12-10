@@ -37,6 +37,8 @@ pub(crate) struct Cached {
 pub(crate) enum Tokens {
     None,
     Static(SecretString),
+    /// Read again for every request (a rotated token file).
+    Reread(super::config::TokenSource),
     ClientCredentials {
         client_id: Option<String>,
         client_secret: SecretString,
@@ -80,6 +82,7 @@ impl Tokens {
         Ok(match auth {
             RestAuth::None => Self::None,
             RestAuth::Token(t) => Self::Static(t.clone()),
+            RestAuth::Reread(source) => Self::Reread(source.clone()),
             RestAuth::ClientCredentials {
                 client_id,
                 client_secret,
@@ -146,6 +149,15 @@ impl Tokens {
             Self::None => Ok(None),
             Self::Delegated(d) => d.token(caller, http, deadline).map(Some),
             Self::Static(t) => Ok(Some(t.clone())),
+            // An empty file (a rotation that truncates before it writes) is refused unsent, never sent as an
+            // empty bearer.
+            Self::Reread(source) => match source.read() {
+                Ok(token) if token.expose_secret().trim().is_empty() => {
+                    Err(RestError::TokenFile("the token file is empty".to_owned()))
+                }
+                Ok(token) => Ok(Some(token)),
+                Err(e) => Err(RestError::TokenFile(e)),
+            },
             Self::ClientCredentials {
                 client_id,
                 client_secret,
@@ -219,9 +231,23 @@ impl Tokens {
     /// Whether a 401 is worth one retry with a new token.
     pub(crate) fn refreshable(&self) -> bool {
         match self {
-            Self::ClientCredentials { .. } => true,
+            // The file may have been rotated between the read and the 401: the retry reads it again.
+            Self::ClientCredentials { .. } | Self::Reread(_) => true,
             Self::Delegated(d) => d.refreshable(),
             Self::None | Self::Static(_) => false,
+        }
+    }
+
+    /// Whether a retry after `refused` was answered 401 could send another token: for a token file, only when the
+    /// file now holds a different one (a token that is simply wrong costs one request, not two); a file that cannot
+    /// be read is retried, so its failure is the answer. Every other refreshable source fetches anew.
+    pub(crate) fn worth_retry(&self, refused: &SecretString) -> bool {
+        match self {
+            Self::Reread(source) => source
+                .read()
+                .ok()
+                .is_none_or(|now| now.expose_secret() != refused.expose_secret()),
+            _ => true,
         }
     }
 
