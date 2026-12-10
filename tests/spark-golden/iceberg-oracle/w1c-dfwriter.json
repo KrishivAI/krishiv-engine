@@ -1,0 +1,427 @@
+[
+  {
+    "name": "writeTo_modes",
+    "steps": [
+      {
+        "error": {
+          "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `o`.`db`.`wt` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42P01"
+        },
+        "ok": false,
+        "op": "append on a missing table"
+      },
+      {
+        "error": {
+          "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `db`.`wt` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42P01"
+        },
+        "ok": false,
+        "op": "replace on a missing table"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "create",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "3",
+          "operation": "append",
+          "total-records": "3"
+        }
+      },
+      {
+        "error": {
+          "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+          "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `db`.`wt` because it already exists.",
+          "sqlstate": "42P07"
+        },
+        "ok": false,
+        "op": "create again"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "append",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"Y\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "2",
+          "operation": "append",
+          "total-records": "5"
+        }
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "overwritePartitions",
+        "rows": [
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}",
+          "{\"id\": 9, \"p\": \"a\", \"v\": \"n\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "1",
+          "added-records": "1",
+          "deleted-data-files": "2",
+          "deleted-records": "3",
+          "operation": "overwrite",
+          "total-records": "3"
+        }
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "overwrite(p = 'b')",
+        "rows": [
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}",
+          "{\"id\": 7, \"p\": \"b\", \"v\": \"m\"}",
+          "{\"id\": 9, \"p\": \"a\", \"v\": \"n\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "1",
+          "added-records": "1",
+          "deleted-data-files": "1",
+          "deleted-records": "1",
+          "operation": "overwrite",
+          "total-records": "3"
+        }
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "overwrite(p = 'b') with a row outside the condition",
+        "rows": [
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}",
+          "{\"id\": 8, \"p\": \"z\", \"v\": \"m\"}",
+          "{\"id\": 9, \"p\": \"a\", \"v\": \"n\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "1",
+          "added-records": "1",
+          "deleted-data-files": "1",
+          "deleted-records": "1",
+          "operation": "overwrite",
+          "total-records": "3"
+        }
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "overwrite(true)",
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"Y\"}",
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "2",
+          "deleted-data-files": "3",
+          "deleted-records": "3",
+          "operation": "overwrite",
+          "total-records": "2"
+        }
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "append an empty frame",
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"Y\"}",
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "snapshot": {
+          "operation": "append",
+          "total-records": "2"
+        }
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "createOrReplace (new schema, keeps history)",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\"}",
+          "{\"id\": 2, \"p\": \"a\"}",
+          "{\"id\": 3, \"p\": \"b\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "3",
+          "added-records": "3",
+          "operation": "overwrite",
+          "total-records": "3"
+        }
+      },
+      {
+        "error": {
+          "class": "INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS",
+          "message": "[INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS] Cannot write to `o`.`db`.`wt`, the reason is too many data columns:",
+          "sqlstate": "21S01"
+        },
+        "ok": false,
+        "op": "append with an extra column"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "append with columns in another order",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\"}",
+          "{\"id\": 1, \"p\": \"a\"}",
+          "{\"id\": 2, \"p\": \"a\"}",
+          "{\"id\": 2, \"p\": \"a\"}",
+          "{\"id\": 3, \"p\": \"b\"}",
+          "{\"id\": 3, \"p\": \"b\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "3",
+          "added-records": "3",
+          "operation": "append",
+          "total-records": "6"
+        }
+      }
+    ]
+  },
+  {
+    "name": "writeTo_option_and_tableProperty",
+    "steps": [
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "create with tableProperty",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "3",
+          "added-records": "3",
+          "operation": "append",
+          "total-records": "3"
+        }
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "append with an unknown option",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"Y\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "2",
+          "operation": "append",
+          "total-records": "5"
+        }
+      }
+    ]
+  },
+  {
+    "name": "saveAsTable_modes",
+    "steps": [
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "saveAsTable errorifexists",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "3",
+          "added-records": "3",
+          "operation": "append",
+          "total-records": "3"
+        }
+      },
+      {
+        "error": {
+          "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+          "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `db`.`sat` because it already exists.",
+          "sqlstate": "42P07"
+        },
+        "ok": false,
+        "op": "saveAsTable errorifexists"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "saveAsTable append",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"Y\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "2",
+          "operation": "append",
+          "total-records": "5"
+        }
+      },
+      {
+        "new_snapshots": 0,
+        "ok": true,
+        "op": "saveAsTable ignore",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"Y\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "2",
+          "operation": "append",
+          "total-records": "5"
+        }
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "saveAsTable overwrite",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "3",
+          "added-records": "3",
+          "operation": "overwrite",
+          "total-records": "3"
+        }
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "saveAsTable overwrite, dynamic partition overwrite",
+        "rows": [
+          "{\"id\": 5, \"p\": \"a\", \"v\": \"d\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "1",
+          "added-records": "1",
+          "operation": "overwrite",
+          "total-records": "1"
+        }
+      },
+      {
+        "error": {
+          "class": "INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS",
+          "message": "[INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS] Cannot write to `o`.`db`.`sat`, the reason is too many data columns:",
+          "sqlstate": "21S01"
+        },
+        "ok": false,
+        "op": "saveAsTable append with a wider frame"
+      }
+    ]
+  },
+  {
+    "name": "insertInto",
+    "steps": [
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "insertInto",
+        "rows": [
+          "{\"id\": 1, \"p\": \"a\", \"v\": \"x\"}",
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "3",
+          "operation": "append",
+          "total-records": "3"
+        }
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "insertInto overwrite (static: replaces everything)",
+        "rows": [
+          "{\"id\": 2, \"p\": \"a\", \"v\": \"Y\"}",
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "2",
+          "added-records": "2",
+          "deleted-data-files": "2",
+          "deleted-records": "3",
+          "operation": "overwrite",
+          "total-records": "2"
+        }
+      },
+      {
+        "error": {
+          "class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+          "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`ins`: Cannot safely cast `id` \"STRING\" to \"INT\". SQLSTATE: KD000",
+          "sqlstate": "KD000"
+        },
+        "ok": false,
+        "op": "insertInto by position (names ignored)"
+      },
+      {
+        "error": {
+          "class": "INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS",
+          "message": "[INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS] Cannot write to `o`.`db`.`ins`, the reason is not enough data columns:",
+          "sqlstate": "21S01"
+        },
+        "ok": false,
+        "op": "insertInto with a missing column"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "op": "insertInto overwrite under dynamic partition overwrite",
+        "rows": [
+          "{\"id\": 10, \"p\": \"a\", \"v\": \"q\"}",
+          "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "snapshot": {
+          "added-data-files": "1",
+          "added-records": "1",
+          "deleted-data-files": "1",
+          "deleted-records": "1",
+          "operation": "overwrite",
+          "total-records": "2"
+        }
+      }
+    ]
+  },
+  {
+    "name": "save_to_path",
+    "steps": [
+      {
+        "error": {
+          "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `<warehouse>/db`.pathtbl cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42P01"
+        },
+        "ok": false,
+        "op": "save append to a path"
+      }
+    ]
+  }
+]
