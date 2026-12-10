@@ -24,7 +24,7 @@
 //! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest; default false: read-only)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
 //!                                                                                  principal's name only: for a catalog that binds each session's user itself;
-//!                                                                                  with auth off it is the local OS user's name, which nobody authenticated)
+//!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!

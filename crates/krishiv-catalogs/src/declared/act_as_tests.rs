@@ -381,6 +381,7 @@ fn percent_decoded(text: &str) -> String {
         if bytes[i] == b'%'
             && let Some(b) = text
                 .get(i + 1..i + 3)
+                .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()))
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
         {
             out.push(b);
