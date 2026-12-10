@@ -58,6 +58,7 @@ mod dv;
 mod files;
 pub mod filter;
 pub mod merge;
+mod replace;
 pub(crate) mod sink;
 pub mod stats;
 #[cfg(test)]

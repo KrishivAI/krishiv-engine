@@ -186,11 +186,9 @@ fn inline_table_of_unevaluable_expressions_fails() {
             frame: None,
         }),
     }));
+    // The window binds first: an unordered `row_number` is its own error (a Spark 4.3.0 run).
     let r = run(inline_table(vec![vec![window]], &["a"]), &ctx);
-    assert_eq!(
-        class(&r),
-        "INVALID_INLINE_TABLE.CANNOT_EVALUATE_EXPRESSION_IN_INLINE_TABLE"
-    );
+    assert_eq!(class(&r), "WINDOW_FUNCTION_FRAME_NOT_ORDERED");
     let subquery = Expr::new(ExprNode::Subquery {
         kind: crate::SubqueryKind::Scalar,
         plan: Arc::new(LogicalPlan::new(PlanNode::OneRowRelation)),

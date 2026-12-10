@@ -136,7 +136,9 @@ only). It attaches `krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krish
 (plus `krishiv-macos-x86_64` and `krishiv-windows-x86_64.exe` when their jobs passed), one `.sha256` per binary,
 `SHA256SUMS`, the CycloneDX SBOMs and the two installers `install.sh` and `install.ps1` (krishiv.ai/install.sh redirects to
 `releases/latest/download/install.sh`; `install-release.yml` runs the uploaded copy), and checks the build-provenance attestation of every file before uploading
-(`gh attestation verify <file> --repo KrishivAI/krishiv-engine`). musl CLI binaries are not built yet.
+(`gh attestation verify <file> --repo KrishivAI/krishiv-engine`, with the signer `scripts/install.sh` demands: its `SIGNER_ID` regex, or the older `SIGNER` workflow, read from the installer itself). musl CLI binaries are not built yet.
+
+**Rehearsal (T-3, checklist step 3c):** `gh workflow run publish-release-assets.yml --ref vX.Y.Z-rcN -f rehearsal=true`. It builds, attests and verifies as above, then uploads to a *draft* release (created if missing; refused when the release is already public) and skips the public install test. Afterwards delete the draft: `gh release delete vX.Y.Z-rcN --yes` (never `--cleanup-tag`). A real dispatch refuses a draft release and names that command. Extra assets on the release (attached by hand, or by an earlier run) are listed as a warning; a missing one fails the job.
 
 ## Release integrity
 
@@ -300,7 +302,8 @@ PR gate). Then, in order (each step after the check is the owner's):
 there is time to fix it. On the release branch: dispatch "Release artifacts" (`release.yml`; it publishes nothing);
 the owner tags `vX.Y.Z-rc1` and runs "Publish to TestPyPI" on it, then installs `X.Y.Zrc1` in a clean venv; run
 `.github/scripts/publish-dry-run.sh` (the crates.io `--dry-run`); dispatch `publish-js.yml` (it builds and
-smoke-tests the npm tarballs); deploy the site to staging. Anything that fails is fixed before the day before the
+smoke-tests the npm tarballs); dispatch `publish-release-assets.yml` on the rc tag with `-f rehearsal=true` (draft release, signer
+checked against `install.sh`; delete the draft afterwards); deploy the site to staging. Anything that fails is fixed before the day before the
 release (T-1). A later candidate takes the next number.
 
 4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.

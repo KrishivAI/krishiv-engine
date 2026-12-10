@@ -177,9 +177,11 @@ def main(argv=None) -> None:
     r.add_argument("--runner", help=RUNNER_HELP)
     r.add_argument(
         "--timed-run",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help="time each run with the engine's Arrow `timed_run` (for krishiv: the runner's seconds), then one untimed "
-        "run for the answer checks; the mode comparison's setting",
+        "run for the answer checks (the default); --no-timed-run puts the harness's clock around the row fetch, as "
+        "results before this default did (not comparable with engine-timed results on short queries)",
     )
     r.add_argument(
         "--krishiv-conf",

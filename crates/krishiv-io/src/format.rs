@@ -137,6 +137,24 @@ pub trait FileFormat: Send + Sync + 'static {
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>>;
 
+    /// Refuses a read the format cannot do as `req` (table-level: the
+    /// table's names and types) asks, before anything is decoded: Parquet
+    /// refuses a non-variant read of a group annotated `VARIANT`, as Spark
+    /// 4.1 and later do. The default accepts every read.
+    ///
+    /// # Errors
+    /// The refusal ([`FormatError::Failed`] for Spark's
+    /// `FAILED_READ_FILE.NO_HINT`).
+    fn check_read(
+        &self,
+        m: &dyn FileMetadata,
+        req: &ScanRequest,
+        o: &FormatOptions,
+    ) -> FormatResult<()> {
+        let _ = (m, req, o);
+        Ok(())
+    }
+
     /// An encoder for one file of `schema`. Formats that cannot write return
     /// `KRISHIV_UNSUPPORTED_FEATURE`. Async only for key resolution, as
     /// [`Self::open`].

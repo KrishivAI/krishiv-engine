@@ -38199,6 +38199,110 @@
     "stop": 24,
     "fragment": "NULL < map('a', 1)"
    }
+  },
+  {
+   "sql": "SELECT map(1, 1) = map(1L, 1)",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<BIGINT, INT>\"",
+    "functionName": "`=`",
+    "sqlExpr": "\"(map(1, 1) = map(1, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 28,
+    "fragment": "map(1, 1) = map(1L, 1)"
+   }
+  },
+  {
+   "sql": "SELECT map(1, 1) <=> map(1, 1L)",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<INT, BIGINT>\"",
+    "functionName": "`<=>`",
+    "sqlExpr": "\"(map(1, 1) <=> map(1, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 30,
+    "fragment": "map(1, 1) <=> map(1, 1L)"
+   }
+  },
+  {
+   "sql": "SELECT map(1L, 1) < map(1, 1D)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<BIGINT, DOUBLE>\"",
+    "functionName": "`<`",
+    "sqlExpr": "\"(map(1, 1) < map(1, 1.0))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 29,
+    "fragment": "map(1L, 1) < map(1, 1D)"
+   }
+  },
+  {
+   "sql": "SELECT map(1, 'a') <> map(1L, 'b')",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<BIGINT, STRING>\"",
+    "functionName": "`=`",
+    "sqlExpr": "\"(map(1, a) = map(1, b))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 33,
+    "fragment": "map(1, 'a') <> map(1L, 'b')"
+   }
+  },
+  {
+   "sql": "SELECT map(1, 1) IN (map(1L, 1), map(1, 1D))",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<BIGINT, DOUBLE>\"",
+    "functionName": "`in`",
+    "sqlExpr": "\"(map(1, 1) IN (map(1, 1), map(1, 1.0)))\""
+   },
+   "context": {
+    "start": 17,
+    "stop": 43,
+    "fragment": "IN (map(1L, 1), map(1, 1D))"
+   }
+  },
+  {
+   "sql": "SELECT nullif(map(1, 1), map(1L, 1))",
+   "conf": {},
+   "ok": false,
+   "error_class": "DATATYPE_MISMATCH.INVALID_ORDERING_TYPE",
+   "sql_state": "42K09",
+   "message_parameters": {
+    "dataType": "\"MAP<BIGINT, INT>\"",
+    "functionName": "`=`",
+    "sqlExpr": "\"(commonexpressionref() = map(1, 1))\""
+   },
+   "context": {
+    "start": 7,
+    "stop": 35,
+    "fragment": "nullif(map(1, 1), map(1L, 1))"
+   }
   }
  ],
  "plan_ids": [

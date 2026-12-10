@@ -254,12 +254,13 @@ def run_suite(
     cold: bool = False,
     min_mem_avail: float | None = memguard.DEFAULT_MIN_FRACTION,
     mem_retries: int = memguard.DEFAULT_RETRIES,
-    timed_run: bool = False,
+    timed_run: bool = True,
 ) -> Path:
-    """``timed_run``: each run is timed by the engine's ``timed_run`` (the full result as Arrow; for ``krishiv`` the
-    runner's own seconds) instead of the harness's clock around ``run`` (Python row tuples), and one more untimed
-    ``run`` after the timed ones gives the rows the answer checks read. Mode comparisons use it, so no mode pays for
-    building Python rows that another does not."""
+    """``timed_run`` (the default): each run is timed by the engine's ``timed_run`` (the full result as Arrow; for
+    ``krishiv`` the runner's own seconds), and one more untimed ``run`` after the timed ones gives the rows the answer
+    checks read. So no engine pays for what its adapter does to hand Python rows back: ``krishiv`` writes the result
+    to a Parquet file and reads it again, DuckDB builds a tuple per row. ``False`` puts the harness's clock around
+    ``run`` instead, as every result before this default did; the record's ``timed_run`` says which."""
     ds_name = dataset or SUITE_DATASET[suite]
     # ClickBench names a directory under $KRISHIV_DATA (no scale factor), as in `reproduce`.
     root = data_root() / ds_name if suite == "clickbench" else dataset_dir(ds_name, sf)
@@ -323,6 +324,8 @@ def run_suite(
     }
     rows_store: dict[str, list] = {}
     MAX_STORED_ROWS = 1_000_000
+    if not timed_run:
+        eng.warm_harness()  # outside `setup_s`: the modes are compared on it, and only this clock needs the read
     t_setup = time.perf_counter()
     eng.setup(ds)
     record["setup_s"] = time.perf_counter() - t_setup

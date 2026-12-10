@@ -1,0 +1,1 @@
+- Flight SQL bulk ingestion (`CommandStatementIngest`, ADBC `adbc_ingest`): create, append and replace, into permanent or temporary tables, in bounded memory.

@@ -351,7 +351,7 @@ impl Session {
         ) {
             return Err(crate::view_session_refs::refusal(
                 &shown,
-                format!("`{temp}`"),
+                temp.in_view(),
                 "VIEW",
             ));
         }
