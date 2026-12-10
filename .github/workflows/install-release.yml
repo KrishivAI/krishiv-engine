@@ -81,7 +81,8 @@ jobs:
           cmp "$RUNNER_TEMP/uploaded-install.sh" "$RUNNER_TEMP/install.sh" ||
             { echo "::error::the install.sh uploaded to $tag differs from scripts/install.sh at $tag"; exit 1; }
           KRISHIV_INSTALL_DIR="$RUNNER_TEMP/bin"; export KRISHIV_INSTALL_DIR
-          sh "$RUNNER_TEMP/install.sh"
+          # On stdin, as `curl ... | sh` runs it: a script that reads stdin breaks the piped form.
+          sh < "$RUNNER_TEMP/install.sh"
           "$KRISHIV_INSTALL_DIR/krishiv" --version
 
   linux-compat:

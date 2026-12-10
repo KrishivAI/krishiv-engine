@@ -255,7 +255,12 @@ so nothing is set by hand at the cut.
   `code-scanning digest: <newest open release branch>`, for the release captain. It fails on any open high or
   critical alert, and on a medium one without an entry (alert number, reason, review date) in
   `.github/code-scanning-mediums.json`; an entry past its review date counts as missing. High and critical alerts
-  are fixed, or dismissed on GitHub with a written reason; they are never waived in the file. **At T-3** the gate
+  are fixed, or dismissed on GitHub with a written reason; they are never waived in the file. The gate reads the
+  default branch's alerts (the call has no `ref`; OSV-Scanner and Scorecard upload for main only), so an alert
+  fixed on main closes while the release branch may still carry the vulnerable lock or workflow: a fix must be
+  merged back or cherry-picked into each open release branch, and at T-3 the release captain checks that it is
+  (`git log release/X.Y.Z` for the fix's commit). Only RustSec advisories are checked on the branch itself (its
+  daily `cargo deny`); npm, uv and workflow findings are not. **At T-3** the gate
   must pass (part of the T-3 rehearsal): dispatch `release-branch-daily.yml` on main, or run it locally:
   ```text
   gh api --paginate "repos/KrishivAI/krishiv-engine/code-scanning/alerts?state=open" --jq '.[]' |

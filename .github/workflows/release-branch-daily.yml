@@ -93,7 +93,8 @@ jobs:
           fi
 
   # RR-11(d): the code-scanning gate and its daily digest to the release captain, from the cut
-  # (code-scanning alerts belong to the repository, so one run covers every open branch). Fails on
+  # (the alerts call without `ref` lists the default branch's alerts: OSV-Scanner and Scorecard upload for main
+  # only, so a fix on main must also be on the release branch; RELEASING.md "Daily gates"). Fails on
   # an open high or critical alert or an undocumented medium one (.github/code-scanning-mediums.json);
   # the same script is the T-3 check (RELEASING.md "Daily gates").
   alerts:

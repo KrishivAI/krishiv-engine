@@ -185,7 +185,8 @@ jobs:
           path: npm-out/*.tgz
           if-no-files-found: error
 
-  # The packed tarballs installed in a scratch project, as a user gets them (.github/scripts/node-smoke.sh).
+  # The packed tarballs unpacked over the pinned peer dependency in a scratch project (.github/scripts/node-smoke.sh;
+  # npm's os/cpu/libc check of the platform package is not exercised).
   smoke-linux-x64-gnu:
     needs: [main, addon-linux-x64]
     runs-on: ubuntu-24.04

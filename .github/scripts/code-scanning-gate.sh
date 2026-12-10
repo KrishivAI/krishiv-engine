@@ -14,7 +14,8 @@
 #
 # A medium alert is documented by an entry in the waiver file (default
 # .github/code-scanning-mediums.json): `{"alerts": [{"number": 136, "reason": "...",
-# "review_by": "YYYY-MM-DD"}]}`. An entry past its review date documents nothing. High and
+# "review_by": "YYYY-MM-DD"}]}`. An entry past its review date, or whose review_by is not such a date,
+# documents nothing. High and
 # critical alerts are never waived: fix them or dismiss them on GitHub with a written reason.
 #
 # Exit status: 0 when the gate passes, 1 when it fails, 2 on a usage or input error.
@@ -58,6 +59,8 @@ rows=$(jq -s -r --argjson waivers "$waiver_json" --arg today "$today" '
   | ([$waivers[] | select(.number == $n)][0]) as $w
   | (if $level != "medium" then "-"
      elif $w == null then "undocumented"
+     elif (($w.review_by // "") | tostring | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") | not)
+       then "undocumented (review_by \(($w.review_by // "(none)") | tostring) is not YYYY-MM-DD)"
      elif ($w.review_by // "") < $today then "expired \($w.review_by // "(no date)")"
      else "documented until \($w.review_by): \($w.reason // "")" end) as $state
   | [$level, ($n | tostring), (.tool.name // "?"), (.rule.id // "?"),

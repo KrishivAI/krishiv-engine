@@ -7,10 +7,13 @@
 #   node-smoke.sh IN RUNTIME...   (RUNTIME: node | bun | deno; bun and deno come from PATH: publish-js.yml installs
 #                                  pinned releases with setup-bun / setup-deno)
 #
-# The tarballs are unpacked into node_modules as npm unpacks them, without `npm install`: they are built in the same
-# workflow, `krishiv`'s only dependencies are optional (the gRPC client and the platform packages, which are not on
-# the registry before the first release), and the platform package has none, so nothing is fetched from the
-# registry and nothing is left unpinned (Scorecard PinnedDependencies, release retro RR-11).
+# `krishiv` imports its peer dependency `apache-arrow`, which comes from the registry: js/smoke/package.json names it
+# and js/smoke/package-lock.json pins it and its dependencies by version and integrity hash, so `npm ci` installs
+# exactly those (Scorecard PinnedDependencies, release retro RR-11). The two tarballs are built in the same workflow
+# and are unpacked over that into node_modules, as npm unpacks them, without `npm install`: `krishiv`'s other
+# dependencies are optional (the gRPC client and the platform packages, which are not on the registry before the
+# first release) and the platform package has none. npm's os/cpu/libc check of the platform package is therefore
+# not exercised here.
 set -euo pipefail
 in=$(cd "$1" && pwd)
 shift
@@ -20,10 +23,12 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 app="$scratch/app"
 mkdir "$app"
-cp "$repo/js/smoke/smoke.mjs" "$repo/js/smoke/smoke.cjs" "$app/"
+cp "$repo/js/smoke/smoke.mjs" "$repo/js/smoke/smoke.cjs" "$repo/js/smoke/package.json" \
+  "$repo/js/smoke/package-lock.json" "$app/"
 cd "$app"
-echo '{"name": "krishiv-smoke", "private": true, "type": "module"}' > package.json
 node --version
+# The pinned peer dependency (no install scripts run).
+npm ci --ignore-scripts --no-audit --no-fund
 # Each tarball's package.json names the directory it goes in (`krishiv`, `@krishivai/engine-<platform>`).
 for tgz in "$in"/*.tgz; do
   name=$(tar -xzOf "$tgz" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).name')

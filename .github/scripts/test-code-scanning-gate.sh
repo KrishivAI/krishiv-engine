@@ -12,7 +12,8 @@ fail=0
 cat > "$tmp/waivers.json" <<'JSON'
 {"alerts": [
   {"number": 7, "reason": "a tarball built in the same job", "review_by": "2027-03-01"},
-  {"number": 8, "reason": "old", "review_by": "2026-12-01"}
+  {"number": 8, "reason": "old", "review_by": "2026-12-01"},
+  {"number": 10, "reason": "for ever", "review_by": "never"}
 ]}
 JSON
 
@@ -44,6 +45,7 @@ check "a critical alert fails" 1 '1 critical, 0 high' "$(alert 3 critical error)
 check "an undocumented medium fails" 1 '1 medium \(1 undocumented\)' "$(alert 4 medium warning)"
 check "a documented medium passes" 0 'documented until 2027-03-01: a tarball built' "$(alert 7 medium warning)"
 check "an expired waiver fails" 1 'expired 2026-12-01' "$(alert 8 medium warning)"
+check "a waiver whose review_by is not a date fails" 1 'review_by never is not YYYY-MM-DD' "$(alert 10 medium warning)"
 check "a waiver never covers a high alert" 1 '0 critical, 1 high' "$(alert 7 high error)"
 check "no security level: error is high" 1 '0 critical, 1 high' "$(alert 5 - error)"
 check "no security level: warning is medium" 1 '1 medium \(1 undocumented\)' "$(alert 6 - warning)"

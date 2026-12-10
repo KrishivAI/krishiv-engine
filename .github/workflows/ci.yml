@@ -651,7 +651,8 @@ jobs:
             m=$(dirname "$lock")
             echo "::group::$m"
             cargo deny --manifest-path "$m/Cargo.toml" --config deny.toml check advisories ||
-              { sleep 30; cargo deny --manifest-path "$m/Cargo.toml" --config deny.toml check advisories; }
+              { echo "::warning::cargo deny failed once for $m; retrying"; sleep 30;
+                cargo deny --manifest-path "$m/Cargo.toml" --config deny.toml check advisories; }
             echo "::endgroup::"
           done
 
