@@ -187,7 +187,11 @@ impl Resolver<'_> {
                 return Err(AnalysisError::new(
                     InvalidUsageOfStarOrRegex {
                         elem: "'*'".to_owned(),
-                        pretty_name: cx.op.to_owned(),
+                        pretty_name: match cx.stars {
+                            StarUse::Operator(op) => op,
+                            _ => cx.op,
+                        }
+                        .to_owned(),
                     },
                     e.origin,
                 ));
@@ -509,10 +513,24 @@ impl Resolver<'_> {
                     if op.quantified_like().is_some() {
                         return self.like_quantified_call(op, e, &kids[..n]);
                     }
-                    // `and`, `or` and `between` are callable by name and take exactly
-                    // their operands (Spark 4.2.0 and 4.3.0 runs).
+                    // `and`, `or`, `between`, the comparisons, the arithmetic operators and `not` are
+                    // callable by name and take exactly their operands (Spark 4.2.0 and 4.3.0 runs; a
+                    // Spark Connect `col("*") > 1` is the function `>` over the star's columns).
                     if let Some(want) = match op {
-                        Builtin::And | Builtin::Or => Some(2),
+                        Builtin::And
+                        | Builtin::Or
+                        | Builtin::Eq
+                        | Builtin::EqNullSafe
+                        | Builtin::Lt
+                        | Builtin::LtEq
+                        | Builtin::Gt
+                        | Builtin::GtEq
+                        | Builtin::Add
+                        | Builtin::Subtract
+                        | Builtin::Multiply
+                        | Builtin::Divide
+                        | Builtin::Remainder => Some(2),
+                        Builtin::Not | Builtin::IsNull | Builtin::IsNotNull => Some(1),
                         Builtin::Between => Some(3),
                         _ => None,
                     } && n != want
@@ -675,10 +693,10 @@ impl Resolver<'_> {
                     self.nondeterministic_arguments(e, &kids[..n]);
                 }
                 if is_builtin_entry(&entry) && entry.id.name() == "mode" {
-                    return self.mode_call(&entry, e, f, &kids, window_fn);
+                    return self.mode_call(&entry, e, f, &kids, window_fn, cx.windows);
                 }
                 if is_builtin_entry(&entry) && entry.id.name() == "listagg" {
-                    let mut b = self.listagg_call(&entry, e, f, &kids, window_fn)?;
+                    let mut b = self.listagg_call(&entry, e, f, &kids, window_fn, cx.windows)?;
                     if let Some(alias) = written_alias {
                         b.shown = Some(renamed(&b.shown(), alias));
                     }
@@ -696,10 +714,17 @@ impl Resolver<'_> {
                             | "approx_count_distinct"
                     )
                 {
-                    return self.quantile_call(&entry, e, f, &kids, n, window_fn);
+                    return self.quantile_call(
+                        &entry,
+                        e,
+                        f,
+                        &kids,
+                        n,
+                        (!window_fn).then_some(cx.windows),
+                    );
                 }
                 if !window_fn {
-                    call_checks(&entry, e, &kids, n, self.observing)?;
+                    call_checks(&entry, e, &kids, n, self.observing, cx.windows)?;
                 }
                 // `struct(a, ...)`: children with names keep them (a column
                 // contributes its name, a struct field its field name), so a
@@ -1502,13 +1527,10 @@ impl Resolver<'_> {
                     ));
                 }
                 let nullable = child.nullable
-                    || child.data_type.as_ref().is_some_and(|from| {
-                        if mode == CastMode::Try {
-                            coerce::try_nullable(from, to)
-                        } else {
-                            coerce::force_nullable(from, to)
-                        }
-                    });
+                    || child
+                        .data_type
+                        .as_ref()
+                        .is_some_and(|from| coerce::cast_may_yield_null(from, to, mode));
                 Bound {
                     expr: rebuilt(ExprNode::Cast {
                         expr: Arc::clone(&args[0]),

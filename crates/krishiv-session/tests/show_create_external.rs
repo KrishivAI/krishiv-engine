@@ -3,8 +3,8 @@
 //! own (a `path` option is the location), creating the table makes no directory, and a view lists
 //! `TBLPROPERTIES` before `WITH SCHEMA`.
 #![cfg(test)]
-mod file_url;
-mod literal_path;
+use crate::file_url;
+use crate::literal_path;
 use file_url::file_url;
 use literal_path::sql_path;
 
@@ -172,30 +172,20 @@ fn show_create_table_quotes_a_column_name_that_needs_it() {
     assert!(text.contains("  ok INT)\n"), "{text}");
 }
 
-/// `SHOW CREATE TABLE` is refused under a profile older than 4.2 (its text is 4.2's), so the 3.5 rule never prints
-/// there; the printer still takes the profile's rule (`create_statement`).
+/// `SHOW CREATE TABLE` quotes a column name by the profile's rule (`create_statement`).
 #[test]
-fn show_create_table_is_refused_under_the_3_5_profile_and_quotes_under_4_2() {
+fn show_create_table_column_names_follow_the_profile_quote_rule() {
+    // Spark 3.5.7 (`docker run apache/spark:3.5.7`, 2026-12-05) prints `  1a INT)`; 4.2 quotes it.
     use krishiv_plan::analyzer::SparkProfile;
-    let old = Session::builder()
-        .profile(SparkProfile::V3_5)
-        .build()
-        .unwrap();
-    block_on(old.sql("CREATE TABLE q (`1a` INT) USING parquet")).unwrap();
-    let refused = block_on(old.sql("SHOW CREATE TABLE q"))
-        .expect_err("SHOW CREATE TABLE is refused under 3.5");
-    assert!(
-        refused
-            .to_string()
-            .contains("SHOW CREATE TABLE under this Spark profile"),
-        "{refused}"
-    );
-    let new = Session::builder()
-        .profile(SparkProfile::V4_2)
-        .build()
-        .unwrap();
-    block_on(new.sql("CREATE TABLE q (`1a` INT) USING parquet")).unwrap();
-    assert!(show_create(&new, "q").contains("  `1a` INT)\n"));
+    for (profile, shown) in [
+        (SparkProfile::V3_5, "  1a INT)\n"),
+        (SparkProfile::V4_2, "  `1a` INT)\n"),
+    ] {
+        let s = Session::builder().profile(profile).build().unwrap();
+        block_on(s.sql("CREATE TABLE q (`1a` INT) USING parquet")).unwrap();
+        let text = show_create(&s, "q");
+        assert!(text.contains(shown), "{profile:?}: {text}");
+    }
 }
 
 /// The alias text of `GROUP_BY_POS_AGGREGATE` (Spark's `Alias.sql`) follows the profile's rule too.
