@@ -51,7 +51,7 @@ pub(super) fn copy_dir(from: &Path, to: &Path) {
 /// A table copied to a temporary root, with the engine, runtimes and pools to read it.
 pub(crate) struct Env {
     _tmp: tempfile::TempDir,
-    pub(super) dir: PathBuf,
+    pub(crate) dir: PathBuf,
     rt: tokio::runtime::Runtime,
     query_pool: Arc<dyn MemoryPool>,
     pub(crate) engine: DeltaEngine,

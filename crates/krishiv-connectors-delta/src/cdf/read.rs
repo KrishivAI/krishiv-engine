@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The change data feed between two versions, as delta-spark's `table_changes` reads it.
 //!
-//! [`ChangeFeed::open`] checks the range against the latest version first, with delta-spark's
-//! classes: a start past the latest version is `DELTA_CDC_START_VERSION_AFTER_LATEST`, an end
+//! [`ChangeFeed::open`] resolves the range's instants ([`super::bounds`]), then checks it against
+//! the latest version with delta-spark's classes: a start past the latest version is `DELTA_CDC_START_VERSION_AFTER_LATEST`, an end
 //! before the start `DELTA_INVALID_CDC_RANGE`, and an end past the latest version reads up to the
 //! latest. The kernel's `TableChanges` then checks that the feed is on over the range; where it
 //! is not, the error is `DELTA_MISSING_CHANGE_DATA` naming the first version in the range without
@@ -15,12 +15,15 @@ use std::sync::{Arc, Mutex};
 
 use arrow_array::RecordBatch;
 use arrow_schema::{Schema, SchemaRef};
+use delta_kernel::schema::{DataType, StructField, StructType};
 use delta_kernel::table_changes::TableChanges;
 use delta_kernel::{EngineData, KernelError, Snapshot, SnapshotRef};
 use krishiv_common::error::{
-    DeltaCdcStartVersionAfterLatest, DeltaInvalidCdcRange, DeltaMissingChangeData, InternalError,
-    KrishivError,
+    DeltaCdcStartVersionAfterLatest, DeltaInvalidCdcRange, DeltaLogFileNotFound,
+    DeltaMissingChangeData, InternalError, KrishivError,
 };
+
+use super::bounds::{ChangeRange, Resolved, Versions, instants_reversed, resolve};
 
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
@@ -33,20 +36,12 @@ pub const ENABLE_KEY: &str = "delta.enableChangeDataFeed";
 /// The columns the feed adds after the table's own, in order.
 pub const CHANGE_COLUMNS: [&str; 3] = ["_change_type", "_commit_version", "_commit_timestamp"];
 
-/// The versions to read: `start` to `end` inclusive, `end` the latest version when `None`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChangeRange {
-    /// The first version read.
-    pub start: u64,
-    /// The last version read; the latest when `None`, and the latest when past it.
-    pub end: Option<u64>,
-}
-
 /// The change data feed of one table over one checked range, ready to scan.
 #[derive(Debug, Clone)]
 pub struct ChangeFeed {
     engine: DeltaEngine,
-    changes: Arc<TableChanges>,
+    /// `None` for a range that reads nothing (two instants between the same two commits).
+    changes: Option<Arc<TableChanges>>,
     name: String,
     start: u64,
     end: u64,
@@ -59,8 +54,10 @@ impl ChangeFeed {
     ///
     /// # Errors
     /// `DELTA_TABLE_NOT_FOUND` / `PATH_NOT_FOUND` for a root without a table; the reader
-    /// allow-list's refusals; `DELTA_CDC_START_VERSION_AFTER_LATEST`, `DELTA_INVALID_CDC_RANGE`,
-    /// `DELTA_MISSING_CHANGE_DATA`; the kernel's errors otherwise ([`crate::error`]).
+    /// allow-list's refusals; the instants' errors ([`super::bounds`]);
+    /// `DELTA_CDC_START_VERSION_AFTER_LATEST`, `DELTA_INVALID_CDC_RANGE`,
+    /// `DELTA_LOG_FILE_NOT_FOUND` for a negative start, `DELTA_MISSING_CHANGE_DATA`; the kernel's
+    /// errors otherwise ([`crate::error`]).
     pub async fn open(
         engine: DeltaEngine,
         range: ChangeRange,
@@ -69,12 +66,11 @@ impl ChangeFeed {
         let path_based = name.is_none();
         let name = name.unwrap_or_else(|| hadoop_path(engine.table_root()));
         let label = name.clone();
-        let (changes, end) = engine
-            .delta_blocking(move |e| open_on_pool(e, range, path_based, &label))
+        let opened = engine
+            .delta_blocking(move |e| open_on_pool(e, &range, path_based, &label))
             .await??;
-        let start = range.start;
-        let fields = changes
-            .schema()
+        let fields = opened
+            .schema
             .fields()
             .map(|f| {
                 let field = engine_field(f, &name)?;
@@ -88,10 +84,10 @@ impl ChangeFeed {
             .collect::<Result<Vec<_>, KrishivError>>()?;
         Ok(Self {
             engine,
-            changes: Arc::new(changes),
+            changes: opened.changes.map(Arc::new),
             name,
-            start,
-            end,
+            start: opened.start,
+            end: opened.end,
             schema: Arc::new(Schema::new(fields)),
         })
     }
@@ -108,7 +104,8 @@ impl ChangeFeed {
         self.start
     }
 
-    /// The last version read (the latest when the range's end was past it or open).
+    /// The last version read (the latest when the range's end was past it or open; `start - 1`
+    /// for a range that reads nothing).
     #[must_use]
     pub fn end(&self) -> u64 {
         self.end
@@ -126,11 +123,18 @@ impl ChangeFeed {
     /// The kernel's errors building the scan; `DELTA_MISSING_CHANGE_DATA` for a version inside
     /// the range without the feed.
     pub async fn batches(&self) -> Result<ChangeBatches, KrishivError> {
-        let changes = Arc::clone(&self.changes);
         let ctx = ErrorContext {
             name: self.name.clone(),
             start: self.start,
             end: self.end,
+        };
+        let Some(changes) = self.changes.as_ref().map(Arc::clone) else {
+            return Ok(ChangeBatches {
+                engine: self.engine.clone(),
+                iter: Arc::new(Mutex::new(None)),
+                ctx,
+                schema: self.schema(),
+            });
         };
         let inner = ctx.clone();
         let iter = self
@@ -271,13 +275,22 @@ fn missing(start: u64, end: u64, version: u64) -> KrishivError {
     .into()
 }
 
+/// What [`open_on_pool`] found.
+struct Opened {
+    changes: Option<TableChanges>,
+    /// The feed's columns in the kernel's types (non-null change columns, as the kernel's).
+    schema: Arc<StructType>,
+    start: u64,
+    end: u64,
+}
+
 /// The checks and the kernel's `TableChanges`, on the log pool.
 fn open_on_pool(
     e: &DeltaEngine,
-    range: ChangeRange,
+    range: &ChangeRange,
     path_based: bool,
     label: &str,
-) -> Result<(TableChanges, u64), KrishivError> {
+) -> Result<Opened, KrishivError> {
     let root = e.table_root().clone();
     let latest = Snapshot::builder_for(root.as_str())
         .with_cancellation_token(e.kernel_cancellation())
@@ -288,35 +301,72 @@ fn open_on_pool(
         })?;
     check_read(label, &ReadProtocol::of(&latest))?;
     let last = latest.version();
-    let start = range.start;
-    if start > last {
+    let (start, end) = match resolve(e, &latest, range, label)? {
+        Versions::Range(start, end) => (start, end),
+        Versions::Empty(start) => return empty(&latest, start, label),
+    };
+    let after_latest = u64::try_from(start.version).is_ok_and(|s| s > last);
+    if after_latest {
         return Err(DeltaCdcStartVersionAfterLatest {
-            start: start.to_string(),
+            start: start.version.to_string(),
             latest: last.to_string(),
         }
         .into());
     }
-    if let Some(end) = range.end
-        && end < start
+    if let Some(end) = end
+        && (instants_reversed(start, Some(end)) || end.version < start.version)
     {
         return Err(DeltaInvalidCdcRange {
-            start: start.to_string(),
-            end: end.to_string(),
+            start: start.version.to_string(),
+            end: end.version.to_string(),
         }
         .into());
     }
-    let end = range.end.map_or(last, |end| end.min(last));
-    match TableChanges::try_new(root, e, start, Some(end)) {
-        Ok(changes) => Ok((changes, end)),
+    let Ok(first) = u64::try_from(start.version) else {
+        return Err(DeltaLogFileNotFound {
+            version: start.version.to_string(),
+            checkpoint_version: "-1".to_owned(),
+            log_path: format!("{}/_delta_log", hadoop_path(&root)),
+        }
+        .into());
+    };
+    let end = end
+        .and_then(|Resolved { version, .. }| u64::try_from(version).ok())
+        .map_or(last, |end| end.min(last));
+    match TableChanges::try_new(root, e, first, Some(end)) {
+        Ok(changes) => Ok(Opened {
+            schema: Arc::new(changes.schema().clone()),
+            changes: Some(changes),
+            start: first,
+            end,
+        }),
         Err(err) => match err.without_backtrace() {
             KernelError::ChangeDataFeedUnsupported(_) => {
-                let first = first_without_feed(e, &latest, start, end)
+                let off = first_without_feed(e, &latest, first, end)
                     .map_err(|err| from_kernel(&err, label))?;
-                Err(missing(start, end, first.unwrap_or(end)))
+                Err(missing(first, end, off.unwrap_or(end)))
             }
             _ => Err(snapshot_error(&err, label)),
         },
     }
+}
+
+/// A range that reads nothing: delta-spark's empty relation, the latest schema and the change
+/// columns.
+fn empty(latest: &Snapshot, start: u64, label: &str) -> Result<Opened, KrishivError> {
+    let table = latest.schema();
+    let fields = table.fields().cloned().chain([
+        StructField::not_null(CHANGE_COLUMNS[0], DataType::STRING),
+        StructField::not_null(CHANGE_COLUMNS[1], DataType::LONG),
+        StructField::not_null(CHANGE_COLUMNS[2], DataType::TIMESTAMP),
+    ]);
+    let schema = StructType::try_new(fields).map_err(|err| from_kernel(&err, label))?;
+    Ok(Opened {
+        changes: None,
+        schema: Arc::new(schema),
+        start,
+        end: start.saturating_sub(1),
+    })
 }
 
 /// The first version in `start..=end` whose table configuration has the feed off; `None` when
