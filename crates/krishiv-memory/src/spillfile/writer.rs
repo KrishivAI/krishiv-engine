@@ -1070,6 +1070,12 @@ mod scratch_tests {
     fn scratch_bound_covers_a_slice_of_its_size() {
         let (utf8, list) = (utf8_slice(), list_slice());
         assert!(largest_buffer(&utf8.data().column(0).to_data()) >= 2_000_000);
+        // The copy term of a slice is its encoded share, not the 2 MB
+        // backing values buffer it shares with the batch.
+        for slice in [&utf8, &list] {
+            let full = largest_buffer(&slice.data().column(0).to_data());
+            assert!(scratch_bytes(slice, frame(slice), true) < copy_bytes_bound(full));
+        }
         let eight = {
             let fields: Vec<_> = (0..8)
                 .map(|i| Field::new(format!("c{i}"), DataType::Int64, true))

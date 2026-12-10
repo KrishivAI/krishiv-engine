@@ -685,6 +685,7 @@ impl tracing::Subscriber for StderrEvents {
 fn run_two_tasks(
     probe: &[Option<i64>],
     build: &[Option<i64>],
+    build_rows: usize,
     limit: usize,
 ) -> [(Vec<String>, Counters); 2] {
     let (_dir, scope) = spill_scope();
@@ -717,7 +718,7 @@ fn run_two_tasks(
         .unwrap();
         let plan = Arc::new(NestedLoopJoinNode {
             join,
-            build: Arc::new(Scan(source("b", batches("b", build, 4_096)))),
+            build: Arc::new(Scan(source("b", batches("b", build, build_rows)))),
             probe: Arc::new(Scan(source("p", batches("p", probe, 16)))),
         });
         let query = QueryContext::new(
@@ -791,7 +792,7 @@ fn two_tasks_of_one_query_share_their_chunks() {
     )
     .unwrap();
     let alone = counter(&alone, "build_chunks");
-    let [(a, ca), (b, cb)] = run_two_tasks(&probe, &build, 2 * LIMIT);
+    let [(a, ca), (b, cb)] = run_two_tasks(&probe, &build, 4_096, 2 * LIMIT);
     assert_eq!(a, want);
     assert_eq!(b, want);
     for c in [&ca, &cb] {
@@ -812,11 +813,17 @@ fn two_tasks_of_one_query_share_their_chunks() {
 /// `UNABLE_TO_ACQUIRE_MEMORY` at this limit (`two_tasks_of_one_query_share_their_chunks`
 /// on CI, at twice the limit, more rarely). One run is a stress smoke test
 /// that the old code passed most of the time: the waits are covered
-/// deterministically by `krishiv-memory`'s `tests/abort_waits.rs`.
+/// deterministically by `krishiv-memory`'s `src/tests/abort_waits.rs`.
 /// `KRISHIV_NLJ_TWO_TASK_RUNS` repeats it (a stress loop).
 /// Below two writes' scratch at once (two 64 KiB slices, compressed:
-/// `SpillWriter::scratch_bound`, about 327 KiB each), above one.
+/// `SpillWriter::scratch_bound`, about 327 KiB each), above one. A write
+/// reserves the scratch of its largest slice, so the build batches are
+/// `OVERFILL_BUILD_ROWS` rows: a frame of at least one full slice (a
+/// 4,096-row `Int64` batch is a 32 KiB frame, whose two writes fit).
 const TWO_WRITES_OVERFILL: usize = 576 << 10;
+/// Build rows per batch in the overfill test: `Int64` values and validity
+/// past one 64 KiB write slice.
+const OVERFILL_BUILD_ROWS: usize = 8_192;
 const _: () = assert!(
     2 * krishiv_memory::SpillWriter::scratch_bound(64 << 10) > TWO_WRITES_OVERFILL
         && krishiv_memory::SpillWriter::scratch_bound(64 << 10) < TWO_WRITES_OVERFILL
@@ -829,8 +836,15 @@ fn two_tasks_finish_when_their_spill_writes_fill_the_pool() {
     let probe: Vec<Option<i64>> = (0..64).map(|i| Some((i * 499) % 100_000)).collect();
     let build: Vec<Option<i64>> = (0..300_000).map(|i| Some((i * 7) % 100_000)).collect();
     let want = expected_by(JoinType::FullOuter, &is_near, &probe, &build);
+    // A write of a full build batch reserves a full slice's scratch.
+    let first = &batches("b", &build, OVERFILL_BUILD_ROWS)[0];
+    assert!(
+        krishiv_memory::SpillWriter::frame_bytes(first) >= 64 << 10,
+        "a full build batch is under one write slice"
+    );
     for _ in 0..runs {
-        let [(a, _), (b, _)] = run_two_tasks(&probe, &build, TWO_WRITES_OVERFILL);
+        let [(a, _), (b, _)] =
+            run_two_tasks(&probe, &build, OVERFILL_BUILD_ROWS, TWO_WRITES_OVERFILL);
         assert_eq!(a, want);
         assert_eq!(b, want);
     }
