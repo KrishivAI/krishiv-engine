@@ -162,7 +162,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 38, 39, 40, 41, 42"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -262,19 +262,19 @@ pub mod node {
         #[prost(message, tag = "35")]
         Tail(super::TailNode),
         /// feature: ivm_v1
-        #[prost(message, tag = "36")]
+        #[prost(message, tag = "38")]
         StreamDeltaScan(super::StreamDeltaScanNode),
         /// feature: ivm_v1
-        #[prost(message, tag = "37")]
+        #[prost(message, tag = "39")]
         StreamDeltaJoin(super::StreamDeltaJoinNode),
         /// feature: ivm_v1
-        #[prost(message, tag = "38")]
+        #[prost(message, tag = "40")]
         StreamIncAggregate(super::StreamAggregateNode),
         /// feature: ivm_v1
-        #[prost(message, tag = "39")]
+        #[prost(message, tag = "41")]
         StreamDistinct(super::StreamDistinctNode),
         /// feature: ivm_v1
-        #[prost(message, tag = "40")]
+        #[prost(message, tag = "42")]
         StreamRecomputeGroups(super::StreamAggregateNode),
     }
 }

@@ -206,15 +206,15 @@ message Node {
     // feature: tail
     TailNode tail = 35;
     // feature: ivm_v1
-    StreamDeltaScanNode stream_delta_scan = 36;
+    StreamDeltaScanNode stream_delta_scan = 38;
     // feature: ivm_v1
-    StreamDeltaJoinNode stream_delta_join = 37;
+    StreamDeltaJoinNode stream_delta_join = 39;
     // feature: ivm_v1
-    StreamAggregateNode stream_inc_aggregate = 38;
+    StreamAggregateNode stream_inc_aggregate = 40;
     // feature: ivm_v1
-    StreamDistinctNode stream_distinct = 39;
+    StreamDistinctNode stream_distinct = 41;
     // feature: ivm_v1
-    StreamAggregateNode stream_recompute_groups = 40;
+    StreamAggregateNode stream_recompute_groups = 42;
   }
 }
 
