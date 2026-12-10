@@ -988,6 +988,13 @@ impl Instantiation<'_> {
 
     fn untagged(&mut self, n: &PhysNode) -> Result<Built> {
         match n {
+            PhysNode::StreamDeltaScan(_)
+            | PhysNode::StreamDeltaJoin(_)
+            | PhysNode::StreamIncAggregate(_)
+            | PhysNode::StreamDistinct(_)
+            | PhysNode::StreamRecomputeGroups(_) => Err(internal(
+                "an incremental (stream) plan node reached batch instantiation".to_owned(),
+            )),
             PhysNode::PythonEval { .. } => self.python_eval(n),
             PhysNode::PythonMap { .. }
             | PhysNode::PythonGroupMap { .. }

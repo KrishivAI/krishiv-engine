@@ -80,12 +80,13 @@ pub use instantiate::{
     instantiate_task, planned_exchange_schemas,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
-pub use stream::{
-    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan,
-};
 pub use splits::{
     ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges, files_of,
     partitions_of, plan_file_partitions,
+};
+pub use stream::{
+    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -1385,7 +1386,8 @@ impl PhysNode {
             | Self::Range(_)
             | Self::SharedRead { .. }
             | Self::ExchangeSource { .. }
-            | Self::LoopRef { .. } => Vec::new(),
+            | Self::LoopRef { .. }
+            | Self::StreamDeltaScan(_) => Vec::new(),
             Self::Filter {
                 input, subqueries, ..
             }
@@ -1429,6 +1431,9 @@ impl PhysNode {
             Self::UnionLoop {
                 anchor, recursive, ..
             } => vec![anchor.as_ref(), recursive.as_ref()],
+            Self::StreamDeltaJoin(j) => j.inputs.iter().map(|i| &i.input).collect(),
+            Self::StreamIncAggregate(a) | Self::StreamRecomputeGroups(a) => vec![a.input.as_ref()],
+            Self::StreamDistinct(d) => vec![d.input.as_ref()],
         }
     }
 
@@ -1452,7 +1457,8 @@ impl PhysNode {
             | Self::Range(_)
             | Self::SharedRead { .. }
             | Self::ExchangeSource { .. }
-            | Self::LoopRef { .. } => Vec::new(),
+            | Self::LoopRef { .. }
+            | Self::StreamDeltaScan(_) => Vec::new(),
             Self::Filter {
                 input, subqueries, ..
             }
@@ -1496,6 +1502,9 @@ impl PhysNode {
             Self::UnionLoop {
                 anchor, recursive, ..
             } => vec![anchor.as_mut(), recursive.as_mut()],
+            Self::StreamDeltaJoin(j) => j.inputs.iter_mut().map(|i| &mut i.input).collect(),
+            Self::StreamIncAggregate(a) | Self::StreamRecomputeGroups(a) => vec![a.input.as_mut()],
+            Self::StreamDistinct(d) => vec![d.input.as_mut()],
         }
     }
 }
