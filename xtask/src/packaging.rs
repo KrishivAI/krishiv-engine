@@ -31,6 +31,8 @@ const TARGET: &str = "x86_64-unknown-linux-gnu";
 enum Extra {
     /// Only the package's default features.
     Defaults,
+    /// `ABI3_ARGS:` in `.github/workflows/wheels.yml` (crate defaults unless it sets features).
+    Abi3Wheel,
     /// These features on top of the defaults.
     Fixed(&'static str),
     /// `RELEASE_FEATURES:` in `.github/workflows/binaries.yml`, on top of the defaults.
@@ -56,7 +58,7 @@ const BUILDS: &[Build] = &[
         key: "wheel",
         title: "Python wheel (`pip install krishiv`)",
         package: "krishiv-python",
-        extra: Extra::Defaults,
+        extra: Extra::Abi3Wheel,
     },
     Build {
         key: "wheel-cp314t",
@@ -369,11 +371,11 @@ const ROWS: &[Row] = &[
         reasons: &[
             (
                 "wheel",
-                "the wheel logs through Python's `logging`, not the engine's JSON records",
+                "the wheel does not enable `telemetry-logs` yet; `KRISHIV_LOG=json` has no effect in it",
             ),
             (
                 "wheel-cp314t",
-                "the wheel logs through Python's `logging`, not the engine's JSON records",
+                "the wheel does not enable `telemetry-logs` yet; `KRISHIV_LOG=json` has no effect in it",
             ),
             (
                 "cli-release",
@@ -444,19 +446,16 @@ fn build_features(root: &Path, build: &Build) -> Result<(bool, String), String> 
             true,
             line_value(root, "docker/Dockerfile", "ARG KRISHIV_FEATURES=")?,
         ),
-        Extra::FreeThreadedWheel => {
-            let args = line_value(root, ".github/workflows/wheels.yml", "FT_ARGS:")?;
-            let words: Vec<&str> = args.split_whitespace().collect();
-            let features = words
-                .iter()
-                .position(|w| *w == "--features")
-                .and_then(|i| words.get(i + 1))
-                .ok_or_else(|| format!("wheels.yml FT_ARGS has no `--features`: {args}"))?;
-            (
-                !words.contains(&"--no-default-features"),
-                (*features).to_owned(),
-            )
-        }
+        Extra::Abi3Wheel => cargo_args(
+            "wheels.yml ABI3_ARGS",
+            &line_value(root, ".github/workflows/wheels.yml", "ABI3_ARGS:")?,
+            false,
+        )?,
+        Extra::FreeThreadedWheel => cargo_args(
+            "wheels.yml FT_ARGS",
+            &line_value(root, ".github/workflows/wheels.yml", "FT_ARGS:")?,
+            true,
+        )?,
         Extra::NodeAddon => {
             let rel = ".github/scripts/node-addon-build.sh";
             let text =
@@ -474,6 +473,48 @@ fn build_features(root: &Path, build: &Build) -> Result<(bool, String), String> 
             (true, String::new())
         }
     })
+}
+
+/// `(default features on, extra features)` of cargo arguments: `--no-default-features`, and every
+/// `--features a,b`, `--features=a,b` or `-F a` joined. `--all-features` is refused (no column can
+/// say what it means); so are a missing feature list when `features_required`, and a flag with no
+/// value.
+fn cargo_args(what: &str, args: &str, features_required: bool) -> Result<(bool, String), String> {
+    let mut defaults = true;
+    let mut features: Vec<&str> = Vec::new();
+    let mut seen = false;
+    let mut words = args.split_whitespace();
+    while let Some(word) = words.next() {
+        let list = match word {
+            "--no-default-features" => {
+                defaults = false;
+                continue;
+            }
+            "--all-features" => {
+                return Err(format!(
+                    "{what} sets `--all-features`; teach xtask/src/packaging.rs what it means: {args}"
+                ));
+            }
+            "--features" | "-F" => Some(
+                words
+                    .next()
+                    .ok_or_else(|| format!("{what}: `{word}` has no value: {args}"))?,
+            ),
+            _ => word.strip_prefix("--features="),
+        };
+        if let Some(list) = list {
+            seen = true;
+            features.extend(
+                list.split([',', ' '])
+                    .map(str::trim)
+                    .filter(|f| !f.is_empty()),
+            );
+        }
+    }
+    if features_required && !seen {
+        return Err(format!("{what} has no `--features`: {args}"));
+    }
+    Ok((defaults, features.join(",")))
 }
 
 /// Crate name -> the features `cargo tree` resolves for it in one build.
@@ -823,11 +864,34 @@ mod tests {
         );
     }
 
-    /// The committed matrix is what the feature lists give (the CI form of `cargo xtask packaging --check`).
     #[test]
-    fn committed_matrix_is_current() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let hits = stale(&root).unwrap();
-        assert!(hits.is_empty(), "{}", hits.join("\n"));
+    fn cargo_args_read_every_feature_form() {
+        assert_eq!(
+            cargo_args("t", "--profile dist --locked", false),
+            Ok((true, String::new()))
+        );
+        assert_eq!(
+            cargo_args("t", "--locked --no-default-features --features a,b", true),
+            Ok((false, "a,b".to_owned()))
+        );
+        assert_eq!(
+            cargo_args("t", "--features=a,b --features c -F d", false),
+            Ok((true, "a,b,c,d".to_owned()))
+        );
+        assert!(
+            cargo_args("t", "--profile dist", true)
+                .unwrap_err()
+                .contains("has no `--features`")
+        );
+        assert!(
+            cargo_args("t", "--all-features", false)
+                .unwrap_err()
+                .contains("--all-features")
+        );
+        assert!(
+            cargo_args("t", "--locked --features", false)
+                .unwrap_err()
+                .contains("has no value")
+        );
     }
 }

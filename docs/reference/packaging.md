@@ -109,7 +109,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 ### JSON logs with query and trace ids (`KRISHIV_LOG=json`)
 
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): the wheel logs through Python's `logging`, not the engine's JSON records.
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): the wheel does not enable `telemetry-logs` yet; `KRISHIV_LOG=json` has no effect in it.
 - CLI release binaries (install.sh, GitHub releases): `telemetry-logs` is not in `RELEASE_FEATURES` yet.
 - Container image: `telemetry-logs` is not in the image's `KRISHIV_FEATURES` yet.
 - `cargo install krishiv-cli`, `krishiv` crate (default features): opt-in feature `telemetry-logs`.

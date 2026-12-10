@@ -745,12 +745,12 @@
         {
           "artifact": "wheel",
           "available": false,
-          "reason": "the wheel logs through Python's `logging`, not the engine's JSON records"
+          "reason": "the wheel does not enable `telemetry-logs` yet; `KRISHIV_LOG=json` has no effect in it"
         },
         {
           "artifact": "wheel-cp314t",
           "available": false,
-          "reason": "the wheel logs through Python's `logging`, not the engine's JSON records"
+          "reason": "the wheel does not enable `telemetry-logs` yet; `KRISHIV_LOG=json` has no effect in it"
         },
         {
           "artifact": "cli-release",
