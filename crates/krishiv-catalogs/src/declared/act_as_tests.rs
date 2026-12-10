@@ -372,9 +372,41 @@ fn an_unreadable_token_file_on_a_commit_names_no_path() {
     );
 }
 
+/// `text` with its `%XX` escapes decoded (the header's percent-encoding).
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(b) = text
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The act-as names of the requests `server` saw from `from` on.
+fn act_as_names(server: &Server, from: usize) -> Vec<Option<String>> {
+    server.seen()[from..]
+        .iter()
+        .map(|r| r.header(ACT_AS_USER).map(str::to_owned))
+        .collect()
+}
+
 /// The registry gives a token catalog with `option.actAsUser` the session principal's identity
 /// (E5 found it called as the server, so every call failed closed with no end user): SQL in a
-/// server session for `alice` reaches the catalog with her name and the server's token.
+/// server session for `alice` reaches the catalog with her name and the server's token; `bob`'s
+/// session on the same runtime is named as bob on every request, `/v1/config` included (no answer
+/// fetched for alice serves him); and the server's own base session, which nobody authenticated,
+/// is named as the local OS user (`Principal::local_user`, ADR 0046 §6).
 #[test]
 fn a_server_session_names_its_principal_to_an_act_as_catalog() {
     use krishiv_plan::analyzer::PolicyVersion;
@@ -397,15 +429,21 @@ fn a_server_session_names_its_principal_to_an_act_as_catalog() {
         ],
         &[],
     );
-    let alice = base.new_session_as(
-        Principal::new("alice@example.com", PrincipalKind::User),
-        std::sync::Arc::new(RolePolicy::new(
-            Some(Role::Admin),
-            Role::Admin,
-            PolicyVersion(1),
-        )),
-    );
-    block_on(async { alice.sql("SHOW NAMESPACES IN lake").await?.collect().await }).unwrap();
+    let as_user = |name: &str| {
+        base.new_session_as(
+            Principal::new(name, PrincipalKind::User),
+            std::sync::Arc::new(RolePolicy::new(
+                Some(Role::Admin),
+                Role::Admin,
+                PolicyVersion(1),
+            )),
+        )
+    };
+    let list = |s: &krishiv_session::Session| {
+        block_on(async { s.sql("SHOW NAMESPACES IN lake").await?.collect().await }).unwrap();
+    };
+
+    list(&as_user("alice@example.com"));
     let seen = server.seen();
     assert!(!seen.is_empty(), "the catalog was asked");
     for r in &seen {
@@ -417,4 +455,30 @@ fn a_server_session_names_its_principal_to_an_act_as_catalog() {
         );
         assert_eq!(r.header("authorization"), Some("Bearer good-1"));
     }
+
+    let before = server.seen().len();
+    list(&as_user("bob"));
+    let bobs = act_as_names(&server, before);
+    assert!(
+        server.seen()[before..]
+            .iter()
+            .any(|r| path(r) == "/v1/config"),
+        "bob's configuration is fetched for him"
+    );
+    assert!(
+        !bobs.is_empty() && bobs.iter().all(|n| n.as_deref() == Some("bob")),
+        "{bobs:?}"
+    );
+
+    let before = server.seen().len();
+    list(&base);
+    let local = Principal::local_user().name;
+    let names = act_as_names(&server, before);
+    assert!(
+        !names.is_empty()
+            && names
+                .iter()
+                .all(|n| n.as_deref().map(percent_decoded).as_deref() == Some(local.as_str())),
+        "{names:?} vs {local}"
+    );
 }
