@@ -14,6 +14,10 @@ Paths are relative to this crate.
 - `src/local.rs` `LocalShuffle`: `krishiv_exec::exchange::Exchange` for one process; frames in memory or one file per
   map output attempt in a spill scope; commit before read, first committed attempt per map partition wins, a dropped
   or losing writer's file is removed; every read checks checksum, version, header identity and the `End` frame.
+- `src/stream_wire.rs` (+ `stream_wire/tests.rs`) the wire form of stream channel messages (0.4 S0 §1.4):
+  `meta` = `[frame_version, kind, fields LE]` (Flight `app_metadata`), `body` = Arrow IPC of one batch for `Data`
+  only (weights as the last column `__krishiv_weight`, CRC32C in meta); `Credit` reverse, `Hello` both ways with
+  `negotiate` = min of the two highest versions. Becomes an on-disk format with unaligned checkpoints (T014).
 - `src/tests.rs` format and commit tests.
 
 ## Invariants

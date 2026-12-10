@@ -3746,6 +3746,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-exec",
  "krishiv-memory",
+ "krishiv-types",
  "tempfile",
  "thiserror",
 ]
