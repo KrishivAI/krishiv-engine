@@ -352,6 +352,16 @@ impl Resolver<'_> {
                 e.origin,
             ));
         }
+        // `time(x)` is `CAST(x AS TIME)`: with `spark.sql.timeType.enabled`
+        // off Spark 4.2.0 and 4.3.0 refuse the type before the cast is
+        // checked, whatever `x` is (the `time` cases of both function
+        // matrices), as the `Cast` arm does.
+        if !self.ctx.conf.time_type && to.any_type(&|t| matches!(t, DataType::Time { .. })) {
+            return Err(AnalysisError::new(
+                krishiv_common::error::UnsupportedTimeType {},
+                e.origin,
+            ));
+        }
         let arg = &kids[0];
         let mode = if self.ctx.conf.ansi {
             CastMode::Ansi

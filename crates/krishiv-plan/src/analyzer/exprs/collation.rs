@@ -647,8 +647,8 @@ impl Resolver<'_> {
         }
         // A call qualified by anything but the built-in catalog is resolved (or refused) by
         // `expr_node_inner`; the rewrites below would replace it with the built-in.
-        let rewritable =
-            f.qualifier.is_empty() || super::super::bind::is_builtin_qualifier(&f.qualifier);
+        let rewritable = f.qualifier.is_empty()
+            || super::super::bind::is_builtin_qualifier(&f.qualifier, self.ctx.profile);
         // Comparisons of `UTF8_LCASE` / `_RTRIM` strings compare their keys (design 3.3, unit 3a).
         if (KEYED.contains(&name.as_str()) || (rewritable && KEYED_SEARCH.contains(&name.as_str())))
             && !f.distinct

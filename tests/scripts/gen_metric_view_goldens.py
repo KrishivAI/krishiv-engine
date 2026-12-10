@@ -1559,6 +1559,47 @@ def read_cases() -> None:
         ],
         tables=False,
     )
+    # Follow-up F1: a temporary view over a metric view, by SQL and by createOrReplaceTempView.
+    f1 = "follow-up F1 temporary view"
+    agg = "SELECT region, measure(count_sum) AS c FROM mv GROUP BY region"
+    rcase("temp_view_aggregate", f1, [f"CREATE TEMPORARY VIEW tv AS {agg}", "SELECT * FROM tv ORDER BY region"])
+    rcase("temp_view_star", f1, ["CREATE TEMPORARY VIEW tv AS SELECT * FROM mv", "SELECT * FROM tv"])
+    rcase("temp_view_dimension", f1, ["CREATE TEMPORARY VIEW tv AS SELECT region FROM mv", "SELECT * FROM tv"])
+    rcase(
+        "temp_view_measure_outside",
+        f1,
+        [
+            "CREATE TEMPORARY VIEW tv AS SELECT region, count_sum FROM mv",
+            "SELECT region, measure(count_sum) FROM tv GROUP BY region ORDER BY region",
+        ],
+    )
+    rcase(
+        "temp_view_over_metric_view",
+        f1,
+        ["CREATE TEMPORARY VIEW tv AS SELECT * FROM mv", "SELECT region, measure(count_sum) FROM tv GROUP BY region"],
+    )
+    case(
+        "read_temp_view_api",
+        "read",
+        f1,
+        [
+            mv(),
+            api("via_temp", first=agg, then="SELECT * FROM _r ORDER BY region"),
+            api("via_temp", first="SELECT * FROM mv", then="SELECT region, measure(count_sum) FROM _r GROUP BY region"),
+            api("via_temp", first="SELECT region FROM mv", then="SELECT * FROM _r"),
+        ],
+    )
+    # Follow-up F2: the cache commands over a metric view.
+    f2 = "follow-up F2 cache"
+    case("ddl_cache_lazy", "ddl", f2, [mv(), sql("CACHE LAZY TABLE mv")])
+    case("ddl_cache_as_select_star", "ddl", f2, [mv(), sql("CACHE TABLE t AS SELECT * FROM mv")])
+    case(
+        "ddl_cache_as_select_aggregate",
+        "ddl",
+        f2,
+        [mv(), sql(f"CACHE TABLE t AS {agg}"), sql("SELECT * FROM t ORDER BY region"), sql("UNCACHE TABLE t")],
+    )
+    case("ddl_cache_lazy_as_select", "ddl", f2, [mv(), sql(f"CACHE LAZY TABLE t AS {agg}"), sql("SELECT * FROM t")])
 
 
 def gate_cases() -> None:

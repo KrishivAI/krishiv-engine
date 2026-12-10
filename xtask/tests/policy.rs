@@ -136,6 +136,19 @@ fn the_daily_gates_select_release_branches_from_the_cut_to_the_tag() {
 
 #[test]
 #[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
+fn the_code_scanning_gate_refuses_high_alerts_and_undocumented_mediums() {
+    let script = root().join(".github/scripts/test-code-scanning-gate.sh");
+    let out = Command::new("bash").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)] // runs a shell script: on Windows `bash` is WSL's, `sh` absent
 fn commit_msg_hook_adds_the_sign_off_and_still_refuses_ai_attribution() {
     let script = root().join(".githooks/test-commit-msg.sh");
     let out = Command::new("sh").arg(&script).output().unwrap();
@@ -216,7 +229,6 @@ fn build_args_list_reads_only_its_block() {
 /// test that needs feature `f`) and `core` (a library and a test).
 #[cfg(unix)]
 fn stage_args(stage: &str, scope: &str, tree: &str) -> String {
-    let dir = tempfile::tempdir().unwrap();
     let meta = r#"{"workspace_members": ["cli", "core"], "packages": [
         {"id": "cli", "name": "krishiv-cli", "manifest_path": "/w/cli/Cargo.toml", "targets": [
             {"name": "krishiv", "kind": ["bin"]},
@@ -229,21 +241,80 @@ fn stage_args(stage: &str, scope: &str, tree: &str) -> String {
             {"name": "dep", "kind": ["lib"]}, {"name": "dep_tests", "kind": ["test"]}]}],
         "resolve": {"nodes": [{"id": "cli", "features": ["f"]}, {"id": "core", "features": []},
             {"id": "dep", "features": []}]}}"#;
-    std::fs::write(dir.path().join("meta.json"), meta).unwrap();
-    std::fs::write(dir.path().join("tree.txt"), tree).unwrap();
-    let out = Command::new("python3")
-        .arg("-I")
-        .arg(root().join(".github/scripts/stage-args.py"))
-        .args([stage, "meta.json", "tree.txt", scope])
-        .current_dir(dir.path())
-        .output()
-        .unwrap();
+    let out = run_stage_args(meta, stage, scope, tree);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// Runs `.github/scripts/stage-args.py` for `stage` over the workspace `meta` and the `cargo tree` lines `tree`.
+#[cfg(unix)]
+fn run_stage_args(meta: &str, stage: &str, scope: &str, tree: &str) -> std::process::Output {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("meta.json"), meta).unwrap();
+    std::fs::write(dir.path().join("tree.txt"), tree).unwrap();
+    Command::new("python3")
+        .arg("-I")
+        .arg(root().join(".github/scripts/stage-args.py"))
+        .args([stage, "meta.json", "tree.txt", scope])
+        .current_dir(dir.path())
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[cfg(unix)] // runs python3 the way the CI step does
+fn the_staged_test_run_reads_proc_macro_members_and_refuses_a_split_test_name() {
+    // `macros` is a proc-macro with a test that needs `g`; `cli` and `core` both have a test `server`, and
+    // only cli's needs feature `f`.
+    let meta = r#"{"workspace_members": ["cli", "core", "pm"], "packages": [
+        {"id": "cli", "name": "krishiv-cli", "manifest_path": "/w/cli/Cargo.toml", "targets": [
+            {"name": "krishiv", "kind": ["bin"]},
+            {"name": "server", "kind": ["test"], "required-features": ["f"]}]},
+        {"id": "core", "name": "krishiv-core", "manifest_path": "/w/core/Cargo.toml", "targets": [
+            {"name": "krishiv_core", "kind": ["lib"]}, {"name": "server", "kind": ["test"]}]},
+        {"id": "pm", "name": "krishiv-macros", "manifest_path": "/w/pm/Cargo.toml", "targets": [
+            {"name": "krishiv_macros", "kind": ["proc-macro"]},
+            {"name": "macro_tests", "kind": ["test"], "required-features": ["g"]}]}],
+        "resolve": {"nodes": [{"id": "cli", "features": ["f"]}, {"id": "core", "features": []},
+            {"id": "pm", "features": ["g"]}]}}"#;
+    let stdout = |stage: &str, scope: &str, tree: &str| {
+        let out = run_stage_args(meta, stage, scope, tree);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    // cargo prints a proc-macro as `name vX (proc-macro) (/path)`: its features are read, so its test runs.
+    let pm = "krishiv-macros v0.3.1 (proc-macro) (/w/pm)|g\n";
+    assert_eq!(stdout("m-r", "-p krishiv-macros", pm), "--test macro_tests");
+    assert_eq!(stdout("units", "-p krishiv-macros", pm), "--lib");
+    // Both `server` targets on: named once (cargo runs it in both members).
+    let on = "krishiv-cli v0.3.1 (/w/cli)|f\nkrishiv-core v0.3.1 (/w/core)|\n";
+    assert_eq!(
+        stdout("s", "-p krishiv-cli -p krishiv-core", on),
+        "--test server"
+    );
+    assert_eq!(stdout("s", "", ""), "--test server");
+    // One on, one off: cargo would refuse `--test server`, so the helper fails and names both members.
+    let off = "krishiv-cli v0.3.1 (/w/cli)|\nkrishiv-core v0.3.1 (/w/core)|\n";
+    let out = run_stage_args(meta, "s", "-p krishiv-cli -p krishiv-core", off);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success()
+            && err.contains("`server` is in krishiv-cli (off), krishiv-core (on)"),
+        "{err}"
+    );
+    // Only cli in scope with `f` off: its `server` is simply not named.
+    assert_eq!(
+        stdout("s", "-p krishiv-cli", "krishiv-cli v0.3.1 (/w/cli)|\n"),
+        ""
+    );
 }
 
 #[test]
@@ -430,10 +501,105 @@ fn ci_policy_wiring() {
         .find(|l| l.starts_with("    if: "))
         .unwrap_or_default()
         .to_owned();
+    // CI split (owner 2026-12-10), tier B: the wheels run on a pull request and in the merge queue only when
+    // the wheels can change; `changes.python` is computed for both events (nightly sets it).
     assert!(
         !wheels_if.contains("merge_group")
-            && wheels_if.contains("github.event_name != 'pull_request'"),
-        "the wheels run in the merge queue: {wheels_if}"
+            && wheels_if.contains("needs.changes.outputs.python == 'true'"),
+        "the wheels run when the wheels can change: {wheels_if}"
+    );
+    assert!(
+        changes.contains("if { [ \"$EVENT\" = \"pull_request\" ] || [ \"$EVENT\" = \"merge_group\" ]; } && ! git diff"),
+        "changes.python is path-scoped in the merge queue too"
+    );
+    // Tier B: the UI and proto checks follow their paths.
+    for (name, output) in [
+        ("ui", "ui"),
+        ("connect-protos", "protos"),
+        ("plan-protos", "protos"),
+        ("admin-protos", "protos"),
+    ] {
+        let condition = format!("needs.changes.outputs.{output} == 'true'");
+        assert!(
+            job(&ci, name)
+                .lines()
+                .any(|l| l.starts_with("    if: ") && l.contains(&condition)),
+            "{name} is path-scoped on {output}"
+        );
+    }
+    // Tier C: test-extra, budgets-measure and the budgets gate run in the merge queue and with the
+    // `run-full-ci` label; on any other pull request each reports its check at once (every step after the
+    // pass-through is guarded by `changes.full`).
+    assert!(
+        changes.contains(
+            "full=$(gh api \"repos/$REPO/issues/$PR/labels\" --jq 'any(.[]; .name == \"run-full-ci\")')"
+        ) && changes.contains("      full: ${{ steps.full.outputs.full }}\n"),
+        "changes lacks the `full` output"
+    );
+    for name in ["test-extra", "budgets-measure", "budgets"] {
+        let body = job(&ci, name);
+        let steps: Vec<&str> = body.split("\n      - ").skip(1).collect();
+        assert!(
+            steps.len() > 2
+                && steps[1].contains(
+                    "name: CI split pass-through\n        if: needs.changes.outputs.full != 'true'"
+                ),
+            "{name}: the step after the runner hardening is the pass-through"
+        );
+        for step in &steps[2..] {
+            assert!(
+                step.contains("needs.changes.outputs.full == 'true'"),
+                "{name}: a step is not guarded by `changes.full`: {step}"
+            );
+        }
+    }
+    // A queue entry whose base script ignores EVENT is not judged (bootstrap of the CI split).
+    assert!(
+        job(&ci, "budgets").contains(
+            "if [ \"$EVENT\" = merge_group ] && ! grep -qF 'EVENT:-pull_request' .github/scripts/budgets-measurement.sh; then"
+        ) && read(".github/scripts/budgets-measurement.sh").contains("event=${EVENT:-pull_request}"),
+        "the budgets gate passes a queue entry whose base cannot find a merge_group measurement"
+    );
+    for name in ["budgets-measure", "budgets", "gates-ready"] {
+        assert!(
+            job(&ci, name)
+                .lines()
+                .any(|l| l.starts_with("    if: ") && l.contains("merge_group")),
+            "{name} runs in the merge queue"
+        );
+    }
+    let coverage_job = read(".github/workflows/coverage.yml");
+    let diff_steps: Vec<&str> = coverage_job.split("\n      - ").skip(1).collect();
+    assert!(
+        diff_steps.len() > 2
+            && diff_steps[1].contains("id: split")
+            && diff_steps[1].contains(".name == \"run-full-ci\""),
+        "diff-coverage decides the CI split first"
+    );
+    for step in &diff_steps[2..] {
+        assert!(
+            step.contains("if: steps.split.outputs.full == 'true'")
+                || step.contains("if: steps.changes.")
+                || step.contains("if: steps.scope.")
+                || step.contains("&& steps.scope."),
+            "diff-coverage: a step runs without the CI split decision: {step}"
+        );
+    }
+    // Tier D: CodeQL and the full wheel matrix with the publish dry run on each push to main (and nightly).
+    let codeql = read(".github/workflows/codeql.yml");
+    assert!(
+        codeql.contains("  push:\n    branches: [main]\n  schedule:")
+            && !codeql.contains("pull_request"),
+        "codeql.yml runs on main and nightly, never on a pull request"
+    );
+    let main_push = read(".github/workflows/main-push.yml");
+    assert!(
+        main_push.contains("  push:\n    branches: [main]\n")
+            && main_push.contains("    uses: $/.github/workflows/wheels.yml\n")
+            && main_push.contains("      - run: .github/scripts/publish-dry-run.sh\n")
+            && !main_push.contains("pull_request")
+            && !main_push.contains("merge_group"),
+        "main-push.yml builds the wheel matrix and runs the publish dry run on main only"
     );
     // The nightly and the push run must not cancel each other, and a nightly failure is reported.
     assert!(
@@ -502,9 +668,9 @@ fn ci_policy_wiring() {
     }
     assert!(
         ci.contains(
-            "if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'"
+            "if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.rust == 'true'"
         ),
-        "budgets-measure is for pull requests"
+        "budgets-measure is for pull requests and the merge queue (CI split, tier C)"
     );
     // Main measurement: every commit, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
@@ -603,10 +769,30 @@ fn ci_policy_wiring() {
             "{job} has one checkout"
         );
         let checkout = body.find("actions/checkout@").unwrap();
-        let first_run = body.find("run:").unwrap();
-        assert!(checkout < first_run);
+        // Before the checkout only shell that runs no repository file: the CI split pass-through and, in
+        // `budgets`, the step naming the pull request judged (its base is the event's base or the queue's).
+        let before = &body[..checkout];
         assert!(
-            body[checkout..first_run].contains("ref: ${{ github.event.pull_request.base.sha }}"),
+            !before.contains("cargo ")
+                && !before.contains(".github/scripts")
+                && !before.contains("./"),
+            "{job} runs repository code before its checkout"
+        );
+        let first_run = checkout + body[checkout..].find("run:").unwrap();
+        let base_ref = if job == "budgets" {
+            assert!(
+                before.contains("QUEUE_BASE: ${{ github.event.merge_group.base_sha }}")
+                    && before.contains("PR_BASE: ${{ github.event.pull_request.base.sha }}")
+                    && before.contains("echo \"base=$QUEUE_BASE\"")
+                    && before.contains("echo \"base=$PR_BASE\""),
+                "budgets judges against the event's base commit"
+            );
+            "ref: ${{ steps.ctx.outputs.base }}"
+        } else {
+            "ref: ${{ github.event.pull_request.base.sha }}"
+        };
+        assert!(
+            body[checkout..first_run].contains(base_ref),
             "{job} must check out the base commit, not the pull request"
         );
         assert!(
@@ -1064,14 +1250,46 @@ const PUBLISH_MARKERS: [&str; 11] = [
 /// publishing (no token), crates.io with the `crates-io` environment's token. Nothing publishes on
 /// push, merge, tag or schedule; release-plz stays a dry run; exactly the crates listed in
 /// `.github/scripts/publish-crates.txt` are publishable.
+/// Local ruff, ty and Python runs leave these beside the scripts; they are untracked and hold no code.
+fn is_tool_cache(path: &std::path::Path) -> bool {
+    path.components().any(|c| {
+        let c = c.as_os_str().to_string_lossy();
+        c == "__pycache__" || c == ".ruff_cache" || c == ".mypy_cache" || c == ".pytest_cache"
+    })
+}
+
+/// Every file under `dir`, recursively, except the tool caches.
+fn github_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if is_tool_cache(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            github_files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn the_publishing_guard_skips_only_tool_caches() {
+    use std::path::Path;
+    assert!(is_tool_cache(Path::new(
+        ".github/scripts/__pycache__/x.pyc"
+    )));
+    assert!(is_tool_cache(Path::new(".github/scripts/.ruff_cache")));
+    assert!(!is_tool_cache(Path::new(".github/scripts/release/push.sh")));
+    assert!(!is_tool_cache(Path::new(".github/scripts/.hidden.sh")));
+}
+
 #[test]
 fn release_publishing_is_manual_and_gated() {
     let dir = root().join(".github");
     let mut files = Vec::new();
     for sub in ["workflows", "scripts"] {
-        for entry in std::fs::read_dir(dir.join(sub)).unwrap() {
-            files.push(entry.unwrap().path());
-        }
+        github_files(&dir.join(sub), &mut files);
     }
     let mut publishers = Vec::new();
     for path in &files {
@@ -1274,11 +1492,13 @@ fn release_publishing_is_manual_and_gated() {
     // The CLI binaries on the GitHub Release (owner 2026-11-23): manual dispatch, a `v*` tag only, the `release`
     // environment, after ci.yml, no secret.
     let assets = read(".github/workflows/publish-release-assets.yml");
+    // Trigger names only (two-space indent): the dispatch has an `inputs:` block (the T-3 rehearsal flag).
     let triggers: Vec<&str> = assets
         .lines()
         .skip_while(|l| *l != "on:")
         .skip(1)
         .take_while(|l| l.starts_with(' '))
+        .filter(|l| l.starts_with("  ") && !l.starts_with("   "))
         .map(str::trim)
         .collect();
     assert_eq!(
@@ -1290,6 +1510,40 @@ fn release_publishing_is_manual_and_gated() {
         assets.contains("startsWith(github.ref, 'refs/tags/v')")
             && !assets.contains("refs/heads/main"),
         "publish-release-assets.yml: only a v* tag may publish"
+    );
+    // The T-3 rehearsal mode (RR checklist item 1): off by default, draft only, never creates a tag, skips only the install test.
+    assert!(
+        assets.contains("      rehearsal:\n")
+            && assets.contains("        default: false\n")
+            && assets.contains("a rehearsal only uploads to a draft")
+            && assets.matches("gh release create").count() == 1
+            && assets.contains("gh release create \"$TAG\" --verify-tag --draft"),
+        "publish-release-assets.yml: the rehearsal input defaults to false, refuses a public release and only creates a verified-tag draft"
+    );
+    assert_eq!(
+        assets.matches("if: ${{ !inputs.rehearsal }}").count(),
+        1,
+        "publish-release-assets.yml: only verify-install may be skipped by the rehearsal"
+    );
+    // The signer the workflow verifies is the one the installer demands: install.sh must carry a line the workflow reads.
+    let installer = read("scripts/install.sh");
+    assert!(
+        installer
+            .lines()
+            .any(|l| l.starts_with("SIGNER_ID=") || l.starts_with("SIGNER=")),
+        "scripts/install.sh must define SIGNER_ID= or SIGNER=, which publish-release-assets.yml reads"
+    );
+    assert!(
+        (assets.contains("--cert-identity-regex \"$SIGNER_ID\"")
+            && installer.contains("--cert-identity-regex \"$SIGNER_ID\""))
+            || !installer.lines().any(|l| l.starts_with("SIGNER_ID=")),
+        "a SIGNER_ID installer and the workflow must verify with the same --cert-identity-regex flag"
+    );
+    assert!(
+        (assets.contains("--signer-workflow \"$SIGNER\"")
+            && installer.contains("--signer-workflow \"$SIGNER\""))
+            || !installer.lines().any(|l| l.starts_with("SIGNER=")),
+        "a SIGNER installer and the workflow must verify with the same --signer-workflow flag"
     );
     assert!(
         assets.contains("    uses: $/.github/workflows/ci.yml\n")
