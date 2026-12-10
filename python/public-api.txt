@@ -153,8 +153,8 @@ Session.def refresh_files(self) -> None
 Session.def refresh_table(self, name: str) -> None
 Session.def register_python_source(self, label: str, schema: object, read: object, plan: object | None=None) -> DataFrame
 Session.def register_python_udf(self, name: str, eval_type: int, return_type: str, deterministic: bool, thread_safe: bool, wrapper: object) -> int
-Session.def sql(self, query: str) -> DataFrame
-Session.def sql_over(self, query: str, frames: list[tuple[str, DataFrame]]) -> DataFrame
+Session.def sql(self, query: str, substituted: bool=False) -> DataFrame
+Session.def sql_over(self, query: str, frames: list[tuple[str, DataFrame]], substituted: bool=False) -> DataFrame
 Session.def table(self, name: str) -> DataFrame
 Session.def tagged(self, tags: list[str]) -> Session
 Session.def temp_table_names(self) -> list[str]
