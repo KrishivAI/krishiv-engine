@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Unbounded zigzag varints for the decimal data stream (values up to 128 bits).
+
 use std::io::Read;
 
 use crate::orc::error::Result;

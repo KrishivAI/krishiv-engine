@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Union column decoder: tag stream plus one child decoder per variant, as an Arrow sparse union.
+
 use std::sync::Arc;
 
 use arrow_array::ArrayRef;

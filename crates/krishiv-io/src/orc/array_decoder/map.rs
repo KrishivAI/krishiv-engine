@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Map column decoder: lengths, then the key and value children as one entries struct.
+
 use std::sync::Arc;
 
 use arrow_array::ArrayRef;

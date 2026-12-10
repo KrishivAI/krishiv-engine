@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Float and double streams: little-endian IEEE 754 values, no run-length encoding.
+
 use crate::orc::error::ResultExt;
 use bytes::BytesMut;
 

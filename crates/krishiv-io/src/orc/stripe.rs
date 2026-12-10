@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! A stripe: its metadata, footer, streams and the writer time zone its timestamps use.
+
 use std::{collections::HashMap, io::Read, sync::Arc};
 
 use crate::orc::error::ResultExt;
@@ -231,10 +233,7 @@ impl Stripe {
     ///
     /// # Example
     ///
-    /// ```no_run
-    /// # use orc_rust::stripe::Stripe;
-    /// # use orc_rust::reader::metadata::FileMetadata;
-    /// # fn example(stripe: &Stripe, file_metadata: &FileMetadata) -> Result<(), Box<dyn std::error::Error>> {
+    /// ```text
     /// let row_index = stripe.read_row_indexes(file_metadata)?;
     /// // Access statistics for each row group
     /// if let Some(col_index) = row_index.column(0) {
@@ -244,8 +243,6 @@ impl Stripe {
     ///         }
     ///     }
     /// }
-    /// # Ok(())
-    /// # }
     /// ```
     pub(crate) fn read_row_indexes(
         &self,

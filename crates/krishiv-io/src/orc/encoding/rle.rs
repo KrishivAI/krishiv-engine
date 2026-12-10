@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! The run-length decoder framework the byte and integer encodings share.
+
 use crate::orc::error::{OutOfSpecSnafu, Result};
 
 use super::PrimitiveValueDecoder;

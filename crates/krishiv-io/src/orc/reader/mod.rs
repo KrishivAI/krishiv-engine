@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! `ChunkReader`, the byte-range source the reader reads files through, and file metadata reading.
+
 pub(crate) mod metadata;
 
 use std::io::Read;

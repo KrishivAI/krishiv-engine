@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! A column of a stripe: its type, encoding and the footer it is read with.
+
 use std::sync::Arc;
 
 use crate::orc::encoding::integer::RleVersion;

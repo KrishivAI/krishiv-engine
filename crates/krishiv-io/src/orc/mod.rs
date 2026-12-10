@@ -4,7 +4,6 @@
 //! ORC reader, forked from orc-rust 0.9.0 (see NOTICE). Read-only: Krishiv writes ORC with its own writer (0.5).
 
 pub(crate) mod array_decoder;
-pub(crate) mod arrow_reader;
 pub(crate) mod bloom_filter;
 mod column;
 pub(crate) mod compression;

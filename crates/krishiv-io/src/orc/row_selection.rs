@@ -68,7 +68,7 @@ impl RowSelector {
 ///
 /// # Example
 ///
-/// ```
+/// ```text
 /// use orc_rust::row_selection::{RowSelection, RowSelector};
 ///
 /// // Create selectors: skip 100 rows, select 50, skip 200
@@ -142,7 +142,7 @@ impl RowSelection {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```text
     /// use orc_rust::row_selection::RowSelection;
     ///
     /// // Select rows 10-19 and 30-39 out of 50 total rows
@@ -260,7 +260,7 @@ impl RowSelection {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```text
     /// use orc_rust::row_selection::{RowSelection, RowSelector};
     ///
     /// let mut selection = RowSelection::from_consecutive_ranges(
@@ -332,7 +332,7 @@ impl RowSelection {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```text
     /// use orc_rust::row_selection::RowSelection;
     ///
     /// // 3 row groups: skip first, keep second, skip third

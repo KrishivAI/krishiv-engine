@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Integer run-length encoding version 2 and its four sub-encodings.
+
 use std::{io::Read, marker::PhantomData};
 
 #[cfg(test)]

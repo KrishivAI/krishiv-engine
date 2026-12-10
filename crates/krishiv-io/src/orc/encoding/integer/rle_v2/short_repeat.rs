@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Integer RLE v2 SHORT_REPEAT sub-encoding: one value repeated 3 to 10 times.
+
 use std::io::Read;
 
 use crate::orc::{

@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Struct column decoder: present stream plus one child decoder per field.
+
 use std::sync::Arc;
 
 use arrow_array::ArrayRef;

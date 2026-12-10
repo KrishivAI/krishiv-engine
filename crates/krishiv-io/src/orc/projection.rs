@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Projection mask: which columns of the ORC type tree are read.
+
 use crate::orc::schema::RootDataType;
 
 // TODO: be able to nest project (project columns within struct type)

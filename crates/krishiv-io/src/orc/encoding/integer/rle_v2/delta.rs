@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Integer RLE v2 DELTA sub-encoding: a base, a delta base and bit-packed deltas.
+
 use std::io::Read;
 
 use crate::orc::error::OptionExt;

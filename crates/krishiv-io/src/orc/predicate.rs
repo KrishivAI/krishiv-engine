@@ -90,8 +90,8 @@ impl ComparisonOp {
 ///
 /// # Example
 ///
-/// ```rust
-/// use orc_rust::predicate::{Predicate, ComparisonOp, PredicateValue};
+/// ```text
+/// use crate::orc::predicate::{Predicate, ComparisonOp, PredicateValue};
 ///
 /// // Create a predicate: age >= 18
 /// let predicate = Predicate::gte("age", PredicateValue::Int32(Some(18)));

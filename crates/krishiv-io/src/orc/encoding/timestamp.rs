@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Timestamp streams: seconds since the ORC epoch (2015-01-01) and scaled nanoseconds.
+
 use std::marker::PhantomData;
 
 use arrow_array::types::ArrowTimestampType;

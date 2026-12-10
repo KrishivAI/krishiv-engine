@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Shared integer helpers: varints, zigzag, bit-width tables and bit unpacking.
+
 use std::io::Read;
 
 use crate::orc::error::OptionExt;

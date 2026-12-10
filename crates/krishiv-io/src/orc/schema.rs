@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! ORC type tree from the file footer, checked for shape, and its mapping to Arrow types.
+
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::sync::Arc;

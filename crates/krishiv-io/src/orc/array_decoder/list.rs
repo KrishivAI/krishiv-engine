@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! List column decoder: lengths from the parent stream, child values decoded as one flat array.
+
 use std::sync::Arc;
 
 use arrow_array::ArrayRef;

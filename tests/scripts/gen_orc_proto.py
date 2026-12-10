@@ -145,7 +145,10 @@ def parse(text: str) -> tuple[list[Message], list[Enum]]:
             if not m:
                 raise SystemExit(f"cannot parse field line: {line}")
             name = m.group(2)
-            a = re.match(r"#\[prost\((\w+)(?: = \"([^\"]+)\")?, (optional|repeated)(?:, packed = \"\w+\")?, tag = \"(\d+)\"\)\]", attr)
+            a = re.match(
+                r"#\[prost\((\w+)(?: = \"([^\"]+)\")?, (optional|repeated)(?:, packed = \"\w+\")?, tag = \"(\d+)\"\)\]",
+                attr,
+            )
             if not a:
                 raise SystemExit(f"cannot parse attribute: {attr}")
             kind, arg, label, tag = a.group(1), a.group(2), a.group(3), int(a.group(4))
@@ -211,7 +214,6 @@ def main() -> None:
     def used(word: str) -> bool:
         return re.search(rf"\b{re.escape(word)}\b", src) is not None
 
-    by_name = {m.path: m for m in messages}
     kept_fields: dict[str, list[Field]] = {}
     for m in messages:
         kept_fields[m.path] = [f for f in m.fields if used(f.name)]
@@ -289,9 +291,7 @@ def main() -> None:
             else:
                 ty = SCALAR_RUST[f.kind]
                 getters.append(
-                    f"    pub(crate) fn {fname}(&self) -> {ty} {{\n"
-                    f"        self.{fname}.unwrap_or_default()\n"
-                    f"    }}"
+                    f"    pub(crate) fn {fname}(&self) -> {ty} {{\n        self.{fname}.unwrap_or_default()\n    }}"
                 )
         if getters:
             out.append(f"impl {m.path} {{")

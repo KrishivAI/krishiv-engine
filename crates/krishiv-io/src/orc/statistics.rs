@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Column statistics from the file, stripe and row-index entries.
+
 use crate::orc::{error, proto};
 
 /// Contains statistics for a specific column, for the entire file

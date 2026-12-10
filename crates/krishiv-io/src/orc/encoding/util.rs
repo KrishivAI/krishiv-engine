@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Byte reading helpers over `Read` that turn a short read into an ORC error.
+
 use std::io::Read;
 
 use crate::orc::error::ResultExt;

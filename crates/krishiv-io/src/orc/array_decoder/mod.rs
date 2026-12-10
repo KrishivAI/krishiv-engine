@@ -18,6 +18,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Column decoders from ORC streams to Arrow arrays, one per ORC type, built from the stripe's
+//! column encodings.
+
 use std::sync::Arc;
 
 use arrow_array::ArrayRef;

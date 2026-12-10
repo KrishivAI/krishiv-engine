@@ -18,6 +18,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Integer RLE v2 PATCHED_BASE sub-encoding: base-relative values plus a patch list for outliers;
+//! the patch list is bounds-checked.
+
 use std::io::Read;
 
 use crate::orc::error::OptionExt;

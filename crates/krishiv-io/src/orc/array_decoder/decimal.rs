@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Decimal column decoder: unbounded varint values rescaled to the column's precision and scale.
+
 use std::cmp::Ordering;
 use std::sync::Arc;
 

@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Byte run-length encoding (runs and literals of up to 128 bytes).
+
 use crate::orc::error::ResultExt;
 
 use crate::orc::error::{IoSnafu, OutOfSpecSnafu, Result};

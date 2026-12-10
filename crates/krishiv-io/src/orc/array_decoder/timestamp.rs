@@ -18,6 +18,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Timestamp column decoders: seconds and nanoseconds streams to Arrow timestamps, writer zone or
+//! instant.
+
 use std::sync::Arc;
 
 use crate::orc::{

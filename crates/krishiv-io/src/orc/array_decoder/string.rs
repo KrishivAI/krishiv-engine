@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! String and binary column decoders for the direct and dictionary encodings.
+
 use std::io::Read;
 use std::marker::PhantomData;
 use std::sync::Arc;

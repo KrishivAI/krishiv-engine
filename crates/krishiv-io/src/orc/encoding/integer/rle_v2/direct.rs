@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Integer RLE v2 DIRECT sub-encoding: bit-packed values of a fixed width.
+
 use std::io::Read;
 
 use crate::orc::encoding::integer::EncodingSign;

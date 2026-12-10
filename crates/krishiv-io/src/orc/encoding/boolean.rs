@@ -18,6 +18,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Boolean RLE: bits packed into bytes over the byte run-length encoding.
+
 use std::io::Read;
 
 use crate::orc::error::Result;
