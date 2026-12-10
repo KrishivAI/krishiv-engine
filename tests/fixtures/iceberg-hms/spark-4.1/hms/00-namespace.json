@@ -1,0 +1,8 @@
+{
+ "locationUri": "file:/warehouse/db1.db",
+ "name": "db1",
+ "owner": "krishiv",
+ "parameters": {
+  "owner": "krishiv"
+ }
+}

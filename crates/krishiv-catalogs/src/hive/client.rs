@@ -76,6 +76,9 @@ impl HmsConfig {
 pub enum HmsError {
     /// The metastore raised `MetaException`.
     Meta(String),
+    /// The metastore refused a write with another exception its IDL declares for the call
+    /// (`InvalidOperationException`, `NoSuchLockException`, `TxnAbortedException`, ...): the server answered.
+    Refused(String),
     /// A limit of [`HmsConfig`] was exceeded: nothing was loaded.
     Limit(Limit),
     /// The connection, the protocol or the server failed (including a timeout or a server that wants SASL).
@@ -161,10 +164,12 @@ impl Write for GuardedWrite {
 pub struct HmsClient {
     input: Box<dyn TInputProtocol + Send>,
     output: Box<dyn TOutputProtocol + Send>,
-    budget: Arc<Budget>,
+    pub(super) budget: Arc<Budget>,
     /// The deadline the next call must meet, set by [`HmsClient::within`]; otherwise a fresh one.
     deadline: Option<Instant>,
     sequence: i32,
+    /// Deepest nesting a generic value ([`TValue`](super::value::TValue)) may have.
+    pub(super) max_depth: usize,
 }
 
 impl std::fmt::Debug for HmsClient {
@@ -176,7 +181,7 @@ impl std::fmt::Debug for HmsClient {
 }
 
 /// A reply: the success value, or an exception the service declared (by field id).
-enum Reply<T> {
+pub(super) enum Reply<T> {
     Success(T),
     Declared { id: i16, message: String },
     Nothing,
@@ -244,6 +249,7 @@ impl HmsClient {
             budget,
             deadline: None,
             sequence: 0,
+            max_depth: config.max_depth,
         })
     }
 
@@ -340,7 +346,7 @@ impl HmsClient {
         self.budget.tripped().map_or(e, HmsError::Limit)
     }
 
-    fn send(
+    pub(super) fn send(
         &mut self,
         method: &str,
         args: impl FnOnce(&mut dyn TOutputProtocol) -> thrift::Result<()>,
@@ -370,7 +376,7 @@ impl HmsClient {
 
     /// Reads a reply: field 0 is the success value (`success` returns `None` for a type it does not expect),
     /// fields 1 and up are the declared exceptions, each a struct with the message as field 1.
-    fn receive<T>(
+    pub(super) fn receive<T>(
         &mut self,
         method: &str,
         success: impl FnOnce(&mut dyn TInputProtocol, TType) -> thrift::Result<Option<T>>,
@@ -558,11 +564,16 @@ fn connect_any(addresses: &[SocketAddr], deadline: Instant) -> Result<TcpStream>
 }
 
 /// A reply that holds neither the result nor a declared exception is damaged: it does not say the name is absent.
-fn no_result(method: &str) -> HmsError {
+pub(super) fn no_result(method: &str) -> HmsError {
     HmsError::Failed(format!("the reply to {method} has no result"))
 }
 
-fn string_arg(o: &mut dyn TOutputProtocol, name: &str, id: i16, value: &str) -> thrift::Result<()> {
+pub(super) fn string_arg(
+    o: &mut dyn TOutputProtocol,
+    name: &str,
+    id: i16,
+    value: &str,
+) -> thrift::Result<()> {
     o.write_field_begin(&TFieldIdentifier::new(name, TType::String, id))?;
     o.write_string(value)?;
     o.write_field_end()

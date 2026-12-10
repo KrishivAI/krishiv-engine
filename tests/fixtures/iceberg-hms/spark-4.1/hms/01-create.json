@@ -1,0 +1,98 @@
+{
+ "owner": "krishiv",
+ "parameters": {
+  "EXTERNAL": "TRUE",
+  "current-schema": "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\",\"doc\":\"the key\"},{\"id\":2,\"name\":\"name\",\"required\":false,\"type\":\"string\"},{\"id\":3,\"name\":\"ts\",\"required\":false,\"type\":\"timestamptz\"},{\"id\":4,\"name\":\"ntz\",\"required\":false,\"type\":\"timestamp\"},{\"id\":5,\"name\":\"d\",\"required\":false,\"type\":\"decimal(10, 2)\"},{\"id\":6,\"name\":\"dt\",\"required\":false,\"type\":\"date\"},{\"id\":7,\"name\":\"b\",\"required\":false,\"type\":\"binary\"},{\"id\":8,\"name\":\"f\",\"required\":false,\"type\":\"float\"},{\"id\":9,\"name\":\"db\",\"required\":false,\"type\":\"double\"},{\"id\":10,\"name\":\"i\",\"required\":false,\"type\":\"int\"},{\"id\":11,\"name\":\"bo\",\"required\":false,\"type\":\"boolean\"},{\"id\":12,\"name\":\"s\",\"required\":false,\"type\":{\"type\":\"struct\",\"fields\":[{\"id\":15,\"name\":\"a\",\"required\":false,\"type\":\"int\"},{\"id\":16,\"name\":\"b\",\"required\":false,\"type\":\"string\"}]}},{\"id\":13,\"name\":\"a\",\"required\":false,\"type\":{\"type\":\"list\",\"element-id\":17,\"element\":\"string\",\"element-required\":false}},{\"id\":14,\"name\":\"m\",\"required\":false,\"type\":{\"type\":\"map\",\"key-id\":18,\"key\":\"string\",\"value-id\":19,\"value\":\"long\",\"value-required\":false}}]}",
+  "default-partition-spec": "{\"spec-id\":0,\"fields\":[{\"name\":\"ts_day\",\"transform\":\"day\",\"source-id\":3,\"field-id\":1000}]}",
+  "metadata_location": "file:/warehouse/db1.db/t/metadata/00000-0b787ea3-f064-46bf-bb47-a6cf747b86a5.metadata.json",
+  "owner": "krishiv",
+  "snapshot-count": "0",
+  "table_type": "ICEBERG",
+  "transient_lastDdlTime": "1796871866",
+  "uuid": "98d96958-fad6-42df-b3c7-9b18fe3b0a2a",
+  "write.parquet.compression-codec": "zstd"
+ },
+ "partitionKeys": [],
+ "sd": {
+  "cols": [
+   [
+    "id",
+    "bigint",
+    "the key"
+   ],
+   [
+    "name",
+    "string",
+    null
+   ],
+   [
+    "ts",
+    "timestamp",
+    null
+   ],
+   [
+    "ntz",
+    "timestamp",
+    null
+   ],
+   [
+    "d",
+    "decimal(10,2)",
+    null
+   ],
+   [
+    "dt",
+    "date",
+    null
+   ],
+   [
+    "b",
+    "binary",
+    null
+   ],
+   [
+    "f",
+    "float",
+    null
+   ],
+   [
+    "db",
+    "double",
+    null
+   ],
+   [
+    "i",
+    "int",
+    null
+   ],
+   [
+    "bo",
+    "boolean",
+    null
+   ],
+   [
+    "s",
+    "struct<a:int,b:string>",
+    null
+   ],
+   [
+    "a",
+    "array<string>",
+    null
+   ],
+   [
+    "m",
+    "map<string,bigint>",
+    null
+   ]
+  ],
+  "compressed": false,
+  "inputFormat": "org.apache.hadoop.mapred.FileInputFormat",
+  "location": "file:/warehouse/db1.db/t",
+  "numBuckets": 0,
+  "outputFormat": "org.apache.hadoop.mapred.FileOutputFormat",
+  "serdeLib": "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe",
+  "serdeParams": {}
+ },
+ "tableType": "EXTERNAL_TABLE"
+}

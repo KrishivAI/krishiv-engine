@@ -25,6 +25,8 @@
 //! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 //! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
 //! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
+//! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
+//! krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
 //! krishiv.catalog.default                = <name>
 //! ```
 //!
@@ -145,7 +147,12 @@ impl CatalogType {
     fn options(self) -> &'static [&'static str] {
         match self {
             Self::IcebergRest => &["prefix", "write"],
-            Self::Hive => &["requestTimeout", "write"],
+            Self::Hive => &[
+                "requestTimeout",
+                "write",
+                "lock-enabled",
+                "engine.hive.enabled",
+            ],
             Self::Glue => &[
                 "region",
                 "endpoint",

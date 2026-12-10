@@ -44,13 +44,18 @@ fn unsupported(feature: String) -> KrishivError {
 
 /// `option.write` of `decl` (default `false`: the catalog's tables are read-only; PR-36c part 2).
 fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
-    match decl.options.get("write").map(|v| v.trim()) {
-        None => Ok(false),
+    bool_option(decl, "write", false)
+}
+
+/// `option.<name>` as `true` / `false` (any case), `default` when absent; anything else is refused.
+fn bool_option(decl: &CatalogDecl, name: &str, default: bool) -> Result<bool, KrishivError> {
+    match decl.options.get(name).map(|v| v.trim()) {
+        None => Ok(default),
         Some(v) if v.eq_ignore_ascii_case("true") => Ok(true),
         Some(v) if v.eq_ignore_ascii_case("false") => Ok(false),
         Some(v) => Err(KrishivInvalidConfigValue {
             value: format!("'{v}'"),
-            key: format!("\"{}\"", key_of(decl, "option.write")),
+            key: format!("\"{}\"", key_of(decl, &format!("option.{name}"))),
             reason: "expected true or false".to_owned(),
         }
         .into()),
@@ -282,6 +287,12 @@ mod file_scan;
 mod glue;
 #[cfg(feature = "hive-session")]
 mod hive;
+#[cfg(feature = "hive-session")]
+mod hive_commit;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_commit_tests;
+#[cfg(all(test, feature = "hive-session"))]
+mod hive_write_tests;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 mod table;

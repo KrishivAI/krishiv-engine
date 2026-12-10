@@ -14,13 +14,15 @@ use std::time::Duration;
 
 use krishiv_common::config::{CATALOG_MAX_COLUMNS, CATALOG_REQUEST_TIMEOUT, ConfigValue};
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
+use krishiv_connectors_iceberg::PointerStore;
 use krishiv_session::catalog_decl::{CatalogAuth, CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory};
 
 use super::file_scan::refused;
+use super::hive_commit::{HmsPointerStore, HmsWriteSettings};
 use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable};
 use super::table::{EmbeddedLocations, METADATA_TTL};
-use super::{key_of, quoted, unsupported, writes};
+use super::{bool_option, key_of, quoted, unsupported, writes};
 use crate::hive::catalog::{HiveCatalog, HiveTable};
 use crate::hive::client::HmsConfig;
 use crate::location::{LocationPolicy, RemoteLocationPolicy, check_location};
@@ -51,12 +53,6 @@ fn max_columns() -> usize {
 impl HiveFactory {
     /// The client configuration `decl` declares.
     fn config(decl: &CatalogDecl, deps: &CatalogDeps) -> Result<HmsConfig, KrishivError> {
-        if writes(decl)? {
-            return Err(unsupported(format!(
-                "option.write = true for the Hive metastore catalog `{}` (its writes are not built yet)",
-                decl.name
-            )));
-        }
         if decl.auth != CatalogAuth::None {
             // The thrift client speaks no SASL or Kerberos, and a token has nowhere to go.
             return Err(unsupported(format!(
@@ -83,6 +79,23 @@ impl HiveFactory {
         Ok(config)
     }
 
+    /// How the catalog writes: `None` unless `option.write = true` (design `0.4-hms-glue.md` §4).
+    /// `option.lock-enabled` is Java's `iceberg.engine.hive.lock-enabled` (default true) and
+    /// `option.engine.hive.enabled` its `iceberg.engine.hive.enabled` (default false); a table's
+    /// own `engine.hive.*` property wins over either.
+    fn write_settings(decl: &CatalogDecl) -> Result<Option<Arc<HmsWriteSettings>>, KrishivError> {
+        let lock_enabled = bool_option(decl, "lock-enabled", true)?;
+        let engine_hive_enabled = bool_option(decl, "engine.hive.enabled", false)?;
+        if !writes(decl)? {
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(HmsWriteSettings {
+            lock_enabled,
+            engine_hive_enabled,
+            ..HmsWriteSettings::default()
+        })))
+    }
+
     /// [`CatalogFactory::build`] with `ttl` as the table cache lifetime.
     pub(crate) fn build_with_ttl(
         decl: &CatalogDecl,
@@ -90,6 +103,7 @@ impl HiveFactory {
         ttl: Duration,
     ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
         let config = Self::config(decl, deps)?;
+        let writes = Self::write_settings(decl)?;
         // As for the REST catalogs: only embedded use reads its own disk.
         let policy: Arc<dyn LocationPolicy + Send + Sync> = if deps.mode == DeclMode::Embedded {
             Arc::new(EmbeddedLocations::default())
@@ -105,6 +119,7 @@ impl HiveFactory {
                 Arc::clone(&policy),
             ),
             policy,
+            writes,
         };
         Ok(Arc::new(MetastoreDeclared::new(
             decl.name.clone(),
@@ -144,7 +159,8 @@ impl CatalogFactory for HiveFactory {
     }
 
     fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
-        Self::config(decl, deps).map(|_| ())
+        Self::config(decl, deps)?;
+        Self::write_settings(decl).map(|_| ())
     }
 
     fn build(
@@ -162,6 +178,8 @@ struct HiveStore {
     name: String,
     catalog: HiveCatalog,
     policy: Arc<dyn LocationPolicy + Send + Sync>,
+    /// `Some` when the catalog writes.
+    writes: Option<Arc<HmsWriteSettings>>,
 }
 
 impl std::fmt::Debug for HiveStore {
@@ -194,6 +212,24 @@ impl Metastore for HiveStore {
 
     fn tables(&self, database: &str) -> Result<Vec<String>, KrishivError> {
         self.catalog.list_tables(database)
+    }
+
+    fn pointer_store(
+        &self,
+        database: &str,
+        table: &str,
+        relation: &str,
+        on_swapped: Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Arc<dyn PointerStore>> {
+        let settings = Arc::clone(self.writes.as_ref()?);
+        Some(Arc::new(HmsPointerStore::new(
+            self.catalog.clone(),
+            database.to_owned(),
+            table.to_owned(),
+            relation.to_owned(),
+            settings,
+            on_swapped,
+        )))
     }
 }
 

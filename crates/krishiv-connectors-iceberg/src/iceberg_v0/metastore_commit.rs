@@ -22,7 +22,7 @@ use krishiv_io::PutIfAbsent;
 use super::commit::{CommitOutcome, CommitTable, REMOVED};
 use super::scan::check_size;
 use super::storage::{Registered, from_iceberg};
-use crate::pointer_store::{Pointer, PointerStore, SwapOutcome};
+use crate::pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome};
 
 /// Java's `TableProperties.METADATA_DELETE_AFTER_COMMIT_ENABLED`.
 const DELETE_AFTER_COMMIT: &str = "write.metadata.delete-after-commit.enabled";
@@ -188,6 +188,7 @@ impl CommitTable for MetastoreCommit {
         {
             return CommitOutcome::Conflict { stale: false };
         }
+        let base_metadata = metadata.clone();
         let mut builder =
             TableMetadataBuilder::new_from_metadata(metadata, Some(base.location.clone()));
         for update in updates.iter().cloned() {
@@ -210,7 +211,8 @@ impl CommitTable for MetastoreCommit {
             return self.failed(&updates, format!("the metadata file was not written ({e})"));
         }
         let new = location.to_string();
-        match self.store.swap(&base, &new).await {
+        let proposed = Proposed::new(&new, &built.metadata, &base_metadata);
+        match self.store.swap(&base, proposed).await {
             SwapOutcome::Swapped => {
                 let delete_old = built
                     .metadata

@@ -325,13 +325,8 @@ fn the_factory_refuses_what_it_cannot_serve() {
         pairs.push(extra);
         declaration(&pairs).and_then(|d| HiveFactory.validate(&d, &deps))
     };
-    let e = with(("krishiv.catalog.hms.option.write", "true")).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
-    );
-    assert!(e.to_string().contains("option.write"), "{e}");
+    // Writes are built (IF-2 PR 3): option.write is accepted either way.
+    with(("krishiv.catalog.hms.option.write", "true")).unwrap();
     with(("krishiv.catalog.hms.option.write", "false")).unwrap();
     let e = with(("krishiv.catalog.hms.option.write", "yes")).unwrap_err();
     assert_eq!(

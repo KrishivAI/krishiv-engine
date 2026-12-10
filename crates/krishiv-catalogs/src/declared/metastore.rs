@@ -25,7 +25,9 @@ use krishiv_common::error::{
     ErrorClass, KrishivCatalogFailure, KrishivCatalogTableUnsupported, KrishivError,
 };
 use krishiv_connectors_iceberg::plan::VersionSpec;
-use krishiv_connectors_iceberg::{IcebergTable, IcebergTableProvider, StorageRegistration};
+use krishiv_connectors_iceberg::{
+    IcebergTable, IcebergTableProvider, PointerStore, StorageRegistration,
+};
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableColumn, TableIdent, TableMeta};
@@ -83,6 +85,19 @@ pub(super) trait Metastore: std::fmt::Debug + Clone + Send + Sync + 'static {
     /// # Errors
     /// The client's failure.
     fn tables(&self, database: &str) -> Result<Vec<String>, KrishivError>;
+
+    /// The commit pointer of `database.table` when the catalog writes (IF-2: Hive's
+    /// `option.write = true`); `on_swapped` drops the catalog's cached answer once a commit may
+    /// have moved it. `None`: the table opens read-only.
+    fn pointer_store(
+        &self,
+        _database: &str,
+        _table: &str,
+        _relation: &str,
+        _on_swapped: Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Arc<dyn PointerStore>> {
+        None
+    }
 }
 
 /// The answers kept, by (database, table) as asked.
@@ -94,8 +109,9 @@ pub(super) struct MetastoreDeclared<M: Metastore> {
     name: String,
     store: M,
     ttl: Duration,
-    cache: Mutex<Answers>,
-    epoch: AtomicU64,
+    /// Shared with the commit pointers' `on_swapped`, which drop a committed table's answer.
+    cache: Arc<Mutex<Answers>>,
+    epoch: Arc<AtomicU64>,
 }
 
 impl<M: Metastore> MetastoreDeclared<M> {
@@ -104,8 +120,8 @@ impl<M: Metastore> MetastoreDeclared<M> {
             name,
             store,
             ttl,
-            cache: Mutex::default(),
-            epoch: AtomicU64::new(0),
+            cache: Arc::default(),
+            epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -199,6 +215,18 @@ impl<M: Metastore> MetastoreDeclared<M> {
     }
 }
 
+/// Drops the cached answers of `database.name` and moves the epoch. `invalidate` is not told the
+/// session's case rule: both spellings are dropped, folded as `load_declared` folds them (Unicode
+/// lower case, not ASCII only).
+fn drop_answers(cache: &Mutex<Answers>, epoch: &AtomicU64, database: &str, name: &str) {
+    let (database, name) = (database.to_lowercase(), name.to_lowercase());
+    cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|(d, t), _| !(d.to_lowercase() == database && t.to_lowercase() == name));
+    epoch.fetch_add(1, Ordering::AcqRel);
+}
+
 /// A name as the metastore is asked for it: folded unless the session is case sensitive (both
 /// metastores fold names when they store them).
 fn folded(part: &str, case_sensitive: bool) -> String {
@@ -218,14 +246,7 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
         let [database] = id.namespace.as_slice() else {
             return;
         };
-        // `invalidate` is not told the session's case rule: both spellings are dropped, folded as
-        // `load_declared` folds them (Unicode lower case, not ASCII only).
-        let (database, name) = (database.to_lowercase(), id.name.to_lowercase());
-        self.cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(d, t), _| !(d.to_lowercase() == database && t.to_lowercase() == name));
-        self.epoch.fetch_add(1, Ordering::AcqRel);
+        drop_answers(&self.cache, &self.epoch, database, &id.name);
     }
 
     fn refresh<'a>(
@@ -298,8 +319,27 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
             let Some(table) = self.table(database.clone(), name.clone()).await? else {
                 return Ok(None);
             };
+            let committer = (table.format == MetastoreFormat::Iceberg)
+                .then(|| {
+                    let (cache, epoch) = (Arc::clone(&self.cache), Arc::clone(&self.epoch));
+                    let (d, n) = (database.clone(), name.clone());
+                    self.store.pointer_store(
+                        &database,
+                        &name,
+                        &relation,
+                        Arc::new(move || drop_answers(&cache, &epoch, &d, &n)),
+                    )
+                })
+                .flatten();
             let (meta, preloaded, registrations) = self
-                .preload(&relation, &database, &name, &table, inputs)
+                .preload(
+                    &relation,
+                    &database,
+                    &name,
+                    &table,
+                    inputs,
+                    committer.clone(),
+                )
                 .await?;
             Ok(Some(LoadedDeclared::new(
                 meta,
@@ -309,6 +349,7 @@ impl<M: Metastore> CallerCatalog for MetastoreDeclared<M> {
                     name,
                     table,
                     preloaded,
+                    committer,
                     registrations: Mutex::new(registrations),
                     source: std::marker::PhantomData,
                 })),
@@ -378,6 +419,8 @@ struct MetastoreScan<M> {
     table: Arc<MetastoreTable>,
     /// What the load read with the query's inputs; `None` when it had none.
     preloaded: Option<Preloaded>,
+    /// An Iceberg table's commit pointer when the catalog writes.
+    committer: Option<Arc<dyn PointerStore>>,
     /// The storage registrations of the Iceberg tables loaded, kept while the query holds the table.
     registrations: Mutex<Vec<StorageRegistration>>,
     source: std::marker::PhantomData<fn() -> M>,
@@ -431,12 +474,14 @@ fn block_on<T>(
     }
 }
 
-/// The Iceberg table whose metadata file is `location`, read through `inputs`.
+/// The Iceberg table whose metadata file is `location`, read through `inputs`; it commits
+/// through `committer` when there is one.
 async fn load_iceberg(
     location: String,
     namespace: String,
     name: String,
     inputs: &ScanInputs,
+    committer: Option<Arc<dyn PointerStore>>,
 ) -> Result<(Arc<IcebergTable>, StorageRegistration), KrishivError> {
     let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
     let config = Arc::clone(&inputs.config);
@@ -445,6 +490,10 @@ async fn load_iceberg(
             h,
             IcebergTable::load_with_config(&registration, &location, &namespace, &name, &config),
         )?;
+        let table = match committer {
+            Some(c) => table.with_pointer_store(c),
+            None => table,
+        };
         Ok((Arc::new(table), registration))
     })
     .await
@@ -497,6 +546,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
         name: &str,
         table: &MetastoreTable,
         inputs: Option<ScanInputs>,
+        committer: Option<Arc<dyn PointerStore>>,
     ) -> Result<(TableMeta, Option<Preloaded>, Vec<StorageRegistration>), KrishivError> {
         let mut meta = table.meta.clone();
         let mut registrations = Vec::new();
@@ -510,6 +560,7 @@ impl<M: Metastore> MetastoreDeclared<M> {
                     database.to_owned(),
                     name.to_owned(),
                     &inputs,
+                    committer,
                 )
                 .await?;
                 let (columns, comments) = iceberg_columns(&iceberg)?;
@@ -554,6 +605,7 @@ impl<M: Metastore> MetastoreScan<M> {
                     self.namespace.first().cloned().unwrap_or_default(),
                     self.name.clone(),
                     &inputs,
+                    self.committer.clone(),
                 )
                 .await?;
                 self.registrations

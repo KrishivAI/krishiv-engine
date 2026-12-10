@@ -188,7 +188,7 @@ impl HiveCatalog {
                 }
                 .into()
             }
-            HmsError::Meta(text) | HmsError::Failed(text) => {
+            HmsError::Meta(text) | HmsError::Refused(text) | HmsError::Failed(text) => {
                 fault(&self.inner.name, relation, text)
             }
         }
@@ -245,6 +245,31 @@ impl HiveCatalog {
         drop(pool);
         inner.available.notify_one();
         result
+    }
+
+    /// Runs one call on a pooled connection (the writes of `declared/hive_commit.rs`), with the
+    /// connection's deadline and the pool's rules.
+    ///
+    /// # Errors
+    /// The client's [`HmsError`].
+    #[cfg(feature = "session")]
+    pub(crate) fn call<T>(
+        &self,
+        call: impl FnOnce(&mut HmsClient) -> Result<T, HmsError>,
+    ) -> Result<T, HmsError> {
+        self.with_client(call)
+    }
+
+    /// The error a failed call on `relation` raises: a limit, or a catalog fault with `detail` in the log only.
+    #[cfg(feature = "session")]
+    pub(crate) fn error_of(&self, relation: &str, detail: &HmsError) -> KrishivError {
+        self.failure(relation, detail)
+    }
+
+    /// A catalog fault on `relation`, `detail` in the log only.
+    #[cfg(feature = "session")]
+    pub(crate) fn failure_of(&self, relation: &str, detail: &str) -> KrishivError {
+        fault(&self.inner.name, relation, detail)
     }
 
     /// The names of the databases (Hive's databases are Krishiv's one-part namespaces).

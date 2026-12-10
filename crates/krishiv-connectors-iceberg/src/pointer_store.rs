@@ -8,6 +8,8 @@
 //! version the store's swap asserts.
 
 use async_trait::async_trait;
+pub use iceberg::spec;
+use iceberg::spec::TableMetadata;
 use krishiv_common::error::KrishivError;
 
 /// A table's current `metadata_location` and the version the store's swap asserts (an HMS
@@ -29,6 +31,31 @@ impl Pointer {
         Self {
             location: location.into(),
             version,
+        }
+    }
+}
+
+/// What a swap proposes: the new metadata file, already written, and the metadata on both sides. A store that
+/// mirrors the table into its own record (Hive's table parameters and columns, Glue's) reads it from here.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct Proposed<'a> {
+    /// The new metadata file's location.
+    pub location: &'a str,
+    /// The metadata in that file.
+    pub metadata: &'a TableMetadata,
+    /// The metadata the commit was applied to (the file the base pointer names).
+    pub base: &'a TableMetadata,
+}
+
+impl<'a> Proposed<'a> {
+    /// The proposal of `metadata` at `location` over `base`.
+    #[must_use]
+    pub fn new(location: &'a str, metadata: &'a TableMetadata, base: &'a TableMetadata) -> Self {
+        Self {
+            location,
+            metadata,
+            base,
         }
     }
 }
@@ -61,7 +88,7 @@ pub trait PointerStore: Send + Sync {
     /// The read failed, or the table is not an Iceberg table.
     async fn current(&self) -> Result<Pointer, KrishivError>;
 
-    /// Moves the pointer from `base` to `new` (a metadata file location) atomically, or reports
-    /// why not; sent once, never retried blind.
-    async fn swap(&self, base: &Pointer, new: &str) -> SwapOutcome;
+    /// Moves the pointer from `base` to `new.location` atomically, or reports why not; sent
+    /// once, never retried blind.
+    async fn swap(&self, base: &Pointer, new: Proposed<'_>) -> SwapOutcome;
 }

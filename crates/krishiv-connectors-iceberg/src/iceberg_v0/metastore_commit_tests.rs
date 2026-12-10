@@ -17,7 +17,7 @@ use super::commit::{CommitContext, CommitOutcome, CommitTable, commit_append};
 use super::commit_tests::{Case, INIT, MINE, OUR_KEY, OURS, case_with};
 use super::metastore_commit::MetastoreCommit;
 use super::sink_tests::local_path;
-use crate::pointer_store::{Pointer, PointerStore, SwapOutcome};
+use crate::pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome};
 
 /// A scripted swap answer, used instead of the real compare-and-set.
 #[derive(Clone, Copy)]
@@ -73,7 +73,9 @@ impl PointerStore for Store {
         Ok(self.pointer.lock().unwrap().clone())
     }
 
-    async fn swap(&self, base: &Pointer, new: &str) -> SwapOutcome {
+    async fn swap(&self, base: &Pointer, proposed: Proposed<'_>) -> SwapOutcome {
+        let new = proposed.location;
+        assert_eq!(proposed.metadata.uuid(), proposed.base.uuid());
         self.swaps.lock().unwrap().push(new.to_owned());
         match self.script.lock().unwrap().pop_front() {
             Some(Answer::Conflict) => return SwapOutcome::Conflict,

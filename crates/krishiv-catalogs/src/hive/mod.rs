@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The Hive metastore catalog (feature `hive`; design P3-lakehouse §2.3): the hand-written structs of
 //! `hive_metastore.thrift` ([`types`]) and a blocking client of its read calls ([`client`]), over the plain
-//! `thrift` runtime, and [`catalog::HiveCatalog`], the read-only `Catalog` over it.
+//! `thrift` runtime, and [`catalog::HiveCatalog`], the read-only `Catalog` over it. The write calls (IF-2 PR 3,
+//! design `0.4-hms-glue.md` §4) are [`write`], over [`value::TValue`], a Thrift value kept field for field so an
+//! `alter_table` sends back what it did not change.
 
 pub mod catalog;
 pub mod client;
+#[cfg(test)]
+pub(crate) mod fake_metastore;
 pub mod limits;
 #[cfg(test)]
 pub(crate) mod test_server;
 pub mod types;
+pub mod value;
+pub mod write;
