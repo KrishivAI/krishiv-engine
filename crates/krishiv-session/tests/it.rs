@@ -538,6 +538,8 @@ mod session_time_zone;
 mod session_variables;
 #[path = "set_redaction.rs"]
 mod set_redaction;
+#[path = "sharp_edge_goldens.rs"]
+mod sharp_edge_goldens;
 #[path = "short_circuit_operands.rs"]
 mod short_circuit_operands;
 #[path = "show_as_json.rs"]

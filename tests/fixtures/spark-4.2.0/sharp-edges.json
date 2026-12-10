@@ -1,0 +1,5242 @@
+{
+ "format_version": 1,
+ "generator": "tests/scripts/gen_sharp_edge_goldens.py",
+ "spark_version": "4.2.0",
+ "cases": [
+  {
+   "id": "zero_00",
+   "sql": "SELECT -0.0D, 0.0D, -0.0F, -0.0BD, - CAST(0.0 AS DOUBLE)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "-0.0",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "0.0",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "-0.0",
+      "type": "float",
+      "nullable": false
+     },
+     {
+      "name": "0.0",
+      "type": "decimal(1,1)",
+      "nullable": false
+     },
+     {
+      "name": "(- CAST(0.0 AS DOUBLE))",
+      "type": "double",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "-0.0",
+      "0.0",
+      "-0.0",
+      "0.0",
+      "-0.0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_01",
+   "sql": "SELECT CAST('-0.0' AS DOUBLE), CAST('-0' AS FLOAT), CAST('-0.0' AS DECIMAL(5,2))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(-0.0 AS DOUBLE)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "CAST(-0 AS FLOAT)",
+      "type": "float",
+      "nullable": true
+     },
+     {
+      "name": "CAST(-0.0 AS DECIMAL(5,2))",
+      "type": "decimal(5,2)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "-0.0",
+      "-0.0",
+      "0.00"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_02",
+   "sql": "SELECT -0.0D = 0.0D, -0.0D < 0.0D, -0.0D <=> 0.0D, -0.0F IN (0.0F)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(-0.0 = 0.0)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "(-0.0 < 0.0)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "(-0.0 <=> 0.0)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "(-0.0 IN (0.0))",
+      "type": "boolean",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "false",
+      "true",
+      "true"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_03",
+   "sql": "SELECT -0.0D + 0.0D, -0.0D + -0.0D, -0.0D * 1, 0.0D * -1, abs(-0.0D), negative(0.0D), positive(-0.0D)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(-0.0 + 0.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "(-0.0 + -0.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "(-0.0 * 1)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "(0.0 * -1)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "abs(-0.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "negative(0.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "(+ -0.0)",
+      "type": "double",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "0.0",
+      "-0.0",
+      "-0.0",
+      "-0.0",
+      "0.0",
+      "-0.0",
+      "-0.0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_04",
+   "sql": "SELECT signum(-0.0D), sqrt(-0.0D), floor(-0.0D), ceil(-0.0D), round(-0.0D, 2), bround(-0.0D, 2)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "SIGNUM(-0.0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "SQRT(-0.0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "FLOOR(-0.0)",
+      "type": "bigint",
+      "nullable": true
+     },
+     {
+      "name": "CEIL(-0.0)",
+      "type": "bigint",
+      "nullable": true
+     },
+     {
+      "name": "round(-0.0, 2)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "bround(-0.0, 2)",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "-0.0",
+      "-0.0",
+      "0",
+      "0",
+      "0.0",
+      "0.0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_05",
+   "sql": "SELECT round(-0.4D), round(-0.001D, 2), rint(-0.4D), ceil(-0.5D), CAST(-0.4D AS INT)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "round(-0.4, 0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "round(-0.001, 2)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "rint(-0.4)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "CEIL(-0.5)",
+      "type": "bigint",
+      "nullable": true
+     },
+     {
+      "name": "CAST(-0.4 AS INT)",
+      "type": "int",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "0.0",
+      "0.0",
+      "-0.0",
+      "0",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_06",
+   "sql": "SELECT pow(-0.0D, -1), pow(-0.0D, -2), atan2(0.0D, -0.0D), atan2(-0.0D, -0.0D), exp(-0.0D)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "pow(-0.0, -1)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "pow(-0.0, -2)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "ATAN2(0.0, -0.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "ATAN2(-0.0, -0.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "EXP(-0.0)",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "-Infinity",
+      "Infinity",
+      "0.0",
+      "0.0",
+      "1.0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_07",
+   "sql": "SELECT greatest(-0.0D, 0.0D), greatest(0.0D, -0.0D), least(-0.0D, 0.0D), least(0.0D, -0.0D)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "greatest(-0.0, 0.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "greatest(0.0, -0.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "least(-0.0, 0.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "least(0.0, -0.0)",
+      "type": "double",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "-0.0",
+      "0.0",
+      "-0.0",
+      "0.0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_08",
+   "sql": "SELECT coalesce(-0.0D, 1.0D), nanvl(-0.0D, 1.0D), nullif(-0.0D, 0.0D), ifnull(-0.0F, 1.0F)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "coalesce(-0.0, 1.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "nanvl(-0.0, 1.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "nullif(-0.0, 0.0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "ifnull(-0.0, 1.0)",
+      "type": "float",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "-0.0",
+      "-0.0",
+      null,
+      "-0.0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_09",
+   "sql": "SELECT hash(-0.0D), hash(0.0D), hash(-0.0F), xxhash64(-0.0D), xxhash64(0.0D)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "hash(-0.0)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "hash(0.0)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "hash(-0.0)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "xxhash64(-0.0)",
+      "type": "bigint",
+      "nullable": false
+     },
+     {
+      "name": "xxhash64(0.0)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "-1670924195",
+      "-1670924195",
+      "933211791",
+      "-5252525462095825812",
+      "-5252525462095825812"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_10",
+   "sql": "SELECT hash(array(-0.0D)), hash(struct(-0.0D)), xxhash64(array(0.0D))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "hash(array(-0.0))",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "hash(struct(-0.0))",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "xxhash64(array(0.0))",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "-1670924195",
+      "-1670924195",
+      "-5252525462095825812"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_11",
+   "sql": "SELECT array(-0.0D, 0.0D), array_distinct(array(-0.0D, 0.0D)), array_contains(array(-0.0D), 0.0D)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "array(-0.0, 0.0)",
+      "type": "array<double>",
+      "nullable": false
+     },
+     {
+      "name": "array_distinct(array(-0.0, 0.0))",
+      "type": "array<double>",
+      "nullable": false
+     },
+     {
+      "name": "array_contains(array(-0.0), 0.0)",
+      "type": "boolean",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "[-0.0, 0.0]",
+      "[0.0]",
+      "true"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_12",
+   "sql": "SELECT array_union(array(-0.0D), array(0.0D)), array_intersect(array(0.0D), array(-0.0D))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "array_union(array(-0.0), array(0.0))",
+      "type": "array<double>",
+      "nullable": false
+     },
+     {
+      "name": "array_intersect(array(0.0), array(-0.0))",
+      "type": "array<double>",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "[0.0]",
+      "[0.0]"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_13",
+   "sql": "SELECT array_except(array(0.0D), array(-0.0D)), array_position(array(1D, -0.0D), 0.0D)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "array_except(array(0.0), array(-0.0))",
+      "type": "array<double>",
+      "nullable": false
+     },
+     {
+      "name": "array_position(array(1.0, -0.0), 0.0)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "[]",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_14",
+   "sql": "SELECT array_max(array(-0.0D, 0.0D)), array_min(array(0.0D, -0.0D)), sort_array(array(0.0D, -0.0D))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "array_max(array(-0.0, 0.0))",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "array_min(array(0.0, -0.0))",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "sort_array(array(0.0, -0.0), true)",
+      "type": "array<double>",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "-0.0",
+      "0.0",
+      "[0.0, -0.0]"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_15",
+   "sql": "SELECT struct(-0.0D) = struct(0.0D), array(-0.0D) = array(0.0D), map_keys(map(-0.0D, 1))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(struct(-0.0) = struct(0.0))",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "(array(-0.0) = array(0.0))",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "map_keys(map(-0.0, 1))",
+      "type": "array<double>",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "true",
+      "[0.0]"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_16",
+   "sql": "SELECT to_json(named_struct('a', -0.0D)), format_number(-0.0D, 2), format_string('%.2f', -0.0D)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "to_json(named_struct(a, -0.0))",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "format_number(-0.0, 2)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "format_string(%.2f, -0.0)",
+      "type": "string",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "{\"a\":-0.0}",
+      "-0.00",
+      "-0.00"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_group",
+   "sql": "SELECT x, count(*) FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d WHERE i IN (1,2) GROUP BY x",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "x",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "count(1)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "0.0",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_distinct",
+   "sql": "SELECT DISTINCT x, f FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d WHERE i IN (1,2)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "x",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "f",
+      "type": "float",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "0.0",
+      "0.0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_count_distinct",
+   "sql": "SELECT count(DISTINCT x), count(DISTINCT f) FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d WHERE i IN (1,2)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "count(DISTINCT x)",
+      "type": "bigint",
+      "nullable": false
+     },
+     {
+      "name": "count(DISTINCT f)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "1",
+      "1"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_join",
+   "sql": "SELECT a.i, e.i FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) a JOIN (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) e ON a.x = e.x WHERE a.i <= 2",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "2",
+      "1"
+     ],
+     [
+      "1",
+      "1"
+     ],
+     [
+      "2",
+      "2"
+     ],
+     [
+      "1",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_min_max",
+   "sql": "SELECT min(x), max(x), sum(x), avg(x) FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d WHERE i = 2",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "min(x)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "max(x)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "sum(x)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "avg(x)",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "-0.0",
+      "-0.0",
+      "0.0",
+      "0.0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_partition",
+   "sql": "SELECT i, count(*) OVER (PARTITION BY x) FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d WHERE i IN (1,2)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "count(1) OVER (PARTITION BY x ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "1",
+      "2"
+     ],
+     [
+      "2",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "zero_collect_set",
+   "sql": "SELECT size(collect_set(x)) FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d WHERE i IN (1,2)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "size(collect_set(x))",
+      "type": "int",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "1"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_00",
+   "sql": "SELECT double('NaN') = double('NaN'), double('NaN') > double('Infinity'), double('NaN') <=> double('NaN')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(NaN = NaN)",
+      "type": "boolean",
+      "nullable": true
+     },
+     {
+      "name": "(NaN > Infinity)",
+      "type": "boolean",
+      "nullable": true
+     },
+     {
+      "name": "(NaN <=> NaN)",
+      "type": "boolean",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "true",
+      "true"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_01",
+   "sql": "SELECT double('NaN') < 1, double('NaN') >= double('NaN'), double('NaN') != double('NaN'), float('NaN') IN (float('NaN'))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(NaN < 1)",
+      "type": "boolean",
+      "nullable": true
+     },
+     {
+      "name": "(NaN >= NaN)",
+      "type": "boolean",
+      "nullable": true
+     },
+     {
+      "name": "(NOT (NaN = NaN))",
+      "type": "boolean",
+      "nullable": true
+     },
+     {
+      "name": "(NaN IN (NaN))",
+      "type": "boolean",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "false",
+      "true",
+      "false",
+      "true"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_02",
+   "sql": "SELECT greatest(double('NaN'), double('Infinity'), 1D), least(double('NaN'), double('Infinity'))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "greatest(NaN, Infinity, 1.0)",
+      "type": "double",
+      "nullable": false
+     },
+     {
+      "name": "least(NaN, Infinity)",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "NaN",
+      "Infinity"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_03",
+   "sql": "SELECT isnan(double('NaN')), isnan(CAST(NULL AS DOUBLE)), nanvl(double('NaN'), 2D), nanvl(1D, double('NaN'))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "isnan(NaN)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "isnan(CAST(NULL AS DOUBLE))",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "nanvl(NaN, 2.0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "nanvl(1.0, NaN)",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "false",
+      "2.0",
+      "1.0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_04",
+   "sql": "SELECT array_max(array(1D, double('NaN'))), array_min(array(double('NaN'), 1D)), sort_array(array(double('NaN'), 1D, CAST(NULL AS DOUBLE), double('Infinity')))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "array_max(array(1.0, NaN))",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "array_min(array(NaN, 1.0))",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "sort_array(array(NaN, 1.0, CAST(NULL AS DOUBLE), Infinity), true)",
+      "type": "array<double>",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "NaN",
+      "1.0",
+      "[null, 1.0, Infinity, NaN]"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_05",
+   "sql": "SELECT sort_array(array(double('NaN'), 1D, CAST(NULL AS DOUBLE)), false), array_sort(array(double('NaN'), -double('Infinity')))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "sort_array(array(NaN, 1.0, CAST(NULL AS DOUBLE)), false)",
+      "type": "array<double>",
+      "nullable": false
+     },
+     {
+      "name": "array_sort(array(NaN, (- Infinity)), lambdafunction((IF(((namedlambdavariable() IS NULL) AND (namedlambdavariable() IS NULL)), 0, (IF((namedlambdavariable() IS NULL), 1, (IF((namedlambdavariable() IS NULL), -1, (IF((namedlambdavariable() < namedlambdavariable()), -1, (IF((namedlambdavariable() > namedlambdavariable()), 1, 0)))))))))), namedlambdavariable(), namedlambdavariable()))",
+      "type": "array<double>",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "[NaN, 1.0, null]",
+      "[-Infinity, NaN]"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_06",
+   "sql": "SELECT array_distinct(array(double('NaN'), double('NaN'))), array_contains(array(double('NaN')), double('NaN'))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "array_distinct(array(NaN, NaN))",
+      "type": "array<double>",
+      "nullable": false
+     },
+     {
+      "name": "array_contains(array(NaN), NaN)",
+      "type": "boolean",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "[NaN]",
+      "true"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_07",
+   "sql": "SELECT struct(double('NaN')) = struct(double('NaN')), array(double('NaN')) > array(double('Infinity'))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(struct(NaN) = struct(NaN))",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "(array(NaN) > array(Infinity))",
+      "type": "boolean",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "true"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_08",
+   "sql": "SELECT signum(double('NaN')), abs(double('NaN')), round(double('NaN'), 2), sqrt(-1D), log(-1D), 0D * double('Infinity')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "SIGNUM(NaN)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "abs(NaN)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "round(NaN, 2)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "SQRT(-1.0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "LOG(E(), -1.0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "(0.0 * Infinity)",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "NaN",
+      "NaN",
+      "NaN",
+      "NaN",
+      null,
+      "NaN"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_09",
+   "sql": "SELECT hash(double('NaN')), hash(float('NaN')), xxhash64(double('NaN')), CAST('nan' AS DOUBLE), CAST('+NaN' AS DOUBLE)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "hash(NaN)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "hash(NaN)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "xxhash64(NaN)",
+      "type": "bigint",
+      "nullable": false
+     },
+     {
+      "name": "CAST(nan AS DOUBLE)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "CAST(+NaN AS DOUBLE)",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "-1281358385",
+      "-349261430",
+      "-3127944061524951246",
+      "NaN",
+      "NaN"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_cast_00",
+   "sql": "SELECT CAST(double('NaN') AS INT)",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "CAST_OVERFLOW",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "nan_cast_01",
+   "sql": "SELECT CAST(double('NaN') AS BIGINT)",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "CAST_OVERFLOW",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "nan_cast_02",
+   "sql": "SELECT CAST(double('Infinity') AS INT)",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "CAST_OVERFLOW",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "nan_cast_03",
+   "sql": "SELECT CAST(double('NaN') AS DECIMAL(10,2))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(NaN AS DECIMAL(10,2))",
+      "type": "decimal(10,2)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_cast_04",
+   "sql": "SELECT CAST(double('-Infinity') AS DECIMAL(10,2))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(-Infinity AS DECIMAL(10,2))",
+      "type": "decimal(10,2)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_cast_05",
+   "sql": "SELECT CAST(double('NaN') AS STRING), CAST(double('NaN') AS BOOLEAN)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(NaN AS STRING)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "CAST(NaN AS BOOLEAN)",
+      "type": "boolean",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "NaN",
+      "true"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_cast_legacy_00",
+   "sql": "SELECT CAST(double('NaN') AS INT)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(NaN AS INT)",
+      "type": "int",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_cast_legacy_01",
+   "sql": "SELECT CAST(double('NaN') AS BIGINT)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(NaN AS BIGINT)",
+      "type": "bigint",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_cast_legacy_02",
+   "sql": "SELECT CAST(double('Infinity') AS INT)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(Infinity AS INT)",
+      "type": "int",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "2147483647"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_cast_legacy_03",
+   "sql": "SELECT CAST(double('NaN') AS DECIMAL(10,2))",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(NaN AS DECIMAL(10,2))",
+      "type": "decimal(10,2)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_cast_legacy_04",
+   "sql": "SELECT CAST(double('-Infinity') AS DECIMAL(10,2))",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(-Infinity AS DECIMAL(10,2))",
+      "type": "decimal(10,2)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_cast_legacy_05",
+   "sql": "SELECT CAST(double('NaN') AS STRING), CAST(double('NaN') AS BOOLEAN)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(NaN AS STRING)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "CAST(NaN AS BOOLEAN)",
+      "type": "boolean",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "NaN",
+      "true"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_order_asc",
+   "sql": "SELECT i, x FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d ORDER BY x, i",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "x",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "9",
+      null
+     ],
+     [
+      "6",
+      "-Infinity"
+     ],
+     [
+      "8",
+      "-1.5"
+     ],
+     [
+      "1",
+      "0.0"
+     ],
+     [
+      "2",
+      "-0.0"
+     ],
+     [
+      "7",
+      "1.5"
+     ],
+     [
+      "5",
+      "Infinity"
+     ],
+     [
+      "3",
+      "NaN"
+     ],
+     [
+      "4",
+      "NaN"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_order_desc",
+   "sql": "SELECT i, x FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d ORDER BY x DESC, i",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "x",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "3",
+      "NaN"
+     ],
+     [
+      "4",
+      "NaN"
+     ],
+     [
+      "5",
+      "Infinity"
+     ],
+     [
+      "7",
+      "1.5"
+     ],
+     [
+      "1",
+      "0.0"
+     ],
+     [
+      "2",
+      "-0.0"
+     ],
+     [
+      "8",
+      "-1.5"
+     ],
+     [
+      "6",
+      "-Infinity"
+     ],
+     [
+      "9",
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_order_nulls_last",
+   "sql": "SELECT i, f FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d ORDER BY f ASC NULLS LAST, i DESC",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "f",
+      "type": "float",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "6",
+      "-Infinity"
+     ],
+     [
+      "8",
+      "-1.5"
+     ],
+     [
+      "2",
+      "-0.0"
+     ],
+     [
+      "1",
+      "0.0"
+     ],
+     [
+      "7",
+      "1.5"
+     ],
+     [
+      "5",
+      "Infinity"
+     ],
+     [
+      "4",
+      "NaN"
+     ],
+     [
+      "3",
+      "NaN"
+     ],
+     [
+      "9",
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_order_nulls_first",
+   "sql": "SELECT i, f FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d ORDER BY f DESC NULLS FIRST, i",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "f",
+      "type": "float",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "9",
+      null
+     ],
+     [
+      "3",
+      "NaN"
+     ],
+     [
+      "4",
+      "NaN"
+     ],
+     [
+      "5",
+      "Infinity"
+     ],
+     [
+      "7",
+      "1.5"
+     ],
+     [
+      "1",
+      "0.0"
+     ],
+     [
+      "2",
+      "-0.0"
+     ],
+     [
+      "8",
+      "-1.5"
+     ],
+     [
+      "6",
+      "-Infinity"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_rank",
+   "sql": "SELECT i, rank() OVER (ORDER BY x) r, dense_rank() OVER (ORDER BY x DESC) q FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "r",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "q",
+      "type": "int",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "3",
+      "8",
+      "1"
+     ],
+     [
+      "4",
+      "8",
+      "1"
+     ],
+     [
+      "5",
+      "7",
+      "2"
+     ],
+     [
+      "7",
+      "6",
+      "3"
+     ],
+     [
+      "2",
+      "4",
+      "4"
+     ],
+     [
+      "1",
+      "4",
+      "4"
+     ],
+     [
+      "8",
+      "3",
+      "5"
+     ],
+     [
+      "6",
+      "2",
+      "6"
+     ],
+     [
+      "9",
+      "1",
+      "7"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_group",
+   "sql": "SELECT x, count(*) FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d GROUP BY x",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "x",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "count(1)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "0.0",
+      "2"
+     ],
+     [
+      "NaN",
+      "2"
+     ],
+     [
+      "Infinity",
+      "1"
+     ],
+     [
+      "-Infinity",
+      "1"
+     ],
+     [
+      "1.5",
+      "1"
+     ],
+     [
+      "-1.5",
+      "1"
+     ],
+     [
+      null,
+      "1"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_aggregates",
+   "sql": "SELECT min(x), max(x), min(f), max(f), count(x), count(DISTINCT x) FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "min(x)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "max(x)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "min(f)",
+      "type": "float",
+      "nullable": true
+     },
+     {
+      "name": "max(f)",
+      "type": "float",
+      "nullable": true
+     },
+     {
+      "name": "count(x)",
+      "type": "bigint",
+      "nullable": false
+     },
+     {
+      "name": "count(DISTINCT x)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "-Infinity",
+      "NaN",
+      "-Infinity",
+      "NaN",
+      "8",
+      "6"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_filter",
+   "sql": "SELECT i FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d WHERE x > 1",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "3"
+     ],
+     [
+      "4"
+     ],
+     [
+      "5"
+     ],
+     [
+      "7"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_join",
+   "sql": "SELECT a.i, e.i FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) a JOIN (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) e ON a.x = e.x",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "1",
+      "2"
+     ],
+     [
+      "1",
+      "1"
+     ],
+     [
+      "2",
+      "2"
+     ],
+     [
+      "2",
+      "1"
+     ],
+     [
+      "3",
+      "4"
+     ],
+     [
+      "3",
+      "3"
+     ],
+     [
+      "4",
+      "4"
+     ],
+     [
+      "4",
+      "3"
+     ],
+     [
+      "5",
+      "5"
+     ],
+     [
+      "6",
+      "6"
+     ],
+     [
+      "7",
+      "7"
+     ],
+     [
+      "8",
+      "8"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "nan_percentile",
+   "sql": "SELECT percentile(x, 0.5), median(x), mode(x) FROM (SELECT i, CAST(s AS DOUBLE) x, CAST(s AS FLOAT) f FROM VALUES (1,'0.0'),(2,'-0.0'),(3,'NaN'),(4,'NaN'),(5,'Infinity'),(6,'-Infinity'),(7,'1.5'),(8,'-1.5'),(9,CAST(NULL AS STRING)) v(i,s)) d WHERE i IN (3,4,7)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "percentile(x, 0.5, 1)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "median(x)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "mode(x)",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "NaN",
+      "NaN",
+      "NaN"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_00",
+   "sql": "SELECT round(2.5BD), round(3.5BD), round(-2.5BD), bround(2.5BD), bround(3.5BD), bround(-2.5BD)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "round(2.5, 0)",
+      "type": "decimal(2,0)",
+      "nullable": true
+     },
+     {
+      "name": "round(3.5, 0)",
+      "type": "decimal(2,0)",
+      "nullable": true
+     },
+     {
+      "name": "round(-2.5, 0)",
+      "type": "decimal(2,0)",
+      "nullable": true
+     },
+     {
+      "name": "bround(2.5, 0)",
+      "type": "decimal(2,0)",
+      "nullable": true
+     },
+     {
+      "name": "bround(3.5, 0)",
+      "type": "decimal(2,0)",
+      "nullable": true
+     },
+     {
+      "name": "bround(-2.5, 0)",
+      "type": "decimal(2,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "3",
+      "4",
+      "-3",
+      "2",
+      "4",
+      "-2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_01",
+   "sql": "SELECT round(2.5D), round(3.5D), round(-2.5D), bround(2.5D), bround(3.5D), bround(-2.5D), rint(2.5D), rint(-3.5D)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "round(2.5, 0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "round(3.5, 0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "round(-2.5, 0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "bround(2.5, 0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "bround(3.5, 0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "bround(-2.5, 0)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "rint(2.5)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "rint(-3.5)",
+      "type": "double",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "3.0",
+      "4.0",
+      "-3.0",
+      "2.0",
+      "4.0",
+      "-2.0",
+      "2.0",
+      "-4.0"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_02",
+   "sql": "SELECT round(1.005D, 2), round(2.675D, 2), bround(2.675D, 2), round(1.005BD, 2), bround(2.665BD, 2)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "round(1.005, 2)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "round(2.675, 2)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "bround(2.675, 2)",
+      "type": "double",
+      "nullable": true
+     },
+     {
+      "name": "round(1.005, 2)",
+      "type": "decimal(4,2)",
+      "nullable": true
+     },
+     {
+      "name": "bround(2.665, 2)",
+      "type": "decimal(4,2)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "1.01",
+      "2.68",
+      "2.68",
+      "1.01",
+      "2.66"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_03",
+   "sql": "SELECT round(25, -1), round(35, -1), bround(25, -1), bround(35, -1), round(-25, -1)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "round(25, -1)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "round(35, -1)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "bround(25, -1)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "bround(35, -1)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "round(-25, -1)",
+      "type": "int",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "30",
+      "40",
+      "20",
+      "40",
+      "-30"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_04",
+   "sql": "SELECT round(12345.678BD, -2), round(12345.678BD, 0), round(12345.678BD, 10), bround(0.5BD, 0), round(-0.5BD)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "round(12345.678, -2)",
+      "type": "decimal(6,0)",
+      "nullable": true
+     },
+     {
+      "name": "round(12345.678, 0)",
+      "type": "decimal(6,0)",
+      "nullable": true
+     },
+     {
+      "name": "round(12345.678, 10)",
+      "type": "decimal(9,3)",
+      "nullable": true
+     },
+     {
+      "name": "bround(0.5, 0)",
+      "type": "decimal(1,0)",
+      "nullable": true
+     },
+     {
+      "name": "round(-0.5, 0)",
+      "type": "decimal(1,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "12300",
+      "12346",
+      "12345.678",
+      "0",
+      "-1"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_05",
+   "sql": "SELECT ceil(-1.2BD), floor(-1.2BD), ceil(1.25BD, 1), floor(-1.25BD, 1), ceil(3.1415D, 3), floor(-3.1415D, -1)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CEIL(-1.2)",
+      "type": "decimal(2,0)",
+      "nullable": true
+     },
+     {
+      "name": "FLOOR(-1.2)",
+      "type": "decimal(2,0)",
+      "nullable": true
+     },
+     {
+      "name": "ceil(1.25, 1)",
+      "type": "decimal(3,1)",
+      "nullable": true
+     },
+     {
+      "name": "floor(-1.25, 1)",
+      "type": "decimal(3,1)",
+      "nullable": true
+     },
+     {
+      "name": "ceil(3.1415, 3)",
+      "type": "decimal(19,3)",
+      "nullable": true
+     },
+     {
+      "name": "floor(-3.1415, -1)",
+      "type": "decimal(16,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "-1",
+      "-2",
+      "1.3",
+      "-1.3",
+      "3.142",
+      "-10"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_06",
+   "sql": "SELECT CAST(2.5BD AS DECIMAL(5,0)), CAST(-2.5BD AS DECIMAL(5,0)), CAST(1.005BD AS DECIMAL(5,2))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(2.5 AS DECIMAL(5,0))",
+      "type": "decimal(5,0)",
+      "nullable": false
+     },
+     {
+      "name": "CAST(-2.5 AS DECIMAL(5,0))",
+      "type": "decimal(5,0)",
+      "nullable": false
+     },
+     {
+      "name": "CAST(1.005 AS DECIMAL(5,2))",
+      "type": "decimal(5,2)",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "3",
+      "-3",
+      "1.01"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_07",
+   "sql": "SELECT CAST(2.7BD AS INT), CAST(-2.7BD AS INT), CAST(2.7D AS BIGINT), CAST(-2.7F AS SMALLINT)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(2.7 AS INT)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "CAST(-2.7 AS INT)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "CAST(2.7 AS BIGINT)",
+      "type": "bigint",
+      "nullable": true
+     },
+     {
+      "name": "CAST(-2.7 AS SMALLINT)",
+      "type": "smallint",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "2",
+      "-2",
+      "2",
+      "-2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_08",
+   "sql": "SELECT format_number(2.5D, 0), format_number(3.5D, 0), format_number(2.675D, 2), format_number(-1234567.891BD, 1)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "format_number(2.5, 0)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "format_number(3.5, 0)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "format_number(2.675, 2)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "format_number(-1234567.891, 1)",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "2",
+      "4",
+      "2.67",
+      "-1,234,567.9"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_09",
+   "sql": "SELECT format_string('%.0f', 2.5D), format_string('%.2f', 2.675D), CAST(0.1D + 0.2D AS DECIMAL(20,18))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "format_string(%.0f, 2.5)",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "format_string(%.2f, 2.675)",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "CAST((0.1 + 0.2) AS DECIMAL(20,18))",
+      "type": "decimal(20,18)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "3",
+      "2.68",
+      "0.300000000000000040"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_10",
+   "sql": "SELECT round(CAST(2.5 AS FLOAT)), round(CAST(1.005 AS FLOAT), 2), CAST(CAST(1.1 AS FLOAT) AS DECIMAL(20,10))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "round(CAST(2.5 AS FLOAT), 0)",
+      "type": "float",
+      "nullable": true
+     },
+     {
+      "name": "round(CAST(1.005 AS FLOAT), 2)",
+      "type": "float",
+      "nullable": true
+     },
+     {
+      "name": "CAST(CAST(1.1 AS FLOAT) AS DECIMAL(20,10))",
+      "type": "decimal(20,10)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "3.0",
+      "1.0",
+      "1.1000000238"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_11",
+   "sql": "SELECT 10BD / 3, -10BD / 3, 2BD / 3, 1.00BD / 7.000BD, 10 DIV -3, -10 % 3, pmod(-10, 3), pmod(-10, -3)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(10 / 3)",
+      "type": "decimal(8,6)",
+      "nullable": true
+     },
+     {
+      "name": "(-10 / 3)",
+      "type": "decimal(8,6)",
+      "nullable": true
+     },
+     {
+      "name": "(2 / 3)",
+      "type": "decimal(7,6)",
+      "nullable": true
+     },
+     {
+      "name": "(1.00 / 7.000)",
+      "type": "decimal(11,7)",
+      "nullable": true
+     },
+     {
+      "name": "(10 div -3)",
+      "type": "bigint",
+      "nullable": true
+     },
+     {
+      "name": "(-10 % 3)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "pmod(-10, 3)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "pmod(-10, -3)",
+      "type": "int",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "3.333333",
+      "-3.333333",
+      "0.666667",
+      "0.1428571",
+      "-3",
+      "-1",
+      "2",
+      "-1"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "round_avg",
+   "sql": "SELECT avg(a), sum(a) / 3 FROM VALUES (1.00BD), (1.00BD), (2.00BD) v(a)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "avg(a)",
+      "type": "decimal(7,6)",
+      "nullable": true
+     },
+     {
+      "name": "(sum(a) / 3)",
+      "type": "decimal(17,6)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "1.333333",
+      "1.333333"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_00",
+   "sql": "SELECT 99999999999999999999999999999999999999BD + 1BD",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_01",
+   "sql": "SELECT -99999999999999999999999999999999999999BD - 1BD",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_02",
+   "sql": "SELECT 99999999999999999999999999999999999999BD * 10BD",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_03",
+   "sql": "SELECT CAST(99.995BD AS DECIMAL(4,2))",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_04",
+   "sql": "SELECT CAST(100 AS DECIMAL(4,2))",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_05",
+   "sql": "SELECT CAST('1e40' AS DECIMAL(38,0))",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_OUT_OF_SUPPORTED_RANGE",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_06",
+   "sql": "SELECT CAST(1e40D AS DECIMAL(38,18))",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_07",
+   "sql": "SELECT round(99.99BD, 1), bround(99.95BD, 1), ceil(99.01BD), round(-99.99BD, -1)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "round(99.99, 1)",
+      "type": "decimal(4,1)",
+      "nullable": true
+     },
+     {
+      "name": "bround(99.95, 1)",
+      "type": "decimal(4,1)",
+      "nullable": true
+     },
+     {
+      "name": "CEIL(99.01)",
+      "type": "decimal(3,0)",
+      "nullable": true
+     },
+     {
+      "name": "round(-99.99, -1)",
+      "type": "decimal(3,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "100.0",
+      "100.0",
+      "100",
+      "-100"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_08",
+   "sql": "SELECT round(99999999999999999999999999999999999999BD, -1)",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_09",
+   "sql": "SELECT CAST(12345678901234567890.123456789012345678BD * 2BD AS STRING)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST((12345678901234567890.123456789012345678 * 2) AS STRING)",
+      "type": "string",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "24691357802469135780.2469135780246914"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_10",
+   "sql": "SELECT 1.0000000000000000000000000000000000001BD * 1.1BD",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(1.0000000000000000000000000000000000001 * 1.1)",
+      "type": "decimal(38,35)",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "1.10000000000000000000000000000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_11",
+   "sql": "SELECT 12345678901234567890123456789BD / 0.0000000001BD",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_12",
+   "sql": "SELECT 1BD / 0BD",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "DIVIDE_BY_ZERO",
+    "sqlstate": "22012"
+   }
+  },
+  {
+   "id": "decimal_13",
+   "sql": "SELECT CAST(2147483648BD AS INT)",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "CAST_OVERFLOW",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_14",
+   "sql": "SELECT CAST(-9223372036854775809BD AS BIGINT)",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "CAST_OVERFLOW",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_15",
+   "sql": "SELECT CAST('99999999999999999999999999999999999999.5' AS DECIMAL(38,0))",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_16",
+   "sql": "SELECT try_add(99999999999999999999999999999999999999BD, 1BD), try_multiply(99999999999999999999999999999999999999BD, 2BD), try_divide(1BD, 0BD), try_cast('100' AS DECIMAL(4,2))",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "try_add(99999999999999999999999999999999999999, 1)",
+      "type": "decimal(38,0)",
+      "nullable": true
+     },
+     {
+      "name": "try_multiply(99999999999999999999999999999999999999, 2)",
+      "type": "decimal(38,0)",
+      "nullable": true
+     },
+     {
+      "name": "try_divide(1, 0)",
+      "type": "decimal(7,6)",
+      "nullable": true
+     },
+     {
+      "name": "TRY_CAST(100 AS DECIMAL(4,2))",
+      "type": "decimal(4,2)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null,
+      null,
+      null,
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_00",
+   "sql": "SELECT 99999999999999999999999999999999999999BD + 1BD",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(99999999999999999999999999999999999999 + 1)",
+      "type": "decimal(38,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_01",
+   "sql": "SELECT -99999999999999999999999999999999999999BD - 1BD",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(-99999999999999999999999999999999999999 - 1)",
+      "type": "decimal(38,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_02",
+   "sql": "SELECT 99999999999999999999999999999999999999BD * 10BD",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(99999999999999999999999999999999999999 * 10)",
+      "type": "decimal(38,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_03",
+   "sql": "SELECT CAST(99.995BD AS DECIMAL(4,2))",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(99.995 AS DECIMAL(4,2))",
+      "type": "decimal(4,2)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_04",
+   "sql": "SELECT CAST(100 AS DECIMAL(4,2))",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(100 AS DECIMAL(4,2))",
+      "type": "decimal(4,2)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_05",
+   "sql": "SELECT CAST('1e40' AS DECIMAL(38,0))",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(1e40 AS DECIMAL(38,0))",
+      "type": "decimal(38,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_06",
+   "sql": "SELECT CAST(1e40D AS DECIMAL(38,18))",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(1.0E40 AS DECIMAL(38,18))",
+      "type": "decimal(38,18)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_07",
+   "sql": "SELECT round(99.99BD, 1), bround(99.95BD, 1), ceil(99.01BD), round(-99.99BD, -1)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "round(99.99, 1)",
+      "type": "decimal(4,1)",
+      "nullable": true
+     },
+     {
+      "name": "bround(99.95, 1)",
+      "type": "decimal(4,1)",
+      "nullable": true
+     },
+     {
+      "name": "CEIL(99.01)",
+      "type": "decimal(3,0)",
+      "nullable": true
+     },
+     {
+      "name": "round(-99.99, -1)",
+      "type": "decimal(3,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "100.0",
+      "100.0",
+      "100",
+      "-100"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_08",
+   "sql": "SELECT round(99999999999999999999999999999999999999BD, -1)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_legacy_09",
+   "sql": "SELECT CAST(12345678901234567890.123456789012345678BD * 2BD AS STRING)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST((12345678901234567890.123456789012345678 * 2) AS STRING)",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "24691357802469135780.2469135780246914"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_10",
+   "sql": "SELECT 1.0000000000000000000000000000000000001BD * 1.1BD",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(1.0000000000000000000000000000000000001 * 1.1)",
+      "type": "decimal(38,35)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "1.10000000000000000000000000000000000"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_11",
+   "sql": "SELECT 12345678901234567890123456789BD / 0.0000000001BD",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(12345678901234567890123456789 / 1E-10)",
+      "type": "decimal(38,6)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_12",
+   "sql": "SELECT 1BD / 0BD",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(1 / 0)",
+      "type": "decimal(7,6)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_13",
+   "sql": "SELECT CAST(2147483648BD AS INT)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(2147483648 AS INT)",
+      "type": "int",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "-2147483648"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_14",
+   "sql": "SELECT CAST(-9223372036854775809BD AS BIGINT)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(-9223372036854775809 AS BIGINT)",
+      "type": "bigint",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "9223372036854775807"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_15",
+   "sql": "SELECT CAST('99999999999999999999999999999999999999.5' AS DECIMAL(38,0))",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "CAST(99999999999999999999999999999999999999.5 AS DECIMAL(38,0))",
+      "type": "decimal(38,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_legacy_16",
+   "sql": "SELECT try_add(99999999999999999999999999999999999999BD, 1BD), try_multiply(99999999999999999999999999999999999999BD, 2BD), try_divide(1BD, 0BD), try_cast('100' AS DECIMAL(4,2))",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "try_add(99999999999999999999999999999999999999, 1)",
+      "type": "decimal(38,0)",
+      "nullable": true
+     },
+     {
+      "name": "try_multiply(99999999999999999999999999999999999999, 2)",
+      "type": "decimal(38,0)",
+      "nullable": true
+     },
+     {
+      "name": "try_divide(1, 0)",
+      "type": "decimal(7,6)",
+      "nullable": true
+     },
+     {
+      "name": "TRY_CAST(100 AS DECIMAL(4,2))",
+      "type": "decimal(4,2)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null,
+      null,
+      null,
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_sum_overflow",
+   "sql": "SELECT sum(a) FROM VALUES (99999999999999999999999999999999999999BD), (1BD) v(a)",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_sum_overflow_legacy",
+   "sql": "SELECT sum(a) FROM VALUES (99999999999999999999999999999999999999BD), (1BD) v(a)",
+   "conf": {
+    "spark.sql.ansi.enabled": "false"
+   },
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "sum(a)",
+      "type": "decimal(38,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_sum_returns",
+   "sql": "SELECT sum(a) FROM VALUES (99999999999999999999999999999999999999BD), (1BD), (-5BD) v(a)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "sum(a)",
+      "type": "decimal(38,0)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "99999999999999999999999999999999999995"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "decimal_avg_large",
+   "sql": "SELECT avg(a) FROM VALUES (99999999999999999999999999999999999999BD), (99999999999999999999999999999999999999BD) v(a)",
+   "conf": {},
+   "ordered": false,
+   "error": {
+    "class": "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION",
+    "sqlstate": "22003"
+   }
+  },
+  {
+   "id": "decimal_try_sum",
+   "sql": "SELECT try_sum(a), try_avg(a) FROM VALUES (99999999999999999999999999999999999999BD), (1BD) v(a)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "try_sum(a)",
+      "type": "decimal(38,0)",
+      "nullable": true
+     },
+     {
+      "name": "try_avg(a)",
+      "type": "decimal(38,4)",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null,
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tie_secondary",
+   "sql": "SELECT a, b FROM VALUES (1,'b'),(1,'a'),(1,CAST(NULL AS STRING)),(0,'z') v(a,b) ORDER BY a, b",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "a",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "b",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "0",
+      "z"
+     ],
+     [
+      "1",
+      null
+     ],
+     [
+      "1",
+      "a"
+     ],
+     [
+      "1",
+      "b"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tie_mixed",
+   "sql": "SELECT a, b FROM VALUES (1,'b'),(1,'a'),(CAST(NULL AS INT),'c'),(0,'z') v(a,b) ORDER BY a DESC, b DESC",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "a",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "b",
+      "type": "string",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "1",
+      "b"
+     ],
+     [
+      "1",
+      "a"
+     ],
+     [
+      "0",
+      "z"
+     ],
+     [
+      null,
+      "c"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tie_ordinal",
+   "sql": "SELECT a, b FROM VALUES (2,1),(1,2),(1,1) v(a,b) ORDER BY 1, 2 DESC",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "a",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "b",
+      "type": "int",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "1",
+      "2"
+     ],
+     [
+      "1",
+      "1"
+     ],
+     [
+      "2",
+      "1"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tie_expression",
+   "sql": "SELECT a FROM VALUES (-2),(2),(1),(-1) v(a) ORDER BY abs(a), a",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "a",
+      "type": "int",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "-1"
+     ],
+     [
+      "1"
+     ],
+     [
+      "-2"
+     ],
+     [
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tie_struct",
+   "sql": "SELECT a, b FROM VALUES (1,'b'),(1,CAST(NULL AS STRING)),(CAST(NULL AS INT),'a') v(a,b) ORDER BY struct(a, b)",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "a",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "b",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      null,
+      "a"
+     ],
+     [
+      "1",
+      null
+     ],
+     [
+      "1",
+      "b"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tie_array",
+   "sql": "SELECT s FROM VALUES (array(1,2)),(array(1)),(array(1,CAST(NULL AS INT))),(CAST(array() AS ARRAY<INT>)) v(s) ORDER BY s",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "s",
+      "type": "array<int>",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "[]"
+     ],
+     [
+      "[1]"
+     ],
+     [
+      "[1, null]"
+     ],
+     [
+      "[1, 2]"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tie_limit",
+   "sql": "SELECT a, b FROM VALUES (1,3),(1,2),(1,1),(2,0) v(a,b) ORDER BY a, b LIMIT 2",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "a",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "b",
+      "type": "int",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "1",
+      "1"
+     ],
+     [
+      "1",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tie_window_peers",
+   "sql": "SELECT a, sum(a) OVER (ORDER BY a) s, count(*) OVER (ORDER BY a) c FROM VALUES (1),(1),(2) v(a)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "a",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "s",
+      "type": "bigint",
+      "nullable": true
+     },
+     {
+      "name": "c",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "1",
+      "2",
+      "2"
+     ],
+     [
+      "1",
+      "2",
+      "2"
+     ],
+     [
+      "2",
+      "4",
+      "3"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tie_max_by",
+   "sql": "SELECT max_by(b, a), min_by(b, a) FROM VALUES (1,'x'),(2,'y') v(a,b)",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "max_by(b, a)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "min_by(b, a)",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "y",
+      "x"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "tie_binary",
+   "sql": "SELECT hex(b) FROM VALUES (X'80'),(X'7F'),(X''),(X'7F00') v(b) ORDER BY b",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "hex(b)",
+      "type": "string",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      ""
+     ],
+     [
+      "7F"
+     ],
+     [
+      "7F00"
+     ],
+     [
+      "80"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "case_map",
+   "sql": "SELECT i, upper(s), lower(s), initcap(s), length(s), octet_length(s), reverse(s) FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "upper(s)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lower(s)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "initcap(s)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "length(s)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "octet_length(s)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "reverse(s)",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "1",
+      "STRASSE",
+      "straße",
+      "Straße",
+      "6",
+      "7",
+      "eßarts"
+     ],
+     [
+      "2",
+      "STRASSE",
+      "strasse",
+      "Strasse",
+      "7",
+      "7",
+      "ESSARTS"
+     ],
+     [
+      "3",
+      "ΟΔΟΣ",
+      "οδος",
+      "Οδος",
+      "4",
+      "8",
+      "ΣΟΔΟ"
+     ],
+     [
+      "4",
+      "ΟΔΟΣ",
+      "οδος",
+      "Οδος",
+      "4",
+      "8",
+      "ςοδο"
+     ],
+     [
+      "5",
+      "ΟΔΟΣ",
+      "οδοσ",
+      "Οδοσ",
+      "4",
+      "8",
+      "σοδο"
+     ],
+     [
+      "6",
+      "İ",
+      "i̇",
+      "İ",
+      "1",
+      "2",
+      "İ"
+     ],
+     [
+      "7",
+      "I",
+      "i",
+      "I",
+      "1",
+      "1",
+      "i"
+     ],
+     [
+      "8",
+      "I",
+      "i",
+      "I",
+      "1",
+      "1",
+      "I"
+     ],
+     [
+      "9",
+      "I",
+      "ı",
+      "I",
+      "1",
+      "2",
+      "ı"
+     ],
+     [
+      "10",
+      "Ǆ",
+      "ǆ",
+      "ǅ",
+      "1",
+      "2",
+      "ǅ"
+     ],
+     [
+      "11",
+      "FI",
+      "ﬁ",
+      "Fi",
+      "1",
+      "3",
+      "ﬁ"
+     ],
+     [
+      "12",
+      "É",
+      "é",
+      "É",
+      "1",
+      "2",
+      "é"
+     ],
+     [
+      "13",
+      "É",
+      "é",
+      "É",
+      "2",
+      "3",
+      "́e"
+     ],
+     [
+      "14",
+      "A ",
+      "a ",
+      "A ",
+      "2",
+      "2",
+      " a"
+     ],
+     [
+      "15",
+      "A",
+      "a",
+      "A",
+      "1",
+      "1",
+      "a"
+     ],
+     [
+      "16",
+      "A",
+      "a",
+      "A",
+      "1",
+      "1",
+      "A"
+     ],
+     [
+      "17",
+      "𝔸",
+      "𝔸",
+      "𝔸",
+      "1",
+      "4",
+      "𝔸"
+     ],
+     [
+      "18",
+      "",
+      "",
+      "",
+      "0",
+      "0",
+      ""
+     ],
+     [
+      "19",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+     ]
+    ]
+   }
+  },
+  {
+   "id": "case_order_binary",
+   "sql": "SELECT i, s FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u ORDER BY s, i",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "s",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "19",
+      null
+     ],
+     [
+      "18",
+      ""
+     ],
+     [
+      "16",
+      "A"
+     ],
+     [
+      "8",
+      "I"
+     ],
+     [
+      "2",
+      "STRASSE"
+     ],
+     [
+      "15",
+      "a"
+     ],
+     [
+      "14",
+      "a "
+     ],
+     [
+      "13",
+      "é"
+     ],
+     [
+      "7",
+      "i"
+     ],
+     [
+      "1",
+      "straße"
+     ],
+     [
+      "12",
+      "é"
+     ],
+     [
+      "6",
+      "İ"
+     ],
+     [
+      "9",
+      "ı"
+     ],
+     [
+      "10",
+      "ǅ"
+     ],
+     [
+      "3",
+      "ΟΔΟΣ"
+     ],
+     [
+      "4",
+      "οδος"
+     ],
+     [
+      "5",
+      "οδοσ"
+     ],
+     [
+      "11",
+      "ﬁ"
+     ],
+     [
+      "17",
+      "𝔸"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_order_utf8_lcase",
+   "sql": "SELECT i, s FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u ORDER BY s COLLATE UTF8_LCASE, i",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "s",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "19",
+      null
+     ],
+     [
+      "18",
+      ""
+     ],
+     [
+      "15",
+      "a"
+     ],
+     [
+      "16",
+      "A"
+     ],
+     [
+      "14",
+      "a "
+     ],
+     [
+      "13",
+      "é"
+     ],
+     [
+      "7",
+      "i"
+     ],
+     [
+      "8",
+      "I"
+     ],
+     [
+      "6",
+      "İ"
+     ],
+     [
+      "2",
+      "STRASSE"
+     ],
+     [
+      "1",
+      "straße"
+     ],
+     [
+      "12",
+      "é"
+     ],
+     [
+      "9",
+      "ı"
+     ],
+     [
+      "10",
+      "ǅ"
+     ],
+     [
+      "3",
+      "ΟΔΟΣ"
+     ],
+     [
+      "4",
+      "οδος"
+     ],
+     [
+      "5",
+      "οδοσ"
+     ],
+     [
+      "11",
+      "ﬁ"
+     ],
+     [
+      "17",
+      "𝔸"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_order_unicode",
+   "sql": "SELECT i, s FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u ORDER BY s COLLATE UNICODE, i",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "s",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "19",
+      null
+     ],
+     [
+      "18",
+      ""
+     ],
+     [
+      "15",
+      "a"
+     ],
+     [
+      "16",
+      "A"
+     ],
+     [
+      "17",
+      "𝔸"
+     ],
+     [
+      "14",
+      "a "
+     ],
+     [
+      "10",
+      "ǅ"
+     ],
+     [
+      "12",
+      "é"
+     ],
+     [
+      "13",
+      "é"
+     ],
+     [
+      "11",
+      "ﬁ"
+     ],
+     [
+      "7",
+      "i"
+     ],
+     [
+      "8",
+      "I"
+     ],
+     [
+      "6",
+      "İ"
+     ],
+     [
+      "9",
+      "ı"
+     ],
+     [
+      "2",
+      "STRASSE"
+     ],
+     [
+      "1",
+      "straße"
+     ],
+     [
+      "5",
+      "οδοσ"
+     ],
+     [
+      "4",
+      "οδος"
+     ],
+     [
+      "3",
+      "ΟΔΟΣ"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_order_unicode_ci",
+   "sql": "SELECT i, s FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u ORDER BY s COLLATE UNICODE_CI, i",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "s",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "19",
+      null
+     ],
+     [
+      "18",
+      ""
+     ],
+     [
+      "15",
+      "a"
+     ],
+     [
+      "16",
+      "A"
+     ],
+     [
+      "17",
+      "𝔸"
+     ],
+     [
+      "14",
+      "a "
+     ],
+     [
+      "10",
+      "ǅ"
+     ],
+     [
+      "12",
+      "é"
+     ],
+     [
+      "13",
+      "é"
+     ],
+     [
+      "11",
+      "ﬁ"
+     ],
+     [
+      "7",
+      "i"
+     ],
+     [
+      "8",
+      "I"
+     ],
+     [
+      "6",
+      "İ"
+     ],
+     [
+      "9",
+      "ı"
+     ],
+     [
+      "2",
+      "STRASSE"
+     ],
+     [
+      "1",
+      "straße"
+     ],
+     [
+      "3",
+      "ΟΔΟΣ"
+     ],
+     [
+      "4",
+      "οδος"
+     ],
+     [
+      "5",
+      "οδοσ"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_order_unicode_ci_ai",
+   "sql": "SELECT i, s FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u ORDER BY s COLLATE UNICODE_CI_AI, i",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "s",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "19",
+      null
+     ],
+     [
+      "18",
+      ""
+     ],
+     [
+      "15",
+      "a"
+     ],
+     [
+      "16",
+      "A"
+     ],
+     [
+      "17",
+      "𝔸"
+     ],
+     [
+      "14",
+      "a "
+     ],
+     [
+      "10",
+      "ǅ"
+     ],
+     [
+      "12",
+      "é"
+     ],
+     [
+      "13",
+      "é"
+     ],
+     [
+      "11",
+      "ﬁ"
+     ],
+     [
+      "6",
+      "İ"
+     ],
+     [
+      "7",
+      "i"
+     ],
+     [
+      "8",
+      "I"
+     ],
+     [
+      "9",
+      "ı"
+     ],
+     [
+      "1",
+      "straße"
+     ],
+     [
+      "2",
+      "STRASSE"
+     ],
+     [
+      "3",
+      "ΟΔΟΣ"
+     ],
+     [
+      "4",
+      "οδος"
+     ],
+     [
+      "5",
+      "οδοσ"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_order_utf8_binary_rtrim",
+   "sql": "SELECT i, s FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u ORDER BY s COLLATE UTF8_BINARY_RTRIM, i",
+   "conf": {},
+   "ordered": true,
+   "result": {
+    "columns": [
+     {
+      "name": "i",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "s",
+      "type": "string",
+      "nullable": true
+     }
+    ],
+    "rows": [
+     [
+      "19",
+      null
+     ],
+     [
+      "18",
+      ""
+     ],
+     [
+      "16",
+      "A"
+     ],
+     [
+      "8",
+      "I"
+     ],
+     [
+      "2",
+      "STRASSE"
+     ],
+     [
+      "14",
+      "a "
+     ],
+     [
+      "15",
+      "a"
+     ],
+     [
+      "13",
+      "é"
+     ],
+     [
+      "7",
+      "i"
+     ],
+     [
+      "1",
+      "straße"
+     ],
+     [
+      "12",
+      "é"
+     ],
+     [
+      "6",
+      "İ"
+     ],
+     [
+      "9",
+      "ı"
+     ],
+     [
+      "10",
+      "ǅ"
+     ],
+     [
+      "3",
+      "ΟΔΟΣ"
+     ],
+     [
+      "4",
+      "οδος"
+     ],
+     [
+      "5",
+      "οδοσ"
+     ],
+     [
+      "11",
+      "ﬁ"
+     ],
+     [
+      "17",
+      "𝔸"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_group_utf8_lcase",
+   "sql": "SELECT min(i), max(i), count(*) FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u GROUP BY s COLLATE UTF8_LCASE HAVING count(*) > 1",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "min(i)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "max(i)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "count(1)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "15",
+      "16",
+      "2"
+     ],
+     [
+      "7",
+      "8",
+      "2"
+     ],
+     [
+      "3",
+      "5",
+      "3"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_group_unicode",
+   "sql": "SELECT min(i), max(i), count(*) FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u GROUP BY s COLLATE UNICODE HAVING count(*) > 1",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "min(i)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "max(i)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "count(1)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "12",
+      "13",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_group_unicode_ci",
+   "sql": "SELECT min(i), max(i), count(*) FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u GROUP BY s COLLATE UNICODE_CI HAVING count(*) > 1",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "min(i)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "max(i)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "count(1)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "15",
+      "17",
+      "3"
+     ],
+     [
+      "12",
+      "13",
+      "2"
+     ],
+     [
+      "7",
+      "8",
+      "2"
+     ],
+     [
+      "3",
+      "5",
+      "3"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_group_unicode_ci_ai",
+   "sql": "SELECT min(i), max(i), count(*) FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u GROUP BY s COLLATE UNICODE_CI_AI HAVING count(*) > 1",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "min(i)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "max(i)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "count(1)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "15",
+      "17",
+      "3"
+     ],
+     [
+      "12",
+      "13",
+      "2"
+     ],
+     [
+      "6",
+      "8",
+      "3"
+     ],
+     [
+      "1",
+      "2",
+      "2"
+     ],
+     [
+      "3",
+      "5",
+      "3"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_group_utf8_binary_rtrim",
+   "sql": "SELECT min(i), max(i), count(*) FROM (SELECT i, s FROM VALUES (1,'straße'),(2,'STRASSE'),(3,'ΟΔΟΣ'),(4,'οδος'),(5,'οδοσ'),(6,'İ'),(7,'i'),(8,'I'),(9,'ı'),(10,'ǅ'),(11,'ﬁ'),(12,'é'),(13,'é'),(14,'a '),(15,'a'),(16,'A'),(17,'𝔸'),(18,''),(19,CAST(NULL AS STRING))  v(i,s)) u GROUP BY s COLLATE UTF8_BINARY_RTRIM HAVING count(*) > 1",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "min(i)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "max(i)",
+      "type": "int",
+      "nullable": true
+     },
+     {
+      "name": "count(1)",
+      "type": "bigint",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "14",
+      "15",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_00",
+   "sql": "SELECT 'STRASSE' COLLATE UTF8_LCASE = 'straße', startswith('STRASSE' COLLATE UTF8_LCASE, 'straße'), instr('STRASSE' COLLATE UTF8_LCASE, 'straße'), replace('STRASSE' COLLATE UTF8_LCASE, 'straße', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(STRASSE, UTF8_LCASE) = 'straße' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(STRASSE, UTF8_LCASE), 'straße' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(STRASSE, UTF8_LCASE), 'straße' collate UTF8_LCASE)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(STRASSE, UTF8_LCASE), 'straße' collate UTF8_LCASE, '_' collate UTF8_LCASE)",
+      "type": "string collate UTF8_LCASE",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "false",
+      "false",
+      "0",
+      "STRASSE"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_01",
+   "sql": "SELECT 'STRASSE' COLLATE UNICODE_CI = 'straße', startswith('STRASSE' COLLATE UNICODE_CI, 'straße'), instr('STRASSE' COLLATE UNICODE_CI, 'straße'), replace('STRASSE' COLLATE UNICODE_CI, 'straße', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(STRASSE, UNICODE_CI) = 'straße' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(STRASSE, UNICODE_CI), 'straße' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(STRASSE, UNICODE_CI), 'straße' collate UNICODE_CI)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(STRASSE, UNICODE_CI), 'straße' collate UNICODE_CI, '_' collate UNICODE_CI)",
+      "type": "string collate UNICODE_CI",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "false",
+      "false",
+      "0",
+      "STRASSE"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_02",
+   "sql": "SELECT 'ΟΔΟΣ' COLLATE UTF8_LCASE = 'οδοσ', startswith('ΟΔΟΣ' COLLATE UTF8_LCASE, 'οδοσ'), instr('ΟΔΟΣ' COLLATE UTF8_LCASE, 'οδοσ'), replace('ΟΔΟΣ' COLLATE UTF8_LCASE, 'οδοσ', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(ΟΔΟΣ, UTF8_LCASE) = 'οδοσ' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(ΟΔΟΣ, UTF8_LCASE), 'οδοσ' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(ΟΔΟΣ, UTF8_LCASE), 'οδοσ' collate UTF8_LCASE)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(ΟΔΟΣ, UTF8_LCASE), 'οδοσ' collate UTF8_LCASE, '_' collate UTF8_LCASE)",
+      "type": "string collate UTF8_LCASE",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "true",
+      "1",
+      "_"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_03",
+   "sql": "SELECT 'ΟΔΟΣ' COLLATE UNICODE_CI = 'οδοσ', startswith('ΟΔΟΣ' COLLATE UNICODE_CI, 'οδοσ'), instr('ΟΔΟΣ' COLLATE UNICODE_CI, 'οδοσ'), replace('ΟΔΟΣ' COLLATE UNICODE_CI, 'οδοσ', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(ΟΔΟΣ, UNICODE_CI) = 'οδοσ' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(ΟΔΟΣ, UNICODE_CI), 'οδοσ' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(ΟΔΟΣ, UNICODE_CI), 'οδοσ' collate UNICODE_CI)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(ΟΔΟΣ, UNICODE_CI), 'οδοσ' collate UNICODE_CI, '_' collate UNICODE_CI)",
+      "type": "string collate UNICODE_CI",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "true",
+      "1",
+      "_"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_04",
+   "sql": "SELECT 'οδος' COLLATE UTF8_LCASE = 'οδοσ', startswith('οδος' COLLATE UTF8_LCASE, 'οδοσ'), instr('οδος' COLLATE UTF8_LCASE, 'οδοσ'), replace('οδος' COLLATE UTF8_LCASE, 'οδοσ', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(οδος, UTF8_LCASE) = 'οδοσ' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(οδος, UTF8_LCASE), 'οδοσ' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(οδος, UTF8_LCASE), 'οδοσ' collate UTF8_LCASE)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(οδος, UTF8_LCASE), 'οδοσ' collate UTF8_LCASE, '_' collate UTF8_LCASE)",
+      "type": "string collate UTF8_LCASE",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "true",
+      "1",
+      "_"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_05",
+   "sql": "SELECT 'οδος' COLLATE UNICODE_CI = 'οδοσ', startswith('οδος' COLLATE UNICODE_CI, 'οδοσ'), instr('οδος' COLLATE UNICODE_CI, 'οδοσ'), replace('οδος' COLLATE UNICODE_CI, 'οδοσ', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(οδος, UNICODE_CI) = 'οδοσ' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(οδος, UNICODE_CI), 'οδοσ' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(οδος, UNICODE_CI), 'οδοσ' collate UNICODE_CI)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(οδος, UNICODE_CI), 'οδοσ' collate UNICODE_CI, '_' collate UNICODE_CI)",
+      "type": "string collate UNICODE_CI",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "true",
+      "1",
+      "_"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_06",
+   "sql": "SELECT 'İ' COLLATE UTF8_LCASE = 'i', startswith('İ' COLLATE UTF8_LCASE, 'i'), instr('İ' COLLATE UTF8_LCASE, 'i'), replace('İ' COLLATE UTF8_LCASE, 'i', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(İ, UTF8_LCASE) = 'i' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(İ, UTF8_LCASE), 'i' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(İ, UTF8_LCASE), 'i' collate UTF8_LCASE)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(İ, UTF8_LCASE), 'i' collate UTF8_LCASE, '_' collate UTF8_LCASE)",
+      "type": "string collate UTF8_LCASE",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "false",
+      "false",
+      "0",
+      "İ"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_07",
+   "sql": "SELECT 'İ' COLLATE UNICODE_CI = 'i', startswith('İ' COLLATE UNICODE_CI, 'i'), instr('İ' COLLATE UNICODE_CI, 'i'), replace('İ' COLLATE UNICODE_CI, 'i', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(İ, UNICODE_CI) = 'i' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(İ, UNICODE_CI), 'i' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(İ, UNICODE_CI), 'i' collate UNICODE_CI)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(İ, UNICODE_CI), 'i' collate UNICODE_CI, '_' collate UNICODE_CI)",
+      "type": "string collate UNICODE_CI",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "false",
+      "false",
+      "0",
+      "İ"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_08",
+   "sql": "SELECT 'ﬁ' COLLATE UTF8_LCASE = 'fi', startswith('ﬁ' COLLATE UTF8_LCASE, 'fi'), instr('ﬁ' COLLATE UTF8_LCASE, 'fi'), replace('ﬁ' COLLATE UTF8_LCASE, 'fi', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(ﬁ, UTF8_LCASE) = 'fi' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(ﬁ, UTF8_LCASE), 'fi' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(ﬁ, UTF8_LCASE), 'fi' collate UTF8_LCASE)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(ﬁ, UTF8_LCASE), 'fi' collate UTF8_LCASE, '_' collate UTF8_LCASE)",
+      "type": "string collate UTF8_LCASE",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "false",
+      "false",
+      "0",
+      "ﬁ"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_09",
+   "sql": "SELECT 'ﬁ' COLLATE UNICODE_CI = 'fi', startswith('ﬁ' COLLATE UNICODE_CI, 'fi'), instr('ﬁ' COLLATE UNICODE_CI, 'fi'), replace('ﬁ' COLLATE UNICODE_CI, 'fi', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(ﬁ, UNICODE_CI) = 'fi' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(ﬁ, UNICODE_CI), 'fi' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(ﬁ, UNICODE_CI), 'fi' collate UNICODE_CI)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(ﬁ, UNICODE_CI), 'fi' collate UNICODE_CI, '_' collate UNICODE_CI)",
+      "type": "string collate UNICODE_CI",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "true",
+      "1",
+      "_"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_10",
+   "sql": "SELECT 'é' COLLATE UTF8_LCASE = 'é', startswith('é' COLLATE UTF8_LCASE, 'é'), instr('é' COLLATE UTF8_LCASE, 'é'), replace('é' COLLATE UTF8_LCASE, 'é', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(é, UTF8_LCASE) = 'é' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(é, UTF8_LCASE), 'é' collate UTF8_LCASE)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(é, UTF8_LCASE), 'é' collate UTF8_LCASE)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(é, UTF8_LCASE), 'é' collate UTF8_LCASE, '_' collate UTF8_LCASE)",
+      "type": "string collate UTF8_LCASE",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "false",
+      "false",
+      "0",
+      "é"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "collate_11",
+   "sql": "SELECT 'é' COLLATE UNICODE_CI = 'é', startswith('é' COLLATE UNICODE_CI, 'é'), instr('é' COLLATE UNICODE_CI, 'é'), replace('é' COLLATE UNICODE_CI, 'é', '_')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "(collate(é, UNICODE_CI) = 'é' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "startswith(collate(é, UNICODE_CI), 'é' collate UNICODE_CI)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "instr(collate(é, UNICODE_CI), 'é' collate UNICODE_CI)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "replace(collate(é, UNICODE_CI), 'é' collate UNICODE_CI, '_' collate UNICODE_CI)",
+      "type": "string collate UNICODE_CI",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "true",
+      "true",
+      "1",
+      "_"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "unicode_00",
+   "sql": "SELECT substring('𝔸bc', 1, 2), left('éx', 1), right('a𝔸', 1), lpad('𝔸', 3, 'é'), rpad('ß', 3, '𝔸')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "substring(𝔸bc, 1, 2)",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "left(éx, 1)",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "right(a𝔸, 1)",
+      "type": "string",
+      "nullable": true
+     },
+     {
+      "name": "lpad(𝔸, 3, é)",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "rpad(ß, 3, 𝔸)",
+      "type": "string",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "𝔸b",
+      "e",
+      "𝔸",
+      "éé𝔸",
+      "ß𝔸𝔸"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "unicode_01",
+   "sql": "SELECT translate('ß𝔸é', 'ß𝔸', 'sA'), ascii('𝔸'), ascii('é'), chr(233), chr(256 + 65), instr('a𝔸b', 'b'), locate('b', 'a𝔸b')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "translate(ß𝔸é, ß𝔸, sA)",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "ascii(𝔸)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "ascii(é)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "chr(233)",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "chr((256 + 65))",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "instr(a𝔸b, b)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "locate(b, a𝔸b, 1)",
+      "type": "int",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "sAé",
+      "120120",
+      "233",
+      "é",
+      "A",
+      "3",
+      "3"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "unicode_02",
+   "sql": "SELECT split('a𝔸b', ''), char_length('é'), bit_length('ﬁ'), 'ß' ILIKE 'SS', 'İ' ILIKE 'i', 'ǅ' ILIKE 'ǆ'",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "split(a𝔸b, , -1)",
+      "type": "array<string>",
+      "nullable": false
+     },
+     {
+      "name": "char_length(é)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "bit_length(ﬁ)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "ilike(ß, SS)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "ilike(İ, i)",
+      "type": "boolean",
+      "nullable": false
+     },
+     {
+      "name": "ilike(ǅ, ǆ)",
+      "type": "boolean",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "[a, 𝔸, b]",
+      "2",
+      "24",
+      "false",
+      "false",
+      "true"
+     ]
+    ]
+   }
+  },
+  {
+   "id": "unicode_03",
+   "sql": "SELECT soundex('Éclair'), levenshtein('straße', 'strasse'), trim(' a '), trim('　a '), upper('ﬁﬂŉ'), lower('ẞK')",
+   "conf": {},
+   "ordered": false,
+   "result": {
+    "columns": [
+     {
+      "name": "soundex(Éclair)",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "levenshtein(straße, strasse)",
+      "type": "int",
+      "nullable": false
+     },
+     {
+      "name": "trim( a )",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "trim(　a )",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "upper(ﬁﬂŉ)",
+      "type": "string",
+      "nullable": false
+     },
+     {
+      "name": "lower(ẞK)",
+      "type": "string",
+      "nullable": false
+     }
+    ],
+    "rows": [
+     [
+      "Éclair",
+      "2",
+      " a ",
+      "　a",
+      "FIFLʼN",
+      "ßk"
+     ]
+    ]
+   }
+  }
+ ]
+}
