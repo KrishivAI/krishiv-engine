@@ -120,8 +120,8 @@ fn a_token_without_a_host_is_a_usage_error() {
         .env("KRISHIV_TOKEN", "not-a-real-token")
         .output()
         .expect("run krishiv whoami");
-    assert_ne!(out.status.code(), Some(0));
     let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {err}");
     assert!(err.contains("KRISHIV_HOST"), "stderr: {err}");
     assert!(
         !err.contains("not-a-real-token"),

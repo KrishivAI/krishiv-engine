@@ -3175,7 +3175,7 @@ dependencies = [
 [[package]]
 name = "krishiv-client"
 version = "0.1.0"
-source = "git+https://github.com/KrishivAI/krishiv-cli?rev=33b17168682ba899722056c61e0603766abc1563#33b17168682ba899722056c61e0603766abc1563"
+source = "git+https://github.com/KrishivAI/krishiv-cli?rev=972d2607508568d9c7fadce6eadb0249de962ff6#972d2607508568d9c7fadce6eadb0249de962ff6"
 dependencies = [
  "clap",
  "rustls",

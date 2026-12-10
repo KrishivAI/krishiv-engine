@@ -64,7 +64,7 @@ A remote session talks to a Krishiv server over Arrow Flight SQL. The builder se
 ```js
 const spark = await Session.builder()
   .remote("krishivs://krishiv.example.com:443") // krishiv:// is plaintext, krishivs:// is TLS
-  .token(process.env.KRISHIV_TOKEN)             // the server's bearer token
+  .token(process.env.KRISHIV_SERVER_TOKEN)             // the server's bearer token
   .header("x-request-tag", "nightly-report")    // sent with every call
   .timeoutMs(30_000)                            // per call
   .config("spark.sql.session.timeZone", "UTC")  // applied once the session opens

@@ -68,13 +68,13 @@ not even that when you pass `--host`. This example uses a certificate you alread
 ```bash
 docker run --rm --name krishiv \
   -p 15002:15002 -p 8080:8080 \
-  -e KRISHIV_TOKEN="$(openssl rand -hex 24)" \
+  -e KRISHIV_SERVER_TOKEN="$(openssl rand -hex 24)" \
   -v "$PWD/certs:/certs:ro" \
   ghcr.io/krishivai/krishiv:0.3.0 server \
     --host 0.0.0.0 \
     --conf krishiv.server.tls.certFile=/certs/server.crt \
     --conf krishiv.server.tls.keyFile=/certs/server.key \
-    --conf krishiv.auth.tokens.admin.secret=env:KRISHIV_TOKEN \
+    --conf krishiv.auth.tokens.admin.secret=env:KRISHIV_SERVER_TOKEN \
     --conf krishiv.auth.tokens.admin.principal=admin \
     --conf krishiv.auth.tokens.admin.kind=service \
     --conf krishiv.auth.tokens.admin.role=admin \
@@ -92,7 +92,7 @@ Every `--conf KEY=VALUE` is an engine setting; the keys are in the [configuratio
 - **Image settings** are the environment variables in the table above.
 - **Engine settings** are `--conf` arguments after `server`. Put them in a Compose file's `command:` or a Kubernetes
   `args:` list.
-- **Secrets** go in environment variables and are named with an `env:` reference (`secret=env:KRISHIV_TOKEN`) or a
+- **Secrets** go in environment variables and are named with an `env:` reference (`secret=env:KRISHIV_SERVER_TOKEN`) or a
   `file:` reference to a mounted file.
 - **Cloud credentials.** When a read or write sets no credentials, Krishiv uses the standard variables of each cloud:
   `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `GOOGLE_APPLICATION_CREDENTIALS` and
@@ -147,7 +147,7 @@ The image's `HEALTHCHECK` calls `/healthz` every 15 seconds (over HTTPS when TLS
 
 ## Connect PySpark
 
-Install the thin client (no JVM) and connect with the token and TLS. Put the token in `KRISHIV_TOKEN` in the shell that runs Python (`export KRISHIV_TOKEN=<the token you started the container with>`; with the one-variable start that is the value you gave `KRISHIV_AUTH_TOKEN`). `cert.pem` is the certificate you copied out:
+Install the thin client (no JVM) and connect with the token and TLS. Put the token in `KRISHIV_SERVER_TOKEN` in the shell that runs Python (`export KRISHIV_SERVER_TOKEN=<the token you started the container with>`; with the one-variable start that is the value you gave `KRISHIV_AUTH_TOKEN`). `cert.pem` is the certificate you copied out:
 
 ```python
 # pip install pyspark-client
@@ -155,7 +155,7 @@ import os
 from pyspark.sql import SparkSession
 
 spark = SparkSession.builder.remote(
-    f"sc://localhost:15002/;use_ssl=true;token={os.environ['KRISHIV_TOKEN']}"
+    f"sc://localhost:15002/;use_ssl=true;token={os.environ['KRISHIV_SERVER_TOKEN']}"
 ).create()
 print(spark.sql("SELECT 1 AS one").collect())
 ```
