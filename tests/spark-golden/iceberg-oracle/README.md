@@ -11,3 +11,6 @@ Recorded from real Spark 4.1.0 + `iceberg-spark-runtime-4.1_2.13:1.12.0` (hadoop
 - `metadata-tables.json`: schema, DESCRIBE and rows of every metadata table on one fixture.
 
 Consumers (Rust tests comparing Krishiv output) arrive with W3; nothing reads these files yet.
+- `w1a-insert.json` (W1 golden (a), `GEN=gen_iceberg_w1a_goldens.py tests/scripts/iceberg_oracle_goldens.sh <out>`): INSERT / INSERT OVERWRITE
+  static and dynamic, column lists and arity errors, `USE cat.ns`, one- and two-part names, `SET CATALOG`, missing catalog/namespace/table
+  errors (class, SQLSTATE, message), per statement. Spark 4.1.0 + Iceberg 1.12.0.

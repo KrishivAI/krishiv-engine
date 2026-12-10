@@ -13,6 +13,6 @@ rm -rf "$OUT/wh"
 # <out> is mounted at the same path: Iceberg metadata holds absolute paths.
 docker run --rm --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -v "$OUT:$OUT" -v /etc/passwd:/etc/passwd:ro \
     -v "$PWD/tests/scripts:/scripts:ro" --entrypoint /opt/spark/bin/spark-submit "$IMAGE" \
-    --packages "$RT" --conf spark.jars.ivy=/tmp/ivy /scripts/gen_iceberg_oracle_goldens.py "$OUT"
+    --packages "$RT" --conf spark.jars.ivy=/tmp/ivy /scripts/"${GEN:-gen_iceberg_oracle_goldens.py}" "$OUT"
 if [ -z "${KEEP_WAREHOUSE:-}" ]; then rm -rf "$OUT/wh"; fi
 echo "wrote $OUT/summaries.json and $OUT/metadata-tables.json"

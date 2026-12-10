@@ -1,0 +1,364 @@
+[
+  {
+    "conf": {
+      "spark.sql.sources.partitionOverwriteMode": "static"
+    },
+    "name": "insert_overwrite_static_partitioned",
+    "statements": [
+      {
+        "ok": true,
+        "sql": "CREATE TABLE o.db.ow_static (id INT, p STRING, v STRING) USING iceberg PARTITIONED BY (p)"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO o.db.ow_static VALUES (1,'a','x'),(2,'a','y'),(3,'b','z')"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT OVERWRITE o.db.ow_static VALUES (4,'a','new')"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 4, \"p\": \"a\", \"v\": \"new\"}"
+        ],
+        "sql": "SELECT * FROM o.db.ow_static"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT OVERWRITE o.db.ow_static PARTITION (p='b') SELECT 9, 'q'"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 4, \"p\": \"a\", \"v\": \"new\"}",
+          "{\"id\": 9, \"p\": \"b\", \"v\": \"q\"}"
+        ],
+        "sql": "SELECT * FROM o.db.ow_static"
+      }
+    ]
+  },
+  {
+    "conf": {
+      "spark.sql.sources.partitionOverwriteMode": "dynamic"
+    },
+    "name": "insert_overwrite_dynamic_partitioned",
+    "statements": [
+      {
+        "ok": true,
+        "sql": "CREATE TABLE o.db.ow_dynamic (id INT, p STRING, v STRING) USING iceberg PARTITIONED BY (p)"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO o.db.ow_dynamic VALUES (1,'a','x'),(2,'a','y'),(3,'b','z')"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT OVERWRITE o.db.ow_dynamic VALUES (4,'a','new')"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
+          "{\"id\": 4, \"p\": \"a\", \"v\": \"new\"}"
+        ],
+        "sql": "SELECT * FROM o.db.ow_dynamic"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT OVERWRITE o.db.ow_dynamic PARTITION (p='b') SELECT 9, 'q'"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 4, \"p\": \"a\", \"v\": \"new\"}",
+          "{\"id\": 9, \"p\": \"b\", \"v\": \"q\"}"
+        ],
+        "sql": "SELECT * FROM o.db.ow_dynamic"
+      }
+    ]
+  },
+  {
+    "conf": {},
+    "name": "insert_overwrite_unpartitioned_and_column_list",
+    "statements": [
+      {
+        "ok": true,
+        "sql": "CREATE TABLE o.db.flat (id INT, v STRING) USING iceberg"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO o.db.flat VALUES (1,'x'),(2,'y')"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT OVERWRITE o.db.flat VALUES (7,'only')"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 7, \"v\": \"only\"}"
+        ],
+        "sql": "SELECT * FROM o.db.flat"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO o.db.flat (v, id) VALUES ('c', 8)"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO o.db.flat (id) VALUES (9)"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 7, \"v\": \"only\"}",
+          "{\"id\": 8, \"v\": \"c\"}",
+          "{\"id\": 9, \"v\": null}"
+        ],
+        "sql": "SELECT * FROM o.db.flat"
+      },
+      {
+        "error": {
+          "class": "INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS",
+          "message": "[INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS] Cannot write to `o`.`db`.`flat`, the reason is not enough data columns:",
+          "sqlstate": "21S01"
+        },
+        "ok": false,
+        "sql": "INSERT INTO o.db.flat VALUES (1)"
+      },
+      {
+        "error": {
+          "class": "INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS",
+          "message": "[INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS] Cannot write to `o`.`db`.`flat`, the reason is too many data columns:",
+          "sqlstate": "21S01"
+        },
+        "ok": false,
+        "sql": "INSERT INTO o.db.flat VALUES (1,'a','b')"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO o.db.flat BY NAME SELECT 'n' AS v, 5 AS id"
+      },
+      {
+        "error": {
+          "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `o`.`db`.`nope` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42P01"
+        },
+        "ok": false,
+        "sql": "INSERT INTO o.db.nope VALUES (1)"
+      }
+    ]
+  },
+  {
+    "conf": {},
+    "name": "use_catalog_namespace_names",
+    "statements": [
+      {
+        "ok": true,
+        "sql": "CREATE TABLE o.db2.t2 (id INT) USING iceberg"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"current_catalog()\": \"spark_catalog\", \"current_schema()\": \"default\"}"
+        ],
+        "sql": "SELECT current_catalog(), current_schema()"
+      },
+      {
+        "ok": true,
+        "sql": "USE o.db2"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"current_catalog()\": \"o\", \"current_schema()\": \"db2\"}"
+        ],
+        "sql": "SELECT current_catalog(), current_schema()"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO t2 VALUES (1)"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO db2.t2 VALUES (2)"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO o.db2.t2 VALUES (3)"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 1}",
+          "{\"id\": 2}",
+          "{\"id\": 3}"
+        ],
+        "sql": "SELECT * FROM t2"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 1}",
+          "{\"id\": 2}",
+          "{\"id\": 3}"
+        ],
+        "sql": "SELECT * FROM db2.t2"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT OVERWRITE t2 VALUES (10)"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 10}"
+        ],
+        "sql": "SELECT * FROM o.db2.t2"
+      },
+      {
+        "ok": true,
+        "sql": "USE o"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"current_catalog()\": \"o\", \"current_schema()\": \"db2\"}"
+        ],
+        "sql": "SELECT current_catalog(), current_schema()"
+      },
+      {
+        "ok": true,
+        "sql": "INSERT INTO t2 VALUES (4)"
+      },
+      {
+        "error": {
+          "class": "SCHEMA_NOT_FOUND",
+          "message": "[SCHEMA_NOT_FOUND] The schema `o`.`nosuchns` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42704"
+        },
+        "ok": false,
+        "sql": "USE o.nosuchns"
+      },
+      {
+        "error": {
+          "class": "SCHEMA_NOT_FOUND",
+          "message": "[SCHEMA_NOT_FOUND] The schema `o`.`nosuchcat`.`db` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42704"
+        },
+        "ok": false,
+        "sql": "USE nosuchcat.db"
+      },
+      {
+        "error": {
+          "class": "SCHEMA_NOT_FOUND",
+          "message": "[SCHEMA_NOT_FOUND] The schema `o`.`nosuchcat` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42704"
+        },
+        "ok": false,
+        "sql": "USE nosuchcat"
+      },
+      {
+        "error": {
+          "class": null,
+          "message": "An error occurred while calling o40.sql.",
+          "sqlstate": null
+        },
+        "ok": false,
+        "sql": "SET CATALOG nosuchcat"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"current_catalog()\": \"o\"}"
+        ],
+        "sql": "SELECT current_catalog()"
+      },
+      {
+        "ok": true,
+        "sql": "SET CATALOG spark_catalog"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"current_catalog()\": \"spark_catalog\", \"current_schema()\": \"default\"}"
+        ],
+        "sql": "SELECT current_catalog(), current_schema()"
+      },
+      {
+        "ok": true,
+        "sql": "SET CATALOG o"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"current_catalog()\": \"o\", \"current_schema()\": \"\"}"
+        ],
+        "sql": "SELECT current_catalog(), current_schema()"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"current_catalog()\": \"o\", \"current_schema()\": \"\"}"
+        ],
+        "sql": "SELECT current_catalog(), current_schema()"
+      }
+    ]
+  },
+  {
+    "conf": {},
+    "name": "default_catalog_config",
+    "statements": [
+      {
+        "ok": true,
+        "rows": [
+          "{\"key\": \"spark.sql.defaultCatalog\", \"value\": \"o\"}"
+        ],
+        "sql": "SET spark.sql.defaultCatalog=o"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"current_catalog()\": \"spark_catalog\"}"
+        ],
+        "sql": "SELECT current_catalog()"
+      },
+      {
+        "error": {
+          "class": "SCHEMA_NOT_FOUND",
+          "message": "[SCHEMA_NOT_FOUND] The schema `spark_catalog`.`db2` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42704"
+        },
+        "ok": false,
+        "sql": "USE db2"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"current_catalog()\": \"spark_catalog\", \"current_schema()\": \"default\"}"
+        ],
+        "sql": "SELECT current_catalog(), current_schema()"
+      },
+      {
+        "error": {
+          "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t2` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42P01"
+        },
+        "ok": false,
+        "sql": "SELECT * FROM t2"
+      },
+      {
+        "error": {
+          "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t2` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42P01"
+        },
+        "ok": false,
+        "sql": "INSERT INTO t2 VALUES (5)"
+      }
+    ]
+  }
+]
