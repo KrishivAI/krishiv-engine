@@ -385,10 +385,11 @@ async fn a_group_is_read_once_across_left_batches() {
 /// did spill.
 #[tokio::test]
 async fn a_residual_over_a_spilled_group() {
-    // A group of about 480 KB (20,000 right rows), well past the merge's fixed 128 KiB floor,
-    // and few left rows spread over it (the residual path pairs each with the rows it allows).
-    let left: Vec<Row> = (0..40).map(|i| row(Some(1), Some(i * 499), i)).collect();
-    let right: Vec<Row> = (0..20_000)
+    // A group of about 960 KB (40,000 right rows), well past the merge's fixed 128 KiB floor and
+    // its spill writer's scratch (about 327 KiB, compressed), and few left rows spread over it
+    // (the residual path pairs each with the rows it allows).
+    let left: Vec<Row> = (0..40).map(|i| row(Some(1), Some(i * 999), i)).collect();
+    let right: Vec<Row> = (0..40_000)
         .map(|i| row(Some(1), Some(i), 50_000 + i))
         .collect();
     for backward in [true, false] {
@@ -402,8 +403,9 @@ async fn a_residual_over_a_spilled_group() {
         let got = run_case(case, &left, &right, 64, 2048, None).await.unwrap();
         assert_eq!(got.rows, case.oracle(&left, &right), "{case:?}");
         assert!(got.groups_spilled > 0, "{case:?}: the group spilled");
-        // The group is 20,000 rows of three `BIGINT`s (480,000 bytes of values): what the merge
-        // holds stays near one buffer of the group plus the copied best rows, far below it.
+        // The group is 40,000 rows of three `BIGINT`s (960,000 bytes of values): what the merge
+        // holds stays near one buffer of the group, its writer's scratch and the copied best
+        // rows, far below it.
         let group_bytes = (right.len() * 3 * 8) as u64;
         assert!(
             got.peak < group_bytes / 2,

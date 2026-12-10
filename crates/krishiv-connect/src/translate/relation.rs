@@ -61,6 +61,7 @@ impl Translator<'_> {
                 krishiv_plan::select_with_generators(
                     input,
                     self.expressions(&p.expressions)?,
+                    self.conf.parser.qualified_temp_functions,
                     || Origin::UNKNOWN,
                 )
             }
@@ -1210,7 +1211,8 @@ impl Translator<'_> {
         // Generator columns are lifted as the native DataFrame API does (one column at a time,
         // each reading the ones before it).
         if columns.iter().any(|(n, e)| {
-            krishiv_plan::with_column_generator(&input, n, e, || Origin::UNKNOWN).is_some()
+            let builtin = self.conf.parser.qualified_temp_functions;
+            krishiv_plan::with_column_generator(&input, n, e, builtin, || Origin::UNKNOWN).is_some()
         }) {
             // Spark binds every alias to the input; the one-at-a-time lift below would let an alias read a
             // column an earlier alias of the same call has just replaced (`x = y, y = x`).
@@ -1229,12 +1231,17 @@ impl Translator<'_> {
             let mut plan = input;
             let last = columns.len() - 1;
             for (i, (name, value)) in columns.into_iter().enumerate() {
-                let node =
-                    krishiv_plan::with_column_generator(&plan, &name, &value, || Origin::UNKNOWN)
-                        .unwrap_or_else(|| PlanNode::WithColumns {
-                            input: Arc::clone(&plan),
-                            columns: vec![(name, value)],
-                        });
+                let node = krishiv_plan::with_column_generator(
+                    &plan,
+                    &name,
+                    &value,
+                    self.conf.parser.qualified_temp_functions,
+                    || Origin::UNKNOWN,
+                )
+                .unwrap_or_else(|| PlanNode::WithColumns {
+                    input: Arc::clone(&plan),
+                    columns: vec![(name, value)],
+                });
                 if i == last {
                     return Ok(node);
                 }
