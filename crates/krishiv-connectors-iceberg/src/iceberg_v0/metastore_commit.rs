@@ -91,12 +91,12 @@ impl MetastoreCommit {
     /// Writes `metadata` at `location`, refusing to replace a file that is there. A retried put
     /// that landed is settled inside `put_if_absent`, so `Exists` means another file took the
     /// name (a uuid collision): the commit fails before any swap, with nothing to undo.
-    async fn write_new(
+    pub(super) async fn write_new(
         &self,
         metadata: &TableMetadata,
         location: &MetadataLocation,
     ) -> Result<(), KrishivError> {
-        let bytes = encode(metadata, location)?;
+        let bytes = encode(metadata, location.compression_codec())?;
         let at = self.registered.paths.locate(&location.to_string())?;
         let io = &self.registered.io;
         match io.put_if_absent(&at.store, &at.path, bytes.clone()).await? {
@@ -113,7 +113,7 @@ impl MetastoreCommit {
     }
 
     /// Deletes `location`, logging (never failing) when the store refuses.
-    async fn delete(&self, location: &str) {
+    pub(super) async fn delete(&self, location: &str) {
         let result = match self.registered.paths.locate(location) {
             Ok(at) => self.registered.io.delete(&at.store, &at.path).await,
             Err(e) => Err(e),
@@ -130,8 +130,12 @@ impl MetastoreCommit {
     }
 }
 
-/// The JSON of `metadata`, gzip-compressed when `location` says so (`.gz.metadata.json`).
-fn encode(metadata: &TableMetadata, location: &MetadataLocation) -> Result<Bytes, KrishivError> {
+/// The JSON of `metadata` under `codec` (gzip for a `.gz.metadata.json` name); iceberg refuses
+/// any other metadata codec in the table properties, so another one is an internal error.
+pub(super) fn encode(
+    metadata: &TableMetadata,
+    codec: CompressionCodec,
+) -> Result<Bytes, KrishivError> {
     let internal = |what: &str, e: &dyn std::fmt::Display| -> KrishivError {
         InternalError {
             message: format!("Iceberg metadata that does not {what}: {e}"),
@@ -139,7 +143,7 @@ fn encode(metadata: &TableMetadata, location: &MetadataLocation) -> Result<Bytes
         .into()
     };
     let json = serde_json::to_vec(metadata).map_err(|e| internal("serialize", &e))?;
-    match location.compression_codec() {
+    match codec {
         CompressionCodec::None => Ok(Bytes::from(json)),
         CompressionCodec::Gzip(_) => {
             let mut gz = GzEncoder::new(Vec::new(), Compression::default());

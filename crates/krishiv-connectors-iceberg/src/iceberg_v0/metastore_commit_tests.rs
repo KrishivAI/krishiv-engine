@@ -524,3 +524,45 @@ fn the_checked_load_reads_gzip_metadata() {
         "{e}"
     );
 }
+
+/// The helpers' refusals: a metadata file name already taken is never replaced, a codec iceberg
+/// does not allow for metadata is an internal error (the table property is refused before:
+/// `zstd` fails the commit naming it), and a delete the store cannot place only warns.
+#[test]
+fn a_taken_name_an_unknown_codec_and_an_unplaced_delete_are_refused() {
+    use std::str::FromStr as _;
+
+    use iceberg::MetadataLocation;
+    use iceberg::compression::CompressionCodec;
+
+    use super::metastore_commit::encode;
+
+    let f = fixture(&[]);
+    let m = committed(f.set("k", "1"));
+    let taken = f.store.location();
+    let location = MetadataLocation::from_str(&taken).unwrap();
+    let before = std::fs::read(local_path(&taken)).unwrap();
+    let e =
+        f.c.env
+            .rt
+            .block_on(f.commit.write_new(&m, &location))
+            .unwrap_err();
+    assert!(e.to_string().contains("is already there"), "{e}");
+    assert_eq!(std::fs::read(local_path(&taken)).unwrap(), before);
+
+    let e = encode(&m, CompressionCodec::Lz4).unwrap_err();
+    assert!(e.to_string().contains("does not compress"), "{e}");
+    assert_eq!(
+        encode(&m, CompressionCodec::None).unwrap().first(),
+        Some(&b'{')
+    );
+
+    let e = failed(f.set("write.metadata.compression-codec", "zstd"));
+    assert!(e.to_string().contains("zstd"), "{e}");
+
+    f.c.env.rt.block_on(
+        f.commit
+            .delete("unregistered://nowhere/t/metadata/x.metadata.json"),
+    );
+    assert!(local_path(&taken).exists());
+}
