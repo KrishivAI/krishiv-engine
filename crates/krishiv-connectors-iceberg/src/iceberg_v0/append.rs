@@ -815,6 +815,10 @@ fn operation(new: &NewManifests) -> Operation {
     let Some(removals) = &new.removals else {
         return Operation::Append;
     };
+    // `StreamingDelete.operation` is `delete`, an empty one too.
+    if removals.streaming_delete {
+        return Operation::Delete;
+    }
     // `BaseReplacePartitions.operation` (`:45-48`).
     if removals.replace_partitions {
         return Operation::Overwrite;

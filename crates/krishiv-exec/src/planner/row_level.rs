@@ -391,6 +391,41 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether a `DELETE` whose condition is `filter` (translated exactly, Spark semantics) can
+    /// be committed from metadata alone, removing whole files of the pinned snapshot without
+    /// reading a row (Spark's `SupportsDeleteV2.canDeleteWhere`, asked at planning). A filter
+    /// the table cannot take whole answers `false`, so the statement rewrites instead. The
+    /// default is `false`.
+    ///
+    /// # Errors
+    /// Errors reading the pinned snapshot's file list.
+    fn can_delete_where(&self, filter: &krishiv_io::PushdownExpr) -> Result<bool> {
+        let _ = filter;
+        Ok(false)
+    }
+
+    /// The sink of a metadata-only `DELETE` of the rows matching `filter` (Spark's
+    /// `SupportsDeleteV2.deleteWhere`), chosen when [`can_delete_where`](Self::can_delete_where)
+    /// said yes. The sink takes no rows; its finalize commits with `request.write_id` as the
+    /// idempotency key (`request.touched` is empty and `request.read` names the base). Each
+    /// commit attempt decides the removed files on the table's head, so a file a concurrent
+    /// commit added is removed too when the filter selects it whole, and the commit fails as a
+    /// conflict when the filter matches it only in part.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE` unless the table overrides it.
+    fn delete_where(
+        &self,
+        request: &RowLevelWrite,
+        filter: &krishiv_io::PushdownExpr,
+    ) -> Result<Arc<dyn Sink>> {
+        let _ = (request, filter);
+        Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "a metadata-only DELETE of this table".to_owned(),
+        }
+        .into())
+    }
+
     /// The statement's result rows from its counts; `None` gives an empty result, as Spark does
     /// for a v2 table.
     fn output(&self, counts: &RowLevelCounts) -> Option<RecordBatch> {

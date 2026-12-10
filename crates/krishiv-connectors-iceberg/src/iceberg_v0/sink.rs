@@ -452,6 +452,15 @@ impl IcebergWriteSink {
             }
         };
         let mut overwrite = self.overwrite.clone();
+        // Spark's `deleteWhere` skips an always-false delete
+        // (`SparkTable.java:266-269`).
+        if overwrite.as_ref().is_some_and(|o| {
+            o.removals.streaming_delete
+                && o.removals.row_filter == Some(krishiv_io::PushdownExpr::Constant(false))
+        }) {
+            written.delete().await;
+            return Ok(());
+        }
         if let Some(o) = overwrite.as_mut().filter(|o| o.removals.replace_partitions) {
             // Spark skips an empty dynamic overwrite (`SparkWrite.java:341-344`).
             if entries.is_empty() {

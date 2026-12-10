@@ -109,6 +109,12 @@ pub(crate) struct Removals {
     /// `RowDelta` without `validateDeletedFiles` (Java checks
     /// `failMissingDeletePaths` only when it is set, `BaseRowDelta.java:151-153`).
     pub(crate) ignore_missing_deletes: bool,
+    /// A `DeleteFiles` (Java's `StreamingDelete`, Spark's metadata-only
+    /// `deleteWhere`): operation `delete` whatever is removed, and a data
+    /// file the row filter matches in part is a commit conflict, not the
+    /// overwrite's data error (planning proved every matching file whole, so
+    /// only a concurrent commit can add one; commit protocol §3).
+    pub(crate) streaming_delete: bool,
 }
 
 /// A partition of a spec: its id and the tuple, each value as

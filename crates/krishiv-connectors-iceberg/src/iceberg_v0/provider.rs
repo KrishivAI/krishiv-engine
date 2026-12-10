@@ -361,6 +361,11 @@ impl IcebergTableProvider {
         self.write.as_ref()
     }
 
+    /// The pinned snapshot's live data files, as its scan plans them.
+    pub(super) fn pinned_files(&self) -> impl Iterator<Item = &crate::plan::ContentFile> {
+        self.scan.entries.iter().map(|e| &e.file)
+    }
+
     /// The columns read from the manifests' identity-partition values instead
     /// of the files.
     #[must_use]
