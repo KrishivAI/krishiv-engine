@@ -202,4 +202,5 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # The parquet 60.2.0 patch of the root Cargo.toml (ADR 0028 update 2026-11-22): remove with it.
-allow-git = ["https://github.com/KrishivAI/arrow-rs"]
+# krishiv-cli: the krishiv-client revision of the root Cargo.toml, until 0.1.0 is on crates.io: remove with it.
+allow-git = ["https://github.com/KrishivAI/arrow-rs", "https://github.com/KrishivAI/krishiv-cli"]

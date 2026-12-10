@@ -82,6 +82,15 @@ enum Command {
     CheckCompat(check_compat::CheckArgs),
     /// Run SQL from `-e`, `-f` or stdin and print the result.
     Sql(sql::SqlArgs),
+    /// Sign in to a Krishiv platform (device code, or `--token-stdin`) and store the token.
+    #[cfg(feature = "platform")]
+    Login(krishiv_client::commands::LoginArgs),
+    /// Show who the stored platform token belongs to.
+    #[cfg(feature = "platform")]
+    Whoami(krishiv_client::commands::WhoamiArgs),
+    /// Revoke the stored platform token and forget it here.
+    #[cfg(feature = "platform")]
+    Logout(krishiv_client::commands::LogoutArgs),
     /// Collect a redacted diagnostic archive.
     ///
     /// Per-statement failures are recorded in the bundle and the exit status
@@ -200,6 +209,12 @@ fn run() {
     match cli.command {
         Command::CheckCompat(args) => std::process::exit(check_compat::run(&args)),
         Command::Sql(args) => std::process::exit(sql::run(&args)),
+        #[cfg(feature = "platform")]
+        Command::Login(args) => std::process::exit(krishiv_client::commands::run_login(&args)),
+        #[cfg(feature = "platform")]
+        Command::Whoami(args) => std::process::exit(krishiv_client::commands::run_whoami(&args)),
+        #[cfg(feature = "platform")]
+        Command::Logout(args) => std::process::exit(krishiv_client::commands::run_logout(&args)),
         Command::DebugBundle(args) => std::process::exit(bundle::run(&args)),
         #[cfg(feature = "mcp")]
         Command::Mcp { data, allow_root } => std::process::exit(run_mcp(data, allow_root)),

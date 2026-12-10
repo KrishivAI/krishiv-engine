@@ -7,7 +7,7 @@ import { Session, col, count } from "krishiv";
 
 const spark = await Session.builder()
   .remote("krishiv://localhost:15002") // krishivs:// for TLS
-  .token(process.env.KRISHIV_TOKEN!)
+  .token(process.env.KRISHIV_SERVER_TOKEN!)
   .getOrCreate();
 
 const rows = await spark
