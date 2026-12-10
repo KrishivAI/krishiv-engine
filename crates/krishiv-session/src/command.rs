@@ -38,9 +38,9 @@ use krishiv_plan::{
 };
 use krishiv_sql::ast::{
     Cache, CacheKind, ColumnDef, ColumnName, CreateFunction, CreateView, DataTypeSpec, DdlName,
-    DeclareVariable, DropVariable, Expr, ExprKind, FunctionBodyKind, FunctionReturnsKind, Ident,
-    ObjectName, Refresh, RefreshKind, Reset, Set, SetKind, SetVariable, SetVariableKind, Span,
-    SqlDataAccess, TimeZone,
+    DeclareVariable, DropVariable, FunctionBodyKind, FunctionReturnsKind, Ident, ObjectName,
+    Refresh, RefreshKind, Reset, Set, SetKind, SetVariable, SetVariableKind, Span, SqlDataAccess,
+    TimeZone,
 };
 use krishiv_types::DataType;
 
@@ -1959,48 +1959,19 @@ fn map_variable_error(
         _ => error.with_query_context(at(expr_span)),
     }
 }
+
 /// Whether `e` is exactly the bare `DEFAULT` keyword (through
 /// parentheses): `SET var = DEFAULT` reads the variable's default.
 pub(crate) use krishiv_sql::is_bare_default;
 
-/// Whether any node of the top-level expression tree `e` (windows
-/// included) matches `pred`. Subquery plans are not crossed: a `Query` is
-/// not an [`Expr`], so a `DEFAULT` inside one still resolves as a column
-/// there, and a subquery inside one is not the top-level subquery these
-/// checks look for.
-fn expr_any(e: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
-    let mut stack = vec![e];
-    while let Some(node) = stack.pop() {
-        if pred(node) {
-            return true;
-        }
-        node.for_each_child(&mut |child| stack.push(child));
-    }
-    false
-}
-
-/// Whether the top-level expression tree holds a bare `DEFAULT` that is
-/// not the whole value: there it cannot read a default, as in Spark.
-pub(crate) fn contains_default(e: &Expr) -> bool {
-    expr_any(e, &is_bare_default)
-}
-
-/// Whether the top-level expression tree holds a subquery: a default
-/// cannot hold one, as in Spark.
-pub(crate) fn contains_subquery(e: &Expr) -> bool {
-    expr_any(e, &|node| {
-        matches!(
-            node.kind,
-            ExprKind::Exists(_) | ExprKind::Subquery(_) | ExprKind::InSubquery { .. }
-        )
-    })
-}
-
 mod cache_level;
 mod default_row;
 mod drop_view;
+mod expr_scan;
 mod frames;
 mod persisted_function;
+
+pub(crate) use expr_scan::{contains_default, contains_subquery};
 
 #[cfg(test)]
 mod tests;
