@@ -576,21 +576,18 @@ impl Session {
                 let frame = self
                     .table(&quoted_name(&parts))
                     .persist_as(level, Some(&label));
-                let filled = if *lazy {
-                    frame.is_cached().await.map(drop)
-                } else {
-                    // Spark plans the relation itself: a metric-view read no aggregate rewrote fails
-                    // there (the count's own aggregate would rewrite it).
-                    match frame.analysis().await {
-                        Ok(a) => {
-                            match krishiv_plan::analyzer::refuse_unplannable(a.analyzed.plan.root())
-                            {
-                                Ok(()) => frame.count().await.map(drop),
-                                Err(e) => Err(e),
-                            }
+                // Spark plans the relation itself, `LAZY` too (`cacheQuery` builds the in-memory
+                // relation's physical plan at registration): a metric-view read no aggregate
+                // rewrote fails there (the count's own aggregate would rewrite it).
+                let filled = match frame.analysis().await {
+                    Ok(a) => {
+                        match krishiv_plan::analyzer::refuse_unplannable(a.analyzed.plan.root()) {
+                            Ok(()) if *lazy => frame.is_cached().await.map(drop),
+                            Ok(()) => frame.count().await.map(drop),
+                            Err(e) => Err(e),
                         }
-                        Err(e) => Err(e),
                     }
+                    Err(e) => Err(e),
                 };
                 if let Err(error) = filled {
                     // A failed `CACHE TABLE` leaves nothing cached, nor the view `AS query` made.
