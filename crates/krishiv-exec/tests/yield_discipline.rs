@@ -235,8 +235,8 @@ fn excused_by_load(what: &str) -> bool {
 /// time: every guest clock, the driver's per-thread schedstat included, counts the pause as time on
 /// a CPU, so a poll that did 5 ms of work can read as a 45 ms stall. No thread clock can tell the
 /// two apart, so the tests measure the pauses in the same run: [`PauseProbe`] spins on a thread of
-/// its own reading the wall clock and its own run-queue wait, and records every gap that was not
-/// run-queue wait as a pause. A stall is excused only when its charged time minus the most pause
+/// its own reading the wall clock and its own off-CPU wait (run-queue wait plus CPU-quota throttling,
+/// as the driver counts it), and records every gap that was not such a wait as a pause. A stall is excused only when its charged time minus the most pause
 /// inside any window as long as its slice stays within the threshold ([`excused_by_pause`]). A pause
 /// on the driver's vCPU that the probe's vCPU did not share is not seen: that only makes the check
 /// stricter.
@@ -255,12 +255,74 @@ type Pause = (Duration, Duration);
 /// the excuse smaller.
 const PAUSE_FLOOR: Duration = Duration::from_micros(200);
 
-/// This thread's time waiting on a run queue (`/proc/thread-self/schedstat`, second field), or
-/// `None` where the platform does not report it.
-fn run_queue_wait() -> Option<Duration> {
-    let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
-    let ns = text.split_whitespace().nth(1)?.parse::<u64>().ok()?;
-    Some(Duration::from_nanos(ns))
+/// The calling thread's off-CPU wait as the driver leaves it out of a poll's charged time: its
+/// run-queue wait (`/proc/thread-self/schedstat`, second field) plus the CPU-quota throttling of
+/// its cgroup and each ancestor (`throttled_usec` of each `cpu.stat`; a throttled thread is off the
+/// run queue, so schedstat does not count it). Summing nested cgroups can only shrink a pause. The
+/// files are opened once by the thread they describe and read with `pread`, so a sample is a few
+/// syscalls. `None` from [`Self::read`] where the platform does not report the run-queue wait.
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "the files are read with pread, unix only")
+)]
+struct WaitClock {
+    schedstat: Option<std::fs::File>,
+    cpu_stats: Vec<std::fs::File>,
+}
+
+impl WaitClock {
+    fn open() -> Self {
+        let schedstat = std::fs::File::open("/proc/thread-self/schedstat").ok();
+        let mut cpu_stats = Vec::new();
+        let cgroup = std::fs::read_to_string("/proc/thread-self/cgroup").ok();
+        if let Some(path) = cgroup
+            .as_deref()
+            .and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::")))
+        {
+            let mut dir = path.trim_matches('/').to_owned();
+            while !dir.is_empty() {
+                if let Ok(f) = std::fs::File::open(format!("/sys/fs/cgroup/{dir}/cpu.stat")) {
+                    cpu_stats.push(f);
+                }
+                dir.truncate(dir.rfind('/').unwrap_or(0));
+            }
+        }
+        Self {
+            schedstat,
+            cpu_stats,
+        }
+    }
+
+    #[cfg(unix)]
+    fn read(&self) -> Option<Duration> {
+        use std::os::unix::fs::FileExt;
+        let mut buf = [0u8; 1024];
+        let n = self.schedstat.as_ref()?.read_at(&mut buf, 0).ok()?;
+        let ns: u64 = std::str::from_utf8(&buf[..n])
+            .ok()?
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()?;
+        let mut wait = Duration::from_nanos(ns);
+        for file in &self.cpu_stats {
+            let Ok(n) = file.read_at(&mut buf, 0) else {
+                continue;
+            };
+            let micros: u64 = std::str::from_utf8(&buf[..n])
+                .ok()
+                .and_then(|t| t.lines().find_map(|l| l.strip_prefix("throttled_usec ")))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0);
+            wait += Duration::from_micros(micros);
+        }
+        Some(wait)
+    }
+
+    #[cfg(not(unix))]
+    fn read(&self) -> Option<Duration> {
+        None
+    }
 }
 
 impl PauseProbe {
@@ -268,15 +330,21 @@ impl PauseProbe {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
+            let clock = WaitClock::open();
             let origin = Instant::now();
-            let mut last = (origin, run_queue_wait()?);
+            // Each sample reads the clock, then the wait. `before` is the wait read before the
+            // previous sample's clock, so a wait that lands between a clock read and its wait read
+            // is inside the interval it is subtracted from (`unexplained_gap`).
+            let mut before = clock.read()?;
+            let mut last = (Instant::now(), clock.read()?);
             let mut pauses = Vec::new();
             while !flag.load(std::sync::atomic::Ordering::Relaxed) {
-                let now = (Instant::now(), run_queue_wait()?);
-                let gap = unexplained_gap(last, now);
+                let now = (Instant::now(), clock.read()?);
+                let gap = unexplained_gap(before, last.0, now);
                 if gap >= PAUSE_FLOOR {
                     pauses.push((last.0.saturating_duration_since(origin), gap));
                 }
+                before = last.1;
                 last = now;
                 std::hint::spin_loop();
             }
@@ -302,10 +370,13 @@ impl Drop for PauseProbe {
     }
 }
 
-/// The wall time between two probe samples that was not spent waiting on a run queue.
-fn unexplained_gap(from: (Instant, Duration), to: (Instant, Duration)) -> Duration {
-    to.0.saturating_duration_since(from.0)
-        .saturating_sub(to.1.saturating_sub(from.1))
+/// The wall time from the clock read `from` to the sample `to` (clock, then wait) that was not
+/// spent off a CPU. `wait_before` is the wait read before `from`, so every wait that can lie between
+/// the two clock reads is subtracted (the widest such span): a probe preempted between a clock read
+/// and its wait read is never a pause. It can only make a pause smaller.
+fn unexplained_gap(wait_before: Duration, from: Instant, to: (Instant, Duration)) -> Duration {
+    to.0.saturating_duration_since(from)
+        .saturating_sub(to.1.saturating_sub(wait_before))
 }
 
 /// The pause time inside `[from, to)`.
@@ -378,7 +449,13 @@ fn stalled_poll(message: &str) -> Option<StalledPoll> {
 /// when the pauses measured by its [`PauseProbe`] explain it: the stalled poll's charged time
 /// (never more than its wall slice, run-queue wait and the other waits the detector forgives
 /// already left out) minus the most pause inside a window as long as its slice is within the
-/// threshold. A query fails on its first stall, so that is the poll the error describes.
+/// threshold. A query fails on its first stall, so that is the poll the error describes. When the
+/// caller has no error (the run ended `Ok` because the stalled poll had already sent the last
+/// batch), the one the query stored is read ([`QueryContext::error`]).
+///
+/// Only that first stalled poll is checked: drivers on other workers can count more stalls (the
+/// count is printed) while they finish after the failure, and those are excused with it. Requiring a
+/// single stall would fail a run where one pause hit several workers.
 #[expect(
     clippy::print_stderr,
     reason = "an excused stall is said aloud in the test output"
@@ -390,7 +467,11 @@ fn excused_by_pause(
     what: &str,
 ) -> bool {
     let stalls = q.metrics().drivers.stalls;
-    let Some(poll) = error.and_then(|e| stalled_poll(&e.to_string())) else {
+    let stored = q.error();
+    let Some(poll) = error
+        .or(stored.as_ref())
+        .and_then(|e| stalled_poll(&e.to_string()))
+    else {
         eprintln!("{what}: {stalls} stalls, no stall error describes the poll");
         return false;
     };
@@ -486,11 +567,32 @@ fn run_queue_wait_is_not_a_pause() {
     let t = Instant::now();
     let ms = Duration::from_millis;
     // 30 ms of wall time, 25 of them waiting for a CPU: 5 ms unexplained.
-    assert_eq!(unexplained_gap((t, ms(100)), (t + ms(30), ms(125))), ms(5));
+    assert_eq!(unexplained_gap(ms(100), t, (t + ms(30), ms(125))), ms(5));
     assert_eq!(
-        unexplained_gap((t, ms(100)), (t + ms(30), ms(140))),
+        unexplained_gap(ms(100), t, (t + ms(30), ms(140))),
         Duration::ZERO
     );
+}
+
+#[test]
+fn a_wait_between_a_clock_read_and_its_wait_read_is_not_a_pause() {
+    let t = Instant::now();
+    let us = Duration::from_micros;
+    // Sample 0: clock t, wait 100 ms. Sample 1: clock t + 1 ms, then the probe waits 10 ms on a run
+    // queue before reading its wait (110 ms). Sample 2: clock t + 11.1 ms, wait 110 ms.
+    let w0 = us(100_000);
+    let (t1, w1) = (t + us(1_000), us(110_000));
+    let t2 = (t + us(11_100), us(110_000));
+    // Pairing each clock with its own wait read would leave the 10 ms wait in the second interval
+    // (10.1 ms of wall time, no wait) and call it a pause.
+    assert_eq!(
+        t2.0.saturating_duration_since(t1)
+            .saturating_sub(t2.1.saturating_sub(w1)),
+        us(10_100)
+    );
+    // The wait read before the earlier clock covers it: 0.1 ms, below the floor.
+    assert_eq!(unexplained_gap(w0, t1, t2), us(100));
+    assert!(unexplained_gap(w0, t1, t2) < PAUSE_FLOOR);
 }
 
 /// Checks one ended query of a run watched by a [`PauseProbe`]: `false` when it neither stalled nor
@@ -1113,8 +1215,8 @@ fn tpch_suite_counts_no_stalls() {
         };
         let got: usize = out.iter().map(RecordBatch::num_rows).sum();
         eprintln!("q{q:02}: {got} rows in {elapsed:.2?}");
-        // A run that ended without an error describes no stalled poll, so only the load excuses a
-        // stall it counted.
+        // A run can end `Ok` with a stall counted (the stalled poll had sent the last batch): the
+        // error the query stored describes the poll.
         if query.metrics().drivers.stalls == 0
             || !stall_excused(&query, None, pauses.as_deref(), &format!("q{q:02}"))
         {
