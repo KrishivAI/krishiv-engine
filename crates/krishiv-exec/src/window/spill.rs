@@ -622,7 +622,8 @@ impl Window {
     /// (its readers' frames) is counted but never refused here. Past it, a partition is evaluated from its own
     /// file, in fewer rows per step if need be. Unbounded without a limit, and when the plan has a function
     /// [`Self::external`] cannot evaluate from a file: for it the bound would be a failure, not a slower path, so
-    /// the pool alone decides.
+    /// the pool alone decides. Bytes the pool grants on a `NeedMemory` wait sit as the driver's grant credit, not
+    /// yet in its flushing bytes, so for one step each waiting driver may pass the bound by one batch.
     fn optional_budget(&self, ctx: &TaskContext) -> usize {
         if self.growing.is_some() {
             return usize::MAX;
