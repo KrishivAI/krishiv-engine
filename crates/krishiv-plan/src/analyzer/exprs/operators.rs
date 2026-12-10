@@ -382,7 +382,15 @@ impl Resolver<'_> {
             .map(|(k, to)| self.implicit_cast(k, to))
             .collect();
         // After the implicit casts, as Spark's: a legacy string-to-number cast can yield NULL.
-        let nullable = typed.nullable || cast.iter().any(|k| k.ty.nullable);
+        // Only for the null-intolerant comparisons, and only for a nullability a cast itself introduces.
+        let nullable = typed.nullable
+            || (matches!(
+                op,
+                Builtin::Eq | Builtin::Lt | Builtin::LtEq | Builtin::Gt | Builtin::GtEq
+            ) && kids
+                .iter()
+                .zip(&cast)
+                .any(|(k, c)| c.ty.nullable && !k.ty.nullable));
         let expr = call(
             cast.iter().map(|k| Arc::clone(&k.expr)).collect(),
             typed.data_type.clone(),
