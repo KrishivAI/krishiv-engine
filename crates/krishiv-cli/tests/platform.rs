@@ -86,7 +86,8 @@ fn whoami_signed_out_exits_4() {
     assert!(!credentials.exists());
 }
 
-/// `logout` with nothing stored succeeds without contacting any host.
+/// `logout` with nothing stored succeeds without contacting any host and leaves no file behind (no credentials
+/// file, no lock file).
 #[cfg(feature = "platform")]
 #[test]
 fn logout_signed_out_is_not_an_error() {
@@ -102,6 +103,10 @@ fn logout_signed_out_is_not_an_error() {
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let left = std::fs::read_dir(dir.path())
+        .expect("list the temp dir")
+        .count();
+    assert_eq!(left, 0, "logout with nothing stored writes nothing");
 }
 
 /// `KRISHIV_TOKEN` without `KRISHIV_HOST` is refused before any request.
