@@ -235,14 +235,25 @@ fn excused_by_load(what: &str) -> bool {
 /// time: every guest clock, the driver's per-thread schedstat included, counts the pause as time on
 /// a CPU, so a poll that did 5 ms of work can read as a 45 ms stall. No thread clock can tell the
 /// two apart, so the tests measure the pauses in the same run: [`PauseProbe`] spins on a thread of
-/// its own reading the wall clock and its own run-queue wait, and its longest gap that was not
-/// run-queue wait is the longest pause of the run. A stall is excused only when the worst poll
-/// minus that pause stays within the threshold ([`excused_by_pause`]). A pause on the driver's vCPU
-/// that the probe's vCPU did not share is not seen: that only makes the check stricter.
+/// its own reading the wall clock and its own run-queue wait, and records every gap that was not
+/// run-queue wait as a pause. A stall is excused only when its charged time minus the most pause
+/// inside any window as long as its slice stays within the threshold ([`excused_by_pause`]). A pause
+/// on the driver's vCPU that the probe's vCPU did not share is not seen: that only makes the check
+/// stricter.
+///
+/// The probe spins rather than sleeps: a sleeping thread cannot tell a late wake-up (the scheduler's
+/// choice) from a pause, and every gap it saw would be one or the other.
 struct PauseProbe {
     stop: Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<Option<Duration>>>,
+    thread: Option<std::thread::JoinHandle<Option<Vec<Pause>>>>,
 }
+
+/// One pause the probe saw: when it began (from the probe's start) and how long it was.
+type Pause = (Duration, Duration);
+
+/// Gaps shorter than this are the probe's own sampling cost, not pauses; dropping them only makes
+/// the excuse smaller.
+const PAUSE_FLOOR: Duration = Duration::from_micros(200);
 
 /// This thread's time waiting on a run queue (`/proc/thread-self/schedstat`, second field), or
 /// `None` where the platform does not report it.
@@ -257,15 +268,19 @@ impl PauseProbe {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
-            let mut last = (Instant::now(), run_queue_wait()?);
-            let mut longest = Duration::ZERO;
+            let origin = Instant::now();
+            let mut last = (origin, run_queue_wait()?);
+            let mut pauses = Vec::new();
             while !flag.load(std::sync::atomic::Ordering::Relaxed) {
                 let now = (Instant::now(), run_queue_wait()?);
-                longest = longest.max(unexplained_gap(last, now));
+                let gap = unexplained_gap(last, now);
+                if gap >= PAUSE_FLOOR {
+                    pauses.push((last.0.saturating_duration_since(origin), gap));
+                }
                 last = now;
                 std::hint::spin_loop();
             }
-            Some(longest)
+            Some(pauses)
         });
         Self {
             stop,
@@ -273,8 +288,9 @@ impl PauseProbe {
         }
     }
 
-    /// The longest pause seen since [`Self::start`], or `None` where it cannot be measured.
-    fn finish(mut self) -> Option<Duration> {
+    /// The pauses seen since [`Self::start`], in time order, or `None` where they cannot be
+    /// measured.
+    fn finish(mut self) -> Option<Vec<Pause>> {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.thread.take()?.join().ok().flatten()
     }
@@ -292,51 +308,177 @@ fn unexplained_gap(from: (Instant, Duration), to: (Instant, Duration)) -> Durati
         .saturating_sub(to.1.saturating_sub(from.1))
 }
 
-/// Whether a stall whose worst poll held `worst` is explained by a pause of `pause` measured in the
-/// same run: what is left of the poll after the pause is within `threshold`.
-fn pause_explains(worst: Duration, pause: Duration, threshold: Duration) -> bool {
-    worst.saturating_sub(pause) <= threshold
+/// The pause time inside `[from, to)`.
+fn pause_between(pauses: &[Pause], from: Duration, to: Duration) -> Duration {
+    pauses
+        .iter()
+        .map(|&(start, len)| to.min(start + len).saturating_sub(from.max(start)))
+        .sum()
 }
 
-/// Reports a stall in `what` (whose drivers have all ended) as excused, and says why, when the
-/// pause measured by its [`PauseProbe`] explains its worst poll. The worst poll is the longest
-/// slice in wall time, never less than the time the stall was charged, so the check is never laxer
-/// than the charged time would make it.
+/// The most pause time inside any window of length `window`. The best window starts where a pause
+/// starts or ends where one ends, so those are the windows tried.
+fn most_pause_within(pauses: &[Pause], window: Duration) -> Duration {
+    pauses
+        .iter()
+        .flat_map(|&(start, len)| {
+            let end = start + len;
+            [
+                pause_between(pauses, start, start + window),
+                pause_between(pauses, end.saturating_sub(window), end),
+            ]
+        })
+        .max()
+        .unwrap_or(Duration::ZERO)
+}
+
+/// Whether a stall charged `held` is explained by `pause` of pause time measured in the same run
+/// within a window as long as its slice: what is left of the poll after the pause is within
+/// `threshold`.
+fn pause_explains(held: Duration, pause: Duration, threshold: Duration) -> bool {
+    held.saturating_sub(pause) <= threshold
+}
+
+/// A `Debug`-formatted [`Duration`] (`56.9ms`, `850µs`, `1.2s`, `120ns`).
+fn parse_duration(text: &str) -> Option<Duration> {
+    let split = text.find(|c: char| !(c.is_ascii_digit() || c == '.'))?;
+    let (value, unit) = text.split_at(split);
+    let value: f64 = value.parse().ok()?;
+    let seconds = match unit {
+        "s" => value,
+        "ms" => value / 1e3,
+        "µs" => value / 1e6,
+        "ns" => value / 1e9,
+        _ => return None,
+    };
+    Some(Duration::from_secs_f64(seconds))
+}
+
+/// The stalled poll a stall error describes: its charged time (`held`) and its wall slice.
+#[derive(Debug, PartialEq, Eq)]
+struct StalledPoll {
+    held: Duration,
+    slice: Duration,
+}
+
+/// Reads the stalled poll from the driver's stall error (`a driver ran {held:?} without yielding
+/// (... slice {slice:?}, ...`), or `None` when `message` is not one.
+fn stalled_poll(message: &str) -> Option<StalledPoll> {
+    let (_, rest) = message.split_once("a driver ran ")?;
+    let (held, rest) = rest.split_once(" without yielding")?;
+    let (_, rest) = rest.split_once("slice ")?;
+    let (slice, _) = rest.split_once(',')?;
+    Some(StalledPoll {
+        held: parse_duration(held)?,
+        slice: parse_duration(slice)?,
+    })
+}
+
+/// Reports the stall `error` of `what` (whose drivers have all ended) as excused, and says why,
+/// when the pauses measured by its [`PauseProbe`] explain it: the stalled poll's charged time
+/// (never more than its wall slice, run-queue wait and the other waits the detector forgives
+/// already left out) minus the most pause inside a window as long as its slice is within the
+/// threshold. A query fails on its first stall, so that is the poll the error describes.
 #[expect(
     clippy::print_stderr,
     reason = "an excused stall is said aloud in the test output"
 )]
-fn excused_by_pause(q: &QueryContext, pause: Option<Duration>, what: &str) -> bool {
-    let worst = q.metrics().drivers.max_slice;
-    let threshold = stall_threshold();
-    let Some(pause) = pause else {
-        eprintln!("{what}: worst poll {worst:?}, no pause measurement on this platform");
+fn excused_by_pause(
+    q: &QueryContext,
+    error: Option<&KrishivError>,
+    pauses: Option<&[Pause]>,
+    what: &str,
+) -> bool {
+    let stalls = q.metrics().drivers.stalls;
+    let Some(poll) = error.and_then(|e| stalled_poll(&e.to_string())) else {
+        eprintln!("{what}: {stalls} stalls, no stall error describes the poll");
         return false;
     };
-    let excused = pause_explains(worst, pause, threshold);
+    let threshold = stall_threshold();
+    let Some(pauses) = pauses else {
+        eprintln!("{what}: stalled poll {poll:?}, no pause measurement on this platform");
+        return false;
+    };
+    let covered = most_pause_within(pauses, poll.slice);
+    let excused = pause_explains(poll.held, covered, threshold);
     eprintln!(
-        "{what}: worst poll {worst:?}, longest pause of the machine in the same run {pause:?}, \
-         threshold {threshold:?}: {}",
+        "{what}: stalled poll held {:?} (slice {:?}, {stalls} stalls), most pause in a window of \
+         that slice in the same run {covered:?} ({} pauses, longest {:?}), threshold \
+         {threshold:?}: {}",
+        poll.held,
+        poll.slice,
+        pauses.len(),
+        pauses.iter().map(|p| p.1).max().unwrap_or_default(),
         if excused { "excused" } else { "a stall" }
     );
     excused
 }
 
-/// Whether a stall of `q` (which has ended) is excused by the machine's load or by a pause.
-fn stall_excused(q: &QueryContext, pause: Option<Duration>, what: &str) -> bool {
-    excused_by_load(what) || excused_by_pause(q, pause, what)
+/// Whether the stall of `q` (which has ended) is excused by the machine's load or by a pause.
+fn stall_excused(
+    q: &QueryContext,
+    error: Option<&KrishivError>,
+    pauses: Option<&[Pause]>,
+    what: &str,
+) -> bool {
+    excused_by_load(what) || excused_by_pause(q, error, pauses, what)
 }
 
 #[test]
 fn a_pause_explains_only_the_time_it_covers() {
     let ms = Duration::from_millis;
-    // 45 ms with a 41 ms pause did 4 ms of work.
+    // 45 ms with 41 ms of pause did 4 ms of work.
     assert!(pause_explains(ms(45), ms(41), ms(10)));
     assert!(pause_explains(ms(51), ms(41), ms(10)));
     // A 200 ms busy loop stays a stall whatever pauses the machine had.
     assert!(!pause_explains(ms(200), ms(41), ms(10)));
     assert!(!pause_explains(ms(52), ms(41), ms(10)));
     assert!(!pause_explains(ms(11), Duration::ZERO, ms(10)));
+}
+
+#[test]
+fn pauses_add_up_only_inside_one_poll_window() {
+    let ms = Duration::from_millis;
+    // Two 20 ms pauses 5 ms apart fit in a 45 ms poll: 40 ms of it was pause.
+    let close = [(ms(100), ms(20)), (ms(125), ms(20))];
+    assert_eq!(most_pause_within(&close, ms(45)), ms(40));
+    assert!(pause_explains(
+        ms(45),
+        most_pause_within(&close, ms(45)),
+        ms(10)
+    ));
+    // The same two pauses 100 ms apart do not: one window holds one of them.
+    let apart = [(ms(100), ms(20)), (ms(220), ms(20))];
+    assert_eq!(most_pause_within(&apart, ms(45)), ms(20));
+    assert!(!pause_explains(
+        ms(45),
+        most_pause_within(&apart, ms(45)),
+        ms(10)
+    ));
+    // A window shorter than a pause holds only the window.
+    assert_eq!(most_pause_within(&close, ms(8)), ms(8));
+    // A window that clips both ends: 30 ms holds the tail of one and the head of the next.
+    assert_eq!(most_pause_within(&close, ms(30)), ms(25));
+    assert_eq!(most_pause_within(&[], ms(45)), Duration::ZERO);
+}
+
+#[test]
+fn a_stall_error_names_the_stalled_poll() {
+    let message = "internal error: a driver ran 45.25ms without yielding (stall threshold 10ms, \
+                   batch size 8192; slice 57.5ms, of which 12.25ms runnable but not running, \
+                   45.25ms on a CPU, 0 major page faults, 0ns of its cgroup stalled on memory)";
+    assert_eq!(
+        stalled_poll(message),
+        Some(StalledPoll {
+            held: Duration::from_micros(45_250),
+            slice: Duration::from_micros(57_500),
+        })
+    );
+    assert_eq!(parse_duration("1.5s"), Some(Duration::from_millis(1_500)));
+    assert_eq!(parse_duration("850µs"), Some(Duration::from_micros(850)));
+    assert_eq!(parse_duration("120ns"), Some(Duration::from_nanos(120)));
+    assert_eq!(parse_duration("12 parsecs"), None);
+    assert_eq!(stalled_poll("query cancelled"), None);
 }
 
 #[test]
@@ -357,7 +499,7 @@ fn run_queue_wait_is_not_a_pause() {
 fn stall_checked(
     q: &QueryContext,
     error: Option<&KrishivError>,
-    pause: Option<Duration>,
+    pauses: Option<&[Pause]>,
     what: &str,
 ) -> bool {
     if let Some(e) = error {
@@ -366,7 +508,7 @@ fn stall_checked(
     if error.is_none() && q.metrics().drivers.stalls == 0 {
         return false;
     }
-    if stall_excused(q, pause, what) {
+    if stall_excused(q, error, pauses, what) {
         return true;
     }
     assert_no_stalls(q, what);
@@ -571,33 +713,46 @@ async fn a_slow_scan_does_not_delay_a_short_query() {
     drop(slow_stream);
     slow_q.finished().await;
     let slow_elapsed = slow_start.elapsed();
-    let pause = probe.finish();
-    let short_excused = stall_checked(&short_q, short.as_ref().err(), pause, "the short query");
-    let slow_excused = stall_checked(&slow_q, slow_error.as_ref(), pause, "the throttled scan");
-    if short_excused || slow_excused {
-        // A query that failed on an excused stall has no result to compare; its memory is back.
-        assert_released(&pool);
-        return;
+    let pauses = probe.finish();
+    let short_excused = stall_checked(
+        &short_q,
+        short.as_ref().err(),
+        pauses.as_deref(),
+        "the short query",
+    );
+    let slow_excused = stall_checked(
+        &slow_q,
+        slow_error.as_ref(),
+        pauses.as_deref(),
+        "the throttled scan",
+    );
+    // A query that failed on an excused stall has no result to compare; the other one is still
+    // checked in full.
+    if !short_excused {
+        assert_eq!(
+            rows(&short.unwrap()),
+            2,
+            "count and sum of a 10-batch range"
+        );
+        assert_no_stalls(&short_q, "the short query");
     }
-    assert_eq!(
-        rows(&short.unwrap()),
-        2,
-        "count and sum of a 10-batch range"
-    );
-    assert_eq!(slow_rows, 2, "count and sum of the throttled scan");
-    // The throttle engaged: at least half the injected delays elapsed.
-    assert!(
-        slow_elapsed >= DELAY * u32::try_from(REQUESTS).unwrap() / 2,
-        "the scan took only {slow_elapsed:?}"
-    );
-    // The short query finished far below the scan's total time: it was
-    // not held behind the scan.
-    assert!(
-        short_elapsed < slow_elapsed,
-        "the short query outlasted the scan: {short_elapsed:?} vs {slow_elapsed:?}"
-    );
-    assert_no_stalls(&short_q, "the short query");
-    assert_no_stalls(&slow_q, "the throttled scan");
+    if !slow_excused {
+        assert_eq!(slow_rows, 2, "count and sum of the throttled scan");
+        // The throttle engaged: at least half the injected delays elapsed.
+        assert!(
+            slow_elapsed >= DELAY * u32::try_from(REQUESTS).unwrap() / 2,
+            "the scan took only {slow_elapsed:?}"
+        );
+        assert_no_stalls(&slow_q, "the throttled scan");
+    }
+    if !short_excused && !slow_excused {
+        // The short query finished far below the scan's total time: it was
+        // not held behind the scan.
+        assert!(
+            short_elapsed < slow_elapsed,
+            "the short query outlasted the scan: {short_elapsed:?} vs {slow_elapsed:?}"
+        );
+    }
     assert_released(&pool);
 }
 
@@ -945,12 +1100,12 @@ fn tpch_suite_counts_no_stalls() {
         // A failed run left the query unfinished: wait for its tasks to end (their metrics merge,
         // their memory is released) before reading the worst poll.
         rt.block_on(query.finished());
-        let pause = probe.finish();
+        let pauses = probe.finish();
         let out = match out {
             Ok(out) => out,
             Err(e)
                 if e.to_string().contains("without yielding")
-                    && stall_excused(&query, pause, &format!("q{q:02}")) =>
+                    && stall_excused(&query, Some(&e), pauses.as_deref(), &format!("q{q:02}")) =>
             {
                 continue;
             }
@@ -958,7 +1113,10 @@ fn tpch_suite_counts_no_stalls() {
         };
         let got: usize = out.iter().map(RecordBatch::num_rows).sum();
         eprintln!("q{q:02}: {got} rows in {elapsed:.2?}");
-        if query.metrics().drivers.stalls == 0 || !stall_excused(&query, pause, &format!("q{q:02}"))
+        // A run that ended without an error describes no stalled poll, so only the load excuses a
+        // stall it counted.
+        if query.metrics().drivers.stalls == 0
+            || !stall_excused(&query, None, pauses.as_deref(), &format!("q{q:02}"))
         {
             assert_no_stalls(&query, &format!("q{q:02}"));
         }
@@ -1165,7 +1323,7 @@ async fn an_unchunked_operator_trips_the_stall_detector() {
 }
 
 /// The pause excuse never hides a real stall: an operator that spins for twenty thresholds without
-/// yielding fails, and the pause measured in the same run does not explain its worst poll (the
+/// yielding fails, and the pauses measured in the same run do not explain its stalled poll (the
 /// pauses this excuse is for are up to about four thresholds).
 #[tokio::test]
 async fn a_busy_loop_stays_a_stall_under_the_pause_probe() {
@@ -1180,12 +1338,16 @@ async fn a_busy_loop_stays_a_stall_under_the_pause_probe() {
     let plan: Arc<dyn ExecNode> = Arc::new(krishiv_exec::testing::Pipe(scan, Arc::new(Spin(20))));
     let probe = PauseProbe::start();
     let e = run(&runner, plan, &q).await.unwrap_err();
-    let pause = probe.finish();
+    let pauses = probe.finish();
     assert!(e.to_string().contains("without yielding"), "{e}");
     assert!(q.metrics().drivers.stalls >= 1);
     assert!(
-        !excused_by_pause(&q, pause, "the busy loop"),
-        "a {:?} busy loop was excused by a pause of {pause:?}",
+        stalled_poll(&e.to_string()).is_some(),
+        "the stall error names its poll: {e}"
+    );
+    assert!(
+        !excused_by_pause(&q, Some(&e), pauses.as_deref(), "the busy loop"),
+        "a {:?} busy loop was excused by the pauses {pauses:?}",
         stall_threshold() * 20
     );
     assert_released(&pool);
