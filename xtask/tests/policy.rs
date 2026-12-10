@@ -488,10 +488,98 @@ fn ci_policy_wiring() {
         .find(|l| l.starts_with("    if: "))
         .unwrap_or_default()
         .to_owned();
+    // CI split (owner 2026-12-10), tier B: the wheels run on a pull request and in the merge queue only when
+    // the wheels can change; `changes.python` is computed for both events (nightly sets it).
     assert!(
         !wheels_if.contains("merge_group")
-            && wheels_if.contains("github.event_name != 'pull_request'"),
-        "the wheels run in the merge queue: {wheels_if}"
+            && wheels_if.contains("needs.changes.outputs.python == 'true'"),
+        "the wheels run when the wheels can change: {wheels_if}"
+    );
+    assert!(
+        changes.contains("if { [ \"$EVENT\" = \"pull_request\" ] || [ \"$EVENT\" = \"merge_group\" ]; } && ! git diff"),
+        "changes.python is path-scoped in the merge queue too"
+    );
+    // Tier B: the UI and proto checks follow their paths.
+    for (name, output) in [
+        ("ui", "ui"),
+        ("connect-protos", "protos"),
+        ("plan-protos", "protos"),
+        ("admin-protos", "protos"),
+    ] {
+        let condition = format!("needs.changes.outputs.{output} == 'true'");
+        assert!(
+            job(&ci, name)
+                .lines()
+                .any(|l| l.starts_with("    if: ") && l.contains(&condition)),
+            "{name} is path-scoped on {output}"
+        );
+    }
+    // Tier C: test-extra, budgets-measure and the budgets gate run in the merge queue and with the
+    // `run-full-ci` label; on any other pull request each reports its check at once (every step after the
+    // pass-through is guarded by `changes.full`).
+    assert!(
+        changes.contains(
+            "full=$(gh api \"repos/$REPO/issues/$PR/labels\" --jq 'any(.[]; .name == \"run-full-ci\")')"
+        ) && changes.contains("      full: ${{ steps.full.outputs.full }}\n"),
+        "changes lacks the `full` output"
+    );
+    for name in ["test-extra", "budgets-measure", "budgets"] {
+        let body = job(&ci, name);
+        let steps: Vec<&str> = body.split("\n      - ").skip(1).collect();
+        assert!(
+            steps.len() > 2
+                && steps[1].contains(
+                    "name: CI split pass-through\n        if: needs.changes.outputs.full != 'true'"
+                ),
+            "{name}: the step after the runner hardening is the pass-through"
+        );
+        for step in &steps[2..] {
+            assert!(
+                step.contains("needs.changes.outputs.full == 'true'"),
+                "{name}: a step is not guarded by `changes.full`: {step}"
+            );
+        }
+    }
+    for name in ["budgets-measure", "budgets", "gates-ready"] {
+        assert!(
+            job(&ci, name)
+                .lines()
+                .any(|l| l.starts_with("    if: ") && l.contains("merge_group")),
+            "{name} runs in the merge queue"
+        );
+    }
+    let coverage_job = read(".github/workflows/coverage.yml");
+    let diff_steps: Vec<&str> = coverage_job.split("\n      - ").skip(1).collect();
+    assert!(
+        diff_steps.len() > 2
+            && diff_steps[1].contains("id: split")
+            && diff_steps[1].contains(".name == \"run-full-ci\""),
+        "diff-coverage decides the CI split first"
+    );
+    for step in &diff_steps[2..] {
+        assert!(
+            step.contains("if: steps.split.outputs.full == 'true'")
+                || step.contains("if: steps.changes.")
+                || step.contains("if: steps.scope.")
+                || step.contains("&& steps.scope."),
+            "diff-coverage: a step runs without the CI split decision: {step}"
+        );
+    }
+    // Tier D: CodeQL and the full wheel matrix with the publish dry run on each push to main (and nightly).
+    let codeql = read(".github/workflows/codeql.yml");
+    assert!(
+        codeql.contains("  push:\n    branches: [main]\n  schedule:")
+            && !codeql.contains("pull_request"),
+        "codeql.yml runs on main and nightly, never on a pull request"
+    );
+    let main_push = read(".github/workflows/main-push.yml");
+    assert!(
+        main_push.contains("  push:\n    branches: [main]\n")
+            && main_push.contains("    uses: $/.github/workflows/wheels.yml\n")
+            && main_push.contains("      - run: .github/scripts/publish-dry-run.sh\n")
+            && !main_push.contains("pull_request")
+            && !main_push.contains("merge_group"),
+        "main-push.yml builds the wheel matrix and runs the publish dry run on main only"
     );
     // The nightly and the push run must not cancel each other, and a nightly failure is reported.
     assert!(
@@ -560,9 +648,9 @@ fn ci_policy_wiring() {
     }
     assert!(
         ci.contains(
-            "if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'"
+            "if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.rust == 'true'"
         ),
-        "budgets-measure is for pull requests"
+        "budgets-measure is for pull requests and the merge queue (CI split, tier C)"
     );
     // Main measurement: every commit, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
@@ -661,10 +749,30 @@ fn ci_policy_wiring() {
             "{job} has one checkout"
         );
         let checkout = body.find("actions/checkout@").unwrap();
-        let first_run = body.find("run:").unwrap();
-        assert!(checkout < first_run);
+        // Before the checkout only shell that runs no repository file: the CI split pass-through and, in
+        // `budgets`, the step naming the pull request judged (its base is the event's base or the queue's).
+        let before = &body[..checkout];
         assert!(
-            body[checkout..first_run].contains("ref: ${{ github.event.pull_request.base.sha }}"),
+            !before.contains("cargo ")
+                && !before.contains(".github/scripts")
+                && !before.contains("./"),
+            "{job} runs repository code before its checkout"
+        );
+        let first_run = checkout + body[checkout..].find("run:").unwrap();
+        let base_ref = if job == "budgets" {
+            assert!(
+                before.contains("QUEUE_BASE: ${{ github.event.merge_group.base_sha }}")
+                    && before.contains("PR_BASE: ${{ github.event.pull_request.base.sha }}")
+                    && before.contains("echo \"base=$QUEUE_BASE\"")
+                    && before.contains("echo \"base=$PR_BASE\""),
+                "budgets judges against the event's base commit"
+            );
+            "ref: ${{ steps.ctx.outputs.base }}"
+        } else {
+            "ref: ${{ github.event.pull_request.base.sha }}"
+        };
+        assert!(
+            body[checkout..first_run].contains(base_ref),
             "{job} must check out the base commit, not the pull request"
         );
         assert!(
