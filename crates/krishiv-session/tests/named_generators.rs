@@ -197,3 +197,54 @@ fn a_table_function_is_no_scalar_function() {
         ["rows 2", "UNRECOGNIZED_PARAMETER_NAME"]
     );
 }
+
+/// A generator call with `WITHIN GROUP` is no generator: the analyzer's
+/// `FUNCTION_WITH_UNSUPPORTED_SYNTAX`, the bare name shown even for a `builtin.` call
+/// (Spark 4.2.0 `spark-sql` run).
+#[test]
+fn a_generator_with_within_group_is_refused() {
+    let message = |sql: &str| {
+        block_on(async { Session::new()?.sql(sql).await?.collect().await })
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
+    };
+    for (sql, name) in [
+        (
+            "SELECT explode(array(1,2)) WITHIN GROUP (ORDER BY 1)",
+            "`explode`",
+        ),
+        (
+            "SELECT builtin.explode(array(1,2)) WITHIN GROUP (ORDER BY 1)",
+            "`explode`",
+        ),
+        (
+            "SELECT posexplode(array(1,2)) WITHIN GROUP (ORDER BY 1)",
+            "`posexplode`",
+        ),
+        (
+            "SELECT inline(array(struct(1))) WITHIN GROUP (ORDER BY 1)",
+            "`inline`",
+        ),
+        ("SELECT stack(1, 2) WITHIN GROUP (ORDER BY 1)", "`stack`"),
+    ] {
+        let m = message(sql);
+        assert!(
+            m.contains("FUNCTION_WITH_UNSUPPORTED_SYNTAX")
+                && m.contains(&format!("The function {name} does not support")),
+            "{sql}: {m}"
+        );
+    }
+    // `selectExpr` takes the same path (no lift), plain and `builtin.`-qualified.
+    let p = krishiv_plan::analyzer::SparkProfile::V4_2;
+    for e in [
+        "explode(a) WITHIN GROUP (ORDER BY 1)",
+        "builtin.explode(a) WITHIN GROUP (ORDER BY 1)",
+    ] {
+        assert_eq!(
+            outcome(p, "SELECT array(1, 2) AS a", Some(e)),
+            "INVALID_SQL_SYNTAX.FUNCTION_WITH_UNSUPPORTED_SYNTAX",
+            "{e}"
+        );
+    }
+}

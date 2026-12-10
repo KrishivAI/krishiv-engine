@@ -1057,13 +1057,13 @@ impl Lowerer {
         if kind == krishiv_plan::GeneratorKind::VariantExplode {
             return None;
         }
-        // A window, a filter or DISTINCT makes it no generator call.
-        (f.over.is_none() && f.filter.is_none() && f.quantifier.is_none()).then_some((
-            kind,
-            outer,
-            f.args.as_slice(),
-            name,
-        ))
+        // A window, a filter, DISTINCT or `WITHIN GROUP` makes it no generator
+        // call (the analyzer's refusals; Spark 4.2.0).
+        (f.over.is_none()
+            && f.filter.is_none()
+            && f.quantifier.is_none()
+            && f.within_group.is_empty())
+        .then_some((kind, outer, f.args.as_slice(), name))
     }
 
     /// The name of a call that may be a built-in: unqualified, or qualified `builtin.` /

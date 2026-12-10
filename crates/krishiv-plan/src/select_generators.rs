@@ -40,7 +40,9 @@ fn generator_call(item: &Expr, builtin_qualifiers: bool) -> Option<Call> {
     };
     let qualified_ok = call.qualifier.is_empty()
         || (builtin_qualifiers && crate::analyzer::names_builtin(&call.qualifier));
-    if !qualified_ok || call.distinct || call.filter.is_some() {
+    // `WITHIN GROUP` makes it no generator call: the analyzer refuses it
+    // (`FUNCTION_WITH_UNSUPPORTED_SYNTAX`, Spark 4.2.0).
+    if !qualified_ok || call.distinct || call.filter.is_some() || !call.within_group.is_empty() {
         return None;
     }
     let (kind, outer) = GeneratorKind::of_name(&call.name.to_ascii_lowercase())?;
