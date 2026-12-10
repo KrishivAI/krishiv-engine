@@ -686,8 +686,9 @@ impl Window {
         }
         let mut growing = None;
         for (i, f) in plan.functions.iter().enumerate() {
+            // A frame `shape` refuses is not growing here: its error stays the evaluation's, as before.
             if let WindowFunction::Aggregate(a) = &f.function
-                && eval::snapshots_grow(a, f.shape()?)
+                && f.shape().is_ok_and(|s| eval::snapshots_grow(a, s))
             {
                 growing = Some(i);
                 break;

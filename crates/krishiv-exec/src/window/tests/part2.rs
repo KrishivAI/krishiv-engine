@@ -1461,8 +1461,18 @@ async fn a_driver_flushing_later_counts_what_the_first_holds() {
         peak = peak.max(root.reserved());
         assert!(!done[0], "driver 0 read back more than half of the limit");
     }
-    // Then driver 1's input ends, and both flush.
+    // Then driver 1's input ends. Driver 0 keeps what it holds (the operator above it takes its time, so it is not
+    // stepped) while driver 1 reads back: driver 1's room is what is left under three quarters, so it goes to its
+    // file rather than take the pool past them.
     got[1] = ingest(&op, &mut locals[1], &ctxs[1], &inputs[1], 1).await;
+    let before = external(&op);
+    while !done[1] && external(&op) == before {
+        done[1] = flush_step(&op, &mut locals[1], &ctxs[1], &mut got[1])
+            .await
+            .unwrap();
+        peak = peak.max(root.reserved());
+    }
+    // Then both finish.
     while !(done[0] && done[1]) {
         for d in 0..2 {
             if !done[d] {
@@ -1473,6 +1483,10 @@ async fn a_driver_flushing_later_counts_what_the_first_holds() {
             }
         }
     }
+    assert!(
+        external(&op) > 0,
+        "a partition was evaluated from its own file"
+    );
     assert!(
         peak <= limit - limit / 4,
         "the flush phases of two drivers held {peak} of {limit} bytes"

@@ -35,10 +35,14 @@
 //! evaluation cannot spill, so the window's drivers in their flush phase take
 //! them only within three quarters of the pool's limit, together: each such
 //! growth is claimed against what all of them hold (`Seat::claim`) before
-//! it is made, whenever a driver enters its flush phase. Past that, a
+//! it is made, however their flush phases overlap. Past that, a
 //! partition is evaluated from its own file, and a quarter stays for the
 //! operators after the window. A plan with a function that cannot be
 //! evaluated from a file (a frame over a growing state) is not bounded so.
+//! The bound is per window operator: two windows flushing at once in
+//! different pipelines of a query each take up to three quarters, and a
+//! driver that never spilled holds no seat (its rows were taken while it
+//! could still spill).
 //!
 //! # Failure and cancellation
 //! Rows handed to a blocking step are owned by that step. Until it returns
@@ -750,9 +754,11 @@ impl Window {
             // A claim the pool refused is given back before the room left is measured.
             seat(r)?.sync(consumer.held());
             let room = seat(r)?.room(budget);
-            if short > room && room > 0 && seat(r)?.claim(room, budget) {
+            // The room may again cover `short` when only another driver's claim in between refused it.
+            let take = short.min(room);
+            if take > 0 && seat(r)?.claim(take, budget) {
                 // A refusal is no error here: the search below works from whatever the headroom holds.
-                let _ = r.headroom.try_grow(room);
+                let _ = r.headroom.try_grow(take);
             }
             seat(r)?.sync(consumer.held());
             let held = r.headroom.size();
