@@ -238,7 +238,7 @@ def test_args_text_is_substituted_once(spark):
         assert rows(spark.sql("select '${my.a}{my.b}' x")) == [("${my.b}",)]
         assert rows(spark.sql("select '${my.a}{my.b}' x", args={"unused": 1})) == [("${my.b}",)]
         t = spark.range(1)
-        assert rows(spark.sql("select '${my.a}{my.b}' x from {t}", t=t, args={"unused": 1})) == [("${my.b}",)]
+        assert rows(spark.sql("select '${my.a}{{my.b}}' x from {t}", t=t, args={"unused": 1})) == [("${my.b}",)]
     finally:
         spark.conf.unset("my.a")
         spark.conf.unset("my.b")

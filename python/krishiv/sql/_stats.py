@@ -92,6 +92,8 @@ def _java_double(value: float) -> str:
         return repr(value)
     # Digits and exponent straight from the tuple: ``normalize()`` rounds under the caller's decimal context.
     sign, digits, exponent = Decimal(repr(value)).as_tuple()
+    if not isinstance(exponent, int):  # NaN / Infinity carry a letter; the finite check above rules them out
+        return repr(value)
     kept = list(digits)
     while len(kept) > 1 and kept[-1] == 0:
         kept.pop()
