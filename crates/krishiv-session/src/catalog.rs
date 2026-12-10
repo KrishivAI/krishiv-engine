@@ -261,6 +261,9 @@ pub(crate) struct SessionCatalog {
     position: RwLock<(String, String)>,
     /// The entries `SET PATH` stored; `None` is the default path.
     path: RwLock<Option<Vec<crate::sql_path::Entry>>>,
+    /// Held while a bulk load reads a temporary table and puts it again, so two appends to one
+    /// table never drop each other's rows.
+    pub(crate) temp_loads: tokio::sync::Mutex<()>,
 }
 
 /// What a query reads files for: a view (by lower-case name) or a read by

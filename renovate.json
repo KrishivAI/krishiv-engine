@@ -18,6 +18,22 @@
       "before 6am on monday"
     ]
   },
+  "vulnerabilityAlerts": {
+    "description": "Security fast lane (owner 2026-12-07, krishiv-internal ops/rules/pr-flow.md): a fix for a published advisory opens at once, outside the Monday schedule and with no release-age wait, as its own PR labelled security; only the lock file moves where the requirement allows it, so the PR stays lockfile-only. Renovate writes the advisory ids into the PR body; merge-1 takes the PR first.",
+    "enabled": true,
+    "minimumReleaseAge": null,
+    "schedule": [
+      "at any time"
+    ],
+    "prCreation": "immediate",
+    "dependencyDashboardApproval": false,
+    "rangeStrategy": "update-lockfile",
+    "groupName": null,
+    "labels": [
+      "security"
+    ]
+  },
+  "osvVulnerabilityAlerts": true,
   "pip_requirements": {
     "fileMatch": [
       "(^|/)[\\w-]*requirements([-\\w]*)?\\.(txt|pip)$",

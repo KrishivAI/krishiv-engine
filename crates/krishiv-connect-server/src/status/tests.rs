@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use krishiv_common::error::{
-    InvalidHandleSessionClosed, KrishivError, KrishivQueryKilled, KrishivQueryTimeout,
-    KrishivSessionLimit,
+    InternalError, InvalidHandleSessionClosed, KrishivError, KrishivQueryKilled,
+    KrishivQueryTimeout, KrishivSessionLimit,
 };
 use prost::Message;
 use tonic::Code;
@@ -365,4 +365,98 @@ fn a_timeout_and_a_kill_are_sparks_sql_exception_with_their_own_class() {
         assert_eq!(info.metadata["errorClass"], class);
         assert_eq!(info.metadata["sqlState"], "HY008");
     }
+}
+
+/// Collects the fields of the `krishiv::connect` events on the thread it is the default of.
+#[derive(Clone, Default)]
+struct ConnectLog(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={value:?} ", field.name());
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={value} ", field.name());
+    }
+}
+
+impl tracing::Subscriber for ConnectLog {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() == "krishiv::connect" {
+            let mut fields = Fields(String::new());
+            event.record(&mut fields);
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((*event.metadata().level(), fields.0));
+        }
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Queue row (SK5 dbt spike): an `INTERNAL_ERROR` reaches the client as
+/// `*********(redacted)`; its text must be in the server log, at a level the
+/// `INFO`-fixed logs keep, under the id the client gets, with its cause and
+/// with secrets in either redacted.
+#[test]
+fn an_error_hidden_from_the_client_is_logged_at_warn_with_its_id_and_cause() {
+    let log = ConnectLog::default();
+    let _guard = tracing::subscriber::set_default(log.clone());
+    let error: KrishivError = InternalError {
+        message: "union child 1 has 2 columns, expected 3".to_owned(),
+    }
+    .into();
+    let error = error.with_cause(
+        InternalError {
+            message: "read s3://key:topsecret@bucket/x failed".to_owned(),
+        }
+        .into(),
+    );
+    let status = super::status_with_id(&error, Some("id-1"));
+    assert!(
+        !status.message().contains("union child"),
+        "the client still gets the redacted form: {}",
+        status.message()
+    );
+    let events = log.0.lock().expect("log").clone();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let (level, fields) = &events[0];
+    assert_eq!(*level, tracing::Level::WARN);
+    assert!(fields.contains("error_id=id-1"), "{fields}");
+    assert!(fields.contains("error_class=INTERNAL_ERROR"), "{fields}");
+    assert!(
+        fields.contains("union child 1 has 2 columns, expected 3"),
+        "{fields}"
+    );
+    assert!(fields.contains("bucket/x failed"), "{fields}");
+    assert!(!fields.contains("topsecret"), "{fields}");
+
+    // A user's own error is not logged here (the client sees all of it).
+    let user: KrishivError = KrishivQueryTimeout {
+        query_id: "q1".to_owned(),
+        limit: "300ms".to_owned(),
+    }
+    .into();
+    let _ = status_of(&user);
+    assert_eq!(log.0.lock().expect("log").len(), 1);
 }

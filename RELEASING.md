@@ -136,7 +136,9 @@ only). It attaches `krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krish
 (plus `krishiv-macos-x86_64` and `krishiv-windows-x86_64.exe` when their jobs passed), one `.sha256` per binary,
 `SHA256SUMS`, the CycloneDX SBOMs and the two installers `install.sh` and `install.ps1` (krishiv.ai/install.sh redirects to
 `releases/latest/download/install.sh`; `install-release.yml` runs the uploaded copy), and checks the build-provenance attestation of every file before uploading
-(`gh attestation verify <file> --repo KrishivAI/krishiv-engine`). musl CLI binaries are not built yet.
+(`gh attestation verify <file> --repo KrishivAI/krishiv-engine`, with the signer `scripts/install.sh` demands: its `SIGNER_ID` regex, or the older `SIGNER` workflow, read from the installer itself). musl CLI binaries are not built yet.
+
+**Rehearsal (T-3, checklist step 3c):** `gh workflow run publish-release-assets.yml --ref vX.Y.Z-rcN -f rehearsal=true`. It builds, attests and verifies as above, then uploads to a *draft* release (created if missing; refused when the release is already public) and skips the public install test. Afterwards delete the draft: `gh release delete vX.Y.Z-rcN --yes` (never `--cleanup-tag`). A real dispatch refuses a draft release and names that command. Extra assets on the release (attached by hand, or by an earlier run) are listed as a warning; a missing one fails the job.
 
 ## Release integrity
 
@@ -248,6 +250,22 @@ so nothing is set by hand at the cut.
   `coverage-report-release-X.Y.Z` for a release branch). Only main uploads to Codecov.
 - **cargo-deny**: `release-branch-daily.yml` (05:17 UTC) runs `cargo deny check` on each open release branch. Main's
   deny runs in the nightly.
+- **Code-scanning gate and digest**: the same workflow runs `.github/scripts/code-scanning-gate.sh` on the
+  repository's open code-scanning alerts and comments the digest (each alert, its level, its waiver) on the issue
+  `code-scanning digest: <newest open release branch>`, for the release captain. It fails on any open high or
+  critical alert, and on a medium one without an entry (alert number, reason, review date) in
+  `.github/code-scanning-mediums.json`; an entry past its review date counts as missing. High and critical alerts
+  are fixed, or dismissed on GitHub with a written reason; they are never waived in the file. The gate reads the
+  default branch's alerts (the call has no `ref`; OSV-Scanner and Scorecard upload for main only), so an alert
+  fixed on main closes while the release branch may still carry the vulnerable lock or workflow: a fix must be
+  merged back or cherry-picked into each open release branch, and at T-3 the release captain checks that it is
+  (`git log release/X.Y.Z` for the fix's commit). Only RustSec advisories are checked on the branch itself (its
+  daily `cargo deny`); npm, uv and workflow findings are not. **At T-3** the gate
+  must pass (part of the T-3 rehearsal): dispatch `release-branch-daily.yml` on main, or run it locally:
+  ```text
+  gh api --paginate "repos/KrishivAI/krishiv-engine/code-scanning/alerts?state=open" --jq '.[]' |
+    bash .github/scripts/code-scanning-gate.sh
+  ```
 - **Failures** of a scheduled run open (or comment on) one issue per branch: `coverage floors failed on <branch>`
   or `cargo deny failed on <branch>`. The body says whether a floor fell or the run broke first. A floor that fell
   gets a test row the same day. Add tests; never lower the floor. A deny failure on a release branch is fixed by
@@ -300,7 +318,8 @@ PR gate). Then, in order (each step after the check is the owner's):
 there is time to fix it. On the release branch: dispatch "Release artifacts" (`release.yml`; it publishes nothing);
 the owner tags `vX.Y.Z-rc1` and runs "Publish to TestPyPI" on it, then installs `X.Y.Zrc1` in a clean venv; run
 `.github/scripts/publish-dry-run.sh` (the crates.io `--dry-run`); dispatch `publish-js.yml` (it builds and
-smoke-tests the npm tarballs); deploy the site to staging. Anything that fails is fixed before the day before the
+smoke-tests the npm tarballs); dispatch `publish-release-assets.yml` on the rc tag with `-f rehearsal=true` (draft release, signer
+checked against `install.sh`; delete the draft afterwards); deploy the site to staging. Anything that fails is fixed before the day before the
 release (T-1). A later candidate takes the next number.
 
 4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.

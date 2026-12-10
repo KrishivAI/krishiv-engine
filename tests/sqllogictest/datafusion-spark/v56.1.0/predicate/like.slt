@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# This file was originally created by a porting script from:
+#   https://github.com/lakehq/sail/tree/43b6ed8221de5c4c4adbedbb267ae1351158b43c/crates/sail-spark-connect/tests/gold_data/function
+# This file is part of the implementation of the datafusion-spark function library.
+# For more information, please see:
+#   https://github.com/apache/datafusion/issues/15914
+
+## Original Query: SELECT like('Spark', '_park');
+## PySpark 3.5.5 Result: {'Spark LIKE _park': True, 'typeof(Spark LIKE _park)': 'boolean', 'typeof(Spark)': 'string', 'typeof(_park)': 'string'}
+query B
+SELECT like(CAST('Spark' AS string), CAST('_park' AS string));
+----
+true
+
+query B
+SELECT ilike('Spark',  arrow_cast('_park', 'LargeUtf8'));
+----
+true
+
+query B
+SELECT ilike(CAST('Spark' AS STRING),  arrow_cast('_park', 'LargeUtf8'));
+----
+true
+
+query B
+SELECT like(CAST('Spark' AS string), CAST('_Park' AS string));
+----
+false
+
+query B
+SELECT like(CAST('SPARK' AS string), CAST('_park' AS string));
+----
+false
+
+query B
+SELECT like(CAST('Spark' AS string), CAST('Sp%' AS string));
+----
+true
+
+query B
+SELECT like(CAST('Spark' AS string), CAST('SP%' AS string));
+----
+false
+
+query B
+SELECT like(CAST('Spark' AS string), CAST('%ark' AS string));
+----
+true
+
+query B
+SELECT like(CAST('Spark' AS string), CAST('%ARK' AS string));
+----
+false
+
+query B
+SELECT like(CAST('Spark' AS string), CAST('xyz' AS string));
+----
+false
+
+query B
+SELECT like(CAST(NULL AS string), CAST('_park' AS string));
+----
+NULL
+
+query B
+SELECT like(CAST('Spark' AS string), CAST(NULL AS string));
+----
+NULL
+
+# like is null-intolerant, as in Spark: a NULL argument makes every row NULL
+query B
+SELECT like(column1, CAST(NULL AS string))
+FROM VALUES (CAST('Spark SQL' AS string)), (CAST(NULL AS string));
+----
+NULL
+NULL

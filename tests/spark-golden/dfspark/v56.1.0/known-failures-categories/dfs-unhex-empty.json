@@ -1,0 +1,14 @@
+{
+  "category": "dfs-unhex-empty",
+  "format_version": 1,
+  "kind": "bug",
+  "owner": "DFS-4 triage",
+  "rules": [
+    {
+      "detail": "rows differ",
+      "file": "unhex$",
+      "order": 9050
+    }
+  ],
+  "summary": "unhex of an empty or invalid input differs in the returned bytes."
+}
