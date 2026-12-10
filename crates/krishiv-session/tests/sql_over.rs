@@ -124,3 +124,85 @@ fn only_a_plain_reference_has_a_name_in_sql_text() {
         assert_eq!(other.plain_reference_sql(), None, "{other:?}");
     }
 }
+
+#[test]
+fn text_substituted_by_the_host_is_not_substituted_again() {
+    let s = Session::new().unwrap();
+    s.conf().set("my.a", "$").unwrap();
+    s.conf().set("my.b", "expanded").unwrap();
+    let text = "SELECT '${my.a}{my.b}' x";
+    let frames: Vec<(String, DataFrame)> = Vec::new();
+    // Text as written is substituted once: `${my.a}` is `$`, then `{my.b}` is not a reference.
+    assert_eq!(shown(&run(&s, text)), ["${my.b}"]);
+    // Substituted text is left as it is, by `sql` and by `sql_over` alike.
+    let (a, b) = (s.substitute_variables(text), "SELECT '${my.b}' y");
+    assert_eq!(
+        shown(&block_on(s.sql_substituted_boxed(&a)).unwrap()),
+        ["${my.b}"]
+    );
+    assert_eq!(
+        shown(&block_on(s.sql_over_substituted(b, &frames)).unwrap()),
+        ["${my.b}"]
+    );
+    assert_eq!(
+        shown(&block_on(s.sql_over(b, &frames)).unwrap()),
+        ["expanded"]
+    );
+}
+
+#[test]
+fn a_query_over_frames_keeps_the_request_tags_and_its_statement() {
+    let s = Session::new().unwrap();
+    let frame = run(&s, "SELECT * FROM VALUES (1), (2) t(id)");
+    let frames = vec![("f".to_owned(), frame.clone())];
+    block_on(frame.create_or_replace_temp_view("f")).unwrap();
+    let tagged = s.with_request_tags(["over-job"]).unwrap();
+    let query = block_on(tagged.sql_over("SELECT id FROM f", &frames)).unwrap();
+    assert_eq!(shown(&query), ["1", "2"]);
+    let rows = shown(&run(
+        &s,
+        "SELECT CAST(query_text AS STRING) FROM system.queries WHERE tags['over-job'] IS NOT NULL",
+    ));
+    assert!(
+        rows.iter().any(|t| t.contains("SELECT id FROM f")),
+        "the run lists the statement under the request tag: {rows:?}"
+    );
+}
+
+#[test]
+fn a_mixed_collated_comparison_that_casts_to_null_is_nullable() {
+    let s = Session::new().unwrap();
+    s.conf().set("spark.sql.ansi.enabled", "false").unwrap();
+    for text in [
+        "SELECT (concat('bad', CAST(id AS STRING)) COLLATE UTF8_LCASE = 1) IS NULL FROM range(1)",
+        "SELECT (concat('bad', CAST(id AS STRING)) = 1) IS NULL FROM range(1)",
+    ] {
+        assert_eq!(shown(&run(&s, text)), ["true"], "{text}");
+    }
+}
+
+#[test]
+fn a_variable_substituter_reads_one_configuration_snapshot() {
+    let s = Session::new().unwrap();
+    s.conf().set("my.snap", "first").unwrap();
+    let substitute = s.variable_substituter();
+    s.conf().set("my.snap", "second").unwrap();
+    assert_eq!(substitute("'${my.snap}'"), "'first'");
+    assert_eq!(s.substitute_variables("'${my.snap}'"), "'second'");
+}
+
+#[test]
+fn generated_expressions_are_not_substituted() {
+    let s = Session::new().unwrap();
+    // Unset, `${my.x}` stays as written: the struct has a field of that name.
+    let df = run(&s, "SELECT named_struct('${my.x}', 1, 'other', 2) AS s");
+    s.conf().set("my.x", "other").unwrap();
+    let text = "s.`${my.x}`";
+    assert_eq!(
+        shown(&df.select_generated_expr([text]).unwrap()),
+        ["1"],
+        "the field named ${{my.x}} stays that field"
+    );
+    // A user's expression string is substituted, as Spark's `selectExpr` is.
+    assert_eq!(shown(&df.select_expr([text]).unwrap()), ["2"]);
+}

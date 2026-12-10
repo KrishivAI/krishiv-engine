@@ -229,3 +229,36 @@ def test_f_expr_reads_under_the_sessions_parser_settings(spark):
         spark.conf.unset("spark.sql.ansi.doubleQuotedIdentifiers")
         spark.conf.unset("spark.sql.ansi.enabled")
     assert rows(spark.range(1).select(F.expr('"id"'))) == [("id",)]
+
+
+def test_args_text_is_substituted_once(spark):
+    spark.conf.set("my.a", "$")
+    spark.conf.set("my.b", "expanded")
+    try:
+        assert rows(spark.sql("select '${my.a}{my.b}' x")) == [("${my.b}",)]
+        assert rows(spark.sql("select '${my.a}{my.b}' x", args={"unused": 1})) == [("${my.b}",)]
+        t = spark.range(1)
+        assert rows(spark.sql("select '${my.a}{my.b}' x from {t}", t=t, args={"unused": 1})) == [("${my.b}",)]
+    finally:
+        spark.conf.unset("my.a")
+        spark.conf.unset("my.b")
+
+
+def test_a_view_made_for_a_failed_format_is_dropped_from_its_own_session(spark):
+    other = spark.newSession()
+    frame = spark.range(1)
+    before = {t.name for t in spark.catalog.listTables()}
+    with pytest.raises(KeyError):
+        other.sql("select {t}, {missing}", t=frame)
+    assert {t.name for t in spark.catalog.listTables()} == before
+
+
+def test_a_decimal_percentile_does_not_depend_on_the_callers_decimal_context(spark):
+    import decimal as d
+
+    frame = spark.sql("select cast(id as decimal(12, 0)) v from (select explode(array(123456789)) id)")
+    expected = rows(frame.summary("50%"))
+    with d.localcontext() as ctx:
+        ctx.prec = 3
+        ctx.traps[d.Inexact] = True
+        assert rows(frame.summary("50%")) == expected

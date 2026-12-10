@@ -355,10 +355,36 @@ impl DataFrame {
         &self,
         exprs: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Self, KrishivError> {
+        self.select_expr_substituting(exprs, true)
+    }
+
+    /// [`Self::select_expr`] for expression text the host generated (Connect's `show` builds
+    /// field references from the data's own names): `${name}` in it is not substituted, so a
+    /// field named `${x}` stays that field whatever the session's settings say.
+    ///
+    /// # Errors
+    /// As [`Self::select_expr`].
+    #[cfg(feature = "unstable-ir")]
+    pub fn select_generated_expr(
+        &self,
+        exprs: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<Self, KrishivError> {
+        self.select_expr_substituting(exprs, false)
+    }
+
+    fn select_expr_substituting(
+        &self,
+        exprs: impl IntoIterator<Item = impl AsRef<str>>,
+        substitute: bool,
+    ) -> Result<Self, KrishivError> {
         let options = self.session.parser_options();
         let mut lowered = Vec::new();
         for text in exprs {
-            let text = self.session.substituted(text.as_ref());
+            let text = if substitute {
+                self.session.substituted(text.as_ref())
+            } else {
+                std::borrow::Cow::Borrowed(text.as_ref())
+            };
             lowered.push(
                 krishiv_sql::parse_and_lower_named_expression(&text, &options, DF_SOURCE)
                     .map_err(|e| e.error)?,

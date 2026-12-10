@@ -25,7 +25,7 @@ use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::plan::compressed_operation::OpType as CompressedOpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
 use krishiv_connect::translate::{
-    TranslateConf, Variables, sql_command_relation, sql_has_parameters, translate_relation,
+    TranslateConf, sql_command_relation, sql_has_parameters, translate_relation,
 };
 use krishiv_plan::PlanNode;
 use krishiv_session::{QueryOptions, Session, SqlOutcome};
@@ -117,10 +117,12 @@ pub(super) async fn run(
     let outcome = if sql_has_parameters(sql) {
         // The values are written into the text that runs now. The relation answered keeps its
         // arguments, as Spark's does, so each later analysis binds them under its own settings.
-        // The text is translated as written: `sql_command_bound` substitutes it, once.
+        // The text is translated as written: `sql_command_bound` substitutes it, once. An
+        // expression-string argument is substituted here, as Spark's `parseExpression` does.
+        let base = super::translate_conf(session);
         let conf = TranslateConf {
-            variables: Variables::default(),
-            ..super::translate_conf(session)
+            variables: base.variables.clone().keeping_sql_text(),
+            ..base
         };
         let plan = translate_relation(&relation, &conf)?;
         let PlanNode::Sql { query, args } = &plan.root().node else {

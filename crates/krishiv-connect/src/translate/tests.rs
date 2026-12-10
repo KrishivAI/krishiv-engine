@@ -406,3 +406,32 @@ fn variables_are_equal_only_when_they_are_the_same_substitution() {
     assert_eq!(format!("{upper:?}"), "Variables(true)");
     assert_eq!(format!("{:?}", Variables::default()), "Variables(false)");
 }
+
+#[test]
+fn variables_can_leave_the_text_of_a_sql_relation_as_written() {
+    let sql = pb::Relation {
+        common: None,
+        rel_type: Some(pb::relation::RelType::Sql(pb::Sql {
+            query: "SELECT '${x}'".to_owned(),
+            ..Default::default()
+        })),
+    };
+    let query = |variables: Variables| {
+        let conf = TranslateConf {
+            variables,
+            ..TranslateConf::default()
+        };
+        let plan = translate_relation(&sql, &conf).expect("translates");
+        match &plan.root().node {
+            PlanNode::Sql { query, .. } => query.clone(),
+            other => panic!("not a SQL relation: {other:?}"),
+        }
+    };
+    let upper = Variables::new(str::to_uppercase);
+    assert_eq!(query(upper.clone()), "SELECT '${X}'");
+    let kept = upper.clone().keeping_sql_text();
+    assert_eq!(query(kept.clone()), "SELECT '${x}'");
+    // The two are different substitutions, whatever function they hold.
+    assert_ne!(upper, kept);
+    assert_eq!(kept, kept.clone());
+}

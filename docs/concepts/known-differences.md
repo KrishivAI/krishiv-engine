@@ -487,11 +487,13 @@ returning a result:
   `array`, `map` or `struct` constructor of literals is `INVALID_SQL_ARG`, as in Spark; a constructor's value must be
   of a type a literal's SQL text carries.
 - DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. Over Spark Connect, a command over one
-  (`CREATE VIEW v AS SELECT * FROM {t}`) is refused, where Spark runs it; the `krishiv` package runs it.
+  (`CREATE TEMPORARY VIEW v AS SELECT * FROM {t}`) is refused, where Spark runs it; the `krishiv` package runs it. A
+  permanent view over one is refused in both (`INVALID_TEMP_OBJ_REFERENCE`: the argument is a temporary view).
 - With `spark.sql.parser.escapedStringLiterals=true`, a string argument that holds `${` is refused
   (`KRISHIV_UNSUPPORTED_FEATURE`), also for Connect `args=` and `EXECUTE IMMEDIATE ... USING`; Spark accepts it.
-- A typed literal argument is one of `DATE`, `TIMESTAMP`, `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ` or `TIME`; an interval
-  argument is `INVALID_SQL_ARG`, where Spark binds it.
+- A typed literal argument is one of `DATE`, `TIMESTAMP`, `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ` or `TIME`; an ANSI
+  year-month or day-time interval (`INTERVAL '3' DAY`) is bound as its SQL text; a calendar interval argument is
+  `INVALID_SQL_ARG`, where Spark binds it.
 - `F.expr("...")` in the embedded `krishiv` package reads the string when it is called, with the `${...}`
   substitution and parser settings of the active session at that moment; Spark reads it when a query uses the column,
   with the settings of the session that runs the query. A setting changed in between, or a column built under one

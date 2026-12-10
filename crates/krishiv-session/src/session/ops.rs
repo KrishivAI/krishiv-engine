@@ -53,7 +53,16 @@ impl Session {
 
     /// [`Self::sql`] and whether the statement was a command (not a query).
     pub(crate) async fn sql_kind(&self, query: &str) -> Result<(DataFrame, bool), KrishivError> {
-        self.sql_ran(query, false, super::Substitution::Due)
+        self.sql_kind_with(query, super::Substitution::Due).await
+    }
+
+    /// [`Self::sql_kind`] for text whose `${name}` references are already substituted or not.
+    pub(crate) async fn sql_kind_with(
+        &self,
+        query: &str,
+        substitution: super::Substitution,
+    ) -> Result<(DataFrame, bool), KrishivError> {
+        self.sql_ran(query, false, substitution)
             .await
             .and_then(super::Ran::into_frame)
     }

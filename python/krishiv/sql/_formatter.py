@@ -53,6 +53,7 @@ class SQLStringFormatter(string.Formatter):
         return value
 
     def clear(self) -> None:
-        for _, name in self.views:
-            self._session.catalog.dropTempView(name)
+        for frame, name in self.views:
+            # The view was registered in the frame's own session, which need not be this one.
+            frame.sparkSession.catalog.dropTempView(name)
         self.views = []

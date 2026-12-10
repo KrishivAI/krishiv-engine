@@ -130,7 +130,10 @@ pub(super) async fn render(
         let mut stream = if exprs.is_empty() {
             limited.execute_stream_boxed().await?
         } else {
-            limited.select_expr(&exprs)?.execute_stream_boxed().await?
+            limited
+                .select_generated_expr(&exprs)?
+                .execute_stream_boxed()
+                .await?
         };
         while let Some(batch) = stream.next().await {
             let batch = batch?;

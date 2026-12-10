@@ -719,9 +719,14 @@ enum Executed {
 
 /// The session's `spark.sql.sources.default` for translation.
 fn translate_conf(session: &krishiv_session::Session) -> TranslateConf {
-    let substituting = session.clone();
+    translate_conf_with(session, Variables::new(session.variable_substituter()))
+}
+
+/// [`translate_conf`] substituting `${name}` with `variables`, which a request that translates
+/// in several steps shares (one configuration snapshot: [`PivotMemo`]).
+fn translate_conf_with(session: &krishiv_session::Session, variables: Variables) -> TranslateConf {
     TranslateConf {
-        variables: Variables::new(move |text| substituting.substitute_variables(text)),
+        variables,
         default_data_source: session
             .conf()
             .get("spark.sql.sources.default")
@@ -1004,7 +1009,30 @@ fn deep<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, KrishivError> {
 
 /// The values of the pivots collected so far, by the encoded pivot input and column: a chain of
 /// pivots without values asks each once, not once per enclosing pivot.
-type PivotMemo = std::collections::HashMap<Vec<u8>, Vec<krishiv_plan::Literal>>;
+struct PivotMemo {
+    values: std::collections::HashMap<Vec<u8>, Vec<krishiv_plan::Literal>>,
+    /// The `${name}` substitution of the whole request, over the configuration as the request
+    /// began: a pivot's values query and the final translation of its input read the same
+    /// settings, so a `conf().set` between them cannot make the values and the aggregates differ.
+    variables: Variables,
+}
+
+impl PivotMemo {
+    fn new(session: &krishiv_session::Session) -> Self {
+        Self {
+            values: std::collections::HashMap::new(),
+            variables: Variables::new(session.variable_substituter()),
+        }
+    }
+
+    fn get(&self, key: &[u8]) -> Option<&Vec<krishiv_plan::Literal>> {
+        self.values.get(key)
+    }
+
+    fn insert(&mut self, key: Vec<u8>, values: Vec<krishiv_plan::Literal>) {
+        self.values.insert(key, values);
+    }
+}
 
 /// The plan translated, with its local relations (`createDataFrame`) built by an async pre-pass, as
 /// the translator is synchronous: a first translation records what the plan needs, the relations are
@@ -1023,7 +1051,7 @@ async fn translate_locals(
         decompressed,
         udfs,
         options,
-        &mut PivotMemo::new(),
+        &mut PivotMemo::new(entry.session()),
     )
     .await
 }
@@ -1037,7 +1065,7 @@ async fn translate_locals_memo(
     options: &QueryOptions,
     memo: &mut PivotMemo,
 ) -> Result<(Translated, Vec<String>), KrishivError> {
-    let translate = translate_conf(entry.session());
+    let translate = translate_conf_with(entry.session(), memo.variables.clone());
     let cached = translate.cached_remote.clone();
     let collecting = LocalRelations::collecting();
     let first = TranslateConf {

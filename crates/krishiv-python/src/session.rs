@@ -242,19 +242,31 @@ impl PySession {
     }
 
     /// Runs the SQL query `query` through analysis; its DataFrame.
-    fn sql(&self, py: Python<'_>, query: &str) -> PyResult<PyDataFrame> {
+    ///
+    /// With `substituted`, `query` is text `bind_sql` already substituted `${name}` in, so it is
+    /// not substituted again (substitution is not idempotent).
+    #[pyo3(signature = (query, substituted = false))]
+    fn sql(&self, py: Python<'_>, query: &str, substituted: bool) -> PyResult<PyDataFrame> {
         let (session, owned) = (self.inner.clone(), query.to_owned());
-        let inner = block_on_sql(py, query, async move { session.sql_boxed(&owned).await })?;
+        let inner = block_on_sql(py, query, async move {
+            if substituted {
+                session.sql_substituted_boxed(&owned).await
+            } else {
+                session.sql_boxed(&owned).await
+            }
+        })?;
         Ok(PyDataFrame::new(inner))
     }
 
     /// `query`, whose text reads each of `frames` by its name (`spark.sql(.., t=df)`; the
     /// caller holds them as temporary views while this runs); its DataFrame.
+    #[pyo3(signature = (query, frames, substituted = false))]
     fn sql_over(
         &self,
         py: Python<'_>,
         query: &str,
         frames: Vec<(String, Bound<'_, PyDataFrame>)>,
+        substituted: bool,
     ) -> PyResult<PyDataFrame> {
         // The result reads the session tables the frames own, so it holds them too.
         let owned_tables: Vec<_> = frames
@@ -264,11 +276,13 @@ impl PySession {
         let frames = frames.into_iter();
         let frames: Vec<_> = frames.map(|(n, f)| (n, f.get().inner.clone())).collect();
         let (session, owned) = (self.inner.clone(), query.to_owned());
-        let inner = block_on_sql(
-            py,
-            query,
-            async move { session.sql_over(&owned, &frames).await },
-        )?;
+        let inner = block_on_sql(py, query, async move {
+            if substituted {
+                session.sql_over_substituted(&owned, &frames).await
+            } else {
+                session.sql_over(&owned, &frames).await
+            }
+        })?;
         let mut frame = PyDataFrame::new(inner);
         frame.owned = owned_tables;
         Ok(frame)

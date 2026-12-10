@@ -649,6 +649,24 @@ impl Session {
         Box::pin(self.sql(query))
     }
 
+    /// [`Self::sql_boxed`] for text that [`Self::bind_sql_columns`] already substituted `${name}`
+    /// in: substitution is not idempotent (`${a}{b}` with `a` = `$`), so it is not applied again.
+    ///
+    /// # Errors
+    /// As [`Self::sql`].
+    #[cfg(feature = "unstable-ir")]
+    #[inline(never)]
+    pub fn sql_substituted_boxed<'a>(
+        &'a self,
+        query: &'a str,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<DataFrame, KrishivError>> {
+        Box::pin(async move {
+            self.sql_kind_with(query, super::Substitution::Done)
+                .await
+                .map(|(df, _)| df)
+        })
+    }
+
     /// [`Self::sql_with`] as a boxed future, compiled once in this crate ([`Self::sql_boxed`]).
     ///
     /// # Errors

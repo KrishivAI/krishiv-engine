@@ -306,3 +306,27 @@ fn a_correlation_under_another_collation_is_refused_not_keyed_wrongly() {
         }
     }
 }
+
+/// A comparison's nullability is read after the implicit casts: with ANSI off, `'bad' = 1` casts
+/// the text to a number, which is NULL, so `IS NULL` must not fold to `false` (review of #1220).
+#[test]
+fn a_comparison_made_null_by_its_cast_is_not_folded_by_is_null() {
+    let s = Session::new().unwrap();
+    block_on(s.sql("SET spark.sql.ansi.enabled = false")).unwrap();
+    let text = |sql: &str| -> String {
+        let df = block_on(s.sql(sql)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let batches = block_on(df.collect()).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let c = &batches[0].columns()[0];
+        format!("{:?}", c.as_boolean().value(0))
+    };
+    assert_eq!(
+        text("SELECT (concat('bad', CAST(id AS STRING)) = 1) IS NULL FROM range(1)"),
+        "true"
+    );
+    assert_eq!(
+        text(
+            "SELECT (concat('bad', CAST(id AS STRING)) COLLATE UTF8_LCASE = 1) IS NULL FROM range(1)"
+        ),
+        "true"
+    );
+}

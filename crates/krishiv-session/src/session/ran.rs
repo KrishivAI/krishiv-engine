@@ -161,7 +161,7 @@ pub(crate) enum Substitution {
         not(feature = "unstable-ir"),
         expect(
             dead_code,
-            reason = "only `sql_command_bound` hands over substituted text"
+            reason = "only the bound-text entry points hand over substituted text"
         )
     )]
     Done,

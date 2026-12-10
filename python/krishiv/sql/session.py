@@ -284,14 +284,16 @@ class SparkSession:
         if not isinstance(sqlQuery, str):
             raise not_expected_type("sqlQuery", "str", sqlQuery)
         if not kwargs:
-            return DataFrame(self._native.sql(self._bound_text(sqlQuery, args)), self)
+            # Text `args=` bound is already substituted: native substitution must not run on it again.
+            return DataFrame(self._native.sql(self._bound_text(sqlQuery, args), bool(args)), self)
         from krishiv.sql._formatter import SQLStringFormatter
 
         formatter = SQLStringFormatter(self)
         try:
             text = self._bound_text(formatter.format(sqlQuery, **kwargs), args)
             frames = [(name, frame._df) for frame, name in formatter.views]
-            native = self._native.sql_over(text, frames) if frames else self._native.sql(text)
+            substituted = bool(args)
+            native = self._native.sql_over(text, frames, substituted) if frames else self._native.sql(text, substituted)
             return DataFrame(native, self)
         finally:
             formatter.clear()

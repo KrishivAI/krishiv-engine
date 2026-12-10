@@ -90,10 +90,14 @@ def _java_double(value: float) -> str:
         return "Infinity" if value > 0 else "-Infinity"
     if value == 0 or 1e-3 <= abs(value) < 1e7:
         return repr(value)
-    exact = Decimal(repr(value)).normalize()
-    sign, digits, _ = exact.as_tuple()
-    text = "".join(map(str, digits))
-    return f"{'-' if sign else ''}{text[0]}.{text[1:] or '0'}E{exact.adjusted()}"
+    # Digits and exponent straight from the tuple: ``normalize()`` rounds under the caller's decimal context.
+    sign, digits, exponent = Decimal(repr(value)).as_tuple()
+    kept = list(digits)
+    while len(kept) > 1 and kept[-1] == 0:
+        kept.pop()
+        exponent += 1
+    text = "".join(map(str, kept))
+    return f"{'-' if sign else ''}{text[0]}.{text[1:] or '0'}E{int(exponent) + len(kept) - 1}"
 
 
 def _decimal_percentile(value: float | None) -> str | None:

@@ -822,7 +822,7 @@ impl Resolver<'_> {
         err: AnalysisError,
     ) -> AnalysisError {
         let inner = match &item.node {
-            ExprNode::Alias { expr, .. } => expr,
+            ExprNode::Alias { expr, .. } | ExprNode::MultiAlias { expr, .. } => expr,
             _ => item,
         };
         if !err
