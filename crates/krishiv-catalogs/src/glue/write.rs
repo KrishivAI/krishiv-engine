@@ -173,7 +173,7 @@ impl GlueClient {
     pub fn update_table(
         &self,
         database: &str,
-        table_input: Value,
+        table_input: &Value,
         version_id: Option<&str>,
         skip_archive: bool,
     ) -> Result<(), GlueError> {
@@ -193,7 +193,7 @@ impl GlueClient {
     ///
     /// # Errors
     /// [`GlueError`].
-    pub fn create_table(&self, database: &str, table_input: Value) -> Result<Created, GlueError> {
+    pub fn create_table(&self, database: &str, table_input: &Value) -> Result<Created, GlueError> {
         names_ok(&[database])?;
         created(self.write_call(
             "CreateTable",

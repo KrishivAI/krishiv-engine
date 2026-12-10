@@ -24,6 +24,7 @@
 //! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
 //! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 //! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
+//! krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
 //! krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 //! krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 //! krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
@@ -161,6 +162,7 @@ impl CatalogType {
                 "secretAccessKey",
                 "sessionToken",
                 "write",
+                "glue.skip-archive",
             ],
             Self::Unity => &["write"],
             Self::Sqlite | Self::Memory => &[],

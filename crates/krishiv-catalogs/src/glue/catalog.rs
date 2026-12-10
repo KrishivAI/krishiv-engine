@@ -148,6 +148,37 @@ impl GlueCatalog {
         )
         .map(Some)
     }
+
+    /// The Glue client, for the write calls of a commit.
+    #[cfg(feature = "session")]
+    pub(crate) fn client(&self) -> &GlueClient {
+        &self.inner.client
+    }
+
+    /// The Krishiv error for `e` on `relation`.
+    #[cfg(feature = "session")]
+    pub(crate) fn error_of(&self, relation: &str, e: super::error::GlueError) -> KrishivError {
+        e.into_error(&self.inner.name, relation, self.inner.client.limits())
+    }
+
+    /// A catalog fault on `relation`, `detail` in the log only.
+    #[cfg(feature = "session")]
+    pub(crate) fn failure_of(&self, relation: &str, detail: &str) -> KrishivError {
+        tracing::warn!(
+            target: "krishiv::catalog",
+            catalog = self.inner.name.as_str(),
+            table = relation,
+            detail = shortened(detail).as_str(),
+            "an AWS Glue commit failed"
+        );
+        KrishivCatalogFailure {
+            catalog: quoted(&self.inner.name),
+            relation_name: relation.to_owned(),
+            reason: "the call failed; the server log has the detail (target `krishiv::catalog`)"
+                .to_owned(),
+        }
+        .into()
+    }
 }
 
 impl Catalog for GlueCatalog {

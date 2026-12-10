@@ -285,6 +285,12 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
 mod file_scan;
 #[cfg(feature = "glue-session")]
 mod glue;
+#[cfg(feature = "glue-session")]
+mod glue_commit;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_commit_tests;
+#[cfg(all(test, feature = "glue-session"))]
+mod glue_write_tests;
 #[cfg(feature = "hive-session")]
 mod hive;
 #[cfg(feature = "hive-session")]

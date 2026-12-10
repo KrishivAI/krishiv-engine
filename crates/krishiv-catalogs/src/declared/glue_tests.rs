@@ -151,12 +151,7 @@ fn the_factory_refuses_what_it_cannot_serve() {
     .unwrap();
     with(("krishiv.catalog.gl.option.catalogId", "123456789012")).unwrap();
     with(("krishiv.catalog.gl.option.accessKeyId", "env:GLUE_KEY_ID")).unwrap();
-    let e = with(("krishiv.catalog.gl.option.write", "true")).unwrap_err();
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
-    );
+    with(("krishiv.catalog.gl.option.write", "true")).unwrap();
     // A secret written as it is, never as a reference, is refused and not echoed.
     let e = with((
         "krishiv.catalog.gl.option.sessionToken",

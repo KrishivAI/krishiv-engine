@@ -8,22 +8,25 @@
 //! `option.accessKeyId`, `option.secretAccessKey`, `option.sessionToken`. The secret key and the
 //! session token are references (`env:NAME`, `file:/path`), resolved when the catalog is built,
 //! as the REST `token` is; the key id may be written as it is. Krishiv has no AWS SDK, so there is
-//! no default credential chain: no keys is refused at startup.
+//! no default credential chain: no keys is refused at startup. `option.write = true` gives the catalog's Iceberg
+//! tables a [`GluePointerStore`] (`option.glue.skip-archive`, true/false, default true).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_common::secret::SecretString;
+use krishiv_connectors_iceberg::PointerStore;
 use krishiv_session::auth::SecretRef;
 use krishiv_session::catalog_decl::{CatalogAuth, CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory};
 use krishiv_store::{PolicyConnector, Redirects};
 use url::Url;
 
+use super::glue_commit::{GluePointerStore, GlueWriteSettings};
 use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable};
 use super::table::{EmbeddedLocations, METADATA_TTL};
-use super::{key_of, unsupported, writes};
+use super::{bool_option, key_of, unsupported, writes};
 use crate::glue::{GlueCatalog, GlueConfig, GlueFormat};
 use crate::location::{LocationPolicy, RemoteLocationPolicy};
 
@@ -47,12 +50,6 @@ impl GlueFactory {
         deps: &CatalogDeps,
         resolve: bool,
     ) -> Result<GlueConfig, KrishivError> {
-        if writes(decl)? {
-            return Err(unsupported(format!(
-                "option.write = true for the AWS Glue catalog `{}` (its writes are not built yet)",
-                decl.name
-            )));
-        }
         if decl.auth != CatalogAuth::None {
             // Glue requests are signed with the declared keys; a bearer token has nowhere to go.
             return Err(unsupported(format!(
@@ -131,6 +128,16 @@ impl GlueFactory {
         Ok(config)
     }
 
+    /// How the catalog writes: `None` unless `option.write = true` (design `0.4-hms-glue.md` §5).
+    /// `option.glue.skip-archive` is Java's `glue.skip-archive` (default true).
+    fn write_settings(decl: &CatalogDecl) -> Result<Option<Arc<GlueWriteSettings>>, KrishivError> {
+        let skip_archive = bool_option(decl, "glue.skip-archive", true)?;
+        if !writes(decl)? {
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(GlueWriteSettings { skip_archive })))
+    }
+
     /// [`CatalogFactory::build`] with `ttl` as the table cache lifetime.
     pub(crate) fn build_with_ttl(
         decl: &CatalogDecl,
@@ -138,13 +145,17 @@ impl GlueFactory {
         ttl: Duration,
     ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
         let config = Self::config(decl, deps, true)?;
+        let writes = Self::write_settings(decl)?;
         // As for the REST catalogs: only embedded use reads its own disk.
         let policy: Arc<dyn LocationPolicy + Send + Sync> = if deps.mode == DeclMode::Embedded {
             Arc::new(EmbeddedLocations::default())
         } else {
             Arc::new(RemoteLocationPolicy::default())
         };
-        let store = GlueStore(GlueCatalog::new(decl.name.clone(), config, policy)?);
+        let store = GlueStore {
+            catalog: GlueCatalog::new(decl.name.clone(), config, policy)?,
+            writes,
+        };
         Ok(Arc::new(MetastoreDeclared::new(
             decl.name.clone(),
             store,
@@ -159,6 +170,7 @@ impl CatalogFactory for GlueFactory {
     }
 
     fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
+        Self::write_settings(decl)?;
         Self::config(decl, deps, false).map(|_| ())
     }
 
@@ -173,13 +185,17 @@ impl CatalogFactory for GlueFactory {
 
 /// The Glue client as a [`Metastore`].
 #[derive(Debug, Clone)]
-struct GlueStore(GlueCatalog);
+struct GlueStore {
+    catalog: GlueCatalog,
+    /// `Some` with `option.write = true`.
+    writes: Option<Arc<GlueWriteSettings>>,
+}
 
 impl Metastore for GlueStore {
     const SOURCE: &'static str = "AWS Glue";
 
     fn load(&self, database: &str, table: &str) -> Result<Option<MetastoreTable>, KrishivError> {
-        Ok(self.0.load(database, table)?.map(|t| MetastoreTable {
+        Ok(self.catalog.load(database, table)?.map(|t| MetastoreTable {
             meta: t.meta,
             format: match t.format {
                 GlueFormat::Iceberg => MetastoreFormat::Iceberg,
@@ -193,10 +209,28 @@ impl Metastore for GlueStore {
     }
 
     fn databases(&self) -> Result<Vec<String>, KrishivError> {
-        self.0.list_databases()
+        self.catalog.list_databases()
     }
 
     fn tables(&self, database: &str) -> Result<Vec<String>, KrishivError> {
-        self.0.list_tables(database)
+        self.catalog.list_tables(database)
+    }
+
+    fn pointer_store(
+        &self,
+        database: &str,
+        table: &str,
+        relation: &str,
+        on_swapped: Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Arc<dyn PointerStore>> {
+        let settings = Arc::clone(self.writes.as_ref()?);
+        Some(Arc::new(GluePointerStore::new(
+            self.catalog.clone(),
+            database.to_owned(),
+            table.to_owned(),
+            relation.to_owned(),
+            settings,
+            on_swapped,
+        )))
     }
 }

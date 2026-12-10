@@ -19,6 +19,8 @@ mod sigv4;
 mod tests;
 mod transport;
 pub mod write;
+#[cfg(test)]
+mod write_tests;
 
 pub use catalog::{GlueCatalog, GlueFormat, GlueTable};
 pub use client::GlueClient;
