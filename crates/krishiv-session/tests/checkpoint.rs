@@ -168,6 +168,30 @@ fn within_a_minute<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) ->
         .expect("the call hung")
 }
 
+/// Two lazy checkpoints read at once from two threads, each with two queued registrations: the
+/// drain inside one checkpoint's snapshot query defers the registration standing on the other
+/// (being taken by the other thread) instead of waiting for it, so neither waits for the other.
+#[test]
+fn two_lazy_checkpoints_read_at_once_do_not_deadlock() {
+    for round in 0..100 {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(dir.path(), &[]);
+        let cp_a = block_on(s.table("src").local_checkpoint(false, None)).unwrap();
+        let cp_b = block_on(s.table("src").local_checkpoint(false, None)).unwrap();
+        let a = cp_a.limit(10).cache();
+        let b = cp_b.limit(20).cache();
+        let a2 = cp_a.limit(11).cache();
+        let b2 = cp_b.limit(21).cache();
+        let counts = within_a_minute(move || {
+            let t = std::thread::spawn(move || block_on(cp_a.count()).unwrap());
+            let n = block_on(cp_b.count()).unwrap();
+            (t.join().unwrap(), n)
+        });
+        assert_eq!(counts, (3, 3), "round {round}");
+        drop((a, b, a2, b2));
+    }
+}
+
 /// A `cache()` of a frame standing on a lazy checkpoint registers without a hang: registering
 /// analyzes the frame, which takes the checkpoint's rows by running a query, which reads the
 /// registry again (review B1).
