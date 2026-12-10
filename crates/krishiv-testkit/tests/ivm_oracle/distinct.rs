@@ -128,7 +128,7 @@ fn rendered(out: &BTreeMap<Vec<u8>, i64>, seed: u64, epoch: usize) -> Vec<Vec<St
 }
 
 /// Integrates `outputs` into `out`, dropping rows whose weight reaches zero.
-fn integrate(
+pub(crate) fn integrate(
     out: &mut BTreeMap<Vec<u8>, i64>,
     outputs: Vec<krishiv_exec::ivm::recompute::OutputRow>,
 ) {

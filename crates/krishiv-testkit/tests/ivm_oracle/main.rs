@@ -13,7 +13,9 @@
 )]
 
 mod agg;
+mod agg_keys;
 mod changes;
 mod distinct;
 mod join;
+mod recompute;
 mod reference;

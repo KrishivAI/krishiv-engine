@@ -42,7 +42,7 @@ fn sql_name(f: &F) -> &'static str {
 }
 
 /// The emitted value as the session prints it.
-fn render(spec: &IvmAggSpec, v: Option<i128>) -> String {
+pub(crate) fn render(spec: &IvmAggSpec, v: Option<i128>) -> String {
     match (v, spec.result_type()) {
         (None, _) => "NULL".into(),
         (Some(v), DataType::Decimal128(_, s) | DataType::Decimal64(_, s)) => decimal(v, *s),
