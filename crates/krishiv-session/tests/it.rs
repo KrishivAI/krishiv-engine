@@ -666,6 +666,8 @@ mod time_gate_off;
 mod time_json;
 #[path = "time_only_timestamps.rs"]
 mod time_only_timestamps;
+#[path = "time_parser_exception.rs"]
+mod time_parser_exception;
 #[path = "time_precision.rs"]
 mod time_precision;
 #[path = "time_precision_goldens.rs"]
