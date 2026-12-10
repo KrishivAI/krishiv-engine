@@ -26,6 +26,10 @@
 //!   drops its input, so the receiver fails the epoch (S0 §1.2). A receiver
 //!   that goes away ends the bridge, which closes the connection, and the
 //!   sender's next send fails.
+//! - **Close.** After `End` the sender reads until the bridge closes the
+//!   connection (the bridge does once it queued `End`), dropping late
+//!   credit, so it never closes with unread bytes: TCP would reset the
+//!   connection and could discard the `End` in flight.
 //! - **Ordering** is checked where the frames are queued, on the receiving
 //!   host: a violation fails the bridge and so the epoch.
 //!
@@ -152,6 +156,26 @@ impl RemoteSender {
         }
     }
 
+    /// After `End`: reads (and drops) the credit still on the way until the
+    /// bridge closes its side, which it does once it queued `End`. Closing
+    /// first would leave unread credit in this side's socket, and TCP then
+    /// resets the connection, which may discard the `End` the bridge has not
+    /// read yet.
+    async fn await_close(&mut self) -> Result<()> {
+        while let Some(msg) = self.rx.recv().await? {
+            match decode(self.version, &msg).map_err(|e| wire_error(self.from, &e))? {
+                WireEvent::Credit(_) => {}
+                other => {
+                    return Err(internal(format!(
+                        "stream input {}: {other:?} sent to a sender",
+                        self.from
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn send_data(&mut self, batch: krishiv_types::batch::Batch) -> Result<()> {
         let mut offset = 0;
         while offset < batch.num_rows() {
@@ -177,6 +201,11 @@ impl StreamSender for RemoteSender {
         Box::pin(async move {
             match frame {
                 StreamFrame::Data(batch) => self.send_data(batch).await,
+                StreamFrame::End => {
+                    let msg = encode(&StreamFrame::End).map_err(|e| wire_error(self.from, &e))?;
+                    self.tx.send(msg).await?;
+                    self.await_close().await
+                }
                 frame => {
                     let msg = encode(&frame).map_err(|e| wire_error(self.from, &e))?;
                     self.tx.send(msg).await

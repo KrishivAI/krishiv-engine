@@ -23,6 +23,8 @@ Paths are relative to this crate.
   `StreamSender` over a `WireTx`/`WireRx` pair, slicing by the credit it was sent with krishiv-exec's `next_slice`)
   and `bridge` (the receiving host's task: feeds a `LocalStreamChannel::bridged_input`, advertises its grants as
   `Credit`, charges each frame what its sender charged; a connection that ends before `End` fails the receiver).
+  After `End` the sender reads until the bridge closes (closing with unread credit would make TCP reset the
+  connection and could lose the `End`; found by `krishiv-sim/tests/stream_sim.rs`).
 - `src/tests.rs` format and commit tests.
 
 ## Invariants
