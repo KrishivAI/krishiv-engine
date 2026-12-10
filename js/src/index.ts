@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 export { Session, SessionBuilder, Reader, Conf } from "./session.js";
 export type { ReadOptions } from "./session.js";
-export { DataFrame, GroupedData, Column, col, lit, sum, avg, min, max, count } from "./dataframe.js";
-export type { Cols, Operand } from "./dataframe.js";
+export { DataFrame, GroupedData, Writer, Column, col, lit, sum, avg, min, max, count } from "./dataframe.js";
+export type { Cols, Operand, SaveMode } from "./dataframe.js";
 export { KrishivError } from "./errors.js";
 export type { Backend, ResultStream } from "./backend.js";
 export { toObjects, toRows, toColumns, toJSON, schemaToDDL, collectTable } from "./result.js";

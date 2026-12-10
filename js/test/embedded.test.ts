@@ -103,6 +103,42 @@ describe("embedded backend (fake addon)", () => {
     expect(log.sql[2]).toMatch(/^SELECT COUNT\(\*\) AS n FROM \(SELECT \* FROM \(SELECT \* FROM __krishiv_read_\d+\)/);
   });
 
+  it("df.write saves a directory with INSERT OVERWRITE DIRECTORY and refuses other modes", async () => {
+    const { addon, log } = fake({ ipc });
+    const spark = new Session(await embeddedBackend({}, addon));
+    await spark.sql("SELECT 1 AS a").write.mode("overwrite").format("csv").option("header", true).save("/o/it's");
+    expect(log.sql).toEqual(["INSERT OVERWRITE DIRECTORY '/o/it\\'s' USING csv OPTIONS ('header' 'true') SELECT 1 AS a"]);
+    await spark.sql("SELECT 1 AS a").write.mode("overwrite").parquet("/o/p");
+    expect(log.sql[1]).toBe("INSERT OVERWRITE DIRECTORY '/o/p' USING parquet SELECT 1 AS a");
+    await expect(spark.sql("SELECT 1").write.save("/o/x")).rejects.toThrow(KrishivError);
+    await expect(spark.sql("SELECT 1").write.mode("append").json("/o/x")).rejects.toThrow(/overwrite/);
+    expect(log.sql).toHaveLength(2);
+  });
+
+  it("df.write tables follow the save mode", async () => {
+    const { addon, log } = fake({ ipc });
+    const spark = new Session(await embeddedBackend({}, addon));
+    const w = (m?: "append" | "overwrite" | "ignore") => {
+      const x = spark.sql("SELECT 1 AS a").write;
+      return m ? x.mode(m) : x;
+    };
+    await w().saveAsTable("db.t");
+    await w("append").saveAsTable("t");
+    await w("overwrite").format("delta").saveAsTable("t");
+    await w("ignore").saveAsTable("t");
+    await w("overwrite").insertInto("t");
+    await w().insertInto("t");
+    expect(log.sql).toEqual([
+      "CREATE TABLE `db`.`t` USING parquet AS SELECT 1 AS a",
+      "INSERT INTO `t` SELECT 1 AS a",
+      "CREATE OR REPLACE TABLE `t` USING delta AS SELECT 1 AS a",
+      "CREATE TABLE IF NOT EXISTS `t` USING parquet AS SELECT 1 AS a",
+      "INSERT OVERWRITE TABLE `t` SELECT 1 AS a",
+      "INSERT INTO `t` SELECT 1 AS a",
+    ]);
+    expect(() => spark.sql("SELECT 1").write.mode("bogus" as never)).toThrow(RangeError);
+  });
+
   it("format() refuses a name that is not a data source identifier", () => {
     const spark = new Session(null as never);
     expect(() => spark.read.format("csv; DROP")).toThrow(RangeError);

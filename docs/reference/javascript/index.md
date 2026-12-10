@@ -57,6 +57,7 @@ orderBy(...cols: Cols): DataFrame
 limit(n: number): DataFrame
 distinct(): DataFrame
 withColumn(name: string, c: Column): DataFrame
+write: Writer
 groupBy(...cols: Cols): GroupedData
 join(other: DataFrame, on: Column | string[], how?: "inner" | "left" | "right" | "full" | "cross"): DataFrame
 toArrow(): Promise<Table>
@@ -69,6 +70,7 @@ show(n?: number): Promise<string>
 ```
 
 - `toSQL`: The SQL this DataFrame stands for.
+- `write`: The DataFrameWriter of PySpark: `format`, `mode`, `option`, then `save`, `saveAsTable` or `insertInto`.
 - `join`: Join on a condition, or on shared column names (USING).
 
 ### `GroupedData`
@@ -148,6 +150,27 @@ getOrCreate(): Promise<Session>
 
 - `remote`: Connect to a Krishiv server: `krishiv://host:port` (plaintext) or `krishivs://host:port` (TLS).
 - `token`: Bearer token for the server's authentication.
+
+### `Writer`
+
+The DataFrameWriter of PySpark. Each `df.write` is a new writer; its setters return it. `save(path)` writes a directory and replaces what is there (only `overwrite` is supported, as the server has no other directory write); tables take every mode.
+
+```ts
+format(source: string): this
+mode(m: SaveMode): this
+option(key: string, value: string | number | boolean): this
+options(opts: Record<string, string | number | boolean>): this
+save(path: string): Promise<void>
+parquet(path: string): Promise<void>
+csv(path: string): Promise<void>
+json(path: string): Promise<void>
+saveAsTable(name: string): Promise<void>
+insertInto(name: string): Promise<void>
+```
+
+- `save`: Write the query to a directory in the chosen format.
+- `saveAsTable`: Write the query to a table: `append` inserts, `overwrite` replaces the rows, `ignore` and the default create it.
+- `insertInto`: Insert into an existing table; `overwrite` replaces its rows.
 
 ## Functions
 
@@ -327,4 +350,12 @@ type ReadOptions = Record<string, string | number | boolean>
 
 ```ts
 type Row = Record<string, unknown>
+```
+
+### `SaveMode`
+
+How a write treats existing data, as PySpark's `mode`.
+
+```ts
+type SaveMode = "overwrite" | "append" | "ignore" | "error" | "errorifexists"
 ```

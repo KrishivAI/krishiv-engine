@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Table, Schema, RecordBatch } from "apache-arrow";
 import type { Backend, ResultStream } from "./backend.js";
+import { KrishivError } from "./errors.js";
 import { collectTable, toObjects, type ObjectOptions, type Row } from "./result.js";
 
 // Always backtick-quoted, so reserved words (`select`, `order`) work as column names.
@@ -88,6 +89,8 @@ export class DataFrame {
   }
   distinct(): DataFrame { return this.wrap("DISTINCT *"); }
   withColumn(name: string, c: Column): DataFrame { return this.wrap(`*, ${c.sql} AS ${q(name)}`); }
+  /** The DataFrameWriter of PySpark: `format`, `mode`, `option`, then `save`, `saveAsTable` or `insertInto`. */
+  get write(): Writer { return new Writer(this.backend, this.text, this.setup); }
   groupBy(...cols: Cols): GroupedData { return new GroupedData(this, cols.map(sql)); }
 
   /** Join on a condition, or on shared column names (USING). */
@@ -136,4 +139,81 @@ export class GroupedData {
   constructor(private readonly df: DataFrame, private readonly keys: string[]) {}
   agg(...aggs: Column[]): DataFrame { return this.df.grouped(this.keys, aggs); }
   count(): DataFrame { return this.agg(count().alias("count")); }
+}
+
+/** How a write treats existing data, as PySpark's `mode`. */
+export type SaveMode = "overwrite" | "append" | "ignore" | "error" | "errorifexists";
+
+const sqlString = (v: string): string => "'" + v.replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "'";
+const ident = (name: string): string => name.split(".").map(q).join(".");
+
+/**
+ * The DataFrameWriter of PySpark. Each `df.write` is a new writer; its setters return it.
+ * `save(path)` writes a directory and replaces what is there (only `overwrite` is supported, as the
+ * server has no other directory write); tables take every mode.
+ */
+export class Writer {
+  private fmt = "parquet";
+  private saveMode: SaveMode = "errorifexists";
+  private readonly opts: Record<string, string> = {};
+  /** @internal use `DataFrame.write` */
+  constructor(
+    private readonly backend: Backend,
+    private readonly text: string,
+    private readonly setup: readonly string[],
+  ) {}
+
+  format(source: string): this {
+    if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(source)) throw new RangeError(`not a data source name: ${source}`);
+    this.fmt = source;
+    return this;
+  }
+  mode(m: SaveMode): this {
+    if (!["overwrite", "append", "ignore", "error", "errorifexists"].includes(m)) throw new RangeError(`unknown save mode: ${m}`);
+    this.saveMode = m;
+    return this;
+  }
+  option(key: string, value: string | number | boolean): this {
+    this.opts[key] = String(value);
+    return this;
+  }
+  options(opts: Record<string, string | number | boolean>): this {
+    for (const [k, v] of Object.entries(opts)) this.option(k, v);
+    return this;
+  }
+
+  private async exec(...stmts: string[]): Promise<void> {
+    for (const stmt of [...this.setup, ...stmts]) for await (const _ of (await this.backend.execute(stmt)).batches()) void _;
+  }
+  private optionsClause(): string {
+    const e = Object.entries(this.opts).map(([k, v]) => `${sqlString(k)} ${sqlString(v)}`);
+    return e.length ? ` OPTIONS (${e.join(", ")})` : "";
+  }
+
+  /** Write the query to a directory in the chosen format. */
+  async save(path: string): Promise<void> {
+    if (this.saveMode !== "overwrite") {
+      throw new KrishivError(`save(path) supports mode("overwrite") only, not "${this.saveMode}"`);
+    }
+    await this.exec(`INSERT OVERWRITE DIRECTORY ${sqlString(path)} USING ${this.fmt}${this.optionsClause()} ${this.text}`);
+  }
+  async parquet(path: string): Promise<void> { await this.format("parquet").save(path); }
+  async csv(path: string): Promise<void> { await this.format("csv").save(path); }
+  async json(path: string): Promise<void> { await this.format("json").save(path); }
+
+  /** Write the query to a table: `append` inserts, `overwrite` replaces the rows, `ignore` and the default create it. */
+  async saveAsTable(name: string): Promise<void> {
+    const t = ident(name);
+    switch (this.saveMode) {
+      case "append": return this.exec(`INSERT INTO ${t} ${this.text}`);
+      case "overwrite": return this.exec(`CREATE OR REPLACE TABLE ${t} USING ${this.fmt}${this.optionsClause()} AS ${this.text}`);
+      case "ignore": return this.exec(`CREATE TABLE IF NOT EXISTS ${t} USING ${this.fmt}${this.optionsClause()} AS ${this.text}`);
+      default: return this.exec(`CREATE TABLE ${t} USING ${this.fmt}${this.optionsClause()} AS ${this.text}`);
+    }
+  }
+  /** Insert into an existing table; `overwrite` replaces its rows. */
+  async insertInto(name: string): Promise<void> {
+    const verb = this.saveMode === "overwrite" ? "INSERT OVERWRITE TABLE" : "INSERT INTO";
+    await this.exec(`${verb} ${ident(name)} ${this.text}`);
+  }
 }
