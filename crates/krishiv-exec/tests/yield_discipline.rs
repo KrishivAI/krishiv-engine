@@ -6,8 +6,9 @@
 //! `fail_on_stall` mode: any non-yielding poll fails the query, so the
 //! assertions below rest on the stall counters, not on wall-clock timing
 //! (the wall-clock bounds are generous multiples of the injected delay).
-//! The two tests that count stalls over long runs excuse a stall when the machine's load
-//! is above twice its cores (`overloaded`).
+//! The tests that count stalls over long runs excuse a stall when the machine's load
+//! is above twice its cores (`overloaded`), and the TPC-H and slow-scan tests also when a
+//! hypervisor pause measured in the same run explains it (`PauseProbe`, `excused_by_pause`).
 #![cfg(not(loom))]
 #![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
 
@@ -230,6 +231,149 @@ fn excused_by_load(what: &str) -> bool {
     excused
 }
 
+/// A hypervisor can pause a vCPU (tens of ms on some cloud VMs) without the guest seeing steal
+/// time: every guest clock, the driver's per-thread schedstat included, counts the pause as time on
+/// a CPU, so a poll that did 5 ms of work can read as a 45 ms stall. No thread clock can tell the
+/// two apart, so the tests measure the pauses in the same run: [`PauseProbe`] spins on a thread of
+/// its own reading the wall clock and its own run-queue wait, and its longest gap that was not
+/// run-queue wait is the longest pause of the run. A stall is excused only when the worst poll
+/// minus that pause stays within the threshold ([`excused_by_pause`]). A pause on the driver's vCPU
+/// that the probe's vCPU did not share is not seen: that only makes the check stricter.
+struct PauseProbe {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Option<Duration>>>,
+}
+
+/// This thread's time waiting on a run queue (`/proc/thread-self/schedstat`, second field), or
+/// `None` where the platform does not report it.
+fn run_queue_wait() -> Option<Duration> {
+    let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let ns = text.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    Some(Duration::from_nanos(ns))
+}
+
+impl PauseProbe {
+    fn start() -> Self {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            let mut last = (Instant::now(), run_queue_wait()?);
+            let mut longest = Duration::ZERO;
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                let now = (Instant::now(), run_queue_wait()?);
+                longest = longest.max(unexplained_gap(last, now));
+                last = now;
+                std::hint::spin_loop();
+            }
+            Some(longest)
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// The longest pause seen since [`Self::start`], or `None` where it cannot be measured.
+    fn finish(mut self) -> Option<Duration> {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.thread.take()?.join().ok().flatten()
+    }
+}
+
+impl Drop for PauseProbe {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The wall time between two probe samples that was not spent waiting on a run queue.
+fn unexplained_gap(from: (Instant, Duration), to: (Instant, Duration)) -> Duration {
+    to.0.saturating_duration_since(from.0)
+        .saturating_sub(to.1.saturating_sub(from.1))
+}
+
+/// Whether a stall whose worst poll held `worst` is explained by a pause of `pause` measured in the
+/// same run: what is left of the poll after the pause is within `threshold`.
+fn pause_explains(worst: Duration, pause: Duration, threshold: Duration) -> bool {
+    worst.saturating_sub(pause) <= threshold
+}
+
+/// Reports a stall in `what` (whose drivers have all ended) as excused, and says why, when the
+/// pause measured by its [`PauseProbe`] explains its worst poll. The worst poll is the longest
+/// slice in wall time, never less than the time the stall was charged, so the check is never laxer
+/// than the charged time would make it.
+#[expect(
+    clippy::print_stderr,
+    reason = "an excused stall is said aloud in the test output"
+)]
+fn excused_by_pause(q: &QueryContext, pause: Option<Duration>, what: &str) -> bool {
+    let worst = q.metrics().drivers.max_slice;
+    let threshold = stall_threshold();
+    let Some(pause) = pause else {
+        eprintln!("{what}: worst poll {worst:?}, no pause measurement on this platform");
+        return false;
+    };
+    let excused = pause_explains(worst, pause, threshold);
+    eprintln!(
+        "{what}: worst poll {worst:?}, longest pause of the machine in the same run {pause:?}, \
+         threshold {threshold:?}: {}",
+        if excused { "excused" } else { "a stall" }
+    );
+    excused
+}
+
+/// Whether a stall of `q` (which has ended) is excused by the machine's load or by a pause.
+fn stall_excused(q: &QueryContext, pause: Option<Duration>, what: &str) -> bool {
+    excused_by_load(what) || excused_by_pause(q, pause, what)
+}
+
+#[test]
+fn a_pause_explains_only_the_time_it_covers() {
+    let ms = Duration::from_millis;
+    // 45 ms with a 41 ms pause did 4 ms of work.
+    assert!(pause_explains(ms(45), ms(41), ms(10)));
+    assert!(pause_explains(ms(51), ms(41), ms(10)));
+    // A 200 ms busy loop stays a stall whatever pauses the machine had.
+    assert!(!pause_explains(ms(200), ms(41), ms(10)));
+    assert!(!pause_explains(ms(52), ms(41), ms(10)));
+    assert!(!pause_explains(ms(11), Duration::ZERO, ms(10)));
+}
+
+#[test]
+fn run_queue_wait_is_not_a_pause() {
+    let t = Instant::now();
+    let ms = Duration::from_millis;
+    // 30 ms of wall time, 25 of them waiting for a CPU: 5 ms unexplained.
+    assert_eq!(unexplained_gap((t, ms(100)), (t + ms(30), ms(125))), ms(5));
+    assert_eq!(
+        unexplained_gap((t, ms(100)), (t + ms(30), ms(140))),
+        Duration::ZERO
+    );
+}
+
+/// Checks one ended query of a run watched by a [`PauseProbe`]: `false` when it neither stalled nor
+/// failed, `true` when it stalled (or failed on its stall) and the stall is excused; panics on any
+/// other error and on a stall nothing excuses.
+fn stall_checked(
+    q: &QueryContext,
+    error: Option<&KrishivError>,
+    pause: Option<Duration>,
+    what: &str,
+) -> bool {
+    if let Some(e) = error {
+        assert!(e.to_string().contains("without yielding"), "{what}: {e}");
+    }
+    if error.is_none() && q.metrics().drivers.stalls == 0 {
+        return false;
+    }
+    if stall_excused(q, pause, what) {
+        return true;
+    }
+    assert_no_stalls(q, what);
+    assert!(error.is_none(), "{what} failed on a stall: {error:?}");
+    false
+}
+
 fn assert_no_stalls(q: &QueryContext, what: &str) {
     let drivers = q.metrics().drivers;
     assert_eq!(
@@ -402,6 +546,7 @@ async fn a_slow_scan_does_not_delay_a_short_query() {
         false,
     ));
     let slow_q = query(&pool, 1);
+    let probe = PauseProbe::start();
     let slow_start = Instant::now();
     let mut slow_stream = runner.execute(slow, Arc::clone(&slow_q)).await.unwrap();
     let short_q = query(&pool, 2);
@@ -413,16 +558,32 @@ async fn a_slow_scan_does_not_delay_a_short_query() {
         false,
     ));
     let short_start = Instant::now();
-    let short = run(&runner, short_plan, &short_q).await.unwrap();
+    let short = run(&runner, short_plan, &short_q).await;
     let short_elapsed = short_start.elapsed();
-    assert_eq!(rows(&short), 2, "count and sum of a 10-batch range");
     let mut slow_rows = 0;
+    let mut slow_error = None;
     while let Some(b) = slow_stream.next().await {
-        slow_rows += b.unwrap().num_rows();
+        match b {
+            Ok(b) => slow_rows += b.num_rows(),
+            Err(e) => slow_error = Some(e),
+        }
     }
     drop(slow_stream);
     slow_q.finished().await;
     let slow_elapsed = slow_start.elapsed();
+    let pause = probe.finish();
+    let short_excused = stall_checked(&short_q, short.as_ref().err(), pause, "the short query");
+    let slow_excused = stall_checked(&slow_q, slow_error.as_ref(), pause, "the throttled scan");
+    if short_excused || slow_excused {
+        // A query that failed on an excused stall has no result to compare; its memory is back.
+        assert_released(&pool);
+        return;
+    }
+    assert_eq!(
+        rows(&short.unwrap()),
+        2,
+        "count and sum of a 10-batch range"
+    );
     assert_eq!(slow_rows, 2, "count and sum of the throttled scan");
     // The throttle engaged: at least half the injected delays elapsed.
     assert!(
@@ -769,6 +930,7 @@ fn tpch_suite_counts_no_stalls() {
             .unwrap_or_else(|e| panic!("q{q:02}: {e}"));
         let worker = WorkerContext::new(Arc::clone(&tables) as _);
         let query = counting_query(&pool, u64::try_from(q).unwrap());
+        let probe = PauseProbe::start();
         let start = Instant::now();
         let out = rt.block_on(async {
             let mut stream = runner.submit(physical, worker, Arc::clone(&query)).await?;
@@ -779,23 +941,25 @@ fn tpch_suite_counts_no_stalls() {
             query.finished().await;
             Ok::<_, KrishivError>(out)
         });
+        let elapsed = start.elapsed();
+        // A failed run left the query unfinished: wait for its tasks to end (their metrics merge,
+        // their memory is released) before reading the worst poll.
+        rt.block_on(query.finished());
+        let pause = probe.finish();
         let out = match out {
             Ok(out) => out,
             Err(e)
                 if e.to_string().contains("without yielding")
-                    && excused_by_load(&format!("q{q:02}")) =>
+                    && stall_excused(&query, pause, &format!("q{q:02}")) =>
             {
-                // The failed run left the query unfinished: wait for its tasks to release their
-                // memory, then go on with the next query.
-                rt.block_on(query.finished());
                 continue;
             }
             Err(e) => panic!("q{q:02}: {e}"),
         };
-        let elapsed = start.elapsed();
         let got: usize = out.iter().map(RecordBatch::num_rows).sum();
         eprintln!("q{q:02}: {got} rows in {elapsed:.2?}");
-        if query.metrics().drivers.stalls == 0 || !excused_by_load(&format!("q{q:02}")) {
+        if query.metrics().drivers.stalls == 0 || !stall_excused(&query, pause, &format!("q{q:02}"))
+        {
             assert_no_stalls(&query, &format!("q{q:02}"));
         }
     }
@@ -833,10 +997,10 @@ impl Operator for Chunked {
     }
 }
 
-/// Spins for three stall thresholds of CPU time in one `execute` call: the negative
+/// Spins for this many stall thresholds of CPU time in one `execute` call: the negative
 /// control showing the stall detector trips on an unchunked operator over
 /// a large batch.
-struct Spin;
+struct Spin(u32);
 /// Spins until this thread has run for `d` of CPU time. The stall detector
 /// charges a poll its slice minus the thread's run-queue wait, so a spin
 /// timed by the wall clock holds the CPU for less than `d` on a loaded
@@ -876,7 +1040,7 @@ impl Operator for Spin {
     }
 
     fn execute(&self, input: &Batch, _local: &mut LocalState) -> Result<OperatorOutput> {
-        spin_on_cpu(stall_threshold() * 3);
+        spin_on_cpu(stall_threshold() * self.0);
         Ok(OperatorOutput::NeedMoreInput(Some(input.clone())))
     }
 }
@@ -992,10 +1156,37 @@ async fn an_unchunked_operator_trips_the_stall_detector() {
         schema,
         vec![batch],
     )));
-    let plan: Arc<dyn ExecNode> = Arc::new(krishiv_exec::testing::Pipe(scan, Arc::new(Spin)));
+    let plan: Arc<dyn ExecNode> = Arc::new(krishiv_exec::testing::Pipe(scan, Arc::new(Spin(3))));
     let e = run(&runner, plan, &q).await.unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::InternalError);
     assert!(e.to_string().contains("without yielding"), "{e}");
     assert!(q.metrics().drivers.stalls >= 1);
+    assert_released(&pool);
+}
+
+/// The pause excuse never hides a real stall: an operator that spins for twenty thresholds without
+/// yielding fails, and the pause measured in the same run does not explain its worst poll (the
+/// pauses this excuse is for are up to about four thresholds).
+#[tokio::test]
+async fn a_busy_loop_stays_a_stall_under_the_pause_probe() {
+    let runner = QueryRunner::new(executor(1));
+    let pool = root(1 << 30);
+    let q = query(&pool, 1);
+    let (schema, batch) = big_batch(1_000);
+    let scan = Arc::new(Scan(krishiv_exec::testing::Batches::new(
+        schema,
+        vec![batch],
+    )));
+    let plan: Arc<dyn ExecNode> = Arc::new(krishiv_exec::testing::Pipe(scan, Arc::new(Spin(20))));
+    let probe = PauseProbe::start();
+    let e = run(&runner, plan, &q).await.unwrap_err();
+    let pause = probe.finish();
+    assert!(e.to_string().contains("without yielding"), "{e}");
+    assert!(q.metrics().drivers.stalls >= 1);
+    assert!(
+        !excused_by_pause(&q, pause, "the busy loop"),
+        "a {:?} busy loop was excused by a pause of {pause:?}",
+        stall_threshold() * 20
+    );
     assert_released(&pool);
 }
