@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+query ?
+SELECT slice([], 2, 2);
+----
+[]
+
+query ?
+SELECT slice([1, 2, 3, 4], 2, 2);
+----
+[2, 3]
+
+query ?
+SELECT slice([1, 2, 3, 4], 1, 100);
+----
+[1, 2, 3, 4]
+
+query ?
+SELECT slice([1, 2, 3, 4], -2, 2);
+----
+[3, 4]
+
+query ?
+SELECT slice([1, 2, 3, 4], 100, 2);
+----
+[]
+
+query ?
+SELECT slice([1, 2, 3, 4], -200, 2);
+----
+[]
+
+query error DataFusion error: Execution error: Length must be non-negative, but got -2
+SELECT slice([1, 2, 3, 4], 2, -2);
+
+query error DataFusion error: Execution error: Length must be non-negative, but got -2
+SELECT slice([1, 2, 3, 4], -2, -2);
+
+query error DataFusion error: Execution error: Start index must not be zero
+SELECT slice([1, 2, 3, 4], 0, -2);
+
+query ?
+SELECT slice([NULL, NULL, NULL, NULL, NULL], 2, 2);
+----
+[NULL, NULL]
+
+query ?
+SELECT slice(arrow_cast(NULL, 'FixedSizeList(1, Int64)'), 2, 2);
+----
+NULL
+
+query ?
+SELECT slice([1, 2, 3, 4], NULL, 2);
+----
+NULL
+
+query ?
+SELECT slice([1, 2, 3, 4], 2, NULL);
+----
+NULL
+
+
+query ?
+SELECT slice(column1, column2, column3)
+FROM VALUES
+([1, 2, 3, 4], 2, 2),
+([1, 2, 3, 4], 1, 100),
+([1, 2, 3, 4], -2, 2),
+([], 2, 2),
+([1, 2, 3, 4], 100, 2),
+([1, 2, 3, 4], -200, 2),
+([NULL, NULL, NULL, NULL, NULL], 2, 2),
+(arrow_cast(NULL, 'FixedSizeList(1, Int64)'), 2, 2),
+([1, 2, 3, 4], NULL, 2),
+([1, 2, 3, 4], 2, NULL);
+----
+[2, 3]
+[1, 2, 3, 4]
+[3, 4]
+[]
+[]
+[]
+[NULL, NULL]
+NULL
+NULL
+NULL
+
+query ?
+SELECT slice([CAST('2001-09-28T01:00:00' AS timestamp), CAST('2001-08-28T01:00:00' AS timestamp), CAST('2001-07-28T01:00:00' AS timestamp), CAST('2001-06-28T01:00:00' AS timestamp), CAST('2001-05-28T01:00:00' AS timestamp)], 1, 3);
+----
+[2001-09-28T01:00:00, 2001-08-28T01:00:00, 2001-07-28T01:00:00]
+
+query ?
+SELECT slice(slice([1, 2, 3, 4], 1, 3), 1, 2);
+----
+[1, 2]
+
+query ?
+SELECT slice([1, 2, 3, 4], CAST('2' AS INT), 4);
+----
+[2, 3, 4]
+
+query ?
+SELECT slice(column1, column2, column3)
+FROM VALUES
+(NULL, 1, 2),
+(NULL, 1, -2),
+(NULL, -1, 2),
+(NULL, 0, 2);
+----
+NULL
+NULL
+NULL
+NULL
+
+query ?
+SELECT slice(slice(NULL, 1, 2), 1, 2)
+----
+NULL
+
+query ?
+SELECT slice(slice(make_array(NULL), 1, 2), 1, 2)
+----
+[NULL]
+
+query ?
+SELECT slice(make_array(1), -2, 2)
+----
+[]
+
+query ?
+SELECT slice(make_array(1, 2, 3, 4), -5, 2)
+----
+[]
+
+query ?
+SELECT slice(make_array(1), 3, 4)
+----
+[]
+
+# the inner field name of the input list is preserved
+query ?T
+SELECT slice(array(1, 2, 3, 4), 2, 2), arrow_typeof(slice(array(1, 2, 3, 4), 2, 2));
+----
+[2, 3] List(Int64, field: 'element')
+
+# slice is null-intolerant, as in Spark: a NULL argument makes every row NULL
+query ??
+SELECT slice(column1, CAST(NULL AS int), CAST(2 AS int)), slice(column1, CAST(1 AS int), CAST(NULL AS int))
+FROM VALUES (array(1, 2, 3)), (NULL);
+----
+NULL NULL
+NULL NULL
+
+# NULL wins over an invalid start (0 is otherwise an error), as in Spark, whose
+# TernaryExpression returns NULL before it validates the arguments
+query ?
+SELECT slice(array(1, 2, 3), CAST(0 AS int), CAST(NULL AS int));
+----
+NULL
+
+query ?
+SELECT slice(column1, CAST(0 AS int), CAST(NULL AS int)) FROM VALUES (array(1, 2, 3));
+----
+NULL
+
+# The simplifier replaces a call with a NULL literal argument with a NULL literal, as
+# Spark's NullPropagation does. Without the simplifier the call is planned as written.
+# The EXPLAIN output shows a NULL list as an empty value, the value query above shows NULL.
+skipif evaluate
+query TT
+EXPLAIN SELECT slice(column1, CAST(0 AS int), CAST(NULL AS int)) FROM VALUES (array(1, 2, 3));
+----
+logical_plan
+01)Projection: List() AS slice(column1,Int64(0),NULL)
+02)--Values: (List([1, 2, 3]) AS array(Int64(1),Int64(2),Int64(3)))
+physical_plan
+01)ProjectionExec: expr=[ as slice(column1,Int64(0),NULL)]
+02)--DataSourceExec: partitions=1, partition_sizes=[1]

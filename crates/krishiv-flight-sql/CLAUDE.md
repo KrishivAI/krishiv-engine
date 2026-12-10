@@ -30,7 +30,7 @@ Paths are relative to this crate.
   releases and returns `Release`s, the caller runs `release_owned` and drops the handles after the lock; liveness
   (`is_live`) is asked outside it (`snapshot` then `sweep(now, gone)`). `insert` (after the manager created it),
   `enter` (promotes when via the cookie), `promote`, `mark_changed`, `exit(Exit::CookielessFetch)` (rule 1),
-  `release_if_handleless` (rule 3), `close`, `sweep` (rule 2: unchanged provisional past `provisionalTtl`); a rule met
+  `release_if_handleless` (rule 3; also rule 1 once the last prepared handle goes after a cookie-less fetch, so ADBC's cookie-less prepare-per-statement client leaves no session), `close`, `sweep` (rule 2: unchanged provisional past `provisionalTtl`); a rule met
   with calls in flight waits for the last `exit`. Every row op checks the caller's owner; `holds` closures read the
   handle map (lock order: sessions, then handles)
 - `src/metrics.rs` `Requests` (design §7): `krishiv_flight_sql_requests_total{command, outcome}`, fixed `Command` and
@@ -53,6 +53,10 @@ Paths are relative to this crate.
   is `KRISHIV_FLIGHT_SQL_QUERY_AS_UPDATE`, nothing runs), run once under an `Operation`; `record_count` from a
   `num_affected_rows` column, else 0 (note §17 A2: Arrow's JDBC driver reads -1 as a result set and runs it again); a cookie-less update that marks nothing changed runs in a transient session
   (no `set-cookie`, released at the end of the call)
+- `src/ingest.rs` `DoPut(CommandStatementIngest)`, bulk loads (ADBC `adbc_ingest`): the table definition options
+  become `krishiv_session::IngestTarget`; a transaction, any `options` key and an unspecified option are refused
+  before the stream is read; the rows go to `Session::ingest` (spooled to a spill file, then the `DataFrame`
+  writers); a cookie-less permanent load runs in a transient session (`tests/service/ingest.rs`)
 - `src/prepared.rs` prepared statements (design §4.4): `CreatePreparedStatement` classifies with `sql_query_with`
   (a parameterized statement with each `?` bound to `NULL`; nothing runs), stores a `Kind::Prepared` handle (never
   evicted) and marks the session changed; `dataset_schema` of every query, `parameter_schema` one nullable field per
@@ -104,7 +108,7 @@ Paths are relative to this crate.
   variant, geo and `VOID` types have no XDBC code and are not listed); served without a session, counted `xdbc_type_info`
 - `src/sql_info.rs` `sql_info_data(&ServerInfo)` (design §5): the `GetSqlInfo` table (arrow-flight `SqlInfoDataBuilder`):
   name `Krishiv`, not read-only, SQL yes, Substrait no, transactions none (ADBC reads it at connect), cancel yes,
-  backtick quotes, case-insensitive identifiers; versions, keywords and the four function lists come from the caller
+  backtick quotes, case-insensitive identifiers, bulk ingestion yes without transactions; versions, keywords and the four function lists come from the caller
 - `src/status.rs` `flight_status` / `code_of` (design §6): a `KrishivError` as the Flight SQL gRPC status, from its
   client-safe form (`KrishivError::for_client`); Spark's message text capped at 2 KiB (`... [truncated; error id <id>]`), the full error logged under the id, trailing metadata `x-krishiv-error-class`,
   `x-krishiv-sqlstate`, `x-krishiv-error-id`. Connect's `status_of` is not used here.
