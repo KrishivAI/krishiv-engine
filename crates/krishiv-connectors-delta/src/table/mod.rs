@@ -108,7 +108,7 @@ fn percent_decoded(text: &str) -> String {
 /// `DeltaTableV2` path check does: a root that does not exist is `PATH_NOT_FOUND`; one with no
 /// versioned `_delta_log/` file is `DELTA_TABLE_NOT_FOUND` (a path table is named `` delta.`<path>` ``).
 /// `None`: the root holds a log, so the kernel's own error stands (or the listing itself failed).
-fn missing_table_error(
+pub(crate) fn missing_table_error(
     e: &DeltaEngine,
     root: &str,
     path_based: bool,
@@ -857,7 +857,7 @@ fn internal(message: String) -> KrishivError {
 #[cfg(test)]
 mod cache_tests;
 #[cfg(test)]
-mod oracle_tests;
+pub(crate) mod oracle_tests;
 #[cfg(test)]
 mod roundtrip_tests;
 #[cfg(test)]

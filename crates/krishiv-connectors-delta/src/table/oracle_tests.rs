@@ -31,7 +31,7 @@ use super::*;
 use crate::engine::pool::LogPool;
 use crate::engine::{DeltaLimits, KrishivEngineData};
 
-pub(super) fn fixtures() -> PathBuf {
+pub(crate) fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/delta-4.4.1")
 }
 
@@ -49,17 +49,17 @@ pub(super) fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// A table copied to a temporary root, with the engine, runtimes and pools to read it.
-pub(super) struct Env {
+pub(crate) struct Env {
     _tmp: tempfile::TempDir,
     pub(super) dir: PathBuf,
     rt: tokio::runtime::Runtime,
     query_pool: Arc<dyn MemoryPool>,
-    pub(super) engine: DeltaEngine,
+    pub(crate) engine: DeltaEngine,
 }
 
 impl Env {
     /// The oracle table `name`.
-    pub(super) fn fixture(name: &str) -> Self {
+    pub(crate) fn fixture(name: &str) -> Self {
         let env = Self::empty();
         copy_dir(&fixtures().join(name), &env.dir);
         env
@@ -117,7 +117,7 @@ impl Env {
     }
 
     /// Runs `f` on the engine's runtime.
-    pub(super) fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {
+    pub(crate) fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {
         self.rt.block_on(f)
     }
 
