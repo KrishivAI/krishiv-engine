@@ -39,7 +39,7 @@ cargo xtask package-pages [--check]               # "What's new in X.Y" in PYPI.
 cargo xtask docs-sql | docs-python | docs-rust [--check]   # docs/reference/{sql/functions,python,rust}/ (docs-rust needs nightly rustdoc + `cargo install rustdoc-md --version 0.2.0 --locked`; the docs-reference nightly job diffs them); docs-config docs/reference/config/index.md
 cargo xtask docs-io [--check]                       # docs/io/<format>.md option tables from each registered format's OptionSchema; fails when a format has no page or an option table is stale
 cargo xtask packaging [--check]                     # docs/reference/packaging.md + tests/packaging/matrix.json: which features each artifact (wheel, CLI, image, crate, npm) links, from their real feature lists via cargo tree; source-guard runs --check
-cargo xtask budgets [--build-time] [--write-baseline]   # crate-count / build-time / size budgets; PRs are gated against CI's measurement of main, `budgets.json` is only a reference record / fallback
+cargo xtask budgets [--build-time] [--write-baseline]   # crate-count (the CLI and every packaging-matrix artifact) / build-time / size budgets; PRs are gated against CI's measurement of main, `budgets.json` is only a reference record / fallback
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # docs gate
 (cd bench && uv run pytest)                      # bench harness tests
 (cd python && uv run ruff check && uv run ruff format --check && uv run ty check)   # python-quality gate (also bench/, tests/scripts/, .github/scripts/)

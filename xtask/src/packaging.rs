@@ -51,7 +51,16 @@ struct Build {
     title: &'static str,
     package: &'static str,
     extra: Extra,
+    /// What `cargo xtask budgets` / `wheel-sizes` gate for this artifact (shown on the page).
+    budget: &'static str,
 }
+
+/// Wheels: their bytes too, gated per platform tag by `cargo xtask wheel-sizes`.
+const WHEEL: &str = "bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`)";
+/// `cargo install krishiv-cli`: the `dist` binary's bytes too.
+const BINARY: &str = "`dist` binary bytes, third-party crates (`budgets`)";
+/// The budget every artifact has: its third-party crate count, gated by `cargo xtask budgets` (0.4 IE-13c).
+const CRATES: &str = "third-party crates (`budgets`)";
 
 const BUILDS: &[Build] = &[
     Build {
@@ -59,48 +68,56 @@ const BUILDS: &[Build] = &[
         title: "Python wheel (`pip install krishiv`)",
         package: "krishiv-python",
         extra: Extra::Abi3Wheel,
+        budget: WHEEL,
     },
     Build {
         key: "wheel-cp314t",
         title: "Free-threaded wheel (cp314t)",
         package: "krishiv-python",
         extra: Extra::FreeThreadedWheel,
+        budget: WHEEL,
     },
     Build {
         key: "cli-release",
         title: "CLI release binaries (install.sh, GitHub releases)",
         package: "krishiv-cli",
         extra: Extra::ReleaseFeatures,
+        budget: CRATES,
     },
     Build {
         key: "docker",
         title: "Container image",
         package: "krishiv-cli",
         extra: Extra::DockerArg,
+        budget: CRATES,
     },
     Build {
         key: "cargo-install",
         title: "`cargo install krishiv-cli`",
         package: "krishiv-cli",
         extra: Extra::Defaults,
+        budget: BINARY,
     },
     Build {
         key: "crate",
         title: "`krishiv` crate (default features)",
         package: "krishiv",
         extra: Extra::Defaults,
+        budget: CRATES,
     },
     Build {
         key: "crate-full",
         title: "`krishiv` crate (`full`)",
         package: "krishiv",
         extra: Extra::Fixed("full"),
+        budget: CRATES,
     },
     Build {
         key: "npm",
         title: "npm addon (`npm install krishiv`)",
         package: "krishiv-node",
         extra: Extra::NodeAddon,
+        budget: CRATES,
     },
 ];
 
@@ -542,7 +559,19 @@ fn parse_tree(out: &str) -> Resolved {
     crates
 }
 
-fn resolve(root: &Path, build: &Build) -> Result<(String, Resolved), String> {
+/// Counts the distinct third-party packages (name and version; path crates excluded, as in
+/// [`crate::budgets::count_tree_crates`]) in `cargo tree --prefix none -f '{p}|{f}'` output.
+fn count_third_party(out: &str) -> u64 {
+    let set: BTreeSet<&str> = out
+        .lines()
+        .filter_map(|l| l.split_once('|').map(|(p, _)| p.trim()))
+        .filter(|p| !p.is_empty() && !p.contains(" (/"))
+        .collect();
+    u64::try_from(set.len()).unwrap_or(u64::MAX)
+}
+
+/// The build's flags as the page shows them and the raw `cargo tree` output.
+fn tree(root: &Path, build: &Build) -> Result<(String, String), String> {
     let (defaults, features) = build_features(root, build)?;
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     cmd.current_dir(root).args([
@@ -585,8 +614,31 @@ fn resolve(root: &Path, build: &Build) -> Result<(String, Resolved), String> {
     }
     Ok((
         flags.trim_end().to_owned(),
-        parse_tree(&String::from_utf8_lossy(&out.stdout)),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
     ))
+}
+
+fn resolve(root: &Path, build: &Build) -> Result<(String, Resolved), String> {
+    let (flags, out) = tree(root, build)?;
+    Ok((flags, parse_tree(&out)))
+}
+
+/// Third-party crates linked by each artifact of the matrix, keyed by its key (`wheel`, `cli-release`, ...): the
+/// `artifact_crates` budget of `cargo xtask budgets` (0.4 IE-13c), resolved from the same feature lists as the matrix.
+///
+/// Empty outside a Krishiv checkout.
+///
+/// # Errors
+/// Returns an error when a feature list cannot be read or `cargo tree` fails.
+pub fn artifact_crates(root: &Path) -> Result<BTreeMap<String, u64>, String> {
+    // Another project (`budgets --repo`) has no matrix.
+    if !root.join("crates/krishiv-cli/Cargo.toml").is_file() {
+        return Ok(BTreeMap::new());
+    }
+    BUILDS
+        .iter()
+        .map(|b| Ok((b.key.to_owned(), count_third_party(&tree(root, b)?.1))))
+        .collect()
 }
 
 fn available(source: Source, crates: &Resolved) -> bool {
@@ -690,10 +742,18 @@ fn render_md(flags: &[String], table: &[Vec<Cell>]) -> String {
             let _ = writeln!(md, "- {}: {reason}.", titles.join(", "));
         }
     }
-    md.push_str("\n## Build flags\n\n| Artifact | Package | Features |\n|---|---|---|\n");
+    md.push_str(
+        "\n## Build flags and size budgets\n\n\
+         Each artifact's size is gated: a pull request that grows a measure by more than 5% over main needs the \
+         `budget-approved` label.\n\n| Artifact | Package | Features | Budget |\n|---|---|---|---|\n",
+    );
     for (b, f) in BUILDS.iter().zip(flags) {
         let f = if f.is_empty() { "default" } else { f.as_str() };
-        let _ = writeln!(md, "| {} | `{}` | `{f}` |", b.title, b.package);
+        let _ = writeln!(
+            md,
+            "| {} | `{}` | `{f}` | {} |",
+            b.title, b.package, b.budget
+        );
     }
     md
 }
@@ -703,7 +763,7 @@ fn render_json(flags: &[String], table: &[Vec<Cell>]) -> Result<String, String> 
         .iter()
         .zip(flags)
         .map(|(b, f)| {
-            serde_json::json!({ "key": b.key, "title": b.title, "package": b.package, "flags": f })
+            serde_json::json!({ "key": b.key, "title": b.title, "package": b.package, "flags": f, "budget": b.budget })
         })
         .collect();
     let rows: Vec<_> = ROWS
@@ -793,6 +853,24 @@ mod tests {
             .iter()
             .map(|(n, f)| ((*n).to_owned(), f.iter().map(|s| (*s).to_owned()).collect()))
             .collect()
+    }
+
+    #[test]
+    fn third_party_crates_are_distinct_versions_without_path_crates() {
+        let out = "krishiv-io v0.3.0 (/x/crates/krishiv-io)|cloud\n\
+                   arrow-array v57.0.0|default\n\
+                   arrow-array v57.0.0|default (*)\n\
+                   hashbrown v0.15.2|\n\
+                   hashbrown v0.16.0|default\n\
+                   serde_derive v1.0.219| (proc-macro)\n";
+        assert_eq!(count_third_party(out), 4);
+        assert_eq!(count_third_party(""), 0);
+    }
+
+    #[test]
+    fn artifact_crates_is_empty_outside_a_krishiv_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(artifact_crates(dir.path()), Ok(BTreeMap::new()));
     }
 
     #[test]

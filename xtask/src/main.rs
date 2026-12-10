@@ -657,6 +657,7 @@ fn measure_budgets(root: &Path, build_time: bool) -> Result<(Budgets, PathBuf), 
         clean_build_secs,
         unsafe_sites: Some(xtask::lint::unsafe_sites_per_crate(root)?),
         wheel_bytes: None,
+        artifact_crates: Some(xtask::packaging::artifact_crates(root)?).filter(|m| !m.is_empty()),
     };
     Ok((now, target_dir))
 }
