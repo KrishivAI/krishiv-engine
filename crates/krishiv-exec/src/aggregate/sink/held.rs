@@ -103,14 +103,15 @@ pub(super) fn regrow(r: &mut Reservation, lent: usize) {
 
 impl HashAggregate {
     /// Publishes what this driver's spill frees: its table, its run table
-    /// (moved into the table, which the spill writes) and the tables
+    /// (pending runs moved into the table, which the spill writes, or the
+    /// spare capacity it drops) and the tables
     /// finished drivers combined (`spill` writes both). Without the run
     /// table a driver whose memory is in its runs offers its self-spill
     /// nothing, and a refusal fails where the hash path would spill.
     pub(super) fn publish_spillable(&self, l: &Local) -> crate::error::Result<()> {
         if self.core.spec.spill.is_some() {
             let combined = global(&l.global)?.combined.load(AtomicOrdering::Relaxed);
-            let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+            let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::spillable);
             l.signal
                 .set_spillable_bytes(l.table.memory_size() + runs + combined);
         }
@@ -120,10 +121,11 @@ impl HashAggregate {
     /// Whether the driver's self-spill would free the `missing` bytes a
     /// slice was refused: a spilling aggregate whose table and combined
     /// tables (what that spill writes, as the refusal published them on
-    /// its signal) hold at least that much spills rather than applies smaller slices. A
-    /// table a spill would not shrink (a global aggregate's one group) slices.
+    /// its signal) hold at least that much spills rather than applies
+    /// smaller slices. A table a spill would not shrink (a global
+    /// aggregate's one group) slices.
     pub(super) fn spill_makes_room(&self, l: &Local, missing: usize) -> bool {
-        let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+        let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::spillable);
         if self.core.spec.spill.is_none() || (l.table.not_worth_spilling() && runs == 0) {
             return false;
         }

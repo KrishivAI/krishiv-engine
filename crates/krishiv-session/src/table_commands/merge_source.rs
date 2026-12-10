@@ -17,7 +17,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use futures::StreamExt;
+use arrow_array::RecordBatch;
+use arrow_schema::SchemaRef;
+use futures::{Stream, StreamExt};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::physical::PhysNode;
 use krishiv_exec::planner::{SpilledTable, TableProviderResolver as _};
@@ -120,9 +122,31 @@ impl Session {
 
     /// `df`'s rows streamed into a spill file of its own (in the runtime's spill directory,
     /// under its cap), each batch reserved while it is written.
-    async fn spill_rows(&self, df: &DataFrame) -> Result<SpilledTable, KrishivError> {
+    pub(super) async fn spill_rows(&self, df: &DataFrame) -> Result<SpilledTable, KrishivError> {
+        let stream = df.execute_stream_here(true).await?;
+        let mut canonical = None;
+        let batches = stream.map(move |batch| {
+            let batch = batch?;
+            let schema = Arc::clone(
+                canonical.get_or_insert_with(|| crate::carrier::canonical_schema(batch.schema())),
+            );
+            crate::carrier::recarried(&batch, &schema)
+        });
+        let empty = async { Ok(crate::carrier::canonical_schema(df.schema().await?)) };
+        self.spool("merge_source", batches, empty).await
+    }
+
+    /// Writes `batches`, already on the engine's carriers, to a spill file of their own, one
+    /// batch held in the session's pool at a time, and reads it back as a table. `empty` gives
+    /// the file's schema when there is no batch.
+    pub(super) async fn spool(
+        &self,
+        consumer: &'static str,
+        batches: impl Stream<Item = Result<RecordBatch, KrishivError>>,
+        empty: impl Future<Output = Result<SchemaRef, KrishivError>>,
+    ) -> Result<SpilledTable, KrishivError> {
         let state = &self.state;
-        let consumer = state.memory.register("merge_source", None);
+        let consumer = state.memory.register(consumer, None);
         let _registered = Unregister {
             memory: Arc::clone(&state.memory),
             consumer,
@@ -131,14 +155,12 @@ impl Session {
         let config = SpillConfig::from_config(&state.runtime.config);
         let spill = Arc::clone(&state.runtime.spill);
         let writer: Arc<Mutex<Option<SpillWriter>>> = Arc::default();
-        let mut stream = df.execute_stream_here(true).await?;
-        let mut canonical = None;
-        while let Some(batch) = stream.next().await {
-            let batch = batch?;
-            let schema = Arc::clone(
-                canonical.get_or_insert_with(|| crate::carrier::canonical_schema(batch.schema())),
-            );
-            let batch = Batch::new(crate::carrier::recarried(&batch, &schema)?);
+        let mut batches = std::pin::pin!(batches);
+        let mut wrote = false;
+        while let Some(batch) = batches.next().await {
+            let batch = Batch::new(batch?);
+            let schema = batch.data().schema();
+            wrote = true;
             let bytes = batch.data().get_array_memory_size();
             // The batch's reservation goes with the batch into the blocking write: dropping
             // this future (a cancel) while the write still runs keeps its bytes reserved until
@@ -157,16 +179,15 @@ impl Session {
                         }
                         match slot.as_mut() {
                             Some(writer) => writer.write(&batch).map_err(KrishivError::from),
-                            None => Err(internal("the MERGE source's spill file".to_owned())),
+                            None => Err(internal("a statement's spill file".to_owned())),
                         }
                     })();
                     drop(held);
                     drop(tx.send(out));
                 }))
                 .await?;
-            rx.await.map_err(|_| {
-                internal("a MERGE source write ended without a result".to_owned())
-            })??;
+            rx.await
+                .map_err(|_| internal("a spill write ended without a result".to_owned()))??;
             #[cfg(test)]
             {
                 let armed = AFTER_FIRST_WRITE
@@ -179,10 +200,7 @@ impl Session {
                 }
             }
         }
-        let empty = match canonical {
-            Some(_) => None,
-            None => Some(crate::carrier::canonical_schema(df.schema().await?)),
-        };
+        let empty = if wrote { None } else { Some(empty.await?) };
         let scratch = Reservation::new(Arc::clone(&state.memory), consumer);
         let (tx, rx) = tokio::sync::oneshot::channel();
         executor
@@ -193,7 +211,7 @@ impl Session {
                         (Some(w), _) => w,
                         (None, Some(schema)) => open_writer(&spill, &config, schema, scratch)?,
                         (None, None) => {
-                            return Err(internal("the MERGE source's spill file".to_owned()));
+                            return Err(internal("a statement's spill file".to_owned()));
                         }
                     };
                     w.finish().map_err(KrishivError::from)
@@ -203,7 +221,7 @@ impl Session {
             .await?;
         let file = rx
             .await
-            .map_err(|_| internal("a MERGE source write ended without a result".to_owned()))??;
+            .map_err(|_| internal("a spill write ended without a result".to_owned()))??;
         Ok(SpilledTable::new(file))
     }
 }
@@ -225,7 +243,7 @@ pub(crate) static AFTER_FIRST_WRITE: Mutex<Option<AfterFirstWrite>> = Mutex::new
 fn open_writer(
     spill: &Mutex<Option<SpillManager>>,
     config: &SpillConfig,
-    schema: arrow_schema::SchemaRef,
+    schema: SchemaRef,
     scratch: Reservation,
 ) -> Result<SpillWriter, KrishivError> {
     let scope = {

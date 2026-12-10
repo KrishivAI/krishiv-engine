@@ -644,8 +644,11 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 if variant_cast::is_variant_cast(child.data_type(), to) {
                     return variant_cast::compile(child, to, *mode, input.env);
                 }
+                let forced = expr
+                    .resolved_type()
+                    .map(|from| krishiv_plan::analyzer::cast_may_yield_null(&from, to, *mode));
                 Ok(nested_cast::narrowed(
-                    cast::compile(child, to, *mode, input)?,
+                    cast::compile(child, to, *mode, forced, input)?,
                     to,
                 ))
             }
