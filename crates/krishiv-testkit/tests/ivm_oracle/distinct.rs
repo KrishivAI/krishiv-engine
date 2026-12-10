@@ -171,13 +171,9 @@ fn ivm_oracle_distinct() {
                 add(&mut bag, row, *w);
             }
             let distinct: std::collections::BTreeSet<Row> = bag.keys().map(normalized).collect();
-            if distinct.len() < bag.len()
-                && bag
-                    .keys()
-                    .any(|r| r[1].is_some_and(|v| double(v) == 0.0 || double(v).is_nan()))
-            {
-                collapsed += 1;
-            }
+            // Only column `x` normalizes, so fewer normalized rows than held rows means a `0`/NaN variant
+            // pair is held at once.
+            collapsed += usize::from(distinct.len() < bag.len());
             let expected = batch
                 .run(&COLS, &bag, SELECT)
                 .unwrap_or_else(|class| panic!("seed {seed} epoch {epoch}: batch failed: {class}"));

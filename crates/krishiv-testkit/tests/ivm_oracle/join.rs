@@ -385,6 +385,8 @@ fn ivm_oracle_late_retraction() {
                 let mut epochs = [gl.epoch(6), gr.epoch(6)];
                 let side = rng.below(2);
                 let present = own[side].iter().next().map(|(r, w)| (r.clone(), *w));
+                // Under `warn_drop`, the Δ prepared with the late row: it is what gets stepped.
+                let mut warned: Option<PreparedDelta> = None;
                 let late = match present {
                     // Retract a test row by more than it holds.
                     Some((row, w)) if rng.chance(50) => {
@@ -420,7 +422,9 @@ fn ivm_oracle_late_retraction() {
                             );
                             dropped += delta.late_retractions_dropped();
                             injected += excess.unsigned_abs();
-                            // The clamped retraction is what the state integrates: the row leaves.
+                            // The join steps the clamped Δ itself. The reference bag loses the row (its
+                            // stored weight is retracted), so a clamp that kept the row fails `check`.
+                            warned = Some(delta);
                             epochs[side].push((row.clone(), *w + excess));
                             own[side].remove(row);
                         }
@@ -436,7 +440,22 @@ fn ivm_oracle_late_retraction() {
                         }
                     }
                 }
-                let deltas = join.prepare(&epochs, policy, (seed, epoch));
+                let deltas = match warned {
+                    Some(delta) => {
+                        let other = 1 - side;
+                        let prepared = join.sides[other]
+                            .prepare(&epochs[other], policy)
+                            .unwrap_or_else(|err| {
+                                panic!("seed {seed} epoch {epoch}: Δ of input {other}: {err}")
+                            });
+                        if side == 0 {
+                            vec![delta, prepared]
+                        } else {
+                            vec![prepared, delta]
+                        }
+                    }
+                    None => join.prepare(&epochs, policy, (seed, epoch)),
+                };
                 let order: &[usize] = if epoch % 2 == 1 { &[1, 0] } else { &[0, 1] };
                 join.step(&deltas, &epochs, order);
                 join.check(&mut batch, seed, epoch);

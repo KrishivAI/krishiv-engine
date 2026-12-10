@@ -211,6 +211,8 @@ fn ivm_oracle_recompute_groups() {
                 .unwrap_or_else(|err| panic!("{ctx}: apply: {err}"));
             let groups_before = out.len();
             let inserted = outputs.iter().filter(|o| o.weight > 0).count();
+            // An evaluated group that inserts nothing kept its row unchanged. This assumes a keyed group that
+            // vanished is never passed to the evaluator (true today: `apply` deletes it first).
             quiet += usize::from(evaluated > inserted);
             integrate(&mut out, outputs);
             left += usize::from(out.len() < groups_before);
@@ -243,7 +245,7 @@ fn ivm_oracle_recompute_groups() {
 }
 
 /// A retraction of more than a row holds is `KRISHIV_IVM_LATE_RETRACTION` under `error` and `full_refresh`,
-/// with the state unchanged.
+/// with the state unchanged (`warn_drop`: [`ivm_oracle_recompute_late_retraction_warn_drop`]).
 #[test]
 fn ivm_oracle_recompute_late_retraction() {
     let late_class =
@@ -287,4 +289,80 @@ fn ivm_oracle_recompute_late_retraction() {
             assert_eq!(after, before, "seed {seed} {policy:?}: the state changed");
         }
     }
+}
+
+/// Under `warn_drop` a retraction of more than a row holds is clamped to the stored weight (the entry leaves)
+/// and the excess is counted. Every other seed holds a companion row in the same group, so the group stays and
+/// its row is recomputed; otherwise the group's row is retracted. Either way the emitted rows equal those of a
+/// fresh state fed only what is left.
+#[test]
+fn ivm_oracle_recompute_late_retraction_warn_drop() {
+    let domains = domains();
+    let policy = LateRetraction::WarnDrop;
+    let (mut kept, mut vanished) = (0_usize, 0_usize);
+    let seeds = seeds();
+    assert!(seeds.len() > 1, "warn_drop needs two seeds: one per path");
+    for (i, seed) in seeds.into_iter().enumerate() {
+        let ctx = format!("seed {seed} warn_drop");
+        let mut rng = Rng(seed ^ 0x3a7e);
+        let row: Row = domains.iter().map(|d| rng.pick(d)).collect();
+        let held = 1 + i64::try_from(rng.below(3)).unwrap_or(0);
+        let mut insert: Epoch = vec![(row.clone(), held)];
+        // Every other seed holds a companion row in the same group.
+        if i % 2 == 0 {
+            let other = domains[1]
+                .iter()
+                .find(|x| **x != row[1])
+                .copied()
+                .unwrap_or_else(|| panic!("{ctx}: a second x value"));
+            insert.push((vec![row[0], other], 1));
+        }
+        let companion: Epoch = insert[1..].to_vec();
+
+        let mut state = RecomputeGroups::new(1, &[DataType::Double]).expect("a recompute state");
+        let mut out = BTreeMap::new();
+        let step = |state: &mut RecomputeGroups, out: &mut BTreeMap<Vec<u8>, i64>, e: &Epoch| {
+            let weights: Vec<i64> = e.iter().map(|(_, w)| *w).collect();
+            let delta = state
+                .prepare(&[column(e, 0)], &[column(e, 1)], &weights, policy)
+                .unwrap_or_else(|err| panic!("{ctx}: prepare: {err}"));
+            let outputs = state
+                .apply(&delta, false, evaluate)
+                .unwrap_or_else(|err| panic!("{ctx}: apply: {err}"));
+            integrate(out, outputs);
+            delta.late_retractions_dropped()
+        };
+        assert_eq!(step(&mut state, &mut out, &insert), 0, "{ctx}: insert");
+
+        let excess = 1 + i64::try_from(rng.below(2)).unwrap_or(0);
+        let late: Epoch = vec![(row.clone(), -(held + excess))];
+        assert_eq!(
+            step(&mut state, &mut out, &late),
+            excess.unsigned_abs(),
+            "{ctx}: dropped weight"
+        );
+        assert_eq!(
+            state.groups().count(),
+            companion.len(),
+            "{ctx}: the late row's entry is still held"
+        );
+
+        let mut fresh = RecomputeGroups::new(1, &[DataType::Double]).expect("a recompute state");
+        let mut expected = BTreeMap::new();
+        if !companion.is_empty() {
+            step(&mut fresh, &mut expected, &companion);
+        }
+        assert_eq!(
+            rendered(&out, &ctx),
+            rendered(&expected, &ctx),
+            "{ctx}: emitted rows after the clamp"
+        );
+        if companion.is_empty() {
+            vanished += 1;
+        } else {
+            kept += 1;
+        }
+    }
+    assert!(kept > 0, "no seed kept the group after the clamp");
+    assert!(vanished > 0, "no seed retracted the group's row");
 }

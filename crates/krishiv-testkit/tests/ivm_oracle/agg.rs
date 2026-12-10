@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The invertible aggregate state (`krishiv_exec::ivm::agg_state`) against batch `GROUP BY`: COUNT, SUM,
-//! `try_sum`, AVG over INT and DECIMAL, and the overflow edges at the bounds of BIGINT and DECIMAL(38).
+//! `try_sum`, AVG over DECIMAL, and the overflow edges at the bounds of BIGINT and DECIMAL(38). AVG over INT
+//! (a DOUBLE result) is not covered: the comparison here is exact.
 
 use std::collections::BTreeMap;
 
