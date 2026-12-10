@@ -135,6 +135,14 @@ fn error_matches(e: &KrishivError, want: &Value, by_class: bool) -> Result<(), S
     if class != condition {
         return Err(format!("class {class} vs {condition}: {e}"));
     }
+    // Spark's own internal errors are reproduced on purpose and marked so (design §5); no other
+    // error of a metric view is.
+    if e.is_spark_internal_reproduced() != (condition == "INTERNAL_ERROR") {
+        return Err(format!(
+            "spark_internal_reproduced {} for {condition}: {e}",
+            e.is_spark_internal_reproduced()
+        ));
+    }
     if let Some(state) = want["sqlstate"].as_str()
         && e.sql_state() != Some(state)
     {
@@ -153,10 +161,6 @@ fn error_matches(e: &KrishivError, want: &Value, by_class: bool) -> Result<(), S
         .as_object()
         .map(|m| {
             m.iter()
-                // Spark 4.2's cast errors still pass `ansiConfig`, which their message no longer
-                // names (`CAST_INVALID_INPUT` in `spark-error-conditions-4.2.1.json`): not shown,
-                // so not compared.
-                .filter(|(k, _)| !(condition == "CAST_INVALID_INPUT" && k.as_str() == "ansiConfig"))
                 .filter_map(|(k, v)| Some((k.as_str(), v.as_str()?)))
                 .collect()
         })

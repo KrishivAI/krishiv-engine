@@ -18,6 +18,7 @@ mod infer;
 mod nested;
 mod options;
 mod replay;
+mod tree_size;
 mod utf8;
 
 use std::sync::Arc;
@@ -154,6 +155,8 @@ mod golden_tests;
 #[cfg(test)]
 mod infer_tests;
 #[cfg(test)]
+mod memory_tests;
+#[cfg(test)]
 mod profile_tests;
 #[cfg(test)]
 mod spark_text_tests;
@@ -163,3 +166,5 @@ mod split_tests;
 mod tests;
 #[cfg(test)]
 mod time_tests;
+#[cfg(test)]
+mod write_tests;

@@ -198,6 +198,8 @@ impl SessionEngine {
         // profile, not a conf, so the parse check reads `UNNEST(..) WITH ORDINALITY` as the run does.
         options.spark_4_3_grammar =
             self.profile.unwrap_or_default() >= krishiv_plan::analyzer::SparkProfile::V4_3;
+        options.spark_3_5_grammar =
+            self.profile.unwrap_or_default() == krishiv_plan::analyzer::SparkProfile::V3_5;
         options
     }
 
@@ -1282,6 +1284,11 @@ mod tests {
         assert!(e.options().double_quoted_identifiers);
         e.apply_set("RESET spark.sql.ansi.doubleQuotedIdentifiers");
         assert!(!e.options().double_quoted_identifiers);
+        // The grammar follows the tag's profile, as the session's does.
+        let e = e.with_tag("v3.5.9");
+        assert!(e.options().spark_3_5_grammar && !e.options().spark_4_3_grammar);
+        let e = e.with_tag("v4.3.0");
+        assert!(!e.options().spark_3_5_grammar && e.options().spark_4_3_grammar);
         Ok(())
     }
 

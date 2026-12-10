@@ -235,10 +235,8 @@ def getItem(self, key: Any) -> Column
 ```
 
 The element at `key` of an array, or by key of a map, as
-`pyspark.sql.Column.getItem`.
-
-.. note:: The engine has no arrays or maps yet: this always fails with
-    the engine's `KRISHIV_UNSUPPORTED_FEATURE` error.
+`pyspark.sql.Column.getItem` (`col[key]`, SQL's `col[key]`): an array index is 0-based,
+and a string key of a struct names a field.
 
 **Examples**
 

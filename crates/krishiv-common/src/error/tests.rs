@@ -78,6 +78,27 @@ fn multi_line_messages_join_with_newline() {
 }
 
 #[test]
+fn extra_parameters_are_passed_but_not_rendered() {
+    let e = KrishivError::from(CastOverflow {
+        value: "128".to_owned(),
+        source_type: "\"INT\"".to_owned(),
+        target_type: "\"TINYINT\"".to_owned(),
+    });
+    let ansi = e
+        .message_parameters()
+        .iter()
+        .find(|(k, _)| *k == "ansiConfig")
+        .map(|(_, v)| v.as_str());
+    assert_eq!(ansi, Some("\"spark.sql.ansi.enabled\""));
+    assert!(!e.message().contains("spark.sql.ansi.enabled"));
+    // A class without extra parameters passes only its template's.
+    let e = KrishivError::from(DivideByZero {
+        config: "\"spark.sql.ansi.enabled\"".to_owned(),
+    });
+    assert_eq!(e.message_parameters().len(), 1);
+}
+
+#[test]
 fn message_parameters_use_spark_names_in_template_order() {
     let e = KrishivError::from(CastInvalidInput {
         expression: "'abc'".to_owned(),
@@ -85,7 +106,11 @@ fn message_parameters_use_spark_names_in_template_order() {
         target_type: "\"INT\"".to_owned(),
     });
     let names: Vec<&str> = e.message_parameters().iter().map(|(k, _)| *k).collect();
-    assert_eq!(names, ["expression", "sourceType", "targetType"]);
+    // Spark passes `ansiConfig` too (QueryExecutionErrors), after the template's parameters.
+    assert_eq!(
+        names,
+        ["expression", "sourceType", "targetType", "ansiConfig"]
+    );
     assert_eq!(
         ErrorClass::CastInvalidInput.parameters(),
         ["expression", "sourceType", "targetType"]
@@ -377,7 +402,7 @@ fn registry_is_the_union_of_spark_4_2_1_and_4_3_0() {
 }
 
 /// PR-64: each release's own text and parameters, `None` where the class is not in that release, and the
-/// default view (`message_template`) is 4.2's, or 4.3's for a class only 4.3.0 has.
+/// default view (`message_template`) is 4.3's, or 4.2's for a class only 4.2.1 has.
 #[test]
 fn per_release_templates_match_the_vendored_registries() {
     let v42 = release_leaves(&json(SPARK_4_2_JSON));
@@ -393,7 +418,7 @@ fn per_release_templates_match_the_vendored_registries() {
         assert_eq!(c.message_template_for(SparkRelease::V4_3), t43, "{name}");
         assert_eq!(
             c.message_template(),
-            t42.or(t43).expect("in a release"),
+            t43.or(t42).expect("in a release"),
             "{name}"
         );
         for (release, t) in [(SparkRelease::V4_2, t42), (SparkRelease::V4_3, t43)] {
@@ -438,9 +463,9 @@ fn spark_4_3_0_differences_are_keyed_by_release() {
         ErrorClass::from_name("DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION").expect("4.2 only");
     assert!(dropped.message_template_for(SparkRelease::V4_2).is_some());
     assert_eq!(dropped.message_template_for(SparkRelease::V4_3), None);
-    // 4.3.0 names the operator; the default view (and so the 4.2 goldens' `messageParameters`) does not.
+    // 4.3.0 names the operator, and the default view does; the 4.2 view (the 4.2 goldens' `messageParameters`) does not.
     let op = ErrorClass::UnsupportedExprForOperator;
-    assert_eq!(op.parameters(), &["invalidExprSqls"]);
+    assert_eq!(op.parameters(), &["operator", "invalidExprSqls"]);
     assert_eq!(
         op.parameters_for(SparkRelease::V4_2),
         Some(&["invalidExprSqls"][..])
@@ -449,6 +474,18 @@ fn spark_4_3_0_differences_are_keyed_by_release() {
         op.parameters_for(SparkRelease::V4_3),
         Some(&["operator", "invalidExprSqls"][..])
     );
+    // An error worded as 4.2 drops the parameter its message does not have, and keeps the rest.
+    let old = KrishivError::from(UnsupportedExprForOperator {
+        operator: "Sort".to_owned(),
+        invalid_expr_sqls: "\"sum(b)\"".to_owned(),
+    });
+    assert!(old.to_string().contains("The query operator Sort contains"));
+    let old = old.in_release(SparkRelease::V4_2);
+    assert_eq!(
+        old.message_parameters(),
+        &[("invalidExprSqls", "\"sum(b)\"".to_owned())]
+    );
+    assert!(old.to_string().contains("A query operator contains"));
 }
 
 /// P2-T003: 20 classes raised in a real Spark 4.2.0 render byte-identically.
@@ -614,6 +651,50 @@ fn for_client_redacts_operator_classes() {
     );
     // The full form still has the detail.
     assert!(e.to_string().contains("/var/spill/tenant-7/x"));
+}
+
+#[test]
+fn a_reproduced_spark_internal_error_is_marked_and_shown_to_its_user() {
+    let plain = KrishivError::from(InternalError {
+        message: "key not found: ExprId(7,metric-view)".into(),
+    });
+    assert!(!plain.is_spark_internal_reproduced());
+    assert_eq!(plain.audience(), Audience::Operator);
+    assert!(!plain.for_client().to_string().contains("key not found"));
+
+    let marked = plain.clone().reproducing_spark_internal();
+    assert!(marked.is_spark_internal_reproduced());
+    assert_eq!(marked.error_class(), ErrorClass::InternalError);
+    assert_eq!(marked.sql_state(), Some("XX000"));
+    assert_eq!(marked.to_string(), plain.to_string());
+    assert_eq!(marked.audience(), Audience::User);
+    // Clients get Spark's text, and the mark stays on every form a server or the session makes.
+    let client = marked.for_client();
+    assert_eq!(client.error().to_string(), plain.to_string());
+    assert!(client.error().is_spark_internal_reproduced());
+    let context = ErrorQueryContext {
+        context_type: ErrorContextType::Sql,
+        fragment: String::new(),
+        start: 0,
+        stop: 0,
+        object_type: String::new(),
+        object_name: String::new(),
+        call_site: String::new(),
+        summary: String::new(),
+    };
+    for kept in [
+        marked.redacted(),
+        marked.clone().with_redacted_parameters(),
+        marked
+            .clone()
+            .with_query_context(context)
+            .without_query_contexts(),
+        marked.clone().with_cause(plain.clone()),
+        marked.clone().in_release(SparkRelease::V4_3),
+    ] {
+        assert!(kept.is_spark_internal_reproduced(), "{kept:?}");
+    }
+    assert_ne!(marked, plain);
 }
 
 #[test]

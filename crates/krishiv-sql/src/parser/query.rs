@@ -2,7 +2,6 @@
 //! Parsing queries: set operations, pipes, SELECT, FROM, joins, PIVOT and the clauses around them.
 
 use super::*;
-use crate::ast::{JsonTable, JsonTableColumn, JsonTableColumnKind};
 
 impl Parser<'_> {
     /// A query; a failure at a position is remembered, so the subquery
@@ -899,17 +898,22 @@ impl Parser<'_> {
 
     /// The `[AS] alias` after a select item's expression.
     pub(super) fn select_alias(&mut self) -> PR<Option<Alias>> {
-        Ok(if !self.item_end_at(1) && self.eat_kw("AS") {
-            Some(if self.sym_at(0, Sym::LParen) {
-                Alias::List(self.ident_list()?)
+        if self.kw_at(0, "AS") && !self.forced_alias() {
+            self.alias_candidate_here();
+        }
+        Ok(
+            if !self.item_end_at(1) && !self.forced_alias() && self.eat_kw("AS") {
+                Some(if self.sym_at(0, Sym::LParen) {
+                    Alias::List(self.ident_list()?)
+                } else {
+                    Alias::Name(self.name_part(true)?)
+                })
+            } else if self.sym_at(0, Sym::LParen) {
+                Some(Alias::List(self.ident_list()?))
             } else {
-                Alias::Name(self.name_part(true)?)
-            })
-        } else if self.sym_at(0, Sym::LParen) {
-            Some(Alias::List(self.ident_list()?))
-        } else {
-            self.implicit_alias(true)?.map(Alias::Name)
-        })
+                self.implicit_alias(true)?.map(Alias::Name)
+            },
+        )
     }
 
     pub(super) fn sort_item(&mut self, allow_all: bool) -> PR<SortItem> {
@@ -1172,73 +1176,6 @@ impl Parser<'_> {
         }))
     }
 
-    /// `JSON_TABLE(input, 'path' COLUMNS (column, ...) [NULL | ERROR ON ERROR])`.
-    fn json_table(&mut self) -> PR<TableFactorKind> {
-        self.bump();
-        self.expect_sym(Sym::LParen)?;
-        let input = self.expr()?;
-        self.expect_sym(Sym::Comma)?;
-        let path_start = self.start();
-        let Some(path) = self.string_lit() else {
-            return self.fail();
-        };
-        let path_span = self.span_from(path_start);
-        self.expect_kw("COLUMNS")?;
-        self.expect_sym(Sym::LParen)?;
-        let mut columns = vec![self.json_table_column()?];
-        while self.eat_sym(Sym::Comma) {
-            columns.push(self.json_table_column()?);
-        }
-        self.expect_sym(Sym::RParen)?;
-        let mut error_on_error = false;
-        if self.any_kw_at(0, &["NULL", "ERROR"]) {
-            error_on_error = self.kw_at(0, "ERROR");
-            self.bump();
-            self.expect_kw("ON")?;
-            self.expect_kw("ERROR")?;
-        }
-        self.expect_sym(Sym::RParen)?;
-        Ok(TableFactorKind::JsonTable(Box::new(JsonTable {
-            input,
-            path,
-            path_span,
-            columns,
-            error_on_error,
-        })))
-    }
-
-    /// One `JSON_TABLE` column: `name FOR ORDINALITY` or `name type [EXISTS] [PATH 'path']`.
-    fn json_table_column(&mut self) -> PR<JsonTableColumn> {
-        let start = self.start();
-        let name = self.any_ident()?;
-        let kind = if self.eat_kw("FOR") {
-            self.expect_kw("ORDINALITY")?;
-            JsonTableColumnKind::Ordinality
-        } else {
-            let data_type = self.data_type()?;
-            let exists = self.eat_kw("EXISTS");
-            let path = if self.eat_kw("PATH") {
-                let at = self.start();
-                let Some(p) = self.string_lit() else {
-                    return self.fail();
-                };
-                Some((p, self.span_from(at)))
-            } else {
-                None
-            };
-            if exists {
-                JsonTableColumnKind::Exists { data_type, path }
-            } else {
-                JsonTableColumnKind::Value { data_type, path }
-            }
-        };
-        Ok(JsonTableColumn {
-            name,
-            kind,
-            span: self.span_from(start),
-        })
-    }
-
     pub(super) fn table_factor(&mut self) -> PR<TableFactor> {
         let start = self.start();
         let kind = if self.kw_at(0, "VALUES") && !self.item_end_at(1) {
@@ -1316,10 +1253,14 @@ impl Parser<'_> {
                         (self.identifier_word(word), Some(d))
                     }
                 };
+                let builtin = dynamic_name.is_none()
+                    && self.opts.qualified_temp_functions
+                    && name.names_builtin();
                 TableFactorKind::TableFunction {
                     name,
                     dynamic_name,
                     args,
+                    builtin,
                 }
             } else {
                 let at_suffix = self.at_suffix_clause(name_start)?;
@@ -1348,12 +1289,14 @@ impl Parser<'_> {
             }
         };
         let sample = if self.kw_at(0, "TABLESAMPLE")
+            && !self.forced_alias()
             && matches!(
                 kind,
                 TableFactorKind::Table { .. }
                     | TableFactorKind::Subquery(_)
                     | TableFactorKind::Nested(_)
             ) {
+            self.alias_candidate_here();
             Some(self.table_sample()?)
         } else {
             None

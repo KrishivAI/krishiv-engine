@@ -39,7 +39,7 @@ use krishiv_types::batch::{Batch, Weights};
 use super::distinct::PairCounts;
 use super::rowtable::{Mode, PARTS, RowTable, WIDEN_GROUPS};
 use super::table::{AggCore, AggTable, Table};
-use super::{AggregateSpec, observes_order, unsupported};
+use super::{AggregateSpec, observes_order, shows_input_order, unsupported};
 use crate::ExchangeStats;
 use crate::context::{QueryContext, TaskContext};
 use crate::error::{Result, cancelled, internal};
@@ -55,6 +55,7 @@ use held::{
 use runs::tasks_of;
 pub(crate) use sorted_runs::SortedRuns;
 
+mod chunking;
 mod combined;
 mod counting;
 mod disk;
@@ -64,14 +65,20 @@ mod parallel;
 mod parts;
 mod runs;
 mod sorted_runs;
+use chunking::{chunks, out_chunk, row_chunks, spill_chunk};
 #[cfg(test)]
 pub(super) use parts::{HANDBACKS, PANICS};
 
 /// Groups per state batch when spilling and merging (one finalize step).
 const CHUNK: usize = 1024;
-/// Memory a spillable table keeps reserved for the scratch of spill I/O
-/// (a writer needs about twice the batch it encodes plus a 64 KiB buffer).
-const HEADROOM: usize = 128 << 10;
+/// Memory a spillable table keeps reserved for the scratch of spill I/O:
+/// one write of a [`chunking::SPILL_FRAME`] batch
+/// ([`krishiv_memory::SpillWriter::scratch_bound`], about 156 KiB; a
+/// compressed write's scratch is about four times the batch plus a 64 KiB
+/// buffer). A table of more than 16 state columns (32 IPC buffers,
+/// `SpillWriter::BOUND_BUFFERS`) needs about 142 bytes a buffer more, which
+/// its writes take from the pool's spill-scratch floor.
+const HEADROOM: usize = krishiv_memory::SpillWriter::scratch_bound(chunking::SPILL_FRAME);
 /// Fewest rows of an input batch applied at once: a batch whose worst case
 /// (every row a new group) the pool refuses is applied in halves down to
 /// this size, so a driver's reservation is a slice's worst case, not a
@@ -605,7 +612,10 @@ impl Spiller {
         let mut w = self.scope.writer(schema, scratch)?;
         for chunk in chunks {
             self.query.check_cancelled()?;
-            w.write(&mem.batch(chunk)?)?;
+            // In slices whose scratch fits a table's spill headroom, as the
+            // table's own spills: a compressed write's scratch is about four
+            // times what it encodes, and the pool may be full.
+            crate::join::write_in_slices(&mut w, &mem.batch(chunk)?, chunking::SPILL_FRAME)?;
         }
         self.finish(w)
     }
@@ -625,50 +635,6 @@ impl Spiller {
         bump(&self.counters.hash_buckets, table.buckets() as u64);
         Ok(())
     }
-}
-
-/// Groups per spilled batch, so that encoding one fits [`HEADROOM`]: a
-/// table's bytes per group bound its state's.
-fn spill_chunk(memory: usize, groups: usize) -> usize {
-    let per_group = memory / groups.max(1);
-    ((HEADROOM - (64 << 10)) / 3 / per_group.max(1)).clamp(16, CHUNK)
-}
-
-/// Group ids of `table` in chunks of at most `size`; a row table's chunks
-/// stay within one radix partition, whose states are one partition's
-/// arrays (no concatenation).
-fn chunks<'a>(
-    ids: &'a [u32],
-    size: usize,
-    table: &'a Table,
-) -> Box<dyn Iterator<Item = &'a [u32]> + 'a> {
-    match table {
-        Table::Rows(t) => Box::new(row_chunks(ids, size, t)),
-        Table::Keys(_) => Box::new(ids.chunks(size.max(1))),
-    }
-}
-
-/// Row references of `table` in chunks of at most `size`, each within one
-/// radix partition.
-fn row_chunks<'a>(
-    ids: &'a [u32],
-    size: usize,
-    table: &'a RowTable,
-) -> impl Iterator<Item = &'a [u32]> {
-    ids.chunk_by(move |a, b| table.same_part(*a, *b))
-        .flat_map(move |run| run.chunks(size.max(1)))
-}
-
-/// Bytes an output frame aims at: reading the output back reserves its
-/// largest frame (encoded and decoded), so frames stay well under small
-/// memory limits.
-const OUT_FRAME: usize = 256 << 10;
-
-/// Groups per output batch written to disk: the batch size, or fewer when
-/// a table's bytes per group say a batch would pass [`OUT_FRAME`].
-fn out_chunk(memory: usize, groups: usize, batch_size: usize) -> usize {
-    let per_group = memory / groups.max(1);
-    (OUT_FRAME / per_group.max(1)).clamp(16, batch_size.max(16))
 }
 
 /// One spill: a file per hash partition.
@@ -1519,6 +1485,16 @@ impl Sink for HashAggregate {
         !self.sorted_on()
     }
 
+    fn may_coalesce_later(&self) -> bool {
+        self.sorted_on()
+    }
+
+    // A driver that left the run path (or never had a run table) takes
+    // every row on the hash path.
+    fn coalesce_input_now(&self, l: &LocalState) -> bool {
+        l.downcast_ref::<Local>().is_some_and(|l| l.runs.is_none())
+    }
+
     fn position(&self, l: &mut LocalState, _g: &GlobalState, _position: u64) {
         if let Some(r) = downcast::<Local>(l).ok().and_then(|l| l.runs.as_mut()) {
             r.position();
@@ -1527,6 +1503,12 @@ impl Sink for HashAggregate {
 
     fn name(&self) -> &'static str {
         "HashAggregate"
+    }
+
+    /// `first`, `last` and the collected lists show the order of the input
+    /// rows, which Spark takes partition by partition.
+    fn keeps_source_order(&self) -> bool {
+        self.core.spec.aggregates.iter().any(shows_input_order)
     }
 
     /// Tables merge in driver-partition order whatever the combine order.
@@ -1682,7 +1664,7 @@ impl Sink for HashAggregate {
             // Committed runs' held rows go first (design §4): they are
             // finished output, while pending runs and the table still grow.
             let pre = match global(&l.global)?.finished.as_ref() {
-                Some(f) => match Arc::clone(f).spill_first(target).await? {
+                Some(f) => match Arc::clone(f).spill_first().await? {
                     Some(freed) => freed,
                     // Another write of them just ended. Retry first only when
                     // the pool now grants the target: `reserve_with` asks a
@@ -1690,7 +1672,11 @@ impl Sink for HashAggregate {
                     // write that freed too little (few held rows, or the
                     // writer's retry took them) leaves this driver's runs and
                     // table to spill now. The probe goes to the pool, not to
-                    // the consumer's credit, as the retry does.
+                    // the consumer's credit, as the retry does. The probe
+                    // moves the pool's peak, and for an instant another
+                    // driver's `try_grow` may be refused (it then arbitrates,
+                    // never fails); where it succeeds the retry takes the same
+                    // bytes next, so the peak is reached anyway.
                     None => {
                         let c = ctx.consumer().consumer();
                         if c.pool().try_reserve(c.id(), target).is_ok() {
@@ -1707,13 +1693,21 @@ impl Sink for HashAggregate {
             if pre > 0 && pre >= target {
                 return Ok(pre);
             }
-            // The pending runs' states join the table. What the move frees: the run table's bytes less what the
-            // table's reservation grew by (all of them when the table
-            // took them over, counted below as the table's).
-            let runs = l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+            // The pending runs' states join the table. What the move frees:
+            // the drop of the run table's reservation (all of it with runs
+            // pending, else the spare capacity `spill_runs` gives back) less
+            // what the table's reservation grew by, signed. When the table
+            // took them over, they are counted below as the table's; when it
+            // grew by more (a fresh reservation taking its headroom with the
+            // move), the excess is taken off what the table's spill frees.
+            let reserved = |l: &Local| l.runs.as_ref().map_or(0, sorted_runs::Runs::reserved);
+            let runs_before = reserved(l);
             let before = l.reservation.size();
             self.spill_runs(l)?;
-            let pre = pre + runs.saturating_sub(l.reservation.size().saturating_sub(before));
+            let runs = runs_before.saturating_sub(reserved(l));
+            let growth = l.reservation.size().saturating_sub(before);
+            let pre = pre + runs.saturating_sub(growth);
+            let owed = growth.saturating_sub(runs);
             let g = global(&l.global)?;
             let mut combined = {
                 let mut inner = lock(&g.inner);
@@ -1736,6 +1730,10 @@ impl Sink for HashAggregate {
                 Some(std::mem::replace(&mut l.table, fresh))
             };
             if own.is_none() && combined.is_empty() {
+                // Nothing written: the signal still offers what `spill_runs`
+                // just gave back; offer what is left (the kept table, the
+                // run table's remainder).
+                self.publish_spillable(l)?;
                 return Ok(pre);
             }
             // The table's reservation goes with it; a table kept (nothing
@@ -1743,7 +1741,7 @@ impl Sink for HashAggregate {
             let mut held = own
                 .as_ref()
                 .map(|_| std::mem::replace(&mut l.reservation, s.consumer.reservation()));
-            let freed_own = held.as_ref().map_or(0, Reservation::size);
+            let freed_own = held.as_ref().map_or(0, |h| h.size().saturating_sub(owed));
             let own_partition = l.partition;
             // The table spilled is part of this driver's map-task report.
             let mut report = l.exchange.as_ref().map(|_| ExchangeStats::new(PARTS));

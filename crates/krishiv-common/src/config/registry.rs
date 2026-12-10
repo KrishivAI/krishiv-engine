@@ -89,7 +89,8 @@ pub use runtime_filter_bloom::{
 pub use server::*;
 pub use sql_session::{
     ANSI_ENABLED, CTE_PRECEDENCE_POLICY, IO_JSON_EXACT_STRINGS, IO_JSON_SURROGATES,
-    IO_PARQUET_INFER_EMPTY_FILES, IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME,
+    IO_PARQUET_IGNORE_VARIANT_ANNOTATION, IO_PARQUET_INFER_EMPTY_FILES,
+    IO_PARQUET_VARIANT_ANNOTATE, IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME,
     IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, MAP_KEY_DEDUP_POLICY,
     SCHEMA_LEVEL_COLLATIONS_ENABLED, SESSION_TIME_ZONE, SQL_DEFAULT_PATH, SQL_PATH_ENABLED,
     STORE_ASSIGNMENT_POLICY, TIME_TRAVEL_AT_SYNTAX_ENABLED, TIME_TYPE,
@@ -130,6 +131,8 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &IO_JSON_EXACT_STRINGS,
     &IO_JSON_SURROGATES,
     &IO_PARQUET_INFER_EMPTY_FILES,
+    &IO_PARQUET_VARIANT_ANNOTATE,
+    &IO_PARQUET_IGNORE_VARIANT_ANNOTATION,
     &IO_TEXT_SECOND_OFFSETS,
     &SQL_PATH_ENABLED,
     &SCHEMA_LEVEL_COLLATIONS_ENABLED,
@@ -988,7 +991,8 @@ pub static DETERMINISTIC_ORDER: ConfigEntry = ConfigEntry {
           float sum under a window, a sort-merge join or a very large grouping can still differ, \
           because those size their buckets by the thread count). A scan \
           pipeline whose source can be split deterministically runs one driver per logical \
-          partition (up to 16), morsels are dealt to them by ordinal, and their partial states \
+          partition (up to 16), morsels are dealt to them by ordinal (a block of consecutive morsels each for a sink that \
+          keeps the source order), and their partial states \
           are combined in partition order, so partial states (a decimal `sum` or `avg`, whose \
           overflow can depend on the order of the merges) merge the same way and a query \
           without `ORDER BY` returns its rows in the same order on every run, byte for byte, \

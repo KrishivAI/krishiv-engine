@@ -343,8 +343,12 @@ fn common_in(
         (Some(t), None) | (None, Some(t)) => return Some(Some(t.clone())),
         (Some(x), Some(y)) => (x, y),
     };
-    if x == y {
+    if x == y || *y == T::Null {
         return Some(Some(x.clone()));
+    }
+    // A void expression meets any type at that type (`findTightestCommonType`).
+    if *x == T::Null {
+        return Some(Some(y.clone()));
     }
     if x.is_nested() || y.is_nested() {
         return complex(x, y, rules, nested).map(Some);
@@ -476,7 +480,9 @@ fn common_all(args: &[Arg<'_>], rules: Rules) -> Option<Option<DataType>> {
 mod entry;
 mod legacy;
 pub(super) use entry::{common_type, wider_type, wider_type_without_string_promotion};
-use legacy::{comparison_type, legacy_string_beside, legacy_string_type, legacy_strings};
+use legacy::{
+    boolean_equality, comparison_type, legacy_string_beside, legacy_string_type, legacy_strings,
+};
 
 /// Whether `a` and `b` are ANSI intervals of one family with other fields:
 /// `map_contains_key` and the array functions take them as different types,
@@ -583,8 +589,13 @@ fn operator_types(
             let promoted = (!ansi).then(|| comparison_type(a, b)).flatten();
             // Types equal but for field names and nullability compare as
             // they are (Spark's `DataTypeUtils.sameType` check passes).
+            let booleans = (!ansi && matches!(op, B::Eq | B::EqNullSafe))
+                .then(|| boolean_equality(a, b))
+                .flatten();
             let casts = if same_shape(args) {
                 vec![None, None]
+            } else if let Some(casts) = booleans {
+                casts
             } else {
                 let t = match promoted {
                     Some(t) => Some(t),
@@ -593,8 +604,8 @@ fn operator_types(
                 };
                 vec![cast_to(a.ty, t.as_ref()), cast_to(b.ty, t.as_ref())]
             };
-            if let Some(t) = a.ty.filter(|t| !orderable(t)) {
-                return Err(Mismatch::InvalidOrdering(t.clone()));
+            if let Some(t) = unorderable(args, &casts) {
+                return Err(Mismatch::InvalidOrdering(t));
             }
             Ok(boolean(
                 casts,
@@ -643,7 +654,7 @@ fn operator_types(
             Ok(boolean(casts, any_nullable(args)))
         }
         (B::IsNull | B::IsNotNull, [_]) => Ok(boolean(vec![None], false)),
-        (B::In, [first, ..]) => {
+        (B::In, [_, ..]) => {
             let casts = if same_shape(args) {
                 vec![None; args.len()]
             } else {
@@ -652,8 +663,8 @@ fn operator_types(
                 })?;
                 args.iter().map(|a| cast_to(a.ty, t.as_ref())).collect()
             };
-            if let Some(t) = first.ty.filter(|t| !orderable(t)) {
-                return Err(Mismatch::InvalidOrdering(t.clone()));
+            if let Some(t) = unorderable(args, &casts) {
+                return Err(Mismatch::InvalidOrdering(t));
             }
             Ok(boolean(casts, comparison_nullable(args)))
         }
@@ -689,6 +700,17 @@ fn same_shape(args: &[Arg<'_>]) -> bool {
         return false;
     };
     first.is_nested() && typed.all(|t| t.equals_structurally(first, true))
+}
+
+/// The first operand type of a comparison that has no ordering, after coercion: Spark casts the
+/// operands before its ordering check, so `map(1, 1) = map(1L, 1)` names `MAP<BIGINT, INT>`, and an
+/// untyped `NULL` takes the other operands' type (`NULL < map(..)` is refused like `map(..) < NULL`).
+fn unorderable(args: &[Arg<'_>], casts: &[Option<DataType>]) -> Option<DataType> {
+    args.iter()
+        .zip(casts)
+        .filter_map(|(a, cast)| cast.as_ref().or(a.ty))
+        .find(|t| !orderable(t))
+        .cloned()
 }
 
 /// Spark's `TypeUtils.isOrderable`: a map orders nowhere, and neither does an array or struct holding one; a
@@ -1096,12 +1118,19 @@ pub(super) fn inputs(
                 // nullability) compare as they are, as in Spark.
                 let structural =
                     matches!((a.ty, b.ty), (Some(x), Some(y)) if x.equals_structurally(y, true));
-                if !legacy_boolean && !structural {
+                let common = if legacy_boolean || structural {
+                    None
+                } else {
                     common_in(a, b, true, Rules::of(call), Nested::Tightest)
-                        .ok_or_else(|| Mismatch::DiffTypes(a.ty.cloned(), b.ty.cloned()))?;
-                }
-                // A type that does not order does not compare either.
-                if let Some(t) = [a.ty, b.ty].into_iter().flatten().find(|t| !orderable(t)) {
+                        .ok_or_else(|| Mismatch::DiffTypes(a.ty.cloned(), b.ty.cloned()))?
+                };
+                // A type that does not order does not compare either; Spark checks the
+                // comparison's operands after their cast to the common type.
+                if let Some(t) = [common.as_ref(), a.ty, b.ty]
+                    .into_iter()
+                    .flatten()
+                    .find(|t| !orderable(t))
+                {
                     return Err(Mismatch::InvalidOrdering(t.clone()));
                 }
             }
@@ -1547,6 +1576,19 @@ pub(super) enum BadCast {
     Func(&'static str),
     /// `CAST_WITH_CONF_SUGGESTION`: allowed with ANSI off.
     Conf,
+}
+
+/// Whether a cast of a non-NULL `from` value to `to` in `mode` may yield NULL: what Spark's
+/// `Cast.nullable` adds to its child's (`forceNullable` in every mode but `TRY_CAST`, which is
+/// nullable unless an up-cast). The analyzer types a cast's nullability with it; the executor's
+/// cast reports the same flag, so a union's branches agree with the plan.
+#[must_use]
+pub fn cast_may_yield_null(from: &DataType, to: &DataType, mode: CastMode) -> bool {
+    if mode == CastMode::Try {
+        try_nullable(from, to)
+    } else {
+        force_nullable(from, to)
+    }
 }
 
 /// Whether Spark refuses a cast of `from` to `to` in every mode, with no suggestion (`CAST_WITHOUT_SUGGESTION`):

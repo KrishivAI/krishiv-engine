@@ -1187,6 +1187,9 @@ message AsOfMerge {
   // Forward on TIMESTAMP values in a session time zone whose local time runs backwards: the zone's
   // id. A left row moves on from its first passing right row while the next passing row's local
   // date-time is strictly smaller (Spark 4.3.0's forward scan by `R - L` over local date-times).
+  // With `distance_on_every_pair` (the Connect form, either direction; feature
+  // as_of_join_local_check) the merge instead raises on a match an instant beyond a DST fallback
+  // could undercut, where Spark's `min_by` ranks by local date-times.
   optional string local_zone = 10;
 }
 

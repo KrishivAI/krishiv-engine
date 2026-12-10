@@ -1195,4 +1195,5 @@ mod lifecycle;
 mod merge;
 mod options;
 mod readback;
+mod replace;
 mod streaming;

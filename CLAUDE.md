@@ -41,7 +41,7 @@ cargo xtask docs-io [--check]                       # docs/io/<format>.md option
 cargo xtask budgets [--build-time] [--write-baseline]   # crate-count / build-time / size budgets; PRs are gated against CI's measurement of main, `budgets.json` is only a reference record / fallback
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # docs gate
 (cd bench && uv run pytest)                      # bench harness tests
-(cd python && uv run ruff check && uv run ruff format --check && uv run ty check)   # python-quality gate (also bench/, tests/scripts/)
+(cd python && uv run ruff check && uv run ruff format --check && uv run ty check)   # python-quality gate (also bench/, tests/scripts/, .github/scripts/)
 cargo xtask setup [--install]                    # install .githooks; print (or run) user-level fixes for missing tools
 cargo xtask doctor                               # toolchain/uv/Python/Docker/disk checks, a named fix per failure
 cargo xtask stack up|down|status [--kafka]       # bench/baselines compose project krishiv-bench only
@@ -56,11 +56,11 @@ taplo fmt --check; typos                         # TOML format, spelling (markdo
 ```
 **Every commit needs a DCO sign-off: `git commit -s`** (ADR 0033; CI fails otherwise). Source files start with
 `SPDX-License-Identifier: Apache-2.0`. Lint exceptions are `#[expect(lint, reason = "...")]`, never bare `#[allow]`.
-Pre-push hook refuses pushes to `main` and force pushes unless `KRISHIV_ALLOW_MAIN_PUSH=1` (`cargo xtask setup`); it also runs `workflow-lint` (when `.github` changed) and nextest for the touched crates only (`KRISHIV_HOOKS_FULL=1` runs the workspace, `KRISHIV_SKIP_TESTS=1` skips the tests; CI runs everything). It skips these
-scoped checks when there is no comparison base (no merge base with `origin/main`, for example not fetched or an orphan branch, and the branch is new on the remote) or the pushed commit is not checked out, and
-runs no tests when the selected scope is empty (no changed path belongs to a crate) or `cargo-nextest` is missing. Run the tests yourself in those cases.
-CI: PR gates use default features; `--all-features`, coverage, mutation and fuzz run nightly on GitHub-hosted
-runners (`.github/workflows/nightly.yml`); self-hosted runners are banned by `workflow-lint`. Never `pull_request_target`.
+Pre-push hook refuses pushes to `main` and force pushes unless `KRISHIV_ALLOW_MAIN_PUSH=1` (`cargo xtask setup`); it also runs `workflow-lint` (when `.github` changed) and nextest for the crates changed since the branch left `origin/main` or the nearest `origin/release/*`, plus their dependents (`cargo xtask hook-scope`; documentation, scripts and workflows run none; `Cargo.lock` or `deny.toml` alone runs `cargo build` and `cargo deny check`; `KRISHIV_HOOKS_FULL=1` runs the workspace, `KRISHIV_SKIP_TESTS=1` skips the tests; CI runs everything). All hook builds share one folder without debug info (`KRISHIV_HOOK_TARGET_DIR`; its build is deleted past `KRISHIV_HOOK_TARGET_MAX_GB`, default 70). It skips these
+scoped checks when there is no comparison base (no merge base with `origin/main` or a release branch, for example not fetched or an orphan branch, and the branch is new on the remote) or the pushed commit is not checked out, and
+runs no tests when the selected scope is empty or `cargo-nextest` is missing. Run the tests yourself in those cases.
+CI has three tiers (CONTRIBUTING.md "CI tiers"): a PR tests its changed crates and their dependents, the merge queue the workspace and the two main wheels, nightly the rest. PR gates use default features; `--all-features`, coverage, mutation and fuzz run nightly on GitHub-hosted
+runners (`.github/workflows/nightly.yml`; coverage of main: `coverage-main.yml`); self-hosted runners are banned by `workflow-lint`. Never `pull_request_target`.
 macOS jobs run on a pull request only with the `ci:macos` label (add it before the run starts, or push after adding
 it); nightly, release and manual runs always build them.
 Pre-commit hook (fmt and clippy for the touched crates only, and `cargo fmt --all` when a staged `.rs` file belongs to

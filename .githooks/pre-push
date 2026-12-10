@@ -7,16 +7,22 @@
 # files a push changes (format --check + check), as CI does; skipped with a
 # message when uv is not installed (KRISHIV_UVX overrides the command).
 # Scoped checks (merge pipeline): `cargo xtask workflow-lint` when .github changed, and
-# `cargo nextest` for the crates the branch touches since it left origin/main (scope.sh; the workspace for a root
-# Cargo.toml/Cargo.lock, toolchain, .cargo/ change). A change only under tests/ or
-# .config/nextest.toml runs no tests locally. KRISHIV_HOOKS_FULL=1 runs the whole workspace;
+# `cargo nextest` for the crates the branch changes since it left its base (origin/main or an origin/release/*
+# branch, whichever is nearest) and their dependents (`cargo xtask hook-scope`; the workspace for a root
+# Cargo.toml, toolchain, .cargo/ or proto/ change). Documentation, scripts, workflows, tests/ and
+# .config/nextest.toml alone run no tests; Cargo.lock or deny.toml alone runs `cargo build` and `cargo deny check`.
+# All hook builds share one folder, without debug info (hook_folder below):
+#   KRISHIV_HOOK_TARGET_DIR      the folder (default: see hook_folder)
+#   KRISHIV_HOOK_TARGET_MAX_GB   its build is deleted before a run when it is larger (default 70)
+# KRISHIV_HOOKS_FULL=1 runs the whole workspace;
 # KRISHIV_SKIP_TESTS=1 skips the tests; a missing cargo-nextest skips them with a message.
 # CI always runs everything.
+# Disk: the test build is large. Measured 2026-12-08 (x86_64 Linux, debug info cut to
+# line-tables-only; full debug info takes more): krishiv-session's one test binary is 654 MB, and
+# building only that target left a 5.0 GB target folder. A push that selects many crates builds
+# far more (workspace total not measured): check free space or set KRISHIV_SKIP_TESTS=1.
 # Install with `cargo xtask setup`.
 set -eu
-
-# shellcheck disable=SC1091
-. "$(dirname "$0")/scope.sh"
 
 if [ "${KRISHIV_ALLOW_MAIN_PUSH:-0}" = "1" ]; then
   echo "pre-push: KRISHIV_ALLOW_MAIN_PUSH=1, guard bypassed" >&2
@@ -49,12 +55,73 @@ ruff_check() {
     return 1
   fi
 }
-# scoped_checks <base> <local sha>: tests only for the crates the push changes
-# (merge pipeline; CI runs the whole workspace) and the lint of a changed
-# .github tree. KRISHIV_HOOKS_FULL=1 runs the whole workspace; KRISHIV_SKIP_TESTS=1
-# skips the tests.
+# nearest_base <local sha>: where the branch left origin/main or an origin/release/* branch, whichever merge
+# base has the fewest commits up to <local sha>, so a branch cut from a release branch is not scoped from main.
+nearest_base() {
+  best=
+  best_count=
+  for ref in refs/remotes/origin/main $(git for-each-ref --format='%(refname)' refs/remotes/origin/release); do
+    mb=$(git merge-base "$1" "$ref" 2>/dev/null) || continue
+    count=$(git rev-list --count "$mb..$1" 2>/dev/null) || continue
+    if [ -z "$best" ] || [ "$count" -lt "$best_count" ]; then
+      best=$mb
+      best_count=$count
+    fi
+  done
+  printf '%s' "$best"
+}
+# hook_folder: the one build folder of every hook run, so the pushes of many worktrees do not each keep a build.
+# KRISHIV_HOOK_TARGET_DIR; else beside per-worker folders (<root>/target/<worker>/<build>, from CARGO_TARGET_DIR)
+# <root>/target/pre-push/main; else CARGO_TARGET_DIR; else target/pre-push of the main checkout.
+hook_folder() {
+  if [ -n "${KRISHIV_HOOK_TARGET_DIR:-}" ]; then
+    printf '%s' "$KRISHIV_HOOK_TARGET_DIR"
+    return
+  fi
+  case "${CARGO_TARGET_DIR:-}" in
+    */target/?*/?*) printf '%s/pre-push/main' "${CARGO_TARGET_DIR%/*/*}" ;;
+    ?*) printf '%s' "$CARGO_TARGET_DIR" ;;
+    *) printf '%s/target/pre-push' "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")" ;;
+  esac
+}
+# in_hook_folder <command...>: runs it with the shared build folder, one hook at a time. A folder this hook
+# created and that has grown past the limit loses its build first. git exports GIT_DIR into hooks; tests that run
+# git in scratch repos need a clean environment (the subshell keeps it for the hook).
+in_hook_folder() {
+  (
+    folder=$(hook_folder)
+    if [ ! -d "$folder" ]; then
+      mkdir -p "$folder" && : >"$folder/.krishiv-pre-push" || exit 1
+    fi
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    export CARGO_TARGET_DIR="$folder" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+    # Not on file descriptor 9 for the command: a build server it starts must not keep the lock.
+    if command -v flock >/dev/null 2>&1; then
+      exec 9>"$folder.lock"
+      flock -n 9 || { echo "pre-push: waiting for another hook run in $folder" >&2; flock 9; }
+    fi
+    max=${KRISHIV_HOOK_TARGET_MAX_GB:-70}
+    if [ -f "$folder/.krishiv-pre-push" ] && [ -d "$folder/debug" ]; then
+      used=$(du -sk "$folder" 2>/dev/null | cut -f1)
+      if [ "${used:-0}" -gt $((max * 1048576)) ]; then
+        echo "pre-push: $folder is over ${max} GB, deleting its build" >&2
+        rm -rf "$folder/debug"
+      fi
+    fi
+    "$@" </dev/null 9>&-
+  )
+}
+# lock_checks: a changed Cargo.lock or deny.toml changes no source, so build and check the dependency gates.
+lock_checks() {
+  in_hook_folder cargo build --workspace --locked --quiet || return 1
+  command -v cargo-deny >/dev/null 2>&1 || { echo "pre-push: cargo-deny not installed, skipping cargo deny check (CI still runs it)" >&2; return 0; }
+  in_hook_folder cargo deny check || return 1
+}
+# scoped_checks <base> <local sha>: the lint of a changed .github tree, then the build or tests `hook-scope`
+# names (merge pipeline; CI runs more). KRISHIV_HOOKS_FULL=1 runs the whole workspace; KRISHIV_SKIP_TESTS=1
+# skips the build and tests.
 scoped_checks() {
-  changed=$(git diff --name-only --no-renames --diff-filter=ACMRDT "$1" "$2" 2>/dev/null || true)
+  changed=$(git diff --name-only --no-renames "$1" "$2" 2>/dev/null || true)
   [ -n "$changed" ] || return 0
   # The checks read the working tree, so they say nothing about a commit that is not checked out.
   if [ "$(git rev-parse --verify -q "$2^{commit}")" != "$(git rev-parse --verify -q HEAD)" ]; then
@@ -62,18 +129,27 @@ scoped_checks() {
     return 0
   fi
   if printf '%s\n' "$changed" | command grep -q '^\.github/'; then
-    cargo xtask workflow-lint </dev/null || return 1
+    in_hook_folder cargo xtask workflow-lint || return 1
   fi
   [ "${KRISHIV_SKIP_TESTS:-0}" = "1" ] && return 0
-  if [ "${KRISHIV_HOOKS_FULL:-0}" = "1" ]; then pkgs=WORKSPACE; else pkgs=$(printf '%s\n' "$changed" | scope_packages); fi
-  command -v cargo-nextest >/dev/null 2>&1 || { echo "pre-push: cargo-nextest not installed, skipping tests (CI still runs them)" >&2; return 0; }
-  if [ "$pkgs" = "WORKSPACE" ]; then
-    # git exports GIT_DIR into hooks; tests that run git in scratch repos need a clean environment (a subshell keeps it for the hook)
-    ( unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; cargo nextest run --workspace --locked --no-tests=pass --status-level fail --final-status-level fail </dev/null ) || return 1
-  elif [ -n "${pkgs# }" ]; then
-    # shellcheck disable=SC2086
-    ( unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; cargo nextest run $pkgs --locked --no-tests=pass --status-level fail --final-status-level fail </dev/null ) || return 1
+  if [ "${KRISHIV_HOOKS_FULL:-0}" = "1" ]; then
+    scope=workspace
+  elif ! printf '%s\n' "$changed" |
+    command grep -Eq '^(crates/|xtask/|\.cargo/|proto/|(Cargo\.toml|Cargo\.lock|deny\.toml|rust-toolchain(\.toml)?)$)'; then
+    return 0 # nothing hook-scope could select, so xtask is not even built
+  else
+    scope=$(in_hook_folder cargo xtask hook-scope --base "$1" --head "$2") || return 1
   fi
+  case "$scope" in
+    none) return 0 ;;
+    lock) lock_checks; return ;;
+    workspace) pkgs=--workspace ;;
+    "packages "*) pkgs=${scope#packages } ;;
+    *) echo "pre-push: unexpected answer of 'cargo xtask hook-scope': $scope" >&2; return 1 ;;
+  esac
+  command -v cargo-nextest >/dev/null 2>&1 || { echo "pre-push: cargo-nextest not installed, skipping tests (CI still runs them)" >&2; return 0; }
+  # shellcheck disable=SC2086 # "-p <name>" words
+  in_hook_folder cargo nextest run $pkgs --locked --no-tests=pass --status-level fail --final-status-level fail || return 1
 }
 # stdin: <local ref> <local sha> <remote ref> <remote sha> per ref being pushed.
 while read -r local_ref local_sha remote_ref remote_sha; do
@@ -85,8 +161,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       ;;
   esac
   if [ "$local_sha" != "$zero" ]; then
-    # The branch's own changes: from where it left main, so a merge of main does not lint main's files.
-    base=$(git merge-base "$local_sha" origin/main 2>/dev/null || true)
+    # The branch's own changes: from where it left its base, so a merge of that base does not lint its files.
+    base=$(nearest_base "$local_sha")
     if [ -z "$base" ] && [ "$remote_sha" != "$zero" ]; then
       base="$remote_sha"
     fi
@@ -94,7 +170,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       status=1
     fi
     if [ -z "$base" ]; then
-      echo "pre-push: no comparison base (origin/main is not fetched), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
+      echo "pre-push: no merge base with origin/main or a release branch (not fetched, or an orphan branch), so the scoped checks are skipped; run 'git fetch origin main' to enable them (CI still runs everything)" >&2
     fi
     if [ -n "$base" ] && [ "$status" = 0 ] && ! scoped_checks "$base" "$local_sha"; then
       echo "pre-push: scoped checks failed (KRISHIV_SKIP_TESTS=1 skips the tests only, not workflow-lint; CI runs everything)" >&2

@@ -14,7 +14,7 @@ use krishiv_kernels::cast::{CastMode as KernelMode, CastOptions, FixedOffset, ca
 use krishiv_types::DataType;
 
 use super::coerce::{ordinal, quoted_type};
-use super::exprs::{Bound, pretty};
+use super::exprs::{Bound, WindowUse, pretty};
 use super::{AnalysisError, TableFunctionKind, TableFunctionLookup};
 use crate::{BoundColumn, Expr, ExprNode, LogicalPlan, Origin, PlanNode};
 
@@ -35,6 +35,31 @@ impl Resolver<'_> {
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
         let o = p.origin;
+        // `builtin.f` / `system.builtin.f` (Spark 4.2 on): only a built-in table function
+        // answers, never a session's Python UDTF or SQL function of that name; none is
+        // `UNRESOLVABLE_TABLE_VALUED_FUNCTION` named as written (Spark 4.2.0 runs).
+        let parts: Vec<String> = name
+            .split(crate::TABLE_FUNCTION_NAME_SEP)
+            .map(str::to_owned)
+            .collect();
+        if let [qualifier @ .., bare] = parts.as_slice()
+            && super::bind::is_builtin_qualifier(qualifier, self.ctx.profile)
+        {
+            let found = bare.eq_ignore_ascii_case("json_tuple")
+                || matches!(
+                    self.ctx.table_functions.lookup(bare, self.ctx.profile),
+                    TableFunctionLookup::Found(_)
+                );
+            if !found {
+                return Err(AnalysisError::new(
+                    UnresolvableTableValuedFunction {
+                        name: super::catalog::quoted(&parts),
+                    },
+                    o,
+                ));
+            }
+            return self.table_function(p, bare, args, env);
+        }
         if name.eq_ignore_ascii_case("json_tuple") {
             // `FROM json_tuple(..)` is the select list `SELECT json_tuple(..)`
             // over one row.
@@ -90,6 +115,25 @@ impl Resolver<'_> {
                     return Err(AnalysisError::new(
                         NotATableFunction {
                             function_name: def.routine_name(),
+                        },
+                        o,
+                    ));
+                }
+                // `a.b.f` of no catalog `a` is a two-part namespace of the current catalog
+                // (Spark 4.2.0 run); `session.f` / `system.session.f` stay unresolvable.
+                if let [qualifier @ .., _] = parts.as_slice()
+                    && qualifier.len() >= 2
+                    && !super::bind::is_session_qualifier(qualifier)
+                    && let Some((catalog, ident)) = super::bind::locate(self.ctx, &parts)
+                    && catalog.single_part_namespace()
+                    && ident.namespace.len() != 1
+                {
+                    let mut written = ident.namespace;
+                    written.push(ident.name);
+                    return Err(AnalysisError::new(
+                        krishiv_common::error::RequiresSinglePartNamespace {
+                            session_catalog: catalog.name().to_owned(),
+                            identifier: super::catalog::quoted(&written),
                         },
                         o,
                     ));
@@ -185,8 +229,9 @@ impl Resolver<'_> {
         // to fold: `NON_FOLDABLE_ARGUMENT`, as in Spark.
         let mut bounds: Vec<Bound> = Vec::with_capacity(n);
         for arg in args {
-            let cx = Self::cx(&[], &[], env, "Range");
-            let mut cx = cx;
+            let mut cx = Self::cx(&[], &[], env, "Range");
+            // A window binds and is not foldable.
+            cx.windows = WindowUse::Allowed;
             // Inside `LATERAL` or a subquery the enclosing query's columns
             // resolve and then fail to fold (`NON_FOLDABLE_ARGUMENT`, a
             // Spark 4.2.0 run for a scalar subquery too); with nothing
@@ -280,6 +325,20 @@ impl Resolver<'_> {
                 b.expr.origin,
             )
         };
+        let non_foldable = || {
+            AnalysisError::new(
+                NonFoldableArgument {
+                    func_name: "`range`".to_owned(),
+                    param_name: format!("`{}`", RANGE_PARAMS[param]),
+                    param_type: "\"BIGINT\"".to_owned(),
+                },
+                b.expr.origin,
+            )
+        };
+        // A window is refused whatever its type.
+        if b.win.is_some() {
+            return Err(non_foldable());
+        }
         // The type check comes before folding: an array is an unexpected
         // type, not a non-foldable argument.
         let ty = b.ty.data_type.clone();
@@ -299,14 +358,7 @@ impl Resolver<'_> {
         }
         let folded = self.fold(&b.expr, self.ctx.conf.ansi);
         match folded {
-            None => Err(AnalysisError::new(
-                NonFoldableArgument {
-                    func_name: "`range`".to_owned(),
-                    param_name: format!("`{}`", RANGE_PARAMS[param]),
-                    param_type: "\"BIGINT\"".to_owned(),
-                },
-                b.expr.origin,
-            )),
+            None => Err(non_foldable()),
             Some(super::Constant::Error(e)) => {
                 // A folding error Spark raises while typing the call
                 // (overflow, malformed input) is raised as is.

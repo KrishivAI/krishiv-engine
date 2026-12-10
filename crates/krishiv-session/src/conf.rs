@@ -5,10 +5,11 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use krishiv_common::config::{
     ANSI_ENABLED, Config, ConfigEntry, ConfigValue, CoreType, IO_JSON_EXACT_STRINGS,
-    IO_JSON_SURROGATES, IO_PARQUET_INFER_EMPTY_FILES, IO_TEXT_COMPRESSION_SUFFIXES,
-    IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS, IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS,
-    LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS, LEGACY_TIME_PARSER_POLICY,
-    PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType, lookup,
+    IO_JSON_SURROGATES, IO_PARQUET_INFER_EMPTY_FILES, IO_PARQUET_VARIANT_ANNOTATE,
+    IO_TEXT_COMPRESSION_SUFFIXES, IO_TEXT_INFER_TIME, IO_TEXT_JAVA_CHARSETS,
+    IO_TEXT_SECOND_OFFSETS, IO_TEXT_TIME_NANOS, LEGACY_CODING_ERROR_ACTION, LEGACY_JAVA_CHARSETS,
+    LEGACY_TIME_PARSER_POLICY, PYTHON_UDTF_ARROW_ENABLED, SESSION_TIME_ZONE, Scope, ValueType,
+    lookup,
 };
 use krishiv_common::error::{
     CannotModifyConfig, CannotModifyStaticConfig, InvalidConfValueRequirement,
@@ -49,7 +50,7 @@ pub(crate) struct ConfStore {
 }
 
 /// The entries whose Spark default differs by release ([`profile_default`]).
-static PROFILE_KEYS: [&ConfigEntry; 13] = [
+static PROFILE_KEYS: [&ConfigEntry; 14] = [
     &ANSI_ENABLED,
     &PYTHON_UDTF_ARROW_ENABLED,
     &IO_TEXT_TIME_NANOS,
@@ -57,6 +58,7 @@ static PROFILE_KEYS: [&ConfigEntry; 13] = [
     &IO_TEXT_SECOND_OFFSETS,
     &IO_PARQUET_INFER_EMPTY_FILES,
     &IO_TEXT_COMPRESSION_SUFFIXES,
+    &IO_PARQUET_VARIANT_ANNOTATE,
     &IO_TEXT_JAVA_CHARSETS,
     &IO_JSON_EXACT_STRINGS,
     &IO_JSON_SURROGATES,
@@ -70,7 +72,8 @@ static PROFILE_KEYS: [&ConfigEntry; 13] = [
 /// v3.5.10, `!= "false"` at v4.0.0; Krishiv does not read that variable), and
 /// `spark.sql.execution.pythonUDTF.arrow.enabled` is `false` before 4.2 (v3.5.6, v4.0.0 and v4.1.0; `true` at
 /// v4.2.0); the text-file `TIME` switches are `false` before 4.3, and `spark.sql.files.supportSecondOffsetFormat`
-/// before 4.0.
+/// before 4.0; `spark.sql.parquet.variant.annotateLogicalType.enabled` came in 4.1 (Spark 4.0.0 writes no `VARIANT`
+/// annotation and its readers fail on one), so it is `false` before 4.1.
 fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigValue> {
     // Spark 4.2 reads a `TIME` of a CSV or JSON file in the default grammar as microseconds; 4.3 keeps
     // nanoseconds (a `timeFormat` pattern keeps every digit in both). Only 4.3's text inference gives `TIME`.
@@ -111,6 +114,8 @@ fn profile_default(entry: &ConfigEntry, profile: SparkProfile) -> Option<ConfigV
         profile < SparkProfile::V4_0
     } else if entry.key == PYTHON_UDTF_ARROW_ENABLED.key {
         profile < SparkProfile::V4_2
+    } else if entry.key == IO_PARQUET_VARIANT_ANNOTATE.key {
+        profile < SparkProfile::V4_1
     } else if entry.key == IO_TEXT_SECOND_OFFSETS.key {
         // `spark.sql.files.supportSecondOffsetFormat` (default true) came in Spark 4.0; 3.5 writes `[XXX]`.
         profile < SparkProfile::V4_0
@@ -732,11 +737,51 @@ fn split_unit(raw: &str) -> Option<(i128, String)> {
 #[derive(Debug, Clone)]
 pub struct RuntimeConf {
     store: Arc<ConfStore>,
+    /// `Some` for the configuration of a read-only session (ON-E1): `set` and `unset` are refused,
+    /// and the refusal is audited against the session while it lives.
+    read_only: Option<std::sync::Weak<crate::session::SessionState>>,
 }
 
 impl RuntimeConf {
     pub(crate) fn new(store: Arc<ConfStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            read_only: None,
+        }
+    }
+
+    /// The configuration of `session`: read-only when the session is (ON-E1).
+    pub(crate) fn of(session: &Arc<crate::session::SessionState>) -> Self {
+        Self {
+            store: Arc::clone(&session.conf),
+            read_only: session.read_only.then(|| Arc::downgrade(session)),
+        }
+    }
+
+    /// ON-E1: `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` (`SESSION`) for a change of a read-only session's
+    /// configuration, as `SET` gives it; `Ok` for any other session.
+    fn refuse_read_only(&self) -> Result<(), KrishivError> {
+        let Some(state) = &self.read_only else {
+            return Ok(());
+        };
+        let class = krishiv_sql::StatementClass::Session;
+        let e: KrishivError = krishiv_common::error::KrishivMcpStatementNotAllowed {
+            statement_class: class.name().to_owned(),
+        }
+        .into();
+        Err(match state.upgrade() {
+            Some(state) => crate::access::audit_read_only(&state, class, e),
+            None => e,
+        })
+    }
+
+    /// Whether the read-only session this handle came from is still alive (tests: a refusal after it
+    /// ended writes no audit record).
+    #[cfg(test)]
+    pub(crate) fn read_only_session_alive(&self) -> bool {
+        self.read_only
+            .as_ref()
+            .is_some_and(|w| w.strong_count() > 0)
     }
 
     /// The value of `key`: a set value or a registered entry's default;
@@ -778,7 +823,12 @@ impl RuntimeConf {
             if let Some(v) = self.get(at) {
                 return SparkConfValue::Value(v);
             }
-            let Some(entry) = self.spark_entry(at) else {
+            // A Spark key Krishiv takes as the alias of an entry with no default and no value
+            // (`spark.sql.shuffle.partitions`, a hint) answers Spark's default, as Spark does.
+            let entry = self
+                .spark_entry(at)
+                .or_else(|| krishiv_common::config::spark_default(self.store.profile.line(), at));
+            let Some(entry) = entry else {
                 return if hop == 0 {
                     SparkConfValue::NotFound
                 } else {
@@ -854,6 +904,7 @@ impl RuntimeConf {
     /// Spark key that is not a SQL one (`spark.executor.memory`); `KRISHIV_UNKNOWN_CONFIG` for an
     /// unknown `krishiv.*` key; `KRISHIV_INVALID_CONFIG_VALUE` for a value
     /// of the wrong type. Unknown keys of other prefixes are kept.
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for any key of a read-only session (ON-E1).
     /// `INVALID_CONF_VALUE.TIME_ZONE` for a session time zone (`spark.sql.session.timeZone`
     /// or `krishiv.sql.session.timeZone`) no zone database entry or offset names.
     ///
@@ -864,6 +915,7 @@ impl RuntimeConf {
     /// pair keeps Spark's text. Settings given at startup (`SessionBuilder::config`, the CLI's
     /// `--conf`) are the operator's own input and are not covered: their errors repeat the value.
     pub fn set(&self, key: &str, value: &str) -> Result<(), KrishivError> {
+        self.refuse_read_only()?;
         self.set_unredacted(key, value).map_err(|e| {
             if is_redacted_setting(key, Some(value)) {
                 e.with_value_redacted(value, key)
@@ -922,8 +974,10 @@ impl RuntimeConf {
     /// ```
     ///
     /// # Errors
-    /// `CANNOT_MODIFY_STATIC_CONFIG` or `CANNOT_MODIFY_CONFIG` as for [`Self::set`].
+    /// `CANNOT_MODIFY_STATIC_CONFIG` or `CANNOT_MODIFY_CONFIG` as for [`Self::set`];
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` for any key of a read-only session (ON-E1).
     pub fn unset(&self, key: &str) -> Result<(), KrishivError> {
+        self.refuse_read_only()?;
         if !self.is_modifiable(key) && !self.core_change_allowed(key) {
             return Err(cannot_modify(key));
         }

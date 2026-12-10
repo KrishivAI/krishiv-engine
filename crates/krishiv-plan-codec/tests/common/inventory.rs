@@ -1815,6 +1815,36 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             }),
         ),
         (
+            // The Connect form on TIMESTAMP values in a zone whose local time runs backwards: the
+            // merge checks each match's local time (feature `as_of_join_local_check`).
+            "as_of_join_local_check",
+            PhysNode::SortMergeJoin({
+                let j = join_plan(JoinType::Inner);
+                SortMergeJoinPlan {
+                    probe: j.probe,
+                    build: j.build,
+                    join_type: j.join_type,
+                    probe_keys: j.probe_keys,
+                    build_keys: j.build_keys,
+                    null_safe: j.null_safe,
+                    residual: None,
+                    single_match: false,
+                    as_of: Some(krishiv_exec::AsOfMergeSpec {
+                        left_column: 0,
+                        right_column: 0,
+                        direction: krishiv_exec::AsOfMergeDirection::Backward,
+                        allow_exact: true,
+                        distance: None,
+                        distance_on_every_pair: true,
+                        sort: None,
+                        left_cast: None,
+                        right_cast: None,
+                        local_zone: Some("America/New_York".to_owned()),
+                    }),
+                }
+            }),
+        ),
+        (
             // Forward on TIMESTAMP values in a zone whose local time runs backwards: the merge
             // descends through local times (feature `as_of_join_local_descent`).
             "as_of_join_local_descent",
