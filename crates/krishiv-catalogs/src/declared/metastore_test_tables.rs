@@ -105,6 +105,7 @@ pub(super) fn evolved_result(
 
 /// A Delta table of two columns `id long, name string` and two rows `(1, a), (2, b)` under `dir`,
 /// its log written as delta-spark writes commit 0.
+#[cfg(feature = "hive-session")]
 pub(super) fn delta_table(dir: &Path) {
     use super::delta_test_tables::{PLAIN, write_log, write_rows};
     let file = write_rows(dir);

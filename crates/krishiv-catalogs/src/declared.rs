@@ -322,14 +322,7 @@ pub use unity::UnityFactory;
 
 #[cfg(test)]
 mod call_tests;
-#[cfg(all(
-    test,
-    any(
-        feature = "unity-session",
-        feature = "hive-session",
-        feature = "glue-session"
-    )
-))]
+#[cfg(all(test, any(feature = "unity-session", feature = "hive-session")))]
 mod delta_test_tables;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
