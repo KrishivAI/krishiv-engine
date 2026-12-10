@@ -2283,23 +2283,27 @@ async fn sql_reads_the_data_frames_it_is_given() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sql_command_runs_with_the_data_frames_it_is_given() {
     let server = start().await;
-    let with_frame = |query: &str| pb::SqlCommand {
+    let with_frames = |query: &str, frames: &[(&str, &str)]| pb::SqlCommand {
         input: Some(relation(RelType::WithRelations(Box::new(
             pb::WithRelations {
                 root: Some(Box::new(
                     parameterised(query, &[], &[]).input.expect("input"),
                 )),
-                references: vec![relation(RelType::SubqueryAlias(Box::new(
-                    pb::SubqueryAlias {
-                        input: Some(Box::new(sql("SELECT id FROM range(3)"))),
-                        alias: "frame_0".to_owned(),
-                        qualifier: Vec::new(),
-                    },
-                )))],
+                references: frames
+                    .iter()
+                    .map(|(alias, query)| {
+                        relation(RelType::SubqueryAlias(Box::new(pb::SubqueryAlias {
+                            input: Some(Box::new(sql(query))),
+                            alias: (*alias).to_owned(),
+                            qualifier: Vec::new(),
+                        })))
+                    })
+                    .collect(),
             },
         )))),
         ..Default::default()
     };
+    let with_frame = |query: &str| with_frames(query, &[("frame_0", "SELECT id FROM range(3)")]);
     // As Spark 4.2.0: the command runs at `sql()`, once.
     sql_command(
         &server,
@@ -2318,24 +2322,48 @@ async fn a_sql_command_runs_with_the_data_frames_it_is_given() {
     )
     .await
     .expect("runs");
-    // A view of the client's under the alias is refused, never replaced.
+    // As Spark 4.2.0 (a run): an argument replaces a view of the client's under its alias, and
+    // the name is gone afterwards, so a view over it cannot be read either.
     sql_command(
         &server,
         parameterised("CREATE TEMP VIEW frame_0 AS SELECT 7 AS id", &[], &[]),
     )
     .await
     .expect("creates");
-    let status = sql_command(
+    sql_command(
         &server,
         with_frame("CREATE TEMP VIEW other AS SELECT * FROM frame_0"),
     )
     .await
-    .expect_err("refused");
-    assert_eq!(error_class(&status), "TEMP_TABLE_OR_VIEW_ALREADY_EXISTS");
+    .expect("replaces");
+    for query in ["SELECT id FROM frame_0", "SELECT * FROM other"] {
+        let status = run(&server, sql(query)).await.expect_err("dropped");
+        assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND", "{query}");
+    }
+    // Two arguments under one alias: the later one is read (Spark 4.2.0 inserts 5).
+    sql_command(
+        &server,
+        parameterised("CREATE TABLE t_dup (n BIGINT) USING parquet", &[], &[]),
+    )
+    .await
+    .expect("creates");
+    sql_command(
+        &server,
+        with_frames(
+            "INSERT INTO t_dup SELECT count(*) FROM f",
+            &[("f", "SELECT 1 AS id"), ("f", "SELECT id FROM range(5)")],
+        ),
+    )
+    .await
+    .expect("inserts");
     assert_eq!(
-        run(&server, sql("SELECT id FROM frame_0"))
+        run(&server, sql("SELECT n FROM t_dup"))
             .await
-            .expect("kept"),
-        strings(&[&["7"]])
+            .expect("reads"),
+        strings(&[&["5"]])
     );
+    let status = run(&server, sql("SELECT * FROM f"))
+        .await
+        .expect_err("dropped");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
 }

@@ -223,10 +223,12 @@ impl Drop for Views<'_> {
 /// or `None` when the statement is a query (or not a shape this handles), which the caller
 /// analyzes and answers as it is. As Spark 4.2.0 does: each argument is a temporary view under
 /// the client's alias while the command runs, and is dropped afterwards, so a view the command
-/// defines over one cannot be read later. An alias that is already a view is refused, not replaced.
+/// defines over one cannot be read later. As Spark's `createOrReplaceTempView`, an argument replaces
+/// a view of the client's with the same name (and a later argument an earlier one of its alias),
+/// and that name is gone afterwards.
 ///
 /// # Errors
-/// The argument relations' errors, `TEMP_TABLE_OR_VIEW_ALREADY_EXISTS`, and as [`run`].
+/// The argument relations' errors, and as [`run`].
 pub(super) async fn with_references(
     entry: &SessionEntry,
     command: &pb::SqlCommand,
@@ -296,7 +298,7 @@ pub(super) async fn with_references(
         };
         // The operation id belongs to the statement, which takes it once.
         let df = requested.frame(session, helper_options.clone()).await?;
-        df.create_temp_view(&format!("`{}`", alias.replace('`', "``")))
+        df.create_or_replace_temp_view(&format!("`{}`", alias.replace('`', "``")))
             .await?;
         views.names.push(alias.to_owned());
         held.push((requested, df));

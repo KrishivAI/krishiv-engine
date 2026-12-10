@@ -286,13 +286,31 @@ fn hex_double(text: &str) -> Option<f64> {
     if bits == 0 {
         return Some(0.0);
     }
+    // Round once, as Java does: to the bits a double keeps at this magnitude (53, fewer below
+    // the normal range, whose last bit is 2^-1074), half to even, the sticky bit included.
+    let top = 63 - i64::from(bits.leading_zeros());
+    let keep = (scale + top + 1075).min(53);
+    if keep < 0 {
+        // Below half of the smallest subnormal.
+        return Some(0.0);
+    }
+    let drop = top + 1 - keep;
+    let (mut kept, rest, half) = match drop {
+        ..=0 => (bits, 0, 1),
+        64.. => (0, bits, 1 << 63),
+        _ => (bits >> drop, bits & ((1 << drop) - 1), 1 << (drop - 1)),
+    };
+    if rest > half || (rest == half && kept & 1 == 1) {
+        kept += 1;
+    }
     #[expect(
         clippy::cast_precision_loss,
-        reason = "rounding to a double is the intent"
+        reason = "at most 2^53 after rounding, so exact"
     )]
-    let mut value = bits as f64;
-    // In steps a double can hold: the whole power of two may not be one.
-    let mut left = scale.clamp(-2200, 2200);
+    let mut value = kept as f64;
+    // In steps a double can hold: the whole power of two may not be one. Every step is exact
+    // but the last, which lands on the already rounded value (or overflows).
+    let mut left = scale.saturating_add(drop.max(0)).clamp(-2200, 2200);
     while left != 0 {
         let step = left.clamp(-1000, 1000);
         value *= 2f64.powi(i32::try_from(step).ok()?);
@@ -844,7 +862,33 @@ fn grouped(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_CROSSTAB_TEXT, crosstab_rows, hold, java_double};
+    use super::{MAX_CROSSTAB_TEXT, crosstab_rows, hex_double, hold, java_double};
+
+    #[test]
+    fn a_hexadecimal_double_is_rounded_once_as_java_rounds_it() {
+        for (text, bits) in [
+            ("1p0", 1f64.to_bits()),
+            ("1.8p1", 3f64.to_bits()),
+            ("0.0000000000001p-1022", 1),
+            ("1p-1074", 1),
+            // Ties go to the even neighbour, a sticky bit past the kept ones breaks them.
+            ("1p-1075", 0),
+            ("1.000000000000000001p-1075", 1),
+            ("2.8p-1074", 2),
+            ("3.8p-1074", 4),
+            ("2.8000000000000004p-1074", 3),
+            ("1p-1200", 0),
+            ("1.fffffffffffff7p1023", f64::MAX.to_bits()),
+            ("1.fffffffffffff8p1023", f64::INFINITY.to_bits()),
+            ("1.00000000000008p0", 1f64.to_bits()),
+            (
+                "1.000000000000080000000001p0",
+                (1.0 + f64::EPSILON).to_bits(),
+            ),
+        ] {
+            assert_eq!(hex_double(text).map(f64::to_bits), Some(bits), "{text}");
+        }
+    }
 
     #[test]
     fn a_percentile_reads_the_numbers_java_reads() {
