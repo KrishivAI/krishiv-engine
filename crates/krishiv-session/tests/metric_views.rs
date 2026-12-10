@@ -135,6 +135,14 @@ fn error_matches(e: &KrishivError, want: &Value, by_class: bool) -> Result<(), S
     if class != condition {
         return Err(format!("class {class} vs {condition}: {e}"));
     }
+    // Spark's own internal errors are reproduced on purpose and marked so (design §5); no other
+    // error of a metric view is.
+    if e.is_spark_internal_reproduced() != (condition == "INTERNAL_ERROR") {
+        return Err(format!(
+            "spark_internal_reproduced {} for {condition}: {e}",
+            e.is_spark_internal_reproduced()
+        ));
+    }
     if let Some(state) = want["sqlstate"].as_str()
         && e.sql_state() != Some(state)
     {
