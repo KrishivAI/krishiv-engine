@@ -12,9 +12,10 @@ on:
     - cron: "37 1 * * *"
   workflow_dispatch:
 
-# Only the newest commit of main matters: a newer push cancels an analysis still running.
+# Only the newest commit of main matters: a newer push cancels a push analysis still running (the nightly run is
+# its own group, so a merge at night does not cancel it).
 concurrency:
-  group: codeql-${{ github.ref }}
+  group: codeql-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 # Deny everything at the workflow level; the job grants only what the analysis needs.

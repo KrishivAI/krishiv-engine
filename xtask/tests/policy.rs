@@ -540,6 +540,13 @@ fn ci_policy_wiring() {
             );
         }
     }
+    // A queue entry whose base script ignores EVENT is not judged (bootstrap of the CI split).
+    assert!(
+        job(&ci, "budgets").contains(
+            "if [ \"$EVENT\" = merge_group ] && ! grep -qF 'EVENT:-pull_request' .github/scripts/budgets-measurement.sh; then"
+        ) && read(".github/scripts/budgets-measurement.sh").contains("event=${EVENT:-pull_request}"),
+        "the budgets gate passes a queue entry whose base cannot find a merge_group measurement"
+    );
     for name in ["budgets-measure", "budgets", "gates-ready"] {
         assert!(
             job(&ci, name)

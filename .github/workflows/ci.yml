@@ -208,7 +208,7 @@ jobs:
           if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; then
             files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             grep -qE '^(ui/|crates/krishiv-ui-assets/|\.github/actions/setup-uv/|\.github/workflows/ci\.yml$)' <<< "$files" || ui=false
-            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|tests/scripts/check_proto_manifest\.py$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
+            grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
           fi
           { echo "ui=$ui"; echo "protos=$protos"; } >> "$GITHUB_OUTPUT"
           echo "ui: $ui, protos: $protos"
@@ -1550,8 +1550,10 @@ jobs:
   # Budget and wheel-size gates are in this workflow, after the jobs they judge
   # (`needs`), so no job holds a runner while it waits for a measurement. Adding or
   # removing a label re-runs just these two jobs (pr-policy.yml, `regate`), which
-  # read the labels live. Both are required checks; skipped in the merge queue.
-  # Budget gate (pull requests only): compares the measurement made by ci.yml's
+  # read the labels live. Both are required checks. CI split (tier C): `budgets`
+  # judges in the merge queue (and with `run-full-ci`) and passes through on a
+  # plain pull request; `wheel-sizes` is skipped in the merge queue.
+  # Budget gate: compares the measurement made by ci.yml's
   # `budgets-measure` job for this head with the measurement main-measure.yml
   # made on main for the commit that measurement was built on top of (the
   # first parent of the merge commit, recorded as `measured-base-sha`; see
@@ -1679,6 +1681,15 @@ jobs:
         # Assign first: a failing command substitution inside `echo` would not
         # fail the step.
         run: |
+          # A base whose script predates the merge-queue measurement (it ignores EVENT and looks only for a
+          # pull_request run) cannot find the queue commit's run: such a queue entry is not judged here, as a base
+          # that predates the main-measurement gate is not (CI split bootstrap; that PR's budgets are judged on the
+          # PR with the run-full-ci label).
+          if [ "$EVENT" = merge_group ] && ! grep -qF 'EVENT:-pull_request' .github/scripts/budgets-measurement.sh; then
+            echo "result=unsupported" >> "$GITHUB_OUTPUT"
+            echo "The base commit's budgets-measurement.sh predates the merge-queue measurement; this queue entry is not judged here." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           result=$(.github/scripts/budgets-measurement.sh)
           echo "result=$result" >> "$GITHUB_OUTPUT"
           if [ "$result" = pending ]; then
