@@ -972,4 +972,27 @@ mod tests {
         assert_ne!(ROW_WRITE_COLUMN, ROW_FILE_COLUMN);
         assert!(MERGE_ON_READ_OPTION.starts_with("__krishiv_"));
     }
+
+    #[test]
+    fn a_table_without_metadata_deletes_rewrites_instead() {
+        use krishiv_common::error::ErrorClass;
+        let table = Caps(RowLevelCapabilities::copy_on_write(
+            CardinalityRule::SparkMergeCardinality,
+        ));
+        let filter = krishiv_io::PushdownExpr::IsNull(ColumnPath::new("a"));
+        // Spark's default `canDeleteWhere` answer: the statement rewrites.
+        assert!(!table.can_delete_where(&filter).expect("no error"));
+        let request = RowLevelWrite::new(
+            RowLevelOperation::Delete,
+            "t",
+            table_schema(),
+            Vec::new(),
+            None,
+        );
+        let err = table
+            .delete_where(&request, &filter)
+            .err()
+            .expect("refused");
+        assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    }
 }
