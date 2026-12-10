@@ -40,12 +40,35 @@ pub(crate) fn push(
     time_zone: &str,
     stats: Option<&dyn Statistics>,
 ) -> Result<Arc<LogicalPlan>, KrishivError> {
+    let outer = outer_columns(&root);
     let root = dag::rewrite_up(root, &mut |p| {
-        Ok(at_project(&p, time_zone, stats).unwrap_or(p))
+        Ok(at_project(&p, time_zone, stats, &outer).unwrap_or(p))
     })?;
     dag::rewrite_up(root, &mut |p| {
-        Ok(at_filter(&p, time_zone, stats).unwrap_or(p))
+        Ok(at_filter(&p, time_zone, stats, &outer).unwrap_or(p))
     })
+}
+
+/// The attributes any subquery of `root` reads as outer columns. A scan with
+/// such a column is never rewritten: the reference is neither collected nor
+/// retyped (expression walks do not enter subquery plans), so a rewrite would
+/// leave it typed `VARIANT` over a struct. Spark never meets it (its
+/// subqueries are joins by then), so the operation is left as it is (design
+/// 0.4-VS1 §3 item 1). The whole plan is searched, not the operation's own
+/// filters: the rewrite runs bottom-up, so a `Filter` with the subquery above
+/// a shorter `Filter` chain is seen only after that chain was rewritten.
+fn outer_columns(root: &Arc<LogicalPlan>) -> crate::expr::Attrs {
+    let mut out = crate::expr::Attrs::default();
+    let mut seen = crate::expr::AddrSet::<LogicalPlan>::default();
+    let mut stack = vec![root];
+    while let Some(p) = stack.pop() {
+        if !seen.insert(Arc::as_ptr(p)) {
+            continue;
+        }
+        p.for_each_expr(&mut |e| crate::expr::outer_columns_into(e, &mut out));
+        p.for_each_child(&mut |c| stack.push(c));
+    }
+    out
 }
 
 /// `Project` over `Filter`s over an eligible scan, rewritten.
@@ -53,12 +76,13 @@ fn at_project(
     p: &Arc<LogicalPlan>,
     time_zone: &str,
     stats: Option<&dyn Statistics>,
+    outer: &crate::expr::Attrs,
 ) -> Option<Arc<LogicalPlan>> {
     let PlanNode::Project { input, exprs } = &p.node else {
         return None;
     };
     let (filters, scan) = chain(input, stats)?;
-    if exprs.iter().chain(&filters).any(|e| correlated_to(e, scan)) {
+    if correlated(scan, outer) {
         return None;
     }
     let mut requests = Requests::new(scan, time_zone, true)?;
@@ -95,12 +119,13 @@ fn at_filter(
     p: &Arc<LogicalPlan>,
     time_zone: &str,
     stats: Option<&dyn Statistics>,
+    outer: &crate::expr::Attrs,
 ) -> Option<Arc<LogicalPlan>> {
     if !matches!(p.node, PlanNode::Filter { .. }) {
         return None;
     }
     let (filters, scan) = chain(p, stats)?;
-    if filters.iter().any(|e| correlated_to(e, scan)) {
+    if correlated(scan, outer) {
         return None;
     }
     // The scan's own columns are the output, so a struct holding a variant
@@ -160,13 +185,10 @@ fn chain<'a>(
     }
 }
 
-/// Whether a subquery of `e` reads a column of `scan` as an outer column.
-/// Such a reference is neither collected nor retyped (expression walks do not
-/// enter subquery plans), so a rewrite would leave it typed `VARIANT` over a
-/// struct; Spark never meets it (its subqueries are joins by then), so the
-/// operation is left as it is (design 0.4-VS1 §3 item 1).
-fn correlated_to(e: &Expr, scan: &Scan) -> bool {
-    crate::expr::reads_outer_column(e, |id| scan.output.iter().any(|c| c.id == id))
+/// Whether a subquery reads a column of `scan` as an outer column (see
+/// [`outer_columns`]).
+fn correlated(scan: &Scan, outer: &crate::expr::Attrs) -> bool {
+    scan.output.iter().any(|c| outer.contains(&c.id))
 }
 
 /// A scan of Parquet files (read by path, or a table whose provider reads
