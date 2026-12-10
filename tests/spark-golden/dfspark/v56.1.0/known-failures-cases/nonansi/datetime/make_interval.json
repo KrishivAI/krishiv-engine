@@ -1,0 +1,10 @@
+{
+  "cases": {
+    "dfs-error-expected-none": [
+      7,
+      8
+    ]
+  },
+  "file": "nonansi/datetime/make_interval",
+  "format_version": 1
+}
