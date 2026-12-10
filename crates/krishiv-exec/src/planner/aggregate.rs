@@ -156,6 +156,11 @@ impl Planner<'_> {
         // Sort aggregation (design `P3-sortagg-morsel-runs.md` §1): a
         // candidate only; the scan proves its key ranges at run time.
         let sorted_key = self.sorted_runs_candidate(&input, &single);
+        // The mark goes on the final aggregate only: when the two phases are
+        // fused, that is the breaker whose `sorted_*` metrics say whether the
+        // scan proved its ranges (unfused, the partial's sink prints them;
+        // a partial phase ignores the key, §5).
+        let partial_detail = detail.clone();
         if sorted_key.is_some() {
             detail.push_str(&format!(", sorted runs candidate: {}", list(&keys[..1])));
         }
@@ -180,7 +185,8 @@ impl Planner<'_> {
                 ..single
             };
             let plan = crate::physical::final_of(&partial)?;
-            let partial = self.partial_node(input, partial, "PartialHashAggregate", &detail)?;
+            let partial =
+                self.partial_node(input, partial, "PartialHashAggregate", &partial_detail)?;
             (self.require(partial, required)?, plan)
         } else if let Some([first, merge, last]) =
             crate::physical::distinct_phases(&single, single.unsorted_map_keys_from.is_some())

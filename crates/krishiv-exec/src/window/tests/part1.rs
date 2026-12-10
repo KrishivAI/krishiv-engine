@@ -622,7 +622,9 @@ async fn exact_and_string_frames_from_disk() {
 /// give the in-memory result.
 #[tokio::test]
 async fn spilled_batches_of_alternating_sizes_read_back_from_a_full_pool() {
-    for large in [300, 1_500] {
+    // 600 rows and more: a smaller batch's evaluation fits the headroom kept for the read and a spill
+    // write's scratch (`SPILL_SCRATCH`), so it would not narrow.
+    for large in [600, 1_500] {
         alternating_sizes_from_a_full_pool(large, functions(), true).await;
     }
 }

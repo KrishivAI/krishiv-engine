@@ -1733,6 +1733,7 @@ impl<'s> Parser<'s> {
     // ---- relations ----------------------------------------------------------
 }
 
+mod json_table;
 mod query;
 
 mod create;

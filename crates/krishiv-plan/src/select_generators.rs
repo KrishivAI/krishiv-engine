@@ -27,8 +27,9 @@ struct Call {
     listed: bool,
 }
 
-/// The generator a select item is, looking through `AS name` / `AS (a, b)`.
-fn generator_call(item: &Expr) -> Option<Call> {
+/// The generator a select item is, looking through `AS name` / `AS (a, b)`. With
+/// `builtin_qualifiers` (Spark 4.2 on) a call qualified `builtin` / `system.builtin` is one too.
+fn generator_call(item: &Expr, builtin_qualifiers: bool) -> Option<Call> {
     let (inner, names, aliased, listed) = match &item.node {
         ExprNode::Alias { expr, name } => (expr.as_ref(), vec![name.clone()], true, false),
         ExprNode::MultiAlias { expr, names } => (expr.as_ref(), names.clone(), false, true),
@@ -37,10 +38,34 @@ fn generator_call(item: &Expr) -> Option<Call> {
     let ExprNode::Function(call) = &inner.node else {
         return None;
     };
-    if !call.qualifier.is_empty() || call.distinct || call.filter.is_some() {
+    let qualified_ok = call.qualifier.is_empty()
+        || (builtin_qualifiers && crate::analyzer::names_builtin(&call.qualifier));
+    // `WITHIN GROUP` makes it no generator call: the analyzer refuses it
+    // (`FUNCTION_WITH_UNSUPPORTED_SYNTAX`, Spark 4.2.0).
+    if !qualified_ok || call.distinct || call.filter.is_some() || !call.within_group.is_empty() {
         return None;
     }
     let (kind, outer) = GeneratorKind::of_name(&call.name.to_ascii_lowercase())?;
+    // `variant_explode` is a table function only: the analyzer refuses it here
+    // (`NOT_A_SCALAR_FUNCTION`), so it is never lifted.
+    if matches!(kind, GeneratorKind::VariantExplode) {
+        return None;
+    }
+    // A name other than the generator's one parameter is the analyzer's
+    // UNRECOGNIZED_PARAMETER_NAME, so such a call is not lifted here.
+    let param = if matches!(kind, GeneratorKind::Inline) {
+        "input"
+    } else {
+        "collection"
+    };
+    if call
+        .arg_names
+        .iter()
+        .flatten()
+        .any(|n| !n.eq_ignore_ascii_case(param))
+    {
+        return None;
+    }
     let [arg] = &call.args[..] else {
         return None;
     };
@@ -56,7 +81,8 @@ fn generator_call(item: &Expr) -> Option<Call> {
 
 /// Whether `e` calls a built-in aggregate function outside a window. A call counts only when it
 /// is unqualified or qualified `builtin` / `system.builtin`, as the analyzer resolves it: `session.sum(x)` and
-/// `ns.sum(x)` are UDF calls. Each distinct node is visited once (expressions are DAGs).
+/// `ns.sum(x)` are UDF calls. Each distinct node is visited once (expressions are DAGs). The qualifier is
+/// read by its spelling: before Spark 4.2 a `builtin.sum(x)` call is refused when it resolves, whatever node holds it.
 fn has_aggregate(e: &Expr) -> bool {
     let mut seen: HashSet<*const Expr> = HashSet::new();
     let mut stack: Vec<&Expr> = vec![e];
@@ -65,7 +91,7 @@ fn has_aggregate(e: &Expr) -> bool {
             continue;
         }
         if let ExprNode::Function(call) = &e.node
-            && (call.qualifier.is_empty() || crate::analyzer::is_builtin_qualifier(&call.qualifier))
+            && (call.qualifier.is_empty() || crate::analyzer::names_builtin(&call.qualifier))
             && crate::analyzer::BuiltinFunctions::is_aggregate(&call.name)
         {
             return true;
@@ -115,13 +141,18 @@ fn generate(
 /// `SELECT items` over `input`: the node to build, a `Project`, or when the list holds a
 /// generator beside an aggregate a global `Aggregate`, or the `Project` over the `Generate`
 /// nodes of its top-level generator calls. `origin` gives the origin of each node made below
-/// the returned one.
+/// the returned one. `builtin_qualifiers` (the session's grammar is Spark 4.2's or later) makes
+/// `builtin.explode(..)` / `system.builtin.explode(..)` a generator call too.
 pub fn select_with_generators(
     input: Arc<LogicalPlan>,
     items: Vec<Arc<Expr>>,
+    builtin_qualifiers: bool,
     mut origin: impl FnMut() -> Origin,
 ) -> PlanNode {
-    if !items.iter().any(|i| generator_call(i).is_some()) {
+    if !items
+        .iter()
+        .any(|i| generator_call(i, builtin_qualifiers).is_some())
+    {
         return PlanNode::Project {
             input,
             exprs: items,
@@ -138,7 +169,7 @@ pub fn select_with_generators(
     let mut plan = input;
     let mut out = Vec::with_capacity(items.len());
     for (index, item) in items.into_iter().enumerate() {
-        match generator_call(&item) {
+        match generator_call(&item, builtin_qualifiers) {
             Some(call) => {
                 let (next, read) = generate(plan, call, index, item.origin, origin());
                 plan = next;
@@ -156,11 +187,13 @@ pub fn select_with_generators(
 /// `withColumn(name, value)` over `input` for a generator `value` (any alias it carries is
 /// replaced by `name`, so a generator of several columns is `UDTF_ALIAS_NUMBER_MISMATCH`): the
 /// node to build, or `None` when `value` is no generator call. The generated column replaces the
-/// column called `name`, or follows the others.
+/// column called `name`, or follows the others. `builtin_qualifiers` as for
+/// [`select_with_generators`].
 pub fn with_column_generator(
     input: &Arc<LogicalPlan>,
     name: &str,
     value: &Arc<Expr>,
+    builtin_qualifiers: bool,
     mut origin: impl FnMut() -> Origin,
 ) -> Option<PlanNode> {
     let mut bare = value;
@@ -174,7 +207,7 @@ pub fn with_column_generator(
         name: generated.clone(),
     })
     .with_origin(value.origin);
-    let call = generator_call(&named)?;
+    let call = generator_call(&named, builtin_qualifiers)?;
     let qualifier = generate_qualifier(0, true);
     let (plan, _) = generate(Arc::clone(input), call, 0, value.origin, origin());
     let read = Expr::column([qualifier, generated]).with_origin(value.origin);

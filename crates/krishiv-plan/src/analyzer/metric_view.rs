@@ -255,7 +255,8 @@ impl Resolver<'_> {
                 return Err(AnalysisError::new(
                     KrishivError::from(InternalError {
                         message: format!("key not found: ExprId({},{})", id.0, "metric-view"),
-                    }),
+                    })
+                    .reproducing_spark_internal(),
                     p.origin,
                 ));
             }
@@ -397,7 +398,7 @@ impl Resolver<'_> {
             rewritten.push(Arc::clone(e).transform_up(&mut |x| {
                 Ok::<_, AnalysisError>(match self.measure_expr(&x, &m.measures) {
                     Some(r) => {
-                        if let Some(name) = measure_name(&x)
+                        if let Some(name) = measure_name(&x, self.ctx.profile)
                             && !used.iter().any(|u| self.same_name(u, name))
                         {
                             used.push(name.to_owned());
@@ -517,7 +518,7 @@ impl Resolver<'_> {
     /// `measure(m)` with `m` naming a measure of the view: that measure's expression (`m` itself:
     /// [`measure_name`]).
     fn measure_expr(&self, x: &Arc<Expr>, measures: &[MetricColumn]) -> Option<Arc<Expr>> {
-        let name = measure_name(x)?;
+        let name = measure_name(x, self.ctx.profile)?;
         measures
             .iter()
             .find(|m| self.same_name(&m.name, name))
@@ -840,16 +841,16 @@ pub fn refuse_unplannable(plan: &LogicalPlan) -> Result<(), KrishivError> {
         std::ops::ControlFlow::Continue(())
     });
     if measure {
-        return Err(InternalError {
+        return Err(KrishivError::from(InternalError {
             message: UNEVALUABLE.to_owned(),
-        }
-        .into());
+        })
+        .reproducing_spark_internal());
     }
     if read {
-        return Err(InternalError {
+        return Err(KrishivError::from(InternalError {
             message: PLANNING_FAILED.to_owned(),
-        }
-        .into());
+        })
+        .reproducing_spark_internal());
     }
     Ok(())
 }
@@ -858,7 +859,8 @@ pub fn refuse_unplannable(plan: &LogicalPlan) -> Result<(), KrishivError> {
 /// failure, in every mode).
 #[must_use]
 pub fn is_unplannable(e: &KrishivError) -> bool {
-    e.error_class() == krishiv_common::error::ErrorClass::InternalError
+    e.is_spark_internal_reproduced()
+        && e.error_class() == krishiv_common::error::ErrorClass::InternalError
         && e.message_parameters()
             .iter()
             .any(|(k, v)| *k == "message" && (v == PLANNING_FAILED || v == UNEVALUABLE))
@@ -938,13 +940,16 @@ fn names_column(columns: &[&MetricColumn], name: &str, same: impl Fn(&str, &str)
 /// The measure `measure(m)` names (unresolved). Only the built-in reads a measure: a call
 /// qualified by anything but `builtin.` / `system.builtin.` is a catalog function of that name
 /// (Spark 4.2.1: `default.measure(m)` over a measure is `MISSING_AGGREGATION`, #941 review).
-fn measure_name(x: &Expr) -> Option<&str> {
+/// Metric views are created from 4.2 on, where both qualifiers name the built-ins; an older
+/// profile can still read one through a shared catalog, and there `builtin` is an ordinary
+/// namespace, so a qualified `measure` is not the built-in.
+fn measure_name(x: &Expr, profile: super::SparkProfile) -> Option<&str> {
     let ExprNode::Function(f) = &x.node else {
         return None;
     };
     if !f.name.eq_ignore_ascii_case(MEASURE)
         || f.args.len() != 1
-        || !(f.qualifier.is_empty() || super::bind::is_builtin_qualifier(&f.qualifier))
+        || !(f.qualifier.is_empty() || super::bind::is_builtin_qualifier(&f.qualifier, profile))
     {
         return None;
     }
