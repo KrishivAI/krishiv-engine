@@ -863,7 +863,8 @@ pub(crate) fn fused_distinct<'p>(
         }
     }
     let single = AggregatePlan {
-        unsorted_map_keys_from: first.unsorted_map_keys_from,
+        // Only a boundary past the keys is the plan's own; at the keys it is the flag `kept` alone.
+        unsorted_map_keys_from: first.unsorted_map_keys_from.filter(|b| *b > k),
         group_by: first.group_by.get(..k)?.to_vec(),
         aggregates,
         distinct,
