@@ -1186,10 +1186,7 @@ impl Resolver<'_> {
         }
         // Spark's column name shows the implicit cast of a default-strength operand to an ICU
         // collation (`collate(a, unicode_ci) = 'A' collate UNICODE_CI`, `collations-basic` 46-56).
-        let search = (KEYED_SEARCH.contains(&name)
-            || matches!(c.family(), CollationFamily::Icu { .. }))
-        .then_some(c);
-        self.compare_keys(e, kids, n, |_| string_of(c), search, in_agg, window_fn, cx)
+        self.compare_keys(e, kids, n, |_| string_of(c), Some(c), in_agg, window_fn, cx)
             .map(Some)
     }
 

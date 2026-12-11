@@ -945,12 +945,12 @@ fn lcase_and_rtrim_comparisons_compare_keys() {
     ] {
         assert_eq!(t(sql), want, "{sql}");
     }
-    // The column name is the call as written.
+    // The column name shows the implicit cast of the literal to the collation (Spark 4.2 goldens).
     let s = Session::new().unwrap();
     let df = block_on(s.sql("SELECT 'a' COLLATE utf8_lcase = 'A'")).unwrap();
     assert_eq!(
         block_on(df.schema()).unwrap().field(0).name(),
-        "(collate(a, utf8_lcase) = A)"
+        "(collate(a, utf8_lcase) = 'A' collate UTF8_LCASE)"
     );
 }
 

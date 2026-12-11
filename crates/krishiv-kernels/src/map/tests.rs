@@ -1010,3 +1010,86 @@ fn nested_and_view_keys_group_by_value() {
     let hashed = hashable(keys.as_ref()).unwrap();
     assert!(!has_view(hashed.data_type()));
 }
+
+fn doubles(v: &[f64]) -> ArrayRef {
+    Arc::new(arrow_array::Float64Array::from(v.to_vec()))
+}
+
+/// The keys of the only map of `m`, as doubles.
+fn only_keys(m: &MapArray) -> Vec<f64> {
+    m.keys()
+        .as_primitive::<arrow_array::types::Float64Type>()
+        .values()
+        .to_vec()
+}
+
+#[test]
+fn every_builder_stores_a_negative_zero_key_as_zero_and_one_nan() {
+    let entries = test_entries(DataType::Float64, DataType::Int32, true);
+    let sign = |k: &[f64]| k.iter().map(|v| v.is_sign_negative()).collect::<Vec<_>>();
+    let nan2 = f64::from_bits(f64::NAN.to_bits() ^ 1);
+
+    // map_from_arrays
+    let vals = |n: usize| list_of(ints(&vec![Some(1); n]), &[n], &[false]);
+    let m = from_arrays(
+        &list_of(doubles(&[-0.0]), &[1], &[false]),
+        &vals(1),
+        1,
+        &entries,
+        DedupPolicy::Exception,
+    )
+    .unwrap();
+    assert_eq!(sign(&only_keys(&m)), [false]);
+    let two = list_of(doubles(&[-0.0, 0.0]), &[2], &[false]);
+    let e = from_arrays(&two, &vals(2), 1, &entries, DedupPolicy::Exception).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DuplicatedMapKey);
+    let m = from_arrays(&two, &vals(2), 1, &entries, DedupPolicy::LastWin).unwrap();
+    assert_eq!(only_keys(&m).len(), 1);
+    let nans = list_of(doubles(&[f64::NAN, nan2]), &[2], &[false]);
+    let e = from_arrays(&nans, &vals(2), 1, &entries, DedupPolicy::Exception).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DuplicatedMapKey);
+
+    // map_from_entries
+    let st = |k: &[f64]| -> ArrayRef {
+        let fields = vec![
+            Arc::new(Field::new("k", DataType::Float64, false)),
+            Arc::new(Field::new("v", DataType::Int32, true)),
+        ];
+        let s = StructArray::new(
+            fields.into(),
+            vec![doubles(k), ints(&vec![Some(1); k.len()])],
+            None,
+        );
+        let f = Arc::new(Field::new("item", s.data_type().clone(), true));
+        Arc::new(ListArray::new(
+            f,
+            OffsetBuffer::from_lengths([k.len()]),
+            Arc::new(s),
+            None,
+        ))
+    };
+    let m = from_entries(&st(&[-0.0]), 1, &entries, DedupPolicy::Exception).unwrap();
+    assert_eq!(sign(&only_keys(&m)), [false]);
+    let e = from_entries(&st(&[-0.0, 0.0]), 1, &entries, DedupPolicy::Exception).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DuplicatedMapKey);
+
+    // map_concat: the same key in two maps
+    // Raw maps (as read from a file), not built by `create_map`: a raw -0.0 key.
+    let one = |k: f64| -> ArrayRef {
+        let DataType::Struct(fields) = entries.data_type().clone() else {
+            unreachable!()
+        };
+        let s = StructArray::new(fields, vec![doubles(&[k]), ints(&[Some(1)])], None);
+        Arc::new(MapArray::new(
+            Arc::clone(&entries),
+            OffsetBuffer::from_lengths([1]),
+            s,
+            None,
+            false,
+        ))
+    };
+    let m = concat(&[one(-0.0)], 1, &entries, DedupPolicy::Exception).unwrap();
+    assert_eq!(sign(&only_keys(&m)), [false]);
+    let e = concat(&[one(-0.0), one(0.0)], 1, &entries, DedupPolicy::Exception).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::DuplicatedMapKey);
+}
