@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Object-store requests per statement: how many HEADs a read of a file costs, cold and hot.
+
+use std::sync::Arc;
+
+use futures::executor::block_on;
+use krishiv_io::io::{FaultStore, GetRecord};
+use krishiv_io::{SettledLocalFileSystem, StoreId};
+use object_store::ObjectStore;
+
+use super::{LOCAL_STORE, Session};
+
+fn counted(s: &Session) -> Arc<FaultStore> {
+    let store = FaultStore::new(Arc::new(SettledLocalFileSystem::new()) as Arc<dyn ObjectStore>);
+    s.state.runtime.io.register_whole_listing_store(
+        StoreId::new(LOCAL_STORE),
+        Arc::clone(&store) as Arc<dyn ObjectStore>,
+    );
+    store
+}
+
+fn run(s: &Session, sql: &str) {
+    block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+}
+
+fn heads(log: &[GetRecord]) -> Vec<String> {
+    log.iter()
+        .filter(|r| r.head)
+        .map(|r| r.path.to_string())
+        .collect()
+}
+
+fn part_file(dir: &std::path::Path) -> String {
+    let file = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "parquet"))
+        .unwrap();
+    file.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_named_file_is_asked_for_its_metadata_once_per_statement() {
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("t");
+    run(
+        &s,
+        &format!(
+            "INSERT OVERWRITE DIRECTORY '{}' USING parquet \
+             SELECT CAST(id % 5 AS STRING) AS k, id AS v FROM range(1000)",
+            out.display()
+        ),
+    );
+    let file = part_file(&out);
+    let store = counted(&s);
+    for round in ["cold", "hot"] {
+        run(
+            &s,
+            &format!("SELECT k, sum(v) FROM parquet.`{file}` WHERE k = '3' GROUP BY k"),
+        );
+        let log = store.take_get_log();
+        let heads = heads(&log);
+        assert!(heads.len() <= 1, "{round}: {heads:?}");
+    }
+}
+
+/// A frame's first run takes the listing its analysis made; every later run lists the files again,
+/// so it sees files written since.
+#[test]
+fn only_a_frames_later_runs_list_its_files_again() {
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("t");
+    let write = |n: i64| {
+        let staged = dir.path().join(format!("s{n}"));
+        run(
+            &s,
+            &format!(
+                "INSERT OVERWRITE DIRECTORY '{}' USING parquet SELECT id AS v FROM range(0, {n}, 1, 1)",
+                staged.display()
+            ),
+        );
+        let file = part_file(&staged);
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::rename(&file, out.join(format!("part-{n}.parquet"))).unwrap();
+    };
+    write(10);
+    let store = counted(&s);
+    let df = block_on(s.sql(&format!("SELECT count(*) FROM parquet.`{}`", out.display()))).unwrap();
+    // Listings and metadata asks: what a listing of the directory costs.
+    let lists = |store: &FaultStore| {
+        store.stats().lists + store.take_get_log().iter().filter(|r| r.head).count() as u64
+    };
+    let after_sql = lists(&store);
+    let count = |df: &crate::DataFrame| {
+        let b = block_on(df.collect()).unwrap();
+        arrow_array::cast::AsArray::as_primitive::<arrow_array::types::Int64Type>(b[0].column(0))
+            .value(0)
+    };
+    assert_eq!(count(&df), 10);
+    assert_eq!(lists(&store), after_sql, "the first run listed again");
+    write(5);
+    let before = lists(&store);
+    assert_eq!(count(&df), 15);
+    assert!(lists(&store) > before, "a later run did not list again");
+}
+
+/// `system.queries.bytes_read` holds every byte the statement read from the store, its analysis'
+/// and planning's reads (the footer, schema inference) included.
+#[test]
+fn bytes_read_counts_the_reads_before_the_run() {
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("t");
+    run(
+        &s,
+        &format!(
+            "INSERT OVERWRITE DIRECTORY '{}' USING parquet \
+             SELECT CAST(id % 5 AS STRING) AS k, id AS v FROM range(0, 1000, 1, 1)",
+            out.display()
+        ),
+    );
+    let file = part_file(&out);
+    let store = counted(&s);
+    run(
+        &s,
+        &format!("SELECT /* bytes-marker */ k, sum(v) FROM parquet.`{file}` GROUP BY k"),
+    );
+    // The bytes of the ranges read (the stats' byte count also counts a HEAD as the object's size).
+    let served: u64 = store
+        .take_get_log()
+        .iter()
+        .filter_map(|r| match &r.range {
+            Some(object_store::GetRange::Bounded(b)) if !r.head => Some(b.end - b.start),
+            _ => None,
+        })
+        .sum();
+    assert!(served > 0);
+    let batches = block_on(async {
+        s.sql(
+            "SELECT bytes_read FROM system.queries \
+             WHERE query_text LIKE '%bytes-marker%' AND query_text NOT LIKE '%system.queries%'",
+        )
+        .await?
+        .collect()
+        .await
+    })
+    .unwrap();
+    let read = arrow_array::cast::AsArray::as_primitive::<arrow_array::types::Int64Type>(
+        batches[0].column(0),
+    )
+    .value(0);
+    assert_eq!(u64::try_from(read).unwrap(), served);
+}

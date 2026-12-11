@@ -181,6 +181,10 @@ pub(crate) struct PlanningClock {
     parse_started: std::sync::OnceLock<std::time::Instant>,
     /// Nanoseconds planned and not yet taken by a run.
     pending_ns: std::sync::atomic::AtomicU64,
+    /// The env's I/O read counter as far as runs have counted it: a run's `bytes_read` starts here, so
+    /// the reads of its analysis and planning (schema inference, footers, distinct-value samples)
+    /// count, and a later run of the same analysis does not count them again.
+    bytes_counted: std::sync::atomic::AtomicU64,
 }
 
 impl PlanningClock {
@@ -195,6 +199,18 @@ impl PlanningClock {
     pub(crate) fn analysis_done(&self, began: std::time::Instant) {
         let from = self.parse_started.get().copied().unwrap_or(began);
         self.add(from.elapsed());
+    }
+
+    /// The bytes of the env's I/O context no run has counted yet start after this value.
+    pub(crate) fn bytes_counted(&self) -> u64 {
+        self.bytes_counted
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// A run counted the env's reads up to `read` bytes.
+    pub(crate) fn count_bytes(&self, read: u64) {
+        self.bytes_counted
+            .fetch_max(read, std::sync::atomic::Ordering::AcqRel);
     }
 
     /// Adds `spent` (one physical planning of a run).
