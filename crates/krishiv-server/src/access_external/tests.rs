@@ -718,6 +718,54 @@ async fn an_answer_older_than_the_last_recorded_call_is_ignored() {
     );
 }
 
+/// Without the order of `Check`s, the older failure here would be reported: nothing was reported
+/// before it that could suppress it.
+#[tokio::test]
+async fn an_earlier_checks_late_failure_starts_no_outage() {
+    let s = serve(Mode::Fail, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let early = s.access.begin_call();
+    let late = s.access.begin_call();
+    s.access.note(late, Ok(9), true);
+    s.access.note(early, Err(CallFailure::DecisionCount), true);
+    assert_eq!(*told.lock().unwrap(), []);
+}
+
+/// A `Version` call that finished first never hides what an earlier `Check` has to tell the host;
+/// among `Check` calls, an earlier one's late outcome is still ignored.
+#[tokio::test]
+async fn a_later_version_call_never_drops_a_checks_report() {
+    let s = serve(Mode::Fail, None).await;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&told);
+    s.access
+        .report_to(move |state| sink.lock().unwrap().push(state));
+    let check = s.access.begin_call();
+    let version = s.access.begin_call();
+    s.access.note(version, Ok(9), false);
+    s.access.note(check, Err(CallFailure::Timeout), true);
+    assert_eq!(
+        s.access.current_version(),
+        PolicyVersion(9),
+        "the earlier failure leaves the later version"
+    );
+    // The end of the outage too.
+    let check = s.access.begin_call();
+    let version = s.access.begin_call();
+    s.access.note(version, Err(CallFailure::Timeout), false);
+    s.access.note(check, Ok(4), true);
+    assert_eq!(
+        *told.lock().unwrap(),
+        [
+            ServiceState::Failing(CallFailure::Timeout),
+            ServiceState::Answering
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_stale_version_is_not_trusted() {
     // Review D4: after an idle spell the first statement gets no reusable version.
@@ -1366,16 +1414,24 @@ async fn a_prefetch_answers_only_its_own_analysis() {
 /// for each change and without a word of the service's.
 #[tokio::test]
 async fn the_host_is_told_of_an_outage_and_of_its_end() {
-    for (mode, line) in [
-        (Mode::Fail, "gRPC status"),
-        (Mode::Slow, "no answer in time"),
-        (Mode::Short, "wrong number of decisions"),
+    for (mode, cause, line) in [
+        (
+            Mode::Fail,
+            CallFailure::Status(tonic::Code::Unavailable),
+            "(gRPC status Unavailable)",
+        ),
+        (Mode::Slow, CallFailure::Timeout, "(no answer in time)"),
+        (
+            Mode::Short,
+            CallFailure::DecisionCount,
+            "(wrong number of decisions)",
+        ),
     ] {
         let s = serve(mode, None).await;
         let told = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&told);
         s.access
-            .report_to(move |state| sink.lock().unwrap().push(state.to_string()));
+            .report_to(move |state| sink.lock().unwrap().push(state));
         // A second registration is dropped.
         s.access.report_to(|_| panic!("only the first one counts"));
         let policy = s.access.policy();
@@ -1388,7 +1444,8 @@ async fn the_host_is_told_of_an_outage_and_of_its_end() {
         }
         let told = told.lock().unwrap();
         assert_eq!(told.len(), 1, "{mode:?}: {told:?}");
-        assert!(told[0].contains(line), "{mode:?}: {told:?}");
+        assert_eq!(told[0], ServiceState::Failing(cause), "{mode:?}");
+        assert!(told[0].to_string().contains(line), "{mode:?}: {}", told[0]);
     }
 }
 

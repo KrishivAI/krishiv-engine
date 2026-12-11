@@ -64,7 +64,7 @@ fn chain(steps: i64) -> LogicalPlan {
 }
 
 /// Analyses `plan` warm (through `cache`) and cold, and asserts the same result or the same error.
-fn same(cache: &CachingAnalyzer, plan: LogicalPlan, c: &AnalysisContext) -> bool {
+pub(super) fn same(cache: &CachingAnalyzer, plan: LogicalPlan, c: &AnalysisContext) -> bool {
     let p = Plan::try_new(plan).unwrap();
     let before = cache.warm_starts();
     let warm = block_on(cache.analyze(&p, c));

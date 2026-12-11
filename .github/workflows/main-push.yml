@@ -1,0 +1,49 @@
+name: Main push
+
+# CI split (owner 2026-12-10, tier D): each push to main builds the full wheel matrix (wheels.yml, every platform)
+# and runs the publish dry run; nightly.yml runs both too (through ci.yml). Neither runs on a pull request or in
+# the merge queue. CodeQL (codeql.yml) and CodSpeed (codspeed.yml) are the other tier-D workflows.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Only the newest commit of main matters: a newer push cancels a run still going.
+concurrency:
+  group: main-push-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # The same steps as ci.yml's `release-dry-run` (nightly); keep them in sync.
+  release-dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: false
+      - uses: $/.github/actions/setup-mold
+      - run: .github/scripts/publish-dry-run.sh
+
+  wheels:
+    permissions:
+      contents: read
+      actions: read
+    uses: $/.github/workflows/wheels.yml

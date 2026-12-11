@@ -74,6 +74,7 @@ use crate::session::{Session, internal};
 
 pub(crate) mod command_schema;
 mod dirs;
+mod read_only;
 #[cfg(test)]
 mod tests;
 

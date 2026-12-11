@@ -12,7 +12,8 @@ name: Publish to TestPyPI
 #      `v*` tags. The environment's rules are not in this file: until the
 #      owner creates the environment with reviewers, the job cannot be
 #      approved and does not publish.
-#   2. the ref check below: only main or a `v*` tag may publish.
+#   2. the ref check below: only a release-candidate tag (`vX.Y.Z-rcN`) publishes. Its wheels are versioned
+#      X.Y.ZrcN (.github/scripts/rc-version.sh), so the final version is only ever uploaded by publish-pypi.yml.
 # Uploading uses PyPI trusted publishing (OIDC), so there is no API token
 # anywhere in this repository; the trusted publisher is configured on
 # test.pypi.org for this workflow file and the `testpypi` environment.
@@ -30,10 +31,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Fails before the hour of ci.yml when the ref cannot be uploaded.
+  rc-tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The ref is a release-candidate tag of this version
+        run: .github/scripts/rc-version.sh --require
+
   # Publishing needs every gate of ci.yml green on the exact commit being published: the job calls the
   # same reusable workflow nightly.yml calls (Miri, the fuzz-target build, the wheel matrix, ...), so no
   # earlier scheduled run is trusted.
   ci:
+    needs: rc-tag
     if: github.repository == 'KrishivAI/krishiv-engine' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     permissions:
       contents: read
@@ -68,6 +85,10 @@ jobs:
         run: |
           ls -l dist
           test "$(ls dist/*.whl | wc -l)" -ge 9
+          if ls dist/*.whl | grep -Ev '^dist/krishiv(_compat)?-[0-9]+\.[0-9]+\.[0-9]+rc[0-9]+-'; then
+            echo "::error::the wheels listed above do not carry a release-candidate version" >&2
+            exit 1
+          fi
       - name: Upload to TestPyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:

@@ -185,12 +185,18 @@ pub(crate) async fn spill_parts(
 }
 
 /// Writes `batch` in slices of about [`WRITE_SLICE`] bytes: a write's
-/// scratch is twice the slice plus the writer's buffer, so it stays small
+/// scratch is about four times the slice plus the writer's buffer
+/// ([`SPILL_SCRATCH`]), so it stays small
 /// whatever the chunk size. The size is the rows' frame bytes, not the
 /// batch's memory, which counts view buffers it shares with other batches.
 pub(crate) fn write_sliced(w: &mut SpillWriter, batch: &Batch) -> Result<()> {
+    write_in_slices(w, batch, WRITE_SLICE)
+}
+
+/// Writes `batch` in slices of about `slice` frame bytes (at least a row).
+pub(crate) fn write_in_slices(w: &mut SpillWriter, batch: &Batch, slice: usize) -> Result<()> {
     let (rows, bytes) = (batch.num_rows(), SpillWriter::frame_bytes(batch));
-    let per = (rows * WRITE_SLICE / bytes.max(1)).clamp(1, rows.max(1));
+    let per = (rows * slice / bytes.max(1)).clamp(1, rows.max(1));
     for start in (0..rows).step_by(per) {
         let slice = batch
             .slice(start, per.min(rows - start))
@@ -203,14 +209,15 @@ pub(crate) fn write_sliced(w: &mut SpillWriter, batch: &Batch) -> Result<()> {
 /// Bytes per spill write.
 pub(crate) const WRITE_SLICE: usize = 64 << 10;
 
-/// A spill writer's scratch for one write of a [`WRITE_SLICE`] slice: its
-/// 64 KiB buffer plus twice the slice it encodes.
-pub(crate) const SPILL_SCRATCH: usize = 3 * WRITE_SLICE;
+/// A spill writer's scratch for one write of a [`WRITE_SLICE`] slice, any
+/// codec: its 64 KiB buffer, the encoded body and a compressed copy of the
+/// largest buffer ([`SpillWriter::scratch_bound`], about 327 KiB).
+pub(crate) const SPILL_SCRATCH: usize = SpillWriter::scratch_bound(WRITE_SLICE);
 
 /// The least a spill writes at once when it can: a spill requested by the
 /// arbitrator funds its writer's scratch from the bytes it spills (see
 /// [`spill_parts`]), so writing at least the scratch keeps it off the pool.
-pub(crate) const SPILL_MIN: usize = 256 << 10;
+pub(crate) const SPILL_MIN: usize = 384 << 10;
 const _: () = assert!(SPILL_MIN >= SPILL_SCRATCH);
 
 /// Reserves `bytes` through arbitration (waiting, or asking other consumers

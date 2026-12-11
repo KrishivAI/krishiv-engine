@@ -475,10 +475,39 @@ pub async fn execute_plan(
                     show_string::render(&df, &shown, limits.max_batch_size).await?,
                 ));
             }
+            // A root `spark.sql` relation: Spark runs a command in it once, as `session.sql`
+            // does, and answers its rows; a query goes on as a relation, analyzed again below. The
+            // check carries no operation id: a query's frame below takes it, a command's rows frame
+            // has none (the id would be taken twice).
+            let root_plan = unpacked.as_ref().unwrap_or(plan);
+            let command_rows = match sql_command::of_root(root_plan) {
+                Some(command) => {
+                    // The statement may call a function the tenant persisted, as on the
+                    // `SqlCommand` path and in `execution_plan`: load them before it is analyzed.
+                    load_persisted_udfs(entry).await;
+                    let answer = sql_command::run(
+                        session,
+                        &command,
+                        helper_options.clone(),
+                        limits.max_batch_size,
+                    )
+                    .await?;
+                    answer.is_command.then_some(pb::Plan {
+                        op_type: Some(OpType::Root(Box::new(answer.relation))),
+                    })
+                }
+                None => None,
+            };
+            // The operation id named the command's own statement: its rows are read without it.
+            let frame_options = if command_rows.is_some() {
+                helper_options.clone()
+            } else {
+                query_options.clone()
+            };
             // Decompression (up to `maxPlanSize`) runs off the async workers.
             match Box::pin(execution_plan(
                 entry,
-                plan,
+                command_rows.as_ref().unwrap_or(plan),
                 limits,
                 &query_options,
                 &helper_options,
@@ -486,7 +515,7 @@ pub async fn execute_plan(
             .await?
             {
                 Executed::Relation(requested) => {
-                    let df = requested.frame(session, query_options).await?;
+                    let df = requested.frame(session, frame_options).await?;
                     let schema = df.schema_boxed().await?;
                     let schema_response = schema::proto_schema(&schema)?;
                     Ok(Prepared::Rows(
@@ -830,6 +859,12 @@ pub(crate) async fn load_persisted_udfs(entry: &SessionEntry) {
         return;
     }
     let session = entry.session();
+    // A read-only session runs no client code (ON-E1), so it loads none and asks nothing: asking
+    // would write a `krishiv::audit` refusal for a request that was not refused.
+    if session.is_read_only() {
+        entry.python().skip_load();
+        return;
+    }
     if crate::auth::enforce(&crate::auth::client_code(), session)
         .await
         .is_ok()

@@ -17,9 +17,11 @@ import markdown  # installed by the workflow: `uv run --with markdown==3.7`
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 
-PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title}</title><style>body{{font:16px/1.5 system-ui,sans-serif;max-width:50rem;margin:2rem auto;padding:0 1rem}}
-pre{{overflow:auto;background:#f4f4f4;padding:.75rem}}table{{border-collapse:collapse}}td,th{{border:1px solid #ccc;padding:.25rem .5rem}}</style>
+pre{{overflow:auto;background:#f4f4f4;padding:.75rem}}table{{border-collapse:collapse}}
+td,th{{border:1px solid #ccc;padding:.25rem .5rem}}</style>
 <p><a href="{up}index.html">docs home</a> &middot; <code>{path}</code></p>{body}</html>"""
 
 
@@ -33,9 +35,7 @@ def render(src: pathlib.Path, out_dir: pathlib.Path) -> pathlib.Path:
     dest = out_dir / rel.with_suffix(".html")
     dest.parent.mkdir(parents=True, exist_ok=True)
     up = "../" * (len(rel.parts) - 1)
-    dest.write_text(
-        PAGE.format(title=title, up=up, path=rel, body=body), encoding="utf-8"
-    )
+    dest.write_text(PAGE.format(title=title, up=up, path=rel, body=body), encoding="utf-8")
     return dest
 
 
@@ -45,9 +45,7 @@ def main(argv: list[str]) -> int:
         return 2
     out_dir = pathlib.Path(argv[0])
     changed = [ROOT / p for p in argv[1:]]
-    pages = [
-        p for p in changed if p.suffix == ".md" and DOCS in p.parents and p.exists()
-    ]
+    pages = [p for p in changed if p.suffix == ".md" and DOCS in p.parents and p.exists()]
     if not argv[1:]:
         pages = sorted(DOCS.rglob("*.md"))
     for p in pages:

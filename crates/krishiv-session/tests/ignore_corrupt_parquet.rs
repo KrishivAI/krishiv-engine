@@ -8,7 +8,7 @@
 //! `id BIGINT, s STRING` written by Spark, cut to half its length or by its
 //! last 3 bytes (`tests/scripts/ignore_corrupt_parquet.scala`).
 #![cfg(test)]
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 
 use std::path::{Path, PathBuf};

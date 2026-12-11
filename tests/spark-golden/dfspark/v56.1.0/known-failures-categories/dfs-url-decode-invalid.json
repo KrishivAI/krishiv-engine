@@ -1,0 +1,14 @@
+{
+  "category": "dfs-url-decode-invalid",
+  "format_version": 1,
+  "kind": "bug",
+  "owner": "DFS-4 triage",
+  "rules": [
+    {
+      "detail": "rows differ",
+      "file": "(url_decode|try_url_decode)$",
+      "order": 9080
+    }
+  ],
+  "summary": "url_decode/try_url_decode of a malformed escape returns three replacement characters, Spark one."
+}

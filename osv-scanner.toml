@@ -1,4 +1,5 @@
-# OSV-Scanner configuration (read from the directory of Cargo.lock).
+# OSV-Scanner configuration. The workflow passes it with `--config`, so it applies to every lock file in the
+# tree (without the flag a lock file reads only the osv-scanner.toml in its own directory).
 # Each ignore mirrors a reasoned `deny.toml` [advisories] ignore and expires,
 # so the scanner fails again if the dependency is still here by then.
 

@@ -90,10 +90,13 @@ impl Resolver<'_> {
             )
         };
         // Spark's `areOperandsCompatible` alone decides this error; an untyped `NULL` is
-        // `NullType`, which meets any type.
+        // `NullType`, which meets any type. Only `ResolveAsOfJoin` (the SQL form) runs it: a
+        // Connect `AsOfJoin` is built by `AsOfJoin.apply`, so its types are checked by the
+        // comparison and the distance below (`DATATYPE_MISMATCH.*` on `"(v >= w)"` for INT vs
+        // STRUCT; DATE vs STRING runs under ANSI; Spark 4.3.0, `asof-types.json`).
         let case_sensitive = self.ctx.conf.case_sensitive;
         let (t1, t2) = (first.ty.data_type.as_ref(), second.ty.data_type.as_ref());
-        if !operands_compatible(t1, t2, case_sensitive) {
+        if m.as_written && !operands_compatible(t1, t2, case_sensitive) {
             return Err(type_error());
         }
         // Spark's `normalizeMatchOperands`: the operand that reads the left input goes first (a
@@ -858,6 +861,11 @@ fn operands_compatible(a: Option<&DataType>, b: Option<&DataType>, case_sensitiv
     let string =
         |t: Option<&DataType>| matches!(t, Some(DataType::String | DataType::CollatedString(_)));
     if (datetime(a) && string(b)) || (string(a) && datetime(b)) {
+        return false;
+    }
+    // Spark 4.3.0: two strings of different collations (a plain `STRING` is `UTF8_BINARY`, and
+    // `_RTRIM` is a collation of its own) are refused, with no implicit collation coercion.
+    if string(a) && string(b) && a != b {
         return false;
     }
     match (a, b) {

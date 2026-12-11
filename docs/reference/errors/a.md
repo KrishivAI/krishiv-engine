@@ -324,7 +324,7 @@ AutoCDC requires at least one key column to identify rows, but received an empty
 SQLSTATE `42000`.
 
 ~~~text
-AutoCDC flow <flowName> detected an invalid state: The auxiliary table <auxTableName> is missing key column <keyColumnName> that is recorded in its <propertyName> table property. The auxiliary table schema may be corrupted or have been modified externally. Perform a full refresh of the target table to recreate the auxiliary table.
+Detected an invalid AutoCDC state for target table <tableName>: The internal auxiliary table is missing key column <keyColumnName> that is recorded in its <propertyName> table property. The auxiliary table schema may be corrupted or have been modified externally. Perform a full refresh of the target table to recreate the auxiliary table.
 ~~~
 
 ## AUTOCDC_INVALID_STATE.AUXILIARY_TABLE_PROPERTY_MALFORMED
@@ -332,7 +332,7 @@ AutoCDC flow <flowName> detected an invalid state: The auxiliary table <auxTable
 SQLSTATE `42000`.
 
 ~~~text
-AutoCDC flow <flowName> detected an invalid state: The auxiliary table <auxTableName> has a malformed <propertyName> property with raw value '<rawValue>'. The property must be a JSON array of strings (e.g. '["id","region"]'). The auxiliary table metadata may be corrupted or have been modified externally. Perform a full refresh of the target table to recreate the auxiliary table.
+Detected an invalid AutoCDC state for target table <tableName>: The internal auxiliary table has a malformed <propertyName> property with raw value '<rawValue>'. The property must be a JSON array of strings (e.g. '["id","region"]'). The auxiliary table metadata may be corrupted or have been modified externally. Perform a full refresh of the target table to recreate the auxiliary table.
 ~~~
 
 ## AUTOCDC_INVALID_STATE.AUXILIARY_TABLE_PROPERTY_MISSING
@@ -340,7 +340,7 @@ AutoCDC flow <flowName> detected an invalid state: The auxiliary table <auxTable
 SQLSTATE `42000`.
 
 ~~~text
-AutoCDC flow <flowName> detected an invalid state: The auxiliary table <auxTableName> is missing the required <propertyName> table property; cannot validate AutoCDC key columns. The auxiliary table metadata may be corrupted or have been modified externally. Perform a full refresh of the target table to recreate the auxiliary table.
+Detected an invalid AutoCDC state for target table <tableName>: The internal auxiliary table is missing the required <propertyName> table property; cannot validate the AutoCDC configuration. The auxiliary table metadata may be corrupted or have been modified externally. Perform a full refresh of the target table to recreate the auxiliary table.
 ~~~
 
 ## AUTOCDC_INVALID_STATE.KEY_SCHEMA_DRIFT
@@ -348,7 +348,7 @@ AutoCDC flow <flowName> detected an invalid state: The auxiliary table <auxTable
 SQLSTATE `42000`.
 
 ~~~text
-AutoCDC flow <flowName> detected an invalid state: The AutoCDC flow's current key columns <expectedKeySchema> do not match the keys recorded in the auxiliary table <auxTableName> (recorded keys <recordedKeySchema>). AutoCDC does not support changing key columns or their types across incremental pipeline runs. To change keys, perform a full refresh of the target table.
+Detected an invalid AutoCDC state for target table <tableName>: One or more AutoCDC flows writing to the target use key columns <expectedKeySchema>, which are inconsistent with the keys recorded for it (recorded <recordedKeySchema>). AutoCDC does not support changing key columns or their types across incremental pipeline runs. Correct the conflicting flow(s) or perform a full refresh of the target table.
 ~~~
 
 ## AUTOCDC_INVALID_STATE.SCD_TYPE_DRIFT

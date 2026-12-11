@@ -53,13 +53,14 @@ impl Resolver<'_> {
                 o,
             ));
         }
-        if let Some(e) = self.misplaced_aggregates(&bounds, o) {
+        if let Some(e) = self.misplaced_aggregates(&bounds, OPERATOR, o) {
             return Err(e);
         }
         if let Some(b) = bounds.iter().find(|b| b.win.is_some()) {
             return Err(super::windows::misplaced(
                 super::exprs::WindowUse::Other,
                 b,
+                OPERATOR,
                 o,
             ));
         }
@@ -95,6 +96,7 @@ impl Resolver<'_> {
     pub(super) fn misplaced_aggregates(
         &self,
         bounds: &[Bound],
+        operator: &str,
         o: Origin,
     ) -> Option<AnalysisError> {
         let zone = self.ctx.conf.session_zone;
@@ -107,6 +109,7 @@ impl Resolver<'_> {
         (!calls.is_empty()).then(|| {
             AnalysisError::new(
                 UnsupportedExprForOperator {
+                    operator: operator.to_owned(),
                     invalid_expr_sqls: calls.join(", "),
                 },
                 o,

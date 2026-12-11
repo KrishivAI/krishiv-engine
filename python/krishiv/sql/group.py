@@ -12,7 +12,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
-from krishiv.errors import UnsupportedOperationException, not_expected_type, not_implemented
+from krishiv.errors import UnsupportedOperationException, not_expected_type
 from krishiv.sql import functions as F
 from krishiv.sql.column import Column
 
@@ -393,9 +393,35 @@ class GroupedData:
             out.append(F.lit(value))
         return out
 
+    # --- pyspark/sql/pandas/group_ops.py 4.2.1 `apply` ---
     def apply(self, udf: Any) -> DataFrame:
-        """Not available: the deprecated grouped-map ``pandas_udf`` form (``NOT_IMPLEMENTED``)."""
-        raise not_implemented("GroupedData.apply (needs the Python UDF worker pool, planned)")
+        """Applies a grouped-map ``pandas_udf`` (``PandasUDFType.GROUPED_MAP``) to each group: an alias of
+        :meth:`applyInPandas` taking the UDF instead of a plain function (deprecated in Spark, which warns)."""
+        import warnings
+
+        from krishiv.errors import PySparkTypeError
+        from krishiv.sql.udf import PythonEvalType
+
+        # Columns are special because hasattr always return True
+        if (
+            isinstance(udf, Column)
+            or not hasattr(udf, "func")
+            or (udf.evalType != PythonEvalType.SQL_GROUPED_MAP_PANDAS_UDF)
+        ):
+            raise PySparkTypeError(
+                errorClass="INVALID_UDF_EVAL_TYPE",
+                messageParameters={"eval_type": "SQL_GROUPED_MAP_PANDAS_UDF"},
+            )
+
+        warnings.warn(
+            "It is preferred to use 'applyInPandas' over this "
+            "API. This API will be deprecated in the future releases. See SPARK-28264 for "
+            "more details.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+        return self.applyInPandas(udf.func, schema=udf.returnType)
 
 
 class PandasCogroupedOps:

@@ -779,7 +779,6 @@ fn the_editors_denials_count_under_the_ui_surface() {
 #[cfg(all(unix, feature = "ui"))]
 #[test]
 fn an_unreachable_access_service_is_named_on_standard_error() {
-    use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("tempdir");
     let token = "editor-external-token-0123456789abcdef";
@@ -824,23 +823,21 @@ fn an_unreachable_access_service_is_named_on_standard_error() {
     };
     // The outage is a refusal for the client...
     assert!(status.contains(r#""state":"failed""#), "{status}");
-    // ...and a line for the operator, with the logs off.
+    // ...and a line for the operator, with the logs off. A thread of the server writes it, so it
+    // is waited for before the server is killed.
+    let stderr = server.child.stderr.take().expect("stderr");
+    let (found, line) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stderr).lines().map_while(Result::ok);
+        let wanted = "krishiv server: a call to the access policy service failed";
+        if lines.any(|l| l.starts_with(wanted)) {
+            let _ = found.send(());
+        }
+    });
+    line.recv_timeout(Duration::from_secs(30))
+        .expect("the outage line on standard error");
     let _ = server.child.kill();
     let _ = server.child.wait();
-    let mut stderr = String::new();
-    server
-        .child
-        .stderr
-        .take()
-        .expect("stderr")
-        .read_to_string(&mut stderr)
-        .expect("stderr is utf-8");
-    assert!(
-        stderr
-            .lines()
-            .any(|l| l.starts_with("krishiv server: a call to the access policy service failed")),
-        "{stderr}"
-    );
 }
 
 /// Code health I-1 through the console's editor on what `krishiv server` builds (its sessions come

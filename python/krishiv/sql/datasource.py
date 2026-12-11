@@ -51,7 +51,7 @@ from krishiv.errors import (
     PySparkNotImplementedError,
     PySparkRuntimeError,
     PySparkTypeError,
-    SparkRuntimeException,
+    PythonException,
 )
 from krishiv.sql.types import DataType, StructType
 
@@ -759,7 +759,7 @@ def save(session: SparkSession, entry: _Registered, df: DataFrame, mode: str, op
         _guard("commit or abort", "write", lambda: writer.abort([None]))
         if not user_failure:
             raise failure  # an engine error or an interrupt reaches the caller unchanged
-        raise SparkRuntimeException(
+        raise PythonException(
             errorClass="PYTHON_EXCEPTION",
             messageParameters={"msg": "An exception was thrown from the Python worker", "traceback": traced},
             sqlState="38000",

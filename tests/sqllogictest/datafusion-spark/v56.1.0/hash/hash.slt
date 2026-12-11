@@ -1,0 +1,665 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# Tests for Spark-compatible hash (32-bit Murmur3, seed 42)
+# Reference: https://spark.apache.org/docs/latest/api/sql/index.html#hash
+# Expected values were checked against Spark 4.2.0 (PySpark).
+
+# Int32
+
+query I
+SELECT hash(CAST(1 AS INT));
+----
+-559580957
+
+query I
+SELECT hash(CAST(0 AS INT));
+----
+933211791
+
+query I
+SELECT hash(CAST(-1 AS INT));
+----
+-1604776387
+
+query I
+SELECT hash(CAST(2147483647 AS INT));
+----
+133916647
+
+query I
+SELECT hash(CAST(-2147483648 AS INT));
+----
+723455942
+
+# Int64
+
+query I
+SELECT hash(CAST(1 AS BIGINT));
+----
+-1712319331
+
+query I
+SELECT hash(CAST(0 AS BIGINT));
+----
+-1670924195
+
+query I
+SELECT hash(CAST(-1 AS BIGINT));
+----
+-939490007
+
+query I
+SELECT hash(CAST(9223372036854775807 AS BIGINT));
+----
+-1604625029
+
+query I
+SELECT hash(CAST(-9223372036854775808 AS BIGINT));
+----
+-853646085
+
+# Float64: -0.0 hashes like 0.0
+
+query I
+SELECT hash(CAST(1.0 AS DOUBLE));
+----
+-460888942
+
+query I
+SELECT hash(CAST(0.0 AS DOUBLE));
+----
+-1670924195
+
+query I
+SELECT hash(CAST(-0.0 AS DOUBLE));
+----
+-1670924195
+
+query I
+SELECT hash(CAST(-1.0 AS DOUBLE));
+----
+332927831
+
+# Float32: -0.0 hashes like 0.0
+
+query I
+SELECT hash(CAST(1.0 AS FLOAT));
+----
+-466301895
+
+query I
+SELECT hash(CAST(0.0 AS FLOAT));
+----
+933211791
+
+query I
+SELECT hash(CAST(-0.0 AS FLOAT));
+----
+933211791
+
+query I
+SELECT hash(CAST(-1.0 AS FLOAT));
+----
+-603084565
+
+# Strings: every tail length, multi-byte UTF-8
+
+query I
+SELECT hash('hello');
+----
+-1008564952
+
+query I
+SELECT hash('bar');
+----
+-1808790533
+
+query I
+SELECT hash('');
+----
+142593372
+
+query I
+SELECT hash('a');
+----
+1485273170
+
+query I
+SELECT hash('ab');
+----
+-97053317
+
+query I
+SELECT hash('abc');
+----
+1322437556
+
+query I
+SELECT hash('abcd');
+----
+-396302900
+
+query I
+SELECT hash('abcde');
+----
+814637928
+
+query I
+SELECT hash('😁');
+----
+885025535
+
+query I
+SELECT hash('天地');
+----
+-1899966402
+
+# NULL leaves the seed (42) unchanged; the result is never NULL
+query I
+SELECT hash(NULL);
+----
+42
+
+query I
+SELECT hash(CAST(NULL AS INT));
+----
+42
+
+# NULL arguments are skipped when hashing several columns
+query B
+SELECT hash(1, NULL) = hash(1);
+----
+true
+
+query B
+SELECT hash(NULL, 1) = hash(1);
+----
+true
+
+# Arguments chain: the hash of the previous argument seeds the next
+query B
+SELECT hash(1, 2) = hash(2, 1);
+----
+false
+
+# Spark's documented example; DataFusion types 123 and 2 as BIGINT, Spark as INT
+query I
+SELECT hash('Spark', [CAST(123 AS INT)], CAST(2 AS INT));
+----
+-1321691492
+
+query I
+SELECT hash('Spark', [CAST(123 AS INT)]);
+----
+1262264271
+
+# Hashing several arguments equals hashing a struct of them
+query I
+SELECT hash(CAST(1 AS INT), 'x');
+----
+-1305545736
+
+# Decimals with precision <= 18 hash as the unscaled long
+
+query I
+SELECT hash(CAST(123.45 AS DECIMAL(10, 2)));
+----
+1416086240
+
+query I
+SELECT hash(CAST(-123.45 AS DECIMAL(10, 2)));
+----
+-1959512858
+
+# Decimals with precision > 18 hash the minimal big-endian two's complement
+# bytes of the unscaled value (Java's BigInteger.toByteArray)
+
+query I
+SELECT hash(CAST(1 AS DECIMAL(20, 0)));
+----
+-386724586
+
+query I
+SELECT hash(CAST(0 AS DECIMAL(20, 0)));
+----
+-783713497
+
+query I
+SELECT hash(CAST(-1 AS DECIMAL(20, 0)));
+----
+1398487324
+
+# 127 and -128 fit in one byte; 128 and -129 need a leading sign byte
+query I
+SELECT hash(CAST(127 AS DECIMAL(20, 0)));
+----
+1185089389
+
+query I
+SELECT hash(CAST(128 AS DECIMAL(20, 0)));
+----
+-544401882
+
+query I
+SELECT hash(CAST(-128 AS DECIMAL(20, 0)));
+----
+775851899
+
+query I
+SELECT hash(CAST(-129 AS DECIMAL(20, 0)));
+----
+-771458971
+
+query I
+SELECT hash(CAST(1.5 AS DECIMAL(20, 1)));
+----
+-357711666
+
+query I
+SELECT hash(CAST('12345678901234567890.1234567890' AS DECIMAL(38, 10)));
+----
+269448356
+
+query I
+SELECT hash(CAST('-12345678901234567890.1234567890' AS DECIMAL(38, 10)));
+----
+694017569
+
+query I
+SELECT hash(CAST('99999999999999999999999999999999999999' AS DECIMAL(38, 0)));
+----
+-817514053
+
+query I
+SELECT hash(CAST('-99999999999999999999999999999999999999' AS DECIMAL(38, 0)));
+----
+1400911110
+
+query I
+SELECT hash(CAST(NULL AS DECIMAL(20, 0)));
+----
+42
+
+# Lists hash each element in order, chaining the running hash; NULL elements
+# are skipped and an empty or NULL list leaves the seed unchanged
+
+query I
+SELECT hash([CAST(1 AS INT), CAST(2 AS INT), CAST(3 AS INT)]);
+----
+-912918097
+
+query I
+SELECT hash([1, 2, 3]);
+----
+1045631400
+
+query I
+SELECT hash(['a', 'b']);
+----
+190734147
+
+query I
+SELECT hash([CAST(1 AS INT), NULL, CAST(3 AS INT)]);
+----
+1066699649
+
+query I
+SELECT hash(CAST([] AS ARRAY<INT>));
+----
+42
+
+query I
+SELECT hash(CAST(NULL AS ARRAY<INT>));
+----
+42
+
+query I
+SELECT hash([CAST(1 AS DECIMAL(20, 0)), CAST(-129 AS DECIMAL(20, 0))]);
+----
+-265473650
+
+query I
+SELECT hash([CAST(123.45 AS DECIMAL(10, 2))]);
+----
+1416086240
+
+# Nested lists flatten into the same chain as a flat list
+query I
+SELECT hash([[CAST(1 AS INT)], [CAST(2 AS INT), CAST(3 AS INT)]]);
+----
+-912918097
+
+# Structs hash each field in order; NULL fields are skipped
+
+query I
+SELECT hash(named_struct('a', CAST(1 AS INT), 'b', 'x'));
+----
+-1305545736
+
+query I
+SELECT hash(named_struct('a', CAST(1 AS INT), 'b', CAST(NULL AS VARCHAR)));
+----
+-559580957
+
+query I
+SELECT hash(named_struct('a', CAST(1 AS DECIMAL(20, 0))));
+----
+-386724586
+
+# Maps hash each key then its value, entry by entry. Spark 4.2.0 rejects hash on
+# maps by default (DATATYPE_MISMATCH.HASH_MAP_TYPE); these values are from Spark
+# with spark.sql.legacy.allowHashOnMapType=true.
+
+query I
+SELECT hash(map([CAST(1 AS INT), CAST(2 AS INT)], ['a', 'b']));
+----
+-1706464220
+
+query I
+SELECT hash(map(['a'], [CAST(1 AS INT)]));
+----
+532252686
+
+# Dictionary-encoded values hash like their decoded values
+
+query I
+SELECT hash(arrow_cast('hello', 'Dictionary(Int32, Utf8)'));
+----
+-1008564952
+
+query I
+SELECT hash(arrow_cast(CAST(1 AS INT), 'Dictionary(Int8, Int32)'));
+----
+-559580957
+
+query I
+SELECT hash(arrow_cast(column1, 'Dictionary(Int32, Utf8)'))
+FROM VALUES ('hello'), ('bar'), (NULL), ('hello');
+----
+-1008564952
+-1808790533
+42
+-1008564952
+
+# A dictionary after another argument is seeded per row by the running hash
+query I
+SELECT hash(CAST(1 AS INT), arrow_cast(column1, 'Dictionary(Int32, Utf8)'))
+FROM VALUES ('x'), ('x');
+----
+-1305545736
+-1305545736
+
+# Booleans hash as INT 1 or 0
+
+query I
+SELECT hash(true);
+----
+-559580957
+
+query I
+SELECT hash(false);
+----
+933211791
+
+# TINYINT and SMALLINT widen to INT before hashing
+
+query I
+SELECT hash(CAST(1 AS TINYINT));
+----
+-559580957
+
+query I
+SELECT hash(CAST(0 AS TINYINT));
+----
+933211791
+
+query I
+SELECT hash(CAST(-1 AS TINYINT));
+----
+-1604776387
+
+query I
+SELECT hash(CAST(127 AS TINYINT));
+----
+1135925485
+
+query I
+SELECT hash(CAST(-128 AS TINYINT));
+----
+1110053733
+
+query I
+SELECT hash(CAST(1 AS SMALLINT));
+----
+-559580957
+
+query I
+SELECT hash(CAST(-1 AS SMALLINT));
+----
+-1604776387
+
+query I
+SELECT hash(CAST(32767 AS SMALLINT));
+----
+1249274084
+
+query I
+SELECT hash(CAST(-32768 AS SMALLINT));
+----
+-1871935946
+
+# LargeUtf8 and Utf8View hash like Utf8
+
+query I
+SELECT hash(arrow_cast('hello', 'LargeUtf8'));
+----
+-1008564952
+
+query I
+SELECT hash(CAST('hello' AS STRING));
+----
+-1008564952
+
+# Binary hashes its bytes
+
+query I
+SELECT hash(X'0102');
+----
+1964783052
+
+# Dates hash as INT days since the epoch; Date64 (milliseconds) is floored to days
+
+query I
+SELECT hash(DATE '2020-01-01');
+----
+-725858435
+
+query I
+SELECT hash(arrow_cast(DATE '2020-01-01', 'Date64'));
+----
+-725858435
+
+query I
+SELECT hash(arrow_cast(-1, 'Date64'));
+----
+-1604776387
+
+# Timestamps hash as BIGINT microseconds since the epoch, whatever the Arrow unit.
+# DataFusion's TIMESTAMP literals are nanoseconds. Spark values are with
+# spark.sql.session.timeZone=UTC.
+
+query I
+SELECT hash(TIMESTAMP '2020-01-01 00:00:00');
+----
+-1486022740
+
+query I
+SELECT hash(arrow_cast(TIMESTAMP '2020-01-01 00:00:00', 'Timestamp(Second, None)'));
+----
+-1486022740
+
+query I
+SELECT hash(arrow_cast(TIMESTAMP '2020-01-01 00:00:00', 'Timestamp(Millisecond, None)'));
+----
+-1486022740
+
+query I
+SELECT hash(arrow_cast(TIMESTAMP '2020-01-01 00:00:00', 'Timestamp(Microsecond, None)'));
+----
+-1486022740
+
+query I
+SELECT hash(arrow_cast(TIMESTAMP '2020-01-01 00:00:00', 'Timestamp(Nanosecond, Some("UTC"))'));
+----
+-1486022740
+
+query I
+SELECT hash([TIMESTAMP '2020-01-01 00:00:00']);
+----
+-1486022740
+
+# -1 ns floors to -1 us (Spark: timestamp_micros(-1)); -1 s is -1000000 us
+query I
+SELECT hash(arrow_cast(-1, 'Timestamp(Nanosecond, None)'));
+----
+-939490007
+
+query I
+SELECT hash(arrow_cast(-1, 'Timestamp(Second, None)'));
+----
+346627249
+
+# Every NaN hashes like the canonical NaN; negating NaN flips its sign bit
+
+query I
+SELECT hash(CAST('NaN' AS DOUBLE));
+----
+-1281358385
+
+query I
+SELECT hash(-CAST('NaN' AS DOUBLE));
+----
+-1281358385
+
+query I
+SELECT hash(CAST('NaN' AS FLOAT));
+----
+-349261430
+
+query I
+SELECT hash(-CAST('NaN' AS FLOAT));
+----
+-349261430
+
+query I
+SELECT hash([CAST('NaN' AS DOUBLE), -CAST('NaN' AS DOUBLE)]);
+----
+1050078426
+
+query I
+SELECT hash([-CAST('NaN' AS FLOAT)]);
+----
+-349261430
+
+# Table data (VALUES integers are Int64, which hash as 8 bytes)
+statement ok
+CREATE TABLE hash_t AS VALUES (1, 'hello'), (NULL, 'bar'), (0, NULL);
+
+# xfail spark: VALUES integers are BIGINT in DataFusion and INT in Spark, so they hash differently (https://github.com/apache/datafusion-spark/issues/97)
+query I
+SELECT hash(column1) FROM hash_t;
+----
+-1712319331
+42
+-1670924195
+
+query I
+SELECT hash(column2) FROM hash_t;
+----
+-1008564952
+-1808790533
+42
+
+# Column inputs with NULL rows, which take the null-aware loops
+query I
+SELECT hash(column1) FROM (VALUES ([CAST(1 AS INT), CAST(2 AS INT)]), (NULL), ([NULL, CAST(3 AS INT)]), (CAST([] AS ARRAY<INT>)));
+----
+-222940379
+42
+-1823081949
+42
+
+query I
+SELECT hash(column1) FROM (VALUES ([[CAST(1 AS INT), CAST(2 AS INT)], [CAST(3 AS INT)]]), ([CAST(NULL AS ARRAY<INT>)]), (NULL));
+----
+-912918097
+42
+42
+
+query I
+SELECT hash(CASE WHEN i = 2 THEN NULL ELSE named_struct('a', i, 'b', CAST(i AS VARCHAR)) END)
+FROM (SELECT CAST(column1 AS INT) AS i FROM (VALUES (1), (2), (3)));
+----
+-1161632238
+42
+2015795020
+
+query I
+SELECT hash(CASE WHEN i = 2 THEN NULL ELSE map([i], [CAST(i AS VARCHAR)]) END)
+FROM (SELECT CAST(column1 AS INT) AS i FROM (VALUES (1), (2), (3)));
+----
+-1161632238
+42
+2015795020
+
+# TIME is hashed as nanoseconds since midnight
+query I
+SELECT hash(TIME '12:00:00');
+----
+-1984942870
+
+# Spark's day-time interval is Duration(Microsecond) in Arrow and is hashed as a
+# BIGINT. DataFusion reads the literal INTERVAL '1' DAY as a calendar interval,
+# so the Duration is built with arrow_cast. Spark 4.2.0: hash(INTERVAL '1' DAY).
+query I
+SELECT hash(arrow_cast(86400000000, 'Duration(Microsecond)'));
+----
+892267096
+
+# Spark's year-month interval is Interval(YearMonth) and is hashed as an INT.
+# Spark 4.2.0: hash(INTERVAL '14' MONTH).
+query I
+SELECT hash(arrow_cast('1 year 2 months', 'Interval(YearMonth)'));
+----
+335551368
+
+# A calendar interval (Interval(MonthDayNano), from make_interval) is hashed as
+# Spark 4.2.0's generated code does: the microseconds, then the months, without
+# the days. So 0 and 1 days hash alike, as they do in Spark over a column, for
+# example hash(make_interval(0, 0, 0, CAST(id AS INT))) FROM range(2). Spark's
+# interpreted path, which it uses to constant-fold a literal, includes the days
+# and gives other values. SPARK-58236 includes the days from Spark 4.3. Spark
+# folds these VALUES rows with the interpreted path, so the PySpark runner skips
+# this record.
+skipif spark
+query I
+SELECT hash(make_interval(0, 0, 0, CAST(d AS INT))) FROM (VALUES (0), (1)) AS t(d);
+----
+1081828689
+1081828689
+
+# DataFusion types the literal INTERVAL '1' DAY as Interval(MonthDayNano), so it
+# takes the calendar-interval path above and hashes like a zero interval. Spark
+# 4.2.0 types it as a day-time interval and returns 892267096, the Duration case
+# above, so the PySpark runner skips this record.
+skipif spark
+query II
+SELECT hash(INTERVAL '1' DAY), hash(make_interval(0, 0, 0, 0));
+----
+1081828689 1081828689
+
+# Spark requires at least one argument
+statement error does not support zero arguments
+SELECT hash();

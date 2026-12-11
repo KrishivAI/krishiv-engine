@@ -169,7 +169,7 @@ async fn cookieless_update_loop_stays_under_session_cap() {
 }
 
 /// The gate classifies a `DoPut` by its first message (§16 m5): none or no descriptor is
-/// `INVALID_ARGUMENT`, a command not served (ingest) `UNIMPLEMENTED`, both before session work.
+/// `INVALID_ARGUMENT`, as is a load that says nothing about its table, all before session work.
 #[tokio::test(flavor = "multi_thread")]
 async fn doput_gate_refuses_before_session_work() {
     let mut h = start(FlightSqlConfig::default()).await;
@@ -194,8 +194,8 @@ async fn doput_gate_refuses_before_session_work() {
         .client
         .do_put(authed(futures::stream::iter([put_of(&ingest)]), OPS, None))
         .await
-        .expect_err("ingest is not served");
-    assert_eq!(e.code(), Code::Unimplemented, "{e:?}");
+        .expect_err("a load without table_definition_options");
+    assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
     assert_eq!(h.flight.session_count(), 0, "no session work");
 }
 

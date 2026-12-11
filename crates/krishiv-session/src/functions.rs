@@ -140,6 +140,21 @@ into_literal!(
     String => String,
 );
 
+/// A literal already built: a `DATE`, `TIMESTAMP`, `DECIMAL`, `BINARY` or interval
+/// value, as the Python `lit` builds them from `datetime`, `Decimal`, `bytes` and
+/// `timedelta`.
+///
+/// ```
+/// use krishiv_plan::Literal;
+/// use krishiv_session::functions::lit;
+/// let new_year = lit(Literal::Date(19_723));
+/// ```
+impl IntoLiteral for Literal {
+    fn into_literal(self) -> Literal {
+        self
+    }
+}
+
 impl IntoLiteral for &str {
     fn into_literal(self) -> Literal {
         Literal::String(self.to_owned())

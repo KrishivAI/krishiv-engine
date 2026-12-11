@@ -226,6 +226,7 @@ def run_h2o(
         "cold": cold_record(cold),
         "warmup": warmup,
         "timeout_s": timeout_s,
+        "timed_run": True,  # every run is timed by the engine's own `timed_run`; there is no harness clock here
         "answers_available": True,
         "answer_reference": "duckdb",
         "queries": {},

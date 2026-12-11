@@ -6,19 +6,16 @@ use krishiv_common::config::{CACHE_DEFAULT_STORAGE_LEVEL, Config};
 use crate::StorageLevel;
 
 impl StorageLevel {
-    /// The level Spark's `StorageLevel.fromString` names (ASCII case-insensitive), `None` for an
-    /// unknown name. The `_SER` levels keep the rows serialized (`deserialized` false).
+    /// The level Spark's `StorageLevel.fromString` names (ASCII case-insensitive, surrounding
+    /// blanks ignored), `None` for any other name. The `_SER` levels keep the rows serialized
+    /// (`deserialized` false).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        let upper = name.trim().to_ascii_uppercase();
-        let (base, ser) = match upper.strip_suffix("_SER_2") {
-            Some(b) => (format!("{b}_2"), true),
-            None => match upper.strip_suffix("_SER") {
-                Some(b) => (b.to_owned(), true),
-                None => (upper, false),
-            },
+        let serialized = |level: Self| Self {
+            deserialized: false,
+            ..level
         };
-        let level = match base.as_str() {
+        Some(match name.trim().to_ascii_uppercase().as_str() {
             "NONE" => Self::NONE,
             "DISK_ONLY" => Self::DISK_ONLY,
             "DISK_ONLY_2" => Self::DISK_ONLY_2,
@@ -28,19 +25,31 @@ impl StorageLevel {
             },
             "MEMORY_ONLY" => Self::MEMORY_ONLY,
             "MEMORY_ONLY_2" => Self::MEMORY_ONLY_2,
+            "MEMORY_ONLY_SER" => serialized(Self::MEMORY_ONLY),
+            "MEMORY_ONLY_SER_2" => serialized(Self::MEMORY_ONLY_2),
             "MEMORY_AND_DISK" => Self::MEMORY_AND_DISK,
             "MEMORY_AND_DISK_2" => Self::MEMORY_AND_DISK_2,
-            "OFF_HEAP" if !ser => Self::OFF_HEAP,
+            "MEMORY_AND_DISK_SER" => serialized(Self::MEMORY_AND_DISK),
+            "MEMORY_AND_DISK_SER_2" => serialized(Self::MEMORY_AND_DISK_2),
+            "OFF_HEAP" => Self::OFF_HEAP,
             _ => return None,
-        };
-        Some(if ser && level.use_memory {
-            Self {
-                deserialized: false,
-                ..level
-            }
-        } else {
-            level
         })
+    }
+
+    /// Spark's `StorageLevel.toString`, as `EXPLAIN` prints it.
+    pub(crate) fn spark_text(self) -> String {
+        let flags = [
+            (self.use_disk, "disk"),
+            (self.use_memory, "memory"),
+            (self.use_off_heap, "offheap"),
+            (self.deserialized, "deserialized"),
+        ];
+        let mut text = String::from("StorageLevel(");
+        for (_, name) in flags.iter().filter(|(on, _)| *on) {
+            text.push_str(name);
+            text.push_str(", ");
+        }
+        format!("{text}{} replicas)", self.replication)
     }
 
     /// The level `cache()`, `catalog.cacheTable` and `CACHE TABLE` use under `config`
@@ -70,6 +79,16 @@ mod tests {
         );
         let ser = StorageLevel::from_name("MEMORY_AND_DISK_SER_2").unwrap();
         assert!(ser.use_disk && ser.use_memory && !ser.deserialized && ser.replication == 2);
-        assert_eq!(StorageLevel::from_name("bogus"), None);
+        // Spark 4.2.0 refuses these too: only the memory levels have a `_SER` name.
+        for name in [
+            "bogus",
+            "NONE_SER",
+            "DISK_ONLY_SER",
+            "DISK_ONLY_SER_2",
+            "MEMORY_ONLY_2_SER",
+            "OFF_HEAP_SER",
+        ] {
+            assert_eq!(StorageLevel::from_name(name), None, "{name}");
+        }
     }
 }

@@ -1,0 +1,36 @@
+name: Re-run lost runners
+
+# Dispatched by the last job of release.yml and nightly.yml when that run failed on its first attempt
+# (a run cannot re-run itself, and `workflow_run` is banned: xtask/src/lint.rs). It re-runs the failed
+# jobs only if all of them failed on infrastructure; see .github/scripts/rerun-lost-runners.sh.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: The failed run to examine
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    if: github.repository == 'KrishivAI/krishiv-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: write # re-run the failed jobs
+      checks: read # their annotations say why they failed
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: .github/scripts/rerun-lost-runners.sh "$RUN_ID"

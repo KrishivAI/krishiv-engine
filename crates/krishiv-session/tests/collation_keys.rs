@@ -321,6 +321,31 @@ fn joins_and_set_operations_compare_keys() {
     );
 }
 
+/// Operands of one collated type (columns, no literal to coerce) pick by their keys in the
+/// analyzer's own rewrite: the earlier operand on a tie, NULLs skipped, two to four operands, and
+/// `nullif` compares keys. Expected values from a Spark 4.2.0 run.
+#[test]
+fn columns_of_one_collated_type_pick_by_key() {
+    let v = "(SELECT x, a COLLATE utf8_lcase a, b COLLATE utf8_lcase b, c COLLATE utf8_lcase c, \
+             d COLLATE utf8_lcase d, r1 COLLATE utf8_binary_rtrim r1, r2 COLLATE utf8_binary_rtrim r2 \
+             FROM VALUES (1, 'a', 'A', 'B', NULL, 'a ', 'a'), (2, 'Z', NULL, 'y', 'm', 'b', 'a  '), \
+             (3, NULL, 'q', 'Q', 'q', NULL, 'c'), (4, 'b', 'B', 'a', 'A', 'x', 'x ') \
+             AS t(x, a, b, c, d, r1, r2))";
+    assert_eq!(
+        rows(&format!(
+            "SELECT greatest(a, b), least(a, b), greatest(a, b, c), least(a, b, c, d), \
+             greatest(a, b, c, d), nullif(a, b), nullif(r1, r2), greatest(r1, r2), least(r1, r2), \
+             typeof(least(a, b, c)) FROM {v} ORDER BY x"
+        )),
+        [
+            "a|a|B|a|B|NULL|NULL|a |a |string collate UTF8_LCASE",
+            "Z|Z|Z|m|Z|Z|b|b|a  |string collate UTF8_LCASE",
+            "q|q|q|q|q|NULL|NULL|c|c|string collate UTF8_LCASE",
+            "b|b|b|a|b|NULL|NULL|x|x|string collate UTF8_LCASE",
+        ]
+    );
+}
+
 #[test]
 fn scalars_pick_by_key_and_keep_the_first_of_equals() {
     assert_eq!(
@@ -624,5 +649,110 @@ fn collated_string_searches_keep_their_operands_nullability() {
     ] {
         assert!(!nullable(e, not_null), "{e} over a NOT NULL column");
         assert!(nullable(e, maybe_null), "{e} over a nullable column");
+    }
+}
+
+/// A map holding a collated string is no comparison operand: the type check refuses it with the
+/// declared types, as Spark 4.2.0 does (never the collation keys' types, never unsupported). Each
+/// message is Spark 4.2.0's, without its `; line 1 pos N` suffix.
+#[test]
+fn comparisons_of_collated_maps_fail_the_type_check_as_spark() {
+    let s = Session::new().unwrap();
+    let diff = |sql: &str, l: &str, r: &str| {
+        format!(
+            "[DATATYPE_MISMATCH.BINARY_OP_DIFF_TYPES] Cannot resolve \"{sql}\" due to data type mismatch: the left and right operands of the binary operator have incompatible types (\"{l}\" and \"{r}\"). SQLSTATE: 42K09"
+        )
+    };
+    let (lk, k) = ("MAP<STRING COLLATE UTF8_LCASE, INT>", "MAP<STRING, INT>");
+    for (sql, want) in [
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) < map('A', 1)",
+            diff("(map(collate(a, utf8_lcase), 1) < map(A, 1))", lk, k),
+        ),
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) = map('A', 1)",
+            diff("(map(collate(a, utf8_lcase), 1) = map(A, 1))", lk, k),
+        ),
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) <=> map('A', 1)",
+            diff("(map(collate(a, utf8_lcase), 1) <=> map(A, 1))", lk, k),
+        ),
+        (
+            "SELECT map(1, 'a' COLLATE utf8_lcase) = map(1, 'A')",
+            diff(
+                "(map(1, collate(a, utf8_lcase)) = map(1, A))",
+                "MAP<INT, STRING COLLATE UTF8_LCASE>",
+                "MAP<INT, STRING>",
+            ),
+        ),
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) IN (map('A', 1))",
+            format!(
+                "[DATATYPE_MISMATCH.DATA_DIFF_TYPES] Cannot resolve \"(map(collate(a, utf8_lcase), 1) IN (map(A, 1)))\" due to data type mismatch: Input to `in` should all be the same type, but it's [\"{lk}\", \"{k}\"]. SQLSTATE: 42K09"
+            ),
+        ),
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) < map('A' COLLATE utf8_lcase, 1)",
+            format!(
+                "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(map(collate(a, utf8_lcase), 1) < map(collate(A, utf8_lcase), 1))\" due to data type mismatch: The `<` does not support ordering on type \"{lk}\". SQLSTATE: 42K09"
+            ),
+        ),
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) IN (map('A' COLLATE utf8_lcase, 1))",
+            format!(
+                "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(map(collate(a, utf8_lcase), 1) IN (map(collate(A, utf8_lcase), 1)))\" due to data type mismatch: The `in` does not support ordering on type \"{lk}\". SQLSTATE: 42K09"
+            ),
+        ),
+        // An untyped NULL first takes the map's type, and Spark refuses the ordering all the same.
+        (
+            "SELECT NULL < map('a' COLLATE utf8_lcase, 1)",
+            format!(
+                "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(NULL < map(collate(a, utf8_lcase), 1))\" due to data type mismatch: The `<` does not support ordering on type \"{lk}\". SQLSTATE: 42K09"
+            ),
+        ),
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) < NULL",
+            format!(
+                "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(map(collate(a, utf8_lcase), 1) < NULL)\" due to data type mismatch: The `<` does not support ordering on type \"{lk}\". SQLSTATE: 42K09"
+            ),
+        ),
+        (
+            "SELECT NULL IN (map('a' COLLATE utf8_lcase, 1))",
+            format!(
+                "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(NULL IN (map(collate(a, utf8_lcase), 1)))\" due to data type mismatch: The `in` does not support ordering on type \"{lk}\". SQLSTATE: 42K09"
+            ),
+        ),
+        (
+            "SELECT NULL IN (map('a', 1), map('b', 2))",
+            "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] Cannot resolve \"(NULL IN (map(a, 1), map(b, 2)))\" due to data type mismatch: The `in` does not support ordering on type \"MAP<STRING, INT>\". SQLSTATE: 42K09".to_owned(),
+        ),
+    ] {
+        assert_eq!(rows_in(&s, sql).unwrap_err().to_string(), want, "{sql}");
+    }
+    // The class only: for `=` the message names `==` where Spark's names `=`, and `nullif` shows its call
+    // where Spark's shows `(commonexpressionref() = map(A, 1))`, as for maps without collations.
+    for (sql, class) in [
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) = map('A' COLLATE utf8_lcase, 1)",
+            ErrorClass::DatatypeMismatchInvalidOrderingType,
+        ),
+        (
+            "SELECT map('a' COLLATE utf8_lcase, 1) <=> map('A' COLLATE utf8_lcase, 1)",
+            ErrorClass::DatatypeMismatchInvalidOrderingType,
+        ),
+        (
+            "SELECT NULL <=> map('a', 1)",
+            ErrorClass::DatatypeMismatchInvalidOrderingType,
+        ),
+        (
+            "SELECT NULL = map('a' COLLATE utf8_lcase, 1)",
+            ErrorClass::DatatypeMismatchInvalidOrderingType,
+        ),
+        (
+            "SELECT nullif(map('a' COLLATE utf8_lcase, 1), map('A', 1))",
+            ErrorClass::DatatypeMismatchBinaryOpDiffTypes,
+        ),
+    ] {
+        assert_eq!(rows_in(&s, sql).unwrap_err().error_class(), class, "{sql}");
     }
 }

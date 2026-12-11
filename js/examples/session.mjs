@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Shared by the examples: embedded by default; set KRISHIV_REMOTE (and KRISHIV_TOKEN) to use a server.
-import { Session } from "krishiv";
+import { Session } from "@krishivai/krishiv";
 
 export function openSession() {
   const builder = Session.builder();

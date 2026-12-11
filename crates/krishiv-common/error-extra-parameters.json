@@ -1,0 +1,8 @@
+{
+  "CAST_INVALID_INPUT": {
+    "ansiConfig": "\"spark.sql.ansi.enabled\""
+  },
+  "CAST_OVERFLOW": {
+    "ansiConfig": "\"spark.sql.ansi.enabled\""
+  }
+}
