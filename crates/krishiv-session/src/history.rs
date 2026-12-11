@@ -478,6 +478,19 @@ impl QueryHistory {
         }
     }
 
+    /// The rows the queries `id` of session `session` wrote to files, summed over every remembered
+    /// row of that id (a multi-table `INSERT` runs one query a clause under the statement's id).
+    pub(crate) fn rows_written(&self, session: &str, id: &str) -> i64 {
+        self.rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .rows
+            .iter()
+            .filter(|r| r.id == id && r.session_id == session)
+            .filter_map(|r| r.rows_written)
+            .fold(0, i64::saturating_add)
+    }
+
     /// When the query `id` of session `session` was submitted (monotonic clock), if it is still
     /// remembered.
     pub(crate) fn submitted_at(&self, session: &str, id: &str) -> Option<std::time::Instant> {

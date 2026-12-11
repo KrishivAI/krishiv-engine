@@ -34,15 +34,16 @@ pub(crate) type DoPutStream = Pin<Box<dyn Stream<Item = Result<PutResult, Status
 /// commands' `num_affected_rows`).
 const AFFECTED_ROWS: &str = "num_affected_rows";
 
-/// `record_count` of a command's result rows (design §4.3, amended 2026-11-20): the affected rows
-/// where the statement reports them (a first column `num_affected_rows` of one `BIGINT` row),
-/// else `0`, as a JDBC update count of DDL is. Not `-1` ("unknown" in Flight SQL): Arrow's JDBC
-/// driver (Avatica) reads an update count of `-1` as a statement with a result set and asks for
-/// it, which runs the command a second time.
-pub(crate) fn record_count(batches: &[RecordBatch]) -> i64 {
+/// The affected rows a command's result rows report (design §4.3, amended 2026-11-20 and
+/// 2026-12-11): a first column `num_affected_rows` of one `BIGINT` row; `None` otherwise, and the
+/// update then answers the rows the statement wrote to files (`Session::rows_written`: an
+/// `INSERT`, a CTAS), which is `0` for DDL, as a JDBC update count of DDL is. Never `-1`
+/// ("unknown" in Flight SQL): Arrow's JDBC driver (Avatica) reads an update count of `-1` as a
+/// statement with a result set and asks for it, which runs the command a second time.
+pub(crate) fn record_count(batches: &[RecordBatch]) -> Option<i64> {
     let mut rows = batches.iter().filter(|b| b.num_rows() > 0);
     let (Some(batch), None) = (rows.next(), rows.next()) else {
-        return 0;
+        return None;
     };
     if batch.num_rows() != 1
         || batch
@@ -51,14 +52,17 @@ pub(crate) fn record_count(batches: &[RecordBatch]) -> i64 {
             .first()
             .is_none_or(|f| f.name() != AFFECTED_ROWS)
     {
-        return 0;
+        return None;
     }
     batch
         .column(0)
         .as_any()
         .downcast_ref::<Int64Array>()
         .filter(|a| a.is_valid(0))
-        .map_or(0, |a| a.value(0))
+        .map(|a| a.value(0))
+        // delta-spark's `-1` (a whole-file delete it did not count) is no count: Avatica would
+        // read it as a result set.
+        .filter(|n| *n >= 0)
 }
 
 /// The answer of an update: one `PutResult` carrying `DoPutUpdateResult{record_count}`.
@@ -140,7 +144,9 @@ impl FlightSqlServer {
         };
         drop(gate);
         // The command ran (eagerly): a failure reading its count must not invite a rerun.
-        let count = count.map_err(|e| op_failed(&op, &ran_unread(e)))?;
+        let count = count
+            .map_err(|e| op_failed(&op, &ran_unread(e)))?
+            .unwrap_or_else(|| session.rows_written(op.id()));
         op.finish();
         Ok((count, changed))
     }
@@ -158,25 +164,29 @@ mod tests {
 
     #[test]
     fn record_count_reads_num_affected_rows_only() {
-        assert_eq!(record_count(&[batch(AFFECTED_ROWS, vec![Some(7)])]), 7);
+        assert_eq!(
+            record_count(&[batch(AFFECTED_ROWS, vec![Some(7)])]),
+            Some(7)
+        );
         let empty = batch(AFFECTED_ROWS, vec![]);
         assert_eq!(
             record_count(&[empty.clone(), batch(AFFECTED_ROWS, vec![Some(3)]), empty]),
-            3
+            Some(3)
         );
-        assert_eq!(record_count(&[]), 0, "INSERT reports nothing");
-        assert_eq!(record_count(&[batch("x", vec![Some(7)])]), 0);
-        assert_eq!(record_count(&[batch(AFFECTED_ROWS, vec![None])]), 0);
+        assert_eq!(record_count(&[]), None, "INSERT reports nothing");
+        assert_eq!(record_count(&[batch("x", vec![Some(7)])]), None);
+        assert_eq!(record_count(&[batch(AFFECTED_ROWS, vec![None])]), None);
+        assert_eq!(record_count(&[batch(AFFECTED_ROWS, vec![Some(-1)])]), None);
         assert_eq!(
             record_count(&[batch(AFFECTED_ROWS, vec![Some(1), Some(2)])]),
-            0
+            None
         );
         assert_eq!(
             record_count(&[
                 batch(AFFECTED_ROWS, vec![Some(1)]),
                 batch(AFFECTED_ROWS, vec![Some(2)])
             ]),
-            0
+            None
         );
     }
 }

@@ -481,6 +481,8 @@ struct JdbcRun {
     statement: Printed,
     prepared: Printed,
     update: Option<u64>,
+    /// The `executeUpdate` results of the CREATE, the INSERT and the prepared INSERT.
+    counts: Vec<String>,
     tables: Option<u64>,
     types: Vec<String>,
     catalogs: Vec<String>,
@@ -519,6 +521,8 @@ fn parse_jdbc(stdout: &str) -> JdbcRun {
                 .push(row.to_owned());
         } else if let Some(n) = line.strip_prefix("UPDATE ") {
             run.update = n.parse().ok();
+        } else if let Some(t) = line.strip_prefix("COUNTS ") {
+            run.counts = t.split(',').map(str::to_owned).collect();
         } else if let Some(n) = line.strip_prefix("TABLES ") {
             run.tables = n.parse().ok();
         } else if let Some(t) = line.strip_prefix("TYPES ") {
@@ -605,6 +609,11 @@ fn jdbc_flight_sql_tpch_q1() {
         "JDBC prepared q1 (m11) vs the Rust client"
     );
     assert_eq!(run.update, Some(3), "each executeUpdate ran once\n{stdout}");
+    assert_eq!(
+        run.counts,
+        ["0", "2", "1"],
+        "DDL counts none, an INSERT its rows (IE-8b)\n{stdout}"
+    );
     assert_eq!(run.tables, Some(1), "getTables lists the table\n{stdout}");
     // arrow-java 19 does not implement `getTypeInfo` (neither `ArrowDatabaseMetadata` nor
     // `ArrowFlightMetaImpl` overrides it): Avatica's default answers no rows and the driver never
@@ -769,13 +778,14 @@ fn jdbc_tpch_counts_parse() {
 fn jdbc_output_parses() {
     let run = parse_jdbc(
         "QUERY statement\nCOL a|12|0|0\nROW x\nQUERY prepared\nCOL a|12|0|0\nROW x\n\
-         UPDATE 3\nTABLES 1\nTYPES INT,STRING\nCATALOGS spark_catalog\nSCHEMAS default,db\n\
+         UPDATE 3\nCOUNTS 0,2,1\nTABLES 1\nTYPES INT,STRING\nCATALOGS spark_catalog\nSCHEMAS default,db\n\
          COLUMNS n:INTEGER\nBASIC 3\nBASIC_WRONG refused\n",
     );
     assert_eq!((run.basic, run.basic_wrong_refused), (Some(3), true));
     assert_eq!(run.statement, run.prepared);
     assert_eq!(run.statement.rows, ["x"]);
     assert_eq!((run.update, run.tables), (Some(3), Some(1)));
+    assert_eq!(run.counts, ["0", "2", "1"]);
     assert_eq!(run.types, ["INT", "STRING"]);
     assert_eq!(run.catalogs, ["spark_catalog"]);
     assert_eq!(run.schemas, ["default", "db"]);
