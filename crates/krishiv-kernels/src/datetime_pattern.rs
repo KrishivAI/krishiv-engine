@@ -611,6 +611,13 @@ pub fn parse_by_new_parser(text: &str) -> KrishivError {
     .into()
 }
 
+/// Whether `e` is [`parse_by_new_parser`]'s error (Spark's `SparkUpgradeException` of
+/// `checkParsedDiff`).
+#[must_use]
+pub fn is_parse_by_new_parser(e: &KrishivError) -> bool {
+    e.error_class() == krishiv_common::error::ErrorClass::InconsistentBehaviorCrossVersionParseDatetimeByNewParser
+}
+
 /// The legacy formatters `spark.sql.legacy.timeParserPolicy=EXCEPTION` checks a datetime text
 /// against once the new parser (and the fallback) refused it (Spark's `checkParsedDiff`, with the
 /// options' `FAST_DATE_FORMAT` formatters): when one reads it, the read fails with

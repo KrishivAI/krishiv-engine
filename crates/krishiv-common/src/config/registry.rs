@@ -1692,10 +1692,13 @@ pub static LEGACY_TIME_PARSER_POLICY: ConfigEntry = ConfigEntry {
           patterns. `LEGACY` is the pre-3.0 behaviour: `SimpleDateFormat` for the datetime \
           functions, and a lenient commons-lang `FastDateFormat` for the `DATE` and `TIMESTAMP` \
           fields of the JSON, CSV and XML functions; `CORRECTED` and `EXCEPTION` use the \
-          `DateTimeFormatter` patterns. Under `EXCEPTION` (the Spark 3.5 profile's default) a JSON \
-          or CSV file read fails with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` \
-          on a `DATE` or `TIMESTAMP` text the `DateTimeFormatter` pattern refuses and the legacy \
-          `FastDateFormat` one reads.",
+          `DateTimeFormatter` patterns. Under `EXCEPTION` (the Spark 3.5 profile's default) JSON \
+          and CSV file reads and `from_json`, `from_csv` and `from_xml` fail with \
+          `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` on a `DATE`, \
+          `TIMESTAMP` or (with `timestampNTZFormat` named) `TIMESTAMP_NTZ` text that the \
+          `DateTimeFormatter` pattern and the parsing fallback refuse and the legacy \
+          `FastDateFormat` one reads; a JSON map value is NULL instead and its record malformed. \
+          Nanosecond timestamps are not checked yet.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",

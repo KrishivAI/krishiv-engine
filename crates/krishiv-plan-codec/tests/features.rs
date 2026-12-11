@@ -3444,3 +3444,30 @@ fn a_misplaced_finalize_state_is_refused() {
         CodecError::Corrupt("a finalized aggregate state outside a projection item".to_owned())
     );
 }
+
+/// Under `timeParserPolicy = EXCEPTION` a scan of JSON or CSV files, or of a catalog table, fails
+/// where a reader without `exception_time_parser` would read NULL, so it lists the feature; a
+/// Parquet scan reads no datetime text and lists none, nor does any scan without the flag.
+#[test]
+fn text_scans_under_exception_list_the_feature() {
+    use krishiv_exec::physical::ScanNode;
+    use krishiv_plan::ReadSource;
+    let env = || krishiv_exec::physical::ExprEnv {
+        exception_time_parser: true,
+        ..inventory::env()
+    };
+    let files = |format: &str| -> ScanNode {
+        let mut scan = inventory::file_scan();
+        scan.scan.source = ReadSource::files(format.to_owned(), Vec::new(), Default::default());
+        scan
+    };
+    let lists = |scan: ScanNode, env| {
+        plan_features(&plan_of_env(PhysNode::Scan(scan), env))
+            .contains(&Feature::ExceptionTimeParser)
+    };
+    assert!(lists(files("json"), env()));
+    assert!(lists(files("CSV"), env()));
+    assert!(lists(inventory::table_scan(), env()));
+    assert!(!lists(files("parquet"), env()));
+    assert!(!lists(files("json"), inventory::env()));
+}

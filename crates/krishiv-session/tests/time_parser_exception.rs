@@ -317,6 +317,18 @@ fn nesting_decides_where_the_text_functions_raise() {
             format!(r#"SELECT CAST(from_json('{{"a":"32/01/2020"}}', 'map<string,date>', {dmy}) AS STRING)"#),
             "NULL",
         ),
+        // Spark 4.3.0 and 3.5.7 runs (`probe_time_parser_exception_3.scala`): FAILFAST reads the map
+        // as a malformed record.
+        (
+            r#"SELECT CAST(from_json('{"a":"32/01/2020"}', 'map<string,date>', map('dateFormat', 'dd/MM/yyyy', 'mode', 'FAILFAST')) AS STRING)"#
+                .to_owned(),
+            "MALFORMED",
+        ),
+        (
+            r#"SELECT concat_ws(',', CAST(r.m IS NULL AS STRING), CAST(r.x AS STRING)) FROM (SELECT from_json('{"m":{"a":"32/01/2020"},"x":1}', 'm map<string,date>, x int', map('dateFormat', 'dd/MM/yyyy')) AS r)"#
+                .to_owned(),
+            "true,1",
+        ),
         (
             format!(
                 r#"SELECT CAST(from_json('{{"t":"32/01/2020"}}', 't date, _corrupt_record string', {dmy}) AS STRING)"#
@@ -376,6 +388,96 @@ fn function_value(s: &Session, sql: &str) -> String {
             let start = msg.find("Fail to parse '").map(|i| i + 15).unwrap();
             let end = start + msg[start..].find("' in the new parser").unwrap();
             format!("UPGRADE {}", &msg[start..end])
+        }
+    }
+}
+
+/// A JSON file read: a map value only the legacy parser reads is no upgrade error; the map is NULL
+/// and the record malformed (`JacksonParser.convertMap` catches it), in a map at any depth. Spark
+/// 4.3.0 and 3.5.7 runs of `tests/scripts/probe_time_parser_exception_3.scala`.
+#[test]
+fn a_json_file_map_value_makes_the_record_malformed() {
+    let s = session(SparkProfile::V4_2, Some("EXCEPTION"));
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "map",
+            r#"{"m":{"a":"32/01/2020","b":"01/02/2020"},"x":1}"#,
+            "m map<string,date>",
+            "m",
+        ),
+        (
+            "arraymap",
+            r#"{"m":[{"a":"32/01/2020"}],"x":1}"#,
+            "m array<map<string,date>>",
+            "m",
+        ),
+        (
+            "structmap",
+            r#"{"m":{"s":{"a":"32/01/2020"}},"x":1}"#,
+            "m struct<s: map<string,date>>",
+            "m.s",
+        ),
+    ];
+    // The column Spark reads as NULL; the rest of the record is kept.
+    for (name, line, column, null_part) in cases {
+        for mode in ["PERMISSIVE", "DROPMALFORMED", "FAILFAST"] {
+            let file = dir.path().join(format!("{name}-{mode}.json"));
+            std::fs::write(&file, format!("{line}\n")).unwrap();
+            let df = s
+                .read()
+                .format("json")
+                .schema_ddl(&format!("{column}, x int, _corrupt_record string"))
+                .unwrap()
+                .option("dateFormat", "dd/MM/yyyy")
+                .option("mode", mode)
+                .load([file.to_str().unwrap()]);
+            block_on(df.create_or_replace_temp_view("v")).unwrap();
+            let got = block_on(async {
+                s.sql(&format!(
+                    "SELECT {null_part} IS NULL AND m IS NOT NULL OR '{null_part}' = 'm' AND m IS NULL, x, _corrupt_record FROM v"
+                ))
+                    .await?
+                    .collect()
+                    .await
+            });
+            let at = format!("{name} {mode}");
+            match mode {
+                "PERMISSIVE" => {
+                    let batches = got.unwrap_or_else(|e| panic!("{at}: {e}"));
+                    let b = &batches[0];
+                    assert_eq!(b.num_rows(), 1, "{at}");
+                    assert!(
+                        b.column(0).as_boolean().value(0),
+                        "{at}: {null_part} is not NULL"
+                    );
+                    assert_eq!(
+                        b.column(1)
+                            .as_primitive::<arrow_array::types::Int32Type>()
+                            .value(0),
+                        1,
+                        "{at}"
+                    );
+                    assert_eq!(b.column(2).as_string_view().value(0), line, "{at}");
+                }
+                "DROPMALFORMED" => {
+                    let batches = got.unwrap_or_else(|e| panic!("{at}: {e}"));
+                    let rows: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
+                    assert_eq!(rows, 0, "{at}");
+                }
+                _ => {
+                    let msg = got
+                        .err()
+                        .unwrap_or_else(|| panic!("{at}: no error"))
+                        .to_string();
+                    assert!(
+                        msg.contains("MALFORMED_RECORD_IN_PARSING")
+                            || msg.contains("FAILED_READ_FILE"),
+                        "{at}: {msg}"
+                    );
+                    assert!(!msg.contains("PARSE_DATETIME_BY_NEW_PARSER"), "{at}: {msg}");
+                }
+            }
         }
     }
 }

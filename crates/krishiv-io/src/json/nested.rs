@@ -27,6 +27,7 @@ use arrow_array::{ArrayRef, LargeListArray, ListArray, MapArray, StructArray, ne
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field, Fields};
 use krishiv_common::error::KrishivError;
+use krishiv_kernels::datetime_pattern::is_parse_by_new_parser;
 
 use super::convert::{JsonConverter, kind_of};
 use super::decode::{JVal, shown_name};
@@ -169,10 +170,9 @@ impl JsonConverter<'_> {
                         // whatever the parse mode (`timeParserPolicy=EXCEPTION`).
                         if matches!(
                             e.error_class().name(),
-                            "KRISHIV_UNSUPPORTED_FEATURE"
-                                | "INVALID_TIMEZONE"
-                                | "INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER"
-                        ) {
+                            "KRISHIV_UNSUPPORTED_FEATURE" | "INVALID_TIMEZONE"
+                        ) || is_parse_by_new_parser(&e)
+                        {
                             Err(Fail::Fatal(e))
                         } else {
                             Err(Fail::Whole(Some(e)))
@@ -212,6 +212,16 @@ impl JsonConverter<'_> {
                         Err(Fail::Partial(x, cause)) => {
                             out.push((key(), x));
                             first(&mut bad, cause);
+                        }
+                        // `JacksonParser.convertMap` catches every `NonFatal` value error under
+                        // `spark.sql.json.enablePartialResults` (always on here), the upgrade
+                        // error of `timeParserPolicy=EXCEPTION` too, and skips the value; the
+                        // map's `ArrayBasedMapData` then fails its key and value count check,
+                        // which the enclosing field reads as a bad value: NULL, the record
+                        // malformed (Spark 4.3.0 source; `from_json` alike, Spark 3.5.7 and
+                        // 4.2.1 runs).
+                        Err(Fail::Fatal(e)) if is_parse_by_new_parser(&e) => {
+                            return Err(Fail::Whole(None));
                         }
                         Err(e) => return Err(e),
                     }

@@ -135,7 +135,7 @@ registry! {
     (collated_strings, CollatedStrings, POST_MIGRATION_READER_VERSION, Semantic, "STRING types with a collation other than UTF8_BINARY, by canonical name."),
     (collect_aggregates, CollectAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The collect and vector aggregates (`collect_list`, `collect_set`, `vector_sum`, `vector_avg`)."),
     (count_min_sketch_aggregate, CountMinSketchAggregate, POST_MIGRATION_READER_VERSION, Semantic, "The `count_min_sketch` aggregate with its folded depth, width and seed: a count-min sketch per group."),
-    (exception_time_parser, ExceptionTimeParser, POST_MIGRATION_READER_VERSION, Semantic, "A call of `from_json`, `from_csv` or `from_xml` under `spark.sql.legacy.timeParserPolicy = EXCEPTION` (the 3.5 profile default): a datetime text the new parser refuses and the legacy one reads fails the query with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`. A reader without the feature would read NULL there."),
+    (exception_time_parser, ExceptionTimeParser, POST_MIGRATION_READER_VERSION, Semantic, "A call of `from_json`, `from_csv` or `from_xml`, or a scan of JSON or CSV files or of a catalog table, under `spark.sql.legacy.timeParserPolicy = EXCEPTION` (the 3.5 profile default): a datetime text the new parser refuses and the legacy one reads fails the query with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`. A reader without the feature would read NULL there."),
     (exchange_filters, ExchangeFilters, POST_MIGRATION_READER_VERSION, Optimization, "Runtime filters an exchange collects from the rows it writes, for scans of other stages (`ExchangePlan.filters`, distributed stages); without them the fragmenter drops the filters, which never changes rows."),
     (exchange_source, ExchangeSource, POST_MIGRATION_READER_VERSION, Semantic, "The `ExchangeSource` node: a plan fragment's read of an exchange another stage wrote (distributed stages)."),
     (existence_join, ExistenceJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `Existence` join type (Spark's `ExistenceJoin`: `EXISTS` and `IN` outside a filter conjunct), hash or nested loop."),
@@ -1272,6 +1272,30 @@ pub(crate) fn formats_offsets<'a>(roots: impl IntoIterator<Item = &'a PhysNode>)
     calls_any(roots, &["to_json", "to_csv", "to_xml"])
 }
 
+/// Whether a plan under `roots` scans JSON or CSV files, or a catalog table (whose format the
+/// plan does not name): reads `timeParserPolicy=EXCEPTION` fails, which a worker without the
+/// `exception_time_parser` feature would read as `CORRECTED` (NULL where the query must fail).
+fn reads_text_tables<'a>(roots: impl IntoIterator<Item = &'a PhysNode>) -> bool {
+    let mut stack: Vec<&PhysNode> = roots.into_iter().collect();
+    while let Some(node) = stack.pop() {
+        if let PhysNode::Scan(s) | PhysNode::LateFetch { scan: s, .. } = node {
+            match &s.scan.source {
+                krishiv_plan::ReadSource::Files { format, .. }
+                    if format.eq_ignore_ascii_case("json")
+                        || format.eq_ignore_ascii_case("csv") =>
+                {
+                    return true;
+                }
+                krishiv_plan::ReadSource::Table { .. } => return true,
+                _ => {}
+            }
+        }
+        stack.extend(node.children());
+        stack.extend(node.measure());
+    }
+    false
+}
+
 /// Whether a plan under `roots` calls a registry function named in `names`.
 fn calls_any<'a>(roots: impl IntoIterator<Item = &'a PhysNode>, names: &[&str]) -> bool {
     let mut found = false;
@@ -1313,7 +1337,8 @@ pub fn plan_features(plan: &PhysicalPlan) -> BTreeSet<Feature> {
         out.insert(Feature::LegacyTimeParser);
     }
     if plan.env().exception_time_parser
-        && calls_any(plan.roots(), &["from_json", "from_csv", "from_xml"])
+        && (calls_any(plan.roots(), &["from_json", "from_csv", "from_xml"])
+            || reads_text_tables(plan.roots()))
     {
         out.insert(Feature::ExceptionTimeParser);
     }

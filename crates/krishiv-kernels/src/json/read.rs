@@ -228,7 +228,7 @@ impl From<Poison> for Fault {
 
 /// Whether `e` is `timeParserPolicy=EXCEPTION`'s upgrade error.
 fn is_upgrade(e: &KrishivError) -> bool {
-    e.error_class().name() == "INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER"
+    crate::datetime_pattern::is_parse_by_new_parser(e)
 }
 
 /// A conversion failure (maps to [`Fault::Poison`]).
@@ -614,8 +614,11 @@ fn read_map(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Result<(
                 ok = false;
                 break;
             }
-            // Spark 3.5.7 and 4.2.1: `from_json` of a `MAP<STRING, DATE>` whose value only the
-            // legacy parser reads is `NULL` under `timeParserPolicy=EXCEPTION`, not an error.
+            // `JacksonParser.convertMap` catches every `NonFatal` value error under
+            // `spark.sql.json.enablePartialResults` (always on here), the upgrade error of
+            // `timeParserPolicy=EXCEPTION` too; `ArrayBasedMapData`'s length check then fails the
+            // map, so it is `NULL` and the record malformed (FAILFAST: `MALFORMED_RECORD_IN_PARSING`).
+            // Spark 3.5.7 and 4.2.1 runs: `from_json` of a `MAP<STRING, DATE>` gives `NULL`.
             Err(Fault::Internal(e)) if is_upgrade(&e) => {
                 values.append_null()?;
                 ok = false;
@@ -1023,7 +1026,7 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
                 }
                 None => {
                     if let Some(check) = &ctx.opts.exception_check {
-                        check.date(&text).map_err(Fault::Internal)?;
+                        check.date(&pat()?).map_err(Fault::Internal)?;
                     }
                     Err(Poison.into())
                 }
@@ -1080,10 +1083,11 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
                 }
                 None => {
                     if let Some(check) = &ctx.opts.exception_check {
+                        let java = pat()?;
                         let checked = if *ntz {
-                            check.ntz(&text, ctx.zone)
+                            check.ntz(&java, ctx.zone)
                         } else {
-                            check.timestamp(&text, ctx.zone)
+                            check.timestamp(&java, ctx.zone)
                         };
                         checked.map_err(Fault::Internal)?;
                     }

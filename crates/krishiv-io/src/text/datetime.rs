@@ -76,7 +76,8 @@ pub(crate) struct Datetimes {
 /// `yyyy-MM-dd HH:mm:ss`); an unnamed `timestampNTZFormat` is not checked
 /// (Spark 3.5.7, 4.0.0, 4.2.1 and 4.3.0 runs alike,
 /// `krishiv-session/tests/time_parser_exception.rs`). Inference never fails
-/// (Spark wraps it in `allCatch`).
+/// (Spark wraps it in `allCatch`). Not checked yet: nanosecond timestamps
+/// (Spark 4.3's `parseNanos` checks them too; queue-opus-p3next follow-up).
 #[derive(Debug)]
 struct Legacy {
     date: DateTimePattern,

@@ -468,33 +468,32 @@ impl Reading<'_> {
                 V::Null
             }
         };
+        // A timestamp is parsed once: under EXCEPTION a miss is checked first.
+        let parsed_micros = match kind {
+            FieldKind::Timestamp => Some(self.timestamp(text)),
+            FieldKind::TimestampNtz => Some(self.ntz(text)),
+            _ => None,
+        };
         if let Some(x) = self.exception {
-            match kind {
-                FieldKind::Date if self.o.date.is_none() => {
+            match (kind, &parsed_micros) {
+                (FieldKind::Date, _) if self.o.date.is_none() => {
                     if !matches!(x.strict_date.parse_date(text), Ok(Some(_))) {
                         x.check.date(text)?;
                     }
                 }
-                FieldKind::Timestamp | FieldKind::TimestampNtz => {
-                    let parsed = if kind == FieldKind::Timestamp {
-                        self.timestamp(text)
-                    } else {
-                        self.ntz(text)
-                    };
-                    if !matches!(parsed, Ok(Some(_))) {
-                        if kind == FieldKind::Timestamp {
-                            x.check.timestamp(text, self.zone)?;
-                        } else {
-                            x.check.ntz(text, self.zone)?;
-                        }
-                    }
+                (FieldKind::Timestamp, Some(parsed)) if !matches!(parsed, Ok(Some(_))) => {
+                    x.check.timestamp(text, self.zone)?;
+                }
+                (FieldKind::TimestampNtz, Some(parsed)) if !matches!(parsed, Ok(Some(_))) => {
+                    x.check.ntz(text, self.zone)?;
                 }
                 _ => {}
             }
         }
+        if let Some(parsed) = parsed_micros {
+            return Ok(micros(parsed, bad));
+        }
         Ok(match kind {
-            FieldKind::Timestamp => micros(self.timestamp(text), bad),
-            FieldKind::TimestampNtz => micros(self.ntz(text), bad),
             // Spark has no keep-the-text fallback: a decoder that throws is a miss (4.0.x has no
             // BINARY read-back at all, so every non-empty text misses there).
             FieldKind::Bin => match self
