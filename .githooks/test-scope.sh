@@ -54,7 +54,7 @@ git update-ref refs/remotes/origin/main HEAD
 git config core.hooksPath "$tmp/hooks"
 git switch -q -c feature/c
 mkdir -p crates/a && echo '[package]' > crates/a/Cargo.toml && echo 'fn main() {}' > crates/a/lib.rs && git add crates && git commit -q -m crate
-printf '#!/bin/sh\necho "$*" >> "%s/cargo.log"\n[ "$2" = hook-scope ] && echo "packages -p a" && exit 0\nexit 1\n' "$tmp" > "$tmp/fakebin/cargo"
+printf '#!/bin/sh\necho "$*" >> "%s/cargo.log"\n[ "$2" = hook-scope ] && echo "packages -p a" && exit 0\n[ "$1" = nextest ] && exit 1\nexit 0\n' "$tmp" > "$tmp/fakebin/cargo"
 printf '#!/bin/sh\nexit 0\n' > "$tmp/fakebin/cargo-nextest"
 chmod +x "$tmp/fakebin/cargo" "$tmp/fakebin/cargo-nextest"
 

@@ -179,3 +179,41 @@ fn a_cached_relation_that_does_not_decode_is_refused() {
         ErrorClass::ConnectInvalidPlanSchemaRequiredForLocalRelation
     );
 }
+
+#[test]
+fn a_deep_statistics_input_near_the_root_is_copied_on_a_big_stack() {
+    // `describe` over 900 filters, translated on a 256 KiB stack: the copy of its input that the
+    // request keeps (and drops) must not recurse on the caller's stack.
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let mut input = local(None, Some("a INT"));
+            for _ in 0..900 {
+                input = relation(RelType::Filter(Box::new(pb::Filter {
+                    input: boxed(input),
+                    condition: None,
+                })));
+            }
+            let describe = relation(RelType::Describe(Box::new(pb::StatDescribe {
+                input: boxed(input),
+                cols: Vec::new(),
+            })));
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(256 * 1024)
+                    .spawn_scoped(scope, || {
+                        let locals = LocalRelations::collecting();
+                        translate_relation(&describe, &conf_with(locals.clone()))
+                            .expect("translates");
+                        assert_eq!(locals.take_requests().len(), 1);
+                    })
+                    .expect("spawn")
+                    .join()
+                    .expect("no overflow");
+            });
+            drop(describe);
+        })
+        .expect("spawn")
+        .join()
+        .expect("runs");
+}

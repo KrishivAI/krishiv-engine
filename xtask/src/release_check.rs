@@ -100,9 +100,12 @@ pub(crate) fn js_versions(text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// The npm scope of the platform packages (`@krishivai/engine-<platform>`, one per `js/npm/<platform>`); the
-/// main package is unscoped `krishiv` (the `@krishiv` scope belongs to someone else).
+/// The npm scope of every package (the `@krishiv` scope belongs to someone else): the platform packages are
+/// `@krishivai/engine-<platform>`, one per `js/npm/<platform>`.
 pub(crate) const NPM_SCOPE: &str = "@krishivai";
+
+/// The main npm package: npm refuses the unscoped name `krishiv` as too similar to another package.
+const NPM_MAIN_PACKAGE: &str = "@krishivai/krishiv";
 
 /// The `name` of an npm `package.json`.
 fn npm_name(text: &str) -> Result<String, String> {
@@ -275,8 +278,8 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         let name =
             npm_name(&read("js/package.json")?).map_err(|e| format!("js/package.json: {e}"))?;
         r.check(
-            name == "krishiv",
-            format!("js/package.json is the unscoped package krishiv (found {name})"),
+            name == NPM_MAIN_PACKAGE,
+            format!("js/package.json is the package {NPM_MAIN_PACKAGE} (found {name})"),
         );
     }
     // `js/npm` is optional (no npm packages yet); any other failure to list it is an error, not a pass.
@@ -569,7 +572,7 @@ mod tests {
             )
             .expect("write");
         };
-        w("js/package.json", "krishiv");
+        w("js/package.json", "@krishivai/krishiv");
         w(
             "js/npm/linux-x64-gnu/package.json",
             "@krishivai/engine-linux-x64-gnu",
@@ -593,10 +596,14 @@ mod tests {
             "js/npm/darwin-arm64/package.json",
             "@krishivai/engine-darwin-arm64",
         );
-        w("js/package.json", "@krishivai/krishiv");
+        // The unscoped name npm refused fails.
+        w("js/package.json", "krishiv");
         let fails = failures(&d);
         assert_eq!(fails.len(), 1, "{fails:?}");
-        assert!(fails[0].contains("unscoped package krishiv"), "{fails:?}");
+        assert!(
+            fails[0].contains("is the package @krishivai/krishiv"),
+            "{fails:?}"
+        );
     }
 
     #[test]
@@ -669,7 +676,7 @@ mod tests {
         std::fs::create_dir_all(d.path().join("js")).expect("mkdir");
         std::fs::write(
             d.path().join("js/package.json"),
-            r#"{"name": "krishiv", "version": "0.3.0"}"#,
+            r#"{"name": "@krishivai/krishiv", "version": "0.3.0"}"#,
         )
         .expect("write");
         std::fs::write(

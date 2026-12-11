@@ -437,6 +437,27 @@ const SESSION_ROWS: &str = "FROM VALUES ('a', TIMESTAMP '2020-01-01 10:00:00'), 
     ('a', TIMESTAMP '2020-01-01 10:02:00'), ('b', TIMESTAMP '2020-01-01 10:03:00'), \
     ('a', TIMESTAMP '2020-01-01 10:20:00') AS x(c, ts)";
 const CALL: &str = "session_window(ts, '5 minutes')";
+/// One group per row of `SESSION_ROWS`, by the start of the row's own range (Spark 4.2.0).
+const PER_ROW_STARTS: [&str; 4] = [
+    "2020-01-01 10:00:00\t1",
+    "2020-01-01 10:02:00\t1",
+    "2020-01-01 10:03:00\t1",
+    "2020-01-01 10:20:00\t1",
+];
+
+/// The error is the refusal to group by a per-row session range, not another analysis failure that
+/// happens to name `session_window`.
+fn assert_refused(err: &impl std::fmt::Debug, what: &str) {
+    let text = format!("{err:?}");
+    assert!(
+        text.contains("class: KrishivUnsupportedFeature"),
+        "{what}: {text}"
+    );
+    assert!(
+        text.contains("write the session_window call in GROUP BY"),
+        "{what}: {text}"
+    );
+}
 
 #[test]
 fn a_session_window_grouped_by_position_all_or_alias_merges_sessions() -> R {
@@ -536,8 +557,7 @@ fn a_session_window_alias_over_a_cte_or_files_merges_sessions() -> R {
     }
     let sql = format!("{cte} SELECT * FROM ({nested})");
     let err = block_on(async { s.sql(&sql).await?.collect().await });
-    let text = format!("{:?}", err.err().ok_or("no error")?);
-    assert!(text.contains("session_window"), "{text}");
+    assert_refused(&err.err().ok_or("no error")?, &sql);
     // Nor are definitions followed deeper in all than one plan may be.
     let wrap = |from: &str| {
         (0..200).fold(format!("SELECT * FROM {from}"), |q, _| {
@@ -549,8 +569,7 @@ fn a_session_window_alias_over_a_cte_or_files_merges_sessions() -> R {
     });
     let sql = format!("{chain} SELECT c, {CALL} AS w, count(*) FROM d7 GROUP BY c, w");
     let err = block_on(async { s.sql(&sql).await?.collect().await });
-    let text = format!("{:?}", err.err().ok_or("no error")?);
-    assert!(text.contains("session_window"), "{text}");
+    assert_refused(&err.err().ok_or("no error")?, &sql);
     // A column of the definition comes before the alias.
     let sql = format!(
         "WITH s AS (SELECT c, ts, 1 AS w {SESSION_ROWS}) \
@@ -563,6 +582,44 @@ fn a_session_window_alias_over_a_cte_or_files_merges_sessions() -> R {
 }
 
 #[test]
+fn a_session_window_alias_beside_another_select_alias_merges_sessions() -> R {
+    // Spark 4.2.0 (UTC).
+    let s = utc()?;
+    let from = "FROM VALUES ('a', TIMESTAMP '2020-01-01 10:00:00'), \
+        ('a', TIMESTAMP '2020-01-01 10:02:00'), ('b', TIMESTAMP '2020-01-01 10:03:00'), \
+        ('A', TIMESTAMP '2020-01-01 10:04:00'), ('a', TIMESTAMP '2020-01-01 10:20:00') AS x(c, ts)";
+    let by_upper = [
+        "A\t{2020-01-01 10:00:00, 2020-01-01 10:09:00}\t3",
+        "A\t{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+        "B\t{2020-01-01 10:03:00, 2020-01-01 10:08:00}\t1",
+    ];
+    // An input column of the name comes before the alias.
+    let by_column = [
+        "A\t{2020-01-01 10:00:00, 2020-01-01 10:07:00}\t2",
+        "A\t{2020-01-01 10:04:00, 2020-01-01 10:09:00}\t1",
+        "A\t{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+        "B\t{2020-01-01 10:03:00, 2020-01-01 10:08:00}\t1",
+    ];
+    for (key, tail, want) in [
+        ("k", "GROUP BY k, w".to_owned(), &by_upper[..]),
+        ("k", "GROUP BY w, K".to_owned(), &by_upper[..]),
+        ("k", format!("GROUP BY k, {CALL}"), &by_upper[..]),
+        ("k", "GROUP BY k, 2".to_owned(), &by_upper[..]),
+        ("k", "GROUP BY 1, w".to_owned(), &by_upper[..]),
+        ("k", "GROUP BY ALL".to_owned(), &by_upper[..]),
+        ("c", "GROUP BY c, w".to_owned(), &by_column[..]),
+    ] {
+        let sql = format!(
+            "SELECT k, CAST(w AS STRING), CAST(n AS STRING) \
+             FROM (SELECT upper(c) AS {key}, {CALL} AS w, count(*) AS n {from} {tail}) \
+             AS q(k, w, n) ORDER BY 1, 2"
+        );
+        assert_eq!(rows(&s, &sql)?, want, "{key}: {tail}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_session_window_field_or_cast_as_the_grouping_key_does_not_merge() -> R {
     // Spark 4.2.0: one group per row's own range.
     let s = utc()?;
@@ -571,12 +628,21 @@ fn a_session_window_field_or_cast_as_the_grouping_key_does_not_merge() -> R {
             "SELECT CAST(s AS STRING), CAST(n AS STRING) FROM \
              (SELECT {CALL}.start AS s, count(*) AS n {SESSION_ROWS} {tail}) ORDER BY 1"
         );
-        assert_eq!(rows(&s, &sql)?.len(), 4, "{tail}");
+        assert_eq!(rows(&s, &sql)?, PER_ROW_STARTS, "{tail}");
     }
     let cast = format!(
-        "SELECT CAST({CALL} AS STRING) AS s, CAST(count(*) AS STRING) {SESSION_ROWS} GROUP BY 1"
+        "SELECT CAST({CALL} AS STRING) AS s, CAST(count(*) AS STRING) {SESSION_ROWS} GROUP BY 1 \
+         ORDER BY 1"
     );
-    assert_eq!(rows(&s, &cast)?.len(), 4);
+    assert_eq!(
+        rows(&s, &cast)?,
+        [
+            "{2020-01-01 10:00:00, 2020-01-01 10:05:00}\t1",
+            "{2020-01-01 10:02:00, 2020-01-01 10:07:00}\t1",
+            "{2020-01-01 10:03:00, 2020-01-01 10:08:00}\t1",
+            "{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+        ]
+    );
     Ok(())
 }
 
@@ -600,19 +666,96 @@ fn grouping_a_session_window_column_of_a_subquery_is_refused_not_split() -> R {
         format!("SELECT DISTINCT w FROM {sub}"),
         format!("SELECT DISTINCT {CALL} {SESSION_ROWS}"),
         format!("SELECT w, count(*) FROM {sub} GROUP BY ROLLUP(w)"),
-        format!("SELECT {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY GROUPING SETS ((1))"),
     ] {
         let err = block_on(async { s.sql(&sql).await?.collect().await });
-        let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
-        assert!(text.contains("session_window"), "{sql}: {text}");
+        assert_refused(&err.err().ok_or_else(|| format!("no error: {sql}"))?, &sql);
     }
     // The subquery's column read, filtered or grouped by a field stays usable.
     let field = format!(
-        "SELECT CAST(w.start AS STRING), CAST(count(*) AS STRING) FROM {sub} GROUP BY w.start"
+        "SELECT CAST(w.start AS STRING), CAST(count(*) AS STRING) FROM {sub} GROUP BY w.start \
+         ORDER BY 1"
     );
-    assert_eq!(rows(&s, &field)?.len(), 4);
+    assert_eq!(rows(&s, &field)?, PER_ROW_STARTS);
     let count = format!("SELECT CAST(count(DISTINCT w) AS STRING) FROM {sub}");
     assert_eq!(rows(&s, &count)?, ["4"]);
+    Ok(())
+}
+
+#[test]
+fn a_grouping_set_naming_the_keys_again_is_the_same_grouping() -> R {
+    // The keys written twice differ only in where they were written.
+    let s = utc()?;
+    let q = |tail: &str| {
+        format!(
+            "SELECT c, CAST(w AS STRING), CAST(n AS STRING) FROM (SELECT c, {CALL} AS w, \
+             count(*) AS n {SESSION_ROWS} GROUP BY {tail}) ORDER BY 1, 2"
+        )
+    };
+    let plain = rows(&s, &q("c, w"))?;
+    assert_eq!(rows(&s, &q("c, w GROUPING SETS ((c, w))"))?, plain);
+    Ok(())
+}
+
+#[test]
+fn a_session_window_in_one_grouping_set_with_every_key_merges_sessions() -> R {
+    // Spark 4.2.0 (UTC).
+    let s = utc()?;
+    let merged = [
+        "{2020-01-01 10:00:00, 2020-01-01 10:08:00}\t3",
+        "{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+    ];
+    let by_column = [
+        "a\t{2020-01-01 10:00:00, 2020-01-01 10:07:00}\t2",
+        "a\t{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+        "b\t{2020-01-01 10:03:00, 2020-01-01 10:08:00}\t1",
+    ];
+    for set in ["(1)", "(w)", CALL] {
+        let sql = format!(
+            "SELECT CAST(w AS STRING), CAST(n AS STRING) FROM (SELECT {CALL} AS w, count(*) AS n \
+             {SESSION_ROWS} GROUP BY GROUPING SETS (({set}))) ORDER BY 1"
+        );
+        assert_eq!(rows(&s, &sql)?, merged, "{set}");
+    }
+    let sql = format!(
+        "SELECT c, CAST(w AS STRING), CAST(n AS STRING) FROM (SELECT c, {CALL} AS w, count(*) AS n \
+         {SESSION_ROWS} GROUP BY GROUPING SETS ((c, 2))) ORDER BY 1, 2"
+    );
+    assert_eq!(rows(&s, &sql)?, by_column);
+    // Spark answers these two as well (the groups once per set); Krishiv does not yet, and says so.
+    for (sets, want) in [
+        ("(c, 2), (c, 2)", "several grouping sets"),
+        ("(c, 2), (2)", "several grouping sets"),
+    ] {
+        let sql = format!(
+            "SELECT c, {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY GROUPING SETS ({sets})"
+        );
+        let err = block_on(async { s.sql(&sql).await?.collect().await });
+        let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
+        assert!(text.contains("class: KrishivUnsupportedFeature"), "{text}");
+        assert!(text.contains(want), "{text}");
+    }
+    // A key only the set holds is refused, not grouped on after the sessions merged without it.
+    let sql =
+        format!("SELECT {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY 1 GROUPING SETS ((1, c))");
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
+    assert!(text.contains("class: KrishivUnsupportedFeature"), "{text}");
+    assert!(text.contains("differs from the grouping keys"), "{text}");
+    // The session key written twice reaches the stages once at most: refused, not run twice.
+    let sql =
+        format!("SELECT {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY 1, 1 GROUPING SETS ((1, 1))");
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
+    assert!(text.contains("class: KrishivUnsupportedFeature"), "{text}");
+    // A set without the window fails in Spark too.
+    let sql =
+        format!("SELECT {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY GROUPING SETS ((1), ())");
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or("no error")?);
+    assert!(
+        text.contains("Grouping Session should not be null"),
+        "{text}"
+    );
     Ok(())
 }
 
@@ -633,6 +776,24 @@ fn a_session_window_in_a_rollup_by_position_or_beside_a_column_alias_errors_as_s
     let err = block_on(async { s.sql(&sql).await?.collect().await });
     let text = format!("{:?}", err.err().ok_or("no error")?);
     assert!(text.contains("MissingAggregation"), "{text}");
+    Ok(())
+}
+
+/// A grouping alias holding a nondeterministic call (`rand`, `uniform`, ..) is not expanded: each stage would
+/// bind its own values. Spark answers such a query; Krishiv refuses it by name.
+#[test]
+fn a_nondeterministic_alias_is_not_a_session_grouping_key() -> R {
+    let s = utc()?;
+    for key in ["floor(rand() * 2)", "floor(uniform(0, 2))"] {
+        let sql = format!("SELECT {key} AS k, {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY k, w");
+        let err = block_on(async { s.sql(&sql).await?.collect().await });
+        let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
+        assert!(
+            text.contains("KrishivUnsupportedFeature")
+                && text.contains("a session window grouped beside an alias that calls a nondeterministic function"),
+            "{sql}: {text}"
+        );
+    }
     Ok(())
 }
 
@@ -677,19 +838,54 @@ fn a_dataframe_session_window_key_merges_and_a_selected_one_is_refused() -> R {
     let df = block_on(s.sql(&format!("SELECT c, ts {SESSION_ROWS}")))?;
     let window = || call_function("session_window", [col("ts"), lit("5 minutes")]).alias("w");
     let count = || [call_function("count", [lit(1)]).alias("n")];
-    let merged = block_on(df.group_by([window()]).agg(count()).collect())?;
+    // Spark 4.2.0: 10:00, 10:02 and 10:03 are one session, 10:20 another.
+    block_on(
+        df.group_by([window()])
+            .agg(count())
+            .create_or_replace_temp_view("merged"),
+    )?;
     assert_eq!(
-        merged
-            .iter()
-            .map(arrow_array::RecordBatch::num_rows)
-            .sum::<usize>(),
-        2
+        rows(
+            &s,
+            "SELECT CAST(w AS STRING), CAST(n AS STRING) FROM merged ORDER BY 1"
+        )?,
+        [
+            "{2020-01-01 10:00:00, 2020-01-01 10:08:00}\t3",
+            "{2020-01-01 10:20:00, 2020-01-01 10:25:00}\t1",
+        ]
     );
     let selected = df.select([window()]).group_by([col("w")]).agg(count());
     let err = block_on(selected.collect())
         .err()
         .ok_or("expected a refusal")?;
-    assert!(format!("{err:?}").contains("session_window"), "{err:?}");
+    assert_refused(&err, "a selected session_window column");
+    // A temporary view stores the analyzed plan: the range column stays refused when it is read back,
+    // also through a rename and a view over that view.
+    block_on(
+        df.select([col("c"), window()])
+            .create_or_replace_temp_view("sel"),
+    )?;
+    let run = |sql: &str| block_on(async { s.sql(sql).await?.collect().await });
+    block_on(df.select([window()]).create_or_replace_temp_view("only"))?;
+    block_on(async {
+        s.table("sel")
+            .select([col("c"), col("w").alias("z")])
+            .create_or_replace_temp_view("renamed")
+            .await
+    })?;
+    for sql in [
+        "SELECT w, count(*) FROM sel GROUP BY w",
+        "SELECT c, w, count(*) FROM sel GROUP BY ALL",
+        "SELECT DISTINCT w FROM only",
+        "SELECT z, count(*) FROM renamed GROUP BY z",
+    ] {
+        let err = run(sql).err().ok_or_else(|| format!("no error: {sql}"))?;
+        assert_refused(&err, sql);
+    }
+    assert_eq!(
+        rows(&s, "SELECT CAST(count(DISTINCT w) AS STRING) FROM sel")?,
+        ["4"]
+    );
     Ok(())
 }
 

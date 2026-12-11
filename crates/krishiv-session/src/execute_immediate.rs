@@ -40,6 +40,17 @@ use krishiv_plan::analyzer::SparkProfile;
 /// text of a statement may itself be an `EXECUTE IMMEDIATE`, once.
 const MAX_NESTING: usize = 1;
 
+/// The most bytes of SQL text one argument, or a statement with its arguments bound, may take.
+/// A constructor may share a child, so its text can be exponentially larger than its plan.
+const MAX_BOUND_BYTES: usize = 64 << 20;
+
+fn too_large() -> KrishivError {
+    KrishivUnsupportedFeature {
+        feature: format!("parameter values taking more than {MAX_BOUND_BYTES} bytes of SQL text"),
+    }
+    .into()
+}
+
 /// One evaluated `USING` argument.
 struct Argument {
     /// The name it binds: its alias, or the variable it reads.
@@ -731,9 +742,22 @@ pub(crate) fn bind_arguments(
 /// A parameter value as SQL text: a literal, or an `array`, `map` or `struct` constructor over
 /// such values; anything else is Spark's `INVALID_SQL_ARG`.
 fn argument_text(value: &IrExpr, name: &str, escaped: bool) -> Result<String, KrishivError> {
+    let mut out = String::new();
+    write_argument(&mut out, value, name, escaped)?;
+    Ok(out)
+}
+
+/// Appends [`argument_text`] of `value` to `out`, stopping once it passes [`MAX_BOUND_BYTES`].
+/// Each constructor writes its name before its arguments, so the walk is bounded by the text.
+fn write_argument(
+    out: &mut String,
+    value: &IrExpr,
+    name: &str,
+    escaped: bool,
+) -> Result<(), KrishivError> {
     const CONSTRUCTORS: [&str; 5] = ["array", "map", "map_from_arrays", "named_struct", "struct"];
     match &value.node {
-        ExprNode::Literal(l) => render_literal(l, escaped),
+        ExprNode::Literal(l) => out.push_str(&render_literal(l, escaped)?),
         // `DATE '..'` and the `TIMESTAMP` forms, as an `F.expr` argument holds them.
         ExprNode::TypedLiteral { kind, value } => {
             let keyword = match kind {
@@ -750,7 +774,9 @@ fn argument_text(value: &IrExpr, name: &str, escaped: bool) -> Result<String, Kr
                 }
             };
             let text = render_literal(&Literal::String(value.clone()), escaped)?;
-            Ok(format!("{keyword} {text}"))
+            out.push_str(keyword);
+            out.push(' ');
+            out.push_str(&text);
         }
         ExprNode::Function(call)
             if call.qualifier.is_empty()
@@ -759,22 +785,27 @@ fn argument_text(value: &IrExpr, name: &str, escaped: bool) -> Result<String, Kr
                 && call.arg_names.is_empty()
                 && CONSTRUCTORS.contains(&call.name.to_ascii_lowercase().as_str()) =>
         {
-            let args = call
-                .args
-                .iter()
-                .map(|a| argument_text(a, name, escaped))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(format!(
-                "{}({})",
-                call.name.to_ascii_lowercase(),
-                args.join(", ")
-            ))
+            out.push_str(&call.name.to_ascii_lowercase());
+            out.push('(');
+            for (i, a) in call.args.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_argument(out, a, name, escaped)?;
+            }
+            out.push(')');
         }
-        _ => Err(InvalidSqlArg {
-            name: name.to_owned(),
+        _ => {
+            return Err(InvalidSqlArg {
+                name: name.to_owned(),
+            }
+            .into());
         }
-        .into()),
     }
+    if out.len() > MAX_BOUND_BYTES {
+        return Err(too_large());
+    }
+    Ok(())
 }
 
 /// `sql` with each parameter marker replaced by its argument.
@@ -845,11 +876,30 @@ fn bind_spanned(
             }
             .into());
         };
+        // A marker may repeat a name, so the text grows with markers times argument.
+        if out.len().saturating_add(arg.sql.len()) > MAX_BOUND_BYTES {
+            return Err(too_large());
+        }
         spans.push(pad_value(
             &mut out,
             &arg.sql,
             sql.get(m.end..).unwrap_or_default(),
         ));
+        // The padding and the text still to come count too; a marker still to come is at least
+        // nothing, so its own bytes do not.
+        let markers_after: usize = markers
+            .get(ordinal + 1..)
+            .unwrap_or_default()
+            .iter()
+            .map(|n| n.end.saturating_sub(n.start))
+            .sum();
+        let to_come = sql
+            .len()
+            .saturating_sub(m.end)
+            .saturating_sub(markers_after);
+        if out.len().saturating_add(to_come) > MAX_BOUND_BYTES {
+            return Err(too_large());
+        }
         at = m.end;
     }
     out.push_str(sql.get(at..).unwrap_or_default());
@@ -1075,6 +1125,60 @@ mod tests {
 
     fn class(r: Result<String, KrishivError>) -> String {
         r.unwrap_err().error_class().name().to_owned()
+    }
+
+    #[test]
+    fn a_shared_constructor_argument_is_refused_before_its_text_expands() {
+        // 2^40 leaves in 40 nodes: each level holds the one below it twice.
+        let mut value = IrExpr::literal(Literal::Boolean(true));
+        for _ in 0..40 {
+            let mut call = IrExpr::function("array", vec![value]);
+            if let ExprNode::Function(f) = &mut call.node {
+                let child = std::sync::Arc::clone(&f.args[0]);
+                f.args.push(child);
+            }
+            value = call;
+        }
+        assert_eq!(
+            class(argument_text(&value, "a", false)),
+            "KRISHIV_UNSUPPORTED_FEATURE"
+        );
+    }
+
+    #[test]
+    fn a_marker_repeated_past_the_text_limit_is_refused() {
+        let value = "x".repeat(MAX_BOUND_BYTES / 4);
+        let args = [arg(Some("a"), &value, "a")];
+        assert_eq!(
+            class(bind("SELECT :a, :a, :a, :a, :a", &args, true, false)),
+            "KRISHIV_UNSUPPORTED_FEATURE"
+        );
+    }
+
+    #[test]
+    fn the_text_limit_counts_the_text_after_the_last_marker_and_is_exact() {
+        let head = "SELECT ".len();
+        // Exactly at the limit stays valid.
+        let fits = "x".repeat(MAX_BOUND_BYTES - head);
+        assert!(bind("SELECT :a", &[arg(Some("a"), &fits, "a")], true, false).is_ok());
+        // The text after the marker (and the space that keeps the value a token) tips it over.
+        assert_eq!(
+            class(bind(
+                "SELECT :a FROM t",
+                &[arg(Some("a"), &fits, "a")],
+                true,
+                false
+            )),
+            "KRISHIV_UNSUPPORTED_FEATURE"
+        );
+    }
+
+    #[test]
+    fn markers_still_to_come_do_not_count_as_final_text() {
+        // `SELECT <a>, 1` is exactly at the limit; the unresolved `:b` is 2 bytes, its value 1.
+        let a = "x".repeat(MAX_BOUND_BYTES - "SELECT ".len() - ", 1".len());
+        let args = [arg(Some("a"), &a, "a"), arg(Some("b"), "1", "b")];
+        assert!(bind("SELECT :a, :b", &args, true, false).is_ok());
     }
 
     #[cfg(feature = "unstable-ir")]
