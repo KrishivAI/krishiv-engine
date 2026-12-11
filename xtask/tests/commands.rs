@@ -1487,6 +1487,17 @@ fn artifact_sizes_measure_and_gate() {
         String::from_utf8_lossy(&out.stderr).contains("measured twice"),
         "{out:?}"
     );
+    // A key twice inside one file.
+    std::fs::write(
+        cur.join("dup.json"),
+        r#"{"docker:linux-s390x": 6, "docker:linux-s390x": 7}"#,
+    )
+    .unwrap();
+    let out = run(&["--compare", &s(&cur)], false);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("measured twice"),
+        "{out:?}"
+    );
     std::fs::write(cur.join("dup.json"), "not json").unwrap();
     assert!(!run(&["--compare", &s(&cur)], false).status.success());
     std::fs::write(cur.join("dup.json"), r#"{"npm:x": 1}"#).unwrap();

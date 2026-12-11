@@ -355,7 +355,7 @@ jobs:
   sizes:
     needs: [cli-x86_64, cli-aarch64, cli-macos-arm64, cli-windows-x86_64]
     if: ${{ !cancelled() && needs.cli-x86_64.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Harden the runner (audit egress)
@@ -370,6 +370,10 @@ jobs:
           pattern: krishiv-*
           path: dist
           merge-multiple: true
+      - uses: $/.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: artifact-sizes
       - uses: $/.github/actions/setup-mold
       - name: Measure the binaries
         run: |
@@ -380,7 +384,7 @@ jobs:
             pairs+=("cli-release:${platform%.exe}=$f")
           done
           cargo xtask artifact-sizes --measure-only "$RUNNER_TEMP/artifact-sizes/cli-release.json" "${pairs[@]}"
-          cargo xtask artifact-sizes --compare "$RUNNER_TEMP/artifact-sizes" | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo xtask artifact-sizes --compare "$RUNNER_TEMP/artifact-sizes"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: artifact-sizes-cli-release
