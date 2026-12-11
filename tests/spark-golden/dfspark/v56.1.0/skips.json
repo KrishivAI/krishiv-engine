@@ -97,6 +97,106 @@
    "reason": "spark_cast to a type that is not a string literal"
   }
  ],
+ "datetime/date_from_unix_date.slt": [
+  {
+   "line": 179,
+   "reason": "DESCRIBE output differs between engines"
+  }
+ ],
+ "datetime/date_part.slt": [
+  {
+   "line": 312,
+   "reason": "DESCRIBE output differs between engines"
+  }
+ ],
+ "datetime/date_trunc.slt": [
+  {
+   "line": 175,
+   "reason": "arrow_cast of a typed literal to Timestamp in a session time zone other than UTC"
+  },
+  {
+   "line": 181,
+   "reason": "arrow_cast of a typed literal to Timestamp in a session time zone other than UTC"
+  }
+ ],
+ "datetime/dayofweek.slt": [
+  {
+   "line": 117,
+   "reason": "arrow_cast of an expression to Date64, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 122,
+   "reason": "arrow_cast of an expression to Date64, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 133,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 201,
+   "reason": "skipif spark"
+  }
+ ],
+ "datetime/from_utc_timestamp.slt": [
+  {
+   "line": 111,
+   "reason": "arrow_cast of an expression to Timestamp, which Arrow and Spark convert differently"
+  }
+ ],
+ "datetime/monthname.slt": [
+  {
+   "line": 147,
+   "reason": "arrow_cast to a timestamp in a time zone other than the session's"
+  }
+ ],
+ "datetime/timestamp_micros.slt": [
+  {
+   "line": 124,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 131,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 140,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  }
+ ],
+ "datetime/to_utc_timestamp.slt": [
+  {
+   "line": 111,
+   "reason": "arrow_cast of an expression to Timestamp, which Arrow and Spark convert differently"
+  }
+ ],
+ "datetime/unix.slt": [
+  {
+   "line": 131,
+   "reason": "arrow_cast of an expression to Timestamp, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 160,
+   "reason": "arrow_cast to nanoseconds, which Spark does not have"
+  },
+  {
+   "line": 170,
+   "reason": "arrow_cast to nanoseconds, which Spark does not have"
+  },
+  {
+   "line": 178,
+   "reason": "arrow_cast to a timestamp in a time zone other than the session's"
+  }
+ ],
+ "datetime/weekday.slt": [
+  {
+   "line": 123,
+   "reason": "arrow_cast of an expression to Date64, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 133,
+   "reason": "skipif spark"
+  }
+ ],
  "generator/stack.slt": [
   {
    "line": 182,
@@ -407,6 +507,308 @@
   {
    "line": 221,
    "reason": "no Spark equivalent for datafusion.optimizer.max_passes"
+  }
+ ],
+ "string/concat_ws.slt": [
+  {
+   "line": 43,
+   "reason": "DESCRIBE output differs between engines"
+  },
+  {
+   "line": 108,
+   "reason": "DESCRIBE output differs between engines"
+  },
+  {
+   "line": 131,
+   "reason": "DESCRIBE output differs between engines"
+  }
+ ],
+ "string/format_string.slt": [
+  {
+   "line": 1063,
+   "reason": "arrow_cast to nanoseconds, which Spark does not have"
+  },
+  {
+   "line": 1117,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1123,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1129,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1135,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1388,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1393,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1398,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1403,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1418,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1423,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1428,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1433,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1448,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1453,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1541,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1546,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1551,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1556,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1562,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1567,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1572,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1578,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1583,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1588,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1594,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1599,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 1605,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 1610,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 1615,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 1620,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 1625,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 1630,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 1635,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 1640,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 1645,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 1767,
+   "reason": "arrow_cast of an expression to Time32, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 1772,
+   "reason": "arrow_cast of an expression to Time32, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 1777,
+   "reason": "arrow_cast of an expression to Time32, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 1782,
+   "reason": "arrow_cast of an expression to Time32, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 1788,
+   "reason": "arrow_cast of an expression to Time32, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 1793,
+   "reason": "arrow_cast of an expression to Time32, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 1798,
+   "reason": "arrow_cast of an expression to Time32, which Arrow and Spark convert differently"
+  },
+  {
+   "line": 1804,
+   "reason": "arrow_cast of a number to Time64, which Spark cannot cast"
+  },
+  {
+   "line": 1809,
+   "reason": "arrow_cast of a number to Time64, which Spark cannot cast"
+  },
+  {
+   "line": 1814,
+   "reason": "arrow_cast of a number to Time64, which Spark cannot cast"
+  },
+  {
+   "line": 1820,
+   "reason": "arrow_cast to nanoseconds, which Spark does not have"
+  },
+  {
+   "line": 1825,
+   "reason": "arrow_cast to nanoseconds, which Spark does not have"
+  },
+  {
+   "line": 1830,
+   "reason": "arrow_cast to nanoseconds, which Spark does not have"
+  },
+  {
+   "line": 1885,
+   "reason": "arrow_cast to nanoseconds, which Spark does not have"
+  },
+  {
+   "line": 1914,
+   "reason": "arrow_cast to Date64 of milliseconds that are not whole days"
+  },
+  {
+   "line": 1919,
+   "reason": "arrow_cast to Date64 of milliseconds that are not whole days"
+  },
+  {
+   "line": 1924,
+   "reason": "arrow_cast to Date64 of milliseconds that are not whole days"
+  },
+  {
+   "line": 1929,
+   "reason": "arrow_cast to Date64 of milliseconds that are not whole days"
+  },
+  {
+   "line": 2269,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 2275,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  }
+ ],
+ "string/quote.slt": [
+  {
+   "line": 55,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 60,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 65,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 70,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 75,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 85,
+   "reason": "a string literal contains a backslash, which Spark reads as an escape and DataFusion does not"
+  },
+  {
+   "line": 90,
+   "reason": "a string literal contains a backslash, which Spark reads as an escape and DataFusion does not"
+  },
+  {
+   "line": 95,
+   "reason": "a string literal contains a backslash, which Spark reads as an escape and DataFusion does not"
+  },
+  {
+   "line": 100,
+   "reason": "a string literal contains a backslash, which Spark reads as an escape and DataFusion does not"
+  },
+  {
+   "line": 105,
+   "reason": "a string literal contains a backslash, which Spark reads as an escape and DataFusion does not"
+  },
+  {
+   "line": 131,
+   "reason": "a string literal contains a backslash, which Spark reads as an escape and DataFusion does not"
+  }
+ ],
+ "string/soundex.slt": [
+  {
+   "line": 70,
+   "reason": "a string literal contains a backslash, which Spark reads as an escape and DataFusion does not"
+  },
+  {
+   "line": 180,
+   "reason": "a string literal contains a backslash, which Spark reads as an escape and DataFusion does not"
+  }
+ ],
+ "string/substring.slt": [
+  {
+   "line": 375,
+   "reason": "EXPLAIN output differs between engines"
   }
  ],
  "variant/is_variant_null.slt": [
