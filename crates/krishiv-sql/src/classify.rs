@@ -393,6 +393,7 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
             DescribeKind::Query { query, .. } => vec![&**query],
             DescribeKind::Table { .. }
             | DescribeKind::Function { .. }
+            | DescribeKind::History { .. }
             | DescribeKind::Namespace { .. } => Vec::new(),
         },
         Statement::AlterView(a) => match &a.action {
@@ -802,6 +803,8 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 vec![t(O::Table(table), if data { Select } else { Browse })]
             }
             DescribeKind::Namespace { name, .. } => vec![t(O::Namespace(name), Browse)],
+            // The history lists who changed the table and how: data about it, not its columns.
+            DescribeKind::History { table, .. } => vec![t(O::Table(table), Select)],
             // Built-in functions are public; a query's reads are analyzed.
             DescribeKind::Function { .. } | DescribeKind::Query { .. } => Vec::new(),
         },

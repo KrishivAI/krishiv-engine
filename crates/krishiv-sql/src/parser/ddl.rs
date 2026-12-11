@@ -1302,6 +1302,24 @@ impl<'s> Parser<'s> {
         if self.eat_kw("TABLE") {
             return self.describe_table();
         }
+        // `DESCRIBE HISTORY name [LIMIT n]`; `DESCRIBE history` and `DESCRIBE history.t` still
+        // describe a table.
+        if self.kw_at(0, "HISTORY")
+            && matches!(self.kind(1), Some(TokenKind::Word | TokenKind::QuotedIdent))
+        {
+            self.pos += 1;
+            let table = self.ddl_name()?;
+            let limit = if self.eat_kw("LIMIT") {
+                Some(Box::new(self.expr()?))
+            } else {
+                None
+            };
+            return Ok(DescribeKind::History {
+                table,
+                limit,
+                span: self.span_from(start),
+            });
+        }
         if self.query_starts() {
             let query_start = self.start();
             let query = Box::new(self.query()?);
