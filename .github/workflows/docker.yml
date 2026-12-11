@@ -153,7 +153,7 @@ jobs:
   sizes:
     needs: [image-amd64, image-arm64]
     if: ${{ !cancelled() && (needs.image-amd64.result == 'success' || needs.image-arm64.result == 'success') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Harden the runner (audit egress)
@@ -168,6 +168,10 @@ jobs:
           pattern: artifact-sizes-docker-*
           path: artifact-sizes
           merge-multiple: true
+      - uses: $/.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: artifact-sizes
       - uses: $/.github/actions/setup-mold
       - name: Image sizes
-        run: cargo xtask artifact-sizes --compare artifact-sizes | tee -a "$GITHUB_STEP_SUMMARY"
+        run: cargo xtask artifact-sizes --compare artifact-sizes

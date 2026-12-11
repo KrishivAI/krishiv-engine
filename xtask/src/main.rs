@@ -520,20 +520,50 @@ fn run_artifact_sizes_measure(out: &Path, pairs: &[&str]) -> Result<(), String> 
 
 /// Reads every `*.json` measurement in `dir` into one map; a key measured
 /// twice, an invalid key or an empty folder is an error.
+/// A size file's entries in file order, a key given twice kept twice (a map would keep the last).
+struct SizeEntries(Vec<(String, u64)>);
+
+impl<'de> serde::Deserialize<'de> for SizeEntries {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Entries;
+        impl<'de> serde::de::Visitor<'de> for Entries {
+            type Value = SizeEntries;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object of artifact sizes in bytes")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<SizeEntries, A::Error> {
+                let mut out = Vec::new();
+                while let Some(entry) = map.next_entry::<String, u64>()? {
+                    out.push(entry);
+                }
+                Ok(SizeEntries(out))
+            }
+        }
+        d.deserialize_map(Entries)
+    }
+}
+
 fn read_artifact_sizes(dir: &Path) -> Result<std::collections::BTreeMap<String, u64>, String> {
     let mut all = std::collections::BTreeMap::new();
     let entries =
         std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+            .path();
+        if path.extension().is_some_and(|x| x == "json") {
+            files.push(path);
+        }
+    }
     files.sort();
     for file in files {
         let text = std::fs::read_to_string(&file)
             .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-        let sizes: std::collections::BTreeMap<String, u64> =
+        let SizeEntries(sizes) =
             serde_json::from_str(&text).map_err(|e| format!("bad {}: {e}", file.display()))?;
         for (key, bytes) in sizes {
             xtask::packaging::check_size_key(&key)?;

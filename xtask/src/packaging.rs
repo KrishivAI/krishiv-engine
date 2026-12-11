@@ -61,9 +61,10 @@ const WHEEL: &str = "bytes per wheel tag (`wheel-sizes`), third-party crates (`b
 const BINARY: &str = "`dist` binary bytes, third-party crates (`budgets`)";
 /// The budget every artifact has: its third-party crate count, gated by `cargo xtask budgets` (0.4 IE-13c).
 const CRATES: &str = "third-party crates (`budgets`)";
-/// Release binaries and the image: their bytes too, per platform (`cargo xtask artifact-sizes`, measured by
-/// binaries.yml and docker.yml). The npm addon is built only by its publish workflow, so it has no byte budget yet.
-const SIZED: &str = "bytes per platform (`artifact-sizes`), third-party crates (`budgets`)";
+/// Release binaries and the image: their bytes are measured and reported per platform (`cargo xtask
+/// artifact-sizes`, the `sizes` jobs of binaries.yml and docker.yml) but not gated until main is measured. The npm
+/// addon is built only by its publish workflow, so its bytes are not measured.
+const SIZED: &str = "third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated";
 
 /// The matrix columns whose bytes `cargo xtask artifact-sizes` gates; a size key is `<column>:<platform>`.
 pub const SIZED_ARTIFACTS: &[&str] = &["cli-release", "docker"];
@@ -593,6 +594,8 @@ fn count_third_party(out: &str) -> u64 {
     let set: BTreeSet<&str> = out
         .lines()
         .filter_map(|l| l.split_once('|').map(|(p, _)| p.trim()))
+        // `{p}` ends in ` (proc-macro)` for a proc macro: the same crate either way.
+        .map(|p| p.strip_suffix(" (proc-macro)").unwrap_or(p))
         .filter(|p| !p.is_empty() && !p.contains(" (/"))
         .collect();
     u64::try_from(set.len()).unwrap_or(u64::MAX)
@@ -605,6 +608,8 @@ fn tree(root: &Path, build: &Build) -> Result<(String, String), String> {
     cmd.current_dir(root).args([
         "tree",
         "--locked",
+        "--color",
+        "never",
         "-p",
         build.package,
         "-e",
@@ -772,8 +777,9 @@ fn render_md(flags: &[String], table: &[Vec<Cell>]) -> String {
     }
     md.push_str(
         "\n## Build flags and size budgets\n\n\
-         Each artifact's size is gated: a pull request that grows a measure by more than 5% over main needs the \
-         `budget-approved` label.\n\n| Artifact | Package | Features | Budget |\n|---|---|---|---|\n",
+         A pull request that grows a gated measure (third-party crates, wheel bytes, the `dist` binary's bytes) by \
+         more than 5% over main needs the `budget-approved` label. The release binaries' and the image's bytes are \
+         measured and reported per platform, not yet compared with main.\n\n| Artifact | Package | Features | Budget |\n|---|---|---|---|\n",
     );
     for (b, f) in BUILDS.iter().zip(flags) {
         let f = if f.is_empty() { "default" } else { f.as_str() };
@@ -874,6 +880,8 @@ pub fn run(root: &Path, check: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn size_keys_name_a_sized_column_and_a_platform() {
         assert!(check_size_key("cli-release:x86_64-unknown-linux-gnu").is_ok());
@@ -901,8 +909,6 @@ mod tests {
         );
     }
 
-    use super::*;
-
     fn resolved(entries: &[(&str, &[&str])]) -> Resolved {
         entries
             .iter()
@@ -917,7 +923,9 @@ mod tests {
                    arrow-array v57.0.0|default (*)\n\
                    hashbrown v0.15.2|\n\
                    hashbrown v0.16.0|default\n\
-                   serde_derive v1.0.219| (proc-macro)\n";
+                   serde_derive v1.0.219 (proc-macro)|\n\
+                   serde_derive v1.0.219 (proc-macro)| (*)\n\
+                   serde_derive v1.0.219|\n";
         assert_eq!(count_third_party(out), 4);
         assert_eq!(count_third_party(""), 0);
     }
