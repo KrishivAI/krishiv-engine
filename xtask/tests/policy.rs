@@ -484,6 +484,28 @@ fn ci_policy_wiring() {
     ] {
         assert!(hack.contains(needle), "hack lacks {needle:?}");
     }
+    // The rejecting loop itself, run for each result: success and skipped pass; failure and cancelled fail.
+    let reject = "for r in \"$FUZZ\" \"$DOCS\"; do [ \"$r\" != failure ] && [ \"$r\" != cancelled ] || exit 1; done";
+    assert!(
+        hack.contains(reject),
+        "hack lacks the loop rejecting failed fuzz-build and docs-rust results"
+    );
+    for (result, passes) in [
+        ("success", true),
+        ("skipped", true),
+        ("failure", false),
+        ("cancelled", false),
+    ] {
+        for (fuzz, docs) in [(result, "success"), ("success", result)] {
+            let status = std::process::Command::new("bash")
+                .args(["-c", reject])
+                .env("FUZZ", fuzz)
+                .env("DOCS", docs)
+                .status()
+                .expect("bash runs");
+            assert_eq!(status.success(), passes, "FUZZ={fuzz} DOCS={docs}");
+        }
+    }
     // The fuzz targets are built by their own job.
     let fuzz_build = job(&ci, "fuzz-build");
     for needle in [
