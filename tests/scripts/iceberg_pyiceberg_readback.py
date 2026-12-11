@@ -16,7 +16,7 @@ import os
 import re
 import sys
 
-from pyiceberg.table import StaticTable
+from pyiceberg.table import StaticTable  # ty: ignore[unresolved-import]  # the script's own uv env
 
 
 def newest_metadata(path: str) -> str:
