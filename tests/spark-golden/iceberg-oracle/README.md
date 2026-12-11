@@ -24,3 +24,7 @@ Consumers (Rust tests comparing Krishiv output) arrive with W3; nothing reads th
   and the INSERT's commit, and the generator fails if they did not overlap.
 - `w1c-dfwriter.json` (golden (c), `GEN=gen_iceberg_w1c_goldens.py`): `writeTo`, `saveAsTable` (every SaveMode), `insertInto`
   and `format("iceberg").save`; `snapshots` is the list of snapshots a write added (empty when it committed nothing).
+- `w1d-ddl.json` (golden (d), `GEN=gen_iceberg_w1d_goldens.py`): table and namespace DDL (CREATE, CTAS, RTAS, CREATE OR REPLACE, DROP [PURGE],
+  RENAME, namespace create/alter/drop) on two catalogs, `o:` (Hadoop: refuses RENAME, namespace properties and custom locations) and `m:`
+  (Iceberg's `InMemoryCatalog`; stands in for a JDBC/REST catalog). A RENAME target resolves relative to the source's catalog (`db.x`, not `m.db.x`).
+  Not recorded: REST `stage-create` and `Idempotency-Key` (fixture request logs, not Spark goldens).
