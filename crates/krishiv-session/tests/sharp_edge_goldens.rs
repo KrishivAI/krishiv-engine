@@ -119,9 +119,10 @@ fn check(s: &Session, case: &Value, skipped: &mut Vec<String>) -> String {
                 .fields()
                 .iter()
                 .map(|f| {
-                    let ty = krishiv_types::DataType::from_arrow(f.data_type())
+                    // The whole field: the collation of a string rides in its metadata.
+                    let ty = krishiv_types::DataType::from_arrow_field(f.as_ref())
                         .map(|t| t.simple_string())
-                        .unwrap_or_default();
+                        .unwrap_or_else(|e| format!("undecodable: {e}"));
                     format!("{}:{ty}:{}", f.name(), f.is_nullable())
                 })
                 .collect();
