@@ -902,18 +902,16 @@ impl ParquetDecoder {
                         let (r, b): (Vec<_>, Vec<_>) = held.into_iter().unzip();
                         self.push_chunks(r, b)?;
                     }
-                    if ranges.is_empty() {
-                        continue;
-                    }
-                    let unit = ranges.first().and_then(|r| {
-                        self.planned.iter().find(|u| {
+                    // Every range held: the decoder goes on without a read.
+                    if let Some(first) = ranges.first() {
+                        let unit = self.planned.iter().find(|u| {
                             u.chunks
                                 .iter()
-                                .any(|c| c.start <= r.start && r.start < c.end)
-                        })
-                    });
-                    self.fetching = unit.map(|u| u.index);
-                    return Ok(Step::NeedData(ranges));
+                                .any(|c| c.start <= first.start && first.start < c.end)
+                        });
+                        self.fetching = unit.map(|u| u.index);
+                        return Ok(Step::NeedData(ranges));
+                    }
                 }
                 DecodeResult::Data(reader) => {
                     // No chunk was asked for (no column projected): the

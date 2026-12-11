@@ -67,6 +67,65 @@ fn file(env: &Env, shape: Shape) -> (FileRef, FormatOptions) {
     (f, env.options(&[]))
 }
 
+/// The file's bytes and a decoder over all of it for `s = 'x'` projecting
+/// `columns`, driven by hand as `ScanStream` drives it.
+fn open(
+    env: &Env,
+    f: &FileRef,
+    o: &FormatOptions,
+    columns: &[&str],
+    policy: RowFilterPolicy,
+) -> (bytes::Bytes, Box<dyn crate::format::Decoder>) {
+    use crate::io::ByteRange;
+    let bytes = env.rt.block_on(async {
+        object_store::ObjectStoreExt::get(
+            env.fault.as_ref(),
+            &object_store::path::Path::from("reads.parquet"),
+        )
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap()
+    });
+    let meta = env
+        .rt
+        .block_on(
+            env.io
+                .read_metadata(&ParquetFormat, f, MetadataNeeds::default(), o),
+        )
+        .unwrap();
+    let mut req = ScanRequest::new(
+        meta.schema(),
+        columns.iter().map(|c| ColumnPath::new(*c)).collect(),
+    );
+    req.predicate = Some(PushdownExpr::cmp(
+        ColumnPath::new("s"),
+        CmpOp::Eq,
+        ScalarValue::Utf8("x".to_owned()),
+    ));
+    req.row_filter = policy;
+    let units = crate::FileFormat::plan_units(
+        &ParquetFormat,
+        meta.as_ref(),
+        &ByteRange::whole(f.size),
+        &req,
+    )
+    .unwrap();
+    let decoder = env
+        .rt
+        .block_on(crate::FileFormat::open(
+            &ParquetFormat,
+            &env.io,
+            Arc::clone(&meta),
+            units,
+            &req,
+            o,
+        ))
+        .unwrap();
+    (bytes, decoder)
+}
+
 /// The bounded ranges of the data GETs in `log` (HEADs and the footer's
 /// reads are checked apart).
 fn data_reads(log: &[GetRecord]) -> Vec<Range<u64>> {
@@ -173,57 +232,11 @@ fn a_filter_column_and_an_output_column_are_each_read_once() {
 /// `ScanStream` drives it, with the list asked after every push.
 #[test]
 fn the_prefetch_list_never_names_bytes_already_pushed() {
-    use crate::format::{Decoder, Step};
-    use crate::io::ByteRange;
+    use crate::format::Step;
     for shape in [Shape::Spread, Shape::Clustered] {
         let env = Env::new();
         let (f, o) = file(&env, shape);
-        let bytes = env.rt.block_on(async {
-            object_store::ObjectStoreExt::get(
-                env.fault.as_ref(),
-                &object_store::path::Path::from("reads.parquet"),
-            )
-            .await
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap()
-        });
-        let meta = env
-            .rt
-            .block_on(
-                env.io
-                    .read_metadata(&ParquetFormat, &f, MetadataNeeds::default(), &o),
-            )
-            .unwrap();
-        let mut req = ScanRequest::new(
-            meta.schema(),
-            vec![ColumnPath::new("s"), ColumnPath::new("b")],
-        );
-        req.predicate = Some(PushdownExpr::cmp(
-            ColumnPath::new("s"),
-            CmpOp::Eq,
-            ScalarValue::Utf8("x".to_owned()),
-        ));
-        req.row_filter = RowFilterPolicy::On;
-        let units = crate::FileFormat::plan_units(
-            &ParquetFormat,
-            meta.as_ref(),
-            &ByteRange::whole(f.size),
-            &req,
-        )
-        .unwrap();
-        let mut decoder: Box<dyn Decoder> = env
-            .rt
-            .block_on(crate::FileFormat::open(
-                &ParquetFormat,
-                &env.io,
-                Arc::clone(&meta),
-                units,
-                &req,
-                &o,
-            ))
-            .unwrap();
+        let (bytes, mut decoder) = open(&env, &f, &o, &["s", "b"], RowFilterPolicy::On);
         // The ranges pushed since the last batch: what the row group in
         // flight holds.
         let mut held: Vec<Range<u64>> = Vec::new();
@@ -263,4 +276,139 @@ fn the_prefetch_list_never_names_bytes_already_pushed() {
             "{shape:?}: nothing was ever listed for prefetch"
         );
     }
+}
+
+/// With the offset indexes attached arrow-rs asks for a chunk's dictionary
+/// page on its own, then the selected pages. The dictionary page the first
+/// read fetched to prune by dictionary is served from what the decoder
+/// holds, not read again. `k` is an integer (byte-array bounds take no part
+/// in the page index), one value per page of 500 rows, and has a dictionary.
+#[test]
+fn a_page_read_takes_the_held_dictionary_page() {
+    use arrow_array::Int32Array;
+    use arrow_array::cast::AsArray as _;
+    use arrow_array::types::Int32Type;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int32, true),
+        Field::new("b", DataType::Utf8, true),
+    ]));
+    let k = (0..ROWS).map(|i| Some(i32::try_from(i / 500).unwrap()));
+    let b = (0..ROWS).map(|i| Some(format!("body {i} {}", "z".repeat(40))));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int32Array::from_iter(k)) as ArrayRef,
+            Arc::new(StringArray::from_iter(b)),
+        ],
+    )
+    .unwrap();
+    let props = WriterProperties::builder()
+        .set_column_dictionary_enabled("b".into(), false)
+        .set_max_row_group_row_count(Some(ROWS / 4))
+        .set_data_page_row_count_limit(500)
+        .set_write_batch_size(500)
+        .build();
+    for columns in [vec!["k"], vec!["k", "b"]] {
+        let env = Env::with_io_runtime();
+        let f = env.put(
+            "keys.parquet",
+            write(std::slice::from_ref(&batch), props.clone()),
+        );
+        let o = env.options(&[]);
+        let meta = env
+            .rt
+            .block_on(
+                env.io
+                    .read_metadata(&ParquetFormat, &f, MetadataNeeds::default(), &o),
+            )
+            .unwrap();
+        env.fault.take_get_log();
+        let mut req = ScanRequest::new(
+            meta.schema(),
+            columns.iter().map(|c| ColumnPath::new(*c)).collect(),
+        );
+        req.predicate = Some(PushdownExpr::cmp(
+            ColumnPath::new("k"),
+            CmpOp::Eq,
+            ScalarValue::Int32(12),
+        ));
+        let rows: usize = env
+            .scan(&f, &req, &o)
+            .unwrap()
+            .iter()
+            .map(|b| {
+                b.column(0)
+                    .as_primitive::<Int32Type>()
+                    .iter()
+                    .filter(|v| *v == Some(12))
+                    .count()
+            })
+            .sum();
+        env.rt
+            .block_on(async { tokio::time::sleep(std::time::Duration::from_secs(1)).await });
+        let reads = data_reads(&env.fault.take_get_log());
+        assert_eq!(rows, 500, "{columns:?}: {reads:?}");
+        for (i, a) in reads.iter().enumerate() {
+            for b in &reads[..i] {
+                assert!(
+                    a.end <= b.start || b.end <= a.start,
+                    "{columns:?}: {a:?} was read before, in {b:?}: {reads:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A chunk whose dictionary page the first read already holds is checked
+/// whole when the rest arrives: a malformed page header after the held page
+/// fails the scan, and every later step, as a malformed chunk read in one
+/// piece does.
+#[test]
+fn a_malformed_page_after_a_held_dictionary_page_fails_the_scan() {
+    use crate::format::Step;
+    let env = Env::new();
+    let (f, o) = file(&env, Shape::Spread);
+    let (bytes, mut decoder) = open(&env, &f, &o, &["s"], RowFilterPolicy::Auto);
+    let mut reads = 0;
+    let err = loop {
+        let step = match decoder.step() {
+            Ok(step) => step,
+            Err(e) => break e,
+        };
+        match step {
+            Step::Done => panic!("the scan ended without reading the malformed page"),
+            Step::Batch(_) => {}
+            Step::NeedData(ranges) => {
+                reads += 1;
+                let data = ranges
+                    .iter()
+                    .map(|r| {
+                        let (a, b) = (
+                            usize::try_from(r.start).unwrap(),
+                            usize::try_from(r.end).unwrap(),
+                        );
+                        let mut piece = bytes.slice(a..b).to_vec();
+                        // The first read is the page stage's (indexes and the
+                        // dictionary page); later reads start after the held
+                        // page, at a data page header: its first field (the
+                        // page type) gets a varint longer than ten bytes.
+                        if reads > 1 {
+                            piece[0] = 0x15;
+                            piece[1..12].fill(0xFF);
+                        }
+                        (r.clone(), bytes::Bytes::from(piece))
+                    })
+                    .collect();
+                if let Err(e) = decoder.push(data) {
+                    break e;
+                }
+            }
+        }
+    };
+    assert!(reads > 1, "the chunk was never asked for");
+    assert!(
+        err.to_string().contains("page header is malformed"),
+        "{err}"
+    );
+    assert!(decoder.step().is_err(), "a poisoned decoder steps on");
 }
