@@ -626,9 +626,9 @@ fn the_text_functions_check_nanosecond_timestamps() {
         ),
         (
             format!(
-                r#"from_json('{{"m":{{"a":"32/01/2020"}}}}', 'm map<string,timestamp_ltz(9)>', {ts}).m"#
+                r#"concat_ws(',', CAST(from_json('{{"m":{{"a":"32/01/2020"}},"x":1}}', 'm map<string,timestamp_ltz(9)>, x int', {ts}).m IS NULL AS STRING), CAST(from_json('{{"m":{{"a":"32/01/2020"}},"x":1}}', 'm map<string,timestamp_ltz(9)>, x int', {ts}).x AS STRING))"#
             ),
-            "NULL",
+            "true,1",
         ),
     ];
     let mut failures = Vec::new();

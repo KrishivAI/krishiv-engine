@@ -1698,7 +1698,7 @@ pub static LEGACY_TIME_PARSER_POLICY: ConfigEntry = ConfigEntry {
           `TIMESTAMP` or (with `timestampNTZFormat` named) `TIMESTAMP_NTZ` text that the \
           `DateTimeFormatter` pattern and the parsing fallback refuse and the legacy \
           `FastDateFormat` one reads; a JSON map value is NULL instead and its record malformed. \
-          Nanosecond timestamps are not checked yet.",
+          Nanosecond timestamps (`TIMESTAMP_LTZ(p)`, `TIMESTAMP_NTZ(p)`) are checked the same way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",
