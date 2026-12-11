@@ -60,7 +60,33 @@ fn cell(a: &ArrayRef, i: usize) -> Value {
 }
 
 /// The mismatches of one case, as text (empty when it matches).
-fn check(s: &Session, case: &Value) -> String {
+/// Cases this build skips (UNICODE_CI functions it cannot run); exact, so a regression cannot hide here.
+#[cfg(feature = "collations-icu")]
+const SKIPS: [&str; 6] = [
+    "collate_01",
+    "collate_03",
+    "collate_05",
+    "collate_07",
+    "collate_09",
+    "collate_11",
+];
+#[cfg(not(feature = "collations-icu"))]
+const SKIPS: [&str; 12] = [
+    "collate_order_unicode",
+    "collate_order_unicode_ci",
+    "collate_order_unicode_ci_ai",
+    "collate_group_unicode",
+    "collate_group_unicode_ci",
+    "collate_group_unicode_ci_ai",
+    "collate_01",
+    "collate_03",
+    "collate_05",
+    "collate_07",
+    "collate_09",
+    "collate_11",
+];
+
+fn check(s: &Session, case: &Value, skipped: &mut Vec<String>) -> String {
     let id = case["id"].as_str().unwrap();
     let sql = case["sql"].as_str().unwrap();
     let conf = s.conf();
@@ -148,13 +174,15 @@ fn check(s: &Session, case: &Value) -> String {
                 let _ = writeln!(out, "{id}: error class {got}, Spark {want}\n  sql  {sql}");
             }
         }
-        // The ICU collations are not in this build (the `krishiv` binary has them): not a mismatch.
-        // With ICU, `startswith`/`instr` over UNICODE_CI are unsupported (a known gap, tracked with the
-        // collation work); without ICU the case fails earlier. Both builds skip it, so GAPS is the same.
+        // A UNICODE_CI string function this build cannot run (no ICU, or `startswith`/`instr` over a
+        // collated string): not a mismatch, but recorded, and `SKIPS` must list exactly these ids.
         (Some(_), Err(e))
             if e.to_string().contains("no ICU collations")
                 || e.to_string()
-                    .contains("over a collated string is not supported") => {}
+                    .contains("over a collated string is not supported") =>
+        {
+            skipped.push(id.to_owned());
+        }
         (Some(_), Err(e)) => {
             let _ = writeln!(
                 out,
@@ -178,14 +206,19 @@ fn run(version: &str, profile: SparkProfile, gaps: &[&str]) {
     assert_eq!(fixture["spark_version"], version);
     let s = Session::builder().profile(profile).build().unwrap();
     let mut failing = Vec::new();
+    let mut skipped = Vec::new();
     let mut report = String::new();
     for case in fixture["cases"].as_array().unwrap() {
-        let r = check(&s, case);
+        let r = check(&s, case, &mut skipped);
         if !r.is_empty() {
             failing.push(case["id"].as_str().unwrap().to_owned());
             report.push_str(&r);
         }
     }
+    assert_eq!(
+        skipped, SKIPS,
+        "cases this build skips (update SKIPS when a list changes)"
+    );
     let want: Vec<String> = gaps.iter().map(|g| (*g).to_owned()).collect();
     assert_eq!(
         failing, want,
