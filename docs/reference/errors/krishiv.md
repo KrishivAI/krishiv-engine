@@ -579,6 +579,14 @@ SQLSTATE `54000`.
 <operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: "<setting>" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise "<setting>", or call fewer Python UDFs in one operator.
 ~~~
 
+## KRISHIV_PYTHON_WORKER_UNAVAILABLE
+
+SQLSTATE `0A000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+This server has no Python interpreter that can run Python UDFs: <reason>. Have an administrator install "pyspark-client" (of the clients' PySpark version), "pyarrow" and "pandas" for a Python 3.11 or later on the server, list that interpreter in "krishiv.python.worker.executables" and restart the server.
+~~~
+
 ## KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY
 
 SQLSTATE `53200`.

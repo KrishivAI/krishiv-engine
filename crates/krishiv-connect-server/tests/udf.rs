@@ -684,6 +684,26 @@ async fn admin_registers_and_calls_a_python_udf() {
     assert!(run.pool.live_workers() > 0);
 }
 
+/// Triage 2026-12-11 row 6: without a usable interpreter the client reads what to do, not a redacted
+/// `INTERNAL_ERROR`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_without_a_usable_interpreter_tells_the_client_the_fix() {
+    let run = start(None).await;
+    let status = execute(
+        &run.channel,
+        select(3, call(udf(None, "plus_one", PLUS_ONE, long(), vec![id()]))),
+        ADMIN,
+    )
+    .await
+    .expect_err("no interpreter");
+    assert_eq!(error_class(&status), "KRISHIV_PYTHON_WORKER_UNAVAILABLE");
+    let message = status.message();
+    assert!(
+        message.contains("krishiv.python.worker.executables") && message.contains("pyspark-client"),
+        "{message}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inline_udfs_in_a_projection_and_a_filter() {
     let Some(py) = python() else { return };

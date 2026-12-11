@@ -77,7 +77,9 @@ Paths are relative to this crate.
   directory (`pool.rs` `link_files`); the pool key carries the set's id (a worker never serves another set)
 - `src/inspection.rs` `Inspection`: the listed interpreters inspected on a thread of their own, started by
   `Pool::new` so the server's listeners open before Python has imported its libraries; `checkout` waits for it
-  (cancellably), `Pool::interpreters` and `Pool::refusal` wait for it; a thread that unwinds leaves an
+  (cancellably), `Pool::interpreters` and `Pool::refusal` wait for it (`PoolMonitor::refusal` does not: the server's start-up notice
+  polls it); no usable interpreter is `KRISHIV_PYTHON_WORKER_UNAVAILABLE` (operator audience: the client reads the fix,
+  not the paths); a thread that unwinds leaves an
   `INTERNAL_ERROR` refusal, never a waiter waiting for ever; the pool's drop (`Inner`) stops it and joins its
   thread, so no inspection process outlives the pool (its timeout lives on that thread)
 - `src/interpreter.rs` the startup record of each listed interpreter (version, read paths, packages) and `choose`;

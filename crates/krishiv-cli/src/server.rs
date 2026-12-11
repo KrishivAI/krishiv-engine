@@ -633,6 +633,7 @@ async fn run_listeners(
             .map_err(|e| format!("cannot start the Python UDF worker pool: {e}"))?;
         // The console's Resources page lists the workers through a view that does not keep the pool.
         let udf_workers = Some(udf_workers_of(pool.monitor()));
+        tokio::spawn(report_udf_refusal(pool.monitor()));
         (manager.with_udf_host(Arc::new(pool)), udf_workers)
     };
     let manager = with_function_catalog(manager, config)?;
@@ -849,6 +850,23 @@ async fn run_listeners(
     drop(manager);
     drop(runtime);
     served
+}
+
+/// Says once on standard error why this server refuses Python UDFs, when it does. The client's error names the
+/// fix but not the server's paths, and the log records are off by default, so without this line nobody learns
+/// which interpreter was rejected and why.
+#[cfg(target_os = "linux")]
+#[expect(clippy::print_stderr, reason = "CLI binary: stderr is its interface")]
+async fn report_udf_refusal(pool: krishiv_udf_pool::PoolMonitor) {
+    let refusal = loop {
+        match pool.refusal() {
+            std::task::Poll::Ready(refusal) => break refusal,
+            std::task::Poll::Pending => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    };
+    if let Some(refusal) = refusal {
+        eprintln!("krishiv server: Python UDFs are refused: {refusal}");
+    }
 }
 
 /// What the console's Resources page reads of the Python UDF worker pool: its workers now, and nothing once

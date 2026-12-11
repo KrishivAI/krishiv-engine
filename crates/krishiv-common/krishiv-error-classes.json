@@ -441,6 +441,13 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_PYTHON_WORKER_UNAVAILABLE" : {
+    "message" : [
+      "This server has no Python interpreter that can run Python UDFs: <reason>. Have an administrator install \"pyspark-client\" (of the clients' PySpark version), \"pyarrow\" and \"pandas\" for a Python 3.11 or later on the server, list that interpreter in \"krishiv.python.worker.executables\" and restart the server."
+    ],
+    "sqlState" : "0A000",
+    "audience" : "operator"
+  },
   "KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY" : {
     "message" : [
       "The query was aborted to free memory for other work: it held <heldBytes> bytes, the most of any query, and spilling did not free enough memory in time. Increase \"krishiv.memory.limit\" or run fewer concurrent queries."

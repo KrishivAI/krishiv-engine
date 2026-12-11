@@ -840,6 +840,42 @@ fn an_unreachable_access_service_is_named_on_standard_error() {
     let _ = server.child.wait();
 }
 
+/// Triage 2026-12-11 row 6: a server whose interpreter cannot run UDFs says so on standard error, with the logs
+/// off; the interpreter's path and the missing packages are for the operator.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_without_a_usable_python_says_so_on_stderr() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let python = dir.path().join("python-without-pyspark");
+    let record =
+        r#"{"version": [3, 12, 1], "prefixes": [], "path": [], "pyspark": null, "pyarrow": null}"#;
+    std::fs::write(&python, format!("#!/bin/sh\necho '{record}'\n")).expect("write");
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let conf = [format!(
+        "krishiv.python.worker.executables={}",
+        python.display()
+    )];
+    let mut server = start_with(dir.path(), &conf);
+    let stderr = server.child.stderr.take().expect("stderr");
+    let (found, line) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stderr).lines().map_while(Result::ok);
+        if let Some(l) = lines.find(|l| l.starts_with("krishiv server: Python UDFs are refused: "))
+        {
+            let _ = found.send(l);
+        }
+    });
+    let line = line
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the refusal line on standard error");
+    assert!(line.contains("KRISHIV_PYTHON_WORKER_UNAVAILABLE"), "{line}");
+    assert!(
+        line.contains("python-without-pyspark: missing pyspark and pyarrow"),
+        "{line}"
+    );
+}
+
 /// Code health I-1 through the console's editor on what `krishiv server` builds (its sessions come
 /// from the server-mode runtime too): a statement's `${env:..}` stays as written.
 #[cfg(all(unix, feature = "ui"))]
