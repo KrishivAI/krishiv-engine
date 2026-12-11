@@ -933,7 +933,8 @@ fn a_fail_fast_array_behind_a_comment_names_the_array_error() {
 #[test]
 fn nested_duplicate_keys_are_read_without_doubling_per_level() {
     // Each level repeats `a`: converting the selected value again at every level would take 2^64 reads.
-    const DEPTH: usize = 64;
+    // Reduced under Miri (the job has a 45-minute budget); the plain run keeps the depth that would take 2^64 reads.
+    const DEPTH: usize = if cfg!(miri) { 6 } else { 64 };
     let mut text = "7".to_owned();
     let mut target = DataType::Int32;
     for _ in 0..DEPTH {
