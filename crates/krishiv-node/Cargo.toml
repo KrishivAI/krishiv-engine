@@ -1,6 +1,6 @@
 [package]
 name = "krishiv-node"
-description = "Node.js bindings (napi-rs): the embedded engine of the npm package krishiv"
+description = "Node.js bindings (napi-rs): the embedded engine of the npm package @krishivai/krishiv"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
