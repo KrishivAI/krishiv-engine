@@ -2908,6 +2908,10 @@ pub(crate) fn cases() -> Vec<(String, PhysicalPlan)> {
         legacy_charset_switches(),
     ));
     out.push(("legacy_time_parser".to_owned(), legacy_time_parser()));
+    out.push((
+        "legacy_time_parser_files".to_owned(),
+        legacy_time_parser_files(),
+    ));
     out.push(("binary_output_style".to_owned(), binary_output_style()));
     out.push(("no_second_offsets".to_owned(), no_second_offsets()));
     out.push(("second_offsets".to_owned(), plan_of(second_offsets())));
@@ -3018,6 +3022,21 @@ fn legacy_time_parser() -> PhysicalPlan {
     };
     let explain = ExplainNode::new("Root", "details", vec![]);
     PhysicalPlan::new(PhysNode::OneRow, schema(), explain, env)
+}
+
+/// A scan of JSON files under `timeParserPolicy = LEGACY`: the policy travels as a scan option a
+/// reader without `legacy_time_parser_files` ignores.
+fn legacy_time_parser_files() -> PhysicalPlan {
+    let mut scan = file_scan();
+    scan.scan.source =
+        krishiv_plan::ReadSource::files("json".to_owned(), Vec::new(), Default::default());
+    plan_of_env(
+        PhysNode::Scan(scan),
+        ExprEnv {
+            legacy_time_parser: true,
+            ..env()
+        },
+    )
 }
 
 /// A `to_json` call under the Spark 4 default, which keeps an offset's seconds in the default

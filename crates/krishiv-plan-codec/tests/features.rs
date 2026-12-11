@@ -170,6 +170,10 @@ fn the_header_lists_exactly_the_features_in_use() {
         message("exception_time_parser").features,
         ["exception_time_parser"]
     );
+    assert_eq!(
+        message("legacy_time_parser_files").features,
+        ["legacy_time_parser", "legacy_time_parser_files"]
+    );
     // The flag without a `from_json`/`from_csv`/`from_xml` call changes nothing.
     assert!(message("exception_time_parser_unused").features.is_empty());
     assert_eq!(
@@ -809,6 +813,27 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         err,
         CodecError::UnsupportedFeatures {
             missing: vec!["exception_time_parser".to_owned()]
+        }
+    );
+    // A 0.3.0 reader knows `legacy_time_parser` but would read a LEGACY JSON scan as CORRECTED.
+    let bytes = encode(
+        &cases()
+            .into_iter()
+            .find(|(n, _)| n == "legacy_time_parser_files")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let err = decode_with(
+        &bytes,
+        &Limits::default(),
+        &ReaderFeatures::only([Feature::LegacyTimeParser]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        CodecError::UnsupportedFeatures {
+            missing: vec!["legacy_time_parser_files".to_owned()]
         }
     );
     // A reader without `second_offsets` would drop an offset's seconds.
@@ -3470,4 +3495,55 @@ fn text_scans_under_exception_list_the_feature() {
     assert!(lists(inventory::table_scan(), env()));
     assert!(!lists(files("parquet"), env()));
     assert!(!lists(files("json"), inventory::env()));
+}
+
+/// Under `timeParserPolicy = LEGACY` a scan of JSON or CSV files or of a catalog table, and a
+/// write of JSON or CSV files or into a table, take the policy as an option a reader without
+/// `legacy_time_parser_files` (0.3.0) ignores, so they list the feature; Parquet reads and writes
+/// list none, nor does any of them without the flag.
+#[test]
+fn text_scans_and_writes_under_legacy_list_the_feature() {
+    use krishiv_plan::ReadSource;
+    let legacy = || krishiv_exec::physical::ExprEnv {
+        legacy_time_parser: true,
+        ..inventory::env()
+    };
+    let files = |format: &str| -> PhysNode {
+        let mut scan = inventory::file_scan();
+        scan.scan.source = ReadSource::files(format.to_owned(), Vec::new(), Default::default());
+        PhysNode::Scan(scan)
+    };
+    let write = |format: &str| -> PhysNode {
+        let mut w = inventory::write_plan();
+        w.format = format.to_owned();
+        PhysNode::WriteFiles {
+            input: Box::new(PhysNode::OneRow),
+            write: Some(w),
+        }
+    };
+    let table_write = || -> PhysNode {
+        let (_, plan) = cases()
+            .into_iter()
+            .find(|(n, _)| n == "table_write")
+            .unwrap();
+        let mut root = plan.roots().next().unwrap().clone();
+        if let PhysNode::TableWrite { input, .. } = &mut root {
+            **input = PhysNode::OneRow;
+        }
+        root
+    };
+    let lists = |node: PhysNode, env| {
+        plan_features(&plan_of_env(node, env)).contains(&Feature::LegacyTimeParserFiles)
+    };
+    assert!(lists(files("json"), legacy()));
+    assert!(lists(files("CSV"), legacy()));
+    assert!(lists(PhysNode::Scan(inventory::table_scan()), legacy()));
+    assert!(lists(write("json"), legacy()));
+    assert!(lists(write("Csv"), legacy()));
+    assert!(lists(table_write(), legacy()));
+    assert!(!lists(files("parquet"), legacy()));
+    assert!(!lists(write("parquet"), legacy()));
+    assert!(!lists(PhysNode::OneRow, legacy()));
+    assert!(!lists(files("json"), inventory::env()));
+    assert!(!lists(write("csv"), inventory::env()));
 }
