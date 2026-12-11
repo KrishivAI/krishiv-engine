@@ -79,22 +79,16 @@ fn call_of<'a>(e: &'a Expr, name: &str) -> Option<&'a FunctionCall> {
     }
 }
 
-/// Whether `e` calls a random or id-generating function (checked by name: the call is not bound yet).
+/// Whether `e` calls a function Spark analyzes as nondeterministic (rand, uuid, uniform, randstr, ..;
+/// by name from the registry: the call is not bound yet).
 fn calls_random(e: &Expr) -> bool {
-    const NAMES: [&str; 8] = [
-        "rand",
-        "random",
-        "randn",
-        "uuid",
-        "shuffle",
-        "monotonically_increasing_id",
-        "spark_partition_id",
-        "input_file_name",
-    ];
+    let registry = krishiv_functions::registry::builtins();
     visit_distinct(Node::Expr(e), |n| match n {
         Node::Expr(x)
             if matches!(&x.node, ExprNode::Function(f)
-                if NAMES.iter().any(|m| f.name.eq_ignore_ascii_case(m))) =>
+                if registry
+                    .spark_function(&f.name.to_ascii_lowercase())
+                    .is_some_and(|s| s.deterministic == Some(false))) =>
         {
             ControlFlow::Break(())
         }
@@ -259,7 +253,7 @@ fn rewrite_plan(
     let root = root.transform_up(&mut |p| {
         let p = p.map_expressions(|e| rewrite_subqueries(e, names))?;
         let p = rename_window_time(p)?;
-        node(written_session_keys(p, names, &mut guards))
+        node(written_session_keys(p, names, &mut guards)?)
     })?;
     Ok((root, guards))
 }
@@ -327,14 +321,14 @@ fn written_session_keys(
     p: Arc<LogicalPlan>,
     names: Names,
     guards: &mut Vec<Guard>,
-) -> Arc<LogicalPlan> {
+) -> Result<Arc<LogicalPlan>, AnalysisError> {
     let PlanNode::Aggregate {
         input,
         grouping,
         aggregates,
     } = &p.node
     else {
-        return p;
+        return Ok(p);
     };
     // A `*` hides how many columns come before a position.
     if !aggregates.iter().any(is_session_item)
@@ -342,7 +336,7 @@ fn written_session_keys(
             .iter()
             .any(|e| matches!(e.node, ExprNode::Star(_)))
     {
-        return p;
+        return Ok(p);
     }
     let keys = match grouping {
         Grouping::GroupBy(keys) | Grouping::Rollup(keys) | Grouping::Cube(keys) => keys,
@@ -371,6 +365,7 @@ fn written_session_keys(
         && not_in_input("all")
         && !(names.aliases && aggregates.iter().any(|a| alias_of(a, "all")));
     // The expression a written key stands for: a select item's, or its own.
+    let random_alias = std::cell::Cell::new(false);
     let item_of = |k: &Arc<Expr>| -> Arc<Expr> {
         let item = match &k.node {
             ExprNode::Literal(Literal::Integer(n)) if names.ordinals => usize::try_from(*n)
@@ -387,10 +382,13 @@ fn written_session_keys(
                 named.next().filter(|a| {
                     named.next().is_none()
                         && !calls_aggregate(a)
-                        // Each stage would bind its own `rand()` seed: the key must not be expanded.
-                        && !calls_random(a)
                         && not_in_input(name)
                         && !reads_column(unaliased(a), name, names.case_sensitive)
+                        // Each stage would bind its own `rand()` seed: the key cannot be expanded.
+                        && !(calls_random(a) && {
+                            random_alias.set(true);
+                            true
+                        })
                 })
             }
             _ => None,
@@ -407,7 +405,14 @@ fn written_session_keys(
         keys.iter().map(item_of).collect()
     };
     if !written.iter().any(|k| call_of(k, SESSION).is_some()) {
-        return p;
+        return Ok(p);
+    }
+    if random_alias.get() {
+        // Spark answers it; the session stage and the select list would each draw their own values.
+        return Err(unsupported(
+            "a session window grouped beside an alias that calls a nondeterministic function",
+            p.origin,
+        ));
     }
     let relied_on = relied_on.take();
     if !relied_on.is_empty() {
@@ -438,14 +443,14 @@ fn written_session_keys(
             Grouping::GroupBy(once)
         }
     };
-    Arc::new(
+    Ok(Arc::new(
         LogicalPlan::new(PlanNode::Aggregate {
             input: Arc::clone(input),
             grouping,
             aggregates: aggregates.clone(),
         })
         .with_origin(p.origin),
-    )
+    ))
 }
 
 /// `p` with its `window_time(w)` calls renamed to the scalar, a select item that is one named as Spark

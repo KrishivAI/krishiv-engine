@@ -143,11 +143,18 @@ fn calendar_interval(out: &mut String, months: i32, days: i32, micros: i64) {
     rest %= HOUR;
     unit(rest / MINUTE, "minutes");
     rest %= MINUTE;
-    unit(rest / SECOND, "seconds");
-    rest %= SECOND;
-    unit(rest / 1000, "milliseconds");
-    rest %= 1000;
-    unit(rest, "microseconds");
+    // Java prints what is left below a minute as one decimal number of seconds.
+    if rest != 0 {
+        let sign = if rest < 0 { "-" } else { "" };
+        let whole = (rest / SECOND).abs();
+        let frac = (rest % SECOND).abs();
+        let _ = write!(out, "{sign}{whole}");
+        if frac != 0 {
+            let digits = format!("{frac:06}");
+            let _ = write!(out, ".{}", digits.trim_end_matches('0'));
+        }
+        out.push_str(" seconds ");
+    }
     if out.len() == start {
         out.push_str("0 seconds");
     } else {
@@ -172,8 +179,9 @@ mod tests {
         assert_eq!(text(0, 0, 0), "0 seconds");
         assert_eq!(
             text(14, 3, 3_723_004_005),
-            "1 years 2 months 3 days 1 hours 2 minutes 3 seconds 4 milliseconds 5 microseconds"
+            "1 years 2 months 3 days 1 hours 2 minutes 3.004005 seconds"
         );
-        assert_eq!(text(-1, 0, -1), "-1 months -1 microseconds");
+        assert_eq!(text(-1, 0, -1), "-1 months -0.000001 seconds");
+        assert_eq!(text(0, 1, 3_500_000), "1 days 3.5 seconds");
     }
 }

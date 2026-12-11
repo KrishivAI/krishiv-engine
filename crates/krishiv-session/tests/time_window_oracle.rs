@@ -773,15 +773,21 @@ fn a_session_window_in_a_rollup_by_position_or_beside_a_column_alias_errors_as_s
     Ok(())
 }
 
-/// A grouping alias holding `rand()` is not expanded: each session stage would bind its own seed.
+/// A grouping alias holding a nondeterministic call (`rand`, `uniform`, ..) is not expanded: each stage would
+/// bind its own values. Spark answers such a query; Krishiv refuses it by name.
 #[test]
 fn a_nondeterministic_alias_is_not_a_session_grouping_key() -> R {
     let s = utc()?;
-    let sql = format!(
-        "SELECT floor(rand() * 2) AS k, {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY k, w"
-    );
-    let err = block_on(async { s.sql(&sql).await?.collect().await });
-    assert!(err.is_err(), "{sql}: expected an error");
+    for key in ["floor(rand() * 2)", "floor(uniform(0, 2))"] {
+        let sql = format!("SELECT {key} AS k, {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY k, w");
+        let err = block_on(async { s.sql(&sql).await?.collect().await });
+        let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
+        assert!(
+            text.contains("KrishivUnsupportedFeature")
+                && text.contains("a session window grouped beside an alias that calls a nondeterministic function"),
+            "{sql}: {text}"
+        );
+    }
     Ok(())
 }
 
