@@ -1,0 +1,41 @@
+--SET spark.sql.mapKeyDedupPolicy=EXCEPTION,spark.sql.timeType.enabled=true,spark.sql.session.timeZone=UTC
+
+SELECT log1p(CAST(0.5 AS DOUBLE));
+
+SELECT log1p(CAST(1.0 AS DOUBLE));
+
+SELECT log1p(-CAST(0.5 AS DOUBLE));
+
+SELECT log1p(-CAST(0.9999999999999999 AS DOUBLE));
+
+SELECT log1p(-CAST(1.0 AS DOUBLE));
+
+SELECT log1p(-CAST(2.0 AS DOUBLE));
+
+SELECT log1p(CAST('-Infinity' AS DOUBLE));
+
+SELECT log1p(CAST(NULL AS DOUBLE));
+
+SELECT log1p(a)
+FROM (VALUES
+    (CAST(0.0 AS DOUBLE)),
+    (CAST(0.5 AS DOUBLE)),
+    (-CAST(0.5 AS DOUBLE)),
+    (-CAST(1.0 AS DOUBLE))
+) AS t(a);
+
+SELECT log1p(CAST(1e-300 AS DOUBLE)) = CAST(1e-300 AS DOUBLE);
+
+SELECT log1p(CAST(1e-20 AS DOUBLE)) = CAST(1e-20 AS DOUBLE);
+
+SELECT log1p(CAST('NaN' AS DOUBLE));
+
+SELECT log1p(CAST('Infinity' AS DOUBLE));
+
+SELECT log1p(CAST(1 AS INT));
+
+SELECT log1p(CAST(0.5 AS FLOAT));
+
+SELECT log1p(CAST(0.5 AS DECIMAL(10, 2)));
+
+SELECT log1p('0.5');

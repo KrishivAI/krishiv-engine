@@ -176,16 +176,16 @@ def test_isnan_matches_sql(spark: SparkSession) -> None:
 # getItem / getField / withField / dropFields ------------------------------------
 
 
-def test_nested_access_is_unsupported(df: DataFrame) -> None:
-    for build in (
-        lambda: F.col("l").getItem(0),
-        lambda: df.name["key"],
-    ):
-        with pytest.raises(errors.UnsupportedOperationException) as bad:
-            build()
-        assert bad.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
-    with pytest.warns(FutureWarning), pytest.raises(errors.UnsupportedOperationException):
+def test_nested_access_builds(df: DataFrame) -> None:
+    # `getItem` and `col[key]` build the subscript; an array or map is needed to run it.
+    F.col("l").getItem(0)
+    df.name["key"]
+    with pytest.warns(FutureWarning):
         F.col("l").getItem(F.col("k"))
+    arrays = df.sparkSession.createDataFrame([([10, 20], 0), ([30, 40], 1)], ["l", "k"])
+    with pytest.warns(FutureWarning):
+        picked = arrays.select(F.col("l").getItem(F.col("k")).alias("v")).collect()
+    assert [r.v for r in picked] == [10, 40]
     with pytest.raises(AttributeError):
         _ = df.name.__dunder__
     # Field access on a non-struct builds, then fails analysis as the SQL does.

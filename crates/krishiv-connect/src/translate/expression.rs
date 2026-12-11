@@ -264,6 +264,7 @@ impl Translator<'_> {
             }
         }
         let call = |name: &str, args: Vec<Arc<Expr>>, distinct: bool| FunctionCall {
+            sql_operator: None,
             name: name.to_owned(),
             qualifier: Vec::new(),
             arg_names: arg_names.clone(),
@@ -306,6 +307,7 @@ impl Translator<'_> {
         if parts.is_empty() && arg_names.is_empty() {
             // An unqualified call of an operator or `collate` lowers as the unresolved-function form does.
             let plain = |name: &str, args: Vec<Arc<Expr>>| FunctionCall {
+                sql_operator: None,
                 name: name.to_owned(),
                 qualifier: Vec::new(),
                 arg_names: Vec::new(),
@@ -331,6 +333,7 @@ impl Translator<'_> {
             }
         }
         Ok(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name,
             qualifier: parts,
             arg_names,
@@ -354,6 +357,7 @@ impl Translator<'_> {
         }
         let name = self.inline_python_udf(&udf)?;
         Ok(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: name.name,
             qualifier: name.qualifier,
             arg_names: Vec::new(),

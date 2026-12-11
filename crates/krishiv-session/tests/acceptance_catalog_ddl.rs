@@ -4,7 +4,7 @@
 //! a column list read the schema from the files).
 #![cfg(test)]
 
-mod literal_path;
+use crate::literal_path;
 use arrow_array::cast::AsArray;
 use arrow_array::{Array, RecordBatch};
 use futures::executor::block_on;

@@ -106,7 +106,11 @@ fn column(t: &str, values: &[Option<&str>]) -> (DataType, ArrayRef) {
 }
 
 fn session(g: &Value) -> Session {
-    let s = Session::new().unwrap();
+    // The fixture is a 4.2.0 run.
+    let s = Session::builder()
+        .profile(krishiv_plan::analyzer::SparkProfile::V4_2)
+        .build()
+        .unwrap();
     for (name, table) in g["tables"].as_object().unwrap() {
         let rows = table["rows"].as_array().unwrap();
         let mut fields = Vec::new();

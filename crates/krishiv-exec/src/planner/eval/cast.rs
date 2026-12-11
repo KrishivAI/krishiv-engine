@@ -467,17 +467,24 @@ pub(super) fn apply(p: &CastParts, a: &ArrayRef) -> Result<ArrayRef> {
     Ok(out)
 }
 
+/// The cast of `e` to `to`. `forced` is whether the cast may yield NULL from a non-NULL value
+/// (`krishiv_plan::analyzer::cast_may_yield_null` of the Spark source type), the flag the plan
+/// types the cast with; `None` when the source type is not known from the expression, which
+/// counts every legacy and `TRY_CAST` cast as nullable.
 pub(super) fn compile(
     e: Arc<dyn PhysExpr>,
     to: &DataType,
     mode: CastMode,
+    forced: Option<bool>,
     input: Input<'_>,
 ) -> Result<Arc<dyn PhysExpr>> {
     let mut parts = parts(e.data_type(), to.to_arrow(), mode, input.env)?;
     parts.precision = Precision::of(to);
-    // Every cast to a narrower or textual type can produce NULL in legacy
-    // and `TRY_CAST` modes; ANSI keeps the input's nullability.
-    let nullable = e.nullable() || parts.mode != KernelMode::Ansi;
+    // Spark's `Cast.nullable` (the plan's flag) where the source type is known: a union's
+    // branches must agree with it (an unfolded `CAST(array() AS ARRAY<INT>)` beside a
+    // non-null array). Otherwise every cast to a narrower or textual type can produce NULL
+    // in legacy and `TRY_CAST` modes; ANSI keeps the input's nullability.
+    let nullable = e.nullable() || forced.unwrap_or(parts.mode != KernelMode::Ansi);
     let geography = holds_geography(to).then(|| to.clone());
     Ok(Arc::new(Cast {
         e,

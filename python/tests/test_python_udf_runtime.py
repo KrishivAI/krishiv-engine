@@ -19,6 +19,7 @@ import pyarrow.compute as pc
 import pytest
 
 from krishiv import _native
+from krishiv.errors import PythonException, SparkRuntimeException
 from krishiv.sql.session import SparkSession
 
 ARROW_BATCHED = 101
@@ -53,8 +54,11 @@ def test_a_raising_udf_fails_with_python_exception_and_its_traceback() -> None:
 
     spark = _spark()
     spark._native.register_python_udf("py_boom", ARROW_BATCHED, "bigint", True, True, boom)
-    with pytest.raises(Exception, match="PYTHON_EXCEPTION") as caught:
+    with pytest.raises(PythonException, match="PYTHON_EXCEPTION") as caught:
         spark.sql("SELECT py_boom(id) FROM range(3)").collect()
+    # PySpark 4.2.0: `pyspark.errors.PythonException`, a PySparkException that is no SparkRuntimeException (R1-E-3).
+    assert not isinstance(caught.value, SparkRuntimeException)
+    assert caught.value.getSqlState() == "38000"
     text = str(caught.value)
     assert "PYTHON_EXCEPTION" in text, text
     assert "An exception was thrown from the Python worker" in text, text

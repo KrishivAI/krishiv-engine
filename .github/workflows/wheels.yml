@@ -113,6 +113,9 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      - name: A release-candidate tag builds the candidate's version
+        shell: bash
+        run: .github/scripts/rc-version.sh
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
@@ -210,6 +213,9 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      - name: A release-candidate tag builds the candidate's version
+        shell: bash
+        run: .github/scripts/rc-version.sh
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -264,6 +270,9 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      - name: A release-candidate tag builds the candidate's version
+        shell: bash
+        run: .github/scripts/rc-version.sh
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env:
@@ -336,6 +345,9 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      - name: A release-candidate tag builds the candidate's version
+        shell: bash
+        run: .github/scripts/rc-version.sh
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -396,6 +408,9 @@ jobs:
         with:
           name: notices-wheel
           path: python/krishiv
+      - name: A release-candidate tag builds the candidate's version
+        shell: bash
+        run: .github/scripts/rc-version.sh
       - name: Build
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:

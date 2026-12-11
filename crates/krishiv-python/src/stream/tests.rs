@@ -1571,6 +1571,76 @@ fn a_nul_in_a_nested_field_name_is_a_krishiv_error_not_an_arrow_one() {
     }
 }
 
+/// Every nested type's children are searched: large, fixed-size and view lists, maps, dictionary values, run-end
+/// encoded values and union members. A type with no children holds no nested name.
+#[test]
+fn a_nul_under_every_nested_type_is_found() {
+    use arrow_schema::{UnionFields, UnionMode};
+    let inner = Field::new("k\u{0}", DataType::Int64, true);
+    let one = Arc::new(inner.clone());
+    let entries = Arc::new(Field::new(
+        "entries",
+        DataType::Struct(
+            vec![
+                Field::new("key", DataType::Utf8, false),
+                Field::new("v\u{0}", DataType::Int64, true),
+            ]
+            .into(),
+        ),
+        false,
+    ));
+    let union = UnionFields::try_new(vec![0], vec![inner.clone()]).unwrap();
+    for (dt, name) in [
+        (DataType::LargeList(Arc::clone(&one)), "k\\u0000"),
+        (DataType::FixedSizeList(Arc::clone(&one), 2), "k\\u0000"),
+        (DataType::ListView(Arc::clone(&one)), "k\\u0000"),
+        (DataType::LargeListView(Arc::clone(&one)), "k\\u0000"),
+        (DataType::Map(entries, false), "v\\u0000"),
+        (
+            DataType::Dictionary(
+                Box::new(DataType::Int32),
+                Box::new(DataType::Struct(vec![inner].into())),
+            ),
+            "k\\u0000",
+        ),
+        (
+            DataType::RunEndEncoded(
+                Arc::new(Field::new("run_ends", DataType::Int32, false)),
+                Arc::new(Field::new("values\u{0}", DataType::Int64, true)),
+            ),
+            "values\\u0000",
+        ),
+        (DataType::Union(union, UnionMode::Sparse), "k\\u0000"),
+    ] {
+        let schema = Schema::new(vec![Field::new("c", dt.clone(), true)]);
+        let e = ffi::nul_safe_schema(&schema, true).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivUnsupportedFeature,
+            "{dt}"
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains(name) && !text.contains('\u{0}'),
+            "{dt}: {text}"
+        );
+    }
+    // Clean nested names and leaf types are exported unchanged.
+    let clean = Schema::new(vec![
+        Field::new(
+            "d",
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
+            true,
+        ),
+        Field::new(
+            "m",
+            DataType::LargeList(Arc::new(Field::new("x", DataType::Int64, true))),
+            true,
+        ),
+    ]);
+    assert!(ffi::nul_safe_schema(&clean, false).unwrap().is_none());
+}
+
 #[test]
 fn a_consumer_that_cannot_rename_gets_a_krishiv_error_for_a_nul_column_name() {
     let e = ffi::nul_safe_schema(&nul_schema(), false).unwrap_err();

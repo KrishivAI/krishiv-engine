@@ -23,8 +23,9 @@
 set -eu
 
 REPO="KrishivAI/krishiv-engine"
-# Only the workflow that uploads the release files may have attested them.
-SIGNER="$REPO/.github/workflows/publish-release-assets.yml"
+# Who may have attested a release file: one of the two release workflows of this repository, run from a v* tag
+# (the v0.3.1 files were attested by release.yml, later releases attest in publish-release-assets.yml).
+SIGNER_ID="^https://github\.com/$REPO/\.github/workflows/(release|publish-release-assets)\.yml@refs/tags/v[0-9][0-9A-Za-z.+_-]*\$"
 
 say() { printf '%s\n' "krishiv-install: $*" >&2; }
 die() { say "error: $*"; exit 1; }
@@ -80,14 +81,14 @@ is_musl() {
 }
 
 # Verifies the build attestation with `gh`. A `gh` that cannot verify at all (no `attestation` command
-# or no `--signer-workflow` flag (an older gh), or not logged in) is reported and the checksum stands; a check that runs and fails refuses.
+# or no `--cert-identity-regex` flag (an older gh), or not logged in) is reported and the checksum stands; a check that runs and fails refuses.
 check_attestation() { # file name
-  if ! help=$(gh attestation verify --help 2>&1) || ! printf '%s' "$help" | grep -q -- '--signer-workflow'; then
+  if ! help=$(gh attestation verify --help 2>&1) || ! printf '%s' "$help" | grep -q -- '--cert-identity-regex'; then
     say "attestation not checked: this gh cannot verify it (upgrade the GitHub CLI)"
   elif ! gh auth status --hostname github.com >/dev/null 2>&1; then
     say "attestation not checked: gh is not logged in (gh auth login)"
   else
-    if ! why=$(gh attestation verify "$1" --repo "$REPO" --signer-workflow "$SIGNER" 2>&1); then
+    if ! why=$(gh attestation verify "$1" --repo "$REPO" --cert-identity-regex "$SIGNER_ID" 2>&1); then
       printf '%s\n' "$why" >&2
       die "build attestation check failed for $2; nothing installed (set KRISHIV_NO_ATTEST=1 to skip it)"
     fi
@@ -103,7 +104,7 @@ pick_artifact() {
       die "Windows is not installed by this script: use  pip install krishiv  (or scripts/install.ps1)" ;;
     Linux)
       if is_musl; then
-        die "no musl (Alpine) build of the krishiv binary yet: use  pip install krishiv  (the musllinux wheel), the Docker image, or a glibc distribution"
+        die "no musl (Alpine) build of the krishiv binary yet: use  pip install krishiv  (the musllinux wheel, x86-64 only), the Docker image, or a glibc distribution"
       fi ;;
   esac
   case "$os/$arch" in
@@ -173,7 +174,7 @@ main() {
     return 0
   fi
   tmp=$(mktemp -d)
-  staged="$dir/.krishiv.new"
+  staged=""
   trap 'rm -rf "$tmp"; rm -f "$staged"' EXIT
   trap 'exit 130' INT TERM
 
@@ -192,7 +193,11 @@ main() {
   [ "$want" = "$got" ] || die "checksum mismatch for $artifact (expected $want, got $got); nothing installed"
   say "checksum ok"
 
-  if have gh && [ "${KRISHIV_NO_ATTEST:-}" != 1 ]; then
+  if [ "${KRISHIV_NO_ATTEST:-}" = 1 ]; then
+    say "attestation not checked: KRISHIV_NO_ATTEST=1"
+  elif ! have gh; then
+    say "attestation not checked: gh (the GitHub CLI) is not installed"
+  else
     check_attestation "$tmp/$artifact" "$artifact"
   fi
 
@@ -200,8 +205,11 @@ main() {
   # Stage inside the target directory (the temporary one may be mounted noexec), run it there, and only
   # then move it into place: a build that cannot run leaves an earlier install as it was, and the move
   # replaces a running `krishiv` atomically.
+  # A name of its own, so that two runs into one directory do not write the same file. `mktemp`
+  # creates it private to the user, hence the explicit mode.
+  staged=$(mktemp "$dir/.krishiv.new.XXXXXX") || die "cannot write to $dir"
   cp "$tmp/$artifact" "$staged"
-  chmod +x "$staged"
+  chmod 755 "$staged"
   version=$("$staged" --version 2>"$tmp/version.err") || {
     cat "$tmp/version.err" >&2
     die "$artifact does not run on this system (an older glibc?); nothing installed. Use  pip install krishiv , the Docker image or  cargo install krishiv-cli"

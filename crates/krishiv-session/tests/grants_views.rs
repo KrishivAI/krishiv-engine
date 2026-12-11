@@ -1573,7 +1573,7 @@ fn a_permanent_view_may_not_reference_an_object_of_the_session() {
         ("SELECT * FROM t WHERE session.tf(a)", "`tf`", "FUNCTION"),
         (
             "SELECT * FROM t WHERE system.session.TF(a)",
-            "`tf`",
+            "`TF`",
             "FUNCTION",
         ),
         ("SELECT * FROM ttf()", "`ttf`", "FUNCTION"),

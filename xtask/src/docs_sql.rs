@@ -4,7 +4,7 @@
 //! `tests/scripts/gen_function_docs.py` into `vendored/spark-function-docs.jsonl`; the Krishiv status,
 //! determinism, kind and argument counts come from the function registry.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -26,9 +26,11 @@ const SINCE_TSV: &str = include_str!("docs_sql_since.tsv");
 /// Parses [`SINCE_TSV`]-shaped text into name -> first Krishiv release.
 ///
 /// # Errors
-/// On a line without a tab, an empty field or a name listed twice.
+/// On a line without a tab, an empty field, a name listed twice or out of sorted (byte) order,
+/// or a version that [`check_release`] refuses against this workspace's version.
 fn parse_since(text: &str) -> Result<BTreeMap<&str, &str>, String> {
     let mut out = BTreeMap::new();
+    let mut previous: Option<&str> = None;
     for (n, line) in text.lines().enumerate() {
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
@@ -48,8 +50,59 @@ fn parse_since(text: &str) -> Result<BTreeMap<&str, &str>, String> {
                 n + 1
             ));
         }
+        if let Some(prev) = previous.filter(|p| *p > name) {
+            return Err(format!(
+                "docs_sql_since.tsv:{}: {name} is not in sorted order after {prev}",
+                n + 1
+            ));
+        }
+        previous = Some(name);
+        check_release(version, env!("CARGO_PKG_VERSION"))
+            .map_err(|e| format!("docs_sql_since.tsv:{}: {e}", n + 1))?;
     }
     Ok(out)
+}
+
+/// Parses `major.minor.patch` into numbers.
+fn release_parts(v: &str) -> Option<(u32, u32, u32)> {
+    let mut it = v.split('.').map(str::parse::<u32>);
+    match (it.next(), it.next(), it.next(), it.next()) {
+        (Some(Ok(a)), Some(Ok(b)), Some(Ok(c)), None) => Some((a, b, c)),
+        _ => None,
+    }
+}
+
+/// Checks one first-release value: a plain `major.minor.patch` no earlier than 0.2.0 (the first
+/// release with function pages) and no later than the next minor release after `workspace`
+/// (main carries the last release's version while the next one is built).
+///
+/// # Errors
+/// When `version` is not a plain release or lies outside that range, or `workspace` does not parse.
+fn check_release(version: &str, workspace: &str) -> Result<(), String> {
+    let v = release_parts(version).ok_or_else(|| format!("{version:?} is not a release"))?;
+    let (major, minor, _) = release_parts(workspace)
+        .ok_or_else(|| format!("the workspace version {workspace:?} is not a release"))?;
+    if v < (0, 2, 0) {
+        return Err(format!(
+            "{version} is before 0.2.0, the first release with function pages"
+        ));
+    }
+    if (v.0, v.1) > (major, minor + 1) {
+        return Err(format!(
+            "{version} is later than {major}.{}.x, the next minor after the workspace version {workspace}",
+            minor + 1
+        ));
+    }
+    Ok(())
+}
+
+/// The names in the first-release table that no implemented function has, sorted.
+fn stale_since<'a>(since: &BTreeMap<&'a str, &str>, implemented: &BTreeSet<&str>) -> Vec<&'a str> {
+    since
+        .keys()
+        .copied()
+        .filter(|name| !implemented.contains(name))
+        .collect()
 }
 
 /// One line of the Spark documentation dump.
@@ -603,6 +656,7 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
     );
     let mut implemented = 0_usize;
     let mut missing: Vec<&str> = Vec::new();
+    let mut implemented_names: BTreeSet<&str> = BTreeSet::new();
     for doc in &docs {
         let file = PathBuf::from(OUT_DIR).join(format!("{}.md", slug(&doc.name)));
         if out
@@ -617,7 +671,9 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
         );
         let def = def || is_syntax(&doc.name) || plan_owned(&doc.name);
         implemented += usize::from(def);
-        if !def {
+        if def {
+            implemented_names.insert(&doc.name);
+        } else {
             missing.push(&doc.name);
         }
         let (_, desc) = split_usage(&doc.usage);
@@ -633,6 +689,14 @@ pub fn render() -> Result<BTreeMap<PathBuf, String>, String> {
             slug(&doc.name),
             if def { "yes" } else { "not yet" }
         );
+    }
+    let stale = stale_since(&since, &implemented_names);
+    if !stale.is_empty() {
+        return Err(format!(
+            "xtask/src/docs_sql_since.tsv names functions that are not implemented: {}; remove \
+             their lines (or fix the names)",
+            stale.join(", ")
+        ));
     }
     let _ = write!(
         index,
@@ -718,7 +782,7 @@ mod tests {
 
     #[test]
     fn the_since_table_maps_names_to_releases_and_refuses_bad_lines() {
-        let t = parse_since("# c\n0.2.0\tabs\n\n0.3.1\t<=>\n").unwrap();
+        let t = parse_since("# c\n0.3.1\t<=>\n\n0.2.0\tabs\n").unwrap();
         assert_eq!(t.get("abs"), Some(&"0.2.0"));
         assert_eq!(t.get("<=>"), Some(&"0.3.1"));
         assert_eq!(t.len(), 2);
@@ -729,6 +793,62 @@ mod tests {
                 .unwrap_err()
                 .contains("twice")
         );
+        assert!(
+            parse_since("0.2.0\tb\n0.2.0\ta")
+                .unwrap_err()
+                .contains("docs_sql_since.tsv:2: a is not in sorted order after b")
+        );
+        assert!(
+            parse_since("0.2\tabs")
+                .unwrap_err()
+                .contains("not a release")
+        );
+        assert!(
+            parse_since("0.2.x\tabs")
+                .unwrap_err()
+                .contains("not a release")
+        );
+    }
+
+    #[test]
+    fn a_since_release_lies_between_0_2_0_and_the_next_minor_of_the_workspace() {
+        assert_eq!(check_release("0.2.0", "0.3.0"), Ok(()));
+        assert_eq!(check_release("0.3.1", "0.3.0"), Ok(()));
+        assert_eq!(check_release("0.4.0", "0.3.1"), Ok(()));
+        assert_eq!(check_release("0.4.2", "0.3.1"), Ok(()));
+        assert!(
+            check_release("0.1.0", "0.3.0")
+                .unwrap_err()
+                .contains("before 0.2.0")
+        );
+        assert!(
+            check_release("0.31.0", "0.3.0")
+                .unwrap_err()
+                .contains("later than 0.4.x")
+        );
+        assert!(
+            check_release("1.0.0", "0.3.0")
+                .unwrap_err()
+                .contains("later than 0.4.x")
+        );
+        assert!(
+            check_release("0.3.0", "x")
+                .unwrap_err()
+                .contains("workspace version")
+        );
+    }
+
+    #[test]
+    fn since_lines_naming_no_implemented_function_are_reported() {
+        let t = parse_since("0.2.0\tabs\n0.2.0\tgone\n0.3.0\tlost\n").unwrap();
+        let implemented = BTreeSet::from(["abs", "other"]);
+        assert_eq!(stale_since(&t, &implemented), vec!["gone", "lost"]);
+        assert!(stale_since(&t, &BTreeSet::from(["abs", "gone", "lost"])).is_empty());
+    }
+
+    #[test]
+    fn the_shipped_since_table_names_only_implemented_functions() {
+        render().unwrap();
     }
 
     #[test]

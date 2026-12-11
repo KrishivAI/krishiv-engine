@@ -66,6 +66,9 @@ pub enum UnityError {
         /// The OAuth2 `error` code (`invalid_client`, ...), never `error_description`.
         error: Option<String>,
     },
+    /// The catalog's `token = file:` could not be read when a request needed it (as Iceberg REST's); nothing was
+    /// sent. The reason names no path and no token.
+    TokenFile(String),
     /// A delegated catalog has no usable user token, or the IdP refused the exchange (UC-5, as Iceberg REST's). The
     /// reason is Krishiv's own text: at most an OAuth `error` code, never a token or `error_description`.
     Delegation(String),
@@ -104,6 +107,7 @@ impl From<HttpError> for UnityError {
                 no_tls_roots,
             },
             HttpError::Egress(r) => Self::Egress(r),
+            HttpError::TokenFile(d) => Self::TokenFile(d),
             HttpError::Delegation(d) => Self::Delegation(d),
             HttpError::DelegationLimit {
                 what,
@@ -158,6 +162,7 @@ impl UnityError {
                 "the token endpoint refused the client credentials: HTTP {status} {}",
                 error.as_deref().unwrap_or("(no error code)")
             ),
+            Self::TokenFile(d) => format!("token file: {}", shortened(d)),
             Self::Delegation(d) => format!("delegation: {}", shortened(d)),
             Self::DelegationLimit { what, value, .. } => format!("limit exceeded: {value} {what}"),
         }
@@ -179,6 +184,7 @@ impl UnityError {
                     .to_owned()
             }
             Self::Egress(_) => "the egress policy refused the host".to_owned(),
+            Self::TokenFile(_) => "the catalog's token file could not be read".to_owned(),
             Self::TokenRefused { status, .. } => {
                 format!("the token endpoint refused the client credentials (HTTP {status})")
             }
@@ -340,6 +346,15 @@ mod tests {
         .into_error("uc", "`s`.`t`", &limits);
         assert_eq!(refused.error_class(), ErrorClass::KrishivCatalogFailure);
         assert!(refused.to_string().contains("HTTP 401"), "{refused}");
+        let token_file = UnityError::from(HttpError::TokenFile("the token file is empty".into()))
+            .into_error("uc", "`s`.`t`", &limits);
+        assert_eq!(token_file.error_class(), ErrorClass::KrishivCatalogFailure);
+        assert!(
+            token_file
+                .to_string()
+                .contains("token file could not be read"),
+            "{token_file}"
+        );
         let delegated = UnityError::from(HttpError::Delegation("no user token".into()))
             .into_error("uc", "`s`.`t`", &limits);
         assert_eq!(

@@ -70,6 +70,7 @@ fn numeric_as_double(value: &Literal) -> Option<f64> {
 
 fn call(name: &str, args: Vec<Arc<Expr>>) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Function(FunctionCall {
+        sql_operator: None,
         name: name.to_owned(),
         qualifier: Vec::new(),
         args,

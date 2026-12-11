@@ -64,7 +64,7 @@ pub use data::{PlanData, assert_plan_data};
 mod shared_tests;
 
 mod union_columns;
-pub(crate) use union_columns::same_columns;
+pub(crate) use union_columns::{same_columns, union_mismatch};
 
 #[cfg(test)]
 pub(crate) use instantiate::node_ids;

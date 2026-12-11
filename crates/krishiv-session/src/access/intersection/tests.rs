@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Unit tests of `IntersectionPolicy`.
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 

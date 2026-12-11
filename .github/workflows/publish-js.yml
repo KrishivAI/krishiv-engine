@@ -1,8 +1,8 @@
 name: Publish JS (dry run)
 
-# The npm packages of `krishiv` (design/node-engine-napi.md, design/engine-js-ts.md): `krishiv` itself (TypeScript,
+# The npm packages of `@krishivai/krishiv` (design/node-engine-napi.md, design/engine-js-ts.md): `@krishivai/krishiv` itself (TypeScript,
 # remote + embedded mode) and one `@krishivai/engine-<platform>` package per addon binary (js/npm/<platform>), which
-# `krishiv` names as optionalDependencies so npm installs only the one that matches the machine. The packages are
+# `@krishivai/krishiv` names as optionalDependencies so npm installs only the one that matches the machine. The packages are
 # built, packed and tested from the packed tarballs in a scratch project (Node 22 and 24 on every target; Bun and
 # Deno on Linux x64 glibc). NOTHING IS PUBLISHED: publishing to npm is the owner's step (a hard stop; the first
 # publish of each package is manual, then a trusted-publisher entry per package names this workflow).
@@ -46,7 +46,7 @@ env:
   KRISHIV_GIT_SHA: ${{ github.sha }}
 
 jobs:
-  # `krishiv` itself: build the TypeScript, then pack it with the platform packages as optionalDependencies.
+  # `@krishivai/krishiv` itself: build the TypeScript, then pack it with the platform packages as optionalDependencies.
   main:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -61,7 +61,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      - name: Build and pack krishiv
+      - name: Build and pack @krishivai/krishiv
         working-directory: js
         run: |
           npm ci
@@ -69,7 +69,7 @@ jobs:
           node scripts/npm-packages.mjs main ../npm-out
       - name: The tarball names every platform package at its own version
         run: |
-          tar -xzf npm-out/krishiv-*.tgz -O package/package.json > "$RUNNER_TEMP/pkg.json"
+          tar -xzf npm-out/krishivai-krishiv-*.tgz -O package/package.json > "$RUNNER_TEMP/pkg.json"
           node -e '
             const p = require(process.argv[1]);
             const want = require("fs").readdirSync("js/npm").map((d) => `@krishivai/engine-${d}`).sort();
@@ -185,7 +185,8 @@ jobs:
           path: npm-out/*.tgz
           if-no-files-found: error
 
-  # The packed tarballs installed in a scratch project, as a user gets them (.github/scripts/node-smoke.sh).
+  # The packed tarballs unpacked over the pinned peer dependency in a scratch project (.github/scripts/node-smoke.sh;
+  # npm's os/cpu/libc check of the platform package is not exercised).
   smoke-linux-x64-gnu:
     needs: [main, addon-linux-x64]
     runs-on: ubuntu-24.04
@@ -218,6 +219,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "${{ matrix.node }}"
+      # Pinned releases of the other runtimes a user installs (Scorecard PinnedDependencies; Renovate moves them).
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: contains(matrix.runtimes, 'bun')
+        with:
+          bun-version: "1.4.5"
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        if: contains(matrix.runtimes, 'deno')
+        with:
+          deno-version: "2.9.9"
       - name: Smoke (${{ matrix.runtimes }})
         env:
           RUNTIMES: ${{ matrix.runtimes }}

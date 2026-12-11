@@ -1,0 +1,53 @@
+--SET spark.sql.mapKeyDedupPolicy=EXCEPTION,spark.sql.timeType.enabled=true,spark.sql.session.timeZone=UTC
+
+SELECT abs(-CAST(127 AS TINYINT)), abs(-CAST(32767 AS SMALLINT)), abs(-CAST(2147483647 AS INT)), abs(-CAST(9223372036854775807 AS BIGINT)), abs(NULL);
+
+select abs(CAST(-128 AS TINYINT)), abs(CAST(-32768 AS SMALLINT)), abs(CAST(-2147483648 AS INT)), abs(CAST(-9223372036854775808 AS BIGINT));
+
+SET spark.sql.ansi.enabled=true;
+
+select abs(CAST(-128 AS TINYINT));
+
+select abs(CAST(-32768 AS SMALLINT));
+
+select abs(CAST(-2147483648 AS INT));
+
+select abs(CAST(-9223372036854775808 AS BIGINT));
+
+SET spark.sql.ansi.enabled=false;
+
+SELECT abs(-CAST(1.0 AS FLOAT)), abs(CAST(0. AS FLOAT)), abs(-CAST(0. AS FLOAT)), abs(-CAST(0 AS FLOAT)), abs(CAST(NULL AS FLOAT)), abs(CAST('NaN' AS FLOAT)), abs(CAST('inf' AS FLOAT)), abs(CAST('+inf' AS FLOAT)), abs(CAST('-inf' AS FLOAT)), abs(CAST('infinity' AS FLOAT)), abs(CAST('+infinity' AS FLOAT)), abs(CAST('-infinity' AS FLOAT));
+
+SELECT abs(-CAST(1.0 AS DOUBLE)), abs(CAST(0. AS DOUBLE)), abs(-CAST(0. AS DOUBLE)), abs(-CAST(0 AS DOUBLE)), abs(CAST(NULL AS DOUBLE)), abs(CAST('NaN' AS DOUBLE)), abs(CAST('inf' AS DOUBLE)), abs(CAST('+inf' AS DOUBLE)), abs(CAST('-inf' AS DOUBLE)), abs(CAST('infinity' AS DOUBLE)), abs(CAST('+infinity' AS DOUBLE)), abs(CAST('-infinity' AS DOUBLE));
+
+SELECT abs(CAST(('-99999999.99') AS DECIMAL(10, 2))), abs(CAST(0 AS DECIMAL(10, 2))), abs(CAST(NULL AS DECIMAL(10, 2)));
+
+SELECT abs(CAST(('-9999999999999999999999999999.9999999999') AS DECIMAL(38, 10))), abs(CAST(0 AS DECIMAL(38, 10))), abs(CAST(NULL AS DECIMAL(38, 10)));
+
+SELECT abs(a) FROM (VALUES (-CAST(127 AS TINYINT)), (CAST(-128 AS TINYINT)), (NULL)) AS t(a);
+
+select abs(a) FROM (VALUES (-CAST(32767 AS SMALLINT)), (CAST(-32768 AS SMALLINT)), (NULL)) AS t(a);
+
+select abs(a) FROM (VALUES (-CAST(2147483647 AS INT)), (CAST(-2147483648 AS INT)), (NULL)) AS t(a);
+
+select abs(a) FROM (VALUES (-CAST(9223372036854775807 AS BIGINT)), (CAST(-9223372036854775808 AS BIGINT)), (NULL)) AS t(a);
+
+SET spark.sql.ansi.enabled=true;
+
+SELECT abs(a) FROM (VALUES (-CAST(127 AS TINYINT)), (CAST(-128 AS TINYINT))) AS t(a);
+
+select abs(a) FROM (VALUES (-CAST(32767 AS SMALLINT)), (CAST(-32768 AS SMALLINT))) AS t(a);
+
+select abs(a) FROM (VALUES (-CAST(2147483647 AS INT)), (CAST(-2147483648 AS INT))) AS t(a);
+
+select abs(a) FROM (VALUES (-CAST(9223372036854775807 AS BIGINT)), (CAST(-9223372036854775808 AS BIGINT))) AS t(a);
+
+SET spark.sql.ansi.enabled=false;
+
+SELECT abs(a) FROM (VALUES (-CAST(1.0 AS FLOAT)), (CAST(0. AS FLOAT)), (-CAST(0. AS FLOAT)), (-CAST(0 AS FLOAT)), (CAST(NULL AS FLOAT)), (CAST('NaN' AS FLOAT)), (CAST('inf' AS FLOAT)), (CAST('+inf' AS FLOAT)), (CAST('-inf' AS FLOAT)), (CAST('infinity' AS FLOAT)), (CAST('+infinity' AS FLOAT)), (CAST('-infinity' AS FLOAT))) AS t(a);
+
+SELECT abs(a) FROM (VALUES (-CAST(1.0 AS DOUBLE)), (CAST(0. AS DOUBLE)), (-CAST(0. AS DOUBLE)), (-CAST(0 AS DOUBLE)), (CAST(NULL AS DOUBLE)), (CAST('NaN' AS DOUBLE)), (CAST('inf' AS DOUBLE)), (CAST('+inf' AS DOUBLE)), (CAST('-inf' AS DOUBLE)), (CAST('infinity' AS DOUBLE)), (CAST('+infinity' AS DOUBLE)), (CAST('-infinity' AS DOUBLE))) AS t(a);
+
+SELECT abs(a) FROM (VALUES (CAST(('-99999999.99') AS DECIMAL(10, 2))), (CAST(0 AS DECIMAL(10, 2))), (CAST(NULL AS DECIMAL(10, 2)))) AS t(a);
+
+SELECT abs(a) FROM (VALUES (CAST(('-9999999999999999999999999999.9999999999') AS DECIMAL(38, 10))), (CAST(0 AS DECIMAL(38, 10))), (CAST(NULL AS DECIMAL(38, 10)))) AS t(a);

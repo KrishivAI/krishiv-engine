@@ -1,5 +1,1 @@
-{
-  "variables/declare_default_cast_invalid": "CAST_INVALID_INPUT lacks the ansiConfig parameter (cast error parameters, not a scripting matter)",
-  "variables/declare_overflow": "CAST_INVALID_INPUT lacks the ansiConfig parameter (cast error parameters, not a scripting matter)",
-  "variables/set_cast_invalid": "CAST_INVALID_INPUT lacks the ansiConfig parameter (cast error parameters, not a scripting matter)"
-}
+{}

@@ -21,8 +21,7 @@ pub enum SparkVersion {
     V4_1,
     /// Spark 4.2.x.
     V4_2,
-    /// Spark 4.3.x (the default). No kernel behaves differently from 4.2 yet; the line exists so
-    /// a difference can be keyed by it.
+    /// Spark 4.3.x (the default).
     #[default]
     V4_3,
 }

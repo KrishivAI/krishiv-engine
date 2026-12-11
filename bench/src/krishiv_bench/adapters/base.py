@@ -83,6 +83,14 @@ class Engine(ABC):
     def setup(self, dataset: Dataset) -> None:
         """Register the dataset's tables (as views over Parquet; no pre-loading, for parity)."""
 
+    def warm_harness(self) -> None:
+        """One-off work of the harness process that would otherwise land in the first harness-timed ``run``.
+
+        The suite runner calls it before ``setup`` (so it is in neither ``setup_s`` nor a query time), and only when
+        the harness's clock is asked for (``--no-timed-run``). Default: nothing.
+        """
+        return None
+
     @abstractmethod
     def run(self, query: Query) -> list[tuple]:
         """Execute to completion, return all rows."""

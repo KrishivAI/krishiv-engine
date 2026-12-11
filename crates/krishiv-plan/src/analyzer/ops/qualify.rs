@@ -2,6 +2,7 @@
 //! QUALIFY binding.
 
 use super::*;
+use krishiv_common::error::InvalidUsageOfStarOrRegex;
 
 impl Resolver<'_> {
     /// A `QUALIFY` filter over the resolved select list `c`: `q` is the
@@ -113,6 +114,7 @@ impl Resolver<'_> {
         let rels = [&wide];
         let mut cx = Self::cx(&wide.out, &rels, env, "Filter");
         cx.windows = WindowUse::Allowed;
+        cx.stars = super::super::exprs::StarUse::Operator("UnresolvedQualify");
         let qb = self.bind(q, &cx)?;
         boolean_filter(&qb, p.origin)?;
         let (wrel, exprs) = self.windowed(&wide, std::slice::from_ref(&qb.expr))?;
@@ -187,6 +189,17 @@ impl Resolver<'_> {
         select_windows: bool,
         r: &Resolver<'_>,
     ) -> Result<(), AnalysisError> {
+        // A star keeps Spark's `UnresolvedQualify` unresolved, so no `QUALIFY` rule runs: the operator's
+        // error at the star (`count(*)` is `count(1)` from the parser).
+        if let Some(origin) = first_unexpanded_star(q) {
+            return Err(AnalysisError::new(
+                InvalidUsageOfStarOrRegex {
+                    elem: "'*'".to_owned(),
+                    pretty_name: "UnresolvedQualify".to_owned(),
+                },
+                origin,
+            ));
+        }
         if let Some(a) = first_qualify_aggregate(q, r) {
             let zone = r.ctx.conf.session_zone;
             return Err(AnalysisError::new(
@@ -204,4 +217,26 @@ impl Resolver<'_> {
         }
         Ok(())
     }
+}
+
+/// The first star in `q` (pre-order, subqueries excluded) that is not the argument of a plain `count(*)`.
+fn first_unexpanded_star(q: &Arc<Expr>) -> Option<Origin> {
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![q];
+    while let Some(x) = stack.pop() {
+        if !seen.insert(Arc::as_ptr(x)) {
+            continue;
+        }
+        match &x.node {
+            ExprNode::Star(_) => return Some(x.origin),
+            ExprNode::Function(f) if super::super::exprs::star::is_count_star(f) => {
+                continue;
+            }
+            _ => {}
+        }
+        let mut kids = Vec::new();
+        x.for_each_child(&mut |c| kids.push(c));
+        stack.extend(kids.into_iter().rev());
+    }
+    None
 }

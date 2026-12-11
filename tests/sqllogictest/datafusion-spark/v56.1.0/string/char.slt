@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+query T
+SELECT char(CAST(65 AS INT));
+----
+A
+
+query T
+SELECT char(CAST(321 AS INT));
+----
+A
+
+query T
+SELECT char(CAST(NULL AS INT));
+----
+NULL
+
+query T
+SELECT char(a) FROM (VALUES (-CAST(1 AS INT)), (CAST(0 AS INT)), (CAST(65 AS INT)), (CAST(321 AS INT))) AS t(a);
+----
+(empty)
+\0
+A
+A

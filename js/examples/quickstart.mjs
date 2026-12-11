@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // A first query: SQL, the same query as a DataFrame, and the result as Arrow.
 import assert from "node:assert/strict";
-import { col, count } from "krishiv";
+import { col, count } from "@krishivai/krishiv";
 import { openSession } from "./session.mjs";
 
 const spark = await openSession();

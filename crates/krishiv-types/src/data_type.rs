@@ -509,7 +509,7 @@ impl DataType {
             Some(p)
                 if grammar == TypeGrammar::V4_2 && p > TypeGrammar::V4_2.max_time_precision() =>
             {
-                Err(error::time_precision(&p.to_string()))
+                Err(error::time_precision(&p.to_string()).in_release(grammar.release()))
             }
             _ => Ok(self),
         }
@@ -632,8 +632,7 @@ impl DataType {
     pub fn time(precision: u32) -> Result<Self> {
         match u8::try_from(precision) {
             Ok(p) if p <= Self::TIME_MAX_PRECISION => Ok(Self::Time { precision: p }),
-            _ => Err(error::time_precision(&precision.to_string())
-                .in_release(krishiv_common::error::SparkRelease::V4_3)),
+            _ => Err(error::time_precision(&precision.to_string())),
         }
     }
 

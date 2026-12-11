@@ -104,22 +104,26 @@ curl -fsSL https://krishiv.ai/install.sh | sh
 `--version 0.3.1` (or `KRISHIV_VERSION`) picks a release and `--dry-run` shows what would happen without changing anything:
 `curl -fsSL https://krishiv.ai/install.sh | sh -s -- --dry-run`. When a current GitHub CLI (`gh`) is installed
 and logged in, the script also verifies the build attestation and installs nothing if the check fails
-(`KRISHIV_NO_ATTEST=1` skips it); with an older or logged-out `gh` it says that the attestation was not checked. On Windows, once the Windows build is in a
+(`KRISHIV_NO_ATTEST=1` skips it). Whenever it does not check (no `gh`, an older or logged-out `gh`, or
+`KRISHIV_NO_ATTEST=1`), it says that the attestation was not checked. On Windows, once the Windows build is in a
 release, `irm https://krishiv.ai/install.ps1 | iex` downloads it, checks it against `SHA256SUMS` and installs it; it
 does not check the attestation and has no flags (set `KRISHIV_VERSION`, `KRISHIV_INSTALL_DIR` or `KRISHIV_DRY_RUN=1`).
 
 The script installs nothing, and says what to use instead, where there is no build for the machine:
 
-- Alpine and other musl systems: `pip install krishiv` (the musllinux wheel), the Docker image or a glibc
-  distribution.
+- Alpine and other musl systems: `pip install krishiv` (the musllinux wheel, x86-64 only), the Docker image or a
+  glibc distribution.
 - An Intel Mac, for a release without a macOS x86-64 build: `cargo install krishiv-cli`. A shell running under
   Rosetta on Apple Silicon gets the arm64 build.
 - A system where the downloaded binary does not start (an older glibc, for example): an earlier install stays as
   it was.
 
-An install replaces `krishiv` in the target directory in one step, so running the script again upgrades or
-downgrades it. When that directory is not on `PATH`, the script prints the `export PATH=...` line to add; it never
-edits a shell start-up file and never uses `sudo`.
+Running a script again upgrades or downgrades. `install.sh` replaces `krishiv` in the target directory in one step.
+`install.ps1` replaces `krishiv.exe` in one call and, where Windows refuses that, renames the old program aside
+(allowed while it runs), moves the new one into place and, if that fails, tries to put the old one back. If that
+fails too, the old program stays in the same directory as `.krishiv-<id>.old.exe`. When the target directory is not
+on `PATH`, the script prints the line to add (`install.sh`: `export PATH=...`; `install.ps1`: a PowerShell
+`$env:PATH = ...` assignment); it never edits a shell start-up file and never uses `sudo`.
 
 To uninstall, run the script with `--uninstall` (add `--dry-run` to see which file it would remove). It removes the
 one file it installed, from `KRISHIV_INSTALL_DIR` if you set that for the install:
@@ -160,8 +164,9 @@ Building needs Rust 1.97 or newer. Features are additive; the [Rust reference](.
 
 | Platform | Python wheel | CLI binary | Docker |
 |---|---|---|---|
-| Linux x86-64 (glibc and musl) | yes | yes | yes |
-| Linux aarch64 | yes | yes | yes |
+| Linux x86-64, glibc | yes | yes | yes |
+| Linux x86-64, musl (Alpine) | yes | no | yes |
+| Linux aarch64, glibc | yes | yes | yes |
 | macOS arm64 | yes | yes | no |
 | macOS x86-64 | pending | pending | no |
 | Windows x86-64 | pending | pending | no |

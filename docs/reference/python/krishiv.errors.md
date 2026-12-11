@@ -280,6 +280,17 @@ class PySparkTypeError(PySparkException, TypeError)
 class PySparkValueError(PySparkException, ValueError)
 ```
 
+## `PythonException`
+
+```python
+class PythonException(PySparkException)
+```
+
+A Python UDF, UDTF or data source task failed (`PYTHON_EXCEPTION`, SQLSTATE 38000).
+
+The message carries the Python traceback. As in PySpark, it is a `PySparkException` and not a
+`SparkRuntimeException`.
+
 ## `QueryContext`
 
 ```python

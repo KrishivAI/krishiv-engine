@@ -20,7 +20,7 @@ use krishiv_common::error::{
 
 use super::conflict::{Checker, CurrentTxn, PartitionColumn};
 use super::winner::{self, FileAction};
-use super::{Committed, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
+use super::{Committed, ReadSet, RetryLimits, StagedCommit, StagedRemoves, WRITE_ID_TAG};
 use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
@@ -427,7 +427,7 @@ fn retries_exceeded(
 
 /// The schema of Krishiv's commitInfo row; with `userMetadata` when the write sets it (the
 /// field is absent otherwise, as delta-spark leaves it out).
-fn commit_info_schema(user_metadata: bool) -> Arc<StructType> {
+pub(crate) fn commit_info_schema(user_metadata: bool) -> Arc<StructType> {
     let mut fields = vec![
         StructField::nullable("isolationLevel", DataType::STRING),
         StructField::nullable("readVersion", DataType::LONG),
@@ -444,30 +444,97 @@ fn commit_info_schema(user_metadata: bool) -> Arc<StructType> {
 
 /// Krishiv's commitInfo row: `isolationLevel`, `readVersion` and the write id's tag.
 fn commit_info_row(p: &Prepared) -> Result<RecordBatch, KrishivError> {
-    let table = p.staged.table.as_str();
+    commit_info(
+        &p.staged.table,
+        &p.staged.write_id,
+        p.read_version,
+        p.staged.user_metadata.as_deref(),
+    )
+}
+
+/// The commitInfo row of a commit on the snapshot at `read_version` (`isolationLevel`,
+/// `readVersion`, the write id's tag, `userMetadata` when set) and its schema.
+pub(crate) fn commit_info(
+    table: &str,
+    write_id: &str,
+    read_version: u64,
+    user_metadata: Option<&str>,
+) -> Result<RecordBatch, KrishivError> {
     let tags = MapData::try_new(
         MapType::new(DataType::STRING, DataType::STRING, true),
         [(
             Scalar::String(WRITE_ID_TAG.to_owned()),
-            Scalar::String(p.staged.write_id.clone()),
+            Scalar::String(write_id.to_owned()),
         )],
     )
     .map_err(|e| from_kernel(&e, table))?;
-    let read_version = i64::try_from(p.read_version)
+    let read_version = i64::try_from(read_version)
         .map_err(|_| internal("the read version does not fit a long"))?;
     let mut row = vec![
         Scalar::String("Serializable".to_owned()),
         Scalar::Long(read_version),
         Scalar::Map(tags),
     ];
-    if let Some(m) = &p.staged.user_metadata {
-        row.push(Scalar::String(m.clone()));
+    if let Some(m) = user_metadata {
+        row.push(Scalar::String(m.to_owned()));
     }
-    create_many(
-        &commit_info_schema(p.staged.user_metadata.is_some()),
-        &[row],
-    )
-    .map_err(|e| from_kernel(&e, table))
+    create_many(&commit_info_schema(user_metadata.is_some()), &[row])
+        .map_err(|e| from_kernel(&e, table))
+}
+
+/// A replace (one attempt: its removes and metaData are of `snapshot`) whose commit at
+/// `version` lost the race: `Ok(None)` when a commit from `version` on carries `write_id` (it
+/// landed), else `Ok(Some(..))` with the error delta-spark's checker raises for the first conflicting winner (a
+/// replace reads the whole table and changes its metadata), or `DELTA_CONCURRENT_TRANSACTION`
+/// when none conflicts (a replace is not retried at a later version).
+///
+/// # Errors
+/// Reading the winners (the outcome is unknown).
+pub(crate) fn replace_lost(
+    e: &DeltaEngine,
+    snapshot: &Snapshot,
+    table: &str,
+    write_id: &str,
+    removes: &[StagedRemoves],
+    version: u64,
+) -> Result<Option<KrishivError>, KrishivError> {
+    let winners = winner::read_from(e, version, WINNERS_PER_READ, table)?;
+    if winners
+        .iter()
+        .any(|w| w.tag(WRITE_ID_TAG) == Some(write_id))
+    {
+        return Ok(None);
+    }
+    let Some(first) = winners.first() else {
+        return Err(internal(&format!(
+            "the replace at version {version} conflicted but no commit file is there"
+        )));
+    };
+    let checker = Checker::new(CurrentTxn {
+        table: table.to_owned(),
+        read_protocol: WriteProtocol::of(snapshot),
+        partition_columns: partition_columns(snapshot, table)?,
+        read_set: ReadSet {
+            whole_table: true,
+            ..ReadSet::default()
+        },
+        removes: removes
+            .iter()
+            .map(remove_actions)
+            .collect::<Result<Vec<_>, _>>()?
+            .concat(),
+        changes_metadata: true,
+        changes_protocol: false,
+        domains: Vec::new(),
+        blind_append: false,
+        limits: *e.limits(),
+    });
+    for w in &winners {
+        if let Err(conflict) = checker.check(w) {
+            return Ok(Some(conflict));
+        }
+    }
+    Ok(Some(super::conflict::concurrent_transaction(first)))
 }
 
 /// The schema of the commitInfo row of a create: `isolationLevel`, the write id's tag and,

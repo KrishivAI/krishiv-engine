@@ -630,6 +630,7 @@ impl Parser<'_> {
             p.command_end()?;
             Ok(Statement::CreateTable(Box::new(CreateTable {
                 or_replace,
+                replace_only: false,
                 temporary,
                 external,
                 if_not_exists,

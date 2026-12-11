@@ -136,7 +136,16 @@ pub(crate) struct Settings {
     page_size: usize,
     dictionary: bool,
     version: WriterVersion,
+    /// Whether variant groups get the `VARIANT(1)` annotation
+    /// ([`ANNOTATE_VARIANT`]).
+    annotate_variant: bool,
 }
+
+/// The write option (and, through its fallback, the session conf) that
+/// says whether variant groups are annotated `VARIANT(1)`: Spark 4.1 and
+/// later annotate them, Spark 4.0 does not (and its readers fail on a file
+/// that does). Spark takes it as a write option too.
+pub(crate) const ANNOTATE_VARIANT: &str = "spark.sql.parquet.variant.annotateLogicalType.enabled";
 
 fn int(o: &FormatOptions, name: &str, default: usize) -> usize {
     o.int(name)
@@ -209,6 +218,7 @@ impl Settings {
             page_size: int(o, "parquet.page.size", 1 << 20),
             dictionary: o.bool("parquet.enable.dictionary").unwrap_or(true),
             version,
+            annotate_variant: o.bool(ANNOTATE_VARIANT).unwrap_or(true),
         })
     }
 
@@ -417,18 +427,24 @@ impl ParquetEncoder {
         let properties = tweak(settings.properties()).build();
         let mut options = ArrowWriterOptions::new();
         // A variant group (at any depth) gets its `VARIANT(1)` annotation,
-        // which arrow-rs does not write on its own.
-        if !spatial.is_empty()
-            || schema
+        // which arrow-rs does not write on its own, unless the write is for
+        // Spark 4.0 readers ([`ANNOTATE_VARIANT`]); the footer's Spark schema
+        // types it `variant` either way.
+        let annotate_variant = settings.annotate_variant
+            && schema
                 .fields()
                 .iter()
-                .any(|f| super::variant::holds_variant(f.data_type()))
-        {
+                .any(|f| super::variant::holds_variant(f.data_type()));
+        if !spatial.is_empty() || annotate_variant {
             let descr = parquet::arrow::ArrowSchemaConverter::new()
                 .with_coerce_types(properties.coerce_types())
                 .convert(&schema)
                 .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
-            let descr = super::variant::annotate(descr, schema.fields())?;
+            let descr = if annotate_variant {
+                super::variant::annotate(descr, schema.fields())?
+            } else {
+                descr
+            };
             options = options.with_parquet_schema(super::geo::annotate(descr, &spatial)?);
         }
         let options = options.with_properties(properties);

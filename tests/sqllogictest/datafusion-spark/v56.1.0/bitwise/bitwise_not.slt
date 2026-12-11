@@ -1,0 +1,188 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# This file was originally created by a porting script from:
+#   https://github.com/lakehq/sail/tree/43b6ed8221de5c4c4adbedbb267ae1351158b43c/crates/sail-spark-connect/tests/gold_data/function
+# This file is part of the implementation of the datafusion-spark function library.
+# For more information, please see:
+#   https://github.com/apache/datafusion/issues/15914
+
+## Original Query: SELECT bitwise_not(0);
+## PySpark 3.5.5 Result: {'bitwise_not(0)': -1, 'typeof(bitwise_not(0))': 'int', 'typeof(0)': 'int'}
+
+# Basic tests with different integer types
+query I
+SELECT bitwise_not(CAST(0 AS int));
+----
+-1
+
+query I
+SELECT bitwise_not(CAST(1 AS int));
+----
+-2
+
+query I
+SELECT bitwise_not(CAST(7 AS int));
+----
+-8
+
+query I
+SELECT bitwise_not(CAST(15 AS int));
+----
+-16
+
+query I
+SELECT bitwise_not(CAST(255 AS int));
+----
+-256
+
+query I
+SELECT bitwise_not(CAST(1023 AS int));
+----
+-1024
+
+# Tests with negative numbers (two's complement)
+query I
+SELECT bitwise_not(-CAST(1 AS int));
+----
+0
+
+query I
+SELECT bitwise_not(-CAST(2 AS int));
+----
+1
+
+query I
+SELECT bitwise_not(-CAST(3 AS int));
+----
+2
+
+# Tests with different integer types
+query I
+SELECT bitwise_not(CAST(0 AS TINYINT));
+----
+-1
+
+query I
+SELECT bitwise_not(CAST(15 AS TINYINT));
+----
+-16
+
+query I
+SELECT bitwise_not(CAST(-1 AS TINYINT));
+----
+0
+
+query I
+SELECT bitwise_not(CAST(0 AS SMALLINT));
+----
+-1
+
+query I
+SELECT bitwise_not(CAST(255 AS SMALLINT));
+----
+-256
+
+query I
+SELECT bitwise_not(CAST(-1 AS SMALLINT));
+----
+0
+
+query I
+SELECT bitwise_not(CAST(0 AS INT));
+----
+-1
+
+query I
+SELECT bitwise_not(CAST(255 AS INT));
+----
+-256
+
+query I
+SELECT bitwise_not(CAST(-1 AS INT));
+----
+0
+
+query I
+SELECT bitwise_not(CAST(0 AS BIGINT));
+----
+-1
+
+query I
+SELECT bitwise_not(CAST(255 AS BIGINT));
+----
+-256
+
+query I
+SELECT bitwise_not(CAST(-1 AS BIGINT));
+----
+0
+
+# Tests with NULL values
+query I
+SELECT bitwise_not(CAST(NULL AS INT));
+----
+NULL
+
+query I
+SELECT bitwise_not(CAST(NULL AS TINYINT));
+----
+NULL
+
+query I
+SELECT bitwise_not(CAST(NULL AS BIGINT));
+----
+NULL
+
+# Tests with edge cases
+query I
+SELECT bitwise_not(CAST(0 AS INT)) as zero_not;
+----
+-1
+
+query I
+SELECT bitwise_not(CAST(1 AS INT)) as one_not;
+----
+-2
+
+query I
+SELECT bitwise_not(CAST(2 AS INT)) as two_not;
+----
+-3
+
+query I
+SELECT bitwise_not(CAST(3 AS INT)) as three_not;
+----
+-4
+
+query I
+SELECT bitwise_not(CAST(4 AS INT)) as four_not;
+----
+-5
+
+query I
+SELECT bitwise_not(CAST(5 AS INT)) as five_not;
+----
+-6
+
+# Tests with large numbers
+query I
+SELECT bitwise_not(CAST(2147483647 AS INT));
+----
+-2147483648
+
+query I
+SELECT bitwise_not(CAST(-2147483648 AS INT));
+----
+2147483647
+
+query I
+SELECT bitwise_not(CAST(9223372036854775807 AS BIGINT));
+----
+-9223372036854775808
+
+query I
+SELECT bitwise_not(CAST(-9223372036854775808 AS BIGINT));
+----
+9223372036854775807

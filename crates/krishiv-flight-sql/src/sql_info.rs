@@ -59,7 +59,8 @@ pub fn sql_info_data(info: &ServerInfo) -> Result<SqlInfoData, KrishivError> {
         SqlSupportedTransaction::None as i32,
     );
     b.append(SqlInfo::FlightSqlServerCancel, true);
-    b.append(SqlInfo::FlightSqlServerBulkIngestion, false);
+    b.append(SqlInfo::FlightSqlServerBulkIngestion, true);
+    b.append(SqlInfo::FlightSqlServerIngestTransactionsSupported, false);
     b.append(SqlInfo::SqlDdlCatalog, false);
     b.append(SqlInfo::SqlIdentifierQuoteChar, IDENTIFIER_QUOTE);
     let insensitive = SqlSupportedCaseSensitivity::SqlCaseSensitivityCaseInsensitive as i32;
@@ -212,8 +213,8 @@ mod tests {
     fn every_reported_id_is_selectable() {
         let data = sql_info_data(&info()).expect("table");
         let all = data.record_batch(std::iter::empty()).expect("all");
-        // Empty selection means every id: the 18 answers `sql_info_data` appends.
-        assert_eq!(all.num_rows(), 18);
+        // Empty selection means every id: the 19 answers `sql_info_data` appends.
+        assert_eq!(all.num_rows(), 19);
         assert!(all.column(1).null_count() == 0);
     }
 }

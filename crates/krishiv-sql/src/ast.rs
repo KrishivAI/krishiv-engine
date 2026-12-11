@@ -92,6 +92,20 @@ pub struct ObjectName {
     pub span: Span,
 }
 
+impl ObjectName {
+    /// Whether the qualifier (every part but the last) is `builtin` or `system.builtin`,
+    /// in any case: Spark 4.2's names of the built-in functions.
+    #[must_use]
+    pub fn names_builtin(&self) -> bool {
+        let is = |id: &Ident, word: &str| id.value.eq_ignore_ascii_case(word);
+        match self.parts.as_slice() {
+            [b, _] => is(b, "builtin"),
+            [s, b, _] => is(s, "system") && is(b, "builtin"),
+            _ => false,
+        }
+    }
+}
+
 /// A statement: what [`crate::parse_statement`] accepts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]

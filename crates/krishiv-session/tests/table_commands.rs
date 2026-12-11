@@ -3,7 +3,7 @@
 //! permanent catalog through `Session::sql`: what the tables read back, the
 //! files they leave, and Spark's error classes.
 #![cfg(test)]
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 
 use arrow_array::Array;

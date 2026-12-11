@@ -234,6 +234,7 @@ pub(in crate::analyzer) fn synth_call(
 ) -> Arc<Expr> {
     Arc::new(
         Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: name.to_owned(),
             qualifier: Vec::new(),

@@ -28,6 +28,7 @@ def test_hierarchy_matches_pyspark_4_2() -> None:
         errors.IllegalArgumentException,
         errors.UnsupportedOperationException,
         errors.SparkRuntimeException,
+        errors.PythonException,
         errors.SparkUpgradeException,
         errors.SparkNoSuchElementException,
         errors.QueryExecutionException,
@@ -60,6 +61,7 @@ def test_hierarchy_matches_pyspark_4_2() -> None:
         ("KRISHIV_UNSUPPORTED_FEATURE", "0A000", errors.UnsupportedOperationException),
         ("KRISHIV_INVALID_ARROW_DATA", "22000", errors.SparkRuntimeException),
         ("INTERNAL_ERROR", None, errors.SparkRuntimeException),
+        ("PYTHON_EXCEPTION", "38000", errors.PythonException),
     ],
 )
 def test_native_errors_map_by_class_and_sqlstate(error_class: str, sql_state: str | None, expected: type) -> None:

@@ -333,10 +333,22 @@ def test_arrow_udf_gets_sparks_string_type_not_a_view(spark: SparkSession) -> No
 
 def test_arrow_udf_returning_no_pyarrow_array_is_refused(spark: SparkSession) -> None:
     # Krishiv imports pyarrow's own arrays only (design "Trusted producer").
-    f = F.arrow_udf(lambda a: a.to_pylist(), "bigint")
+    f = F.arrow_udf(lambda a: set(a.to_pylist()), "bigint")
     with pytest.raises(PySparkException, match="UDF_RETURN_TYPE") as caught:
         spark.range(3).select(f("id")).collect()
     assert caught.value.getCondition() == "PYTHON_EXCEPTION"
+
+
+def test_arrow_udf_returning_an_ndarray_subclass_is_refused(spark: SparkSession) -> None:
+    np = pytest.importorskip("numpy")
+
+    class Exporting(np.ndarray):
+        def __arrow_array__(self, type: Any = None) -> Any:
+            raise AssertionError("a subclass's own Arrow export must not run")
+
+    f = F.arrow_udf(lambda a: np.array(a.to_pylist()).view(Exporting), "bigint")
+    with pytest.raises(PySparkException, match="UDF_RETURN_TYPE"):
+        spark.range(3).select(f("id")).collect()
 
 
 def test_a_udf_inferred_from_arrow_type_hints_is_an_arrow_udf(spark: SparkSession) -> None:
