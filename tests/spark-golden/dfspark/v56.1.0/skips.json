@@ -1,0 +1,458 @@
+{
+ "array/array.slt": [
+  {
+   "line": 40,
+   "reason": "a string literal contains a backslash, which Spark reads as an escape and DataFusion does not"
+  }
+ ],
+ "array/array_position.slt": [
+  {
+   "line": 371,
+   "reason": "arrow_cast to Interval, which Spark does not have"
+  }
+ ],
+ "array/array_repeat.slt": [
+  {
+   "line": 129,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  }
+ ],
+ "array/slice.slt": [
+  {
+   "line": 173,
+   "reason": "EXPLAIN output differs between engines"
+  }
+ ],
+ "bitmap/bitmap_count.slt": [
+  {
+   "line": 60,
+   "reason": "EXPLAIN output differs between engines"
+  }
+ ],
+ "bitwise/bit_count.slt": [
+  {
+   "line": 108,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 113,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 118,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 123,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 128,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 133,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 138,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 143,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 159,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  }
+ ],
+ "bitwise/shiftright.slt": [
+  {
+   "line": 214,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 225,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  }
+ ],
+ "bitwise/shiftrightunsigned.slt": [
+  {
+   "line": 203,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 214,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  }
+ ],
+ "conversion/cast_target_type.slt": [
+  {
+   "line": 67,
+   "reason": "DECIMAL precision above 38"
+  },
+  {
+   "line": 76,
+   "reason": "spark_cast to a type that is not a string literal"
+  }
+ ],
+ "generator/stack.slt": [
+  {
+   "line": 182,
+   "reason": "stack() of more than 1000 rows"
+  }
+ ],
+ "hash/hash.slt": [
+  {
+   "line": 484,
+   "reason": "arrow_cast to Date64 of milliseconds that are not whole days"
+  },
+  {
+   "line": 524,
+   "reason": "arrow_cast to nanoseconds, which Spark does not have"
+  },
+  {
+   "line": 626,
+   "reason": "arrow_cast to Duration, which Spark does not have"
+  },
+  {
+   "line": 633,
+   "reason": "arrow_cast to Interval, which Spark does not have"
+  },
+  {
+   "line": 647,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 658,
+   "reason": "skipif spark"
+  }
+ ],
+ "hash/sha2.slt": [
+  {
+   "line": 205,
+   "reason": "arrow_cast to Interval, which Spark does not have"
+  }
+ ],
+ "hash/xxhash64.slt": [
+  {
+   "line": 339,
+   "reason": "arrow_cast to nanoseconds, which Spark does not have"
+  },
+  {
+   "line": 361,
+   "reason": "arrow_cast to Date64 of milliseconds that are not whole days"
+  },
+  {
+   "line": 405,
+   "reason": "arrow_cast to Duration, which Spark does not have"
+  }
+ ],
+ "json/json_tuple.slt": [
+  {
+   "line": 68,
+   "reason": "a string literal contains a backslash, which Spark reads as an escape and DataFusion does not"
+  }
+ ],
+ "json/to_json.slt": [
+  {
+   "line": 285,
+   "reason": "arrow_cast to a timestamp in a time zone other than the session's"
+  }
+ ],
+ "map/map_from_arrays.slt": [
+  {
+   "line": 141,
+   "reason": "no Spark equivalent for spark.map_key_dedup_policy"
+  },
+  {
+   "line": 177,
+   "reason": "no Spark equivalent for spark.map_key_dedup_policy"
+  }
+ ],
+ "map/map_from_entries.slt": [
+  {
+   "line": 168,
+   "reason": "no Spark equivalent for spark.map_key_dedup_policy"
+  },
+  {
+   "line": 206,
+   "reason": "no Spark equivalent for spark.map_key_dedup_policy"
+  }
+ ],
+ "map/str_to_map.slt": [
+  {
+   "line": 118,
+   "reason": "no Spark equivalent for spark.map_key_dedup_policy"
+  },
+  {
+   "line": 149,
+   "reason": "no Spark equivalent for spark.map_key_dedup_policy"
+  },
+  {
+   "line": 153,
+   "reason": "no Spark equivalent for spark.map_key_dedup_policy"
+  }
+ ],
+ "math/abs.slt": [
+  {
+   "line": 84,
+   "reason": "DECIMAL precision above 38"
+  },
+  {
+   "line": 89,
+   "reason": "DECIMAL precision above 38"
+  },
+  {
+   "line": 208,
+   "reason": "DECIMAL precision above 38"
+  },
+  {
+   "line": 215,
+   "reason": "DECIMAL precision above 38"
+  }
+ ],
+ "math/bin.slt": [
+  {
+   "line": 20,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  }
+ ],
+ "math/bround.slt": [
+  {
+   "line": 185,
+   "reason": "DECIMAL precision above 38"
+  },
+  {
+   "line": 228,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 231,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  }
+ ],
+ "math/mod.slt": [
+  {
+   "line": 267,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 272,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 277,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  }
+ ],
+ "math/negative.slt": [
+  {
+   "line": 100,
+   "reason": "DECIMAL precision above 38"
+  },
+  {
+   "line": 130,
+   "reason": "arrow_cast to a DECIMAL with a negative scale"
+  }
+ ],
+ "math/pmod.slt": [
+  {
+   "line": 519,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 524,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 529,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 534,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 581,
+   "reason": "EXPLAIN output differs between engines"
+  }
+ ],
+ "math/positive.slt": [
+  {
+   "line": 70,
+   "reason": "arrow_cast to Interval, which Spark does not have"
+  },
+  {
+   "line": 99,
+   "reason": "arrow_cast to Interval, which Spark does not have"
+  },
+  {
+   "line": 130,
+   "reason": "no Spark equivalent for datafusion.explain.logical_plan_only"
+  },
+  {
+   "line": 135,
+   "reason": "onlyif simplify"
+  },
+  {
+   "line": 144,
+   "reason": "onlyif simplify"
+  },
+  {
+   "line": 151,
+   "reason": "no Spark equivalent for datafusion.explain.logical_plan_only"
+  },
+  {
+   "line": 168,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 171,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 174,
+   "reason": "arrow_cast to Duration, which Spark does not have"
+  }
+ ],
+ "math/rint.slt": [
+  {
+   "line": 30,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 40,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 50,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 60,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  }
+ ],
+ "math/round.slt": [
+  {
+   "line": 88,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 93,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 99,
+   "reason": "arrow_cast to Float16, which Spark does not have"
+  },
+  {
+   "line": 247,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 253,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 259,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 265,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 271,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 277,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 283,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  }
+ ],
+ "math/shiftleft.slt": [
+  {
+   "line": 198,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  },
+  {
+   "line": 209,
+   "reason": "arrow_cast to an unsigned integer, which Spark does not have"
+  }
+ ],
+ "misc/equal_null.slt": [
+  {
+   "line": 181,
+   "reason": "no Spark equivalent for datafusion.optimizer.max_passes"
+  },
+  {
+   "line": 205,
+   "reason": "no Spark equivalent for datafusion.explain.show_schema"
+  },
+  {
+   "line": 208,
+   "reason": "EXPLAIN output differs between engines"
+  },
+  {
+   "line": 218,
+   "reason": "no Spark equivalent for datafusion.explain.show_schema"
+  },
+  {
+   "line": 221,
+   "reason": "no Spark equivalent for datafusion.optimizer.max_passes"
+  }
+ ],
+ "variant/is_variant_null.slt": [
+  {
+   "line": 39,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 46,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 63,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 74,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 83,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 100,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 107,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 112,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 121,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 129,
+   "reason": "skipif spark"
+  },
+  {
+   "line": 141,
+   "reason": "skipif spark"
+  }
+ ]
+}

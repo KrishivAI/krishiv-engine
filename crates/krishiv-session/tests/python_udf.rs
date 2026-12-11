@@ -599,12 +599,36 @@ async fn a_registered_udf_is_called_and_shown_by_its_registered_name() {
     );
 }
 
+/// A builtin-qualified call never reaches a Python UDF (Spark 3.5.7, 4.1.0,
+/// 4.2.0 and 4.3.0 runs): `builtin.py` is `UNRESOLVED_ROUTINE`, and
+/// `system.builtin.py` falls to the session catalog as a two-part namespace.
+/// `system.session.py` reaches it.
+#[tokio::test]
+async fn a_builtin_qualified_call_does_not_reach_a_python_udf() {
+    let (s, _) = session(None);
+    s.register_python_udf(plus_one_def("py_plus"));
+    for sql in ["SELECT builtin.py_plus(1)", "SELECT BUILTIN.py_plus(1)"] {
+        let e = s.sql(sql).await.unwrap_err();
+        assert_eq!(e.error_class().name(), "UNRESOLVED_ROUTINE", "{sql}: {e}");
+    }
+    let e = s.sql("SELECT system.builtin.py_plus(1)").await.unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "REQUIRES_SINGLE_PART_NAMESPACE",
+        "{e}"
+    );
+    assert_eq!(
+        longs(&s, "SELECT system.session.py_plus(id) FROM range(1)").await,
+        [Some(1)]
+    );
+}
+
 /// R1-E-1: a literal argument of a type the raise analysis does not list (a date, a timestamp, a
 /// binary or interval value, a folded cast) is typed by its value, as Spark 4.2.0 passes it.
 #[tokio::test]
 async fn a_literal_argument_of_any_type_is_typed_by_its_value() {
     let (s, seen) = session(None);
-    let _ = s.register_python_udf(plus_one_def("py_plus"));
+    s.register_python_udf(plus_one_def("py_plus"));
     let sql = "SELECT py_plus(DATE'2024-01-02', CAST('2024-01-02' AS DATE), TIMESTAMP_NTZ'2024-01-02 03:04:05', \
                X'0102', INTERVAL '1' DAY, NULL)";
     assert_eq!(longs(&s, sql).await, vec![None]);
@@ -629,7 +653,7 @@ async fn a_literal_argument_of_any_type_is_typed_by_its_value() {
 #[tokio::test]
 async fn a_sort_by_a_udf_call_orders_by_its_results() {
     let (s, _) = session(None);
-    let _ = s.register_python_udf(plus_one_def("py_plus"));
+    s.register_python_udf(plus_one_def("py_plus"));
     let got = longs(&s, "SELECT id FROM range(5) ORDER BY py_plus(-id)").await;
     assert_eq!(got, (0..5).rev().map(Some).collect::<Vec<_>>());
 }
@@ -659,7 +683,7 @@ async fn strings(session: &Session, sql: &str) -> Vec<String> {
 #[tokio::test]
 async fn a_registered_udf_is_listed_described_and_dropped() {
     let (s, _) = session(None);
-    let _ = s.register_python_udf(plus_one_def("py_Plus"));
+    s.register_python_udf(plus_one_def("py_Plus"));
     assert_eq!(
         strings(&s, "SHOW USER FUNCTIONS LIKE 'py_*'").await,
         vec!["py_plus"]
@@ -812,7 +836,7 @@ async fn describe_function_of_a_udf_follows_the_profile() {
             seen: Arc::new(Mutex::new(Seen::default())),
             fail_on: None,
         }));
-        let _ = s.register_python_udf(plus_one_def("py_plus"));
+        s.register_python_udf(plus_one_def("py_plus"));
         assert_eq!(
             strings(&s, "DESCRIBE FUNCTION EXTENDED py_plus").await,
             vec![

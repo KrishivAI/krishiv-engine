@@ -92,6 +92,7 @@ fn function_over(window: krishiv_sql::ast::WindowRef) -> Expr {
             null_treatment: None,
             over: Some(window),
             dynamic_name: None,
+            builtin: false,
             span: Span::default(),
         })),
         span: Span::default(),
