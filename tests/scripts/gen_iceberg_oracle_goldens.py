@@ -34,6 +34,8 @@ import sys
 
 from pyspark.sql import SparkSession
 
+from iceberg_golden_common import error_record
+
 VARIES = "<varies>"
 # Summary keys whose value depends on the layout, the clock or the build.
 VOLATILE_KEYS = {
@@ -45,7 +47,6 @@ VOLATILE_KEYS = {
     "app-id",
     "spark.app.id",
     "iceberg-version",
-    "engine-name",
     "snapshot-id",
     "manifest-list",
     "committed_at",
@@ -66,6 +67,7 @@ VOLATILE_COLUMNS = {
     "latest_snapshot_timestamp_ms",
     "length",
     "file_size_in_bytes",
+    "total_data_file_size_in_bytes",
 }
 
 
@@ -87,16 +89,36 @@ def jsonable(v):
     return str(v)
 
 
-def mask_row(row: dict) -> dict:
+def mask_row(row: dict, depth: int = 0) -> dict:
+    """Mask volatile values at every depth. Below the top level only the path/size columns apply: a nested ``id`` is a
+    user column (``readable_metrics``), not a snapshot id."""
     out = {}
     for k, v in row.items():
-        if k in VOLATILE_COLUMNS or k in VOLATILE_KEYS:
+        if k in VOLATILE_COLUMNS or (depth == 0 and k in VOLATILE_KEYS):
             out[k] = None if v is None else VARIES
         elif k == "summary" and isinstance(v, dict):
             out[k] = mask_map(v)
+        elif isinstance(v, dict):
+            out[k] = mask_row(v, depth + 1)
+        elif isinstance(v, list):
+            out[k] = [mask_row(x, depth + 1) if isinstance(x, dict) else x for x in v]
         else:
             out[k] = v
     return out
+
+
+def mask_ids(v):
+    """A bare JSON number of 15+ digits is a snapshot id or a timestamp: becomes the string ``"<id>"``, so the text
+    stays valid JSON (the regex in ``scrub`` only sees ids inside strings)."""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, int) and abs(v) >= 10**14:
+        return "<id>"
+    if isinstance(v, dict):
+        return {k: mask_ids(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [mask_ids(x) for x in v]
+    return v
 
 
 def last_snapshot_ids(spark, t: str) -> set:
@@ -159,8 +181,8 @@ def summaries(spark, out: str) -> None:
                         before = last_snapshot_ids(spark, t)
                         spark.sql(sql.format(t=t))
                         cases[name] = {"snapshots": new_snapshots(spark, t, before)}
-                    except Exception as e:  # the refusal IS the golden: record its class and first line
-                        cases[name] = {"error": type(e).__name__, "message": str(e).splitlines()[0][:300]}
+                    except Exception as e:  # the refusal IS the golden
+                        cases[name] = {"error": error_record(e)}
                 # CTAS creates the table itself.
                 try:
                     spark.sql("DROP TABLE IF EXISTS o.db.ctas")
@@ -171,7 +193,7 @@ def summaries(spark, out: str) -> None:
                     )
                     cases["ctas"] = {"snapshots": new_snapshots(spark, "o.db.ctas", set())}
                 except Exception as e:
-                    cases["ctas"] = {"error": type(e).__name__, "message": str(e).splitlines()[0][:300]}
+                    cases["ctas"] = {"error": error_record(e)}
                 result[key] = cases
     # A format-version 4 table: Iceberg 1.12 refuses or accepts it; Krishiv must refuse it (IF-9).
     try:
@@ -179,7 +201,7 @@ def summaries(spark, out: str) -> None:
         spark.sql("CREATE TABLE o.db.v4 (id BIGINT) USING iceberg TBLPROPERTIES ('format-version'='4')")
         result["v4_create"] = {"ok": True}
     except Exception as e:
-        result["v4_create"] = {"error": type(e).__name__, "message": str(e).splitlines()[0][:300]}
+        result["v4_create"] = {"error": error_record(e)}
     write(out, "summaries.json", result)
 
 
@@ -232,7 +254,7 @@ def metadata_tables(spark, out: str) -> None:
             rows.sort(key=lambda r: scrub(json.dumps(r, sort_keys=True), out))
             result[m] = {"describe": desc, "schema": struct, "rows": rows}
         except Exception as e:
-            result[m] = {"error": type(e).__name__, "message": str(e).splitlines()[0][:300]}
+            result[m] = {"error": error_record(e)}
     write(out, "metadata-tables.json", result)
 
 
@@ -241,6 +263,8 @@ def scrub(text: str, out: str) -> str:
     text = text.replace(os.path.join(out, "wh"), "<warehouse>")
     text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>", text)
     text = re.sub(r"\b\d{15,}\b", "<id>", text)
+    # Spark task ids in data-file names (00000-899-<uuid>-0-00001.parquet) count every task the session ran before.
+    text = re.sub(r"\b\d{5}-\d+-<uuid>", "<part>-<task>-<uuid>", text)
     # Position-delete files record bounds/sizes of their data-file path column, which varies with the path length.
     text = re.sub(r'"(2147483546|2147483545)": \d+', r'"\1": "<varies>"', text)
     text = re.sub(r'"file_size_in_bytes": \d+', '"file_size_in_bytes": "<varies>"', text)
@@ -248,8 +272,10 @@ def scrub(text: str, out: str) -> str:
 
 
 def write(out: str, name: str, obj: object) -> None:
+    text = scrub(json.dumps(mask_ids(obj), indent=2, sort_keys=True), out)
+    json.loads(text)  # a scrub that breaks the JSON must fail the recording, not the first consumer
     with open(os.path.join(out, name), "w") as f:
-        f.write(scrub(json.dumps(obj, indent=2, sort_keys=True), out) + "\n")
+        f.write(text + "\n")
 
 
 def main() -> None:

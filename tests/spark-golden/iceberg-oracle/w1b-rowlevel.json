@@ -13,12 +13,14 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "deleted-data-files": "1",
-          "deleted-records": "1",
-          "operation": "delete",
-          "total-records": "4"
-        },
+        "snapshots": [
+          {
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "delete",
+            "total-records": "4"
+          }
+        ],
         "sql": "DELETE FROM o.db.copy_on_write WHERE p = 'c'"
       },
       {
@@ -34,23 +36,27 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-data-files": "1",
-          "added-records": "1",
-          "deleted-data-files": "1",
-          "deleted-records": "2",
-          "operation": "overwrite",
-          "total-records": "3"
-        },
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "operation": "overwrite",
+            "total-records": "3"
+          }
+        ],
         "sql": "DELETE FROM o.db.copy_on_write WHERE id = 1"
       },
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "operation": "delete",
-          "total-records": "3"
-        },
+        "snapshots": [
+          {
+            "operation": "delete",
+            "total-records": "3"
+          }
+        ],
         "sql": "DELETE FROM o.db.copy_on_write WHERE id = 99"
       },
       {
@@ -65,36 +71,42 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-data-files": "1",
-          "added-records": "1",
-          "deleted-data-files": "1",
-          "deleted-records": "1",
-          "operation": "overwrite",
-          "total-records": "3"
-        },
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "overwrite",
+            "total-records": "3"
+          }
+        ],
         "sql": "UPDATE o.db.copy_on_write SET v = 'u' WHERE id = 2"
       },
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "operation": "overwrite",
-          "total-records": "3"
-        },
+        "snapshots": [
+          {
+            "operation": "overwrite",
+            "total-records": "3"
+          }
+        ],
         "sql": "UPDATE o.db.copy_on_write SET v = 'nope' WHERE id = 99"
       },
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "2",
-          "deleted-data-files": "1",
-          "deleted-records": "2",
-          "operation": "overwrite",
-          "total-records": "3"
-        },
+        "snapshots": [
+          {
+            "added-data-files": "2",
+            "added-records": "2",
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "operation": "overwrite",
+            "total-records": "3"
+          }
+        ],
         "sql": "UPDATE o.db.copy_on_write SET p = 'z' WHERE id = 3"
       },
       {
@@ -109,14 +121,16 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "2",
-          "deleted-data-files": "1",
-          "deleted-records": "1",
-          "operation": "overwrite",
-          "total-records": "4"
-        },
+        "snapshots": [
+          {
+            "added-data-files": "2",
+            "added-records": "2",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "overwrite",
+            "total-records": "4"
+          }
+        ],
         "sql": "MERGE INTO o.db.copy_on_write t USING (SELECT 2 AS id, 'a' AS p, 'm' AS v UNION ALL SELECT 6, 'd', 'n') s ON t.id = s.id\n                        WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"
       },
       {
@@ -132,14 +146,16 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "2",
-          "deleted-data-files": "4",
-          "deleted-records": "4",
-          "operation": "overwrite",
-          "total-records": "2"
-        },
+        "snapshots": [
+          {
+            "added-data-files": "2",
+            "added-records": "2",
+            "deleted-data-files": "4",
+            "deleted-records": "4",
+            "operation": "overwrite",
+            "total-records": "2"
+          }
+        ],
         "sql": "MERGE INTO o.db.copy_on_write t USING (SELECT 4 AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE\n                        WHEN NOT MATCHED BY SOURCE AND t.p = 'd' THEN DELETE"
       },
       {
@@ -153,6 +169,7 @@
       {
         "error": {
           "class": "MERGE_CARDINALITY_VIOLATION",
+          "java_class": null,
           "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
           "sqlstate": "23K01"
         },
@@ -162,12 +179,14 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "deleted-data-files": "1",
-          "deleted-records": "1",
-          "operation": "delete",
-          "total-records": "1"
-        },
+        "snapshots": [
+          {
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "delete",
+            "total-records": "1"
+          }
+        ],
         "sql": "DELETE FROM o.db.copy_on_write WHERE id IN (SELECT id FROM o.db.copy_on_write WHERE v = 'm')"
       },
       {
@@ -180,12 +199,14 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "deleted-data-files": "1",
-          "deleted-records": "1",
-          "operation": "delete",
-          "total-records": "0"
-        },
+        "snapshots": [
+          {
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
         "sql": "DELETE FROM o.db.copy_on_write"
       },
       {
@@ -211,12 +232,14 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "deleted-data-files": "1",
-          "deleted-records": "1",
-          "operation": "delete",
-          "total-records": "4"
-        },
+        "snapshots": [
+          {
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "delete",
+            "total-records": "4"
+          }
+        ],
         "sql": "DELETE FROM o.db.merge_on_read WHERE p = 'c'"
       },
       {
@@ -232,20 +255,24 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-delete-files": "1",
-          "operation": "delete",
-          "total-records": "4"
-        },
+        "snapshots": [
+          {
+            "added-delete-files": "1",
+            "operation": "delete",
+            "total-records": "4"
+          }
+        ],
         "sql": "DELETE FROM o.db.merge_on_read WHERE id = 1"
       },
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "operation": "delete",
-          "total-records": "4"
-        },
+        "snapshots": [
+          {
+            "operation": "delete",
+            "total-records": "4"
+          }
+        ],
         "sql": "DELETE FROM o.db.merge_on_read WHERE id = 99"
       },
       {
@@ -260,34 +287,40 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-data-files": "1",
-          "added-delete-files": "1",
-          "added-records": "1",
-          "operation": "overwrite",
-          "total-records": "5"
-        },
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-delete-files": "1",
+            "added-records": "1",
+            "operation": "overwrite",
+            "total-records": "5"
+          }
+        ],
         "sql": "UPDATE o.db.merge_on_read SET v = 'u' WHERE id = 2"
       },
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "operation": "overwrite",
-          "total-records": "5"
-        },
+        "snapshots": [
+          {
+            "operation": "overwrite",
+            "total-records": "5"
+          }
+        ],
         "sql": "UPDATE o.db.merge_on_read SET v = 'nope' WHERE id = 99"
       },
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-data-files": "1",
-          "added-delete-files": "1",
-          "added-records": "1",
-          "operation": "overwrite",
-          "total-records": "6"
-        },
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-delete-files": "1",
+            "added-records": "1",
+            "operation": "overwrite",
+            "total-records": "6"
+          }
+        ],
         "sql": "UPDATE o.db.merge_on_read SET p = 'z' WHERE id = 3"
       },
       {
@@ -302,13 +335,15 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-data-files": "2",
-          "added-delete-files": "1",
-          "added-records": "2",
-          "operation": "overwrite",
-          "total-records": "8"
-        },
+        "snapshots": [
+          {
+            "added-data-files": "2",
+            "added-delete-files": "1",
+            "added-records": "2",
+            "operation": "overwrite",
+            "total-records": "8"
+          }
+        ],
         "sql": "MERGE INTO o.db.merge_on_read t USING (SELECT 2 AS id, 'a' AS p, 'm' AS v UNION ALL SELECT 6, 'd', 'n') s ON t.id = s.id\n                        WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"
       },
       {
@@ -324,11 +359,13 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-delete-files": "2",
-          "operation": "delete",
-          "total-records": "8"
-        },
+        "snapshots": [
+          {
+            "added-delete-files": "2",
+            "operation": "delete",
+            "total-records": "8"
+          }
+        ],
         "sql": "MERGE INTO o.db.merge_on_read t USING (SELECT 4 AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE\n                        WHEN NOT MATCHED BY SOURCE AND t.p = 'd' THEN DELETE"
       },
       {
@@ -342,6 +379,7 @@
       {
         "error": {
           "class": "MERGE_CARDINALITY_VIOLATION",
+          "java_class": null,
           "message": "[MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement matched a single row from the target table with multiple rows of the source table.",
           "sqlstate": "23K01"
         },
@@ -351,11 +389,13 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "added-delete-files": "1",
-          "operation": "delete",
-          "total-records": "8"
-        },
+        "snapshots": [
+          {
+            "added-delete-files": "1",
+            "operation": "delete",
+            "total-records": "8"
+          }
+        ],
         "sql": "DELETE FROM o.db.merge_on_read WHERE id IN (SELECT id FROM o.db.merge_on_read WHERE v = 'm')"
       },
       {
@@ -368,12 +408,14 @@
       {
         "new_snapshots": 1,
         "ok": true,
-        "snapshot": {
-          "deleted-data-files": "6",
-          "deleted-records": "8",
-          "operation": "delete",
-          "total-records": "0"
-        },
+        "snapshots": [
+          {
+            "deleted-data-files": "6",
+            "deleted-records": "8",
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
         "sql": "DELETE FROM o.db.merge_on_read"
       },
       {
@@ -390,6 +432,7 @@
       "ok": true,
       "sql": "INSERT INTO o.db.race_serializable VALUES (4,'c')"
     },
+    "append_committed_during_delete": true,
     "delete": {
       "ok": true,
       "sql": "DELETE FROM o.db.race_serializable WHERE p = 'a' AND slow(id)"
@@ -402,13 +445,36 @@
     ],
     "snapshots": [
       {
-        "operation": "append"
+        "added-data-files": "2",
+        "added-records": "3",
+        "operation": "append",
+        "total-records": "3"
       },
       {
-        "operation": "append"
+        "added-data-files": "1",
+        "added-records": "1",
+        "operation": "append",
+        "total-records": "4"
       },
       {
-        "operation": "delete"
+        "deleted-data-files": "1",
+        "deleted-records": "2",
+        "operation": "delete",
+        "total-records": "2"
+      }
+    ],
+    "snapshots_after_seed": [
+      {
+        "added-data-files": "1",
+        "added-records": "1",
+        "operation": "append",
+        "total-records": "4"
+      },
+      {
+        "deleted-data-files": "1",
+        "deleted-records": "2",
+        "operation": "delete",
+        "total-records": "2"
       }
     ]
   },
@@ -417,6 +483,7 @@
       "ok": true,
       "sql": "INSERT INTO o.db.race_snapshot VALUES (4,'c')"
     },
+    "append_committed_during_delete": true,
     "delete": {
       "ok": true,
       "sql": "DELETE FROM o.db.race_snapshot WHERE p = 'a' AND slow(id)"
@@ -429,13 +496,36 @@
     ],
     "snapshots": [
       {
-        "operation": "append"
+        "added-data-files": "2",
+        "added-records": "3",
+        "operation": "append",
+        "total-records": "3"
       },
       {
-        "operation": "append"
+        "added-data-files": "1",
+        "added-records": "1",
+        "operation": "append",
+        "total-records": "4"
       },
       {
-        "operation": "delete"
+        "deleted-data-files": "1",
+        "deleted-records": "2",
+        "operation": "delete",
+        "total-records": "2"
+      }
+    ],
+    "snapshots_after_seed": [
+      {
+        "added-data-files": "1",
+        "added-records": "1",
+        "operation": "append",
+        "total-records": "4"
+      },
+      {
+        "deleted-data-files": "1",
+        "deleted-records": "2",
+        "operation": "delete",
+        "total-records": "2"
       }
     ]
   }

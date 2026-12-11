@@ -5,6 +5,7 @@
       {
         "error": {
           "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "java_class": null,
           "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `o`.`db`.`wt` cannot be found. Verify the spelling and correctness of the schema and catalog.",
           "sqlstate": "42P01"
         },
@@ -14,6 +15,7 @@
       {
         "error": {
           "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "java_class": null,
           "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `db`.`wt` cannot be found. Verify the spelling and correctness of the schema and catalog.",
           "sqlstate": "42P01"
         },
@@ -29,16 +31,19 @@
           "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
           "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
         ],
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "3",
-          "operation": "append",
-          "total-records": "3"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "2",
+            "added-records": "3",
+            "operation": "append",
+            "total-records": "3"
+          }
+        ]
       },
       {
         "error": {
           "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+          "java_class": null,
           "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `db`.`wt` because it already exists.",
           "sqlstate": "42P07"
         },
@@ -56,12 +61,14 @@
           "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
           "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
         ],
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "2",
-          "operation": "append",
-          "total-records": "5"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "2",
+            "added-records": "2",
+            "operation": "append",
+            "total-records": "5"
+          }
+        ]
       },
       {
         "new_snapshots": 1,
@@ -72,14 +79,16 @@
           "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}",
           "{\"id\": 9, \"p\": \"a\", \"v\": \"n\"}"
         ],
-        "snapshot": {
-          "added-data-files": "1",
-          "added-records": "1",
-          "deleted-data-files": "2",
-          "deleted-records": "3",
-          "operation": "overwrite",
-          "total-records": "3"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "deleted-data-files": "2",
+            "deleted-records": "3",
+            "operation": "overwrite",
+            "total-records": "3"
+          }
+        ]
       },
       {
         "new_snapshots": 1,
@@ -90,14 +99,16 @@
           "{\"id\": 7, \"p\": \"b\", \"v\": \"m\"}",
           "{\"id\": 9, \"p\": \"a\", \"v\": \"n\"}"
         ],
-        "snapshot": {
-          "added-data-files": "1",
-          "added-records": "1",
-          "deleted-data-files": "1",
-          "deleted-records": "1",
-          "operation": "overwrite",
-          "total-records": "3"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "overwrite",
+            "total-records": "3"
+          }
+        ]
       },
       {
         "new_snapshots": 1,
@@ -108,14 +119,16 @@
           "{\"id\": 8, \"p\": \"z\", \"v\": \"m\"}",
           "{\"id\": 9, \"p\": \"a\", \"v\": \"n\"}"
         ],
-        "snapshot": {
-          "added-data-files": "1",
-          "added-records": "1",
-          "deleted-data-files": "1",
-          "deleted-records": "1",
-          "operation": "overwrite",
-          "total-records": "3"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "overwrite",
+            "total-records": "3"
+          }
+        ]
       },
       {
         "new_snapshots": 1,
@@ -125,14 +138,16 @@
           "{\"id\": 2, \"p\": \"a\", \"v\": \"Y\"}",
           "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
         ],
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "2",
-          "deleted-data-files": "3",
-          "deleted-records": "3",
-          "operation": "overwrite",
-          "total-records": "2"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "2",
+            "added-records": "2",
+            "deleted-data-files": "3",
+            "deleted-records": "3",
+            "operation": "overwrite",
+            "total-records": "2"
+          }
+        ]
       },
       {
         "new_snapshots": 1,
@@ -142,10 +157,12 @@
           "{\"id\": 2, \"p\": \"a\", \"v\": \"Y\"}",
           "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
         ],
-        "snapshot": {
-          "operation": "append",
-          "total-records": "2"
-        }
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "2"
+          }
+        ]
       },
       {
         "new_snapshots": 1,
@@ -156,16 +173,19 @@
           "{\"id\": 2, \"p\": \"a\"}",
           "{\"id\": 3, \"p\": \"b\"}"
         ],
-        "snapshot": {
-          "added-data-files": "3",
-          "added-records": "3",
-          "operation": "overwrite",
-          "total-records": "3"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "3",
+            "operation": "overwrite",
+            "total-records": "3"
+          }
+        ]
       },
       {
         "error": {
           "class": "INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS",
+          "java_class": null,
           "message": "[INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS] Cannot write to `o`.`db`.`wt`, the reason is too many data columns:",
           "sqlstate": "21S01"
         },
@@ -184,12 +204,14 @@
           "{\"id\": 3, \"p\": \"b\"}",
           "{\"id\": 3, \"p\": \"b\"}"
         ],
-        "snapshot": {
-          "added-data-files": "3",
-          "added-records": "3",
-          "operation": "append",
-          "total-records": "6"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "3",
+            "operation": "append",
+            "total-records": "6"
+          }
+        ]
       }
     ]
   },
@@ -205,12 +227,14 @@
           "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
           "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
         ],
-        "snapshot": {
-          "added-data-files": "3",
-          "added-records": "3",
-          "operation": "append",
-          "total-records": "3"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "3",
+            "operation": "append",
+            "total-records": "3"
+          }
+        ]
       },
       {
         "new_snapshots": 1,
@@ -223,12 +247,14 @@
           "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
           "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
         ],
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "2",
-          "operation": "append",
-          "total-records": "5"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "2",
+            "operation": "append",
+            "total-records": "5"
+          }
+        ]
       }
     ]
   },
@@ -244,16 +270,19 @@
           "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
           "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
         ],
-        "snapshot": {
-          "added-data-files": "3",
-          "added-records": "3",
-          "operation": "append",
-          "total-records": "3"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "3",
+            "operation": "append",
+            "total-records": "3"
+          }
+        ]
       },
       {
         "error": {
           "class": "TABLE_OR_VIEW_ALREADY_EXISTS",
+          "java_class": null,
           "message": "[TABLE_OR_VIEW_ALREADY_EXISTS] Cannot create table or view `db`.`sat` because it already exists.",
           "sqlstate": "42P07"
         },
@@ -271,12 +300,14 @@
           "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
           "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
         ],
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "2",
-          "operation": "append",
-          "total-records": "5"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "2",
+            "operation": "append",
+            "total-records": "5"
+          }
+        ]
       },
       {
         "new_snapshots": 0,
@@ -289,12 +320,7 @@
           "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}",
           "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
         ],
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "2",
-          "operation": "append",
-          "total-records": "5"
-        }
+        "snapshots": []
       },
       {
         "new_snapshots": 1,
@@ -305,12 +331,14 @@
           "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
           "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
         ],
-        "snapshot": {
-          "added-data-files": "3",
-          "added-records": "3",
-          "operation": "overwrite",
-          "total-records": "3"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "3",
+            "operation": "overwrite",
+            "total-records": "3"
+          }
+        ]
       },
       {
         "new_snapshots": 1,
@@ -319,16 +347,19 @@
         "rows": [
           "{\"id\": 5, \"p\": \"a\", \"v\": \"d\"}"
         ],
-        "snapshot": {
-          "added-data-files": "1",
-          "added-records": "1",
-          "operation": "overwrite",
-          "total-records": "1"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ]
       },
       {
         "error": {
           "class": "INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS",
+          "java_class": null,
           "message": "[INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS] Cannot write to `o`.`db`.`sat`, the reason is too many data columns:",
           "sqlstate": "21S01"
         },
@@ -349,12 +380,14 @@
           "{\"id\": 2, \"p\": \"a\", \"v\": \"y\"}",
           "{\"id\": 3, \"p\": \"b\", \"v\": \"z\"}"
         ],
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "3",
-          "operation": "append",
-          "total-records": "3"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "2",
+            "added-records": "3",
+            "operation": "append",
+            "total-records": "3"
+          }
+        ]
       },
       {
         "new_snapshots": 1,
@@ -364,18 +397,21 @@
           "{\"id\": 2, \"p\": \"a\", \"v\": \"Y\"}",
           "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
         ],
-        "snapshot": {
-          "added-data-files": "2",
-          "added-records": "2",
-          "deleted-data-files": "2",
-          "deleted-records": "3",
-          "operation": "overwrite",
-          "total-records": "2"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "2",
+            "added-records": "2",
+            "deleted-data-files": "2",
+            "deleted-records": "3",
+            "operation": "overwrite",
+            "total-records": "2"
+          }
+        ]
       },
       {
         "error": {
           "class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+          "java_class": null,
           "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`ins`: Cannot safely cast `id` \"STRING\" to \"INT\". SQLSTATE: KD000",
           "sqlstate": "KD000"
         },
@@ -385,6 +421,7 @@
       {
         "error": {
           "class": "INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS",
+          "java_class": null,
           "message": "[INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS] Cannot write to `o`.`db`.`ins`, the reason is not enough data columns:",
           "sqlstate": "21S01"
         },
@@ -399,14 +436,16 @@
           "{\"id\": 10, \"p\": \"a\", \"v\": \"q\"}",
           "{\"id\": 4, \"p\": \"c\", \"v\": \"w\"}"
         ],
-        "snapshot": {
-          "added-data-files": "1",
-          "added-records": "1",
-          "deleted-data-files": "1",
-          "deleted-records": "1",
-          "operation": "overwrite",
-          "total-records": "2"
-        }
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "overwrite",
+            "total-records": "2"
+          }
+        ]
       }
     ]
   },
@@ -416,6 +455,7 @@
       {
         "error": {
           "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "java_class": null,
           "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `<warehouse>/db`.pathtbl cannot be found. Verify the spelling and correctness of the schema and catalog.",
           "sqlstate": "42P01"
         },

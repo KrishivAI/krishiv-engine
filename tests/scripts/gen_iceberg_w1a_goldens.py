@@ -15,8 +15,9 @@ import json
 import os
 import sys
 
-from pyspark.errors import PySparkException
 from pyspark.sql import SparkSession
+
+from iceberg_golden_common import error_record
 
 
 def record(spark, sql: str) -> dict:
@@ -26,18 +27,8 @@ def record(spark, sql: str) -> dict:
             rows = sorted(json.dumps(r.asDict(recursive=True), sort_keys=True, default=str) for r in df.collect())
             return {"sql": sql, "ok": True, "rows": rows}
         return {"sql": sql, "ok": True}
-    except PySparkException as e:
-        return {
-            "sql": sql,
-            "ok": False,
-            "error": {"class": e.getErrorClass(), "sqlstate": e.getSqlState(), "message": str(e).split("\n")[0]},
-        }
-    except Exception as e:  # JVM errors without a Spark class (Iceberg's own)
-        return {
-            "sql": sql,
-            "ok": False,
-            "error": {"class": None, "sqlstate": None, "message": str(e).split("\n")[0][:300]},
-        }
+    except Exception as e:  # Spark's own and Iceberg's JVM errors, without Py4J's wrapper text
+        return {"sql": sql, "ok": False, "error": error_record(e)}
 
 
 def case(spark, name: str, statements: list[str], conf: dict | None = None) -> dict:
@@ -131,7 +122,6 @@ def main() -> None:
                 "SELECT current_catalog(), current_schema()",
                 "SET CATALOG o",
                 "SELECT current_catalog(), current_schema()",
-                "SELECT current_catalog(), current_schema()",
             ],
         )
     )
@@ -149,6 +139,7 @@ def main() -> None:
             ],
         )
     )
+    spark.conf.unset("spark.sql.defaultCatalog")  # the last case set it; leave the session as found
     with open(os.path.join(out, "w1a-insert.json"), "w") as f:
         text = json.dumps(cases, indent=2, sort_keys=True).replace(os.path.join(out, "wh"), "<warehouse>")
         f.write(text + "\n")

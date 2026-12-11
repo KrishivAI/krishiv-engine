@@ -18,17 +18,9 @@ import sys
 import threading
 import time
 
-from pyspark.errors import PySparkException
 from pyspark.sql import SparkSession
 
-KEYS = (
-    "added-records",
-    "deleted-records",
-    "added-data-files",
-    "deleted-data-files",
-    "added-delete-files",
-    "total-records",
-)
+from iceberg_golden_common import error_record, new_snapshots, snapshot_ids
 
 
 def record(spark, sql: str) -> dict:
@@ -38,54 +30,51 @@ def record(spark, sql: str) -> dict:
             rows = sorted(json.dumps(r.asDict(recursive=True), sort_keys=True, default=str) for r in df.collect())
             return {"sql": sql, "ok": True, "rows": rows}
         return {"sql": sql, "ok": True}
-    except PySparkException as e:
-        return {
-            "sql": sql,
-            "ok": False,
-            "error": {"class": e.getErrorClass(), "sqlstate": e.getSqlState(), "message": str(e).split("\n")[0]},
-        }
-    except Exception as e:  # JVM errors without a Spark class (Iceberg's own)
-        return {
-            "sql": sql,
-            "ok": False,
-            "error": {"class": None, "sqlstate": None, "message": str(e).split("\n")[0][:300]},
-        }
-
-
-def last_snapshot(spark, table: str) -> dict:
-    rows = spark.sql(
-        f"SELECT operation, summary FROM {table}.snapshots ORDER BY committed_at DESC, snapshot_id DESC LIMIT 1"
-    ).collect()
-    if not rows:
-        return {"snapshot": None}
-    s = dict(rows[0]["summary"])
-    return {"snapshot": {"operation": rows[0]["operation"], **{k: s[k] for k in KEYS if k in s}}}
-
-
-def count_snapshots(spark, table: str) -> int:
-    return spark.sql(f"SELECT count(*) FROM {table}.snapshots").collect()[0][0]
+    except Exception as e:  # Spark's own and Iceberg's JVM errors, without Py4J's wrapper text
+        return {"sql": sql, "ok": False, "error": error_record(e)}
 
 
 def case(spark, name: str, table: str, statements: list[str]) -> dict:
     out = []
     for s in statements:
-        before = count_snapshots(spark, table) if s.lstrip().upper().startswith(("DELETE", "UPDATE", "MERGE")) else None
+        write = s.lstrip().upper().startswith(("DELETE", "UPDATE", "MERGE"))
+        before = snapshot_ids(spark, table) if write else None
         r = record(spark, s)
         if before is not None and r["ok"]:
-            r.update(last_snapshot(spark, table))
-            r["new_snapshots"] = count_snapshots(spark, table) - before
+            added = new_snapshots(spark, table, before)
+            r["new_snapshots"] = len(added)
+            r["snapshots"] = added  # empty when the statement committed nothing
         out.append(r)
     return {"name": name, "statements": out}
 
 
-def race(spark, isolation: str) -> dict:
+def race(spark, isolation: str, out: str) -> dict:
+    """A DELETE whose UDF holds the scan open, an INSERT into a disjoint partition committed meanwhile.
+
+    The overlap is established, not hoped for: the UDF creates a marker on its first call (the DELETE has planned
+    against the seed snapshot and is scanning), the INSERT waits for the marker, and the UDF blocks until the INSERT
+    has returned. The generator fails if the DELETE was not still running when the INSERT committed.
+    """
     t = f"o.db.race_{isolation}"
+    marker, release = os.path.join(out, f"race_{isolation}.started"), os.path.join(out, f"race_{isolation}.release")
+    for f in (marker, release):
+        if os.path.exists(f):
+            os.remove(f)
     spark.sql(
         f"CREATE TABLE {t} (id INT, p STRING) USING iceberg PARTITIONED BY (p) TBLPROPERTIES ('write.delete.isolation-level'='{isolation}','write.delete.mode'='copy-on-write')"
     )
     spark.sql(f"INSERT INTO {t} VALUES (1,'a'),(2,'a'),(3,'b')")
+    seed = snapshot_ids(spark, t)
     deleter, appender = spark.newSession(), spark.newSession()
-    deleter.udf.register("slow", lambda x: (time.sleep(20), True)[1], "boolean")
+
+    def slow(_x):
+        open(marker, "a").close()
+        deadline = time.time() + 120
+        while not os.path.exists(release) and time.time() < deadline:
+            time.sleep(0.2)
+        return True
+
+    deleter.udf.register("slow", slow, "boolean")
     result: dict = {}
 
     def delete():
@@ -93,15 +82,22 @@ def race(spark, isolation: str) -> dict:
 
     th = threading.Thread(target=delete)
     th.start()
-    time.sleep(8)  # the DELETE has planned against the snapshot above and is scanning
+    deadline = time.time() + 120
+    while not os.path.exists(marker):
+        if time.time() > deadline or not th.is_alive():
+            raise RuntimeError(f"race {isolation}: the DELETE never started scanning")
+        time.sleep(0.2)
     result["append"] = record(appender, f"INSERT INTO {t} VALUES (4,'c')")
+    overlapped = th.is_alive()  # the DELETE has not returned although the INSERT has
+    open(release, "a").close()
     th.join()
+    if not overlapped:
+        raise RuntimeError(f"race {isolation}: the INSERT did not commit while the DELETE was running")
+    result["append_committed_during_delete"] = True
     reader = spark.newSession()  # fresh catalog: this session's table cache predates both commits
     result["rows"] = record(reader, f"SELECT * FROM {t}")["rows"]
-    result["snapshots"] = [
-        {"operation": r["operation"]}
-        for r in reader.sql(f"SELECT operation FROM {t}.snapshots ORDER BY committed_at, snapshot_id").collect()
-    ]
+    result["snapshots"] = new_snapshots(spark, t, set())
+    result["snapshots_after_seed"] = new_snapshots(spark, t, seed)
     return {"name": f"race_{isolation}_delete_vs_disjoint_append", "isolation": isolation, **result}
 
 
@@ -114,7 +110,6 @@ def main() -> None:
         .config("spark.sql.catalog.o.type", "hadoop")
         .config("spark.sql.catalog.o.warehouse", "file:" + os.path.join(out, "wh"))
         .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.sql.shuffle.partitions", "2")
         .getOrCreate()
     )
     spark.sql("CREATE NAMESPACE IF NOT EXISTS o.db")
@@ -155,7 +150,7 @@ def main() -> None:
             )
         )
     for iso in ("serializable", "snapshot"):
-        cases.append(race(spark, iso))
+        cases.append(race(spark, iso, out))
     with open(os.path.join(out, "w1b-rowlevel.json"), "w") as f:
         f.write(json.dumps(cases, indent=2, sort_keys=True).replace(os.path.join(out, "wh"), "<warehouse>") + "\n")
     spark.stop()

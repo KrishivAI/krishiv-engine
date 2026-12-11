@@ -1,9 +1,12 @@
 # Iceberg oracle goldens (0.4 W3, IF-9)
 
 Recorded from real Spark 4.1.0 + `iceberg-spark-runtime-4.1_2.13:1.12.0` (hadoop catalog, `file:` warehouse) by
-`tests/scripts/iceberg_oracle_goldens.sh <out-dir>`; two runs are byte-identical. Not yet re-recorded under Spark 4.2
+`tests/scripts/iceberg_oracle_goldens.sh <out-dir>`; the runner pins the layout
+(`--master local[4]`, `spark.default.parallelism`, `spark.sql.leafNodeDefaultParallelism` and `spark.sql.shuffle.partitions` = 1,
+so one data file per write and the same file counts on any host). Not yet re-recorded under Spark 4.2
 (needs the 4.2 Iceberg runtime artifact). Run-specific values are masked (`<varies>`, `<uuid>`, `<id>`, `<ts>`,
-`<warehouse>`).
+`<warehouse>`, `<part>-<task>-<uuid>` for data-file names). A Java error PySpark does not convert is recorded by its
+Java class, condition, SQLSTATE and first message line, never as the Py4J wrapper text.
 
 - `summaries.json`: snapshot operation and summary per statement (CTAS, INSERT, INSERT OVERWRITE, DELETE, UPDATE,
   MERGE) for v2/v3 x copy-on-write/merge-on-read x partitioned/unpartitioned, plus `v4_create` (Iceberg accepts v4;
@@ -11,6 +14,13 @@ Recorded from real Spark 4.1.0 + `iceberg-spark-runtime-4.1_2.13:1.12.0` (hadoop
 - `metadata-tables.json`: schema, DESCRIBE and rows of every metadata table on one fixture.
 
 Consumers (Rust tests comparing Krishiv output) arrive with W3; nothing reads these files yet.
+
 - `w1a-insert.json` (W1 golden (a), `GEN=gen_iceberg_w1a_goldens.py tests/scripts/iceberg_oracle_goldens.sh <out>`): INSERT / INSERT OVERWRITE
   static and dynamic, column lists and arity errors, `USE cat.ns`, one- and two-part names, `SET CATALOG`, missing catalog/namespace/table
   errors (class, SQLSTATE, message), per statement. Spark 4.1.0 + Iceberg 1.12.0.
+- `w1b-rowlevel.json` (golden (b), `GEN=gen_iceberg_w1b_goldens.py`): DELETE / UPDATE / MERGE in both write modes with the
+  snapshots each statement added, plus `race_*_delete_vs_disjoint_append` under serializable and snapshot isolation. The
+  overlap is a recorded fact (`append_committed_during_delete`): a marker file and a release file order the DELETE's scan
+  and the INSERT's commit, and the generator fails if they did not overlap.
+- `w1c-dfwriter.json` (golden (c), `GEN=gen_iceberg_w1c_goldens.py`): `writeTo`, `saveAsTable` (every SaveMode), `insertInto`
+  and `format("iceberg").save`; `snapshots` is the list of snapshots a write added (empty when it committed nothing).

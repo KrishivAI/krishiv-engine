@@ -55,8 +55,10 @@ of every snapshot added by INSERT, INSERT OVERWRITE, DELETE, UPDATE, MERGE and C
 tables, copy-on-write and merge-on-read, format versions 2 and 3; plus what Spark does with `format-version` 4) and
 `metadata-tables.json` (every metadata table's schema and rows on one multi-snapshot fixture with a delete, a branch, a
 tag and a partition-spec change). `SPARK_IMAGE` and `ICEBERG_RT` choose the oracle; the default is the current 4.1 pair,
-and the bump to Spark 4.2 needs the 4.2 runtime artifact checked first. Not run yet (needs the server, one run at a time);
-no Krishiv test consumes the files yet.
+and the bump to Spark 4.2 needs the 4.2 runtime artifact checked first. The recorded files are in `tests/spark-golden/iceberg-oracle/` (see its README); no Krishiv test consumes them yet.
+The runner pins the layout (`local[4]`, one partition per source and shuffle) so file counts do not depend on the host.
+The W1 generators (`GEN=gen_iceberg_w1{a,b,c}_goldens.py`) share `iceberg_golden_common.py` and write `w1a-insert.json`,
+`w1b-rowlevel.json` and `w1c-dfwriter.json`.
 
 ## `delta_roundtrip.sh` (Spark first, Spark last)
 

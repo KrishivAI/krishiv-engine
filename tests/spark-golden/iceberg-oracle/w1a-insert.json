@@ -121,6 +121,7 @@
       {
         "error": {
           "class": "INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS",
+          "java_class": null,
           "message": "[INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS] Cannot write to `o`.`db`.`flat`, the reason is not enough data columns:",
           "sqlstate": "21S01"
         },
@@ -130,6 +131,7 @@
       {
         "error": {
           "class": "INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS",
+          "java_class": null,
           "message": "[INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS] Cannot write to `o`.`db`.`flat`, the reason is too many data columns:",
           "sqlstate": "21S01"
         },
@@ -143,6 +145,7 @@
       {
         "error": {
           "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "java_class": null,
           "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `o`.`db`.`nope` cannot be found. Verify the spelling and correctness of the schema and catalog.",
           "sqlstate": "42P01"
         },
@@ -236,6 +239,7 @@
       {
         "error": {
           "class": "SCHEMA_NOT_FOUND",
+          "java_class": null,
           "message": "[SCHEMA_NOT_FOUND] The schema `o`.`nosuchns` cannot be found. Verify the spelling and correctness of the schema and catalog.",
           "sqlstate": "42704"
         },
@@ -245,6 +249,7 @@
       {
         "error": {
           "class": "SCHEMA_NOT_FOUND",
+          "java_class": null,
           "message": "[SCHEMA_NOT_FOUND] The schema `o`.`nosuchcat`.`db` cannot be found. Verify the spelling and correctness of the schema and catalog.",
           "sqlstate": "42704"
         },
@@ -254,6 +259,7 @@
       {
         "error": {
           "class": "SCHEMA_NOT_FOUND",
+          "java_class": null,
           "message": "[SCHEMA_NOT_FOUND] The schema `o`.`nosuchcat` cannot be found. Verify the spelling and correctness of the schema and catalog.",
           "sqlstate": "42704"
         },
@@ -262,9 +268,10 @@
       },
       {
         "error": {
-          "class": null,
-          "message": "An error occurred while calling o40.sql.",
-          "sqlstate": null
+          "class": "CATALOG_NOT_FOUND",
+          "java_class": "org.apache.spark.sql.connector.catalog.CatalogNotFoundException",
+          "message": "[CATALOG_NOT_FOUND] The catalog `nosuchcat` not found. Consider to set the SQL config \"spark.sql.catalog.nosuchcat\" to a catalog plugin. SQLSTATE: 42P08",
+          "sqlstate": "42P08"
         },
         "ok": false,
         "sql": "SET CATALOG nosuchcat"
@@ -297,13 +304,6 @@
           "{\"current_catalog()\": \"o\", \"current_schema()\": \"\"}"
         ],
         "sql": "SELECT current_catalog(), current_schema()"
-      },
-      {
-        "ok": true,
-        "rows": [
-          "{\"current_catalog()\": \"o\", \"current_schema()\": \"\"}"
-        ],
-        "sql": "SELECT current_catalog(), current_schema()"
       }
     ]
   },
@@ -328,6 +328,7 @@
       {
         "error": {
           "class": "SCHEMA_NOT_FOUND",
+          "java_class": null,
           "message": "[SCHEMA_NOT_FOUND] The schema `spark_catalog`.`db2` cannot be found. Verify the spelling and correctness of the schema and catalog.",
           "sqlstate": "42704"
         },
@@ -344,6 +345,7 @@
       {
         "error": {
           "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "java_class": null,
           "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t2` cannot be found. Verify the spelling and correctness of the schema and catalog.",
           "sqlstate": "42P01"
         },
@@ -353,6 +355,7 @@
       {
         "error": {
           "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "java_class": null,
           "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `t2` cannot be found. Verify the spelling and correctness of the schema and catalog.",
           "sqlstate": "42P01"
         },

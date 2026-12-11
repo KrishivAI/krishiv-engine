@@ -13,6 +13,7 @@ Usage: iceberg_interop_matrix.py <cfg.json> <workdir> <out.json>
 import itertools
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -22,7 +23,12 @@ LAYOUTS = ["hadoop"]
 
 
 def run(template: str, **kw: str) -> bool:
-    return subprocess.run(template.format(**kw), shell=True, check=False).returncode == 0
+    return (
+        subprocess.run(
+            template.format(**{k: shlex.quote(v) for k, v in kw.items()}), shell=True, check=False
+        ).returncode
+        == 0
+    )
 
 
 def load(path: str) -> dict | None:
@@ -48,20 +54,23 @@ def main() -> None:
     with open(cfg_path) as f:
         cfg = json.load(f)
     cells = []
-    for layout, shape, (w, r) in itertools.product(LAYOUTS, SHAPES, itertools.product(cfg["writers"], cfg["readers"])):
+    for layout, shape, w in itertools.product(LAYOUTS, SHAPES, cfg["writers"]):
         table = os.path.join(work, layout, shape, w)
         os.makedirs(table, exist_ok=True)
-        written, read = os.path.join(table, "written.json"), os.path.join(table, f"read-{r}.json")
-        cell = {"layout": layout, "shape": shape, "writer": w, "reader": r}
-        if not run(cfg["writers"][w], shape=shape, table=table, out=written):
-            cell["result"] = "writer-failed"
-        elif not run(cfg["readers"][r], table=table, out=read):
-            cell["result"] = "reader-failed"
-        else:
-            diffs = compare(load(written), load(read))
-            cell["result"] = "pass" if not diffs else "diff"
-            cell["diffs"] = diffs
-        cells.append(cell)
+        written = os.path.join(table, "written.json")
+        wrote = run(cfg["writers"][w], shape=shape, table=table, out=written)  # once per table, then every reader
+        for r in cfg["readers"]:
+            read = os.path.join(table, f"read-{r}.json")
+            cell = {"layout": layout, "shape": shape, "writer": w, "reader": r}
+            if not wrote:
+                cell["result"] = "writer-failed"
+            elif not run(cfg["readers"][r], table=table, out=read):
+                cell["result"] = "reader-failed"
+            else:
+                diffs = compare(load(written), load(read))
+                cell["result"] = "pass" if not diffs else "diff"
+                cell["diffs"] = diffs
+            cells.append(cell)
     with open(out, "w") as f:
         json.dump(cells, f, indent=2)
         f.write("\n")

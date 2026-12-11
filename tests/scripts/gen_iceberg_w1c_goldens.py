@@ -15,49 +15,29 @@ import json
 import os
 import sys
 
-from pyspark.errors import PySparkException
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
-KEYS = ("added-records", "deleted-records", "added-data-files", "deleted-data-files", "total-records")
+from iceberg_golden_common import error_record, new_snapshots, snapshot_ids
 
 
-def snaps(spark, table: str):
-    return (
-        spark.newSession()
-        .sql(f"SELECT operation, summary FROM {table}.snapshots ORDER BY committed_at, snapshot_id")
-        .collect()
-    )
-
-
-def step(spark, op: str, table: str, fn) -> dict:
-    try:
-        before = len(snaps(spark, table))
-    except Exception:
-        before = 0
+def step(spark, op: str, table: str | None, fn) -> dict:
+    """Run one write; ``table=None`` for a write whose target is not a catalog table (nothing to inspect)."""
+    before = snapshot_ids(spark, table) if table else set()
     out: dict = {"op": op}
     try:
         fn()
         out["ok"] = True
-    except PySparkException as e:
-        return {
-            **out,
-            "ok": False,
-            "error": {"class": e.getErrorClass(), "sqlstate": e.getSqlState(), "message": str(e).split("\n")[0]},
-        }
-    except Exception as e:  # Iceberg's own JVM errors carry no Spark class
-        return {**out, "ok": False, "error": {"class": None, "sqlstate": None, "message": str(e).split("\n")[0][:300]}}
-    s = snaps(spark, table)
-    out["new_snapshots"] = len(s) - before
-    if s:
-        out["snapshot"] = {
-            "operation": s[-1]["operation"],
-            **{k: dict(s[-1]["summary"])[k] for k in KEYS if k in s[-1]["summary"]},
-        }
-    fresh = spark.newSession()
-    out["rows"] = sorted(
-        json.dumps(r.asDict(recursive=True), sort_keys=True, default=str) for r in fresh.table(table).collect()
-    )
+    except Exception as e:  # Spark's own and Iceberg's JVM errors, without Py4J's wrapper text
+        return {**out, "ok": False, "error": error_record(e)}
+    if table:
+        added = new_snapshots(spark, table, before)
+        out["new_snapshots"] = len(added)
+        out["snapshots"] = added  # empty when the write committed nothing (saveAsTable ignore)
+        fresh = spark.newSession()
+        out["rows"] = sorted(
+            json.dumps(r.asDict(recursive=True), sort_keys=True, default=str) for r in fresh.table(table).collect()
+        )
     return out
 
 
@@ -243,7 +223,7 @@ def main() -> None:
                 step(
                     spark,
                     "save append to a path",
-                    "o.db.ins",
+                    None,
                     lambda: df(spark, A).write.format("iceberg").mode("append").save(p),
                 ),
             ],
