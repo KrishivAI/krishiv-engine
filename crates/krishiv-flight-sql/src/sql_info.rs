@@ -195,20 +195,45 @@ mod tests {
             .as_any()
             .downcast_ref::<UnionArray>()
             .expect("union");
-        let strings = |row: usize| {
-            let child = values.child(values.type_id(row));
-            child
+        // Rows come in info-id order, not request order: find each by its `info_name`.
+        let ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow_array::UInt32Array>()
+            .expect("info_name");
+        let row = |id: SqlInfo| {
+            (0..batch.num_rows())
+                .find(|&r| ids.value(r) == id as u32)
+                .expect("row of the id")
+        };
+        let string = |id: SqlInfo| {
+            let r = row(id);
+            values
+                .child(values.type_id(r))
                 .as_any()
                 .downcast_ref::<arrow_array::StringArray>()
-                .map(|s| s.value(values.value_offset(row)).to_owned())
+                .map(|s| s.value(values.value_offset(r)).to_owned())
         };
-        let names: Vec<_> = (0..3).filter_map(strings).collect();
-        assert!(names.contains(&SERVER_NAME.to_owned()));
-        assert!(names.contains(&IDENTIFIER_QUOTE.to_owned()));
-        assert!(names.contains(&SEARCH_STRING_ESCAPE.to_owned()));
+        assert_eq!(
+            string(SqlInfo::FlightSqlServerName).as_deref(),
+            Some(SERVER_NAME)
+        );
+        assert_eq!(
+            string(SqlInfo::SqlIdentifierQuoteChar).as_deref(),
+            Some(IDENTIFIER_QUOTE)
+        );
+        assert_eq!(
+            string(SqlInfo::SqlSearchStringEscape).as_deref(),
+            Some(SEARCH_STRING_ESCAPE)
+        );
         // Keywords and functions are string lists, a different union child than the names.
-        assert_ne!(kind(&batch, 3), kind(&batch, 0));
-        assert_eq!(kind(&batch, 3), kind(&batch, 4));
+        let (name, keywords, datetime) = (
+            row(SqlInfo::FlightSqlServerName),
+            row(SqlInfo::SqlKeywords),
+            row(SqlInfo::SqlDatetimeFunctions),
+        );
+        assert_ne!(kind(&batch, keywords), kind(&batch, name));
+        assert_eq!(kind(&batch, keywords), kind(&batch, datetime));
     }
 
     #[test]
