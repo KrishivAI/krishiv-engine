@@ -95,6 +95,17 @@ fn value(out: &mut String, array: &ArrayRef, i: usize) {
         DataType::Utf8 => out.push_str(array.as_string::<i32>().value(i)),
         // Java prints a byte array's identity hash (`[B@1a6b7add`), which differs on every run.
         DataType::Binary | DataType::BinaryView => out.push_str("[B@0"),
+        // A calendar interval is a struct carrier here; Spark prints `CalendarInterval.toString`.
+        DataType::Struct(_) if krishiv_types::arrow::is_calendar_struct(array.data_type()) => {
+            let row = array.as_struct();
+            let at = |c: usize| row.column(c);
+            calendar_interval(
+                out,
+                at(0).as_primitive::<Int32Type>().value(i),
+                at(1).as_primitive::<Int32Type>().value(i),
+                at(2).as_primitive::<Int64Type>().value(i),
+            );
+        }
         DataType::Struct(_) => {
             let columns = array.as_struct().columns();
             list(out, columns.iter().map(|c| (c, Some(i))));
@@ -109,5 +120,60 @@ fn value(out: &mut String, array: &ArrayRef, i: usize) {
         }
         // No other type is a `from_json` target.
         _ => out.push('?'),
+    }
+}
+
+/// Java's `CalendarInterval.toString`: `1 years 2 months 3 days 4 hours ..`, each unit only when it is not
+/// zero, `0 seconds` for the empty interval.
+fn calendar_interval(out: &mut String, months: i32, days: i32, micros: i64) {
+    const SECOND: i64 = 1_000_000;
+    const MINUTE: i64 = 60 * SECOND;
+    const HOUR: i64 = 60 * MINUTE;
+    let start = out.len();
+    let mut unit = |value: i64, name: &str| {
+        if value != 0 {
+            let _ = write!(out, "{value} {name} ");
+        }
+    };
+    unit(i64::from(months / 12), "years");
+    unit(i64::from(months % 12), "months");
+    unit(i64::from(days), "days");
+    let mut rest = micros;
+    unit(rest / HOUR, "hours");
+    rest %= HOUR;
+    unit(rest / MINUTE, "minutes");
+    rest %= MINUTE;
+    unit(rest / SECOND, "seconds");
+    rest %= SECOND;
+    unit(rest / 1000, "milliseconds");
+    rest %= 1000;
+    unit(rest, "microseconds");
+    if out.len() == start {
+        out.push_str("0 seconds");
+    } else {
+        out.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::calendar_interval;
+
+    fn text(months: i32, days: i32, micros: i64) -> String {
+        let mut out = String::new();
+        calendar_interval(&mut out, months, days, micros);
+        out
+    }
+
+    #[test]
+    fn a_calendar_interval_prints_as_java_does() {
+        // Spark 4.2.0: `[1 days,null]` for `from_json('{"a":"1 day","b":"x"}', 'a interval,b int')` in FAILFAST.
+        assert_eq!(text(0, 1, 0), "1 days");
+        assert_eq!(text(0, 0, 0), "0 seconds");
+        assert_eq!(
+            text(14, 3, 3_723_004_005),
+            "1 years 2 months 3 days 1 hours 2 minutes 3 seconds 4 milliseconds 5 microseconds"
+        );
+        assert_eq!(text(-1, 0, -1), "-1 months -1 microseconds");
     }
 }

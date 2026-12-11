@@ -682,6 +682,21 @@ fn grouping_a_session_window_column_of_a_subquery_is_refused_not_split() -> R {
 }
 
 #[test]
+fn a_grouping_set_naming_the_keys_again_is_the_same_grouping() -> R {
+    // The keys written twice differ only in where they were written.
+    let s = utc()?;
+    let q = |tail: &str| {
+        format!(
+            "SELECT c, CAST(w AS STRING), CAST(n AS STRING) FROM (SELECT c, {CALL} AS w, \
+             count(*) AS n {SESSION_ROWS} GROUP BY {tail}) ORDER BY 1, 2"
+        )
+    };
+    let plain = rows(&s, &q("c, w"))?;
+    assert_eq!(rows(&s, &q("c, w GROUPING SETS ((c, w))"))?, plain);
+    Ok(())
+}
+
+#[test]
 fn a_session_window_in_one_grouping_set_with_every_key_merges_sessions() -> R {
     // Spark 4.2.0 (UTC).
     let s = utc()?;

@@ -272,6 +272,13 @@ fn unaliased(e: &Arc<Expr>) -> &Arc<Expr> {
     }
 }
 
+/// Whether two grouping keys are the same expression, written where it may (the two `c` of
+/// `GROUP BY c, w GROUPING SETS ((c, w))` have different origins).
+fn same_key(a: &Arc<Expr>, b: &Arc<Expr>) -> bool {
+    let (a, b) = (unaliased(a), unaliased(b));
+    a == b || super::subquery::without_origins(a) == super::subquery::without_origins(b)
+}
+
 /// Whether `e` calls a built-in aggregate function.
 fn calls_aggregate(e: &Arc<Expr>) -> bool {
     visit_distinct(Node::Expr(e), |n| match n {
@@ -1768,7 +1775,7 @@ fn session_input(
         Grouping::GroupingSets { exprs, sets }
             if sets
                 .iter()
-                .all(|set| set.iter().any(|k| unaliased(k) == unaliased(&exprs[at]))) =>
+                .all(|set| set.iter().any(|k| same_key(k, &exprs[at]))) =>
         {
             let [set] = sets.as_slice() else {
                 return Err(unsupported(
@@ -1778,12 +1785,8 @@ fn session_input(
             };
             // Both ways: a key only the set holds (`GROUP BY w GROUPING SETS ((w, c))`) would be grouped on
             // after the sessions merged without it.
-            if !exprs
-                .iter()
-                .all(|e| set.iter().any(|k| unaliased(k) == unaliased(e)))
-                || !set
-                    .iter()
-                    .all(|k| exprs.iter().any(|e| unaliased(k) == unaliased(e)))
+            if !exprs.iter().all(|e| set.iter().any(|k| same_key(k, e)))
+                || !set.iter().all(|k| exprs.iter().any(|e| same_key(k, e)))
             {
                 return Err(unsupported(
                     "session_window with a grouping set that differs from the grouping keys",
