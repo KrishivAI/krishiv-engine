@@ -129,7 +129,7 @@ input, not a trusted party (design `P3-lakehouse.md` §5.6): everything it retur
   is, then a read-only `RestCatalog` over `<uri>/api/2.1/unity-catalog/iceberg` (warehouse = the UC catalog; same auth, egress and storage mode;
   `RestClient::for_unity` gives Unity's token-exchange form and scope) loads it, with its 30 s metadata cache, vended credentials and time travel
   by snapshot id; `invalidate`/`refresh`/`epoch` of the declared catalog are that cache's. The two clients each fetch and cache their own tokens, so
-  delegated exchange limits apply to each. Iceberg metadata tables (`cat.s.t.files`) are not found. Tests `declared/unity_iceberg_tests.rs`.
+  delegated exchange limits apply to each (the doubling is in the config reference of those keys). Iceberg metadata tables (`cat.s.t.files`) are refused by name with `KRISHIV_CATALOG_TABLE_UNSUPPORTED` when UC says the parent is an Iceberg table (any other parent: not found). Tests `declared/unity_iceberg_tests.rs`.
 - Not here yet: scans of declared Unity CSV and partitioned Parquet tables (wait for Spark goldens), distributed reads of declared tables (refused by the session), a fuzz
   target for the Unity Catalog response parsers (§5.6; the REST one is `fuzz/fuzz_targets/iceberg_rest_response.rs` over `iceberg_rest/fuzz_entry.rs`, seeds `fuzz/seeds/iceberg_rest_response/`), the T021 decision on `MANAGED` Delta tables of a UC server (they may be catalog-managed: UC-ratified commits not yet in `_delta_log`, so a by-path read can be stale; `UnityTable` says so), the write half of the
   Hive catalog, the Docker acceptance against a real metastore, a first run of the Unity Catalog one
