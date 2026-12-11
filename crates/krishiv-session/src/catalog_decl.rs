@@ -23,7 +23,8 @@
 //! krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
 //! krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
 //! krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
-//!                                                                                  principal's name only: for a catalog that binds each session's user itself)
+//!                                                                                  principal's name only: for a catalog that binds each session's user itself;
+//!                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated)
 //! krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 //! krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue; the secrets env:NAME | file:/path)
 //! krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)

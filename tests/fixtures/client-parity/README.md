@@ -5,7 +5,7 @@ and compare the Arrow result with the case's `types` and `expected`, so the Pyth
 embedded engine return the same rows:
 
 - `python/tests/test_client_parity.py` (the wheel, `DataFrame.toArrow()`);
-- `js/test/parity.test.ts` (the `krishiv` npm package over the native addon; runs when `KRISHIV_NATIVE_ENGINE` is set).
+- `js/test/parity.test.ts` (the `@krishivai/krishiv` npm package over the native addon; runs when `KRISHIV_NATIVE_ENGINE` is set).
 
 Each case runs in a fresh session with `conf`; `setup` statements run first; `{root}` in SQL is the repository root.
 Expected values come from an independent source (`source`): pyarrow for Parquet, delta-spark's own

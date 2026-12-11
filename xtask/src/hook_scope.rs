@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What the pre-push hook builds and tests for a push (`cargo xtask hook-scope`): the crates the
-//! push changes and the crates that depend on them. Documentation, scripts and workflows run no
-//! Rust tests, and a lock file or `deny.toml` change alone is built and checked, not tested.
-//! CI runs more (its own scope is [`crate::coverage::test_scope`]).
+//! What the pre-push hook checks and tests for a push (`cargo xtask hook-scope`): the crates the
+//! push changes, without their dependents (those run in CI and the merge queue; pr-flow "Merge
+//! speed" 4). Documentation, scripts and workflows run no Rust tests, and a lock file or
+//! `deny.toml` change is built and checked with `cargo deny`. CI runs more (its own scope is
+//! [`crate::coverage::test_scope`]).
 #![expect(clippy::print_stdout, reason = "command output is the interface")]
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::precheck::{Pkg, dependents_closure};
+use crate::precheck::Pkg;
 
 /// What the hook runs for a push.
 #[derive(Debug, PartialEq, Eq)]
@@ -19,8 +20,14 @@ pub enum HookScope {
     Lock,
     /// A change that can affect every crate.
     Workspace,
-    /// Test these packages: the changed ones and their dependents.
-    Packages(Vec<String>),
+    /// Check and test these packages: the changed ones only. `lock` is set when `Cargo.lock` or
+    /// `deny.toml` changed too, so the lock checks run as well.
+    Packages {
+        /// The changed packages, sorted.
+        names: Vec<String>,
+        /// Whether `Cargo.lock` or `deny.toml` changed too.
+        lock: bool,
+    },
 }
 
 /// Whether a change to `path` can change what every crate compiles to.
@@ -63,7 +70,10 @@ pub fn hook_scope(paths: &[String], pkgs: &[Pkg]) -> HookScope {
         }
     }
     if !touched.is_empty() {
-        HookScope::Packages(dependents_closure(&touched, pkgs))
+        HookScope::Packages {
+            names: touched.into_iter().map(str::to_owned).collect(),
+            lock,
+        }
     } else if lock {
         HookScope::Lock
     } else {
@@ -71,16 +81,18 @@ pub fn hook_scope(paths: &[String], pkgs: &[Pkg]) -> HookScope {
     }
 }
 
-/// The one line the hook reads: `none`, `lock`, `workspace` or `packages -p a -p b`.
+/// The one line the hook reads: `none`, `lock`, `workspace`, `packages -p a -p b`, or
+/// `lock packages -p a` when the lock checks run too.
 #[must_use]
 pub fn render(scope: &HookScope) -> String {
     match scope {
         HookScope::None => "none".to_owned(),
         HookScope::Lock => "lock".to_owned(),
         HookScope::Workspace => "workspace".to_owned(),
-        HookScope::Packages(names) => names
-            .iter()
-            .fold("packages".to_owned(), |line, name| line + " -p " + name),
+        HookScope::Packages { names, lock } => names.iter().fold(
+            if *lock { "lock packages" } else { "packages" }.to_owned(),
+            |line, name| line + " -p " + name,
+        ),
     }
 }
 
@@ -128,15 +140,24 @@ mod tests {
     }
 
     #[test]
-    fn a_crate_change_tests_it_and_its_dependents() {
+    fn a_crate_change_tests_that_crate_only_not_its_dependents() {
         assert_eq!(line(&["crates/top/src/lib.rs"]), "packages -p top");
+        assert_eq!(line(&["crates/low/src/lib.rs"]), "packages -p low");
         assert_eq!(
             line(&["crates/mid/Cargo.toml", "xtask/src/main.rs"]),
-            "packages -p mid -p top -p xtask"
+            "packages -p mid -p xtask"
+        );
+    }
+
+    #[test]
+    fn a_crate_change_with_a_lock_change_keeps_the_lock_checks() {
+        assert_eq!(
+            line(&["crates/low/src/lib.rs", "Cargo.lock"]),
+            "lock packages -p low"
         );
         assert_eq!(
-            line(&["crates/low/src/lib.rs", "Cargo.lock", "deny.toml"]),
-            "packages -p low -p mid -p top"
+            line(&["deny.toml", "crates/top/src/lib.rs", "crates/low/src/a.rs"]),
+            "lock packages -p low -p top"
         );
     }
 

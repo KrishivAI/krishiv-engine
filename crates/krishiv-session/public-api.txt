@@ -973,6 +973,7 @@ impl core::fmt::Debug for krishiv_session::catalog_registry::CatalogCaller
 pub fn krishiv_session::catalog_registry::CatalogCaller::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::CatalogDeps
 pub krishiv_session::catalog_registry::CatalogDeps::egress: alloc::sync::Arc<krishiv_store::egress::EgressPolicy>
+pub krishiv_session::catalog_registry::CatalogDeps::local_roots: alloc::vec::Vec<std::path::PathBuf>
 pub krishiv_session::catalog_registry::CatalogDeps::max_distinct_exchanges_per_minute: usize
 pub krishiv_session::catalog_registry::CatalogDeps::max_exchanges_per_minute: usize
 pub krishiv_session::catalog_registry::CatalogDeps::max_response_bytes: u64
@@ -981,6 +982,7 @@ pub krishiv_session::catalog_registry::CatalogDeps::proxy: core::option::Option<
 pub krishiv_session::catalog_registry::CatalogDeps::request_timeout: core::time::Duration
 impl krishiv_session::catalog_registry::CatalogDeps
 pub fn krishiv_session::catalog_registry::CatalogDeps::new(krishiv_session::catalog_decl::DeclMode, alloc::sync::Arc<krishiv_store::egress::EgressPolicy>) -> Self
+pub fn krishiv_session::catalog_registry::CatalogDeps::with_local_roots(self, alloc::vec::Vec<std::path::PathBuf>) -> Self
 pub fn krishiv_session::catalog_registry::CatalogDeps::with_proxy(self, core::option::Option<alloc::string::String>) -> Self
 impl core::clone::Clone for krishiv_session::catalog_registry::CatalogDeps
 pub fn krishiv_session::catalog_registry::CatalogDeps::clone(&self) -> krishiv_session::catalog_registry::CatalogDeps
@@ -1008,6 +1010,7 @@ pub fn krishiv_session::catalog_registry::CatalogSetup::fmt(&self, &mut core::fm
 pub krishiv_session::catalog_registry::IdentityKey::catalog: alloc::string::String
 pub krishiv_session::catalog_registry::IdentityKey::delegated_by: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::limit_key: core::option::Option<alloc::string::String>
+pub krishiv_session::catalog_registry::IdentityKey::name: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::principal_id: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::tenant: core::option::Option<alloc::string::String>
 impl krishiv_session::catalog_registry::IdentityKey
