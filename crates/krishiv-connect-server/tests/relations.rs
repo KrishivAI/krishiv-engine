@@ -2377,4 +2377,42 @@ async fn a_sql_command_runs_with_the_data_frames_it_is_given() {
         .await
         .expect_err("dropped");
     assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
+    // Commands of one session that bind the same alias run one after the other: each reads its own
+    // argument, and none drops the view of another.
+    let tables: Vec<String> = (0..4).map(|n| format!("t_conc_{n}")).collect();
+    for table in &tables {
+        sql_command(
+            &server,
+            parameterised(
+                &format!("CREATE TABLE {table} (n BIGINT) USING parquet"),
+                &[],
+                &[],
+            ),
+        )
+        .await
+        .expect("creates");
+    }
+    let runs = tables.iter().enumerate().map(|(n, table)| {
+        let query = format!("SELECT {n} AS id FROM range(3)");
+        let command = with_frames(
+            &format!("INSERT INTO {table} SELECT id FROM f"),
+            &[("f", &query)],
+        );
+        sql_command(&server, command)
+    });
+    for done in futures::future::join_all(runs).await {
+        done.expect("inserts");
+    }
+    for (n, table) in tables.iter().enumerate() {
+        assert_eq!(
+            run(
+                &server,
+                sql(&format!("SELECT count(*), min(n), max(n) FROM {table}"))
+            )
+            .await
+            .expect("reads"),
+            strings(&[&["3", &n.to_string(), &n.to_string()]]),
+            "{table}"
+        );
+    }
 }

@@ -285,6 +285,9 @@ pub(super) async fn with_references(
     if !session.is_command_text(&text).await {
         return Ok(None);
     }
+    // One such statement at a time per session; declared before `views`, so it is released after
+    // the views are dropped, also when the statement is cancelled.
+    let _serial = entry.argument_views().await;
     // The frames hold what their relations read (local relations) while the views are used.
     let mut held = Vec::with_capacity(aliases.len());
     let mut views = Views {

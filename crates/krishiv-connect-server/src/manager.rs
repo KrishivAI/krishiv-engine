@@ -212,6 +212,10 @@ pub struct SessionEntry {
     /// Held shared by the RPCs that change the session's state while they
     /// do, exclusively by `CloneSession` around its copy.
     gate: tokio::sync::RwLock<()>,
+    /// Held by a statement from the moment its DataFrame arguments become temporary views until
+    /// they are dropped: the views live in the session's one catalog, so two such statements
+    /// naming the same alias would otherwise replace and drop each other's.
+    argument_views: tokio::sync::Mutex<()>,
 }
 
 impl SessionEntry {
@@ -303,6 +307,11 @@ impl SessionEntry {
     /// other lock while it waits for it, so it cannot deadlock.
     pub async fn shared(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
         self.gate.read().await
+    }
+
+    /// Serializes the statements that bind DataFrame arguments as temporary views (see the field).
+    pub(crate) async fn argument_views(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.argument_views.lock().await
     }
 
     /// The statement gate, exclusively (`CloneSession` around its copy).
@@ -544,6 +553,7 @@ impl SessionManager {
             cached_frames: Mutex::default(),
             last_access: AtomicU64::new(self.now_ms()),
             gate: tokio::sync::RwLock::new(()),
+            argument_views: tokio::sync::Mutex::new(()),
         })
     }
 
