@@ -39,11 +39,15 @@ pub(crate) fn record<'s>(
     }
     toks.push(Tok::End(true));
     nodes.push(None);
-    // The column shape and the cursor's shape of each column the record
-    // names, by slot.
+    // The column shape and the cursor's shape of each column a member name
+    // of the record names, at any depth (the root reads names inside other
+    // objects once the parser moved), by slot.
     let mut shapes: Vec<Option<(&Shape, cursor::Shape<&Shape>)>> =
         (0..slots).map(|_| None).collect();
-    for (name, _) in fields {
+    for name in toks.iter().filter_map(|t| match t {
+        Tok::Name(n) => Some(*n),
+        _ => None,
+    }) {
         if let Some((slot, shape)) = column(name)
             && let Some(s) = shapes.get_mut(slot)
             && s.is_none()

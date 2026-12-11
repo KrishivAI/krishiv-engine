@@ -812,3 +812,125 @@ fn a_map_value_error_inside_a_struct_moves_the_parser() {
         }
     }
 }
+
+/// What the converters read after the parser moved: lists, maps, a string over an object and a
+/// failing member read from inside the map's object, a duplicate root member that fails there, and a
+/// date read there, whose upgrade error leaves the root and fails the query in any mode. Spark 4.3.0
+/// run of `tests/scripts/probe_time_parser_exception_7.scala`.
+#[test]
+fn the_converters_read_on_after_the_parser_moved() {
+    let s = session(SparkProfile::V4_2, Some("EXCEPTION"));
+    let dir = tempfile::tempdir().unwrap();
+    let bad = r#""32/01/2020""#;
+    // Name, record, schema, its columns, the file read's row and `from_json`'s, cast to strings.
+    let cases = [
+        (
+            "after",
+            format!(
+                r#"{{"m":{{"a":{{"d":{bad}}},"l":[1,2],"n":{{"k":"v"}},"s":{{"y":3}}}},"x":1}}"#
+            ),
+            "m map<string,struct<d: date>>, l array<int>, n map<string,string>, s struct<y: int>, x int",
+            "m, l, n, s, x",
+            "{null, [1, 2], {k -> v}, {3}, null}",
+            "{null, [1, 2], {k -> v}, {3}, null}",
+        ),
+        (
+            "before",
+            format!(
+                r#"{{"l":[1,null],"n":{{"k":"v","j":null}},"s":{{"y":3,"z":4}},"m":{{"a":{{"d":{bad}}}}},"x":1}}"#
+            ),
+            "l array<int>, n map<string,string>, s struct<y: int>, m map<string,struct<d: date>>, x int",
+            "l, n, s, m, x",
+            "{[1, null], {k -> v, j -> null}, {3}, null, null}",
+            "{[1, null], {k -> v, j -> null}, {3}, null, null}",
+        ),
+        (
+            "strobj",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}},"t":{{"k": [1, 2]}}}},"x":1}}"#),
+            "m map<string,struct<d: date>>, t string, x int",
+            "m, t, x",
+            r#"{null, {"k": [1, 2]}, null}"#,
+            r#"{null, {"k":[1,2]}, null}"#,
+        ),
+        (
+            "failmember",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}},"s":{{"y":"no","z":2}}}},"x":1}}"#),
+            "m map<string,struct<d: date>>, s struct<y: int, z: int>, x int",
+            "m, s, x",
+            "{null, {null, 2}, null}",
+            "{null, {null, 2}, null}",
+        ),
+        (
+            "dupfail",
+            format!(r#"{{"x":5,"m":{{"a":{{"d":{bad}}},"x":"no"}}}}"#),
+            "x int, m map<string,struct<d: date>>",
+            "x, m",
+            "{5, null}",
+            "{5, null}",
+        ),
+        (
+            "listofstruct",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}},"l":[{{"y":1}},{{"y":"no"}}]}},"x":1}}"#),
+            "m map<string,struct<d: date>>, l array<struct<y: int>>, x int",
+            "m, l, x",
+            "{null, [{1}, {null}], null}",
+            "{null, [{1}, {null}], null}",
+        ),
+        (
+            "rootdate",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}},"t":{bad}}},"x":1}}"#),
+            "m map<string,struct<d: date>>, t date, x int",
+            "m, t, x",
+            "UPGRADE 32/01/2020",
+            "UPGRADE 32/01/2020",
+        ),
+    ];
+    for (name, line, schema, columns, file_want, fj_want) in cases {
+        let upgrade = file_want.starts_with("UPGRADE");
+        for mode in ["PERMISSIVE", "FAILFAST"] {
+            let fj = function_value(
+                &s,
+                &format!(
+                    "SELECT CAST(from_json('{line}', '{schema}', map('dateFormat', 'dd/MM/yyyy', 'mode', '{mode}')) AS STRING)"
+                ),
+            );
+            let want = if mode == "FAILFAST" && !upgrade {
+                "MALFORMED"
+            } else {
+                fj_want
+            };
+            assert_eq!(fj, want, "from_json {name} {mode}");
+            let file = dir.path().join(format!("{name}-{mode}.json"));
+            std::fs::write(&file, format!("{line}\n")).unwrap();
+            let df = s
+                .read()
+                .format("json")
+                .schema_ddl(&format!("{schema}, _corrupt_record string"))
+                .unwrap()
+                .option("dateFormat", "dd/MM/yyyy")
+                .option("mode", mode)
+                .load([file.to_str().unwrap()]);
+            block_on(df.create_or_replace_temp_view("v")).unwrap();
+            let sql = format!(
+                "SELECT concat(CAST(struct({columns}) AS STRING), ' ', CAST(_corrupt_record IS NOT NULL AS STRING)) FROM v"
+            );
+            let at = format!("file {name} {mode}");
+            if upgrade {
+                assert_eq!(function_value(&s, &sql), file_want, "{at}");
+            } else if mode == "PERMISSIVE" {
+                assert_eq!(
+                    function_value(&s, &sql),
+                    format!("{file_want} true"),
+                    "{at}"
+                );
+            } else {
+                let msg = block_on(async { s.sql(&sql).await?.collect().await })
+                    .err()
+                    .unwrap_or_else(|| panic!("{at}: no error"))
+                    .to_string();
+                assert!(msg.contains("FAILED_READ_FILE.NO_HINT"), "{at}: {msg}");
+                assert!(!msg.contains("PARSE_DATETIME_BY_NEW_PARSER"), "{at}: {msg}");
+            }
+        }
+    }
+}
