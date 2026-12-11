@@ -155,6 +155,19 @@ mod tests {
     }
 
     #[test]
+    fn a_column_passes_through_and_an_i32_becomes_an_int_literal() {
+        let c = super::super::col("c");
+        assert_eq!(shown(&IntOrColumn::into_column(c.clone())), shown(&c));
+        assert_eq!(shown(&NumberOrColumn::into_column(c.clone())), shown(&c));
+        assert_eq!(shown(&BoolOrColumn::into_column(c.clone())), shown(&c));
+        assert_eq!(shown(&IntOrColumn::into_column(7_i32)), shown(&lit(7_i32)));
+        assert_eq!(
+            shown(&NumberOrColumn::into_column(7_i32)),
+            shown(&lit(7_i32))
+        );
+    }
+
+    #[test]
     fn options_keep_their_order() {
         let c = options(&[("b", "1"), ("a", "2")]);
         assert_eq!(

@@ -615,6 +615,59 @@ fn every_generated_builder_builds_the_call_sql_builds() {
     insta::assert_snapshot!(uncovered.join("\n"));
 }
 
+/// Every `[first, second, rest]` choice of fillers.
+fn filler_triples(fillers: &[Expr]) -> impl Iterator<Item = [&Expr; 3]> {
+    fillers.iter().flat_map(move |a| {
+        fillers
+            .iter()
+            .flat_map(move |b| fillers.iter().map(move |c| [a, b, c]))
+    })
+}
+
+/// Every builder, called with every arity from its required arguments to all of its optional ones
+/// given, builds a call of its registry function, whether or not a seed reaches it.
+#[test]
+fn every_builder_builds_its_function_at_every_arity() {
+    use super::generated::dispatch::{BUILDERS, build};
+    let fillers = [
+        Expr::column(["c"]),
+        Expr::new(ExprNode::Literal(Literal::Integer(1))),
+        Expr::new(ExprNode::Literal(Literal::Long(1 << 40))),
+        Expr::new(ExprNode::Literal(Literal::Double(1.5))),
+        Expr::new(ExprNode::Literal(Literal::String("s".to_owned()))),
+        Expr::new(ExprNode::Literal(Literal::Boolean(true))),
+    ];
+    let mut missing = Vec::new();
+    for &(builder, function, _, _) in BUILDERS {
+        let mut built = false;
+        for n in 0..=8 {
+            // The first, second and later arguments vary apart (`regexp_extract(col, 'p', 1)`).
+            for pattern in filler_triples(&fillers) {
+                let items: VecDeque<Arc<Expr>> = (0..n)
+                    .map(|i| Arc::new(pattern[i.min(2)].clone()))
+                    .collect();
+                let mut a = Args { items };
+                let Ok(c) = build(builder, &mut a) else {
+                    continue;
+                };
+                if !a.items.is_empty() {
+                    continue;
+                }
+                let shown = format!("{:?}", c.expr);
+                assert!(
+                    shown.contains(&format!("{function:?}")),
+                    "{builder} with {n} arguments: {shown}"
+                );
+                built = true;
+            }
+        }
+        if !built {
+            missing.push(builder);
+        }
+    }
+    assert!(missing.is_empty(), "never built: {missing:?}");
+}
+
 #[test]
 fn top_level_keywords_skip_nested_and_quoted_text() {
     assert_eq!(top_level("f(x FROM y) FROM t", "FROM"), Some(12));
