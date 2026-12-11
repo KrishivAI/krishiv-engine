@@ -173,6 +173,14 @@ fn check(s: &Session, case: &Value, skipped: &mut Vec<String>) -> String {
             if got != want {
                 let _ = writeln!(out, "{id}: error class {got}, Spark {want}\n  sql  {sql}");
             }
+            let want_state = case["error"]["sqlstate"].as_str();
+            if e.sql_state() != want_state {
+                let got_state = e.sql_state();
+                let _ = writeln!(
+                    out,
+                    "{id}: SQLSTATE {got_state:?}, Spark {want_state:?}\n  sql  {sql}"
+                );
+            }
         }
         // A UNICODE_CI string function this build cannot run (no ICU, or `startswith`/`instr` over a
         // collated string): not a mismatch, but recorded, and `SKIPS` must list exactly these ids.
