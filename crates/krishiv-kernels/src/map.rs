@@ -775,6 +775,18 @@ fn hash_all(arrays: &[&dyn Array], counts: &[usize]) -> Result<Vec<i32>, KernelE
     Ok(out)
 }
 
+/// A float or double key column with every `-0.0` replaced by `0.0`; other columns as they are.
+fn zero_normalised(a: &ArrayRef) -> ArrayRef {
+    use arrow_array::types::{Float32Type, Float64Type};
+    if let Some(f) = a.as_primitive_opt::<Float64Type>() {
+        return Arc::new(f.unary::<_, Float64Type>(|v| if v == 0.0 { 0.0 } else { v }));
+    }
+    if let Some(f) = a.as_primitive_opt::<Float32Type>() {
+        return Arc::new(f.unary::<_, Float32Type>(|v| if v == 0.0 { 0.0 } else { v }));
+    }
+    Arc::clone(a)
+}
+
 /// `map(k1, v1, ...)`: one entry per key/value column pair per row.
 /// `keys[i]` pairs with `values[i]`; every column has `rows` values and all
 /// keys share the Arrow type, as do all values.
@@ -793,6 +805,9 @@ pub fn create_map(
             return Err(internal("a map column of the wrong length"));
         }
     }
+    // Spark stores a float map key with `-0.0` normalised to `0.0`.
+    let keys: Vec<ArrayRef> = keys.iter().map(zero_normalised).collect();
+    let keys = keys.as_slice();
     let key_refs: Vec<&dyn Array> = keys.iter().map(AsRef::as_ref).collect();
     // Column-major hashes: pair `i`, row `r` hashed at `i * rows + r`.
     let hash = hash_all(&key_refs, &vec![rows; keys.len()])?;
