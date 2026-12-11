@@ -86,6 +86,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [A value of a Spark config key that Spark accepts and Krishiv refuses](../concepts/known-differences.md#a-value-of-a-spark-config-key-that-spark-accepts-and-krishiv-refuses) |
 | [Encryption keys in column names](../concepts/known-differences.md#encryption-keys-in-column-names) |
 | [Errors without Spark's position or class](../concepts/known-differences.md#errors-without-sparks-position-or-class) |
+| [Spark internal errors, reproduced by class](../concepts/known-differences.md#spark-internal-errors-reproduced-by-class) |
 | [JARs, archives and ORC](../concepts/known-differences.md#jars-archives-and-orc) |
 | [`DISTRIBUTE BY` under a `LIMIT`, and partition numbers](../concepts/known-differences.md#distribute-by-under-a-limit-and-partition-numbers) |
 | [`repartition(n)`, `coalesce(n)` and the files a write makes](../concepts/known-differences.md#repartitionn-coalescen-and-the-files-a-write-makes) |

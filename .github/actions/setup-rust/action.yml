@@ -12,6 +12,8 @@ inputs:
 runs:
   using: composite
   steps:
+    # Pinned to a master commit with an explicit toolchain: the action's `stable` branch is rewritten on every
+    # release, so a pinned stable commit drops out of its history (zizmor impostor-commit).
     - id: first
       uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
       continue-on-error: true
