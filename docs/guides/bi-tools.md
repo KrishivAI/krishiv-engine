@@ -38,7 +38,7 @@ DBeaver connects through a generic JDBC driver entry that you create once.
    ```
 
 What works: the navigator shows catalog `spark_catalog` with its databases, their tables and views, and each table's
-columns with their Spark SQL types; temporary views of the connection's session appear under the empty catalog. The
+columns with the driver's JDBC type names (`INT` shows as `INTEGER`, `STRING` as `VARCHAR`); temporary views of the connection's session appear under the empty catalog. The
 SQL editor runs any statement (queries, DML, DDL, `SET`), the data editor pages through a table, and an `INSERT`
 reports the rows it wrote. Names with `_` or `%` are matched exactly: the server reports `\` as its search-string
 escape, which DBeaver puts before those characters.
@@ -73,8 +73,8 @@ SQL.
 3. **Test Connection**, then **Connect**.
 
 What works: the connection test; the dataset picker's databases (as schemas), tables and columns; SQL Lab, with
-Superset's row limit added to each query; datasets and charts, whose queries Superset generates with backtick-quoted
-names (the server's identifier quote).
+Superset's row limit added to each query; datasets and charts: Superset generates each chart's query (a grouped `COUNT(*)` and
+`SUM` in the harness) and the server runs it as written.
 
 Not available: catalogs other than `spark_catalog` in the dataset picker (the dialect does not list catalogs), and
 prepared statements (the dialect inlines parameter values).

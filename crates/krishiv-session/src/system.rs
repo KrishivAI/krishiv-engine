@@ -1022,6 +1022,7 @@ impl QueryLog {
     }
 
     /// The rows this session's queries `id` wrote ([`QueryHistory::rows_written`]).
+    #[cfg(feature = "unstable-ir")]
     pub(crate) fn rows_written(&self, id: &str) -> i64 {
         self.history.rows_written(&self.session_id, id)
     }

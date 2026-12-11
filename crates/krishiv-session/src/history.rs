@@ -480,6 +480,7 @@ impl QueryHistory {
 
     /// The rows the queries `id` of session `session` wrote to files, summed over every remembered
     /// row of that id (a multi-table `INSERT` runs one query a clause under the statement's id).
+    #[cfg(feature = "unstable-ir")]
     pub(crate) fn rows_written(&self, session: &str, id: &str) -> i64 {
         self.rows
             .lock()

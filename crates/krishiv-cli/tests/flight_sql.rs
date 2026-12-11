@@ -662,11 +662,8 @@ fn jdbc_flight_sql_tpch_q1() {
         "the driver now reads GetXdbcTypeInfo: assert INT, DECIMAL, STRING, TIMESTAMP in {:?}",
         run.types
     );
-    assert!(
-        run.catalogs.iter().any(|c| c == "spark_catalog"),
-        "getCatalogs: {:?}",
-        run.catalogs
-    );
+    // The empty catalog holds the temporary views (A6), listed whenever the caller may see them.
+    assert_eq!(run.catalogs, ["", "spark_catalog"], "getCatalogs");
     assert!(
         run.schemas.iter().any(|s| s == "default"),
         "getSchemas: {:?}",
@@ -741,18 +738,20 @@ fn jdbc_flight_sql_dbeaver_navigator() {
     };
     assert_eq!(line("ESCAPE"), "\\", "getSearchStringEscape");
     assert!(line("PRODUCT").starts_with("Krishiv "), "{stdout}");
-    assert!(
-        line("CATALOGS").split(',').any(|c| c == "spark_catalog"),
-        "{stdout}"
-    );
+    assert_eq!(line("CATALOGS"), ",spark_catalog", "{stdout}");
     let schemas = line("SCHEMAS");
     for db in ["bi_a_b", "bi_axb", "default"] {
         assert!(schemas.split(',').any(|s| s == db), "{db} in {schemas}");
     }
-    assert_eq!(line("TABLES"), "t_1,tx1", "only bi_a_b's tables\n{stdout}");
+    assert_eq!(
+        line("TABLES"),
+        "t_1,tx1,v_1",
+        "only bi_a_b's tables\n{stdout}"
+    );
+    assert_eq!(line("TEMP_TABLES"), "tv_1", "{stdout}");
     assert_eq!(
         line("COLUMNS"),
-        "id:INT:4,name:STRING:12",
+        "id:INTEGER:4,name:VARCHAR:12",
         "only t_1's columns\n{stdout}"
     );
     assert_eq!(line("PKS"), "0", "{stdout}");
@@ -883,7 +882,7 @@ fn jdbc_tpch_counts_parse() {
 fn jdbc_output_parses() {
     let run = parse_jdbc(
         "QUERY statement\nCOL a|12|0|0\nROW x\nQUERY prepared\nCOL a|12|0|0\nROW x\n\
-         UPDATE 3\nCOUNTS 0,2,1\nTABLES 1\nTYPES INT,STRING\nCATALOGS spark_catalog\nSCHEMAS default,db\n\
+         UPDATE 3\nCOUNTS 0,2,1\nTABLES 1\nTYPES INT,STRING\nCATALOGS ,spark_catalog\nSCHEMAS default,db\n\
          COLUMNS n:INTEGER\nBASIC 3\nBASIC_WRONG refused\n",
     );
     assert_eq!((run.basic, run.basic_wrong_refused), (Some(3), true));
@@ -892,7 +891,7 @@ fn jdbc_output_parses() {
     assert_eq!((run.update, run.tables), (Some(3), Some(1)));
     assert_eq!(run.counts, ["0", "2", "1"]);
     assert_eq!(run.types, ["INT", "STRING"]);
-    assert_eq!(run.catalogs, ["spark_catalog"]);
+    assert_eq!(run.catalogs, ["", "spark_catalog"]);
     assert_eq!(run.schemas, ["default", "db"]);
     assert_eq!(run.columns, ["n:INTEGER"]);
 }

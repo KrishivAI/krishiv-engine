@@ -83,7 +83,9 @@ cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this sessi
 The update count (JDBC `executeUpdate`, ADBC `execute_update`) is a statement's `num_affected_rows` result where it
 has one (`UPDATE`, `DELETE`, `MERGE` on a Delta table), else the rows it wrote to the files of a file-format table (an
 `INSERT`, a `CREATE TABLE AS SELECT`; a multi-table `INSERT` sums its clauses), else `0` (DDL, `SET`). A prepared update sums the counts of its
-bound rows. Temporary views are listed under the empty catalog: local ones in the empty schema, global ones in
+bound rows. The rows written are read from the `system.queries` history: a
+multi-table `INSERT` with more clauses than `krishiv.system.queries.capacity` counts too few, because the history has
+dropped its first clauses' rows. Temporary views are listed under the empty catalog: local ones in the empty schema, global ones in
 `global_temp`, so `adbc_get_objects` and JDBC's `getTables` both find them. The ADBC and JDBC behaviour above was
 observed with the ADBC Flight SQL driver and the Arrow Flight SQL JDBC driver 20.0.0.
 

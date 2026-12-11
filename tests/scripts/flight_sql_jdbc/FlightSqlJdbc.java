@@ -256,7 +256,8 @@ public final class FlightSqlJdbc {
      * editor's first page: schema and table names go through `escapeWildCards` with the driver's
      * `getSearchStringEscape`, and the object patterns are `%`. Two databases `bi_a_b` and
      * `bi_axb` and two tables `t_1` and `tx1` tell an escaped name from a wildcard. Prints
-     * ESCAPE, PRODUCT, CATALOGS, SCHEMAS, TABLE_TYPES, TABLES (of `bi_a_b`, sorted), COLUMNS
+     * ESCAPE, PRODUCT, CATALOGS, SCHEMAS, TABLE_TYPES, TABLES (of `bi_a_b`, sorted, with its view
+     * `v_1`), TEMP_TABLES (the temporary view `tv_1`), COLUMNS
      * (of `bi_a_b.t_1`), PKS, FKS, INDEXES, FUNCTIONS, PROCEDURES, DATA (rows of the first page).
      */
     private static void navigator(String url) {
@@ -268,6 +269,8 @@ public final class FlightSqlJdbc {
                     st.executeUpdate("CREATE TABLE " + db + ".tx1 (id INT) USING parquet");
                 }
                 st.executeUpdate("INSERT INTO bi_a_b.t_1 VALUES (1, 'a'), (2, 'b'), (3, NULL)");
+                st.executeUpdate("CREATE VIEW bi_a_b.v_1 AS SELECT id FROM bi_a_b.t_1");
+                st.executeUpdate("CREATE TEMPORARY VIEW tv_1 AS SELECT 1 AS x");
             }
             DatabaseMetaData meta = conn.getMetaData();
             // JDBCDataSourceInfo reads these at connect, each in its own try.
@@ -287,6 +290,10 @@ public final class FlightSqlJdbc {
             List<String> tables = strings(meta.getTables(cat, schema, "%", null), "TABLE_NAME");
             tables.sort(null);
             System.out.println("TABLES " + String.join(",", tables));
+            // The connection's temporary views, under the empty catalog and schema.
+            List<String> temps = strings(meta.getTables("", "", "%", null), "TABLE_NAME");
+            temps.sort(null);
+            System.out.println("TEMP_TABLES " + String.join(",", temps));
             List<String> columns = new ArrayList<>();
             try (ResultSet rs = meta.getColumns(cat, schema, escape("t_1", esc), "%")) {
                 while (rs.next()) {
