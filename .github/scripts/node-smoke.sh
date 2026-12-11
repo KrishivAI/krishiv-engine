@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Installs the packed `krishiv` tarball and one `@krishivai/engine-<platform>` tarball from IN into a scratch project
+# Installs the packed `@krishivai/krishiv` tarball and one `@krishivai/engine-<platform>` tarball from IN into a scratch project
 # outside the repository and runs js/smoke/smoke.mjs under each RUNTIME (publish-js.yml); under Node also
 # js/smoke/smoke.cjs, the CommonJS build.
 #
 #   node-smoke.sh IN RUNTIME...   (RUNTIME: node | bun | deno; bun and deno come from PATH: publish-js.yml installs
 #                                  pinned releases with setup-bun / setup-deno)
 #
-# `krishiv` imports its peer dependency `apache-arrow`, which comes from the registry: js/smoke/package.json names it
+# `@krishivai/krishiv` imports its peer dependency `apache-arrow`, which comes from the registry: js/smoke/package.json names it
 # and js/smoke/package-lock.json pins it and its dependencies by version and integrity hash, so `npm ci` installs
 # exactly those (Scorecard PinnedDependencies, release retro RR-11). The two tarballs are built in the same workflow
-# and are unpacked over that into node_modules, as npm unpacks them, without `npm install`: `krishiv`'s other
+# and are unpacked over that into node_modules, as npm unpacks them, without `npm install`: `@krishivai/krishiv`'s other
 # dependencies are optional (the gRPC client and the platform packages, which are not on the registry before the
 # first release) and the platform package has none. npm's os/cpu/libc check of the platform package is therefore
 # not exercised here.
@@ -29,7 +29,7 @@ cd "$app"
 node --version
 # The pinned peer dependency (no install scripts run).
 npm ci --ignore-scripts --no-audit --no-fund
-# Each tarball's package.json names the directory it goes in (`krishiv`, `@krishivai/engine-<platform>`).
+# Each tarball's package.json names the directory it goes in (`@krishivai/krishiv`, `@krishivai/engine-<platform>`).
 for tgz in "$in"/*.tgz; do
   name=$(tar -xzOf "$tgz" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).name')
   mkdir -p "node_modules/$name"
