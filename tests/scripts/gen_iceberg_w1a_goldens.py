@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: E501  (embedded SQL and long docstring lines)
 """Iceberg W1 golden (a) from a real Spark + Iceberg run (0.4 W1/W3): INSERT and INSERT OVERWRITE, ``USE cat.ns``, names.
 
 Writes ``<out>/w1a-insert.json``: a list of cases, each ``{name, statements: [{sql, ok, rows | error}]}``. Per statement
@@ -14,8 +15,8 @@ import json
 import os
 import sys
 
-from pyspark.sql import SparkSession
 from pyspark.errors import PySparkException
+from pyspark.sql import SparkSession
 
 
 def record(spark, sql: str) -> dict:
@@ -32,7 +33,11 @@ def record(spark, sql: str) -> dict:
             "error": {"class": e.getErrorClass(), "sqlstate": e.getSqlState(), "message": str(e).split("\n")[0]},
         }
     except Exception as e:  # JVM errors without a Spark class (Iceberg's own)
-        return {"sql": sql, "ok": False, "error": {"class": None, "sqlstate": None, "message": str(e).split("\n")[0][:300]}}
+        return {
+            "sql": sql,
+            "ok": False,
+            "error": {"class": None, "sqlstate": None, "message": str(e).split("\n")[0][:300]},
+        }
 
 
 def case(spark, name: str, statements: list[str], conf: dict | None = None) -> dict:

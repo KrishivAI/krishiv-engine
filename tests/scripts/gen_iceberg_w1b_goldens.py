@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: E501  (embedded SQL and long docstring lines)
 """Iceberg W1 golden (b) from a real Spark + Iceberg run (0.4 W1/W3): DELETE, UPDATE, MERGE and a serializable DELETE race.
 
 Writes ``<out>/w1b-rowlevel.json``: a list of cases, each ``{name, conf, statements: [{sql, ok, rows | error}]}``. After
@@ -20,7 +21,14 @@ import time
 from pyspark.errors import PySparkException
 from pyspark.sql import SparkSession
 
-KEYS = ("added-records", "deleted-records", "added-data-files", "deleted-data-files", "added-delete-files", "total-records")
+KEYS = (
+    "added-records",
+    "deleted-records",
+    "added-data-files",
+    "deleted-data-files",
+    "added-delete-files",
+    "total-records",
+)
 
 
 def record(spark, sql: str) -> dict:
@@ -31,13 +39,23 @@ def record(spark, sql: str) -> dict:
             return {"sql": sql, "ok": True, "rows": rows}
         return {"sql": sql, "ok": True}
     except PySparkException as e:
-        return {"sql": sql, "ok": False, "error": {"class": e.getErrorClass(), "sqlstate": e.getSqlState(), "message": str(e).split("\n")[0]}}
+        return {
+            "sql": sql,
+            "ok": False,
+            "error": {"class": e.getErrorClass(), "sqlstate": e.getSqlState(), "message": str(e).split("\n")[0]},
+        }
     except Exception as e:  # JVM errors without a Spark class (Iceberg's own)
-        return {"sql": sql, "ok": False, "error": {"class": None, "sqlstate": None, "message": str(e).split("\n")[0][:300]}}
+        return {
+            "sql": sql,
+            "ok": False,
+            "error": {"class": None, "sqlstate": None, "message": str(e).split("\n")[0][:300]},
+        }
 
 
 def last_snapshot(spark, table: str) -> dict:
-    rows = spark.sql(f"SELECT operation, summary FROM {table}.snapshots ORDER BY committed_at DESC, snapshot_id DESC LIMIT 1").collect()
+    rows = spark.sql(
+        f"SELECT operation, summary FROM {table}.snapshots ORDER BY committed_at DESC, snapshot_id DESC LIMIT 1"
+    ).collect()
     if not rows:
         return {"snapshot": None}
     s = dict(rows[0]["summary"])
@@ -62,7 +80,9 @@ def case(spark, name: str, table: str, statements: list[str]) -> dict:
 
 def race(spark, isolation: str) -> dict:
     t = f"o.db.race_{isolation}"
-    spark.sql(f"CREATE TABLE {t} (id INT, p STRING) USING iceberg PARTITIONED BY (p) TBLPROPERTIES ('write.delete.isolation-level'='{isolation}','write.delete.mode'='copy-on-write')")
+    spark.sql(
+        f"CREATE TABLE {t} (id INT, p STRING) USING iceberg PARTITIONED BY (p) TBLPROPERTIES ('write.delete.isolation-level'='{isolation}','write.delete.mode'='copy-on-write')"
+    )
     spark.sql(f"INSERT INTO {t} VALUES (1,'a'),(2,'a'),(3,'b')")
     deleter, appender = spark.newSession(), spark.newSession()
     deleter.udf.register("slow", lambda x: (time.sleep(20), True)[1], "boolean")
@@ -79,7 +99,8 @@ def race(spark, isolation: str) -> dict:
     reader = spark.newSession()  # fresh catalog: this session's table cache predates both commits
     result["rows"] = record(reader, f"SELECT * FROM {t}")["rows"]
     result["snapshots"] = [
-        {"operation": r["operation"]} for r in reader.sql(f"SELECT operation FROM {t}.snapshots ORDER BY committed_at, snapshot_id").collect()
+        {"operation": r["operation"]}
+        for r in reader.sql(f"SELECT operation FROM {t}.snapshots ORDER BY committed_at, snapshot_id").collect()
     ]
     return {"name": f"race_{isolation}_delete_vs_disjoint_append", "isolation": isolation, **result}
 

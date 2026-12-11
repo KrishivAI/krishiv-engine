@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# ruff: noqa: E501  (embedded SQL and long docstring lines)
 """Iceberg W1 golden (c) from a real Spark + Iceberg run (0.4 W1/W3): the DataFrame write paths.
 
 Writes ``<out>/w1c-dfwriter.json``: a list of cases, each ``{name, steps: [{op, ok, error?, snapshot?, new_snapshots?, rows?}]}``.
@@ -22,7 +23,11 @@ KEYS = ("added-records", "deleted-records", "added-data-files", "deleted-data-fi
 
 
 def snaps(spark, table: str):
-    return spark.newSession().sql(f"SELECT operation, summary FROM {table}.snapshots ORDER BY committed_at, snapshot_id").collect()
+    return (
+        spark.newSession()
+        .sql(f"SELECT operation, summary FROM {table}.snapshots ORDER BY committed_at, snapshot_id")
+        .collect()
+    )
 
 
 def step(spark, op: str, table: str, fn) -> dict:
@@ -35,15 +40,24 @@ def step(spark, op: str, table: str, fn) -> dict:
         fn()
         out["ok"] = True
     except PySparkException as e:
-        return {**out, "ok": False, "error": {"class": e.getErrorClass(), "sqlstate": e.getSqlState(), "message": str(e).split("\n")[0]}}
+        return {
+            **out,
+            "ok": False,
+            "error": {"class": e.getErrorClass(), "sqlstate": e.getSqlState(), "message": str(e).split("\n")[0]},
+        }
     except Exception as e:  # Iceberg's own JVM errors carry no Spark class
         return {**out, "ok": False, "error": {"class": None, "sqlstate": None, "message": str(e).split("\n")[0][:300]}}
     s = snaps(spark, table)
     out["new_snapshots"] = len(s) - before
     if s:
-        out["snapshot"] = {"operation": s[-1]["operation"], **{k: dict(s[-1]["summary"])[k] for k in KEYS if k in s[-1]["summary"]}}
+        out["snapshot"] = {
+            "operation": s[-1]["operation"],
+            **{k: dict(s[-1]["summary"])[k] for k in KEYS if k in s[-1]["summary"]},
+        }
     fresh = spark.newSession()
-    out["rows"] = sorted(json.dumps(r.asDict(recursive=True), sort_keys=True, default=str) for r in fresh.table(table).collect())
+    out["rows"] = sorted(
+        json.dumps(r.asDict(recursive=True), sort_keys=True, default=str) for r in fresh.table(table).collect()
+    )
     return out
 
 
@@ -71,55 +85,170 @@ def main() -> None:
     cases = []
 
     t = "o.db.wt"
-    cases.append({"name": "writeTo_modes", "steps": [
-        step(spark, "append on a missing table", t, lambda: df(spark, A).writeTo(t).append()),
-        step(spark, "replace on a missing table", t, lambda: df(spark, A).writeTo(t).using("iceberg").replace()),
-        step(spark, "create", t, lambda: df(spark, A).writeTo(t).using("iceberg").partitionedBy(F.col("p")).create()),
-        step(spark, "create again", t, lambda: df(spark, A).writeTo(t).using("iceberg").create()),
-        step(spark, "append", t, lambda: df(spark, B).writeTo(t).append()),
-        step(spark, "overwritePartitions", t, lambda: df(spark, [(9, "a", "n")]).writeTo(t).overwritePartitions()),
-        step(spark, "overwrite(p = 'b')", t, lambda: df(spark, [(7, "b", "m")]).writeTo(t).overwrite(F.col("p") == "b")),
-        step(spark, "overwrite(p = 'b') with a row outside the condition", t,
-             lambda: df(spark, [(8, "z", "m")]).writeTo(t).overwrite(F.col("p") == "b")),
-        step(spark, "overwrite(true)", t, lambda: df(spark, B).writeTo(t).overwrite(F.lit(True))),
-        step(spark, "append an empty frame", t, lambda: df(spark, []).writeTo(t).append()),
-        step(spark, "createOrReplace (new schema, keeps history)", t,
-             lambda: df(spark, A).select("id", "p").writeTo(t).using("iceberg").createOrReplace()),
-        step(spark, "append with an extra column", t, lambda: df(spark, A).writeTo(t).append()),
-        step(spark, "append with columns in another order", t, lambda: df(spark, A).select("p", "id").writeTo(t).append()),
-    ]})
+    cases.append(
+        {
+            "name": "writeTo_modes",
+            "steps": [
+                step(spark, "append on a missing table", t, lambda: df(spark, A).writeTo(t).append()),
+                step(
+                    spark, "replace on a missing table", t, lambda: df(spark, A).writeTo(t).using("iceberg").replace()
+                ),
+                step(
+                    spark,
+                    "create",
+                    t,
+                    lambda: df(spark, A).writeTo(t).using("iceberg").partitionedBy(F.col("p")).create(),
+                ),
+                step(spark, "create again", t, lambda: df(spark, A).writeTo(t).using("iceberg").create()),
+                step(spark, "append", t, lambda: df(spark, B).writeTo(t).append()),
+                step(
+                    spark, "overwritePartitions", t, lambda: df(spark, [(9, "a", "n")]).writeTo(t).overwritePartitions()
+                ),
+                step(
+                    spark,
+                    "overwrite(p = 'b')",
+                    t,
+                    lambda: df(spark, [(7, "b", "m")]).writeTo(t).overwrite(F.col("p") == "b"),
+                ),
+                step(
+                    spark,
+                    "overwrite(p = 'b') with a row outside the condition",
+                    t,
+                    lambda: df(spark, [(8, "z", "m")]).writeTo(t).overwrite(F.col("p") == "b"),
+                ),
+                step(spark, "overwrite(true)", t, lambda: df(spark, B).writeTo(t).overwrite(F.lit(True))),
+                step(spark, "append an empty frame", t, lambda: df(spark, []).writeTo(t).append()),
+                step(
+                    spark,
+                    "createOrReplace (new schema, keeps history)",
+                    t,
+                    lambda: df(spark, A).select("id", "p").writeTo(t).using("iceberg").createOrReplace(),
+                ),
+                step(spark, "append with an extra column", t, lambda: df(spark, A).writeTo(t).append()),
+                step(
+                    spark,
+                    "append with columns in another order",
+                    t,
+                    lambda: df(spark, A).select("p", "id").writeTo(t).append(),
+                ),
+            ],
+        }
+    )
 
-    cases.append({"name": "writeTo_option_and_tableProperty", "steps": [
-        step(spark, "create with tableProperty", "o.db.wtp", lambda: df(spark, A).writeTo("o.db.wtp").using("iceberg")
-             .tableProperty("write.format.default", "orc").tableProperty("format-version", "2").create()),
-        step(spark, "append with an unknown option", "o.db.wtp", lambda: df(spark, B).writeTo("o.db.wtp").option("nope", "1").append()),
-    ]})
+    cases.append(
+        {
+            "name": "writeTo_option_and_tableProperty",
+            "steps": [
+                step(
+                    spark,
+                    "create with tableProperty",
+                    "o.db.wtp",
+                    lambda: (
+                        df(spark, A)
+                        .writeTo("o.db.wtp")
+                        .using("iceberg")
+                        .tableProperty("write.format.default", "orc")
+                        .tableProperty("format-version", "2")
+                        .create()
+                    ),
+                ),
+                step(
+                    spark,
+                    "append with an unknown option",
+                    "o.db.wtp",
+                    lambda: df(spark, B).writeTo("o.db.wtp").option("nope", "1").append(),
+                ),
+            ],
+        }
+    )
 
     t = "o.db.sat"
-    steps = [step(spark, f"saveAsTable {m}", t, (lambda m=m: df(spark, A if m != "append" else B).write.format("iceberg").mode(m).saveAsTable(t)))
-             for m in ("errorifexists", "errorifexists", "append", "ignore", "overwrite")]
-    steps.append(step(spark, "saveAsTable overwrite, dynamic partition overwrite", t, lambda: df(spark, [(5, "a", "d")]).write.format("iceberg")
-                      .mode("overwrite").option("overwrite-mode", "dynamic").saveAsTable(t)))
-    steps.append(step(spark, "saveAsTable append with a wider frame", t, lambda: df(spark, A).withColumn("w", F.lit(1)).write.format("iceberg").mode("append").saveAsTable(t)))
+    steps = [
+        step(
+            spark,
+            f"saveAsTable {m}",
+            t,
+            (lambda m=m: df(spark, A if m != "append" else B).write.format("iceberg").mode(m).saveAsTable(t)),
+        )
+        for m in ("errorifexists", "errorifexists", "append", "ignore", "overwrite")
+    ]
+    steps.append(
+        step(
+            spark,
+            "saveAsTable overwrite, dynamic partition overwrite",
+            t,
+            lambda: (
+                df(spark, [(5, "a", "d")])
+                .write.format("iceberg")
+                .mode("overwrite")
+                .option("overwrite-mode", "dynamic")
+                .saveAsTable(t)
+            ),
+        )
+    )
+    steps.append(
+        step(
+            spark,
+            "saveAsTable append with a wider frame",
+            t,
+            lambda: df(spark, A).withColumn("w", F.lit(1)).write.format("iceberg").mode("append").saveAsTable(t),
+        )
+    )
     cases.append({"name": "saveAsTable_modes", "steps": steps})
 
     t = "o.db.ins"
     spark.sql(f"CREATE TABLE {t} (id INT, p STRING, v STRING) USING iceberg PARTITIONED BY (p)")
-    cases.append({"name": "insertInto", "steps": [
-        step(spark, "insertInto", t, lambda: df(spark, A).write.insertInto(t)),
-        step(spark, "insertInto overwrite (static: replaces everything)", t, lambda: df(spark, B).write.insertInto(t, overwrite=True)),
-        step(spark, "insertInto by position (names ignored)", t, lambda: df(spark, A).select("p", "id", "v").write.insertInto(t)),
-        step(spark, "insertInto with a missing column", t, lambda: df(spark, A).select("id", "p").write.insertInto(t)),
-        step(spark, "insertInto overwrite under dynamic partition overwrite", t,
-             lambda: (spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic"),
-                      df(spark, [(10, "a", "q")]).write.insertInto(t, overwrite=True))),
-    ]})
+    cases.append(
+        {
+            "name": "insertInto",
+            "steps": [
+                step(spark, "insertInto", t, lambda: df(spark, A).write.insertInto(t)),
+                step(
+                    spark,
+                    "insertInto overwrite (static: replaces everything)",
+                    t,
+                    lambda: df(spark, B).write.insertInto(t, overwrite=True),
+                ),
+                step(
+                    spark,
+                    "insertInto by position (names ignored)",
+                    t,
+                    lambda: df(spark, A).select("p", "id", "v").write.insertInto(t),
+                ),
+                step(
+                    spark,
+                    "insertInto with a missing column",
+                    t,
+                    lambda: df(spark, A).select("id", "p").write.insertInto(t),
+                ),
+                step(
+                    spark,
+                    "insertInto overwrite under dynamic partition overwrite",
+                    t,
+                    lambda: (
+                        spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic"),
+                        df(spark, [(10, "a", "q")]).write.insertInto(t, overwrite=True),
+                    ),
+                ),
+            ],
+        }
+    )
     spark.conf.set("spark.sql.sources.partitionOverwriteMode", "static")
 
     p = os.path.join(out, "wh", "db", "pathtbl")
-    cases.append({"name": "save_to_path", "steps": [
-        step(spark, "save append to a path", "o.db.ins", lambda: df(spark, A).write.format("iceberg").mode("append").save(p)),
-    ]})
+    cases.append(
+        {
+            "name": "save_to_path",
+            "steps": [
+                step(
+                    spark,
+                    "save append to a path",
+                    "o.db.ins",
+                    lambda: df(spark, A).write.format("iceberg").mode("append").save(p),
+                ),
+            ],
+        }
+    )
 
     with open(os.path.join(out, "w1c-dfwriter.json"), "w") as f:
         f.write(json.dumps(cases, indent=2, sort_keys=True).replace(os.path.join(out, "wh"), "<warehouse>") + "\n")
