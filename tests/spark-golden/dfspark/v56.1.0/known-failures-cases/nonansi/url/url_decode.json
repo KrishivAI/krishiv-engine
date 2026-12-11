@@ -1,0 +1,12 @@
+{
+  "cases": {
+    "dfs-url-decode-invalid": [
+      11,
+      12,
+      13,
+      14
+    ]
+  },
+  "file": "nonansi/url/url_decode",
+  "format_version": 1
+}

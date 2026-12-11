@@ -714,3 +714,68 @@ fn a_persisted_python_function_parses_as_its_own_statement() {
         ErrorClass::InvalidSqlSyntaxCreateRoutineWithIfNotExistsAndReplace
     );
 }
+
+/// Spark 4.2's grammar marks a call or table function qualified `builtin` / `system.builtin`
+/// (any case) as naming the built-in; an older grammar never does, and there a qualified
+/// table-function name is `INVALID_SQL_SYNTAX.INVALID_TABLE_VALUED_FUNC_NAME` (Spark 3.5.7,
+/// 4.0.0, 4.1.0 runs). A `LATERAL VIEW` generator of three parts is
+/// `INVALID_SQL_SYNTAX.UNSUPPORTED_FUNC_NAME` on both.
+#[test]
+fn builtin_qualifiers_follow_the_grammar() {
+    let before_4_2 = ParserOptions {
+        qualified_temp_functions: false,
+        ..ParserOptions::default()
+    };
+    let from_4_2 = ParserOptions::default();
+    let marked = |sql: &str, o: &ParserOptions| {
+        format!("{:?}", parse_statement(sql, o).unwrap()).contains("builtin: true")
+    };
+    for sql in [
+        "SELECT builtin.explode(array(1))",
+        "SELECT SYSTEM.BUILTIN.explode(array(1))",
+        "SELECT * FROM builtin.range(1)",
+        "SELECT * FROM system.builtin.range(1)",
+    ] {
+        assert!(marked(sql, &from_4_2), "{sql}");
+    }
+    for sql in [
+        "SELECT explode(array(1))",
+        "SELECT db.explode(array(1))",
+        "SELECT a.builtin.explode(array(1))",
+        "SELECT * FROM range(1)",
+        "SELECT * FROM session.range(1)",
+    ] {
+        assert!(!marked(sql, &from_4_2), "{sql}");
+    }
+    assert!(!marked("SELECT builtin.explode(array(1))", &before_4_2));
+    for (sql, name) in [
+        ("SELECT * FROM builtin.range(1)", "`builtin`.`range`"),
+        ("SELECT * FROM a.`b.c`.range(1)", "`a`.`b.c`.`range`"),
+    ] {
+        let e = parse_statement(sql, &before_4_2).unwrap_err();
+        assert_eq!(
+            e.error.error_class().name(),
+            "INVALID_SQL_SYNTAX.INVALID_TABLE_VALUED_FUNC_NAME",
+            "{sql}"
+        );
+        assert_eq!(
+            e.error.message_parameters(),
+            [("funcName", name.to_owned())],
+            "{sql}"
+        );
+    }
+    for o in [&before_4_2, &from_4_2] {
+        let sql = "SELECT * FROM t LATERAL VIEW system.builtin.explode(a) x AS c";
+        let e = parse_statement(sql, o).unwrap_err();
+        // Spark raises it from the function name's parse context, not the whole clause.
+        assert_eq!(e.span.text(sql), "system.builtin.explode");
+        assert_eq!(
+            e.error.error_class().name(),
+            "INVALID_SQL_SYNTAX.UNSUPPORTED_FUNC_NAME"
+        );
+        assert_eq!(
+            e.error.message_parameters(),
+            [("funcName", "`system`.`builtin`.`explode`".to_owned())]
+        );
+    }
+}

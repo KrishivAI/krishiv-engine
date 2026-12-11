@@ -59,6 +59,22 @@ impl Session {
         if let Some(f) = env.sql_functions.temporary_call(plan, self.state.profile) {
             return Err(refusal(view, sql_id(&[f]), "FUNCTION"));
         }
+        self.refuse_session_variable_refs(view, plan, env).await
+    }
+
+    /// Refuses the permanent view `view` (printed as Spark does) whose query `plan`, already
+    /// analyzed in `env`, reads a session variable: the last check of
+    /// [`Session::refuse_session_objects`], and the only one a metric view takes (Spark 4.2.0 and
+    /// 4.3.0 runs create and read a metric view over a temporary function or session UDF).
+    ///
+    /// # Errors
+    /// `INVALID_TEMP_OBJ_REFERENCE`.
+    pub(crate) async fn refuse_session_variable_refs(
+        &self,
+        view: &str,
+        plan: &Arc<LogicalPlan>,
+        env: &QueryEnv,
+    ) -> Result<(), KrishivError> {
         let Some(first) = variable_name(plan, &env.analysis.variables) else {
             return Ok(());
         };

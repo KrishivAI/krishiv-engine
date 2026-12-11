@@ -262,6 +262,8 @@ mod grants_audit;
 mod grants_function_bodies;
 #[path = "grants_matrix.rs"]
 mod grants_matrix;
+#[path = "grants_metric_views.rs"]
+mod grants_metric_views;
 #[path = "grants_nested_views.rs"]
 mod grants_nested_views;
 #[path = "grants_probes.rs"]

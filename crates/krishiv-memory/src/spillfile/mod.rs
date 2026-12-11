@@ -94,6 +94,8 @@ pub use error::SpillError;
 pub use reader::{SpillFile, SpillReader};
 pub use writer::SpillWriter;
 
+mod codec_scratch;
+
 /// How the buffers of a spill file are compressed
 /// (`krishiv.spill.compression`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
