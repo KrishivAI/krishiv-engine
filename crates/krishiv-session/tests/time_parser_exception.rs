@@ -927,8 +927,6 @@ fn the_converters_read_on_after_the_parser_moved() {
             "UPGRADE 32/01/2020",
             "UPGRADE 32/01/2020",
         ),
-        // Probe 8: a date the moved parser never reaches does not raise,
-        // wherever the schema puts it, and nested too.
         (
             // The map caught `32/01/2020`; the root raises at `t`'s value, so
             // the query names `33/01/2020` (Fable review 731e36660, finding 1;
@@ -940,6 +938,8 @@ fn the_converters_read_on_after_the_parser_moved() {
             "UPGRADE 33/01/2020",
             "UPGRADE 33/01/2020",
         ),
+        // Probe 8: a date the moved parser never reaches does not raise,
+        // wherever the schema puts it, and nested too.
         (
             "skipped",
             format!(r#"{{"m":{{"a":{{"d":{bad}}}}},"t":{bad}}}"#),
