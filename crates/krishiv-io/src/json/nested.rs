@@ -220,9 +220,10 @@ impl JsonConverter<'_> {
                         // which the enclosing field reads as a bad value: NULL, the record
                         // malformed (Spark 4.3.0 and 3.5.7 runs; `from_json` alike). Known
                         // difference: when the value is a struct or array and the error comes
-                        // from inside it, Spark's `skipChildren` leaves Jackson inside the value,
-                        // so the enclosing records also read their later fields as NULL; here
-                        // they are kept (queued with the nanosecond follow-up).
+                        // from inside it, Jackson stays inside the value and the converters
+                        // above read on from there, so later members of the enclosing objects
+                        // read NULL or another object's value (Spark 4.3.0 run of
+                        // `tests/scripts/probe_time_parser_exception_5.scala`); here they are kept.
                         Err(Fail::Fatal(e)) if is_parse_by_new_parser(&e) => {
                             return Err(Fail::Whole(None));
                         }

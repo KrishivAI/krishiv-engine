@@ -1552,6 +1552,12 @@ pub fn from_csv(
                                 None => parse_ntz(s)?.map(|m| (m, timestamp_string_sub_micros(s))),
                             }
                         };
+                        // Spark 4.3's `parseNanos` runs `checkParsedDiff` too (Spark 4.3.0 run,
+                        // `tests/scripts/probe_time_parser_exception_4.scala`); a past-carrier
+                        // value is no parse failure there.
+                        if parsed.is_none() {
+                            unread(s, matches!(kind, FieldKind::TimestampNtzNanos(_)))?;
+                        }
                         match parsed.and_then(|(m, rest)| timestamp_nanos_of(m, rest, *p)) {
                             Some(v) => Val::I64(v),
                             None => {

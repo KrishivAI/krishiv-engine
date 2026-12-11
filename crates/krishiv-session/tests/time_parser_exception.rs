@@ -478,3 +478,165 @@ fn a_json_file_map_value_makes_the_record_malformed() {
         }
     }
 }
+
+/// A session of the 4.3 profile under EXCEPTION with the nanosecond types on.
+fn nanos_session() -> Session {
+    let s = session(SparkProfile::V4_3, Some("EXCEPTION"));
+    block_on(s.sql("SET spark.sql.timestampNanosTypes.enabled = true")).unwrap();
+    s
+}
+
+/// Nanosecond timestamps (Spark 4.3's `parseNanos` and `parseWithoutTimeZoneNanos` run
+/// `checkParsedDiff` too): JSON and CSV file reads of `t <type>, x int`, against the Spark 4.3.0
+/// run of `tests/scripts/probe_time_parser_exception_4.scala`. The patterns checked are those of
+/// the microsecond types (an unnamed `timestampNTZFormat` is not checked); the fallback option
+/// changes nothing, and the parse mode does not catch it.
+#[test]
+fn nanosecond_timestamps_are_checked_alike() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = nanos_session();
+    let fixture = include_str!(
+        "../../../tests/fixtures/time-parser-exception/nanos-file-reads-spark-4.3.0.tsv"
+    );
+    let mut failures = Vec::new();
+    for (n, line) in fixture.lines().filter(|l| !l.starts_with('#')).enumerate() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let [format, typ, pattern, fallback, text, want] = f[..] else {
+            panic!("{line}");
+        };
+        let opt = if typ.starts_with("timestamp_ntz") {
+            "timestampNTZFormat"
+        } else {
+            "timestampFormat"
+        };
+        let mut options = Vec::new();
+        if pattern != "none" {
+            options.push((opt, pattern));
+        }
+        if fallback == "true" {
+            options.push(("enableDateTimeParsingFallback", "true"));
+        }
+        let got = read_with_x(&s, dir.path(), n, format, typ, text, &options);
+        if got != want {
+            failures.push(format!("{line}: got {got}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for mode in ["PERMISSIVE", "FAILFAST", "DROPMALFORMED"] {
+        for (format, typ, opt) in [
+            ("json", "timestamp_ltz(9)", "timestampFormat"),
+            ("csv", "timestamp_ntz(9)", "timestampNTZFormat"),
+        ] {
+            let typ = format!("{typ}, x int, _corrupt_record string");
+            let got = read_with_x(
+                &s,
+                dir.path(),
+                1000,
+                format,
+                &typ,
+                DAY32,
+                &[(opt, DMY), ("mode", mode)],
+            );
+            assert_eq!(got, "UPGRADE", "{format} {mode}");
+        }
+    }
+}
+
+/// `t` of one record `t`, `x` = 1 read as `t <typ>, x int`: the value, `NULL` or `UPGRADE` (the
+/// error, about `text`).
+fn read_with_x(
+    s: &Session,
+    dir: &std::path::Path,
+    n: usize,
+    format: &str,
+    typ: &str,
+    text: &str,
+    options: &[(&str, &str)],
+) -> String {
+    let file = dir.join(format!("nanos-{n}-{}.{format}", options.len()));
+    let line = if format == "json" {
+        format!("{{\"t\":\"{text}\",\"x\":1}}\n")
+    } else {
+        format!("{text},1\n")
+    };
+    std::fs::write(&file, line).unwrap();
+    let ddl = if typ.contains(", x int") {
+        format!("t {typ}")
+    } else {
+        format!("t {typ}, x int")
+    };
+    let mut reader = s.read().format(format).schema_ddl(&ddl).unwrap();
+    for (k, v) in options {
+        reader = reader.option(k, v);
+    }
+    let df = reader.load([file.to_str().unwrap()]);
+    block_on(df.create_or_replace_temp_view("v")).unwrap();
+    match function_value(s, "SELECT CAST(t AS STRING) FROM v").as_str() {
+        "NULL" => "NULL".to_owned(),
+        v if v.starts_with("UPGRADE ") => {
+            assert_eq!(&v[8..], text);
+            "UPGRADE".to_owned()
+        }
+        v => v.to_owned(),
+    }
+}
+
+/// `from_json` and `from_csv` of nanosecond timestamps (Spark 4.3.0 run of
+/// `tests/scripts/probe_time_parser_exception_4.scala`); a map value's error makes the map NULL.
+/// (`from_xml` does not take the nanosecond types yet; Spark 4.3.0 raises it there too.)
+#[test]
+fn the_text_functions_check_nanosecond_timestamps() {
+    let s = nanos_session();
+    let dmy = |opt: &str| format!("map('{opt}', 'dd/MM/yyyy')");
+    let ts = dmy("timestampFormat");
+    let ntz = dmy("timestampNTZFormat");
+    let cases = [
+        (
+            format!(r#"from_json('{{"t":"32/01/2020"}}', 't timestamp_ltz(9)', {ts}).t"#),
+            "UPGRADE 32/01/2020",
+        ),
+        (
+            format!(r#"from_json('{{"t":"32/01/2020"}}', 't timestamp_ntz(9)', {ntz}).t"#),
+            "UPGRADE 32/01/2020",
+        ),
+        (
+            r#"from_json('{"t":"2020-01-01 10:00:61"}', 't timestamp_ltz(9)').t"#.to_owned(),
+            "UPGRADE 2020-01-01 10:00:61",
+        ),
+        (
+            r#"from_json('{"t":"2020-01-01 10:00:61"}', 't timestamp_ntz(9)').t"#.to_owned(),
+            "NULL",
+        ),
+        (
+            r#"from_json('{"t":"32/01/2020","x":1}', 't timestamp_ltz(9), x int', map('timestampFormat', 'dd/MM/yyyy', 'mode', 'PERMISSIVE'))"#
+            .to_owned(),
+            "UPGRADE 32/01/2020",
+        ),
+        (
+            format!("from_csv('32/01/2020', 't timestamp_ltz(9)', {ts}).t"),
+            "UPGRADE 32/01/2020",
+        ),
+        (
+            format!("from_csv('32/01/2020', 't timestamp_ntz(9)', {ntz}).t"),
+            "UPGRADE 32/01/2020",
+        ),
+        (
+            "from_csv('2020-01-01 10:00:61', 't timestamp_ltz(9)').t".to_owned(),
+            "UPGRADE 2020-01-01 10:00:61",
+        ),
+        (
+            format!(
+                r#"from_json('{{"m":{{"a":"32/01/2020"}}}}', 'm map<string,timestamp_ltz(9)>', {ts}).m"#
+            ),
+            "NULL",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (call, want) in cases {
+        let got = function_value(&s, &format!("SELECT CAST({call} AS STRING)"));
+        if got != want {
+            failures.push(format!("{call}: got {got}, want {want}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

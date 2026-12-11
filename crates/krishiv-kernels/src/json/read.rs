@@ -1120,6 +1120,18 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
                         .map(|m| (m, timestamp_string_sub_micros(&text))),
                 }
             };
+            // Spark 4.3's `parseNanos` runs `checkParsedDiff` too (Spark 4.3.0 run,
+            // `tests/scripts/probe_time_parser_exception_4.scala`); a past-carrier value is no
+            // parse failure there.
+            if let (None, Some(check)) = (&parsed, &ctx.opts.exception_check) {
+                let java = pat()?;
+                let checked = if zone.is_none() {
+                    check.ntz(&java, ctx.zone)
+                } else {
+                    check.timestamp(&java, ctx.zone)
+                };
+                checked.map_err(Fault::Internal)?;
+            }
             match parsed.and_then(|(m, rest)| timestamp_nanos_of(m, rest, *precision)) {
                 Some(v) => {
                     builder.append_value(v);

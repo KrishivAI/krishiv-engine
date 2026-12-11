@@ -76,8 +76,8 @@ pub(crate) struct Datetimes {
 /// `yyyy-MM-dd HH:mm:ss`); an unnamed `timestampNTZFormat` is not checked
 /// (Spark 3.5.7, 4.0.0, 4.2.1 and 4.3.0 runs alike,
 /// `krishiv-session/tests/time_parser_exception.rs`). Inference never fails
-/// (Spark wraps it in `allCatch`). Not checked yet: nanosecond timestamps
-/// (Spark 4.3's `parseNanos` checks them too; queue-opus-p3next follow-up).
+/// (Spark wraps it in `allCatch`). Nanosecond timestamps are checked alike
+/// (Spark 4.3's `parseNanos`; `tests/scripts/probe_time_parser_exception_4.scala`).
 #[derive(Debug)]
 struct Legacy {
     date: DateTimePattern,
@@ -481,6 +481,10 @@ impl Datetimes {
             None => spark_string_to_timestamp(s.text, rules, self.today)?
                 .map(|m| (m, timestamp_string_sub_micros(s.text))),
         };
+        // A past-carrier value is no parse failure: Spark's `checkParsedDiff` sees only those.
+        let parsed = self.checked(parsed, s.pattern, |l| {
+            self.legacy_timestamp(&l.timestamp, s.pattern)
+        })?;
         parsed.map(|v| nanos_of(v, precision)).transpose()
     }
 
@@ -500,6 +504,11 @@ impl Datetimes {
             None => spark_string_to_timestamp_ntz(s.text)
                 .map(|m| (m, timestamp_string_sub_micros(s.text))),
         };
+        let parsed = self.checked(parsed, s.pattern, |l| {
+            l.ntz
+                .as_ref()
+                .is_some_and(|p| self.legacy_timestamp(p, s.pattern))
+        })?;
         parsed.map(|v| nanos_of(v, precision)).transpose()
     }
 
