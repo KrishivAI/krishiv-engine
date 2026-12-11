@@ -35,6 +35,31 @@ impl Resolver<'_> {
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
         let o = p.origin;
+        // `builtin.f` / `system.builtin.f` (Spark 4.2 on): only a built-in table function
+        // answers, never a session's Python UDTF or SQL function of that name; none is
+        // `UNRESOLVABLE_TABLE_VALUED_FUNCTION` named as written (Spark 4.2.0 runs).
+        let parts: Vec<String> = name
+            .split(crate::TABLE_FUNCTION_NAME_SEP)
+            .map(str::to_owned)
+            .collect();
+        if let [qualifier @ .., bare] = parts.as_slice()
+            && super::bind::is_builtin_qualifier(qualifier, self.ctx.profile)
+        {
+            let found = bare.eq_ignore_ascii_case("json_tuple")
+                || matches!(
+                    self.ctx.table_functions.lookup(bare, self.ctx.profile),
+                    TableFunctionLookup::Found(_)
+                );
+            if !found {
+                return Err(AnalysisError::new(
+                    UnresolvableTableValuedFunction {
+                        name: super::catalog::quoted(&parts),
+                    },
+                    o,
+                ));
+            }
+            return self.table_function(p, bare, args, env);
+        }
         if name.eq_ignore_ascii_case("json_tuple") {
             // `FROM json_tuple(..)` is the select list `SELECT json_tuple(..)`
             // over one row.
@@ -90,6 +115,25 @@ impl Resolver<'_> {
                     return Err(AnalysisError::new(
                         NotATableFunction {
                             function_name: def.routine_name(),
+                        },
+                        o,
+                    ));
+                }
+                // `a.b.f` of no catalog `a` is a two-part namespace of the current catalog
+                // (Spark 4.2.0 run); `session.f` / `system.session.f` stay unresolvable.
+                if let [qualifier @ .., _] = parts.as_slice()
+                    && qualifier.len() >= 2
+                    && !super::bind::is_session_qualifier(qualifier)
+                    && let Some((catalog, ident)) = super::bind::locate(self.ctx, &parts)
+                    && catalog.single_part_namespace()
+                    && ident.namespace.len() != 1
+                {
+                    let mut written = ident.namespace;
+                    written.push(ident.name);
+                    return Err(AnalysisError::new(
+                        krishiv_common::error::RequiresSinglePartNamespace {
+                            session_catalog: catalog.name().to_owned(),
+                            identifier: super::catalog::quoted(&written),
                         },
                         o,
                     ));

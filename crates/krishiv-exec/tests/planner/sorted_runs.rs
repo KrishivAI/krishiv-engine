@@ -38,6 +38,7 @@ fn candidate(t: &mut Tpch, mode: &[(&str, &str)], q: &str) -> bool {
 }
 
 const ON: &[(&str, &str)] = &[("krishiv.exec.agg.sortedRuns", "true")];
+const OFF: &[(&str, &str)] = &[("krishiv.exec.agg.sortedRuns", "false")];
 
 #[test]
 fn only_a_plain_integer_scan_key_is_a_candidate() {
@@ -76,7 +77,8 @@ fn only_a_plain_integer_scan_key_is_a_candidate() {
     ];
     for (q, want) in cases {
         assert_eq!(candidate(&mut t, ON, q), want, "{q}");
-        assert!(!candidate(&mut t, &[], q), "flag off: {q}");
+        assert_eq!(candidate(&mut t, &[], q), want, "default (on): {q}");
+        assert!(!candidate(&mut t, OFF, q), "flag off: {q}");
         let pinned = [
             ("krishiv.exec.agg.sortedRuns", "true"),
             ("krishiv.deterministicOrder", "true"),
@@ -106,7 +108,7 @@ fn a_candidate_returns_the_hash_plan_s_rows() {
         r
     };
     assert!(candidate(&mut t, ON, q));
-    assert_eq!(result(&mut t, ON), result(&mut t, &[]));
+    assert_eq!(result(&mut t, ON), result(&mut t, OFF));
 }
 
 /// A file `t` of `(k, v)` with keys `0..keys`, each `per` times, in row
@@ -196,6 +198,8 @@ fn sorted_files_aggregate_by_runs_with_the_hash_plan_s_rows() {
             "on",
             true,
         ),
+        // A computed aggregate argument (TPC-H q15's shape).
+        ("SELECT k, sum(v * (1 - v)) FROM t GROUP BY k", "on", true),
         // A HAVING over the runs' values (the output filter).
         (
             "SELECT k, sum(v) FROM t GROUP BY k HAVING sum(v) > 18",
@@ -213,7 +217,7 @@ fn sorted_files_aggregate_by_runs_with_the_hash_plan_s_rows() {
     ];
     for (q, bounds, commits) in cases {
         let (on, c) = run_counted(&mut t, ON, q);
-        let (off, _) = run_counted(&mut t, &[], q);
+        let (off, _) = run_counted(&mut t, OFF, q);
         assert_eq!(on, off, "{q}");
         let want = if bounds == "on" {
             "Text(\"on\")".to_owned()

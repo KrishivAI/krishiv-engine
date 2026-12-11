@@ -281,7 +281,7 @@ impl Resolver<'_> {
                 // named by its qualifier (`default.f`, `spark_catalog.default.f`).
                 if !f.qualifier.is_empty()
                     && !super::super::bind::is_session_qualifier(&f.qualifier)
-                    && !super::super::bind::is_builtin_qualifier(&f.qualifier)
+                    && !super::super::bind::is_builtin_qualifier(&f.qualifier, self.ctx.profile)
                 {
                     let mut named = f.qualifier.clone();
                     named.push(f.name.clone());
@@ -292,7 +292,8 @@ impl Resolver<'_> {
                     }
                 }
                 super::super::bind::check_function_namespace(self.ctx, f, e.origin)?;
-                let (parts, builtin) = qualified_parts(f, &self.b.search_path, e.origin)?;
+                let (parts, builtin) =
+                    qualified_parts(f, self.ctx.profile, &self.b.search_path, e.origin)?;
                 let session_qualified = super::super::bind::is_session_qualifier(&f.qualifier);
                 let lookup_name = builtin.as_deref().unwrap_or(&f.name);
                 // A SQL-bodied function of the session: the call is replaced by
@@ -573,15 +574,27 @@ impl Resolver<'_> {
                     ) {
                         // A builtin-qualified call (`builtin.f`,
                         // `system.builtin.f`) reaches built-ins only: a
-                        // session UDF of the same name stays unresolved.
+                        // session UDF of the same name, Rust or Python,
+                        // stays unresolved.
                         FunctionLookup::Found(entry)
-                            if builtin.is_some() && matches!(entry.id, FunctionId::Udf { .. }) =>
+                            if builtin.is_some()
+                                && matches!(
+                                    entry.id,
+                                    FunctionId::Udf { .. } | FunctionId::PythonUdf { .. }
+                                ) =>
                         {
-                            return Err(AnalysisError::new(
-                                UnresolvedRoutine {
-                                    routine_name: quoted(&parts),
-                                    search_path: self.b.search_path.clone(),
-                                },
+                            return Err(super::super::bind::builtin_miss(
+                                self.ctx,
+                                &parts,
+                                &self.b.search_path,
+                                e.origin,
+                            ));
+                        }
+                        FunctionLookup::NotFound | FunctionLookup::Sql(_) if builtin.is_some() => {
+                            return Err(super::super::bind::builtin_miss(
+                                self.ctx,
+                                &parts,
+                                &self.b.search_path,
                                 e.origin,
                             ));
                         }

@@ -1045,22 +1045,35 @@ impl Lowerer {
         let ExprKind::Function(f) = &e.kind else {
             return None;
         };
-        let [name] = &f.name.parts[..] else {
-            return None;
-        };
+        let name = Self::builtin_call_name(f)?;
         let lower = name.value.to_ascii_lowercase();
         // `stack` is `inline` over an array of structs ([`Self::generator_arg`]).
         let (kind, outer) = match lower.as_str() {
             "stack" => (krishiv_plan::GeneratorKind::Inline, false),
             other => krishiv_plan::GeneratorKind::of_name(other)?,
         };
-        // A window, a filter or DISTINCT makes it no generator call.
-        (f.over.is_none() && f.filter.is_none() && f.quantifier.is_none()).then_some((
-            kind,
-            outer,
-            f.args.as_slice(),
-            name,
-        ))
+        // `variant_explode` is a table function only: in a select list the
+        // analyzer refuses it (`NOT_A_SCALAR_FUNCTION`; Spark 4.2.0).
+        if kind == krishiv_plan::GeneratorKind::VariantExplode {
+            return None;
+        }
+        // A window, a filter, DISTINCT or `WITHIN GROUP` makes it no generator
+        // call (the analyzer's refusals; Spark 4.2.0).
+        (f.over.is_none()
+            && f.filter.is_none()
+            && f.quantifier.is_none()
+            && f.within_group.is_empty())
+        .then_some((kind, outer, f.args.as_slice(), name))
+    }
+
+    /// The name of a call that may be a built-in: unqualified, or qualified `builtin.` /
+    /// `system.builtin.` from Spark 4.2 on (`f.builtin`).
+    fn builtin_call_name(f: &crate::ast::Function) -> Option<&Ident> {
+        match &f.name.parts[..] {
+            [name] => Some(name),
+            [.., name] if f.builtin => Some(name),
+            _ => None,
+        }
     }
 
     /// Whether `e` calls a built-in aggregate function outside a window
@@ -1068,7 +1081,7 @@ impl Lowerer {
     fn has_aggregate_call(e: &Expr) -> bool {
         if let ExprKind::Function(f) = &e.kind
             && f.over.is_none()
-            && let [name] = &f.name.parts[..]
+            && let Some(name) = Self::builtin_call_name(f)
             && krishiv_plan::analyzer::BuiltinFunctions::is_aggregate(&name.value)
         {
             return true;

@@ -495,6 +495,7 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
     hits.extend(crates_without_readme(root)?);
     hits.extend(stale_package_pages(root));
     hits.extend(crate::package_pages::stale_pages(root)?);
+    hits.extend(crate::packaging::stale(root)?);
     if hits.is_empty() {
         println!("source-guard: OK ({} files)", files.len());
         Ok(())

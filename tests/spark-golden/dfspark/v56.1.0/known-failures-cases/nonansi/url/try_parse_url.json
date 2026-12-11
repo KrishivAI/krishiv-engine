@@ -1,0 +1,12 @@
+{
+  "cases": {
+    "dfs-url-schema-redaction": [
+      8,
+      9,
+      42,
+      43
+    ]
+  },
+  "file": "nonansi/url/try_parse_url",
+  "format_version": 1
+}

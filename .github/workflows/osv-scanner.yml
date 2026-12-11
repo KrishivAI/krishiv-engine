@@ -9,6 +9,9 @@ name: OSV-Scanner
 # the weekly schedule scans everything and uploads SARIF to code
 # scanning. The scan runs in Google's reusable workflows, so its jobs cannot
 # take a Harden-Runner step of ours.
+# `--config` gives every lock file the ignores of the root osv-scanner.toml: by
+# default a lock file reads only the one in its own directory, so the fuzz and
+# client-test locks failed every weekly scan (release retro RR-11).
 
 on:
   pull_request:
@@ -17,6 +20,7 @@ on:
     types: [checks_requested]
   schedule:
     - cron: "17 6 * * 1"
+  workflow_dispatch:
 
 concurrency:
   group: osv-scanner-${{ github.event.pull_request.number || github.ref }}
@@ -40,6 +44,7 @@ jobs:
       upload-sarif: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
       scan-args: |-
         --recursive
+        --config=./osv-scanner.toml
         --experimental-exclude=ui
         ./
 
@@ -64,5 +69,6 @@ jobs:
     with:
       scan-args: |-
         --recursive
+        --config=./osv-scanner.toml
         --experimental-exclude=ui
         ./

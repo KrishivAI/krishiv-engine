@@ -61,7 +61,9 @@ async fn finalize_writes_small_memory_segments_on_a_full_pool() {
             "b",
         )
     };
-    // About 40 KB a batch: a write of one needs 64 KiB plus twice that.
+    // About 40 KB a batch: a compressed write of one needs about 233 KiB of
+    // scratch (`SpillWriter::scratch_bound`), so the memory segments' own
+    // bytes (seven batches) fund it with the 16 KiB left below.
     let batch = |from: i64| {
         let values: ArrayRef = Arc::new(Int64Array::from_iter_values(from..from + 5_000));
         Batch::new(
@@ -84,8 +86,8 @@ async fn finalize_writes_small_memory_segments_on_a_full_pool() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(freed > 0, "the first batch was not spilled");
     assert!(sink.sink(batch(5_000), &mut own, &g).is_ok());
-    // Three more drivers, one batch each, combined and gone.
-    let others: Vec<_> = (2..5).map(ctx).collect();
+    // Six more drivers, one batch each, combined and gone.
+    let others: Vec<_> = (2..8).map(ctx).collect();
     for (i, c) in (2..).zip(&others) {
         let mut l = sink.local_state(c, &g).unwrap_or_else(|e| panic!("{e}"));
         assert!(sink.sink(batch(i * 5_000), &mut l, &g).is_ok());
@@ -106,7 +108,7 @@ async fn finalize_writes_small_memory_segments_on_a_full_pool() {
     let ready = super::ready(&g).unwrap_or_else(|e| panic!("{e}"));
     assert!(ready.memory.is_empty(), "rows kept in memory beside files");
     let rows: u64 = ready.files.iter().map(|(f, _)| f.num_rows()).sum();
-    assert_eq!(rows, 25_000);
+    assert_eq!(rows, 40_000);
     drop((
         ready, g, scratch, held, holder, others, finalizer, sink, join,
     ));
