@@ -10,8 +10,9 @@
 //!   clause, a window, `DISTINCT`, `FILTER` or named arguments is a listed skip.
 //! - The arguments are the seed's own expressions, so both sides see the same literals. A required
 //!   `impl ..OrColumn` parameter gets an INT, DOUBLE or BOOLEAN literal as its Rust value ([`Typed`]), so the
-//!   `i64`, `f64` and `bool` paths are compared too. A literal a builder's Rust type would send as another
-//!   type (a `5L` that fits INT: the `i64` sends INT, as PySpark's `lit` does) is a listed skip.
+//!   `i64`, `f64` and `bool` paths are compared too; a BIGINT literal there stays the seed's column. For a
+//!   plain integer parameter, a literal the Rust type would send as another type (a `5L` that fits INT: the
+//!   `i64` sends INT, as PySpark's `lit` does) is a listed skip.
 //! - An error on both sides counts only when the fixture's Spark outcome is an error of that class; when
 //!   Spark returns rows, the seed is an engine gap (a listed skip, not a pass).
 //!
@@ -436,6 +437,16 @@ struct Tally {
     skips: BTreeMap<&'static str, BTreeMap<Skip, usize>>,
 }
 
+/// Names the analyzer handles itself, not from the registry (`krishiv_functions`' `ANALYZER_HANDLED`):
+/// `like`/`ilike`/`rlike` become the operators, `grouping`/`grouping_id` are rewritten over grouping sets.
+const ANALYZER_HANDLED: &[(&str, FunctionKind)] = &[
+    ("like", FunctionKind::Scalar),
+    ("ilike", FunctionKind::Scalar),
+    ("rlike", FunctionKind::Scalar),
+    ("grouping", FunctionKind::Aggregate),
+    ("grouping_id", FunctionKind::Aggregate),
+];
+
 /// The builders of `function`: `(builder, reversed, zero-filled)`.
 fn builders_of(function: &str) -> impl Iterator<Item = (&'static str, bool, bool)> + '_ {
     super::generated::dispatch::BUILDERS
@@ -462,12 +473,17 @@ fn run(seeds: &[Seed], kinds: &BTreeMap<&str, (FunctionKind, bool)>) -> Tally {
                 continue;
             }
         };
-        let (kind, registered) = kinds
-            .get(seed.function.as_str())
-            .copied()
-            .unwrap_or((FunctionKind::Scalar, true));
+        let Some(&(kind, registry_deterministic)) = kinds.get(seed.function.as_str()) else {
+            if builders_of(&seed.function).next().is_some() {
+                t.failures.push(format!(
+                    "{}: a builder's function is not in the registry",
+                    seed.function
+                ));
+            }
+            continue;
+        };
         // The two sides are two queries, so a function folded from the query's start time differs by the gap.
-        let deterministic = registered && !QUERY_TIME.contains(&seed.function.as_str());
+        let deterministic = registry_deterministic && !QUERY_TIME.contains(&seed.function.as_str());
         for (builder, reversed, zeros) in builders_of(&seed.function) {
             let mut items: VecDeque<Arc<Expr>> = call.args.iter().cloned().collect();
             if reversed {
@@ -540,6 +556,7 @@ fn every_generated_builder_builds_the_call_sql_builds() {
         .functions()
         .iter()
         .map(|d| (d.name, (d.kind, d.deterministic)))
+        .chain(ANALYZER_HANDLED.iter().map(|&(n, k)| (n, (k, true))))
         .collect();
     let seeds = seeds();
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
