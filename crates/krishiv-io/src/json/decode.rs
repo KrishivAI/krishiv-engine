@@ -1691,6 +1691,10 @@ impl JsonDecoder {
                             }
                             NVal::Null
                         }
+                        // The upgrade error read in place does not end the
+                        // record: the walk (`moved::record`) decides. So a
+                        // later column's other fatal error returns first,
+                        // not in Spark's document order; both fail the query.
                         Err(Fail::Fatal(e)) if replay.is_none() && is_parse_by_new_parser(&e) => {
                             upgrade = true;
                             NVal::Null

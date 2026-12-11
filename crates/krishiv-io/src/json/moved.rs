@@ -60,7 +60,7 @@ pub(crate) fn record<'s>(
         let (slot, _) = column(name)?;
         Some((slot, &shapes.get(slot)?.as_ref()?.1))
     };
-    let raised = RefCell::new(None);
+    let raised = RefCell::new(Vec::new());
     let mut leaf = |shape: &&Shape, node: usize| {
         // A string column at a closing bracket reads its text under exact
         // string parsing (the file's bytes); Jackson's generator fails to
@@ -77,14 +77,17 @@ pub(crate) fn record<'s>(
             Ok(_) | Err(Fail::Partial(..)) => Leaf::Converts,
             Err(Fail::Whole(_)) => Leaf::Fails,
             Err(Fail::Fatal(e)) => {
-                raised.borrow_mut().get_or_insert(e);
+                raised.borrow_mut().push((node, e));
                 Leaf::Raises
             }
         }
     };
     let root = cursor::walk(&toks, &by_name, &mut leaf);
-    if root.raised.is_some()
-        && let Some(e) = raised.into_inner()
+    // The query fails with the error of the scalar that left the root, not
+    // with an earlier one a map caught (Spark 4.3.0: "Fail to parse
+    // '33/01/2020'" for `{"m":{"a":{"d":"32/01/2020"},"t":"33/01/2020"}}`).
+    if let Some(at) = root.raised
+        && let Some((_, e)) = raised.into_inner().into_iter().rfind(|(n, _)| *n == at)
     {
         return Err(e);
     }
@@ -180,14 +183,10 @@ impl Reader<'_, '_> {
     fn value(&self, got: &Got, shape: &Shape) -> NVal {
         match (got, shape) {
             // A string read at a closing bracket: its text.
-            (Got::Leaf(node), _) if matches!(self.toks.get(*node), Some(Tok::End(_))) => {
-                match self.toks.get(*node) {
-                    Some(Tok::End(true)) => NVal::Leaf(Val::Text("}".to_owned())),
-                    _ => NVal::Leaf(Val::Text("]".to_owned())),
-                }
-            }
-            (Got::Leaf(node), _) => {
-                match self.conv.value(
+            (Got::Leaf(node), _) => match self.toks.get(*node) {
+                Some(Tok::End(true)) => NVal::Leaf(Val::Text("}".to_owned())),
+                Some(Tok::End(false)) => NVal::Leaf(Val::Text("]".to_owned())),
+                _ => match self.conv.value(
                     shape,
                     "",
                     self.nodes.get(*node).copied().flatten(),
@@ -195,8 +194,8 @@ impl Reader<'_, '_> {
                 ) {
                     Ok(v) | Err(Fail::Partial(v, _)) => v,
                     Err(Fail::Whole(_) | Fail::Fatal(_)) => NVal::Null,
-                }
-            }
+                },
+            },
             (Got::Struct(members), Shape::Struct(fields, _)) => {
                 let mut out = vec![NVal::Null; fields.len()];
                 for (i, got) in members {

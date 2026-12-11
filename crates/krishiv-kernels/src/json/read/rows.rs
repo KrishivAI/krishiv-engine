@@ -72,8 +72,9 @@ pub fn read_json(
             }
         }
         // A later pass reads every row of the batch again, not only the
-        // moved ones: deliberate, as building the column from two passes
-        // would cost more code than this rare path (EXCEPTION with the
+        // moved ones or the rows that met the upgrade error in place and the
+        // walk did not reach: deliberate, as building the column from two
+        // passes would cost more code than this rare path (EXCEPTION with the
         // upgrade error inside a map) is worth.
         match pass.out {
             Some(out) if !added => return Ok(out),
@@ -427,7 +428,7 @@ fn rewrite(
                 Raw::Null => Tok::Null,
             })
             .collect();
-        let raised = RefCell::new(None);
+        let raised = RefCell::new(Vec::new());
         let mut leaf = |f: &&Field, node: usize| {
             // A string at a closing bracket: `from_json` has no file bytes,
             // so Jackson's generator fails to copy the token (Spark 4.3.0).
@@ -444,14 +445,16 @@ fn rewrite(
                 Ok(()) => Leaf::Converts,
                 Err(Fault::Poison | Fault::Sealed) => Leaf::Fails,
                 Err(Fault::Internal(e)) => {
-                    raised.borrow_mut().get_or_insert(e);
+                    raised.borrow_mut().push((node, e));
                     Leaf::Raises
                 }
             }
         };
         let root = cursor::walk(&toks, &column, &mut leaf);
-        if root.raised.is_some()
-            && let Some(e) = raised.into_inner()
+        // The error of the scalar that left the root, not an earlier one a map
+        // caught (see `moved::record`).
+        if let Some(at) = root.raised
+            && let Some((_, e)) = raised.into_inner().into_iter().rfind(|(n, _)| *n == at)
         {
             return Err(Fault::Internal(e));
         }

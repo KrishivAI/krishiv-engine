@@ -930,6 +930,17 @@ fn the_converters_read_on_after_the_parser_moved() {
         // Probe 8: a date the moved parser never reaches does not raise,
         // wherever the schema puts it, and nested too.
         (
+            // The map caught `32/01/2020`; the root raises at `t`'s value, so
+            // the query names `33/01/2020` (Fable review 731e36660, finding 1;
+            // Spark 4.3.0, all four forms).
+            "rootdateother",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}},"t":"33/01/2020"}},"x":1}}"#),
+            "m map<string,struct<d: date>>, t date, x int",
+            "m, t, x",
+            "UPGRADE 33/01/2020",
+            "UPGRADE 33/01/2020",
+        ),
+        (
             "skipped",
             format!(r#"{{"m":{{"a":{{"d":{bad}}}}},"t":{bad}}}"#),
             "m map<string,struct<d: date>>, t date",
