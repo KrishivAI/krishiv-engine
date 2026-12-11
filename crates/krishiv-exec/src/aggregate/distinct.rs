@@ -529,6 +529,18 @@ pub(crate) struct DistinctCount {
     hooks: Arc<Hooks>,
 }
 
+/// Where the distinct arguments of `spec` stop being compared sorted: the planner's boundary when it set one
+/// (the keys and the first distinct arguments, which it puts first, are sorted), else the end of the keys
+/// (every distinct argument keeps its entry order).
+pub(crate) fn pairs_boundary(spec: &AggregateSpec) -> usize {
+    let k = spec.group_by.len();
+    if spec.unsorted_map_keys_from == usize::MAX {
+        k
+    } else {
+        spec.unsorted_map_keys_from.max(k)
+    }
+}
+
 /// Whether [`DistinctCount`] covers `spec` with the distinct flags
 /// `distinct`: one distinct aggregate, a `count` without a mask, under a
 /// `GROUP BY` whose keys the arrow-row encoder takes, every aggregate over
@@ -588,7 +600,7 @@ impl DistinctCount {
         let pairs = make(AggregateSpec {
             group_by: spec.group_by.iter().chain(&count.args).copied().collect(),
             // The distinct arguments keep their map entry order.
-            unsorted_map_keys_from: spec.group_by.len(),
+            unsorted_map_keys_from: pairs_boundary(spec),
             aggregates: Vec::new(),
             output: AggregateOutput::Partial,
             require_unit_weights: true,

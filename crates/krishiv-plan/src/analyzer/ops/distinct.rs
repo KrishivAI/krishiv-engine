@@ -37,33 +37,78 @@ impl Resolver<'_> {
         group: &[Bound],
         items: &[Bound],
     ) -> bool {
-        let maps_keep_order = self.ctx.profile < crate::analyzer::SparkProfile::V4_3
-            || !self.ctx.conf.insert_map_sort_in_distinct;
-        if !maps_keep_order {
+        if !self.maps_keep_order() {
             return false;
         }
         let mut memo = HashMap::new();
-        let keys: HashSet<u128> = group
-            .iter()
-            .filter(|b| matches!(b.expr.node, ExprNode::Resolved(ResolvedExpr::Column(_))))
-            .map(|b| semantic_key(&b.expr, &mut memo))
-            .collect();
-        if keys.is_empty() {
-            return false;
+        let keys = key_column_keys(group, &mut memo);
+        !keys.is_empty()
+            && Self::aggregate_calls(items)
+                .iter()
+                .any(|(_, f)| is_mixed_call(f, &keys, &mut memo))
+    }
+
+    /// Whether maps keep their entry order in `DISTINCT` arguments at all: before 4.3, or with
+    /// `spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled` off.
+    pub(in crate::analyzer) fn maps_keep_order(&self) -> bool {
+        self.ctx.profile < crate::analyzer::SparkProfile::V4_3
+            || !self.ctx.conf.insert_map_sort_in_distinct
+    }
+
+    /// For a plain aggregate (the expansion declined, or was not asked) whose `DISTINCT` call is
+    /// mixed (see [`Self::mixed_key_map_distinct`]): `items` with the key-equal arguments of each
+    /// such `count` put first, and how many there are, so the aggregate's boundary is
+    /// `grouping.len()` plus that count (argument order does not change a `count`). Any other
+    /// mixed call, and any select list with an inlined SQL function (its calls are keyed by node
+    /// address, which a rewrite changes), is refused rather than answered in the wrong order.
+    pub(in crate::analyzer) fn key_args_first(
+        &self,
+        group: &[Bound],
+        items: &[Bound],
+        origin: Origin,
+    ) -> Result<Option<(Vec<Bound>, usize)>, AnalysisError> {
+        if !self.mixed_key_map_distinct(group, items) {
+            return Ok(None);
         }
-        let is_map = |a: &Arc<Expr>| {
-            a.resolved_type()
-                .is_some_and(|t| crate::analyzer::holds_map(&t))
-        };
-        Self::aggregate_calls(items).iter().any(|(_, f)| {
-            f.distinct
-                && f.args
+        if !self.call_keys(&mut HashMap::new()).is_empty() {
+            return Err(unsupported(
+                "a DISTINCT call over a grouping map column and another map beside an inlined SQL function",
+                origin,
+            ));
+        }
+        let mut memo = HashMap::new();
+        let keys = key_column_keys(group, &mut memo);
+        let mut on_key_count = 0usize;
+        let mut out = Vec::with_capacity(items.len());
+        for b in items {
+            let expr = Arc::clone(&b.expr).transform_up(&mut |x| {
+                let ExprNode::Resolved(ResolvedExpr::Function(f)) = &x.node else {
+                    return Ok(x);
+                };
+                if !is_mixed_call(f, &keys, &mut memo) {
+                    return Ok(x);
+                }
+                if f.id.name() != "count" {
+                    return Err(unsupported(
+                        "a DISTINCT call other than count over a grouping map column and another map",
+                        origin,
+                    ));
+                }
+                let (on_key, off_key): (Vec<_>, Vec<_>) = f
+                    .args
                     .iter()
-                    .any(|a| keys.contains(&semantic_key(a, &mut memo)))
-                && f.args
-                    .iter()
-                    .any(|a| is_map(a) && !keys.contains(&semantic_key(a, &mut memo)))
-        })
+                    .cloned()
+                    .partition(|a| keys.contains(&semantic_key(a, &mut memo)));
+                on_key_count = on_key.len();
+                let mut e = Arc::unwrap_or_clone(x);
+                if let ExprNode::Resolved(ResolvedExpr::Function(f)) = &mut e.node {
+                    f.args = on_key.into_iter().chain(off_key).collect();
+                }
+                Ok(Arc::new(e))
+            })?;
+            out.push(Bound { expr, ..b.clone() });
+        }
+        Ok(Some((out, on_key_count)))
     }
 
     /// The aggregate calls of bound select items, once each (keyed as the
@@ -556,10 +601,7 @@ impl Resolver<'_> {
         // own keys) keep entry order; 4.3 normalizes them (sorted entries)
         // like every grouping key, unless
         // `spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled` is off.
-        if map_arg_off_key
-            && (self.ctx.profile < crate::analyzer::SparkProfile::V4_3
-                || !self.ctx.conf.insert_map_sort_in_distinct)
-        {
+        if map_arg_off_key && self.maps_keep_order() {
             r1 = self.with_unsorted_map_keys(origin, r1, key_attrs.len() + on_key_count)?;
         }
         // The second aggregate's calls, keyed by the originals' text.
@@ -705,9 +747,7 @@ impl Resolver<'_> {
         grouping: &[Arc<Expr>],
         aggregates: &[Arc<Expr>],
     ) -> bool {
-        let maps_keep_order = self.ctx.profile < crate::analyzer::SparkProfile::V4_3
-            || !self.ctx.conf.insert_map_sort_in_distinct;
-        keeps_map_order(maps_keep_order, grouping, aggregates)
+        keeps_map_order(self.maps_keep_order(), grouping, aggregates)
     }
 
     /// `r` (an aggregate the analyzer built, `Rel::agg` set) rebuilt so its
@@ -1006,4 +1046,35 @@ pub(in crate::analyzer) fn keeps_map_order(
         });
     }
     keeps
+}
+
+/// The semantic keys of the grouping expressions that are plain columns (Spark's
+/// `InsertMapSortInAggregate` puts such a key's sorted alias in place of an equal argument).
+fn key_column_keys(group: &[Bound], memo: &mut HashMap<usize, u128>) -> HashSet<u128> {
+    group
+        .iter()
+        .filter(|b| matches!(b.expr.node, ExprNode::Resolved(ResolvedExpr::Column(_))))
+        .map(|b| semantic_key(&b.expr, memo))
+        .collect()
+}
+
+/// Whether `f` is a `DISTINCT` call with a map argument equal to a key column beside a map
+/// argument that is none.
+fn is_mixed_call(
+    f: &ResolvedFunction,
+    keys: &HashSet<u128>,
+    memo: &mut HashMap<usize, u128>,
+) -> bool {
+    let is_map = |a: &Arc<Expr>| {
+        a.resolved_type()
+            .is_some_and(|t| crate::analyzer::holds_map(&t))
+    };
+    f.kind == FunctionKind::Aggregate
+        && f.distinct
+        && f.args
+            .iter()
+            .any(|a| is_map(a) && keys.contains(&semantic_key(a, memo)))
+        && f.args
+            .iter()
+            .any(|a| is_map(a) && !keys.contains(&semantic_key(a, memo)))
 }

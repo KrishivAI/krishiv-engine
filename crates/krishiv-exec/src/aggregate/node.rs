@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arrow_schema::SchemaRef;
 use krishiv_memory::SpillScope;
 
-use super::distinct::{DistinctChoice, DistinctCount, DistinctCountNode, covers};
+use super::distinct::{DistinctChoice, DistinctCount, DistinctCountNode, covers, pairs_boundary};
 use super::{
     AggInput, AggregateExpr, AggregateOutput, AggregateSpec, HashAggregate, PartialAggregate,
     unsupported,
@@ -191,7 +191,11 @@ pub(crate) fn distinct_plan_keeping(
             .collect(),
         output: AggregateOutput::Partial,
         require_unit_weights: true,
-        unsorted_map_keys_from: if keep_map_order { k } else { usize::MAX },
+        unsorted_map_keys_from: if keep_map_order {
+            pairs_boundary(&spec)
+        } else {
+            usize::MAX
+        },
         ..spec.clone()
     };
     let first_schema = first.output_schema()?;

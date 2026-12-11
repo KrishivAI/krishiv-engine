@@ -246,7 +246,7 @@ fn a_correlated_subquery_keeps_the_entry_order_of_distinct_map_arguments() -> R 
 
 /// A distinct argument that is a grouping column stays sorted when another distinct argument is
 /// a map off the key (Spark 4.2.1 and 4.3.0 with the setting off, real runs 2026-12-10:
-/// q1 2, q2 1 and 2, q8 1 and 2).
+/// q1 2, q2 1 and 2, q8 1 and 2; the two review queries 2 and 3).
 fn key_beside_off_key(s: &Session) -> R<Vec<Vec<Vec<i64>>>> {
     const D: &str = "(SELECT * FROM VALUES (map('a',1,'b',2), map('x',1,'y',2)), \
                      (map('b',2,'a',1), map('x',1,'y',2)), \
@@ -259,6 +259,10 @@ fn key_beside_off_key(s: &Session) -> R<Vec<Vec<Vec<i64>>>> {
              FROM {D} GROUP BY m"
         ),
         format!("SELECT count(DISTINCT m, m2) FROM {D} GROUP BY m"),
+        // The expansion declines these (a lateral alias, a window): the plain plan keeps the key-equal
+        // argument inside the boundary (Spark 2 and 3, real runs 2026-12-11).
+        format!("SELECT count(DISTINCT m, m2) AS c, c + 1 FROM {D} GROUP BY m"),
+        format!("SELECT count(DISTINCT m, m2), sum(count(*)) OVER () FROM {D} GROUP BY m"),
     ] {
         let mut r = rows(s, &sql)?;
         r.sort();
@@ -282,7 +286,13 @@ fn a_key_argument_stays_sorted_beside_an_off_key_map_argument() -> R {
         let got = key_beside_off_key(s)?;
         assert_eq!(
             got,
-            [vec![vec![1, 2]], vec![vec![1, 2]], vec![vec![2]]],
+            [
+                vec![vec![1, 2]],
+                vec![vec![1, 2]],
+                vec![vec![2]],
+                vec![vec![2, 3]],
+                vec![vec![2, 3]],
+            ],
             "{got:?}"
         );
     }

@@ -759,7 +759,9 @@ pub(crate) fn distinct_phases(
         .filter(|(_, d)| !**d)
         .map(|(a, _)| a.clone())
         .collect();
-    let unsorted = keep_map_order.then_some(k);
+    // The first `b - k` distinct arguments (the planner puts the ones equal to a key first) are
+    // sorted like the keys; a plan without a boundary of its own keeps all of them unsorted.
+    let unsorted = keep_map_order.then(|| single.unsorted_map_keys_from.map_or(k, |b| b.max(k)));
     let first = AggregatePlan {
         unsorted_map_keys_from: unsorted,
         group_by: single.group_by.iter().chain(dargs).copied().collect(),
@@ -861,7 +863,7 @@ pub(crate) fn fused_distinct<'p>(
         }
     }
     let single = AggregatePlan {
-        unsorted_map_keys_from: None,
+        unsorted_map_keys_from: first.unsorted_map_keys_from,
         group_by: first.group_by.get(..k)?.to_vec(),
         aggregates,
         distinct,

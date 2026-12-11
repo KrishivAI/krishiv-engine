@@ -713,6 +713,18 @@ impl Resolver<'_> {
         } else if let Some(r) = self.rewrite_distinct(origin, c, &group, items, global, env)? {
             return Ok(r);
         }
+        // A `DISTINCT` call over a grouping map column and another map the expansion did not take
+        // (a lateral alias, a window or a collated call beside it): its key-equal arguments go
+        // first and stay inside the boundary.
+        let reordered = if analytics.is_none() {
+            self.key_args_first(&group, items, origin)?
+        } else {
+            None
+        };
+        let (items, boundary) = match &reordered {
+            Some((v, on_key)) => (v.as_slice(), Some(group.len() + on_key)),
+            None => (items, None),
+        };
         // Physical keys: lifting matches what the aggregate computes, so an
         // inlined call is keyed by its body here (never by `call_keys`).
         let mut memo = HashMap::new();
@@ -770,7 +782,7 @@ impl Resolver<'_> {
             having: None,
             distinct_rewritten: false,
             metric: None,
-            unsorted_map_keys_from: None,
+            unsorted_map_keys_from: boundary,
         };
         if base.len() == items.len() {
             return self.aggregate_rel(origin, info, &[]);
