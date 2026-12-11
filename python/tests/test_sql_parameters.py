@@ -257,7 +257,8 @@ def test_a_decimal_percentile_does_not_depend_on_the_callers_decimal_context(spa
     import decimal as d
 
     frame = spark.sql("select cast(id as decimal(12, 0)) v from (select explode(array(123456789)) id)")
-    expected = rows(frame.summary("50%"))
+    expected = [("50%", "123456789")]
+    assert rows(frame.summary("50%")) == expected
     with d.localcontext() as ctx:
         ctx.prec = 3
         ctx.traps[d.Inexact] = True

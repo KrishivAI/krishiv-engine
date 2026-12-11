@@ -821,10 +821,11 @@ impl Resolver<'_> {
         item: &Arc<Expr>,
         err: AnalysisError,
     ) -> AnalysisError {
-        let inner = match &item.node {
-            ExprNode::Alias { expr, .. } | ExprNode::MultiAlias { expr, .. } => expr,
-            _ => item,
-        };
+        // Consecutive aliases (`.alias("x").alias("y")`) wrap one expression.
+        let mut inner = item;
+        while let ExprNode::Alias { expr, .. } | ExprNode::MultiAlias { expr, .. } = &inner.node {
+            inner = expr;
+        }
         if !err
             .error
             .error_class()

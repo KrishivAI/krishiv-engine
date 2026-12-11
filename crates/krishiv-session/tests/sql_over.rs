@@ -163,10 +163,27 @@ fn a_query_over_frames_keeps_the_request_tags_and_its_statement() {
         &s,
         "SELECT CAST(query_text AS STRING) FROM system.queries WHERE tags['over-job'] IS NOT NULL",
     ));
-    assert!(
-        rows.iter().any(|t| t.contains("SELECT id FROM f")),
-        "the run lists the statement under the request tag: {rows:?}"
+    assert_eq!(
+        rows,
+        ["SELECT id FROM f"],
+        "the run lists exactly the statement under the request tag"
     );
+}
+
+/// A frame whose own plan reads a table of the same name as its key is inserted once: the
+/// replacement does not descend into the inserted plan (review of #1220).
+#[test]
+fn a_frame_reading_its_own_name_is_inserted_once() {
+    let s = Session::new().unwrap();
+    block_on(
+        run(&s, "SELECT * FROM VALUES (1, 'a'), (2, 'b') t(id, x)")
+            .create_or_replace_temp_view("f"),
+    )
+    .unwrap();
+    let frame = run(&s, "SELECT id FROM f");
+    let frames = vec![("f".to_owned(), frame)];
+    let query = block_on(s.sql_over("SELECT * FROM f", &frames)).unwrap();
+    assert_eq!(shown(&query), ["1", "2"]);
 }
 
 #[test]

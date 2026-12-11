@@ -330,3 +330,21 @@ fn a_comparison_made_null_by_its_cast_is_not_folded_by_is_null() {
         "true"
     );
 }
+
+/// The nullability of the result, not only its value: a comparison made nullable by its cast
+/// stays nullable, and a CASE with a nullable condition over non-null branches does not (Spark).
+#[test]
+fn the_nullability_of_comparisons_and_case_follows_spark() {
+    let s = Session::new().unwrap();
+    block_on(s.sql("SET spark.sql.ansi.enabled = false")).unwrap();
+    let nullable = |sql: &str| -> bool {
+        let df = block_on(s.sql(sql)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        block_on(df.schema()).unwrap().field(0).is_nullable()
+    };
+    let cmp = "concat('bad', CAST(id AS STRING)) = 1";
+    assert!(nullable(&format!("SELECT ({cmp}) FROM range(1)")));
+    assert!(!nullable(&format!("SELECT ({cmp}) IS NULL FROM range(1)")));
+    assert!(!nullable(&format!(
+        "SELECT CASE WHEN ({cmp}) THEN 1 ELSE 2 END FROM range(1)"
+    )));
+}

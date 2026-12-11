@@ -129,7 +129,8 @@ impl BucketTarget {
             .iter()
             .map(|c| format!("`{}`", c.replace('`', "``")))
             .collect();
-        df.select_expr([
+        // Generated from the column names: a name such as `${x}` is not a variable reference.
+        df.select_generated_expr([
             "*".to_owned(),
             format!(
                 "pmod(hash({}), {}) AS `{name}`",

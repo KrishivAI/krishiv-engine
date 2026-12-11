@@ -1094,7 +1094,7 @@ impl Session {
                         }
                     }
                 }
-                let root = root.transform_down(&mut |node| {
+                let root = root.transform_up(&mut |node| {
                     let PlanNode::Read(ReadSource::Table { name, .. }) = &node.node else {
                         return Ok::<_, std::convert::Infallible>(node);
                     };

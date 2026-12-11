@@ -364,7 +364,6 @@ impl DataFrame {
     ///
     /// # Errors
     /// As [`Self::select_expr`].
-    #[cfg(feature = "unstable-ir")]
     pub fn select_generated_expr(
         &self,
         exprs: impl IntoIterator<Item = impl AsRef<str>>,
