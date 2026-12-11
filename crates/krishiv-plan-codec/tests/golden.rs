@@ -193,7 +193,9 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
         // `moment_aggregates` and it has no directory of its own; likewise
         // `collated_min_max`, whose struct argument files its plans under
         // `nested_types`; and `nested_literals`, whose literal's type is a
-        // nested type too, so its plans file there.
+        // nested type too, so its plans file there; and `table_delete_where`,
+        // whose plan is always a table write, so its plans file under
+        // `table_write`.
         assert!(
             files > 0
                 || matches!(
@@ -202,6 +204,7 @@ fn the_registry_is_sorted_and_every_feature_has_goldens() {
                         | Feature::CollatedMinMax
                         | Feature::NestedLiterals
                         | Feature::FileSourceSchema
+                        | Feature::TableDeleteWhere
                 ),
             "{id}: no golden files in {}",
             dir.display()

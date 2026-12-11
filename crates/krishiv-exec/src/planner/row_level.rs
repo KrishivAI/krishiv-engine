@@ -1016,4 +1016,64 @@ mod tests {
             .expect("refused");
         assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
     }
+
+    #[test]
+    fn a_metadata_only_delete_takes_the_read_filter_only_when_it_translates_exactly() {
+        use krishiv_plan::{
+            AttrId, BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, ResolvedExpr,
+            ResolvedFunction,
+        };
+        let a = BoundColumn {
+            id: AttrId(1),
+            name: "a".to_owned(),
+            data_type: krishiv_types::DataType::Integer,
+            nullable: true,
+        };
+        let call = |b: Builtin, args: Vec<Expr>| {
+            Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+                ResolvedFunction {
+                    id: FunctionId::Builtin(b),
+                    kind: FunctionKind::Scalar,
+                    args: args.into_iter().map(Arc::new).collect(),
+                    distinct: false,
+                    filter: None,
+                    within_group: Vec::new(),
+                    data_type: krishiv_types::DataType::Boolean,
+                    nullable: true,
+                    deterministic: true,
+                },
+            )))
+        };
+        let column = || Expr::new(ExprNode::Resolved(ResolvedExpr::Column(a.clone())));
+        let request = |filter: Option<Expr>| {
+            RowLevelWrite::new(
+                RowLevelOperation::Delete,
+                "t",
+                table_schema(),
+                Vec::new(),
+                filter.map(Arc::new),
+            )
+        };
+        // No condition: every row goes.
+        assert_eq!(
+            request(None).delete_where_filter(),
+            Some(krishiv_io::PushdownExpr::Constant(true))
+        );
+        let is_null = call(Builtin::IsNull, vec![column()]);
+        assert_eq!(
+            request(Some(is_null.clone())).delete_where_filter(),
+            Some(krishiv_io::PushdownExpr::IsNull(ColumnPath::new("a")))
+        );
+        // `a IS NULL AND (NOT a) IS NULL`: the second conjunct does not translate. The conflict
+        // check may keep the superset `a IS NULL`; a delete by it would remove too many rows.
+        let partly = request(Some(call(
+            Builtin::And,
+            vec![
+                is_null,
+                call(Builtin::IsNull, vec![call(Builtin::Not, vec![column()])]),
+            ],
+        )));
+        assert!(partly.read_filter_pushdown().is_some());
+        assert_eq!(partly.delete_where_filter(), None);
+    }
 }
