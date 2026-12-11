@@ -529,16 +529,22 @@ impl Session {
     }
 
     /// Runs `query` on the calling task as `sql` would, for text the session built from a
-    /// statement it already substituted (`CACHE TABLE t AS query`): `spans` are the substituted
-    /// names in `query`, kept while substituting again leaves the text as it is.
+    /// statement it already substituted (`CACHE TABLE t AS query`): `query` is not substituted again,
+    /// and `spans` are the substituted names in it.
     pub(crate) async fn sql_here_spanned(
         &self,
         query: &str,
         spans: Vec<krishiv_sql::ast::Span>,
     ) -> Result<DataFrame, KrishivError> {
         // Boxed: one more nested future level overflows the compiler's query depth in the binaries.
-        let inner =
-            self.sql_here_inner(query, Arc::default(), spans, None, false, Substitution::Due);
+        let inner = self.sql_here_inner(
+            query,
+            Arc::default(),
+            spans,
+            None,
+            false,
+            Substitution::Done,
+        );
         Box::pin(inner)
             .await
             .and_then(Ran::into_frame)

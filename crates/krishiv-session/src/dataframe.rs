@@ -378,10 +378,12 @@ impl DataFrame {
         substitute: bool,
     ) -> Result<Self, KrishivError> {
         let options = self.session.parser_options();
+        // One configuration snapshot for the whole list.
+        let substitute_with = substitute.then(|| self.session.snapshot_substituter());
         let mut lowered = Vec::new();
         for text in exprs {
-            let text = if substitute {
-                self.session.substituted(text.as_ref())
+            let text = if let Some(with) = &substitute_with {
+                std::borrow::Cow::Owned(with(text.as_ref()))
             } else {
                 std::borrow::Cow::Borrowed(text.as_ref())
             };

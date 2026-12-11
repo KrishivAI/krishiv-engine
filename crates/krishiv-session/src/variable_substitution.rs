@@ -39,6 +39,11 @@ impl crate::Session {
     /// answers (a query that substitutes in several steps sees one configuration).
     #[cfg(feature = "unstable-ir")]
     pub fn variable_substituter(&self) -> impl Fn(&str) -> String + Send + Sync + 'static {
+        self.snapshot_substituter()
+    }
+
+    /// [`Self::variable_substituter`] for the crate's own callers, with no feature gate.
+    pub(crate) fn snapshot_substituter(&self) -> impl Fn(&str) -> String + Send + Sync + 'static {
         let (session, config) = (self.clone(), self.state.conf.snapshot());
         move |query| session.substituted_by(&config, query).into_owned()
     }

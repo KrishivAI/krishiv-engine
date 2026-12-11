@@ -223,3 +223,18 @@ fn generated_expressions_are_not_substituted() {
     // A user's expression string is substituted, as Spark's `selectExpr` is.
     assert_eq!(shown(&df.select_expr([text]).unwrap()), ["2"]);
 }
+
+#[test]
+fn cache_table_as_select_substitutes_once() {
+    let s = Session::new().unwrap();
+    s.conf().set("my.a", "$").unwrap();
+    s.conf().set("my.b", "other").unwrap();
+    // `${my.a}` is `$`, which the text then follows with `{my.b}`: Spark substitutes once, so
+    // the value stays `${my.b}`.
+    block_on(s.sql("CACHE TABLE cached AS SELECT '${my.a}{my.b}' AS v")).unwrap();
+    assert_eq!(
+        shown(&run(&s, "SELECT v FROM cached")),
+        ["${my.b}"],
+        "the cached view holds the text substituted once"
+    );
+}
