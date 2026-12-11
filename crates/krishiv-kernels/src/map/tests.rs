@@ -1074,17 +1074,19 @@ fn every_builder_stores_a_negative_zero_key_as_zero_and_one_nan() {
     assert_eq!(e.error_class(), ErrorClass::DuplicatedMapKey);
 
     // map_concat: the same key in two maps
+    // Raw maps (as read from a file), not built by `create_map`: a raw -0.0 key.
     let one = |k: f64| -> ArrayRef {
-        Arc::new(
-            create_map(
-                &[doubles(&[k])],
-                &[ints(&[Some(1)])],
-                1,
-                &entries,
-                DedupPolicy::Exception,
-            )
-            .unwrap(),
-        )
+        let DataType::Struct(fields) = entries.data_type().clone() else {
+            unreachable!()
+        };
+        let s = StructArray::new(fields, vec![doubles(&[k]), ints(&[Some(1)])], None);
+        Arc::new(MapArray::new(
+            Arc::clone(&entries),
+            OffsetBuffer::from_lengths([1]),
+            s,
+            None,
+            false,
+        ))
     };
     let m = concat(&[one(-0.0)], 1, &entries, DedupPolicy::Exception).unwrap();
     assert_eq!(sign(&only_keys(&m)), [false]);
