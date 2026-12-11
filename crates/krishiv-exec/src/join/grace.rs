@@ -88,10 +88,12 @@ impl Part {
 }
 
 /// Writes the in-memory chunks of the `chosen` parts to one new spill file
-/// each. Unless it `must`, it declines (returns `(0, 0)`, nothing changed)
-/// when the rows plus the pool's free memory, its spill-scratch floor
-/// included, cannot fund the writers' scratch; one that must write takes
-/// what is missing from the pool as each write needs it. Their memory is
+/// each, in the largest slices, from [`WRITE_SLICE`] down to
+/// [`MIN_WRITE_SLICE`], whose scratch the rows plus the pool's free memory,
+/// its spill-scratch floor included, can fund. Unless it `must`, it
+/// declines (returns `(0, 0)`, nothing changed) when not even the smallest
+/// slice's can be funded; one that must write takes what is missing from
+/// the pool as each write needs it. Their memory is
 /// released **first**: a writer needs scratch (its buffer and an encoded
 /// frame), and with the pool full that can only come from the bytes being
 /// spilled or the floor. The chunks stay in RAM, unaccounted, only
@@ -112,13 +114,14 @@ pub(crate) async fn spill_parts(
         .map(Part::bytes)
         .sum();
     let mut topup = ctx.consumer().reservation().for_spill_scratch();
-    let funded = topup.try_grow(SPILL_SCRATCH.saturating_sub(held)).is_ok();
-    if held == 0 || !(funded || must) {
+    let funded = fund_slice(&mut topup, held);
+    if held == 0 || !(funded.is_some() || must) {
         // Scratch a caller lent is not needed.
         ctx.consumer().consumer().release_credit();
         return Ok((0, 0));
     }
     topup.shrink_to_credit(topup.size());
+    let slice = funded.unwrap_or(WRITE_SLICE);
     // From here until the freed credit is back in the pool, the rows count
     // as about to be released, so another driver's round that cannot spill
     // waits for them instead of failing. No arbitration inside: the
@@ -163,7 +166,7 @@ pub(crate) async fn spill_parts(
             for (p, chunks, scratch) in jobs {
                 let mut w = scope.writer(Arc::clone(&schema), scratch)?;
                 for c in &chunks {
-                    write_sliced(&mut w, c)?;
+                    write_in_slices(&mut w, c, slice)?;
                 }
                 drop(chunks);
                 files.push((p, w.finish()?));
@@ -208,6 +211,28 @@ pub(crate) fn write_in_slices(w: &mut SpillWriter, batch: &Batch, slice: usize) 
 
 /// Bytes per spill write.
 pub(crate) const WRITE_SLICE: usize = 64 << 10;
+
+/// The smallest slice [`spill_parts`] writes in when its rows and the pool
+/// cannot fund a [`WRITE_SLICE`] write's scratch: about 100 KiB of scratch,
+/// most of it the writer's buffer.
+pub(crate) const MIN_WRITE_SLICE: usize = 8 << 10;
+
+/// The largest slice, halving from [`WRITE_SLICE`] to [`MIN_WRITE_SLICE`],
+/// whose writer scratch the `held` bytes being spilled plus a top-up from
+/// the pool into `topup` can fund; `None` when not even the smallest's.
+fn fund_slice(topup: &mut Reservation, held: usize) -> Option<usize> {
+    let mut slice = WRITE_SLICE;
+    loop {
+        let need = SpillWriter::scratch_bound(slice).saturating_sub(held);
+        if topup.try_grow(need).is_ok() {
+            return Some(slice);
+        }
+        if slice <= MIN_WRITE_SLICE {
+            return None;
+        }
+        slice /= 2;
+    }
+}
 
 /// A spill writer's scratch for one write of a [`WRITE_SLICE`] slice, any
 /// codec: its 64 KiB buffer, the encoded body and a compressed copy of the
