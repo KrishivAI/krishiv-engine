@@ -887,10 +887,12 @@ impl Session {
         let admitted = match std::future::poll_fn(|cx| Poll::Ready(admit.as_mut().poll(cx))).await {
             Poll::Ready(done) => done,
             Poll::Pending => {
-                self.state.queries.set_state(log_id, "queued");
+                // The group first: a reader that sees the row `queued` also sees its group
+                // (`resource_group_infos` shows a queued caller its group from the row).
                 if let Some(group) = controller.queued_group(&request) {
                     self.state.queries.set_group(log_id, &group);
                 }
+                self.state.queries.set_state(log_id, "queued");
                 let done = admit.await;
                 if done.is_ok() {
                     self.state.queries.set_state(log_id, "running");
