@@ -29,7 +29,7 @@ use krishiv_types::DataType;
 
 use super::Result;
 use super::errors::{not_set, unsupported, unsupported_field, unsupported_variant};
-use super::types::data_type;
+use super::udtf::PythonUdtf;
 use crate::extension::{Extension, Slot, resolve};
 use crate::proto::v4_3 as pb;
 use crate::proto::v4_3::command::CommandType;
@@ -131,6 +131,16 @@ pub trait UdfHost: Send {
     /// # Errors
     /// Whatever the host refuses.
     fn relation_python_udf(&mut self, udf: &PythonUdf) -> Result<krishiv_plan::PythonUdfRef>;
+
+    /// The table-function name an inline call of the Python UDTF `udtf`
+    /// (`common_inline_user_defined_table_function`) resolves by: the plan becomes
+    /// `PlanNode::TableFunction` over it, analyzed as SQL's `FROM f(..)`. As for
+    /// [`Self::inline_python_udf`]: a host that runs nothing still answers, and one that will run the
+    /// plan records `udtf` for registration after the plan's privilege check.
+    ///
+    /// # Errors
+    /// Whatever the host refuses.
+    fn inline_python_udtf(&mut self, udtf: &PythonUdtf) -> Result<String>;
 }
 
 /// The host of a translation without one: every Python UDF, inline or in a relation, is refused.
@@ -152,6 +162,8 @@ pub enum Command {
         /// Remove instead of store.
         drop: bool,
     },
+    /// `register_table_function` with a Python UDTF: register `udtf` under its name in the session.
+    RegisterPythonUdtf(PythonUdtf),
     /// `checkpoint_command`: checkpoint the command's relation (translated by the server, which
     /// runs the command) and hold the result under a new id.
     Checkpoint(CheckpointSpec),
@@ -196,13 +208,22 @@ pub struct CheckpointSpec {
 /// Translates a command the server runs itself.
 ///
 /// # Errors
-/// [`python_udf`]'s errors for `register_function`, the writer-state errors of the write commands
+/// [`python_udf`]'s errors for `register_function`, [`super::python_udtf`]'s for
+/// `register_table_function`, the writer-state errors of the write commands
 /// ([`super::write::write_spec`], [`super::write::write_v2_spec`]); every other command is refused as
 /// [`super::command_not_supported`] refuses it (`INVALID_ONE_OF_FIELD_NOT_SUPPORTED`, or
 /// `INVALID_ONE_OF_FIELD_NOT_SET` for an empty one).
-pub fn translate_command(command: &pb::Command) -> Result<Command> {
+pub fn translate_command(
+    command: &pb::Command,
+    opts: &krishiv_sql::ParserOptions,
+) -> Result<Command> {
     match &command.command_type {
-        Some(CommandType::RegisterFunction(fun)) => python_udf(fun).map(Command::RegisterPythonUdf),
+        Some(CommandType::RegisterFunction(fun)) => {
+            python_udf(fun, opts).map(Command::RegisterPythonUdf)
+        }
+        Some(CommandType::RegisterTableFunction(fun)) => {
+            super::udtf::python_udtf(fun, opts).map(Command::RegisterPythonUdtf)
+        }
         Some(CommandType::CheckpointCommand(c)) => Ok(Command::Checkpoint(CheckpointSpec {
             local: c.local,
             eager: c.eager,
@@ -245,7 +266,10 @@ pub fn translate_command(command: &pb::Command) -> Result<Command> {
 /// `INVALID_ONE_OF_FIELD_NOT_SUPPORTED` for a Scala or Java function, `INVALID_ONE_OF_FIELD_NOT_SET` for none,
 /// `KRISHIV_UNSUPPORTED_FEATURE` for an eval type other than 100, 101, 200 and 250 or for
 /// `additional_includes`, and the errors of the return type's translation.
-pub fn python_udf(fun: &pb::CommonInlineUserDefinedFunction) -> Result<PythonUdf> {
+pub fn python_udf(
+    fun: &pb::CommonInlineUserDefinedFunction,
+    opts: &krishiv_sql::ParserOptions,
+) -> Result<PythonUdf> {
     const PARENT: &str = "spark.connect.CommonInlineUserDefinedFunction";
     let udf = match &fun.function {
         Some(Function::PythonUdf(udf)) => udf,
@@ -262,7 +286,10 @@ pub fn python_udf(fun: &pb::CommonInlineUserDefinedFunction) -> Result<PythonUdf
         ));
     }
     let plan_eval_type = scalar_eval_type(udf.eval_type)?;
-    let return_type = data_type(udf.output_type.as_ref().unwrap_or(&pb::DataType::default()))?;
+    let return_type = super::udtf::transform_data_type(
+        udf.output_type.as_ref().unwrap_or(&pb::DataType::default()),
+        opts,
+    )?;
     Ok(PythonUdf {
         name: fun.function_name.clone(),
         deterministic: fun.deterministic,

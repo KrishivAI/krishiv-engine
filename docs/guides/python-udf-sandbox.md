@@ -21,7 +21,7 @@ starts only when a UDF needs one, is reused for the next call of the same sessio
 `krishiv.python.worker.idleTimeout` without use or when the session ends.
 
 The server runs scalar Python UDFs (`udf`, `pandas_udf`, `arrow_udf`) and the `mapInPandas` and `applyInPandas`
-families in workers. Over Spark Connect, grouped-aggregate `pandas_udf`s and Python table functions (UDTFs) are
+families and Python table functions (UDTFs) in workers. Over Spark Connect, grouped-aggregate `pandas_udf`s are
 refused with `KRISHIV_UNSUPPORTED_FEATURE` for now.
 
 ## Requirements

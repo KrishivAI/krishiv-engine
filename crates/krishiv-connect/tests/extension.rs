@@ -56,7 +56,7 @@ fn a_command_extension_names_why() {
     let command = pb::Command {
         command_type: Some(pb::command::CommandType::Extension(Box::new(echo_any()))),
     };
-    let err = translate_command(&command).unwrap_err();
+    let err = translate_command(&command, &krishiv_sql::ParserOptions::default()).unwrap_err();
     assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
     assert!(err.to_string().contains("in a command"), "{err}");
 }

@@ -27,6 +27,10 @@ impl UdfHost for Recording {
         self.0.push(udf.clone());
         Err(unsupported("relations in this test host"))
     }
+
+    fn inline_python_udtf(&mut self, _: &crate::translate::PythonUdtf) -> Result<String> {
+        Err(unsupported("UDTFs in this test host"))
+    }
 }
 
 fn python(eval_type: i32) -> pb::PythonUdf {
@@ -108,15 +112,18 @@ fn the_scalar_eval_types_are_supported_and_100_runs_arrow_batched() {
         (200, PythonEvalType::ScalarPandas),
         (250, PythonEvalType::ScalarArrow),
     ] {
-        let udf = python_udf(&inline(Some(Function::PythonUdf(python(code))), Vec::new()))
-            .unwrap_or_else(|e| panic!("{code}: {e}"));
+        let udf = python_udf(
+            &inline(Some(Function::PythonUdf(python(code))), Vec::new()),
+            &krishiv_sql::ParserOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("{code}: {e}"));
         assert_eq!((udf.eval_type, udf.plan_eval_type), (code, plan));
     }
     for code in [0, 99, 202, 204, 205, 251, 300, 1000] {
-        let e = fails(python_udf(&inline(
-            Some(Function::PythonUdf(python(code))),
-            Vec::new(),
-        )));
+        let e = fails(python_udf(
+            &inline(Some(Function::PythonUdf(python(code))), Vec::new()),
+            &krishiv_sql::ParserOptions::default(),
+        ));
         assert_eq!(class(&e), ErrorClass::KrishivUnsupportedFeature, "{code}");
         assert!(e.to_string().contains(&format!("eval type {code}")), "{e}");
     }
@@ -124,40 +131,46 @@ fn the_scalar_eval_types_are_supported_and_100_runs_arrow_batched() {
 
 #[test]
 fn jvm_functions_unset_functions_and_includes_are_refused() {
-    let e = fails(python_udf(&inline(
-        Some(Function::JavaUdf(pb::JavaUdf::default())),
-        Vec::new(),
-    )));
+    let e = fails(python_udf(
+        &inline(Some(Function::JavaUdf(pb::JavaUdf::default())), Vec::new()),
+        &krishiv_sql::ParserOptions::default(),
+    ));
     assert_eq!(
         class(&e),
         ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported
     );
     assert!(e.to_string().contains("JAVA_UDF(6)"), "{e}");
-    let e = fails(python_udf(&inline(
-        Some(Function::ScalarScalaUdf(pb::ScalarScalaUdf::default())),
-        Vec::new(),
-    )));
+    let e = fails(python_udf(
+        &inline(
+            Some(Function::ScalarScalaUdf(pb::ScalarScalaUdf::default())),
+            Vec::new(),
+        ),
+        &krishiv_sql::ParserOptions::default(),
+    ));
     assert!(e.to_string().contains("SCALAR_SCALA_UDF(5)"), "{e}");
-    let e = fails(python_udf(&inline(None, Vec::new())));
+    let e = fails(python_udf(
+        &inline(None, Vec::new()),
+        &krishiv_sql::ParserOptions::default(),
+    ));
     assert_eq!(
         class(&e),
         ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSet
     );
     let mut with_includes = python(101);
     with_includes.additional_includes = vec!["x.zip".to_owned()];
-    let e = fails(python_udf(&inline(
-        Some(Function::PythonUdf(with_includes)),
-        Vec::new(),
-    )));
+    let e = fails(python_udf(
+        &inline(Some(Function::PythonUdf(with_includes)), Vec::new()),
+        &krishiv_sql::ParserOptions::default(),
+    ));
     assert_eq!(class(&e), ErrorClass::KrishivUnsupportedFeature);
     assert!(e.to_string().contains("additional_includes"), "{e}");
     // No output type is an unset kind, as Spark's `transformDataType` of the default message.
     let mut untyped = python(101);
     untyped.output_type = None;
-    let e = fails(python_udf(&inline(
-        Some(Function::PythonUdf(untyped)),
-        Vec::new(),
-    )));
+    let e = fails(python_udf(
+        &inline(Some(Function::PythonUdf(untyped)), Vec::new()),
+        &krishiv_sql::ParserOptions::default(),
+    ));
     assert_eq!(
         class(&e),
         ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSet
@@ -174,7 +187,9 @@ fn register_function_is_a_command_the_server_runs() {
     let command = pb::Command {
         command_type: Some(CommandType::RegisterFunction(Box::new(f))),
     };
-    let Ok(Command::RegisterPythonUdf(udf)) = translate_command(&command) else {
+    let Ok(Command::RegisterPythonUdf(udf)) =
+        translate_command(&command, &krishiv_sql::ParserOptions::default())
+    else {
         panic!("a registration");
     };
     assert_eq!(udf.name, "Shout");
@@ -184,7 +199,10 @@ fn register_function_is_a_command_the_server_runs() {
     let other = pb::Command {
         command_type: Some(CommandType::SqlCommand(Box::default())),
     };
-    let e = fails(translate_command(&other));
+    let e = fails(translate_command(
+        &other,
+        &krishiv_sql::ParserOptions::default(),
+    ));
     assert_eq!(
         class(&e),
         ErrorClass::ConnectInvalidPlanInvalidOneOfFieldNotSupported
@@ -209,14 +227,14 @@ fn a_persist_extension_translates_to_its_command_and_other_extensions_do_not() {
         .encode_to_vec(),
     );
     assert_eq!(
-        translate_command(&ok).unwrap(),
+        translate_command(&ok, &krishiv_sql::ParserOptions::default()).unwrap(),
         Command::PersistPythonFunction {
             name: "f".to_owned(),
             drop: true
         }
     );
     let echo = command("type.googleapis.com/krishiv.v1.Echo", Vec::new());
-    assert!(translate_command(&echo).is_err());
+    assert!(translate_command(&echo, &krishiv_sql::ParserOptions::default()).is_err());
 }
 
 #[test]
@@ -238,4 +256,35 @@ fn from_stored_builds_what_register_function_would_and_refuses_a_bad_row() {
         ty.error_class(),
         krishiv_common::error::ErrorClass::KrishivUnsupportedFeature
     );
+}
+
+#[test]
+fn a_string_return_type_is_parsed_as_the_planner_parses_it() {
+    // `udf(f, "long")` and `udf(f, "a int, b string")`: the client sends the string as `unparsed`
+    // (the planner's `transformDataType`, v4.3.0).
+    let row = krishiv_types::parse_data_type("struct<a: int, b: string>")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(row, DataType::Struct(_)));
+    for (text, expected) in [
+        ("long", DataType::Long),
+        ("bigint", DataType::Long),
+        // A table schema is a struct of its fields (`parseTableSchema` first).
+        ("a int, b string", row),
+    ] {
+        let mut f = inline(Some(Function::PythonUdf(python(100))), Vec::new());
+        if let Some(Function::PythonUdf(p)) = &mut f.function {
+            p.output_type = Some(proto_type(Kind::Unparsed(pb::data_type::Unparsed {
+                data_type_string: text.to_owned(),
+            })));
+        }
+        let command = pb::Command {
+            command_type: Some(CommandType::RegisterFunction(Box::new(f))),
+        };
+        let Ok(Command::RegisterPythonUdf(udf)) =
+            translate_command(&command, &krishiv_sql::ParserOptions::default())
+        else {
+            panic!("a registration of {text}");
+        };
+        assert_eq!(udf.return_type, expected, "{text}");
+    }
 }
