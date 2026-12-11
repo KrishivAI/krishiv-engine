@@ -138,10 +138,6 @@ fn check(s: &Session, id: &str, sql: &str, case: &Value, hex: &mut usize) -> Str
     let mut out = String::new();
     match (case.get("result"), result) {
         (Some(want), Ok((schema, batches))) => {
-            if want.get("hex").is_some() {
-                *hex += 1;
-                return out;
-            }
             let got_cols: Vec<String> = schema
                 .fields()
                 .iter()
@@ -170,6 +166,12 @@ fn check(s: &Session, id: &str, sql: &str, case: &Value, hex: &mut usize) -> Str
                     out,
                     "{id}: columns\n  got  {got_cols:?}\n  want {want_cols:?}"
                 );
+            }
+            // Rows Spark recorded as hex (not UTF-8) cannot be held by an Arrow string: the schema above is
+            // still compared, the values are not.
+            if want.get("hex").is_some() {
+                *hex += 1;
+                return out;
             }
             let mut got: Vec<Vec<Value>> = Vec::new();
             for b in &batches {
