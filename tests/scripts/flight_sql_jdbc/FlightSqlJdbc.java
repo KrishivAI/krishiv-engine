@@ -17,6 +17,7 @@
 //     executeQuery on a parameterized prepared query must take the query path);
 //   UPDATE <count after a CREATE TABLE, an INSERT of two rows by Statement.executeUpdate and an
 //     INSERT of one by PreparedStatement.executeUpdate> (3 when each runs once);
+//   COUNTS <the three executeUpdate results, comma-separated> (0,2,1: DDL none, an INSERT its rows);
 //   TABLES <rows of getTables for the table>;
 //   TYPES <the type names of getTypeInfo, comma-separated>;
 //   CATALOGS, SCHEMAS <TABLE_CAT of getCatalogs, TABLE_SCHEM of getSchemas, comma-separated>;
@@ -152,13 +153,15 @@ public final class FlightSqlJdbc {
                 }
             }
             try (Statement st = conn.createStatement()) {
-                st.executeUpdate("CREATE TABLE jdbc_t (n INT) USING parquet");
-                st.executeUpdate("INSERT INTO jdbc_t VALUES (1), (2)");
+                int created = st.executeUpdate("CREATE TABLE jdbc_t (n INT) USING parquet");
+                int inserted = st.executeUpdate("INSERT INTO jdbc_t VALUES (1), (2)");
+                int prepared;
                 try (PreparedStatement ps = conn.prepareStatement("INSERT INTO jdbc_t VALUES (?)")) {
                     ps.setInt(1, 3);
-                    ps.executeUpdate();
+                    prepared = ps.executeUpdate();
                 }
                 System.out.println("UPDATE " + count(st, "jdbc_t"));
+                System.out.println("COUNTS " + created + "," + inserted + "," + prepared);
             }
             DatabaseMetaData meta = conn.getMetaData();
             int tables = 0;

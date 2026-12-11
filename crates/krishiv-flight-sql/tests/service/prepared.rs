@@ -749,3 +749,49 @@ async fn a_cookieless_prepared_statement_per_query_leaves_no_session() {
         );
     }
 }
+
+/// An `INSERT` answers the rows it wrote (IE-8b; JDBC `executeUpdate` / `executeBatch`, ADBC
+/// `execute_update`): by `VALUES`, by query, `OVERWRITE`, a multi-table insert (the clauses'
+/// rows summed), a CTAS, and a prepared insert run per bound row (the runs summed). DDL stays
+/// `0`, and an `INSERT` of no rows is `0`.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_insert_counts_the_rows_it_wrote() {
+    let wh = tempfile::tempdir().expect("tempdir");
+    let mut h = start_with(
+        FlightSqlConfig::default(),
+        Setup {
+            factory: Some(grant_sessions(wh.path())),
+            ..Setup::default()
+        },
+    )
+    .await;
+    let (count, cookie) =
+        updates::update(&mut h, OPS, None, "CREATE TABLE t (a INT) USING parquet")
+            .await
+            .expect("create");
+    assert_eq!(count, 0, "DDL");
+    let c = cookie.as_deref();
+    for (sql, want) in [
+        ("CREATE TABLE u (a INT) USING parquet", 0),
+        ("INSERT INTO t VALUES (1), (2), (3)", 3),
+        ("INSERT INTO t SELECT id FROM range(5)", 5),
+        ("INSERT INTO t SELECT a FROM t WHERE a > 100", 0),
+        ("INSERT OVERWRITE t SELECT id FROM range(4)", 4),
+        (
+            "FROM range(6) INSERT INTO t SELECT id INSERT INTO u SELECT id WHERE id < 2",
+            8,
+        ),
+        ("CREATE TABLE c USING parquet AS SELECT id FROM range(7)", 7),
+    ] {
+        let (count, _) = updates::update(&mut h, OPS, c, sql).await.expect(sql);
+        assert_eq!(count, want, "{sql}");
+    }
+    let (created, _) = create(&mut h, OPS, c, "INSERT INTO t VALUES (?)")
+        .await
+        .expect("prepare");
+    let handle = created.prepared_statement_handle.to_vec();
+    let count = run_update(&mut h, OPS, &handle, vec![longs(&[1, 2]), longs(&[3])])
+        .await
+        .expect("three runs");
+    assert_eq!(count, 3, "one row a run, summed");
+}

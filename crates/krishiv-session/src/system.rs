@@ -1021,6 +1021,11 @@ impl QueryLog {
         self.row(TextPolicy::default(), id.to_owned(), 0, None, None)
     }
 
+    /// The rows this session's queries `id` wrote ([`QueryHistory::rows_written`]).
+    pub(crate) fn rows_written(&self, id: &str) -> i64 {
+        self.history.rows_written(&self.session_id, id)
+    }
+
     /// The session's operation ids.
     pub(crate) fn operations(&self) -> &Arc<crate::history::Operations> {
         &self.operations
