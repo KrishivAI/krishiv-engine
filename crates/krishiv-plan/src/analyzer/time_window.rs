@@ -79,6 +79,30 @@ fn call_of<'a>(e: &'a Expr, name: &str) -> Option<&'a FunctionCall> {
     }
 }
 
+/// Whether `e` calls a random or id-generating function (checked by name: the call is not bound yet).
+fn calls_random(e: &Expr) -> bool {
+    const NAMES: [&str; 8] = [
+        "rand",
+        "random",
+        "randn",
+        "uuid",
+        "shuffle",
+        "monotonically_increasing_id",
+        "spark_partition_id",
+        "input_file_name",
+    ];
+    visit_distinct(Node::Expr(e), |n| match n {
+        Node::Expr(x)
+            if matches!(&x.node, ExprNode::Function(f)
+                if NAMES.iter().any(|m| f.name.eq_ignore_ascii_case(m))) =>
+        {
+            ControlFlow::Break(())
+        }
+        _ => ControlFlow::Continue(()),
+    })
+    .is_break()
+}
+
 fn is_window_call(e: &Expr) -> bool {
     call_of(e, WINDOW).is_some() || call_of(e, SESSION).is_some()
 }
@@ -356,6 +380,8 @@ fn written_session_keys(
                 named.next().filter(|a| {
                     named.next().is_none()
                         && !calls_aggregate(a)
+                        // Each stage would bind its own `rand()` seed: the key must not be expanded.
+                        && !calls_random(a)
                         && not_in_input(name)
                         && !reads_column(unaliased(a), name, names.case_sensitive)
                 })

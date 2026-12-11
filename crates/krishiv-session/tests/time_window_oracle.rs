@@ -758,6 +758,18 @@ fn a_session_window_in_a_rollup_by_position_or_beside_a_column_alias_errors_as_s
     Ok(())
 }
 
+/// A grouping alias holding `rand()` is not expanded: each session stage would bind its own seed.
+#[test]
+fn a_nondeterministic_alias_is_not_a_session_grouping_key() -> R {
+    let s = utc()?;
+    let sql = format!(
+        "SELECT floor(rand() * 2) AS k, {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY k, w"
+    );
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    assert!(err.is_err(), "{sql}: expected an error");
+    Ok(())
+}
+
 /// An input column called like the alias (or `all`) comes first even where the input's names are not listed
 /// in the plan (a view, `SELECT *`): Spark raises, the call is not rewritten to a merge.
 #[test]
