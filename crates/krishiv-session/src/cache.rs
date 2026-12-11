@@ -1330,7 +1330,7 @@ impl RelationCache {
                 };
                 let held = held.or_else(|| {
                     let rows = unfilled_stats.and_then(|stats| {
-                        // Rows only when a table below reports statistics: a default guess is not
+                        // Rows only when every table below reports statistics: a default guess is not
                         // a count (Spark's `statsOfPlanToCache` has no `rowCount` then).
                         let plan_stats = krishiv_optimizer::PlanStats::compute(&node, stats);
                         if !plan_stats.has_statistics(&node) {
@@ -1755,6 +1755,41 @@ mod tests {
         ));
         drop(claim);
         stored
+    }
+
+    /// What `EXPLAIN` plans over for an unfilled cache: rows only when every table its plan reads
+    /// has statistics (Spark's `statsOfPlanToCache` has no `rowCount` otherwise). `EXPLAIN COST`
+    /// prints the default guess either way, so the provider's statistics are what is asserted.
+    #[test]
+    fn an_unfilled_cache_has_statistics_only_over_tables_that_have_them() {
+        let s = session();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.csv");
+        std::fs::write(&path, "id\n1\n2\n3\n").unwrap();
+        let run =
+            |sql: &str| block_on(async { s.sql(sql).await.unwrap().collect().await }).unwrap();
+        run(&format!(
+            "CREATE TEMPORARY VIEW f USING csv OPTIONS (path '{}', header 'true', inferSchema 'true')",
+            path.display()
+        ));
+        run("CACHE LAZY TABLE with_stats AS SELECT * FROM t");
+        run("CACHE LAZY TABLE without_stats AS SELECT * FROM f");
+        let rows_of = |name: &str| {
+            let df = block_on(s.sql(&format!("SELECT * FROM {name}"))).unwrap();
+            let a = block_on(df.analysis()).unwrap();
+            let stats =
+                krishiv_exec::planner::ProviderStatistics(Arc::clone(&a.env.catalog)
+                    as Arc<dyn krishiv_exec::planner::TableProviderResolver>);
+            let sub = s
+                .state
+                .cache
+                .substitute_shown(&a.analyzed, &stats)
+                .expect("the lazy cache is substituted");
+            assert_eq!(sub.tables.len(), 1);
+            sub.tables[0].1.statistics().map(|st| st.rows)
+        };
+        assert_eq!(rows_of("with_stats"), Some(3));
+        assert_eq!(rows_of("without_stats"), None);
     }
 
     /// Spark's `recacheByPlan` (design §3.1): a registration is not tied to the table versions

@@ -1549,11 +1549,11 @@ fn an_unfilled_cache_reports_its_plans_row_estimate() {
     assert!(after.contains("rowCount=3"), "{after}");
 }
 
-/// A source without statistics gives its unfilled cache none: the default row guess is not a
-/// measured count (Spark's `statsOfPlanToCache` has no `rowCount`), and the join `EXPLAIN` plans is the
-/// same before and after the first action.
+/// An unfilled cache over a source without statistics prints the same default `rowCount` as a
+/// plain scan of it, and the join `EXPLAIN` plans is the same before and after the first action
+/// (the provider's statistics are asserted by the unit test in `cache.rs`).
 #[test]
-fn an_unfilled_cache_over_a_source_without_statistics_keeps_the_default_row_guess() {
+fn an_unfilled_cache_over_a_source_without_statistics_explains_as_a_plain_scan() {
     let s = int_session(vec![1, 2, 3]);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("f.csv");
