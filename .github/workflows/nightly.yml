@@ -31,10 +31,13 @@ env:
   SCCACHE_CACHE_SIZE: 20G
 
 jobs:
-  # A scheduled run that GitHub delayed into the working day exits at once, so it never holds the runners
-  # the PR checks need. A manual run is not guarded. Window: scheduled runs may start 18:00-06:00 UTC.
-  # The window bounds the start only: a run that starts at 05:59 may still run into the morning (up to
-  # its job limit).
+  # GitHub starts scheduled runs late (since 2026-12-08 at 07:45, 06:52 and 10:32 UTC for a 22:23 cron, and
+  # the 12-10 run did not start at all). The guard used to skip every test job of a run that started between
+  # 06:00 and 18:00 UTC, and the run then showed SUCCESS: a lost night nobody saw. A scheduled run now always
+  # goes ahead (the scheduled time is the night it belongs to, not the start clock); one that starts in the
+  # working day says so in an annotation and in the summary. `nightly-result` fails a run in which every
+  # heavy job was skipped. A second cron entry is not added: a run that GitHub did not drop would run
+  # twice, and telling the two apart needs `actions: read` for this job.
   guard:
     if: github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
@@ -49,13 +52,15 @@ jobs:
         with:
           egress-policy: audit
       - id: g
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
           hour=$((10#$(date -u +%H)))
+          echo "go=true" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$hour" -ge 6 ] && [ "$hour" -lt 18 ]; then
-            echo "go=false" >> "$GITHUB_OUTPUT"
-            echo "A scheduled run that starts at $hour:xx UTC is outside the night window (18:00-06:00): skipped." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "go=true" >> "$GITHUB_OUTPUT"
+            msg="Scheduled run (cron '$SCHEDULE') started late, at $hour:xx UTC; it runs anyway."
+            echo "::warning::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           fi
   all-features:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
@@ -951,3 +956,27 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run rerun-lost-runners.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f run_id="$GITHUB_RUN_ID"
+
+  # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
+  # never a green run that tested nothing.
+  nightly-result:
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference]
+    if: always() && github.repository == 'KrishivAI/krishiv-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - name: Fail when every heavy job was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          ran=$(jq '[to_entries[] | select(.key != "guard") | select(.value.result != "skipped")] | length' <<<"$NEEDS")
+          if [ "$ran" -eq 0 ]; then
+            echo "::error::Every heavy nightly job was skipped: this run tested nothing."
+            echo "Every heavy nightly job was skipped: this run tested nothing." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
