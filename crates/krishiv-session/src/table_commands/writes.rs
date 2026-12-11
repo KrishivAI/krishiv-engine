@@ -208,13 +208,30 @@ impl Session {
         let env = self.query_env();
         let replace =
             c.replace_where.is_some() || c.replace_on.is_some() || c.replace_using.is_some();
-        let name = self.table_or_session_view(&c.name, &env)?;
+        // A declared catalog's table (W1 step 2) is written by its own writer.
+        let declared = match target {
+            None => match self.declared_write_parts(&c.name, &env)? {
+                Some(parts) => Some(self.declared_insert_target(&parts).await?),
+                None => None,
+            },
+            Some(_) => None,
+        };
+        if declared.is_some() && (replace || c.partition.is_some()) {
+            return Err(unsupported(
+                "INSERT ... PARTITION or REPLACE into a declared catalog's table",
+            ));
+        }
+        let name = match &declared {
+            Some(d) => d.entry().0,
+            None => self.table_or_session_view(&c.name, &env)?,
+        };
         if replace {
             self.refuse_replace_into_view(&name, &env)?;
         }
-        let (table, delta_name) = match target {
-            Some(target) => target,
-            None => self.insert_target(&c.name, &name, &env).await?,
+        let (table, delta_name) = match (target, &declared) {
+            (_, Some(d)) => (d.entry().1, None),
+            (Some(target), None) => target,
+            (None, None) => self.insert_target(&c.name, &name, &env).await?,
         };
         if replace {
             if c.replace_where.is_some() {
@@ -308,6 +325,7 @@ impl Session {
                 delta_name: delta_name.as_deref(),
                 delta_writer_options: false,
                 sql_options: &options,
+                declared: declared.as_ref(),
             },
         )
         .await
@@ -363,6 +381,7 @@ impl Session {
         // delta-spark overwrites a table the query reads (it reads the snapshot it commits on).
         if overwrite
             && !delta
+            && target.declared.is_none()
             && crate::catalog::reads_stored_table(
                 analysis.analyzed.plan.root(),
                 &name.namespace,
@@ -425,7 +444,12 @@ impl Session {
         let spark_name = target
             .delta_name
             .and_then(|d| d.strip_prefix("delta.`")?.strip_suffix('`'))
-            .map(|root| format!("`delta`.`{}`", root.replace('`', "``")));
+            .map(|root| format!("`delta`.`{}`", root.replace('`', "``")))
+            .or_else(|| {
+                target
+                    .declared
+                    .map(super::declared_writes::DeclaredTarget::quoted)
+            });
         let legacy_store = env
             .config
             .get(&krishiv_common::config::STORE_ASSIGNMENT_POLICY)
@@ -524,6 +548,15 @@ impl Session {
             select.push(checked.alias(&column.name));
         }
         let df = computed.select(select);
+        if let Some(declared) = target.declared {
+            if dry {
+                return Ok(());
+            }
+            return self
+                .write_declared(declared, &df, overwrite, statics, target.sql_options)
+                .await
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+        }
         #[cfg(feature = "delta")]
         if delta {
             if dry {
@@ -1152,6 +1185,7 @@ impl Session {
             delta_name: None,
             delta_writer_options: false,
             sql_options: &[],
+            declared: None,
         };
         self.insert_rows(&name, &found, df, &target).await
     }
@@ -1190,6 +1224,7 @@ impl Session {
                     delta_name: None,
                     delta_writer_options: true,
                     sql_options: &[],
+                    declared: None,
                 };
                 return self.insert_rows(&name, &table, df, &target).await;
             }

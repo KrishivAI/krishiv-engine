@@ -1832,12 +1832,10 @@ struct InsertTarget<'a> {
     )]
     delta_writer_options: bool,
     /// The statement's `INSERT .. WITH (..)` options: a Delta table's write options
-    /// ([`delta_options`]); empty for the DataFrame writers.
-    #[cfg_attr(
-        not(feature = "delta"),
-        expect(dead_code, reason = "read by the Delta write path only")
-    )]
+    /// ([`delta_options`]) and a declared table's; empty for the DataFrame writers.
     sql_options: &'a [(String, String)],
+    /// A declared catalog's table (W1 step 2), written by its own writer.
+    declared: Option<&'a declared_writes::DeclaredTarget>,
 }
 
 /// A clause of a multi-table insert as a single-table one: its query reads `FROM source`, as
@@ -1953,6 +1951,7 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 #[cfg(test)]
 mod owned_directory_tests;
 
+mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod writes;

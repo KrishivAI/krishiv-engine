@@ -4,8 +4,8 @@
 //! distributed stages refuse them, and #836 follow-ups N4 (a cache scan under a declared current
 //! catalog) and N5 (`REFRESH TABLE spark_catalog.ns.t`).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType as A, Field, Schema};
@@ -35,7 +35,14 @@ struct Lake {
     refreshes: AtomicUsize,
     nested: bool,
     table_listings: AtomicUsize,
+    /// What the writable table `db.w` (x INT) was given: the write mode and the rows, per write.
+    written: Written,
 }
+
+/// The writes `db.w` committed: each write's mode and rows.
+type Written = Arc<Mutex<Vec<(&'static str, Vec<i32>)>>>;
+
+mod writes;
 
 #[derive(Debug)]
 struct Rows(Arc<AtomicUsize>);
@@ -87,14 +94,14 @@ impl CallerCatalog for Lake {
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
-            if id.namespace != ["db"] || id.name != "t" {
+            if id.namespace != ["db"] || (id.name != "t" && id.name != "w") {
                 return Ok(None);
             }
             let meta = TableMeta {
                 ident: TableIdent {
                     catalog: "lake".to_owned(),
                     namespace: vec!["db".to_owned()],
-                    name: "t".to_owned(),
+                    name: id.name.clone(),
                 },
                 columns: vec![TableColumn::new("x", DataType::Integer, true)],
                 version: Some(TableVersion(7)),
@@ -102,7 +109,11 @@ impl CallerCatalog for Lake {
                 file_metadata: Default::default(),
                 column_comments: Default::default(),
             };
-            let table: Arc<dyn DeclaredTable> = Arc::new(Rows(Arc::clone(&self.opens)));
+            let table: Arc<dyn DeclaredTable> = if id.name == "w" {
+                Arc::new(writes::Writable(Arc::clone(&self.written)))
+            } else {
+                Arc::new(Rows(Arc::clone(&self.opens)))
+            };
             Ok(Some(LoadedDeclared::new(meta, Some(table))))
         })
     }

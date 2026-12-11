@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `INSERT` into a declared catalog's table (W1 step 2, design 0.4-commit-protocol §12.2): the
+//! rows reach the table's own writer through the provider the writing query opened, the mode its
+//! capabilities allow, and a table that declares no write mode refuses as Spark's
+//! `TableCapabilityCheck` does.
+
+use std::sync::{Arc, PoisonError};
+
+use arrow_array::{Int32Array, RecordBatch};
+use arrow_schema::{DataType as A, Field, Schema};
+use futures::executor::block_on;
+use krishiv_common::error::KrishivError;
+use krishiv_exec::planner::{
+    MemoryTable, TableCapabilities, TableProvider, WriteMode, WriteRequest,
+};
+use krishiv_exec::{GlobalState, LocalState, ScanPushdown, Sink, SinkStatus, TaskContext};
+use krishiv_plan::analyzer::BoxFuture;
+use krishiv_types::batch::Batch;
+
+use super::{Lake, Written, error_class, grants_session, lake_runtime, session, xs};
+use crate::catalog_registry::{DeclaredTable, ScanInputs};
+
+/// `db.w`: reads as empty, writes into the lake's log.
+#[derive(Debug)]
+pub(super) struct Writable(pub(super) Written);
+
+impl DeclaredTable for Writable {
+    fn open(
+        self: Arc<Self>,
+        _inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
+        let written = Arc::clone(&self.0);
+        Box::pin(async move { Ok(Arc::new(WritableTable(written)) as Arc<dyn TableProvider>) })
+    }
+}
+
+#[derive(Debug)]
+struct WritableTable(Written);
+
+fn schema() -> Arc<Schema> {
+    Arc::new(Schema::new(vec![Field::new("x", A::Int32, true)]))
+}
+
+impl TableProvider for WritableTable {
+    fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
+        MemoryTable::new(schema(), Vec::new()).scan()
+    }
+
+    fn capabilities(&self) -> TableCapabilities {
+        let mut caps = TableCapabilities::default();
+        caps.batch_write = true;
+        caps.truncate = true;
+        caps
+    }
+
+    fn writer(&self, request: &WriteRequest) -> krishiv_exec::Result<Arc<dyn Sink>> {
+        self.capabilities()
+            .check(&request.mode, &request.table_name)?;
+        let mode = match request.mode {
+            WriteMode::Append => "append",
+            WriteMode::Truncate => "truncate",
+            WriteMode::OverwriteByFilter(_) => "filter",
+            WriteMode::OverwriteDynamic => "dynamic",
+            _ => "other",
+        };
+        Ok(Arc::new(Collect {
+            log: Arc::clone(&self.0),
+            mode,
+            rows: std::sync::Mutex::new(Vec::new()),
+        }))
+    }
+}
+
+/// Collects the rows; its finalize commits them to the log.
+#[derive(Debug)]
+struct Collect {
+    log: Written,
+    mode: &'static str,
+    rows: std::sync::Mutex<Vec<i32>>,
+}
+
+impl Sink for Collect {
+    fn global_state(&self, _ctx: &TaskContext) -> krishiv_exec::Result<GlobalState> {
+        Ok(Arc::new(()))
+    }
+
+    fn local_state(
+        &self,
+        _ctx: &TaskContext,
+        _global: &GlobalState,
+    ) -> krishiv_exec::Result<LocalState> {
+        Ok(Box::new(()))
+    }
+
+    fn sink(
+        &self,
+        input: Batch,
+        _local: &mut LocalState,
+        _global: &GlobalState,
+    ) -> krishiv_exec::Result<SinkStatus> {
+        let batch: RecordBatch = input.into_parts().0;
+        let column = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .ok_or_else(|| crate::session::internal("db.w takes INT rows".to_owned()))?;
+        self.rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(column.iter().flatten());
+        Ok(SinkStatus::NeedMoreInput)
+    }
+
+    fn combine(&self, _local: LocalState, _global: &GlobalState) -> krishiv_exec::Result<()> {
+        Ok(())
+    }
+
+    fn finalize<'a>(
+        &'a self,
+        _global: &'a GlobalState,
+        _ctx: &'a TaskContext,
+    ) -> BoxFuture<'a, krishiv_exec::Result<()>> {
+        let mut rows =
+            std::mem::take(&mut *self.rows.lock().unwrap_or_else(PoisonError::into_inner));
+        rows.sort_unstable();
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((self.mode, rows));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn run(s: &crate::Session, sql: &str) {
+    block_on(async { s.sql(sql).await?.collect().await }).unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+fn log(lake: &Lake) -> Vec<(&'static str, Vec<i32>)> {
+    lake.written
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// `INSERT INTO` appends and `INSERT OVERWRITE` truncates through the table's own writer, by
+/// its full name and by a name bound in the current position (`USE lake.db`).
+#[test]
+fn insert_reaches_a_declared_tables_writer() {
+    let lake = Arc::new(Lake::default());
+    let s = session(&lake);
+    run(&s, "INSERT INTO lake.db.w VALUES (4), (5)");
+    assert_eq!(log(&lake), [("append", vec![4, 5])]);
+    run(&s, "INSERT OVERWRITE lake.db.w SELECT x FROM lake.db.t");
+    assert_eq!(log(&lake)[1], ("truncate", vec![1, 2, 3]));
+    run(&s, "USE lake.db");
+    run(&s, "INSERT INTO w VALUES (7)");
+    run(&s, "INSERT INTO db.w (x) VALUES (8)");
+    assert_eq!(log(&lake)[2..], [("append", vec![7]), ("append", vec![8])]);
+    // The read side is unchanged.
+    assert_eq!(xs(&s, "SELECT x FROM t"), [1, 2, 3]);
+}
+
+/// A table that declares no write mode refuses the insert before anything runs
+/// (`UNSUPPORTED_FEATURE.TABLE_OPERATION`, Spark's `TableCapabilityCheck`); a missing table is
+/// `TABLE_OR_VIEW_NOT_FOUND`; the column count is checked as for any table.
+#[test]
+fn insert_into_a_declared_table_is_checked() {
+    let lake = Arc::new(Lake::default());
+    let s = session(&lake);
+    assert_eq!(
+        error_class(&s, "INSERT INTO lake.db.t VALUES (4)"),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION"
+    );
+    assert_eq!(
+        error_class(&s, "INSERT INTO lake.db.nope VALUES (4)"),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+    assert_eq!(
+        error_class(&s, "INSERT INTO lake.db.w VALUES (4, 5)"),
+        "INSERT_COLUMN_ARITY_MISMATCH.TOO_MANY_DATA_COLUMNS"
+    );
+    assert!(log(&lake).is_empty());
+}
+
+/// An `INSERT` into a declared table asks `MODIFY` on it, as on any table: `SELECT` alone is
+/// refused (42501) and nothing is written; `MODIFY` lets it through.
+#[test]
+fn insert_into_a_declared_table_needs_modify() {
+    let lake = Arc::new(Lake::default());
+    let grants = crate::grants::Grants::new(Arc::new(crate::grants::MemoryGrantStore::new()));
+    let rt = lake_runtime(&lake);
+    let root = grants_session(&rt, &grants, "root", true);
+    for statement in [
+        "GRANT USAGE ON CATALOG lake TO user:ana",
+        "GRANT SELECT ON TABLE lake.db.w TO user:ana",
+    ] {
+        run(&root, statement);
+    }
+    let ana = grants_session(&rt, &grants, "ana", false);
+    assert_eq!(
+        error_class(&ana, "INSERT INTO lake.db.w VALUES (1)"),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS"
+    );
+    assert!(log(&lake).is_empty());
+    run(&root, "GRANT MODIFY ON TABLE lake.db.w TO user:ana");
+    run(&ana, "INSERT INTO lake.db.w VALUES (1)");
+    assert_eq!(log(&lake), [("append", vec![1])]);
+}
