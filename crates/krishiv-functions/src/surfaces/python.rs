@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::{Check, Kind, Param, Row, Surface, Ty, parse_params, table, unaccounted};
+use super::{Check, Kind, Param, Row, Surface, Ty, excluded, parse_params, table, unaccounted};
 
 /// The generated module, relative to the workspace root.
 pub(crate) const PY_PATH: &str = "python/krishiv/sql/_generated_functions.py";
@@ -305,7 +305,10 @@ pub(crate) fn generate_with(
         ));
     }
     let mut chosen: Vec<(&Row, Vec<Param>)> = Vec::new();
-    for row in rows.iter().filter(|r| registered.contains(r.registry)) {
+    // A row whose function Python excludes is for the other surfaces (the TIME functions, the generators).
+    for row in rows.iter().filter(|r| {
+        registered.contains(r.registry) && !excluded(table::EXCLUSIONS, r.registry, Surface::Python)
+    }) {
         let params = parse_params(row.params).map_err(|e| format!("{}: {e}", row.py))?;
         chosen.push((row, params));
     }

@@ -38,7 +38,10 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
         "measure",
         "metric views (Spark 4.2): read through SQL or `F.expr` for now",
     ),
-    Exclusion::python("time", "TIME has no Python mapping yet (P2-T181)"),
+    Exclusion::all(
+        "time",
+        "cast-named function (`time(x)` is `CAST(x AS TIME)`); no PySpark function",
+    ),
     Exclusion::python("current_time", "TIME has no Python mapping yet (P2-T181)"),
     Exclusion::python(
         "st_asbinary",
@@ -282,54 +285,57 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
         "inline_outer",
         "generator: written by hand in `functions.py`",
     ),
-    Exclusion::python("stack", "generator: written by hand in `functions.py`"),
-    Exclusion::python(
+    Exclusion::python_rust(
+        "stack",
+        "generator: Python's is written by hand in `functions.py`; a DataFrame `select` does not plan `stack` yet (SQL lowers it to `inline`), so the Rust builder is IE-1 slice 2b",
+    ),
+    Exclusion::python_rust(
         "transform",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "filter",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "exists",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "forall",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "aggregate",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "reduce",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "zip_with",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "map_filter",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "map_zip_with",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "transform_keys",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "transform_values",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "array_sort",
-        "takes a Python lambda: written by hand in `functions.py`, which turns it into a SQL lambda",
+        "takes a lambda: Python's is written by hand in `functions.py`; the Rust `Lambda(n)` builders are IE-1 slice 2b (the one-or-two-parameter forms of `transform`, `filter` and `zip_with` need a design)",
     ),
     Exclusion::python(
         "make_ym_interval",
@@ -348,14 +354,17 @@ pub(super) const EXCLUSIONS: &[Exclusion] = &[
         "an omitted field is `lit(0)`, wherever it falls, so `None` can't just drop it",
     ),
     Exclusion::python("count", "`count(\"*\")` is `count(*)`"),
-    Exclusion::python("log", "`log(col)` is `ln(col)`; `log(base, col)` is `log`"),
+    Exclusion::python_rust(
+        "log",
+        "`log(col)` is `ln(col)`; `log(base, col)` is `log`; Rust: `ln` and `call_function(\"log\", ..)` until slice 2b",
+    ),
     Exclusion::python(
         "convert_timezone",
         "the first parameter is `Optional[Column]` without a default, so `None` omits it",
     ),
-    Exclusion::python(
+    Exclusion::python_rust(
         "unix_timestamp",
-        "`unix_timestamp()` takes no arguments: the default format must not become the timestamp",
+        "`unix_timestamp()` takes no arguments: the default format must not become the timestamp (Rust: slice 2b)",
     ),
 ];
 
@@ -756,7 +765,9 @@ pub(super) fn rows() -> Vec<Row> {
         Row::new(
             "mask",
             "col: ColumnOrName, upperChar: ColumnOrName = None, lowerChar: ColumnOrName = None, digitChar: ColumnOrName = None, otherChar: ColumnOrName = None",
-        ),
+        )
+        // PySpark sends `lit("X")`, `lit("x")`, `lit("n")` for an omitted one (Spark's own defaults).
+        .filled(&[("upperChar", "X"), ("lowerChar", "x"), ("digitChar", "n")]),
         Row::new(
             "hmac",
             "key: ColumnOrName, message: ColumnOrName, algorithm: ColumnOrName = None",
@@ -873,7 +884,9 @@ pub(super) fn rows() -> Vec<Row> {
         Row::new(
             "instr",
             "str: ColumnOrName, substr: str | Column, start: int | Column = None, occurrence: int | Column = None",
-        ),
+        )
+        // PySpark 4.3 sends `lit(1)` for `start` when only `occurrence` is given.
+        .filled(&[("start", "1")]),
         Row::new("left", "str: ColumnOrName, len: ColumnOrName"),
         Row::new(
             "jaro_winkler_similarity",
@@ -1043,5 +1056,94 @@ pub(super) fn rows() -> Vec<Row> {
             .to("radians")
             .deprecated("Deprecated in 2.1, use radians instead."),
     ]);
+    // Functions Python excludes (no TIME or GEOMETRY mapping, generators written by hand, `None` fields that
+    // are `lit(0)`): rows for the other surfaces, PySpark 4.2's signatures.
+    for name in [
+        "time_from_micros",
+        "time_from_millis",
+        "time_from_seconds",
+        "time_to_micros",
+        "time_to_millis",
+        "time_to_seconds",
+        "explode",
+        "explode_outer",
+        "posexplode",
+        "posexplode_outer",
+        "inline",
+        "inline_outer",
+    ] {
+        rows.push(Row::new(name, C));
+    }
+    rows.extend([
+        Row::new("st_srid", "geo: ColumnOrName"),
+        Row::new("st_geogfromwkb", "wkb: ColumnOrName"),
+        Row::new("count", C),
+        Row::new(
+            "make_time",
+            "hour: ColumnOrName, minute: ColumnOrName, second: ColumnOrName",
+        ),
+        Row::new("to_time", "str: ColumnOrName, format: ColumnOrName = None"),
+        Row::new(
+            "try_to_time",
+            "str: ColumnOrName, format: ColumnOrName = None",
+        ),
+        Row::new(
+            "time_diff",
+            "unit: ColumnOrName, start: ColumnOrName, end: ColumnOrName",
+        ),
+        Row::new("time_trunc", "unit: ColumnOrName, time: ColumnOrName"),
+        Row::new("current_time", "precision: int = None"),
+        Row::new(
+            "st_asbinary",
+            "geo: ColumnOrName, endianness: ColumnOrName = None",
+        ),
+        Row::new("st_setsrid", "geo: ColumnOrName, srid: ColumnOrName | int"),
+        Row::new(
+            "st_geomfromwkb",
+            "wkb: ColumnOrName, srid: ColumnOrName | int = None",
+        ),
+        Row::new(
+            "convert_timezone",
+            "sourceTz: Column = None, targetTz: Column, sourceTs: ColumnOrName",
+        ),
+        Row::new(
+            "make_ym_interval",
+            "years: ColumnOrName = None, months: ColumnOrName = None",
+        )
+        .zero_filled(),
+        Row::new(
+            "make_dt_interval",
+            "days: ColumnOrName = None, hours: ColumnOrName = None, mins: ColumnOrName = None, \
+             secs: ColumnOrName = None",
+        )
+        .zero_filled(),
+    ]);
+    for name in ["make_interval", "try_make_interval"] {
+        rows.push(
+            Row::new(
+                name,
+                "years: ColumnOrName = None, months: ColumnOrName = None, weeks: ColumnOrName = None, \
+                 days: ColumnOrName = None, hours: ColumnOrName = None, mins: ColumnOrName = None, \
+                 secs: ColumnOrName = None",
+            )
+            .zero_filled(),
+        );
+    }
     rows
 }
+
+/// PySpark names that are Rust keywords, and the builder's name (design D3: a trailing `_`, never a
+/// raw identifier). The generator refuses a keyword that is not listed here.
+pub(super) const RUST_RENAMES: &[(&str, &str)] = &[("struct", "struct_"), ("typeof", "typeof_")];
+
+/// Builders `krishiv_session::functions` writes by hand, whose signatures shipped before the generator
+/// (design D4): a row of that name generates nothing for Rust, and the hand-written one covers it.
+pub(super) const RUST_HAND_WRITTEN: &[&str] = &[
+    "avg",
+    "coalesce",
+    "count",
+    "count_distinct",
+    "max",
+    "min",
+    "sum",
+];

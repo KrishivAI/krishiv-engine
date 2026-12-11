@@ -4,10 +4,11 @@
 //! One signature table (`table.rs`, `table_catalog.rs`: PySpark's name and parameters for every registry
 //! function `pyspark.sql.functions` also has) feeds a back end per surface. The parameters are PySpark's
 //! declaration text, parsed once here into neutral [`Param`]s; a back end renders them in its language.
-//! Today the back end is Python (`python.rs`: `python/krishiv/sql/_generated_functions.py` and `.pyi`).
+//! The back ends are Python (`python.rs`: `python/krishiv/sql/_generated_functions.py` and `.pyi`) and Rust
+//! (`rust.rs`: `crates/krishiv-session/src/functions/generated/`).
 //!
 //! A registry name must be covered, for each surface, by a row or by an [`Exclusion`] with a reason
-//! (`table.rs` `EXCLUSIONS`); [`python::generate`] fails otherwise, so a new registry entry cannot be
+//! (`table.rs` `EXCLUSIONS`); each back end's `generate` fails otherwise, so a new registry entry cannot be
 //! forgotten.
 //!
 //! This is development tooling, compiled for the crate's tests only (not part of the library): the test
@@ -16,6 +17,9 @@
 //! (`KRISHIV_REGENERATE_PYTHON` is the older name, kept as an alias for one release).
 
 mod python;
+mod rust;
+#[cfg(test)]
+mod rust_tests;
 mod table;
 mod table_catalog;
 #[cfg(test)]
@@ -36,6 +40,8 @@ pub(crate) const REGENERATE_COMMAND: &str =
 pub(crate) enum Surface {
     /// `krishiv.sql.functions`.
     Python,
+    /// `krishiv_session::functions`.
+    Rust,
 }
 
 /// The surfaces an [`Exclusion`] applies to.
@@ -67,6 +73,7 @@ impl Surfaces {
     pub(crate) const fn contains(self, surface: Surface) -> bool {
         match surface {
             Surface::Python => self.python,
+            Surface::Rust => self.rust,
         }
     }
 }
@@ -100,6 +107,26 @@ impl Exclusion {
             reason,
         }
     }
+
+    /// Excluded from Python and Rust (JS still generates it).
+    pub(crate) const fn python_rust(name: &'static str, reason: &'static str) -> Self {
+        Self {
+            name,
+            surfaces: Surfaces {
+                python: true,
+                rust: true,
+                js: false,
+            },
+            reason,
+        }
+    }
+}
+
+/// Whether `exclusions` exclude the registry name `name` from `surface`.
+fn excluded(exclusions: &[Exclusion], name: &str, surface: Surface) -> bool {
+    exclusions
+        .iter()
+        .any(|e| e.name == name && e.surfaces.contains(surface))
 }
 
 /// A check a builder makes before it builds the call.
@@ -132,6 +159,8 @@ pub(crate) struct Row {
     /// parameter is given sends its default, so every argument keeps its position
     /// (`aes_encrypt(c, k, aad=a)` sends `GCM`, `DEFAULT` and an empty IV before the AAD).
     fill: &'static [(&'static str, &'static str)],
+    /// Every optional parameter left out is `lit(0)`, wherever it falls (`make_interval`'s fields).
+    zeros: bool,
 }
 
 impl Row {
@@ -147,7 +176,14 @@ impl Row {
             always: None,
             random: None,
             fill: &[],
+            zeros: false,
         }
+    }
+
+    /// Sends `lit(0)` for every optional parameter left out (PySpark's `make_interval` family).
+    pub(crate) const fn zero_filled(mut self) -> Self {
+        self.zeros = true;
+        self
     }
 
     /// Sends the default of each `(param, default)` when a later optional parameter is given.

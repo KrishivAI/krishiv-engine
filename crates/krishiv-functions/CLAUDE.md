@@ -33,7 +33,11 @@ Spark-compatible function library: scalar, aggregate, window and generator funct
   half `table_catalog.rs`: PySpark's name and parameters per registry function, including the ones only Spark's catalog
   lists, whose wrapper raises the unsupported-feature error when called, listed in `_ENGINE_UNSUPPORTED`) is parsed into
   surface-neutral `Param { name, kind, optional, default }` (`surfaces/mod.rs`); a back end per surface renders it
-  (`surfaces/python.rs`: `python/krishiv/sql/_generated_functions.py` and `.pyi`). `table.rs` `EXCLUSIONS` lists, per
+  (`surfaces/python.rs`: `python/krishiv/sql/_generated_functions.py` and `.pyi`; `surfaces/rust.rs`:
+  `crates/krishiv-session/src/functions/generated/<module>.rs`, one builder per snake-case, non-deprecated row of an
+  implemented function, types per design D3, run through `rustfmt`, plus the test-only `dispatch.rs` that the session's
+  `functions/conformance.rs` (design D6) calls with each Spark function-matrix seed; `table.rs` `RUST_RENAMES` for
+  keyword names, `RUST_HAND_WRITTEN` for the builders `functions.rs` keeps). `table.rs` `EXCLUSIONS` lists, per
   surface, the registry names a surface does not generate, each with a reason (operators, internal names, generators and
   lambda functions hand-written in `python/krishiv/sql/functions.py`, TIME/GEOMETRY for Python only). Every registered
   function must, for each surface, have a row or an exclusion, or generation fails (and with it the crate's tests).

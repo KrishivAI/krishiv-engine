@@ -1401,13 +1401,8 @@ def instr(
     str: ColumnOrName, substr: str | Column, start: int | Column | None = None, occurrence: int | Column | None = None
 ) -> Column:
     """Calls the registry function ``instr``."""
-    return _call(
-        "instr",
-        _named(str, "str"),
-        _lit(substr, "substr"),
-        *_opt(_lit, start, "start"),
-        *_opt(_lit, occurrence, "occurrence"),
-    )
+    _start = (_lit(1, "start"),) if start is None and (occurrence is not None) else _opt(_lit, start, "start")
+    return _call("instr", _named(str, "str"), _lit(substr, "substr"), *_start, *_opt(_lit, occurrence, "occurrence"))
 
 
 def is_valid_utf8(str: ColumnOrName) -> Column:
@@ -1798,13 +1793,23 @@ def mask(
     otherChar: ColumnOrName | None = None,
 ) -> Column:
     """Calls the registry function ``mask``."""
+    _upperChar = (
+        (_lit("X", "upperChar"),)
+        if upperChar is None and (lowerChar is not None or digitChar is not None or otherChar is not None)
+        else _opt(_named, upperChar, "upperChar")
+    )
+    _lowerChar = (
+        (_lit("x", "lowerChar"),)
+        if lowerChar is None and (digitChar is not None or otherChar is not None)
+        else _opt(_named, lowerChar, "lowerChar")
+    )
+    _digitChar = (
+        (_lit("n", "digitChar"),)
+        if digitChar is None and (otherChar is not None)
+        else _opt(_named, digitChar, "digitChar")
+    )
     return _call(
-        "mask",
-        _named(col, "col"),
-        *_opt(_named, upperChar, "upperChar"),
-        *_opt(_named, lowerChar, "lowerChar"),
-        *_opt(_named, digitChar, "digitChar"),
-        *_opt(_named, otherChar, "otherChar"),
+        "mask", _named(col, "col"), *_upperChar, *_lowerChar, *_digitChar, *_opt(_named, otherChar, "otherChar")
     )
 
 

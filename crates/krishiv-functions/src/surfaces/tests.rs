@@ -233,9 +233,15 @@ fn the_checked_in_surfaces_match_the_registry() {
         for (path, text) in [(PY_PATH, g.py), (PYI_PATH, g.pyi)] {
             std::fs::write(root.join(path), text).expect("writes the generated file");
         }
+        super::rust::write(&root).expect("writes the Rust builders");
         return;
     }
-    let stale = out_of_date(&root).expect("generates");
+    let mut stale: Vec<String> = out_of_date(&root)
+        .expect("generates")
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    stale.extend(super::rust::out_of_date(&root).expect("generates"));
     assert!(
         stale.is_empty(),
         "{stale:?} out of date: run `{REGENERATE_COMMAND}`"
