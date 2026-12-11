@@ -138,4 +138,4 @@ Each artifact's size is gated: a pull request that grows a measure by more than 
 | `cargo install krishiv-cli` | `krishiv-cli` | `default` | `dist` binary bytes, third-party crates (`budgets`) |
 | `krishiv` crate (default features) | `krishiv` | `default` | third-party crates (`budgets`) |
 | `krishiv` crate (`full`) | `krishiv` | `--features full` | third-party crates (`budgets`) |
-| npm addon (`npm install krishiv`) | `krishiv-node` | `default` | bytes per platform (`artifact-sizes`), third-party crates (`budgets`) |
+| npm addon (`npm install krishiv`) | `krishiv-node` | `default` | third-party crates (`budgets`) |

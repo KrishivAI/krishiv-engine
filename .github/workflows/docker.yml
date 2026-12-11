@@ -70,6 +70,14 @@ jobs:
           compressed=$(docker save krishiv:ci | gzip | wc -c)
           echo "image size linux/amd64: unpacked $unpacked bytes, compressed $compressed bytes"
           echo "image size (linux/amd64): unpacked $((unpacked / 1000000)) MB, compressed $((compressed / 1000000)) MB" >> "$GITHUB_STEP_SUMMARY"
+          # The compressed bytes are the image's size budget (0.4 IE-13c, `cargo xtask artifact-sizes`; the `sizes` job).
+          mkdir -p "$RUNNER_TEMP/artifact-sizes"
+          printf '{\n  "docker:linux-amd64": %s\n}\n' "$compressed" > "$RUNNER_TEMP/artifact-sizes/docker-amd64.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifact-sizes-docker-amd64
+          path: ${{ runner.temp }}/artifact-sizes/docker-amd64.json
+          if-no-files-found: error
       # The debug variant (RUNTIME_BASE=base-debug, docker/README.md) builds and has a working shell.
       - name: Debug variant
         env:
@@ -131,3 +139,35 @@ jobs:
           compressed=$(docker save krishiv:ci | gzip | wc -c)
           echo "image size linux/arm64: unpacked $unpacked bytes, compressed $compressed bytes"
           echo "image size (linux/arm64): unpacked $((unpacked / 1000000)) MB, compressed $((compressed / 1000000)) MB" >> "$GITHUB_STEP_SUMMARY"
+          # The compressed bytes are the image's size budget (0.4 IE-13c, `cargo xtask artifact-sizes`; the `sizes` job).
+          mkdir -p "$RUNNER_TEMP/artifact-sizes"
+          printf '{\n  "docker:linux-arm64": %s\n}\n' "$compressed" > "$RUNNER_TEMP/artifact-sizes/docker-arm64.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifact-sizes-docker-arm64
+          path: ${{ runner.temp }}/artifact-sizes/docker-arm64.json
+          if-no-files-found: error
+
+  # The compressed image bytes per platform (0.4 IE-13c), checked by `cargo xtask artifact-sizes` (key
+  # `docker:linux-<arch>`). Report only: main has no measurement of the image yet ("no baseline yet").
+  sizes:
+    needs: [image-amd64, image-arm64]
+    if: ${{ !cancelled() && (needs.image-amd64.result == 'success' || needs.image-arm64.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: artifact-sizes-docker-*
+          path: artifact-sizes
+          merge-multiple: true
+      - uses: $/.github/actions/setup-mold
+      - name: Image sizes
+        run: cargo xtask artifact-sizes --compare artifact-sizes | tee -a "$GITHUB_STEP_SUMMARY"

@@ -50,7 +50,7 @@
       "title": "`krishiv` crate (`full`)"
     },
     {
-      "budget": "bytes per platform (`artifact-sizes`), third-party crates (`budgets`)",
+      "budget": "third-party crates (`budgets`)",
       "flags": "",
       "key": "npm",
       "package": "krishiv-node",
