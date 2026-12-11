@@ -8,11 +8,12 @@
 //! Scala classes Spark derives the rows' encoders from: a `String` or an array is nullable, a
 //! `Boolean` is not.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use arrow_array::builder::{ListBuilder, StringBuilder};
 use arrow_array::{ArrayRef, BooleanArray, RecordBatch, StringArray};
-use arrow_schema::{DataType, Field, Schema};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_connect::translate::{CatalogCall, CreateTable};
 use krishiv_plan::LocalRelation;
@@ -230,45 +231,11 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
         CatalogCall::FunctionExists { db, function } => {
             one_bool(c.function_exists(&named(db.as_deref(), &function)).await?)
         }
-        CatalogCall::CreateTable(CreateTable {
-            table,
-            source,
-            schema,
-            description,
-            options,
-            lossy_in_escaped_mode,
-        }) => {
-            // Under `escapedStringLiterals` a quote or backslash in a column comment cannot be
-            // written back as given: refuse it rather than store altered documentation.
-            if lossy_in_escaped_mode
-                && session
-                    .conf()
-                    .get("spark.sql.parser.escapedStringLiterals")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-            {
-                return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                    feature: "a column comment holding a quote or backslash under \
-                              spark.sql.parser.escapedStringLiterals"
-                        .to_owned(),
-                }
-                .into());
-            }
-            let options: Vec<(&str, &str)> = options
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            c.create_table(
-                &table,
-                source.as_deref(),
-                schema.as_deref(),
-                Some(description.as_str()),
-                &options,
-            )
-            .await?;
-            // Spark answers the created table's rows (an empty relation of its schema); the
-            // client reads no rows from it.
-            nothing()
-        }
+        // Handled by `run` (`create_table`), which answers the table's rows.
+        CatalogCall::CreateTable(_) => Err(internal(
+            "a catalog call",
+            "CreateTable reached the one-batch path",
+        )),
         // ON-E1: `Catalog::drop_temp_view` answers `false` in a read-only session (it has no error
         // to give); refused here, as `drop_global_temp_view` refuses, so the client never reads a
         // successful "did not exist" from a refused drop.
@@ -393,6 +360,76 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
     }
 }
 
+/// Spark's `createTable`: the table is created and the relation is the rows of that table, so a
+/// client that keeps the relation (`df.columns`, then `df.count()`) gets the columns of the table,
+/// not the empty `value` relation of a command. A client re-sends the relation with every action,
+/// and each translation would run the `CREATE` again and fail `TABLE_OR_VIEW_ALREADY_EXISTS`: a
+/// call this session already ran, whose table still exists, is not run a second time. (A table
+/// dropped and made again by other means under the same call is created again; one made by other
+/// means while it still exists makes the repeated call read it instead of failing.)
+async fn create_table(
+    session: &Session,
+    created: &Mutex<HashSet<String>>,
+    call: CreateTable,
+) -> Result<(SchemaRef, Vec<RecordBatch>), KrishivError> {
+    let key = format!("{call:?}");
+    let name = call.table.clone();
+    let again = created
+        .lock()
+        .map_err(|_| internal("the created tables", "poisoned lock"))?
+        .contains(&key)
+        && session.catalog().table_exists(&name).await?;
+    if !again {
+        run_create(session, call).await?;
+        created
+            .lock()
+            .map_err(|_| internal("the created tables", "poisoned lock"))?
+            .insert(key);
+    }
+    let frame = session.table(&name);
+    Ok((frame.schema().await?, frame.collect().await?))
+}
+
+async fn run_create(session: &Session, call: CreateTable) -> Result<(), KrishivError> {
+    let c = session.catalog();
+    let CreateTable {
+        table,
+        source,
+        schema,
+        description,
+        options,
+        lossy_in_escaped_mode,
+    } = call;
+    // Under `escapedStringLiterals` a quote or backslash in a column comment cannot be
+    // written back as given: refuse it rather than store altered documentation.
+    if lossy_in_escaped_mode
+        && session
+            .conf()
+            .get("spark.sql.parser.escapedStringLiterals")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "a column comment holding a quote or backslash under \
+                              spark.sql.parser.escapedStringLiterals"
+                .to_owned(),
+        }
+        .into());
+    }
+    let options: Vec<(&str, &str)> = options
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    c.create_table(
+        &table,
+        source.as_deref(),
+        schema.as_deref(),
+        Some(description.as_str()),
+        &options,
+    )
+    .await?;
+    Ok(())
+}
+
 /// The relation a `Catalog` call answers: the call run, its rows encoded as an Arrow IPC stream
 /// and held by the session as a local relation.
 ///
@@ -400,16 +437,25 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
 /// The call's errors, see [`rows`].
 pub(super) async fn run(
     session: &Session,
+    created: &Mutex<HashSet<String>>,
     call: CatalogCall,
 ) -> Result<LocalRelation, KrishivError> {
-    let result = rows(session, call).await?;
+    let (schema, batches) = match call {
+        CatalogCall::CreateTable(call) => create_table(session, created, call).await?,
+        call => {
+            let one = rows(session, call).await?;
+            (one.schema(), vec![one])
+        }
+    };
     let mut data = Vec::new();
     {
-        let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut data, &result.schema())
+        let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut data, &schema)
             .map_err(|e| internal("encoding a catalog result", e))?;
-        writer
-            .write(&result)
-            .map_err(|e| internal("encoding a catalog result", e))?;
+        for batch in &batches {
+            writer
+                .write(batch)
+                .map_err(|e| internal("encoding a catalog result", e))?;
+        }
         writer
             .finish()
             .map_err(|e| internal("encoding a catalog result", e))?;

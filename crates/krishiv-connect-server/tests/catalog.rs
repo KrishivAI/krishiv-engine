@@ -466,6 +466,25 @@ async fn tables_are_created_listed_described_and_dropped() {
     assert_eq!(error_class(&e), "TABLE_OR_VIEW_NOT_FOUND");
 }
 
+/// The relation of `createTable` reads the created table (Spark returns the table), and a client that
+/// keeps it sends it again with each action: the `CREATE` runs once. Another `CREATE` of the table
+/// by other means still fails.
+#[tokio::test]
+async fn create_table_answers_the_table_and_runs_once() {
+    let r = start().await;
+    let relation = create_table("t", Some(int_struct(&["a", "b"])));
+    let first = ok(&r, relation.clone()).await;
+    assert_eq!(first[0].schema().fields().len(), 2);
+    assert_eq!(first[0].schema().field(0).name(), "a");
+    let again = ok(&r, relation.clone()).await;
+    assert_eq!(again[0].schema().field(1).name(), "b");
+    assert_eq!(rows(&again), 0);
+    let e = run(&r, create_table("t", Some(int_struct(&["c"]))))
+        .await
+        .expect_err("a different CREATE of the same table");
+    assert_eq!(error_class(&e), "TABLE_OR_VIEW_ALREADY_EXISTS");
+}
+
 #[tokio::test]
 async fn columns_describe_the_table() {
     let r = start().await;

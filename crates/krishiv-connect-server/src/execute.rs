@@ -1151,7 +1151,11 @@ async fn build_local_relation(
                         > + Send
                         + '_,
                 >,
-            > = Box::pin(catalog_call::run(entry.session(), call));
+            > = Box::pin(catalog_call::run(
+                entry.session(),
+                entry.created_tables(),
+                call,
+            ));
             return run.await;
         }
         LocalRequest::PivotValues { .. } | LocalRequest::Statistics { .. } => {
