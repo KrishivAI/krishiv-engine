@@ -24,19 +24,11 @@ use serde_json::Value;
 /// and raises the plain decimal error, while a grouped or table-backed sum raises `ARITHMETIC_OVERFLOW`
 /// (pinned in the `krishiv-exec` aggregate tests, part1.rs); closing it means emulating the fold.
 /// `decimal_sum_returns`: a decimal sum that leaves the range
-/// and comes back (`99..9 + 1 - 5`) fails here (Spark returns `99..95`; a documented divergence, ADR 0023);
-/// `collate_*`: `'x' COLLATE UTF8_LCASE = 'y'` names its right operand without `collate` and a `replace` result
-/// has type `string` where Spark has `string collate UTF8_LCASE`.
-const GAPS: [&str; 9] = [
+/// and comes back (`99..9 + 1 - 5`) fails here (Spark returns `99..95`; a documented divergence, ADR 0023).
+const GAPS: [&str; 3] = [
     "decimal_sum_overflow",
     "decimal_sum_returns",
     "decimal_avg_large",
-    "collate_00",
-    "collate_02",
-    "collate_04",
-    "collate_06",
-    "collate_08",
-    "collate_10",
 ];
 
 fn fixture(version: &str) -> Value {
