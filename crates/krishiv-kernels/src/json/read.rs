@@ -1010,9 +1010,16 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
                             other => other,
                         }
                     }
-                    None => {
-                        spark_string_to_timestamp(&text, ctx.zone, ctx.today).map_err(|_| Poison)?
-                    }
+                    None => match spark_string_to_timestamp(&text, ctx.zone, ctx.today)
+                        .map_err(|_| Poison)?
+                    {
+                        // Spark's fallback without a pattern: the text without `GMT`.
+                        None if ctx.opts.date_default_fallback && text.contains("GMT") => {
+                            spark_string_to_timestamp(&text.replace("GMT", ""), ctx.zone, ctx.today)
+                                .map_err(|_| Poison)?
+                        }
+                        other => other,
+                    },
                 }
             };
             match parsed {

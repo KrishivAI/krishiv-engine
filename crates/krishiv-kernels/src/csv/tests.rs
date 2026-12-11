@@ -78,6 +78,7 @@ fn from_csv_builds_structs() {
         ntz_pattern: None,
         fallback: false,
         date_fallback: false,
+        timestamp_fallback: false,
         time_micros_only: false,
         exception_check: None,
     };
@@ -343,6 +344,7 @@ fn from_csv_converts_every_kind_and_reports_the_parsed_row() {
         ntz_pattern: None,
         fallback: false,
         date_fallback: false,
+        timestamp_fallback: false,
         time_micros_only: false,
         exception_check: None,
     };

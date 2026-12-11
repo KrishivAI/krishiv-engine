@@ -891,3 +891,63 @@ fn from_json_keeps_the_mode_text_and_replaces_lone_surrogates() {
     let got: Vec<Option<&str>> = n.iter().collect();
     assert_eq!(got, [Some("?"), Some("a?b"), Some("?\u{1f600}")]);
 }
+
+/// Without a `timestampFormat`, a text the default grammar does not read is
+/// read again without `GMT` (Spark's `cleanLegacyTimestampStr` fallback, on
+/// unless `enableDateTimeParsingFallback` is `false`); a `timestamp_ntz` has
+/// no fallback (Spark 4.2.0 run under EXCEPTION, LEGACY and CORRECTED, UTC).
+#[test]
+fn from_json_without_a_pattern_drops_gmt_in_the_fallback() {
+    let texts = [
+        "2020-01-01 10:00:00 GMT",
+        "2020-01-01T10:00:00GMT",
+        "GMT2020-01-01 10:00:00",
+        "2020-01-01 GMT",
+        "2020/01/01 10:00:00 GMT",
+    ];
+    let docs: Vec<String> = texts.iter().map(|t| format!("{{\"a\":\"{t}\"}}")).collect();
+    let json = strs(&docs.iter().map(|d| Some(d.as_str())).collect::<Vec<_>>());
+    let read = |ty: &str, pairs: &[(&str, &str)]| -> ArrayRef {
+        let schema = strs(&[Some(&format!("a {ty}"))]);
+        let o = opts(pairs);
+        let f = bind_scalar(
+            "from_json",
+            &[
+                json.data_type().clone().into(),
+                schema_arg_of(&schema),
+                BindArg::Literal(Arc::clone(&o)),
+            ],
+            &BindOptions::new(),
+        )
+        .unwrap();
+        let out = f
+            .invoke(&[col(&json), lit(&schema), lit(&o)], json.len())
+            .unwrap();
+        Arc::clone(out.as_struct().column(0))
+    };
+    let ten = Some(1_577_872_800_000_000);
+    let micros: Vec<Option<i64>> = read("TIMESTAMP", &[])
+        .as_primitive::<arrow_array::types::TimestampMicrosecondType>()
+        .iter()
+        .collect();
+    assert_eq!(micros, [ten, ten, ten, Some(1_577_836_800_000_000), None]);
+    let days: Vec<Option<i32>> = read("DATE", &[])
+        .as_primitive::<arrow_array::types::Date32Type>()
+        .iter()
+        .collect();
+    let day = Some(18_262);
+    assert_eq!(days, [day, day, day, day, None]);
+    assert_eq!(read("TIMESTAMP_NTZ", &[]).null_count(), texts.len());
+    let off = [("enableDateTimeParsingFallback", "false")];
+    // Off, the default grammars still read a trailing `GMT` (Spark 4.2.0 run).
+    let micros: Vec<Option<i64>> = read("TIMESTAMP", &off)
+        .as_primitive::<arrow_array::types::TimestampMicrosecondType>()
+        .iter()
+        .collect();
+    assert_eq!(micros, [ten, ten, None, None, None]);
+    let days: Vec<Option<i32>> = read("DATE", &off)
+        .as_primitive::<arrow_array::types::Date32Type>()
+        .iter()
+        .collect();
+    assert_eq!(days, [day, day, None, day, None]);
+}
