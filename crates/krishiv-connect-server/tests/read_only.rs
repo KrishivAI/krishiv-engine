@@ -341,18 +341,12 @@ async fn every_sql_write_is_refused_and_changes_nothing() {
     ];
     for text in &statements {
         refused(execute(&run, sql_command(text), Some("true")).await, text);
-        // A ROOT `sql` relation is parsed as a query only, so a statement sent that way never
-        // runs, read-only or not: the same syntax error as in a writable session, not a refusal.
-        for (session, read_only) in [(SESSION, Some("true")), (WRITABLE, None)] {
-            let root = execute_in(&run, session, sql_root(text), read_only)
-                .await
-                .expect_err("a statement as a ROOT relation ran");
-            assert_eq!(
-                error_class(&root),
-                "PARSE_SYNTAX_ERROR",
-                "{text} ({read_only:?})"
-            );
-        }
+        // A ROOT `sql` relation runs a command as `session.sql` does (Spark 4.2.0), so a
+        // read-only session refuses it the same way.
+        refused(
+            execute_in(&run, SESSION, sql_root(text), Some("true")).await,
+            text,
+        );
     }
     assert!(!target.exists(), "the path write wrote");
     let status = execute(&run, sql_root("SELECT * FROM v"), Some("true"))
