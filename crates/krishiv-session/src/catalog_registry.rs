@@ -1356,15 +1356,28 @@ impl crate::Session {
         names
     }
 
-    /// `SHOW CURRENT NAMESPACE`'s row: the current catalog and namespace; `system` and a
-    /// declared catalog show no namespace (a declared catalog's namespaces are its own, PR-58b).
+    /// `SHOW CURRENT NAMESPACE`'s row: the current catalog and namespace; `system` shows none, a
+    /// declared catalog the namespace `USE` named in it, each part quoted when needed (Spark
+    /// 4.1: `db.inner`; `''` after `USE ice`).
     pub(crate) fn current_namespace_row(&self) -> Vec<Option<String>> {
-        let catalog = self.state.catalog.current_catalog();
+        let (catalog, namespace) = self.state.catalog.position_parts();
         if catalog == crate::catalog::CATALOG {
-            vec![Some(catalog), Some(self.state.catalog.current_namespace())]
-        } else {
-            vec![Some(catalog), Some(String::new())]
+            return vec![Some(catalog), namespace.into_iter().next()];
         }
+        let rule = self.state.profile.name_rule();
+        let shown = namespace
+            .iter()
+            .map(|p| krishiv_common::names::quote_if_needed(p, rule))
+            .collect::<Vec<_>>()
+            .join(".");
+        vec![Some(catalog), Some(shown)]
+    }
+
+    /// The current catalog's canonical name when it is a declared one.
+    pub(crate) fn declared_current(&self) -> Option<String> {
+        let catalog = self.state.catalog.current_catalog();
+        (!crate::system::is_system(&catalog) && catalog != crate::catalog::CATALOG)
+            .then_some(catalog)
     }
 }
 
