@@ -61,11 +61,12 @@ const WHEEL: &str = "bytes per wheel tag (`wheel-sizes`), third-party crates (`b
 const BINARY: &str = "`dist` binary bytes, third-party crates (`budgets`)";
 /// The budget every artifact has: its third-party crate count, gated by `cargo xtask budgets` (0.4 IE-13c).
 const CRATES: &str = "third-party crates (`budgets`)";
-/// Release binaries, the image and the npm addon: their bytes too, per platform (`cargo xtask artifact-sizes`).
+/// Release binaries and the image: their bytes too, per platform (`cargo xtask artifact-sizes`, measured by
+/// binaries.yml and docker.yml). The npm addon is built only by its publish workflow, so it has no byte budget yet.
 const SIZED: &str = "bytes per platform (`artifact-sizes`), third-party crates (`budgets`)";
 
 /// The matrix columns whose bytes `cargo xtask artifact-sizes` gates; a size key is `<column>:<platform>`.
-pub const SIZED_ARTIFACTS: &[&str] = &["cli-release", "docker", "npm"];
+pub const SIZED_ARTIFACTS: &[&str] = &["cli-release", "docker"];
 
 /// Checks an `artifact-sizes` key: `<column>:<platform>`, the column one of [`SIZED_ARTIFACTS`] and the
 /// platform non-empty without spaces.
@@ -144,7 +145,7 @@ const BUILDS: &[Build] = &[
         title: "npm addon (`npm install krishiv`)",
         package: "krishiv-node",
         extra: Extra::NodeAddon,
-        budget: SIZED,
+        budget: CRATES,
     },
 ];
 
@@ -877,17 +878,17 @@ mod tests {
     fn size_keys_name_a_sized_column_and_a_platform() {
         assert!(check_size_key("cli-release:x86_64-unknown-linux-gnu").is_ok());
         assert!(check_size_key("docker:linux/amd64").is_ok());
-        assert!(check_size_key("npm:linux-x64-gnu").is_ok());
         for bad in [
+            "npm:linux-x64-gnu",
             "wheel:x",
             "cli-release",
             "cli-release:",
-            "npm:a b",
-            "npm:a:b",
+            "docker:a b",
+            "docker:a:b",
             "docker",
         ] {
             let err = check_size_key(bad).expect_err(bad);
-            assert!(err.contains("cli-release, docker, npm"), "{err}");
+            assert!(err.contains("cli-release, docker"), "{err}");
         }
         let keys: Vec<&str> = BUILDS
             .iter()

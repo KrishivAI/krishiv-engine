@@ -487,7 +487,7 @@ fn run_wheel_sizes(dir: &Path, flags: &[&str]) -> Result<(), String> {
 /// `artifact-sizes --measure-only OUT KEY=PATH...` (0.4 IE-13c): writes the
 /// size of each `PATH` under its `KEY` (`<column>:<platform>`, column one of
 /// the packaging matrix's sized artifacts) as JSON to `OUT`. The release
-/// binaries, image and npm workflows upload it; the gate reads every file of a
+/// binaries and image workflows (binaries.yml, docker.yml) upload it; the gate reads every file of a
 /// folder with `artifact-sizes --compare`.
 fn run_artifact_sizes_measure(out: &Path, pairs: &[&str]) -> Result<(), String> {
     if pairs.is_empty() {
