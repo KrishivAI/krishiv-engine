@@ -185,6 +185,9 @@ pub(crate) struct ParquetDecoder {
     late_leaves: Vec<usize>,
     /// The page-index stage (`page_stage.rs`) until it has decided.
     pages: Option<PageStage>,
+    /// Whether the stage reads offset indexes for the units' own selections
+    /// (a take): without it, offsets alone change nothing.
+    page_takes: bool,
 }
 
 impl std::fmt::Debug for ParquetDecoder {
@@ -194,6 +197,16 @@ impl std::fmt::Debug for ParquetDecoder {
             .field("metrics", &self.metrics)
             .finish_non_exhaustive()
     }
+}
+
+/// Whether a unit's own selection is sparse enough for its offset indexes to
+/// pay: it keeps at most half the unit's rows. A denser one (a deletion
+/// vector or position deletes removing a few rows) touches every page, so
+/// reading the indexes would cost a round trip per file and skip nothing
+/// (review of b79e8ac9a).
+fn skips_pages(selection: &ParquetSelection) -> bool {
+    let kept = selection.row_count();
+    kept.saturating_mul(2) <= kept.saturating_add(selection.skipped_row_count())
 }
 
 /// The reader options of `meta`, with the `row_number` virtual column
@@ -436,13 +449,24 @@ impl ParquetDecoder {
         attach_leaves.extend(projection_mask(meta, &filter_columns).1);
         attach_leaves.sort_unstable();
         attach_leaves.dedup();
+        let mut page_takes = false;
         let pages = if page || bloom || dict {
             let units: Vec<usize> = planned.iter().map(|u| u.index).collect();
-            let selected: Vec<usize> = planned
+            // All or nothing (`attached`): every unit with a selection, or
+            // none when no selection is sparse enough to skip a page.
+            let selected: Vec<usize> = if planned
                 .iter()
-                .filter(|u| u.selection.is_some())
-                .map(|u| u.index)
-                .collect();
+                .any(|u| u.selection.as_ref().is_some_and(skips_pages))
+            {
+                planned
+                    .iter()
+                    .filter(|u| u.selection.is_some())
+                    .map(|u| u.index)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            page_takes = page && !selected.is_empty();
             PageStage::plan(
                 meta,
                 &units,
@@ -482,6 +506,7 @@ impl ParquetDecoder {
             leaves,
             late_leaves,
             pages,
+            page_takes,
             mask: mask_kept,
             attach_leaves,
             sparse_units: Vec::new(),
@@ -758,9 +783,10 @@ impl ParquetDecoder {
         self.metrics.units_pruned_dictionary += stage.dict_pruned;
         self.metrics.dictionary_rejected += stage.dict_rejected;
         self.pages = None;
-        // No page pruned and no offset index to attach (a take's units
-        // carry only offsets): the decoder stays as it is.
-        if outcome.decisions.is_empty() && outcome.offsets.is_empty() {
+        // No page pruned, and no take to attach offset indexes for (a
+        // filter's units carry offsets whatever it pruned): the decoder
+        // stays as it is.
+        if outcome.decisions.is_empty() && (outcome.offsets.is_empty() || !self.page_takes) {
             return Ok(());
         }
         for d in outcome.decisions {

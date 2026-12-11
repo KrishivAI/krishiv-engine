@@ -258,8 +258,9 @@ fn row_index_across_row_groups_with_a_take_and_a_filter() {
     }
 }
 
-/// A deletion-vector shape: every page keeps some rows. Nothing is saved,
-/// and nothing changes.
+/// A deletion-vector shape: every page keeps most of its rows. Nothing
+/// could be saved, so the offset indexes are not read (no round trip,
+/// review of b79e8ac9a), and nothing changes.
 #[test]
 fn a_selection_touching_every_page_changes_no_row() {
     let env = Env::new();
@@ -272,10 +273,40 @@ fn a_selection_touching_every_page_changes_no_row() {
         r.selection = Some(RowSelection::from_ranges(keep.clone()));
         r.metadata_cols.row_index = true;
     };
-    let (on, _) = scan(&env, &f, true, shape);
+    let (on, m_on) = scan(&env, &f, true, shape);
     let (off, _) = scan(&env, &f, false, shape);
+    assert_eq!(
+        m_on.index_bytes, 0,
+        "a dense selection reads no index {m_on:?}"
+    );
     let got = rows_of(&on, true);
     assert_eq!(got, rows_of(&off, true));
     assert_eq!(got.len(), 80 * 248);
+    assert!(got.iter().all(|(k, ri)| Some(*k) == *ri));
+}
+
+/// One row group with a dense selection and one with a sparse take: the
+/// sparse one makes the stage read offset indexes, and then every unit with
+/// a selection gets them (attached all or nothing), so the dense one is read
+/// through its pages too and both keep their file positions.
+#[test]
+fn a_sparse_take_brings_a_dense_unit_with_it() {
+    let env = Env::new();
+    let f = file(&env, "mixed.parquet", 10_000);
+    let mut keep: Vec<Range<u64>> = (0..10_000_u64)
+        .step_by(500)
+        .map(|s| s + 1..s + 500)
+        .collect();
+    keep.push(17_000..17_003);
+    let shape = |r: &mut ScanRequest| {
+        r.selection = Some(RowSelection::from_ranges(keep.clone()));
+        r.metadata_cols.row_index = true;
+    };
+    let (on, m_on) = scan(&env, &f, true, shape);
+    let (off, _) = scan(&env, &f, false, shape);
+    assert!(m_on.index_bytes > 0, "{m_on:?}");
+    let got = rows_of(&on, true);
+    assert_eq!(got, rows_of(&off, true));
+    assert_eq!(got.len(), 20 * 499 + 3);
     assert!(got.iter().all(|(k, ri)| Some(*k) == *ri));
 }
