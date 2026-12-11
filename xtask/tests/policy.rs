@@ -407,13 +407,29 @@ fn ci_policy_wiring() {
         "the wheel legs come from `changes`"
     );
     // Tier 3: nightly and release branches only (a skipped required check passes).
-    for name in ["hack-shard", "release-dry-run", "fuzz-build", "msrv"] {
+    for name in ["hack-shard", "release-dry-run", "msrv"] {
         let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
         assert!(
             job(&ci, name).lines().any(|line| line == condition),
             "{name} runs nightly only"
         );
     }
+    // The fuzz build also runs on a pull request and in the merge queue when fuzz/ or a crate it links changes
+    // (nightly 48755805950: it broke on main unseen); the `docs-rust` check follows the same path filter.
+    assert!(
+        job(&ci, "fuzz-build").lines().any(|line| line
+            == "    if: needs.changes.outputs.rust == 'true' && (needs.changes.outputs.fuzz == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))"),
+        "fuzz-build runs nightly, or when its paths change"
+    );
+    assert!(
+        job(&ci, "docs-rust").lines().any(|line| line
+            == "    if: needs.changes.outputs.docsref == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')"),
+        "docs-rust runs on a pull request or in the merge queue, when its paths change"
+    );
+    assert!(
+        job(&ci, "docs-rust").contains("cargo xtask docs-rust --check"),
+        "docs-rust checks the generated pages"
+    );
     // The required `hack` check passes a skipped partition only on a pull request or in the merge queue.
     let hack = job(&ci, "hack");
     for needle in [
