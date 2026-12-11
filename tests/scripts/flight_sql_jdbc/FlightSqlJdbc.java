@@ -9,6 +9,8 @@
 //     [<url with user= and password=> <url with another user=>]
 //   java -cp flight-sql-jdbc-driver.jar FlightSqlJdbc.java tpch <url> <queries dir> <tpch dir>
 //     runs q01.sql..q22.sql over the eight TPC-H Parquet files and prints TPCH q<n> <rows> <columns>
+//   java -cp flight-sql-jdbc-driver.jar FlightSqlJdbc.java dbeaver <url>
+//     walks the navigator as DBeaver's generic JDBC model does (IE-8c, `navigator` below)
 //
 // Prints, one per line:
 //   QUERY <name>, then COL <label>|<java.sql.Types code>|<precision>|<scale> per column and
@@ -35,6 +37,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
@@ -132,6 +135,10 @@ public final class FlightSqlJdbc {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 2 && args[0].equals("dbeaver")) {
+            navigator(args[1]);
+            return;
+        }
         if (args.length == 4 && args[0].equals("tpch")) {
             tpch(args[1], java.nio.file.Path.of(args[2]), java.nio.file.Path.of(args[3]));
             return;
@@ -219,6 +226,97 @@ public final class FlightSqlJdbc {
             System.exit(1);
         } catch (SQLException e) {
             System.out.println("BASIC_WRONG refused");
+        }
+    }
+
+    /** DBeaver's `JDBCUtils.escapeWildCards`: `%` and `_` behind the driver's escape, if any. */
+    private static String escape(String name, String esc) {
+        if (esc == null || esc.isEmpty() || esc.equals(" ")) {
+            return name;
+        }
+        return name.replace("%", esc + "%").replace("_", esc + "_");
+    }
+
+    /** Rows of a metadata call DBeaver tolerates failing ("UNSUPPORTED" when it does). */
+    private static String rowsOrUnsupported(java.util.concurrent.Callable<ResultSet> call) throws Exception {
+        try (ResultSet rs = call.call()) {
+            int n = 0;
+            while (rs.next()) {
+                n++;
+            }
+            return Integer.toString(n);
+        } catch (SQLFeatureNotSupportedException e) {
+            return "UNSUPPORTED";
+        }
+    }
+
+    /**
+     * The calls DBeaver's generic JDBC model (`GenericDataSource`, `GenericMetaModel`, devel
+     * 2026-12) makes to open a connection and expand the navigator down to a table, then the data
+     * editor's first page: schema and table names go through `escapeWildCards` with the driver's
+     * `getSearchStringEscape`, and the object patterns are `%`. Two databases `bi_a_b` and
+     * `bi_axb` and two tables `t_1` and `tx1` tell an escaped name from a wildcard. Prints
+     * ESCAPE, PRODUCT, CATALOGS, SCHEMAS, TABLE_TYPES, TABLES (of `bi_a_b`, sorted), COLUMNS
+     * (of `bi_a_b.t_1`), PKS, FKS, INDEXES, FUNCTIONS, PROCEDURES, DATA (rows of the first page).
+     */
+    private static void navigator(String url) {
+        try (Connection conn = DriverManager.getConnection(url)) {
+            try (Statement st = conn.createStatement()) {
+                for (String db : new String[] {"bi_a_b", "bi_axb"}) {
+                    st.executeUpdate("CREATE DATABASE " + db);
+                    st.executeUpdate("CREATE TABLE " + db + ".t_1 (id INT, name STRING) USING parquet");
+                    st.executeUpdate("CREATE TABLE " + db + ".tx1 (id INT) USING parquet");
+                }
+                st.executeUpdate("INSERT INTO bi_a_b.t_1 VALUES (1, 'a'), (2, 'b'), (3, NULL)");
+            }
+            DatabaseMetaData meta = conn.getMetaData();
+            // JDBCDataSourceInfo reads these at connect, each in its own try.
+            String esc = meta.getSearchStringEscape();
+            System.out.println("ESCAPE " + esc);
+            System.out.println("PRODUCT " + meta.getDatabaseProductName() + " " + meta.getDatabaseProductVersion()
+                + " quote " + meta.getIdentifierQuoteString() + " read-only " + meta.isReadOnly()
+                + " transactions " + meta.supportsTransactions());
+            List<String> catalogs = strings(meta.getCatalogs(), "TABLE_CAT");
+            System.out.println("CATALOGS " + String.join(",", catalogs));
+            String cat = "spark_catalog";
+            List<String> schemas = strings(meta.getSchemas(cat, null), "TABLE_SCHEM");
+            schemas.sort(null);
+            System.out.println("SCHEMAS " + String.join(",", schemas));
+            System.out.println("TABLE_TYPES " + String.join(",", strings(meta.getTableTypes(), "TABLE_TYPE")));
+            String schema = escape("bi_a_b", esc);
+            List<String> tables = strings(meta.getTables(cat, schema, "%", null), "TABLE_NAME");
+            tables.sort(null);
+            System.out.println("TABLES " + String.join(",", tables));
+            List<String> columns = new ArrayList<>();
+            try (ResultSet rs = meta.getColumns(cat, schema, escape("t_1", esc), "%")) {
+                while (rs.next()) {
+                    columns.add(rs.getString("COLUMN_NAME") + ":" + rs.getString("TYPE_NAME") + ":"
+                        + rs.getInt("DATA_TYPE"));
+                }
+            }
+            System.out.println("COLUMNS " + String.join(",", columns));
+            System.out.println("PKS " + rowsOrUnsupported(() -> meta.getPrimaryKeys(cat, "bi_a_b", "t_1")));
+            System.out.println("FKS " + rowsOrUnsupported(() -> meta.getImportedKeys(cat, "bi_a_b", "t_1")));
+            System.out.println("INDEXES "
+                + rowsOrUnsupported(() -> meta.getIndexInfo(cat, "bi_a_b", "t_1", false, true)));
+            System.out.println("FUNCTIONS " + rowsOrUnsupported(() -> meta.getFunctions(cat, schema, "%")));
+            System.out.println("PROCEDURES " + rowsOrUnsupported(() -> meta.getProcedures(cat, schema, "%")));
+            String q = meta.getIdentifierQuoteString();
+            try (Statement st = conn.createStatement()) {
+                st.setMaxRows(200);
+                try (ResultSet rs = st.executeQuery(
+                        "SELECT * FROM " + q + cat + q + "." + q + "bi_a_b" + q + "." + q + "t_1" + q)) {
+                    int rows = 0;
+                    while (rs.next()) {
+                        rows++;
+                    }
+                    System.out.println("DATA " + rows);
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("JDBC failed: " + e);
+            e.printStackTrace();
+            System.exit(1);
         }
     }
 }

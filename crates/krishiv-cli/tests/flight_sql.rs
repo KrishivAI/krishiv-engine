@@ -379,6 +379,44 @@ fn adbc_flight_sql_tpch_q1_tls() {
     adbc_q1(true);
 }
 
+/// Apache Superset 6.1 over Flight SQL with the `flightsql-dbapi` SQLAlchemy dialect (IE-8c): its
+/// "Test connection" command, the dataset picker's schema, table and column lists, a SQL Lab
+/// query with Superset's row limit and a chart's count-and-sum by group, each through Superset's
+/// own code in process (`tests/scripts/flight_sql_superset.py`).
+#[cfg(unix)]
+#[test]
+#[ignore = "needs uv and the network (Superset and the dialect): --run-ignored only"]
+fn superset_flight_sql_dataset_and_chart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut conf, _) = auth_conf(dir.path(), false);
+    let wh = data_dir(dir.path()).join("wh");
+    std::fs::create_dir_all(&wh).expect("warehouse dir");
+    conf.push(format!("spark.sql.warehouse.dir={}", wh.display()));
+    let conf: Vec<&str> = conf.iter().map(String::as_str).collect();
+    let (server, flight) = start(dir.path(), &conf);
+    assert!(flight);
+    let addr = server
+        .connect
+        .split(';')
+        .next()
+        .expect("address")
+        .trim_end_matches('/')
+        .to_owned();
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/scripts/flight_sql_superset.py");
+    let out = Command::new("uv")
+        .args(["run", "--quiet", "--script"])
+        .arg(&script)
+        .args(["--addr", &addr, "--token", ADMIN_TOKEN])
+        .output()
+        .expect("uv runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.lines().any(|l| l == "OK"), "{stdout}");
+    eprintln!("{stdout}");
+}
+
 /// TPC-H q1 over a `lineitem` of SF 0.01's row count, generated in a CTE (seeded by row id, so
 /// no file and no session state): `{cutoff}` is the shipdate bound, a literal or `?`.
 const JDBC_Q1: &str = "WITH base AS (
@@ -654,6 +692,73 @@ fn jdbc_flight_sql_tpch_q1() {
         expected.rows.len(),
         expected.columns.len()
     );
+}
+
+/// DBeaver's navigator over the Arrow Flight SQL JDBC driver (IE-8c): the metadata calls its generic
+/// JDBC model makes to connect and expand catalog, schema and table, with names escaped by the
+/// driver's `getSearchStringEscape` as DBeaver's `escapeWildCards` does, then the data editor's
+/// first page (`setMaxRows(200)`, the name quoted with `getIdentifierQuoteString`). `bi_a_b` and
+/// `bi_axb`, `t_1` and `tx1` tell an escaped `_` from a wildcard: without the server's
+/// `SQL_SEARCH_STRING_ESCAPE` the driver answers `""`, the names go unescaped, and the schema
+/// pattern `bi_a_b` matches both databases (`tests/scripts/flight_sql_jdbc/FlightSqlJdbc.java`
+/// `navigator`). Needs Java 21 or Docker, as `jdbc_flight_sql_tpch_q1`; the nightly step runs it.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs Java 21 or Docker, and the network on a cold cache (JDBC driver): --run-ignored only"]
+fn jdbc_flight_sql_dbeaver_navigator() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut conf, _) = auth_conf(dir.path(), false);
+    let wh = data_dir(dir.path()).join("wh");
+    std::fs::create_dir_all(&wh).expect("warehouse dir");
+    conf.push(format!("spark.sql.warehouse.dir={}", wh.display()));
+    let conf: Vec<&str> = conf.iter().map(String::as_str).collect();
+    let (server, flight) = start(dir.path(), &conf);
+    assert!(flight);
+    let addr = server
+        .connect
+        .split(';')
+        .next()
+        .expect("address")
+        .trim_end_matches('/')
+        .to_owned();
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/scripts/flight_sql_jdbc.sh");
+    let url = format!("jdbc:arrow-flight-sql://{addr}?useEncryption=false&token={ADMIN_TOKEN}");
+    let out = Command::new("sh")
+        .arg(&script)
+        .args(["dbeaver", &url])
+        .output()
+        .expect("the JDBC script runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    let line = |key: &str| -> String {
+        stdout
+            .lines()
+            .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(' ')))
+            .unwrap_or_else(|| panic!("no {key} line\n{stdout}"))
+            .to_owned()
+    };
+    assert_eq!(line("ESCAPE"), "\\", "getSearchStringEscape");
+    assert!(line("PRODUCT").starts_with("Krishiv "), "{stdout}");
+    assert!(
+        line("CATALOGS").split(',').any(|c| c == "spark_catalog"),
+        "{stdout}"
+    );
+    let schemas = line("SCHEMAS");
+    for db in ["bi_a_b", "bi_axb", "default"] {
+        assert!(schemas.split(',').any(|s| s == db), "{db} in {schemas}");
+    }
+    assert_eq!(line("TABLES"), "t_1,tx1", "only bi_a_b's tables\n{stdout}");
+    assert_eq!(
+        line("COLUMNS"),
+        "id:INT:4,name:STRING:12",
+        "only t_1's columns\n{stdout}"
+    );
+    assert_eq!(line("PKS"), "0", "{stdout}");
+    assert_eq!(line("FKS"), "0", "{stdout}");
+    assert_eq!(line("DATA"), "3", "the data editor's first page\n{stdout}");
+    eprintln!("{stdout}");
 }
 
 /// TPC-H q1..q22 through the Arrow Flight SQL JDBC driver: each runs and returns as many rows and

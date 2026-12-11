@@ -111,7 +111,7 @@ Paths are relative to this crate.
   variant, geo and `VOID` types have no XDBC code and are not listed); served without a session, counted `xdbc_type_info`
 - `src/sql_info.rs` `sql_info_data(&ServerInfo)` (design §5): the `GetSqlInfo` table (arrow-flight `SqlInfoDataBuilder`):
   name `Krishiv`, not read-only, SQL yes, Substrait no, transactions none (ADBC reads it at connect), cancel yes,
-  backtick quotes, case-insensitive identifiers, bulk ingestion yes without transactions; versions, keywords and the four function lists come from the caller
+  backtick quotes, `\` as the search-string escape (the metadata patterns' escape; without it Arrow's JDBC driver answers `""` and DBeaver sends `_` unescaped, IE-8c), case-insensitive identifiers, bulk ingestion yes without transactions; versions, keywords and the four function lists come from the caller
 - `src/status.rs` `flight_status` / `code_of` (design §6): a `KrishivError` as the Flight SQL gRPC status, from its
   client-safe form (`KrishivError::for_client`); Spark's message text capped at 2 KiB (`... [truncated; error id <id>]`), the full error logged under the id, trailing metadata `x-krishiv-error-class`,
   `x-krishiv-sqlstate`, `x-krishiv-error-id`. Connect's `status_of` is not used here.

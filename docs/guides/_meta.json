@@ -21,6 +21,7 @@
   "lakehouse-tables": "Iceberg and Delta tables, and catalogs",
   "access-control": "Access control",
   "flight-sql": "Arrow Flight SQL",
+  "bi-tools": "BI and SQL tools: DBeaver and Apache Superset",
   "metric-views": "Metric views",
   "time-types": "The TIME type",
   "python-data-sources": "Python data sources",
