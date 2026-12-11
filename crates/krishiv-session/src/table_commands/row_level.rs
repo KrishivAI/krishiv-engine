@@ -49,8 +49,9 @@ use krishiv_common::error::{
 };
 use krishiv_exec::physical::{PhysNode, TableWriteRequest};
 use krishiv_exec::planner::{
-    MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, RowLevelCounts, RowLevelOperation, RowLevelProblem,
-    RowLevelTable, RowLevelWrite, TableProvider, TableProviderResolver as _,
+    MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext, ReadFiles, RowLevelCounts,
+    RowLevelOperation, RowLevelProblem, RowLevelTable, RowLevelWrite, TableProvider,
+    TableProviderResolver as _,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown};
 use krishiv_plan::analyzer::TableColumn;
@@ -297,6 +298,15 @@ impl Session {
             )
             .await?;
 
+        // A `DELETE` the table can commit from metadata alone removes whole files without reading
+        // a row (Spark's `OptimizeMetadataOnlyDeleteFromTable`, before the rewrite is planned).
+        if op == RowLevelOperation::Delete
+            && let Some(done) = self
+                .delete_where(&table, quoted, alias, condition, &key_options)
+                .await?
+        {
+            return Ok(Some(done));
+        }
         if table.capabilities().merge_on_read {
             return self
                 .run_merge_on_read(
@@ -510,8 +520,11 @@ impl Session {
             quoted,
             Arc::clone(physical.schema()),
             touched,
-            read_filter,
-        );
+            read_filter.clone(),
+        )
+        // Every scan of the target reads at most what the condition selects (a re-read of it
+        // widened the filter to the whole table above); the files are not listed yet.
+        .with_read(Some(ReadContext::new(read_filter, ReadFiles::Unknown)));
         request.write_id = Some(crate::session::job_uuid());
         request
             .options
@@ -560,6 +573,108 @@ impl Session {
             None => self.empty_frame().await.map(Some),
         }
     }
+}
+
+impl Session {
+    /// A metadata-only `DELETE` (design `0.4-commit-protocol` §3, Spark's `SupportsDeleteV2`):
+    /// when the condition (none: every row) translates exactly and the table takes it whole at
+    /// its pinned snapshot ([`RowLevelTable::can_delete_where`]), one query with no input rows
+    /// ends in the table's [`delete_where`](RowLevelTable::delete_where) sink, which commits an
+    /// Iceberg `delete` with no validation. `None` leaves the statement to the rewrite.
+    async fn delete_where(
+        &self,
+        table: &Arc<dyn RowLevelTable>,
+        quoted: &str,
+        alias: &str,
+        condition: Option<&str>,
+        key_options: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let mut sql = format!("SELECT * FROM {quoted} AS {}", ident(alias));
+        if let Some(c) = condition {
+            sql.push_str(&format!(" WHERE {c}"));
+        }
+        // No row is read: the query only binds the condition and loads the target.
+        sql.push_str(" LIMIT 0");
+        let analysis = self
+            .with_locals(Vec::new())
+            .analyze_variable_query(&sql)
+            .await?;
+        let root = analysis.analyzed.plan.root();
+        let Some(target) = logical_scan(root) else {
+            return Ok(None);
+        };
+        let predicate = match condition {
+            None => None,
+            Some(_) => match filter_predicate(root) {
+                Some(p) if !has_subquery(&p) => Some(p),
+                _ => return Ok(None),
+            },
+        };
+        let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
+        let mut request = RowLevelWrite::new(
+            RowLevelOperation::Delete,
+            quoted,
+            Arc::clone(physical.schema()),
+            Vec::new(),
+            predicate,
+        );
+        let Some(filter) = request.delete_where_filter() else {
+            return Ok(None);
+        };
+        if !table.can_delete_where(&filter)? {
+            return Ok(None);
+        }
+        request.write_id = Some(crate::session::job_uuid());
+        request.options.insert(
+            krishiv_exec::planner::DELETE_WHERE_OPTION.to_owned(),
+            "true".to_owned(),
+        );
+        if let Some(c) = condition {
+            request
+                .options
+                .insert(CONDITION_OPTION.to_owned(), c.to_owned());
+        }
+        request
+            .options
+            .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
+        request.options =
+            with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
+        let plan = physical.into_table_write(target, TableWriteRequest::RowLevel(request));
+        let mut stream = self.run(&plan, &analysis.env).await?;
+        while let Some(batch) = stream.next().await {
+            batch?;
+        }
+        self.refresh_files();
+        self.empty_frame().await.map(Some)
+    }
+}
+
+/// The first table scan of the logical plan `plan`, depth first.
+fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> {
+    if let krishiv_plan::PlanNode::Scan(s) = &plan.node {
+        return Some(s.clone());
+    }
+    let mut found = None;
+    plan.for_each_child(&mut |c| {
+        if found.is_none() {
+            found = logical_scan(c);
+        }
+    });
+    found
+}
+
+/// The predicate of the first `Filter` of `plan`, depth first.
+fn filter_predicate(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::Expr>> {
+    if let krishiv_plan::PlanNode::Filter { predicate, .. } = &plan.node {
+        return Some(Arc::clone(predicate));
+    }
+    let mut found = None;
+    plan.for_each_child(&mut |c| {
+        if found.is_none() {
+            found = filter_predicate(c);
+        }
+    });
+    found
 }
 
 /// The rewrite of a `DELETE` or `UPDATE` and what its request and result need.
@@ -644,7 +759,8 @@ impl Session {
         let target = first_scan(physical.root())
             .ok_or_else(|| internal("a row-level change that reads no table".to_owned()))?;
         let mut request =
-            RowLevelWrite::new(op, quoted, Arc::clone(physical.schema()), Vec::new(), None);
+            RowLevelWrite::new(op, quoted, Arc::clone(physical.schema()), Vec::new(), None)
+                .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
         request.write_id = Some(crate::session::job_uuid());
         request
             .options

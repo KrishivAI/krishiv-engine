@@ -61,8 +61,8 @@ use futures::StreamExt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::physical::{PhysNode, TableWriteRequest};
 use krishiv_exec::planner::{
-    CardinalityRule, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, RowLevelCounts, RowLevelOperation,
-    RowLevelWrite, TableProviderResolver as _,
+    CardinalityRule, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext, ReadFiles,
+    RowLevelCounts, RowLevelOperation, RowLevelWrite, TableProviderResolver as _,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_plan::analyzer::TableColumn;
@@ -643,8 +643,9 @@ impl Session {
             m.target.clone(),
             Arc::clone(physical.schema()),
             found.touched.clone(),
-            read_filter,
-        );
+            read_filter.clone(),
+        )
+        .with_read(Some(ReadContext::new(read_filter, ReadFiles::Unknown)));
         request.write_id = Some(crate::session::job_uuid());
         let count_of = |pick: &dyn Fn(&Resolved) -> bool| -> u64 {
             resolved

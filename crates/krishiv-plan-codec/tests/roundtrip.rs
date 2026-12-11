@@ -694,6 +694,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "table_write_by_filter"
             | "table_write_row_level"
             | "table_write_base_iceberg"
+            | "table_delete_where"
             | "table_write_base_delta"
             | "rust_udaf"
             | "nested_types"

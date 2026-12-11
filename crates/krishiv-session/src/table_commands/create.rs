@@ -1260,6 +1260,14 @@ impl Session {
         operation: &str,
         env: &QueryEnv,
     ) -> Result<Result<(TableName, String), KrishivError>, KrishivError> {
+        // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
+        // statement's own check asked `Modify` on it.
+        if let Some(parts) = self.declared_write_parts(table, env)? {
+            return Ok(self
+                .load_declared_target(&parts, env)
+                .await
+                .map(|target| (target.entry().0, target.quoted())));
+        }
         let name = self.table_name(table, env)?;
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
         // The raw path beside its quoted form.

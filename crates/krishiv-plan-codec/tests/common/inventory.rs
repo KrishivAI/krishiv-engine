@@ -1383,6 +1383,27 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             },
         ),
         (
+            "table_delete_where",
+            PhysNode::TableWrite {
+                input: boxed(scan()),
+                table: table_scan().scan,
+                request: TableWriteRequest::RowLevel({
+                    let mut r = RowLevelWrite::new(
+                        RowLevelOperation::Delete,
+                        "`c`.`db`.`t`",
+                        written_schema(),
+                        Vec::new(),
+                        Some(predicate()),
+                    );
+                    r.options.insert(
+                        krishiv_exec::planner::DELETE_WHERE_OPTION.to_owned(),
+                        "true".to_owned(),
+                    );
+                    r
+                }),
+            },
+        ),
+        (
             "table_write_base_iceberg",
             PhysNode::TableWrite {
                 input: boxed(scan()),

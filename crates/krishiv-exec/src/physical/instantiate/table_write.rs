@@ -71,7 +71,14 @@ impl Instantiation<'_> {
                         },
                     )
                 })?;
-                if r.options.contains_key(crate::planner::REWRITE_GROUP_OPTION) {
+                if r.options.contains_key(crate::planner::DELETE_WHERE_OPTION) {
+                    let filter = r.delete_where_filter().ok_or_else(|| {
+                        crate::error::internal(
+                            "a metadata-only DELETE whose filter does not translate".to_owned(),
+                        )
+                    })?;
+                    table.delete_where(r, &filter)?
+                } else if r.options.contains_key(crate::planner::REWRITE_GROUP_OPTION) {
                     table.group_rewriter(r)?
                 } else {
                     table.rewriter(r)?

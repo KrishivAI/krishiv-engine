@@ -260,6 +260,20 @@ impl RowLevelWrite {
         });
         super::pushdown::translate(filter, &columns)
     }
+
+    /// [`Self::read_filter`] as the typed predicate a metadata-only `DELETE`
+    /// ([`RowLevelTable::delete_where`], marked by [`DELETE_WHERE_OPTION`]) removes by, keeping
+    /// **exactly** the rows it keeps: `None` when any part of it does not translate (the
+    /// statement then rewrites). No filter is a `DELETE` of every row (`true`).
+    #[must_use]
+    pub fn delete_where_filter(&self) -> Option<krishiv_io::PushdownExpr> {
+        let Some(filter) = self.read_filter.as_ref() else {
+            return Some(krishiv_io::PushdownExpr::Constant(true));
+        };
+        let mut columns = Vec::new();
+        bound_columns(filter, &mut columns);
+        super::pushdown::translate_exact(filter, &columns)
+    }
 }
 
 /// The resolved columns of `e`'s function tree, each once.
@@ -282,6 +296,13 @@ pub(super) fn bound_columns(e: &Expr, out: &mut Vec<krishiv_plan::BoundColumn>) 
 
 /// The `RowLevelWrite` option carrying a compaction group's output file size ceiling in bytes.
 pub const REWRITE_WRITE_MAX_OPTION: &str = "__krishiv_rewrite_write_max_file_size";
+
+/// The `RowLevelWrite` option marking a metadata-only `DELETE` (Spark's
+/// `SupportsDeleteV2.deleteWhere`, chosen at planning by
+/// [`RowLevelTable::can_delete_where`]): the write goes to the table's
+/// [`RowLevelTable::delete_where`] with [`RowLevelWrite::delete_where_filter`], and its input
+/// has no rows.
+pub const DELETE_WHERE_OPTION: &str = "__krishiv_delete_where";
 
 /// The `RowLevelWrite` option marking a `rewrite_data_files` group: the write goes to the table's
 /// [`RowLevelTable::group_rewriter`], not its statement rewriter.

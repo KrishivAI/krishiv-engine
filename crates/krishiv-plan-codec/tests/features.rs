@@ -3252,6 +3252,49 @@ fn a_pinned_table_write_needs_its_feature() {
     }
 }
 
+/// A metadata-only `DELETE` needs `table_delete_where` (semantic: a reader without it would run
+/// the table's rewriter over no rows and delete nothing); a copy-on-write rewrite lists none.
+#[test]
+fn a_metadata_only_delete_needs_its_feature() {
+    assert_eq!(Feature::TableDeleteWhere.kind(), FeatureKind::Semantic);
+    assert_eq!(
+        feature_of(Construct::TableDeleteWhere),
+        Some(Feature::TableDeleteWhere)
+    );
+    let features = message("table_delete_where").features;
+    assert!(
+        features.contains(&"table_delete_where".to_owned()),
+        "{features:?}"
+    );
+    let root = cases()
+        .into_iter()
+        .find(|(n, _)| n == "table_delete_where")
+        .unwrap()
+        .1;
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(
+        &bytes,
+        &Limits::default(),
+        &ReaderFeatures::only(
+            Feature::ALL
+                .iter()
+                .copied()
+                .filter(|f| *f != Feature::TableDeleteWhere),
+        ),
+    )
+    .unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec!["table_delete_where".to_owned()]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+    let features = message("table_write_row_level").features;
+    assert!(
+        !features.contains(&"table_delete_where".to_owned()),
+        "{features:?}"
+    );
+}
+
 #[test]
 fn a_table_write_never_carries_an_inline_secret() {
     use krishiv_exec::physical::TableWriteRequest;

@@ -186,7 +186,7 @@ impl Session {
     ///
     /// # Errors
     /// `TABLE_OR_VIEW_NOT_FOUND` when the catalog has no such table; the catalog's failures.
-    async fn load_declared_target(
+    pub(super) async fn load_declared_target(
         &self,
         parts: &[String],
         env: &QueryEnv,
