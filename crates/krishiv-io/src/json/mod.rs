@@ -18,6 +18,7 @@ mod infer;
 mod nested;
 mod options;
 mod replay;
+mod tree_size;
 mod utf8;
 
 use std::sync::Arc;
