@@ -24,7 +24,7 @@ use krishiv_types::DataType as SparkType;
 
 use prost::Message;
 
-use super::{Input, PivotMemo, request_translated};
+use super::{Input, Memo, request_translated};
 use crate::manager::SessionEntry;
 use crate::udf::InlineUdfs;
 
@@ -116,7 +116,7 @@ pub(super) async fn collect(
     input: &Deep<pb::Relation>,
     column: &Deep<pb::Expression>,
     options: &QueryOptions,
-    memo: &mut PivotMemo,
+    memo: &mut Memo,
 ) -> Result<Vec<Literal>, KrishivError> {
     let max = match entry.session().conf().get("spark.sql.pivotMaxValues") {
         None => DEFAULT_MAX_VALUES,
@@ -137,7 +137,7 @@ pub(super) async fn collect(
         key.extend(max.to_le_bytes());
         key
     })?;
-    if let Some(values) = memo.get(&key) {
+    if let Some(values) = memo.pivots.get(&key) {
         return Ok(values.clone());
     }
     let query = crate::execute::deep(|| Deep::new(values_query(input_ref, column_ref, max)))?;
@@ -169,7 +169,7 @@ pub(super) async fn collect(
         }
         .into());
     }
-    memo.insert(key, values.clone());
+    memo.pivots.insert(key, values.clone());
     Ok(values)
 }
 

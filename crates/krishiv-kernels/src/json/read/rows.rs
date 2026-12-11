@@ -54,12 +54,13 @@ pub fn read_json(
         today: today_in(query_start_micros, zone),
         malformed: AtomicBool::new(false),
         moved: AtomicBool::new(false),
+        probing: AtomicBool::new(false),
     };
     let mut rewrites = HashMap::new();
     // At most one pass per row: a pass that ends without a new rewrite is
     // the last.
     for _ in 0..=json.len() {
-        let pass = read_rows(json, target, &ctx, &rewrites)?;
+        let pass = read_rows(json, target, &ctx, &rewrites, query_start_micros)?;
         let mut added = !pass.walked.is_empty();
         rewrites.extend(pass.walked);
         for i in pass.moved {
@@ -87,6 +88,23 @@ pub fn read_json(
     .into())
 }
 
+/// The bad record a `FAILFAST` error names: the row `PERMISSIVE` reads from
+/// `text` (Spark's partial result), printed as Spark prints a result row.
+fn partial_row(
+    text: &str,
+    target: &ArrowType,
+    ctx: &Ctx<'_>,
+    query_start_micros: i64,
+) -> Result<String, KrishivError> {
+    let partial = JsonOptions {
+        mode: ParseMode::Permissive,
+        ..ctx.opts.clone()
+    };
+    let record = StringArray::from(vec![text]);
+    let row = read_json(&record, target, &partial, ctx.zone, query_start_micros)?;
+    Ok(super::super::row_text::partial_row(&row))
+}
+
 /// One reading of a batch.
 struct Pass {
     /// The column; `None` when a row met the upgrade error that the walk
@@ -107,6 +125,7 @@ fn read_rows(
     target: &ArrowType,
     ctx: &Ctx<'_>,
     rewrites: &HashMap<usize, (String, bool)>,
+    query_start_micros: i64,
 ) -> Result<Pass, KrishivError> {
     let opts = ctx.opts;
     let mut out = Builder::for_type(target)?;
@@ -169,7 +188,7 @@ fn read_rows(
         {
             if fail_fast && failed {
                 return Err(MalformedRecordInParsingWithoutSuggestion {
-                    bad_record: text.to_owned(),
+                    bad_record: partial_row(text, target, ctx, query_start_micros)?,
                     fail_fast_mode: "FAILFAST".to_owned(),
                 }
                 .into());
@@ -186,7 +205,7 @@ fn read_rows(
             Err(Fault::Poison | Fault::Sealed)
                 if fail_fast
                     && matches!(out, Builder::Struct { .. })
-                    && text.trim_start().starts_with('[') =>
+                    && super::root_is_array(text, opts) =>
             {
                 return Err(MalformedRecordInParsingCannotParseJsonArraysAsStructs {
                     bad_record: text.to_owned(),
@@ -196,7 +215,7 @@ fn read_rows(
             }
             Err(Fault::Poison | Fault::Sealed) if fail_fast => {
                 return Err(MalformedRecordInParsingWithoutSuggestion {
-                    bad_record: text.to_owned(),
+                    bad_record: partial_row(text, target, ctx, query_start_micros)?,
                     fail_fast_mode: "FAILFAST".to_owned(),
                 }
                 .into());

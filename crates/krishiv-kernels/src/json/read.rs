@@ -66,6 +66,13 @@ use crate::text::{
 mod rows;
 pub use rows::read_json;
 
+/// Whether the root value of `text` is an array, as the parser reads it (past whitespace and, with
+/// `allowComments`, comments).
+fn root_is_array(text: &str, opts: &JsonOptions) -> bool {
+    let mut lexer = Lexer::new(text, opts.lexer());
+    lexer.skip_trivia().is_ok() && matches!(lexer.peek(), Ok(Some(Token::OpenBracket)))
+}
+
 /// A malformed record in `PERMISSIVE` mode: a struct target reads as a struct
 /// of `NULL`s, as Spark does (`'nope'`, a truncated document and a bad escape
 /// all read as `{null, null}`), anything else as `NULL`. Nothing of the row
@@ -141,6 +148,9 @@ struct Ctx<'a> {
     /// Whether a map of the current record caught the upgrade error from
     /// inside a struct or list value (see [`rows`]).
     moved: AtomicBool,
+    /// Whether the value being read is thrown away: only whether it reads matters
+    /// ([`last_readable`]).
+    probing: AtomicBool,
 }
 
 /// One row's value at the top level: empty input is `NULL`; anything else is
@@ -250,66 +260,97 @@ fn read_struct(
         return Err(Poison.into());
     }
     let text = lexer.text();
-    let fail_fast = matches!(ctx.opts.mode, ParseMode::FailFast);
     for (field, child) in fields.iter().zip(children.iter_mut()) {
         if corrupt.is_some_and(|name| name == field.name()) {
             child.append_null()?;
             continue;
         }
-        let mut matching = spans
+        let matching = spans
             .iter()
             .filter(|(key, ..)| key == field.name())
-            .map(|&(_, start, end)| (start, end));
-        let span = match (matching.next(), matching.next()) {
-            (first, None) => first,
-            (Some(first), Some(second)) => {
-                let all = [first, second].into_iter().chain(matching);
-                last_readable(field, all, text, ctx)?
-            }
-            (None, Some(_)) => None,
-        };
-        match span {
-            None => child.append_null()?,
-            Some((start, end)) => {
-                let body = text.get(start..end).ok_or(Poison)?;
-                let mut sub = Lexer::new(body, ctx.opts.lexer());
-                match read_value(&mut sub, child, ctx) {
-                    Ok(()) => {}
-                    Err(Fault::Poison | Fault::Sealed) if fail_fast => {
-                        return Err(Poison.into());
-                    }
-                    // The field sealed itself as `NULL`: it is complete.
-                    Err(Fault::Sealed) => ctx.malformed.store(true, Relaxed),
-                    Err(Fault::Poison) => {
-                        ctx.malformed.store(true, Relaxed);
-                        child.append_null()?;
-                    }
-                    Err(Fault::Internal(e)) => return Err(Fault::Internal(e)),
-                }
-            }
-        }
+            .map(|&(_, start, end)| (start, end))
+            .collect();
+        read_field(field, child, matching, text, ctx)?;
     }
     valid.push(true);
     Ok(())
 }
 
+/// One field of a struct from the value `spans` of its key (missing: `NULL`).
+///
+/// Of a duplicated key the last value that reads wins. A struct or scalar that fails appends nothing, so
+/// its last span is read straight into `child`; a failing list or map seals itself, so its spans are all
+/// tried first.
+fn read_field(
+    field: &Field,
+    child: &mut Builder,
+    mut spans: Vec<(usize, usize)>,
+    text: &str,
+    ctx: &Ctx<'_>,
+) -> Result<(), Fault> {
+    let (span, earlier) = if spans.len() < 2 {
+        (spans.pop(), None)
+    } else if matches!(child, Builder::List { .. } | Builder::Map { .. }) {
+        let last = last_readable(field, spans, text, ctx)?;
+        // Under a probe the span has just been read and the value would be thrown away: reading it
+        // again at every level of nested duplicates doubles the work per level.
+        (last.filter(|_| !ctx.probing.load(Relaxed)), None)
+    } else {
+        let tail = spans.pop();
+        (tail, last_readable(field, spans, text, ctx)?)
+    };
+    let Some(span) = span else {
+        return child.append_null();
+    };
+    let fail_fast = matches!(ctx.opts.mode, ParseMode::FailFast);
+    match read_span(child, span, text, ctx) {
+        Ok(()) => Ok(()),
+        Err(Fault::Poison | Fault::Sealed) if fail_fast => Err(Poison.into()),
+        // The field sealed itself as `NULL`: it is complete.
+        Err(Fault::Sealed) => {
+            ctx.malformed.store(true, Relaxed);
+            Ok(())
+        }
+        Err(Fault::Poison) => {
+            ctx.malformed.store(true, Relaxed);
+            match earlier.filter(|_| !ctx.probing.load(Relaxed)) {
+                Some(span) => read_span(child, span, text, ctx),
+                None => child.append_null(),
+            }
+        }
+        Err(Fault::Internal(e)) => Err(Fault::Internal(e)),
+    }
+}
+
+/// The value in `text[start..end]` into `out`.
+fn read_span(
+    out: &mut Builder,
+    (start, end): (usize, usize),
+    text: &str,
+    ctx: &Ctx<'_>,
+) -> Result<(), Fault> {
+    let body = text.get(start..end).ok_or(Poison)?;
+    read_value(&mut Lexer::new(body, ctx.opts.lexer()), out, ctx)
+}
+
 /// Of a duplicated key's value `spans`, the last that reads as `field` (a
 /// partial struct reads; a failed value leaves the earlier one). Every span
-/// is read, each into a builder of its own, so a failure anywhere marks the
-/// record.
+/// is read, each into a builder of its own that is thrown away, so a failure
+/// anywhere marks the record.
 fn last_readable(
     field: &Field,
-    spans: impl Iterator<Item = (usize, usize)>,
+    spans: Vec<(usize, usize)>,
     text: &str,
     ctx: &Ctx<'_>,
 ) -> Result<Option<(usize, usize)>, Fault> {
     let mut last = None;
-    for (start, end) in spans {
-        let body = text.get(start..end).ok_or(Poison)?;
-        let mut sub = Lexer::new(body, ctx.opts.lexer());
+    for span in spans {
         let mut scratch = Builder::for_field(field).map_err(Fault::Internal)?;
-        match read_value(&mut sub, &mut scratch, ctx) {
-            Ok(()) => last = Some((start, end)),
+        let outer = ctx.probing.swap(true, Relaxed);
+        let read = read_span(&mut scratch, span, text, ctx);
+        ctx.probing.store(outer, Relaxed);
+        match read {
+            Ok(()) => last = Some(span),
             Err(Fault::Poison | Fault::Sealed) => {
                 if matches!(ctx.opts.mode, ParseMode::FailFast) {
                     return Err(Poison.into());

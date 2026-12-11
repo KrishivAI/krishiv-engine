@@ -1,10 +1,10 @@
 # krishiv-node
 
 **Layer:** L6 (may depend only on crates in L6 or lower; `cargo xtask layering`).
-**Real code since:** P3, npm package `krishiv` 0.3.1 (design `design/node-engine-napi.md`, layout `design/js-package-layout.md`).
+**Real code since:** P3, npm package `@krishivai/krishiv` 0.3.1 (design `design/node-engine-napi.md`, layout `design/js-package-layout.md`).
 
 ## Purpose
-The embedded engine of the npm package `krishiv`: a Node-API addon (napi-rs 3) that `js/src/embedded.ts` wraps as the
+The embedded engine of the npm package `@krishivai/krishiv`: a Node-API addon (napi-rs 3) that `js/src/embedded.ts` wraps as the
 package's embedded backend. Built by `napi build` from `js/` into `krishiv.<platform>.node`, shipped in the
 per-platform packages `@krishivai/engine-<platform>`. `publish = false`: never on crates.io. An FFI crate under
 ADR 0029: the `#[napi]` macros generate the `unsafe` glue; hand-written `unsafe` needs a `// SAFETY:` comment and
