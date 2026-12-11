@@ -37,6 +37,7 @@ mod registry;
 mod registry_join;
 mod scan_instance;
 mod spark_defaults;
+mod spark_empty_text;
 mod spark_errors;
 #[cfg(test)]
 mod text_charsets_tests;
@@ -57,6 +58,7 @@ pub use scan_instance::EXEC_SCAN_INSTANCE_PROJECTION;
 pub use spark_defaults::{
     CoreType, MAX_FALLBACK_HOPS, SparkDefault, SparkEntry, is_spark_core_key, spark_default,
 };
+pub use spark_empty_text::{EmptyRefusal, spark_empty_text};
 
 /// Spark's `TIME` gate, `spark.sql.timeType.enabled` (default off): the
 /// analyzer and the CSV / JSON sources read it under this one name.

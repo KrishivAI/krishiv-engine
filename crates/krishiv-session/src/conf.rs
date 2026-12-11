@@ -507,6 +507,57 @@ pub(crate) fn get(config: &Config, key: &str) -> Option<String> {
     }
 }
 
+/// The text `key` was set to in `config`, or `None` when it is not set: a registered entry's
+/// default is not a set value (Spark's `SQLConf.getConfString(key, "")`, which `${key}` reads).
+pub(crate) fn get_set(config: &Config, key: &str) -> Option<String> {
+    match lookup(krishiv_common::config::resolve_alternative(key)) {
+        Some(entry) if config.is_set(entry) => config.text(entry),
+        Some(_) => None,
+        None => config.get_unregistered(key).map(str::to_owned),
+    }
+}
+
+/// What `${key}` reads in a session of `profile`: Spark's `SQLConf.getConfString(key, "")` (v4.3.0
+/// `SQLConf.scala:9842-9857`). A set key gives its text; an unset fallback entry reads its parent (a core parent
+/// unset gives the empty text, since `SQLConf` registers no entry for it); an unset entry of the profile's Spark
+/// release runs its converter on the empty text, so a typed one is Spark's `INVALID_CONF_VALUE` (naming the last
+/// key of the chain) and any other key gives the empty text.
+pub(crate) fn substitution_text(
+    config: &Config,
+    key: &str,
+    profile: SparkProfile,
+) -> Result<String, KrishivError> {
+    use krishiv_common::config::{
+        MAX_FALLBACK_HOPS, SparkDefault, spark_default, spark_empty_text,
+    };
+    let line = profile.line();
+    let mut key = key;
+    for _ in 0..=MAX_FALLBACK_HOPS {
+        if let Some(text) = get_set(config, key) {
+            return Ok(text);
+        }
+        match spark_default(line, key).map(|e| e.default) {
+            Some(SparkDefault::Fallback(parent)) => key = parent,
+            Some(SparkDefault::CoreFallback(core, ..)) => {
+                return Ok(get_set(config, core).unwrap_or_default());
+            }
+            _ => {
+                return spark_empty_text(line, key)
+                    .map_or(Ok(String::new()), |r| Err(r.error(key)));
+            }
+        }
+    }
+    // A cycle no release has: read as the key Spark does not know.
+    Ok(String::new())
+}
+
+/// The default of the registered entry `key` names (by its `krishiv.*` key or Spark alias), as text.
+pub(crate) fn registered_default(key: &str) -> Option<String> {
+    lookup(krishiv_common::config::resolve_alternative(key))
+        .and_then(|entry| entry.default.as_ref())
+        .map(ToString::to_string)
+}
+
 /// Whether `key` can change after the session is built, in a session of `profile`. A key Krishiv does not
 /// register can, unless the profile's Spark release registers it as a static SQL entry (`spark.sql.warehouse.dir`) or as an
 /// entry that is not a SQL one (`spark.executor.memory`): Spark refuses to change both at runtime

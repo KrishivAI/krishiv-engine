@@ -566,13 +566,18 @@ impl Restrict<'_> {
             input: projected,
             offset,
         }));
+        // The domain side of each equality reads the domain's own columns:
+        // the join's copies can still say nullable where the domain's cannot
+        // be NULL (an outer join turned inner over an aggregate's `count`),
+        // and join filter inference adds `isnotnull` by that flag. A stale
+        // one would add a filter on a later optimization only, once pruning
+        // has split the domain from the subtree it was shared with, so
+        // `optimize` would not be a fixed point.
+        let own: AttrMap<Arc<Expr>> = cols.iter().map(|c| (c.id, column(c))).collect();
         let eqs = kept.iter().zip(inner);
         let cond = and_all(eqs.map(|(p, i)| {
-            recall(
-                p.eq,
-                Builtin::Eq,
-                vec![i, shift(&substitute(p.other, rename), offset)],
-            )
+            let other = substitute(&substitute(p.other, rename), &own);
+            recall(p.eq, Builtin::Eq, vec![i, shift(&other, offset)])
         }))?;
         Some(Arc::new(LogicalPlan::new(PlanNode::Join {
             left: Arc::clone(input),

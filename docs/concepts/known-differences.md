@@ -698,6 +698,16 @@ key does not bring back hidden settings. Embedded sessions (`krishiv sql`, the P
 APIs) read the environment as Spark does; there, `${system:NAME}` reads the environment variable `NAME` too, since there
 is no JVM.
 
+## `${key}` of an unset typed Spark key under the 3.5 profile
+
+`${key}` in SQL text reads a key as Spark's `SQLConf.getConfString(key, "")` does: when the key is unset and the
+profile's Spark release registers a typed entry for it, the entry's converter refuses the empty text and the statement
+fails (`SELECT '${spark.sql.shuffle.partitions}'` is `INVALID_CONF_VALUE.TYPE_MISMATCH`, a time zone key
+`INVALID_CONF_VALUE.TIME_ZONE`). Spark 3.5 raises a classless `IllegalArgumentException` there (`spark.sql.shuffle.partitions
+should be int, but was `); Krishiv raises the Spark 4 class and message under the 3.5 profile too. The few entries whose
+converter raises a classless JVM exception in Spark 4 as well (`spark.sql.optimizer.maxIterations`: `For input string: ""`)
+are `INTERNAL_ERROR` with Spark's text.
+
 ## A second catalog, `system`, next to `spark_catalog`
 
 `SHOW CATALOGS` lists `spark_catalog` and `system`. `system` is Krishiv's own catalog of introspection tables

@@ -461,7 +461,8 @@ impl Resolver<'_> {
             .with_nanos_types(self.ctx.conf.timestamp_nanos_types)
             .with_decimal_loss(loss)
             .with_case_sensitive(self.ctx.conf.case_sensitive)
-            .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string);
+            .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string)
+            .with_allow_hash_on_map(self.ctx.conf.allow_hash_on_map);
         let coerced: Vec<Arg<'_>> = kids.iter().map(arg_of).collect();
         let casts = coerce::inputs(&entry.inputs, &coerced, &call).map_err(|m| {
             // `nullif` and `nullifzero` fail on the comparison Spark rewrites them to.
@@ -494,7 +495,8 @@ impl Resolver<'_> {
             .with_nanos_types(self.ctx.conf.timestamp_nanos_types)
             .with_decimal_loss(loss)
             .with_case_sensitive(self.ctx.conf.case_sensitive)
-            .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string);
+            .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string)
+            .with_allow_hash_on_map(self.ctx.conf.allow_hash_on_map);
         let ty = (entry.result)(&call).map_err(|err| {
             // An error folding an argument is Spark's, cited at the argument.
             let origin = constants

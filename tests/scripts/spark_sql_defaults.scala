@@ -16,6 +16,12 @@
 //   function : the default is computed (`createWithDefaultFunction`); value is what it computed here
 // and static is `true` for a `StaticSQLConf` key.
 //
+// Then one line per entry for what `${key}` reads when the key is unset: `VariableSubstitution` asks
+// `getConfString(key, "")`, which runs the entry's converter on the empty text (v4.3.0 `SQLConf.scala:9842-9857`),
+// so most typed entries refuse it: `@@V <key> ok`, `@@V <key> err <class> <name>=<value>...` for a Spark error with
+// a class (its message parameters, sorted by name), or `@@V <key> java <exception class> <message>` for one
+// without (3.5's `IllegalArgumentException`).
+//
 // Then, after one query has run (so the objects a running session loads have registered their entries), one
 // line per Spark config entry that is not a SQL one (`ConfigEntry.knownConfigs`, private, read by reflection,
 // minus the keys `SQLConf.containsConfigKey` knows): `@@C <key>`. Spark refuses those at runtime
@@ -67,6 +73,21 @@ entries
   }
   .sortBy(_._1)
   .foreach { case (k, kind, v, s) => println("@@E\t" + k + "\t" + kind + "\t" + clean(v) + "\t" + s) }
+def emptyText(key: String): String =
+  try { fresh.getConfString(key, ""); "ok" } catch {
+    case t: Throwable =>
+      val cls = t match {
+        case s: org.apache.spark.SparkThrowable => Option(s.getClass.getMethod("getErrorClass").invoke(s)).map(String.valueOf)
+        case _ => None
+      }
+      cls match {
+        case Some(c) =>
+          val params = t.asInstanceOf[org.apache.spark.SparkThrowable].getMessageParameters.asScala.toSeq.sorted
+          ("err" +: c +: params.map { case (n, v) => n + "=" + clean(v) }).mkString("\t")
+        case None => "java\t" + t.getClass.getName + "\t" + clean(String.valueOf(t.getMessage))
+      }
+  }
+entries.map(e => String.valueOf(call(e, "key"))).sorted.foreach(k => println("@@V\t" + k + "\t" + emptyText(k)))
 // One block: a failed warm-up query must not let the REPL go on to print the marker (the generator takes
 // `@@END` as success), so any failure exits non-zero.
 try {
