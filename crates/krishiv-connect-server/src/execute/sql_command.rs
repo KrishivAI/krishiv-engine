@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature, OperationCanceled};
+use krishiv_connect::Deep;
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::execute_plan_response::{
     Metrics, ResponseType, ResultComplete, SqlCommandResult,
@@ -28,20 +29,27 @@ use krishiv_connect::translate::{sql_command_relation, sql_has_parameters, trans
 use krishiv_plan::PlanNode;
 use krishiv_session::{QueryOptions, Session, SqlOutcome};
 
-use super::{Sender, Stop, arrow, decode_command, decompress};
+use super::{Executed, Sender, Stop, arrow, decode_command, decompress, deep, execution_plan};
+use crate::manager::SessionEntry;
 use crate::operation::ExecuteLimits;
 
-/// The `SqlCommand` of `plan`, when its command is one (a compressed command is decompressed
-/// first, off the async workers, bounded by `maxPlanSize`).
+/// The command of `plan`, when it is a `SqlCommand` (a compressed command is decompressed
+/// first, off the async workers, bounded by `maxPlanSize`). It is copied and dropped on a
+/// big-stack thread: its relation may nest to `max_nesting`.
 pub(super) async fn of(
     plan: &pb::Plan,
     limits: &ExecuteLimits,
-) -> Result<Option<pb::SqlCommand>, KrishivError> {
+) -> Result<Option<Deep<pb::Command>>, KrishivError> {
+    let copied = |sql: &pb::SqlCommand| {
+        deep(|| {
+            Deep::new(pb::Command {
+                command_type: Some(pb::command::CommandType::SqlCommand(Box::new(sql.clone()))),
+            })
+        })
+    };
     let command = match &plan.op_type {
         Some(OpType::Command(command)) => match &command.command_type {
-            Some(pb::command::CommandType::SqlCommand(sql)) => {
-                Some(pb::command::CommandType::SqlCommand(sql.clone()))
-            }
+            Some(pb::command::CommandType::SqlCommand(sql)) => Some(copied(sql)?),
             _ => None,
         },
         Some(OpType::CompressedOperation(c))
@@ -59,9 +67,7 @@ pub(super) async fn of(
                 })??;
             match &decode_command(&bytes)?.op_type {
                 Some(OpType::Command(command)) => match &command.command_type {
-                    Some(pb::command::CommandType::SqlCommand(sql)) => {
-                        Some(pb::command::CommandType::SqlCommand(sql.clone()))
-                    }
+                    Some(pb::command::CommandType::SqlCommand(sql)) => Some(copied(sql)?),
                     _ => None,
                 },
                 _ => None,
@@ -69,10 +75,7 @@ pub(super) async fn of(
         }
         _ => None,
     };
-    Ok(match command {
-        Some(pb::command::CommandType::SqlCommand(sql)) => Some(*sql),
-        _ => None,
-    })
+    Ok(command)
 }
 
 /// What a `sql_command` answers.
@@ -98,13 +101,34 @@ pub(super) fn of_root(plan: &pb::Plan) -> Option<pb::SqlCommand> {
     }
 }
 
-/// The relation of a `sql_command` over DataFrame arguments (`WithRelations`), when it is one.
-pub(super) fn referencing(command: &pb::SqlCommand) -> Option<pb::Relation> {
+/// The statement of a command [`of`] returned.
+///
+/// # Errors
+/// `INTERNAL_ERROR` when the command is gone or is not a `SqlCommand`.
+pub(super) fn statement(command: &Deep<pb::Command>) -> Result<&pb::SqlCommand, KrishivError> {
+    match command.get().and_then(|c| c.command_type.as_ref()) {
+        Some(pb::command::CommandType::SqlCommand(sql)) => Ok(sql),
+        _ => Err(internal("a sql_command lost its variant")),
+    }
+}
+
+/// The root plan over the relation of a `sql_command` with DataFrame arguments
+/// (`WithRelations`), when it is one.
+pub(super) fn referencing(
+    command: &pb::SqlCommand,
+) -> Result<Option<Deep<pb::Plan>>, KrishivError> {
     command
         .input
         .as_ref()
         .filter(|r| matches!(r.rel_type, Some(RelType::WithRelations(_))))
-        .cloned()
+        .map(|r| {
+            deep(|| {
+                Deep::new(pb::Plan {
+                    op_type: Some(OpType::Root(Box::new(r.clone()))),
+                })
+            })
+        })
+        .transpose()
 }
 
 /// Runs `command` on `session` under operation `id`: the relation to answer. The session time
@@ -122,21 +146,7 @@ pub(super) async fn run(
     max_batch_size: usize,
 ) -> Result<Answer, KrishivError> {
     let relation = sql_command_relation(command)?;
-    let Some(RelType::Sql(sql)) = &relation.rel_type else {
-        return Err(internal(
-            "a SQL command did not translate to a SQL relation",
-        ));
-    };
-    let mut query = sql.query.clone();
-    if sql_has_parameters(sql) {
-        // The values are written into the text that runs now. The relation answered keeps its
-        // arguments, as Spark's does, so each later analysis binds them under its own settings.
-        let plan = translate_relation(&relation, &super::translate_conf(session))?;
-        let PlanNode::Sql { query: text, args } = &plan.root().node else {
-            return Err(internal("a SQL relation did not translate to SQL text"));
-        };
-        query = session.bind_sql_args(text, args)?;
-    }
+    let query = text_of(session, &relation)?;
     match session.sql_command_with(&query, options).await? {
         SqlOutcome::Query(_) => Ok(Answer {
             relation,
@@ -188,6 +198,136 @@ pub(super) async fn run(
         }
         _ => Err(internal("an unknown outcome of a SQL command")),
     }
+}
+
+/// The text of the `SQL` relation `relation`, its parameter values written into it.
+fn text_of(session: &Session, relation: &pb::Relation) -> Result<String, KrishivError> {
+    let Some(RelType::Sql(sql)) = &relation.rel_type else {
+        return Err(internal(
+            "a SQL command did not translate to a SQL relation",
+        ));
+    };
+    if !sql_has_parameters(sql) {
+        return Ok(sql.query.clone());
+    }
+    // The values are written into the text that runs now. The relation answered keeps its
+    // arguments, as Spark's does, so each later analysis binds them under its own settings.
+    let plan = translate_relation(relation, &super::translate_conf(session))?;
+    let PlanNode::Sql { query: text, args } = &plan.root().node else {
+        return Err(internal("a SQL relation did not translate to SQL text"));
+    };
+    session.bind_sql_args(text, args)
+}
+
+/// Temporary views made for one statement, dropped when it ends (also when it is cancelled).
+struct Views<'a> {
+    session: &'a Session,
+    names: Vec<String>,
+}
+
+impl Drop for Views<'_> {
+    fn drop(&mut self) {
+        for name in &self.names {
+            // `false` when the statement itself dropped the view.
+            let _ = self.session.drop_temp_view(name);
+        }
+    }
+}
+
+/// Runs a command with DataFrame arguments (`spark.sql("INSERT INTO t SELECT * FROM {d}", d=df)`),
+/// or `None` when the statement is a query (or not a shape this handles), which the caller
+/// analyzes and answers as it is. As Spark 4.2.0 does: each argument is a temporary view under
+/// the client's alias while the command runs, and is dropped afterwards, so a view the command
+/// defines over one cannot be read later. As Spark's `createOrReplaceTempView`, an argument replaces
+/// a view of the client's with the same name (and a later argument an earlier one of its alias),
+/// and that name is gone afterwards.
+///
+/// # Errors
+/// The argument relations' errors, and as [`run`].
+pub(super) async fn with_references(
+    entry: &SessionEntry,
+    command: &pb::SqlCommand,
+    limits: &ExecuteLimits,
+    query_options: &QueryOptions,
+    helper_options: &QueryOptions,
+) -> Result<Option<Answer>, KrishivError> {
+    let Some(RelType::WithRelations(w)) = command.input.as_ref().and_then(|r| r.rel_type.as_ref())
+    else {
+        return Ok(None);
+    };
+    let Some(root) = w.root.as_deref() else {
+        return Ok(None);
+    };
+    let mut aliases = Vec::with_capacity(w.references.len());
+    for reference in &w.references {
+        match &reference.rel_type {
+            Some(RelType::SubqueryAlias(a)) => match a.input.as_deref() {
+                Some(input) => aliases.push((a.alias.as_str(), input)),
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        }
+    }
+    if aliases.is_empty() || !matches!(root.rel_type, Some(RelType::Sql(_))) {
+        return Ok(None);
+    }
+    let session = entry.session();
+    let statement = deep(|| {
+        Deep::new(pb::SqlCommand {
+            input: Some(root.clone()),
+            ..Default::default()
+        })
+    })?;
+    let statement = statement
+        .get()
+        .ok_or_else(|| internal("a SQL command lost its statement"))?;
+    let text = text_of(session, &sql_command_relation(statement)?)?;
+    if !session.is_command_text(&text).await {
+        return Ok(None);
+    }
+    // The frames hold what their relations read (local relations) while the views are used.
+    let mut held = Vec::with_capacity(aliases.len());
+    let mut views = Views {
+        session,
+        names: Vec::with_capacity(aliases.len()),
+    };
+    for (alias, input) in aliases {
+        let plan = deep(|| {
+            Deep::new(pb::Plan {
+                op_type: Some(OpType::Root(Box::new(input.clone()))),
+            })
+        })?;
+        let plan = plan
+            .get()
+            .ok_or_else(|| internal("a SQL argument lost its relation"))?;
+        let Executed::Relation(requested) = Box::pin(execution_plan(
+            entry,
+            plan,
+            limits,
+            helper_options,
+            helper_options,
+        ))
+        .await?
+        else {
+            return Err(internal("a SQL argument is not a relation"));
+        };
+        // The operation id belongs to the statement, which takes it once.
+        let df = requested.frame(session, helper_options.clone()).await?;
+        df.create_or_replace_temp_view(&format!("`{}`", alias.replace('`', "``")))
+            .await?;
+        views.names.push(alias.to_owned());
+        held.push((requested, df));
+    }
+    let answer = run(
+        session,
+        statement,
+        query_options.clone(),
+        limits.max_batch_size,
+    )
+    .await?;
+    drop(views);
+    drop(held);
+    Ok(Some(answer))
 }
 
 fn internal(message: &str) -> KrishivError {

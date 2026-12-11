@@ -3,7 +3,9 @@
 """Generate the malformed-record fixture of `from_json`, `from_xml` and `from_csv` (QA3-8).
 
 Each case is one SELECT. A REAL Spark run reads it in UTC with default settings and the fixture records the
-rows as `to_json(struct(*), map('ignoreNullFields', 'false'))`, or the error condition. The cases pin which
+output columns (name, `simpleString` type, nullability) and the rows as
+`to_json(struct(*), map('ignoreNullFields', 'false'))`, or the error condition, SQLSTATE and message
+parameters. The cases pin which
 records are malformed (the corrupt-record column), the partial results of a malformed record, and the
 `FAILFAST` errors.
 
@@ -25,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from gen_function_matrix import container_image, spark_shell
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 GENERATOR = "tests/scripts/gen_from_corrupt_goldens.py"
 CORRUPT = "_corrupt_record string"
 FAILFAST = {"mode": "FAILFAST"}
@@ -140,7 +142,7 @@ def json_cases() -> list[str]:
     fj('{"s":1}', "s struct<x:int>", FAILFAST)
     out.append(
         f"select v, from_json(v, 'a int, {CORRUPT}') as r from values "
-        "('{\"a\":1}'),('{bad'),(''),(null),('{\"a\":\"x\"}') t(v)"
+        "('{\"a\":1}'),('{bad'),(''),(null),('{\"a\":\"x\"}') t(v) order by v nulls first"
     )
     return out
 
@@ -230,7 +232,7 @@ def xml_cases() -> list[str]:
         fx(doc, "a int", FAILFAST)
     out.append(
         f"select v, from_xml(v, 'a int, {CORRUPT}') as r from values "
-        "('<r><a>1</a></r>'),('<r>'),(''),(null),('<r><a>x</a></r>') t(v)"
+        "('<r><a>1</a></r>'),('<r>'),(''),(null),('<r><a>x</a></r>') t(v) order by v nulls first"
     )
     return out
 
@@ -245,19 +247,30 @@ def csv_cases() -> list[str]:
 
 SCRIPT = """
 import scala.io.Source
+import scala.jdk.CollectionConverters._
 spark.conf.set("spark.sql.session.timeZone", "UTC")
 println("@@VERSION " + spark.version)
-def condition(e: Throwable): String = e match {
-  case t: org.apache.spark.SparkThrowable if t.getCondition != null => t.getCondition
-  case _ if e.getCause != null => condition(e.getCause)
-  case _ => e.getClass.getName
+val mapper = new com.fasterxml.jackson.databind.ObjectMapper()
+def obj(entries: (String, Any)*): java.util.Map[String, Any] = {
+  val m = new java.util.LinkedHashMap[String, Any]()
+  entries.foreach { case (k, v) => m.put(k, v) }
+  m
+}
+def error(e: Throwable): java.util.Map[String, Any] = e match {
+  case t: org.apache.spark.SparkThrowable if t.getCondition != null =>
+    val params = new java.util.TreeMap[String, String](t.getMessageParameters)
+    obj("error" -> t.getCondition, "sql_state" -> t.getSqlState, "message_parameters" -> params)
+  case _ if e.getCause != null => error(e.getCause)
+  case _ => obj("error" -> e.getClass.getName, "sql_state" -> null, "message_parameters" -> obj())
 }
 Source.fromFile("/tmp/krishiv_cases.jsonl", "UTF-8").getLines().foreach { q =>
   val r = try {
-    val df = spark.sql(q).selectExpr("to_json(struct(*), map('ignoreNullFields', 'false'))")
-    "OK " + df.collect().map(_.getString(0)).mkString("\\u0001")
-  } catch { case e: Exception => "ERR " + condition(e) }
-  println("@@R " + r)
+    val df = spark.sql(q)
+    val columns = df.schema.fields.map(f => Seq(f.name, f.dataType.simpleString, f.nullable).asJava).toSeq.asJava
+    val rows = df.selectExpr("to_json(struct(*), map('ignoreNullFields', 'false'))").collect().map(_.getString(0))
+    obj("columns" -> columns, "rows" -> rows.toSeq.asJava)
+  } catch { case e: Exception => error(e) }
+  println("@@R " + mapper.writeValueAsString(r))
 }
 println("@@END")
 System.exit(0)
@@ -277,18 +290,13 @@ def main() -> None:
     results = [line[4:] for line in lines if line.startswith("@@R ")]
     if len(results) != len(cases):
         raise SystemExit(f"spark-shell printed {len(results)} results for {len(cases)} cases")
-    records = []
-    for sql, result in zip(cases, results, strict=True):
-        sql = sql.replace("\n", "\\n")
-        if result.startswith("OK "):
-            records.append({"sql": sql, "rows": result[3:].split("\x01")})
-        else:
-            records.append({"sql": sql, "error": result[4:]})
+    records = [{"sql": q.replace("\n", "\\n"), **json.loads(r)} for q, r in zip(cases, results, strict=True)]
     head = {
         "spark_version": version,
         "image": container_image(args.container),
         "generator": GENERATOR,
-        "notes": "UTC, default settings; rows are to_json(struct(*), map('ignoreNullFields', 'false')).",
+        "notes": "UTC, default settings; columns are (name, simpleString type, nullable); rows are "
+        "to_json(struct(*), map('ignoreNullFields', 'false')).",
     }
     # One line per case keeps the fixture reviewable.
     out = [f'{{"format_version": {FORMAT_VERSION},']

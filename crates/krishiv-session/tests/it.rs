@@ -234,6 +234,8 @@ mod explain_graph;
 mod explain_ids;
 #[path = "file_bool_options.rs"]
 mod file_bool_options;
+#[path = "from_corrupt_badrecord.rs"]
+mod from_corrupt_badrecord;
 #[path = "from_corrupt_goldens.rs"]
 mod from_corrupt_goldens;
 #[path = "full_outer_join.rs"]
