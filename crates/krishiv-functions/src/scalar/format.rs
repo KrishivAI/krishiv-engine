@@ -2,10 +2,13 @@
 //! `format_string` and `printf`: Java's `java.util.Formatter` over string,
 //! boolean, integral, floating-point and decimal arguments.
 //!
-//! The conversions are `b B s S c C d o x X e E f g G n %`, with argument
+//! The conversions are `b B s S c C d o x X e E f g G a A h H n %`, with argument
 //! indexes (`%2$s`, `%<s`), the flags `- # + space 0 , (`, a width and a
-//! precision. `h`, `a` and the date/time conversions (`t`) are not
-//! implemented. Rounding is Java's `HALF_UP` on the argument's shortest
+//! precision. `h`/`H` print Java's `hashCode()` of the boxed value (a
+//! decimal's is Scala's `BigDecimal.hashCode`) and `a`/`A` Java's
+//! hexadecimal floating point of a `float` or `double`. The date/time
+//! conversions (`t`) are not implemented (ADR 0023 divergence: Spark formats
+//! a timestamp's epoch microseconds). Rounding is Java's `HALF_UP` on the argument's shortest
 //! decimal representation. What Java raises as a `java.util.*Exception`
 //! (Spark gives it no error class) is `KRISHIV_INVALID_FORMAT_STRING`; an
 //! argument index of 0 is `INVALID_PARAMETER_VALUE.ZERO_INDEX`.
@@ -19,6 +22,7 @@ use arrow_schema::DataType;
 use krishiv_common::error::{
     InvalidParameterValueZeroIndex, KrishivError, KrishivInvalidFormatString, UnableToAcquireMemory,
 };
+use krishiv_kernels::hash::murmur3_bytes;
 use krishiv_kernels::text::{java_decimal_string, java_double_string, java_float_string32};
 
 use super::args::{Inputs, is_string, unsupported};
@@ -181,9 +185,9 @@ fn parse_spec(chars: &[char], at: &mut usize) -> Result<Spec, KrishivError> {
     let lower = conv.to_ascii_lowercase();
     // Java has an upper-case form of only some conversions.
     let known = match lower {
-        'b' | 's' | 'c' | 'x' | 'e' | 'g' => true,
+        'b' | 's' | 'c' | 'x' | 'e' | 'g' | 'h' | 'a' => true,
         'd' | 'o' | 'f' | 'n' | '%' => !upper,
-        'h' | 'a' | 't' => {
+        't' => {
             return Err(unsupported(format!("format_string with {text}")));
         }
         _ => false,
@@ -238,7 +242,7 @@ fn check_flags(spec: &Spec) -> Result<(), KrishivError> {
             }
             first(&others).or(f.left.then_some('-'))
         }
-        '%' | 'c' | 's' | 'b' => {
+        '%' | 'c' | 's' | 'b' | 'h' => {
             if spec.precision.is_some() && matches!(spec.conv, '%' | 'c') {
                 return Err(bad(format!("precision does not fit {}", spec.text)));
             }
@@ -260,6 +264,7 @@ fn check_flags(spec: &Spec) -> Result<(), KrishivError> {
             }
         }
         'e' => f.group.then_some(','),
+        'a' => first(&[(f.paren, '('), (f.group, ',')]),
         'g' => f.alt.then_some('#'),
         _ => None,
     };
@@ -613,6 +618,265 @@ fn text_of(v: &Val) -> String {
     }
 }
 
+/// Java's `hashCode()` of the boxed argument, as `%h` prints it: a string is
+/// Spark's `UTF8String.hashCode` (Murmur3 seed 42 of its UTF-8 bytes).
+fn java_hash_code(v: &Val) -> u32 {
+    let fold = long_hash;
+    match v {
+        Val::Null => 0,
+        Val::Str(s) => murmur3_bytes(s.as_bytes(), 42).cast_unsigned(),
+        Val::Bool(b) => {
+            if *b {
+                1231
+            } else {
+                1237
+            }
+        }
+        // `Byte`, `Short` and `Integer` hash to their value, `Long` folds its halves.
+        Val::Int(n, 64) => fold(n.cast_unsigned()),
+        Val::Int(n, _) => low_word(u128::from(n.cast_unsigned())),
+        // `floatToIntBits` / `doubleToLongBits`: every NaN is the canonical one.
+        Val::F32(x) => {
+            if x.is_nan() {
+                0x7fc0_0000
+            } else {
+                x.to_bits()
+            }
+        }
+        Val::F64(x) => fold(if x.is_nan() {
+            0x7ff8_0000_0000_0000
+        } else {
+            x.to_bits()
+        }),
+        Val::Dec(u, s) => scala_decimal_hash(*u, *s),
+    }
+}
+
+/// The low 32 bits, as Java's `(int)` cast keeps them.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "Java's (int) cast keeps the low word"
+)]
+fn low_word(v: u128) -> u32 {
+    v as u32
+}
+
+/// `Long.hashCode` (and `Double.hashCode` of the bits): the two halves xor'ed.
+fn long_hash(bits: u64) -> u32 {
+    low_word(u128::from(bits ^ (bits >> 32)))
+}
+
+/// Java's `BigInteger.hashCode` of `v`: its magnitude's 32-bit words, most
+/// significant first, as `h = 31 * h + word`, times the sign.
+fn big_integer_hash(v: i128) -> u32 {
+    let mag = v.unsigned_abs();
+    let mut h = 0u32;
+    for shift in [96, 64, 32, 0] {
+        h = h.wrapping_mul(31).wrapping_add(low_word(mag >> shift));
+    }
+    if v < 0 { h.wrapping_neg() } else { h }
+}
+
+/// Scala's `Statics.longHash`: the `int` when the value fits one, else
+/// `Long.hashCode`.
+fn scala_long_hash(v: i64) -> u32 {
+    match i32::try_from(v) {
+        Ok(i) => i.cast_unsigned(),
+        Err(_) => long_hash(v.cast_unsigned()),
+    }
+}
+
+/// Scala's `Statics.doubleHash`: the hash of the narrowest of `int`, `long`,
+/// `float` and `double` that holds the value exactly.
+fn scala_double_hash(d: f64) -> u32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Scala's saturating toInt / toLong / toFloat"
+    )]
+    let (i, l, f) = (d as i32, d as i64, d as f32);
+    if f64::from(i) == d {
+        i.cast_unsigned()
+    } else if l as f64 == d {
+        long_hash(l.cast_unsigned())
+    } else if f64::from(f) == d {
+        f.to_bits()
+    } else {
+        long_hash(d.to_bits())
+    }
+}
+
+/// `unscaled × 10^-scale` without trailing zeros in the unscaled value.
+fn strip_zeros(mut u: i128, mut scale: i32) -> (i128, i32) {
+    if u == 0 {
+        return (0, 0);
+    }
+    while u % 10 == 0 {
+        u /= 10;
+        scale -= 1;
+    }
+    (u, scale)
+}
+
+/// The value of Java's `Double.toString(d)` as `(unscaled, scale)`, trailing
+/// zeros stripped.
+fn java_double_digits(d: f64) -> Option<(i128, i32)> {
+    let text = java_double_string(d);
+    let (mantissa, exp) = match text.split_once('E') {
+        Some((m, e)) => (m, e.parse::<i32>().ok()?),
+        None => (text.as_str(), 0),
+    };
+    let frac = mantissa.split_once('.').map_or(0, |(_, f)| f.len());
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let u = digits.parse::<i128>().ok()?;
+    Some(strip_zeros(u, i32::try_from(frac).ok()? - exp))
+}
+
+/// Spark's `Decimal.hashCode`, which is Scala 2.13's `BigDecimal.hashCode`:
+/// a whole value hashes as its `BigInt`, a value that `Double.toString` writes
+/// exactly as the `double`, and any other as `MurmurHash3.mixLast` of the
+/// stripped unscaled value's `BigInteger.hashCode` and its scale.
+fn scala_decimal_hash(unscaled: i128, scale: i8) -> u32 {
+    let (u, s) = strip_zeros(unscaled, i32::from(scale));
+    if s <= 0 {
+        // The whole value is no larger than `unscaled`, so it fits.
+        let whole = 10_i128
+            .checked_pow(s.unsigned_abs())
+            .and_then(|p| u.checked_mul(p))
+            .unwrap_or(u);
+        return match i64::try_from(whole) {
+            Ok(l) => scala_long_hash(l),
+            Err(_) => big_integer_hash(whole),
+        };
+    }
+    let d = java_decimal_string(unscaled, scale)
+        .parse::<f64>()
+        .unwrap_or(f64::NAN);
+    if d.is_finite() && java_double_digits(d) == Some((u, s)) {
+        return scala_double_hash(d);
+    }
+    // `mixLast(hash, data)`: the scale is the data word.
+    let k = s
+        .cast_unsigned()
+        .wrapping_mul(0xcc9e_2d51)
+        .rotate_left(15)
+        .wrapping_mul(0x1b87_3593);
+    k ^ big_integer_hash(u)
+}
+
+/// `Double.toHexString` without its sign: `0x1.ffp7`, `0x0.0000000000001p-1022`.
+fn hex_string(v: f64) -> String {
+    let bits = v.abs().to_bits();
+    if bits == 0 {
+        return "0x0.0p0".to_owned();
+    }
+    let exp = (bits >> 52) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    let mut digits = format!("{frac:013x}");
+    while digits.len() > 1 && digits.ends_with('0') {
+        digits.pop();
+    }
+    if exp == 0 {
+        format!("0x0.{digits}p-1022")
+    } else {
+        format!("0x1.{digits}p{}", exp - 1023)
+    }
+}
+
+/// Java `Formatter.hexDouble`: the magnitude's hex text (no `0x`) with at
+/// most `prec` hex digits, rounded half even (`prec` 0 keeps them all).
+fn hex_double(d: f64, prec: usize) -> String {
+    let full = |x: f64| hex_string(x)[2..].to_owned();
+    // `Formatter` keeps every digit for a precision of 0 or past 12.
+    let p = match u32::try_from(prec) {
+        Ok(p @ 1..=12) if d.is_finite() && d != 0.0 => p,
+        _ => return full(d),
+    };
+    let subnormal = d.abs() < f64::MIN_POSITIVE;
+    // 2^54 brings a subnormal into the normal range.
+    let d = if subnormal {
+        d * 18_014_398_509_481_984.0
+    } else {
+        d
+    };
+    let shift = 52 - 4 * p;
+    let bits = d.to_bits();
+    let mut signif = (bits & !(1u64 << 63)) >> shift;
+    let rest = bits & ((1u64 << shift) - 1);
+    let half = 1u64 << (shift - 1);
+    let round = rest & half != 0;
+    let sticky = rest & !half != 0;
+    if round && (sticky || signif & 1 == 1) {
+        signif += 1;
+    }
+    let rounded = f64::from_bits((bits & (1u64 << 63)) | (signif << shift));
+    if rounded.is_infinite() {
+        return "1.0p1024".to_owned();
+    }
+    let res = full(rounded);
+    if !subnormal {
+        return res;
+    }
+    match res.split_once('p') {
+        Some((m, e)) => format!("{m}p{}", e.parse::<i32>().unwrap_or(0) - 54),
+        None => res,
+    }
+}
+
+/// `%a` / `%A`: Java's hexadecimal floating point of a `float` or `double`.
+fn format_hex_float(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
+    let x = match v {
+        Val::F64(x) => *x,
+        Val::F32(x) => f64::from(*x),
+        _ => return Err(mismatch(spec, v)),
+    };
+    if let Some(t) = nan_or_infinity(x, spec) {
+        return Ok(t);
+    }
+    let prec = match spec.precision {
+        None => 0,
+        Some(0) => 1,
+        Some(p) => p,
+    };
+    let s = hex_double(x.abs(), prec);
+    let (mantissa, exp) = s.split_once('p').unwrap_or((&s, "0"));
+    let mut mantissa = mantissa.to_owned();
+    if prec != 0 {
+        let have = mantissa.split_once('.').map_or(0, |(_, f)| f.len());
+        if !mantissa.contains('.') {
+            mantissa.push('.');
+        }
+        if prec > have {
+            mantissa.push_str(&"0".repeat(prec - have));
+        }
+    }
+    let f = spec.flags;
+    let neg = x.is_sign_negative();
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    } else if f.plus {
+        out.push('+');
+    } else if f.space {
+        out.push(' ');
+    }
+    out.push_str(if spec.upper { "0X" } else { "0x" });
+    if f.zero
+        && let Some(w) = spec.width
+    {
+        // Java counts the text before the precision's zeros are added.
+        let lead = if neg || f.plus || f.space { 3 } else { 2 };
+        let n = w.saturating_sub(s.len() + lead);
+        out.push_str(&"0".repeat(n));
+    }
+    if spec.upper {
+        mantissa = mantissa.to_uppercase();
+    }
+    out.push_str(&mantissa);
+    out.push(if spec.upper { 'P' } else { 'p' });
+    out.push_str(exp);
+    Ok(pad(out, spec))
+}
+
 fn truncate(mut s: String, precision: Option<usize>) -> String {
     if let Some(p) = precision
         && let Some((at, _)) = s.char_indices().nth(p)
@@ -629,8 +893,10 @@ fn format_one(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
         return Ok(pad(if spec.upper { t.to_uppercase() } else { t }, spec));
     }
     match spec.conv {
-        's' | 'b' => {
-            let text = if spec.conv == 'b' {
+        's' | 'b' | 'h' => {
+            let text = if spec.conv == 'h' {
+                format!("{:x}", java_hash_code(v))
+            } else if spec.conv == 'b' {
                 match v {
                     Val::Null => "false".to_owned(),
                     Val::Bool(b) => b.to_string(),
@@ -656,6 +922,7 @@ fn format_one(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
         'd' | 'o' | 'x' => format_integer(v, spec),
         'f' => format_fixed(v, spec),
         'e' => format_sci(v, spec),
+        'a' => format_hex_float(v, spec),
         _ => format_general(v, spec),
     }
 }
@@ -861,6 +1128,122 @@ mod tests {
             "NaN -Infinity"
         );
         assert_eq!(f("%s %s", &[Val::F64(1.0), Val::F32(0.1)]), "1.0 0.1");
+    }
+
+    /// `unscaled × 10^-scale` from its decimal text, as a `BD` literal types it.
+    fn dec(text: &str) -> Val {
+        let scale = text.split_once('.').map_or(0, |(_, f)| f.len());
+        let digits: String = text.chars().filter(|c| *c != '.').collect();
+        Val::Dec(
+            digits.parse().unwrap_or_default(),
+            i8::try_from(scale).unwrap_or_default(),
+        )
+    }
+
+    /// `%h` / `%H`, from Spark 4.2.0 runs (`format_string('%h', ...)`).
+    #[test]
+    fn hash_codes() {
+        for (fmt, arg, want) in [
+            ("%h", s("abc"), "4ed2cbb4"),
+            ("%H", s("abc"), "4ED2CBB4"),
+            ("%h", s(""), "87fcd5c"),
+            ("%h", i(10), "a"),
+            ("%h", i(-5), "fffffffb"),
+            ("%h", Val::Int(10, 64), "a"),
+            ("%h", Val::Int(-5, 64), "4"),
+            ("%h", Val::Int(1, 8), "1"),
+            ("%h", Val::Int(1, 16), "1"),
+            ("%h", Val::F64(255.5), "406ff000"),
+            ("%h", Val::F64(f64::NAN), "7ff80000"),
+            ("%h", Val::F64(-0.0), "80000000"),
+            ("%h", Val::F32(1.5), "3fc00000"),
+            ("%h", Val::Bool(true), "4cf"),
+            ("%h", Val::Bool(false), "4d5"),
+            ("%h", Val::Null, "null"),
+            ("%10h|", s("abc"), "  4ed2cbb4|"),
+            ("%-10h|", s("abc"), "4ed2cbb4  |"),
+            ("%.2h", s("abc"), "4e"),
+        ] {
+            assert_eq!(f(fmt, &[arg]), want, "{fmt}");
+        }
+        assert!(f("%#h", &[s("abc")]).starts_with("ERR"));
+    }
+
+    /// A decimal's `%h` is Scala's `BigDecimal.hashCode` (Spark 4.2.0 runs).
+    #[test]
+    fn decimal_hash_codes() {
+        for (text, want) in [
+            ("1.5", "3fc00000"),
+            ("10", "a"),
+            ("10.00", "a"),
+            ("-10", "fffffff6"),
+            ("0", "0"),
+            ("0.00", "0"),
+            ("3000000000", "b2d05e00"),
+            ("-3000000000", "b2d05dff"),
+            ("12345678901234567890123", "855f9472"),
+            ("-12345678901234567890123", "7aa06b8e"),
+            ("0.1", "a6200003"),
+            ("0.25", "3e800000"),
+            ("1.10", "a6680003"),
+            ("123.456", "5ac16358"),
+            ("-123.456", "dac16358"),
+            ("0.123456789012345678901234567890", "d1f26399"),
+            ("100000000000000000000", "70347a38"),
+            ("1000000000000000", "a4c50d7e"),
+            ("4294967296.5", "41f80000"),
+            ("0.0000000001", "e40cc164"),
+            ("99999999999999999999999999999999999999", "c55f45f2"),
+        ] {
+            assert_eq!(f("%h", &[dec(text)]), want, "{text}");
+        }
+    }
+
+    /// `%a` / `%A`, from Spark 4.2.0 runs.
+    #[test]
+    fn hex_floats() {
+        let d = Val::F64;
+        for (fmt, arg, want) in [
+            ("%a", d(255.5), "0x1.ffp7"),
+            ("%A", d(255.5), "0X1.FFP7"),
+            ("%a", Val::F32(1.5), "0x1.8p0"),
+            ("%a", Val::F32(1.1), "0x1.19999ap0"),
+            ("%a", d(0.0), "0x0.0p0"),
+            ("%a", d(-0.0), "-0x0.0p0"),
+            ("%a", d(f64::NAN), "NaN"),
+            ("%a", d(f64::INFINITY), "Infinity"),
+            ("%a", d(4.9E-324), "0x0.0000000000001p-1022"),
+            ("%A", d(4.9E-324), "0X0.0000000000001P-1022"),
+            ("%.2a", d(1.0), "0x1.00p0"),
+            ("%20a|", d(1.0), "             0x1.0p0|"),
+            ("%-20a|", d(1.0), "0x1.0p0             |"),
+            ("%+a", d(1.0), "+0x1.0p0"),
+            ("% a", d(2.0), " 0x1.0p1"),
+            ("%#a", d(1.0), "0x1.0p0"),
+            ("%.1a", d(1.96875), "0x1.0p1"),
+            ("%.1a", d(1.03125), "0x1.0p0"),
+            ("%.1a", d(1.09375), "0x1.2p0"),
+            ("%.3a", d(4.9E-324), "0x1.000p-1074"),
+            ("%.1a", d(f64::MAX), "0x1.0p1024"),
+            ("%020a|", d(1.0), "0x00000000000001.0p0|"),
+            ("%020a|", d(-1.0), "-0x0000000000001.0p0|"),
+            ("%020.3a|", d(1.0), "0x00000000000001.000p0|"),
+            ("%.0a", d(1.5), "0x1.8p0"),
+            ("%.13a", d(1.0), "0x1.0000000000000p0"),
+            ("%.15a", d(1.0), "0x1.000000000000000p0"),
+            ("%.2a", d(2.225_073_858_507_201_4E-308), "0x1.00p-1022"),
+            ("%.2a", d(1.112_536_929_253_600_7E-308), "0x1.00p-1023"),
+        ] {
+            assert_eq!(f(fmt, &[arg]), want, "{fmt}");
+        }
+        for (fmt, arg) in [
+            ("%(a", d(1.0)),
+            ("%,a", d(1.0)),
+            ("%a", i(10)),
+            ("%a", dec("1.5")),
+        ] {
+            assert!(f(fmt, &[arg]).starts_with("ERR"), "{fmt}");
+        }
     }
 
     #[test]
