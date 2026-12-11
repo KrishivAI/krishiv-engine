@@ -949,6 +949,7 @@ fn nested_duplicate_keys_are_read_without_doubling_per_level() {
             assert!(column.is_valid(0));
             column = Arc::clone(column.as_struct().column(0));
         }
+        assert!(column.is_valid(0));
         assert_eq!(column.as_primitive::<Int32Type>().value(0), 7);
     }
 }

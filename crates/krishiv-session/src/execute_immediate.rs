@@ -839,6 +839,10 @@ fn bind_spanned(
             &arg.sql,
             sql.get(m.end..).unwrap_or_default(),
         ));
+        // The padding and the text still to come count too.
+        if out.len().saturating_add(sql.len().saturating_sub(m.end)) > MAX_BOUND_BYTES {
+            return Err(too_large());
+        }
         at = m.end;
     }
     out.push_str(sql.get(at..).unwrap_or_default());
@@ -1082,6 +1086,24 @@ mod tests {
         let args = [arg(Some("a"), &value, "a")];
         assert_eq!(
             class(bind("SELECT :a, :a, :a, :a, :a", &args, true, false)),
+            "KRISHIV_UNSUPPORTED_FEATURE"
+        );
+    }
+
+    #[test]
+    fn the_text_limit_counts_the_text_after_the_last_marker_and_is_exact() {
+        let head = "SELECT ".len();
+        // Exactly at the limit stays valid.
+        let fits = "x".repeat(MAX_BOUND_BYTES - head);
+        assert!(bind("SELECT :a", &[arg(Some("a"), &fits, "a")], true, false).is_ok());
+        // The text after the marker (and the space that keeps the value a token) tips it over.
+        assert_eq!(
+            class(bind(
+                "SELECT :a FROM t",
+                &[arg(Some("a"), &fits, "a")],
+                true,
+                false
+            )),
             "KRISHIV_UNSUPPORTED_FEATURE"
         );
     }

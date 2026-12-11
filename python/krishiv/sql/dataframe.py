@@ -1708,7 +1708,7 @@ class DataFrame:
                 raise not_expected_type("cols", "Column or str", c)
         if isinstance(numPartitions, int):
             _check_partitions(numPartitions)
-            return self.hint("REPARTITION", numPartitions)
+            return self.hint("REPARTITION", int(numPartitions))
         # By columns only: no count, so the output is no longer asked to be one partition.
         return self.hint("REPARTITION")
 

@@ -708,7 +708,7 @@ fn a_session_window_in_one_grouping_set_with_every_key_merges_sessions() -> R {
     assert_eq!(rows(&s, &sql)?, by_column);
     // Spark answers these two as well (the groups once per set); Krishiv does not yet, and says so.
     for (sets, want) in [
-        ("(2), (2)", "several grouping sets"),
+        ("(c, 2), (c, 2)", "several grouping sets"),
         ("(c, 2), (2)", "several grouping sets"),
     ] {
         let sql = format!(
