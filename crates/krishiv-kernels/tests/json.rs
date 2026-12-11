@@ -795,6 +795,40 @@ fn read_string_accepts_any_token_as_json_text() {
     assert_eq!(j, [None]);
 }
 
+/// Spark 4.2.0: `from_json('{"a":"zz"}', 'a double', map('mode','FAILFAST'))` is
+/// `MALFORMED_RECORD_IN_PARSING.CANNOT_PARSE_STRING_AS_DATATYPE` (float and double only;
+/// an int field keeps `WITHOUT_SUGGESTION`; a numeric word such as `NaN` reads).
+#[test]
+fn read_failfast_string_that_is_not_a_float_has_its_own_class() {
+    use krishiv_common::error::ErrorClass;
+    use std::collections::BTreeMap;
+    let opts = JsonOptions::from_map(&BTreeMap::from([(
+        "mode".to_owned(),
+        "FAILFAST".to_owned(),
+    )]))
+    .unwrap();
+    for (ty, name) in [(DataType::Float64, "DOUBLE"), (DataType::Float32, "FLOAT")] {
+        let target = struct_of(vec![Field::new("a", ty, true)]);
+        let err =
+            read_json(&strs(&[Some("{\"a\":\"zz\"}")]), &target, &opts, &zone(), 0).unwrap_err();
+        assert_eq!(
+            err.error_class(),
+            ErrorClass::MalformedRecordInParsingCannotParseStringAsDatatype
+        );
+        let m = err.message();
+        assert!(
+            m.contains("'zz'") && m.contains("`a`") && m.contains(name),
+            "{m}"
+        );
+    }
+    let ints = struct_of(vec![Field::new("a", DataType::Int32, true)]);
+    let err = read_json(&strs(&[Some("{\"a\":\"zz\"}")]), &ints, &opts, &zone(), 0).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::MalformedRecordInParsingWithoutSuggestion
+    );
+}
+
 #[test]
 fn read_failfast_valid_unaffected_and_malformed_fails() {
     use std::collections::BTreeMap;
