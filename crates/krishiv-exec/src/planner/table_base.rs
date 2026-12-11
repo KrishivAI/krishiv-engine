@@ -19,7 +19,9 @@ pub const WRITE_OUTCOME_METRIC: &str = "write.outcome";
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TableVersion {
-    /// No table yet: the write creates it.
+    /// No table yet: the write creates it. Also every request's default until the session
+    /// pins a base (`with_base`), and what a plan encoded without one decodes to: a sink must
+    /// not read it as "the table must not exist" before the session pins every write's base.
     Absent,
     /// An Iceberg table at a ref.
     Iceberg {

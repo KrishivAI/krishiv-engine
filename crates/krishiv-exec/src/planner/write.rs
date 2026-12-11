@@ -88,7 +88,7 @@ pub struct WriteRequest {
 
 impl WriteRequest {
     /// A write of `mode` into `table_name` of rows of `input_schema`, with no
-    /// options, no write id, an [`TableVersion::Absent`] base (set by
+    /// options, no write id, a [`TableVersion::Absent`] base (set by
     /// [`Self::with_base`] once the planner pins the table) and no read.
     #[must_use]
     pub fn new(mode: WriteMode, table_name: impl Into<String>, input_schema: SchemaRef) -> Self {

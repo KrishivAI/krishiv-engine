@@ -118,6 +118,22 @@ fn an_always_false_filter_commits_nothing() {
     append(&env, &catalog, range(0, 4));
     let p = provider(&env, &catalog.location(), &catalog);
     delete_where(&env, &p, &PushdownExpr::Constant(false)).unwrap();
+    // Folded as Java's `Expressions.and` / `or` / `not` fold while converting.
+    delete_where(
+        &env,
+        &p,
+        &PushdownExpr::And(vec![PushdownExpr::Constant(false), id_at_least(10)]),
+    )
+    .unwrap();
+    delete_where(
+        &env,
+        &p,
+        &PushdownExpr::Or(vec![
+            PushdownExpr::Constant(false),
+            PushdownExpr::Not(Box::new(PushdownExpr::Constant(true))),
+        ]),
+    )
+    .unwrap();
     assert_eq!(catalog.metadata().snapshots().count(), 1);
     assert_eq!(read_back(&env, &catalog), expected(0..4));
 }

@@ -407,7 +407,7 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// The sink of a metadata-only `DELETE` of the rows matching `filter` (Spark's
     /// `SupportsDeleteV2.deleteWhere`), chosen when [`can_delete_where`](Self::can_delete_where)
     /// said yes. The sink takes no rows; its finalize commits with `request.write_id` as the
-    /// idempotency key (`request.touched` is empty and `request.read` names the base). Each
+    /// idempotency key (`request.touched` is empty and `request.base` names the base). Each
     /// commit attempt decides the removed files on the table's head, so a file a concurrent
     /// commit added is removed too when the filter selects it whole, and the commit fails as a
     /// conflict when the filter matches it only in part.
