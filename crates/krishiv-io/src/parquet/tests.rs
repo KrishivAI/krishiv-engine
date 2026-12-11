@@ -43,6 +43,17 @@ impl Env {
     }
 
     fn with_config(config: IoConfig) -> Self {
+        Self::build(config, false)
+    }
+
+    /// As [`Self::new`], with the scheduler's reads on the test's runtime
+    /// (as on the engine's I/O runtime): a prefetch runs whether or not the
+    /// scan awaits it, so a read the scan drops is in the GET log too.
+    pub(super) fn with_io_runtime() -> Self {
+        Self::build(IoConfig::default(), true)
+    }
+
+    fn build(config: IoConfig, io_runtime: bool) -> Self {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
@@ -50,7 +61,11 @@ impl Env {
             .unwrap();
         let store = Arc::new(InMemory::new());
         let fault = crate::io::FaultStore::new(Arc::clone(&store) as Arc<dyn ObjectStore>);
-        let sched = IoScheduler::new(config);
+        let sched = if io_runtime {
+            IoScheduler::with_runtime(config, rt.handle().clone())
+        } else {
+            IoScheduler::new(config)
+        };
         sched.register_store(
             StoreId::new(STORE),
             Arc::clone(&fault) as Arc<dyn ObjectStore>,

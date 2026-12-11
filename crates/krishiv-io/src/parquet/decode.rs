@@ -189,6 +189,10 @@ pub(crate) struct ParquetDecoder {
     /// for the bytes after one, and [`Self::join_prefixes`] puts the page
     /// back in front, so no byte is fetched twice.
     prefixes: std::collections::BTreeMap<u64, Bytes>,
+    /// The ranges pushed into arrow-rs's decoder since its last reader
+    /// started: a row group in flight already holds them, so
+    /// [`Decoder::upcoming`] does not list them again.
+    pushed: Vec<Range<u64>>,
 }
 
 impl std::fmt::Debug for ParquetDecoder {
@@ -472,6 +476,7 @@ impl ParquetDecoder {
             sparse: Vec::new(),
             attached_bytes: 0,
             prefixes: std::collections::BTreeMap::new(),
+            pushed: Vec::new(),
         })
     }
 
@@ -919,6 +924,7 @@ impl ParquetDecoder {
                         .map_or(0, |u| u.chunk_bytes.saturating_add(u.decode));
                     self.late.start_row_group();
                     self.reader = Some(reader);
+                    self.pushed.clear();
                 }
                 DecodeResult::Finished => return Ok(Step::Done),
             }
@@ -937,6 +943,7 @@ impl ParquetDecoder {
             self.poisoned = true;
             return Err(e);
         }
+        self.pushed.extend(ranges.iter().cloned());
         let decoder = self.decoder()?;
         let result = super::contain("buffering", FormatError::Corrupt, || {
             decoder
@@ -1073,6 +1080,10 @@ impl Decoder for ParquetDecoder {
             for l in &self.leaves {
                 if self.late_leaves.binary_search(l).is_err()
                     && let Some(r) = chunk(rg, *l)
+                    && !self
+                        .pushed
+                        .iter()
+                        .any(|p| p.start <= r.start && r.end <= p.end)
                     && total + (r.end - r.start) <= max_bytes
                 {
                     total += r.end - r.start;
