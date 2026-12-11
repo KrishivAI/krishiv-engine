@@ -3178,7 +3178,7 @@ pub struct CatalogDeps {
 | `max_response_bytes` | `u64` | The largest response a catalog call may read. |
 | `max_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxExchangesPerMinute`. |
 | `max_distinct_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`. |
-| `local_roots` | `Vec<std::path::PathBuf>` | In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories a<br>declared catalog with `storage = allowed-prefixes` may name `file://` locations under<br>(ADR 0046 §3a). Empty in embedded mode, when unset, or when a root is invalid (the<br>runtime refuses that at startup): a remote catalog's `file://` location is then refused. |
+| `local_roots` | `Vec<std::path::PathBuf>` | In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories under<br>which a declared catalog with `storage = allowed-prefixes` may name `file://` locations.<br>Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that<br>at startup): a remote catalog's `file://` location is then refused. |
 
 ##### Implementations
 
