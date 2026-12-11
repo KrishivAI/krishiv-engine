@@ -671,8 +671,22 @@ fn unbase64_is_java_mime_decoding() {
     );
     assert_eq!(
         reason("YQ==YQ"),
-        "Input byte array has incorrect ending byte",
+        "Input byte array has incorrect ending byte at 5",
         "data after padding"
+    );
+    // Spark 4.2.0 (`unbase64`): Java counts one past the byte, in UTF-8
+    // bytes, and skips padding after the padding.
+    assert_eq!(
+        reason("ab==c"),
+        "Input byte array has incorrect ending byte at 5"
+    );
+    assert_eq!(
+        reason("YQ===\u{e9}a"),
+        "Input byte array has incorrect ending byte at 8"
+    );
+    assert_eq!(
+        reason("ab=c"),
+        "Input byte array has wrong 4-byte ending unit"
     );
     let nulls = s::unbase64(&strs(&[None]), true).unwrap();
     assert!(nulls.is_null(0));

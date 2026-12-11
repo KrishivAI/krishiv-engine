@@ -460,3 +460,42 @@ fn an_error_hidden_from_the_client_is_logged_at_warn_with_its_id_and_cause() {
     let _ = status_of(&user);
     assert_eq!(log.0.lock().expect("log").len(), 1);
 }
+
+/// Spark 4.2.0 `ErrorUtils.buildStatusFromThrowable` of `format_string('%+ d', 1)`
+/// and `unbase64('a')` (nightly-e DFS-3 probe): the Java message alone and
+/// only `classes`.
+#[test]
+fn a_java_exception_spark_raises_without_a_class_is_sent_as_java_s() {
+    let e: KrishivError = krishiv_common::error::KrishivInvalidFormatString {
+        exception: "java.util.IllegalFormatFlagsException".to_owned(),
+        reason: "Flags = '+ '".to_owned(),
+    }
+    .into();
+    let status = status_of(&e);
+    assert_eq!(status.code(), Code::Internal);
+    assert_eq!(status.message(), "Flags = '+ '");
+    let (_, info) = details(&status);
+    assert_eq!(info.reason, "java.util.IllegalFormatFlagsException");
+    assert_eq!(
+        info.metadata["classes"],
+        r#"["java.util.IllegalFormatFlagsException","java.util.IllegalFormatException","java.lang.IllegalArgumentException","java.lang.RuntimeException","java.lang.Exception","java.lang.Throwable","java.lang.Object"]"#
+    );
+    assert_eq!(info.metadata.len(), 1, "{:?}", info.metadata);
+
+    let e: KrishivError = krishiv_common::error::KrishivInvalidBase64Input {
+        reason: "Last unit does not have enough valid bits".to_owned(),
+    }
+    .into();
+    let status = status_of(&e);
+    assert_eq!(
+        status.message(),
+        "Last unit does not have enough valid bits"
+    );
+    let (_, info) = details(&status);
+    assert_eq!(info.reason, "java.lang.IllegalArgumentException");
+    assert_eq!(
+        info.metadata["classes"],
+        r#"["java.lang.IllegalArgumentException","java.lang.RuntimeException","java.lang.Exception","java.lang.Throwable","java.lang.Object"]"#
+    );
+    assert_eq!(info.metadata.len(), 1, "{:?}", info.metadata);
+}

@@ -292,6 +292,40 @@ pub(crate) fn exception_classes(
     }
 }
 
+/// `java.lang.IllegalArgumentException` and its superclasses.
+const ILLEGAL_ARGUMENT_CHAIN: &[&str] = classes!(
+    "java.lang.IllegalArgumentException",
+    "java.lang.RuntimeException",
+);
+
+/// The Java exception Spark raises without an error class where Krishiv
+/// has a `KRISHIV_*` class standing for it: its class chain and its message
+/// (the `reason` parameter carries Java's message). Spark 4.2.0
+/// `buildStatusFromThrowable` sends such an exception's message alone and
+/// only `classes` in the metadata.
+fn java_exception(error: &KrishivError) -> Option<(Vec<&str>, String)> {
+    let parameter = |name: &str| {
+        error
+            .message_parameters()
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    };
+    match error.error_class() {
+        ErrorClass::KrishivInvalidFormatString => {
+            let exception = parameter("exception")?;
+            let mut chain = vec![exception, "java.util.IllegalFormatException"];
+            chain.extend_from_slice(ILLEGAL_ARGUMENT_CHAIN);
+            Some((chain, parameter("reason")?.to_owned()))
+        }
+        ErrorClass::KrishivInvalidBase64Input => Some((
+            ILLEGAL_ARGUMENT_CHAIN.to_vec(),
+            parameter("reason")?.to_owned(),
+        )),
+        _ => None,
+    }
+}
+
 /// The gRPC status for `error`, in Spark Connect's shape, without an
 /// `errorId` (an error before a session exists; one on a session goes
 /// through `SessionErrors::status`).
@@ -334,18 +368,25 @@ pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> St
     log_hidden(error.error_id(), full);
     let error = error.error();
     let class = error.error_class();
-    let classes = exception_classes(class, error.message_parameters());
+    let java = java_exception(error);
+    let classes: Vec<&str> = match &java {
+        Some((chain, _)) => chain.clone(),
+        None => exception_classes(class, error.message_parameters()).to_vec(),
+    };
     let mut metadata = BTreeMap::new();
-    metadata.insert("classes".to_owned(), json_array(classes));
-    if let Some(state) = error.sql_state() {
-        metadata.insert("sqlState".to_owned(), state.to_owned());
-    }
-    // Spark leaves both out when the parameters exceed
-    // `spark.connect.grpc.maxMetadataSize` (1024 by default).
-    let parameters = json_object(error.message_parameters());
-    if utf16_len(&parameters) <= MAX_METADATA_SIZE {
-        metadata.insert("errorClass".to_owned(), class.name().to_owned());
-        metadata.insert("messageParameters".to_owned(), parameters);
+    metadata.insert("classes".to_owned(), json_array(&classes));
+    // A Java exception has no SQLSTATE, error class or parameters.
+    if java.is_none() {
+        if let Some(state) = error.sql_state() {
+            metadata.insert("sqlState".to_owned(), state.to_owned());
+        }
+        // Spark leaves both out when the parameters exceed
+        // `spark.connect.grpc.maxMetadataSize` (1024 by default).
+        let parameters = json_object(error.message_parameters());
+        if utf16_len(&parameters) <= MAX_METADATA_SIZE {
+            metadata.insert("errorClass".to_owned(), class.name().to_owned());
+            metadata.insert("messageParameters".to_owned(), parameters);
+        }
     }
     if let Some(id) = error_id {
         metadata.insert("errorId".to_owned(), id.to_owned());
@@ -368,7 +409,10 @@ pub(crate) fn status_with_id(error: &KrishivError, error_id: Option<&str>) -> St
         }
         _ => Code::Internal,
     };
-    let message = abbreviate(&error.to_string(), MAX_MESSAGE);
+    let message = match &java {
+        Some((_, text)) => abbreviate(text, MAX_MESSAGE),
+        None => abbreviate(&error.to_string(), MAX_MESSAGE),
+    };
     let details = RpcStatus {
         code: code as i32,
         message: message.clone(),

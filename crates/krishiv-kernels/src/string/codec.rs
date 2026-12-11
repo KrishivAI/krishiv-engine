@@ -148,18 +148,23 @@ fn is_java_whitespace(c: char) -> bool {
     }
 }
 
-/// Java's `Base64.getMimeDecoder().decode`: symbols outside the alphabet
-/// are skipped; padding must follow a group of two or three symbols (two
-/// need both `=`, directly after each other); nothing may follow the
-/// padding but skipped characters. `None` for the input Java rejects.
-fn mime_decode(s: &str, out: &mut Vec<u8>) -> Result<(), &'static str> {
-    let mut chars = s.chars().map(|c| u8::try_from(c).ok());
+/// Java's `Base64.getMimeDecoder().decode` over the UTF-8 bytes: bytes
+/// outside the alphabet are skipped; padding must follow a group of two or
+/// three symbols (two need both `=`, directly after each other); nothing may
+/// follow the padding but skipped bytes. The error is Java's message (the
+/// ending byte's position is one past it, as Java counts).
+fn mime_decode(s: &str, out: &mut Vec<u8>) -> Result<(), String> {
+    let bytes = s.as_bytes();
+    let mut at = 0usize;
     let (mut bits, mut have) = (0_u32, 0_u8);
-    while let Some(c) = chars.next() {
-        let Some(b) = c else { continue };
+    while let Some(&b) = bytes.get(at) {
+        at = at.wrapping_add(1);
         if b == b'=' {
-            if have == 0 || (have == 2 && chars.next() != Some(Some(b'='))) {
-                return Err("Input byte array has wrong 4-byte ending unit");
+            if have == 0 || (have == 2 && bytes.get(at).copied() != Some(b'=')) {
+                return Err("Input byte array has wrong 4-byte ending unit".to_owned());
+            }
+            if have == 2 {
+                at = at.wrapping_add(1);
             }
             break;
         }
@@ -178,11 +183,16 @@ fn mime_decode(s: &str, out: &mut Vec<u8>) -> Result<(), &'static str> {
             out.push(u8::try_from(b >> 8).unwrap_or(0));
             out.push(u8::try_from(b & 0xFF).unwrap_or(0));
         }
-        1 => return Err("Last unit does not have enough valid bits"),
+        1 => return Err("Last unit does not have enough valid bits".to_owned()),
         _ => {}
     }
-    if chars.any(|c| c.and_then(base64_value).is_some()) {
-        return Err("Input byte array has incorrect ending byte");
+    while let Some(&b) = bytes.get(at) {
+        at = at.wrapping_add(1);
+        if base64_value(b).is_some() {
+            return Err(format!(
+                "Input byte array has incorrect ending byte at {at}"
+            ));
+        }
     }
     Ok(())
 }
@@ -217,13 +227,7 @@ pub fn unbase64<O: OffsetSizeTrait>(
             (s.len() / 4).saturating_mul(3).saturating_add(3),
         )?;
         mime_decode(s, &mut scratch).map_err(|reason| {
-            KernelError::with_row(
-                Some(i),
-                KrishivInvalidBase64Input {
-                    reason: reason.to_owned(),
-                }
-                .into(),
-            )
+            KernelError::with_row(Some(i), KrishivInvalidBase64Input { reason }.into())
         })?;
         sink.push(&scratch)?;
     }

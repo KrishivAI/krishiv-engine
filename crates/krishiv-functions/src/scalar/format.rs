@@ -9,9 +9,14 @@
 //! hexadecimal floating point of a `float` or `double`. The date/time
 //! conversions (`t`) are not implemented (ADR 0023 divergence: Spark formats
 //! a timestamp's epoch microseconds). Rounding is Java's `HALF_UP` on the argument's shortest
-//! decimal representation. What Java raises as a `java.util.*Exception`
-//! (Spark gives it no error class) is `KRISHIV_INVALID_FORMAT_STRING`; an
-//! argument index of 0 is `INVALID_PARAMETER_VALUE.ZERO_INDEX`.
+//! decimal representation. Every specifier is parsed and checked before any
+//! argument is formatted, in the order of Java 21's `Formatter`; what Java
+//! raises as a `java.util.*Exception` (Spark gives it no error class) is
+//! `KRISHIV_INVALID_FORMAT_STRING` carrying that exception's class
+//! (`exception`) and its exact message (`reason`), which Spark Connect sends
+//! as Java's (`krishiv-connect-server` `status.rs`). `%0$` is Spark's own
+//! `INVALID_PARAMETER_VALUE.ZERO_INDEX`. Goldens: the Spark 4.2.0 grid
+//! `tests/fixtures/spark-4.2.0/format-string-grid.json` (`spark_grid`).
 
 use std::sync::Arc;
 
@@ -51,7 +56,7 @@ impl Val {
     fn class(&self) -> &'static str {
         match self {
             Self::Null => "null",
-            Self::Str(_) => "java.lang.String",
+            Self::Str(_) => "org.apache.spark.unsafe.types.UTF8String",
             Self::Bool(_) => "java.lang.Boolean",
             Self::Int(_, 8) => "java.lang.Byte",
             Self::Int(_, 16) => "java.lang.Short",
@@ -78,12 +83,25 @@ fn too_big(requested: usize) -> KrishivError {
     .into()
 }
 
-fn bad(reason: impl Into<String>) -> KrishivError {
+/// Java's `java.util.<exception>` with its message (Spark gives it no error
+/// class).
+fn java(exception: &str, message: impl Into<String>) -> KrishivError {
     KrishivInvalidFormatString {
-        reason: reason.into(),
+        exception: format!("java.util.{exception}"),
+        reason: message.into(),
     }
     .into()
 }
+
+fn unknown(conversion: impl std::fmt::Display) -> KrishivError {
+    java(
+        "UnknownFormatConversionException",
+        format!("Conversion = '{conversion}'"),
+    )
+}
+
+/// `Integer.MIN_VALUE`, what Java reports for a width or precision past `int`.
+const INT_MIN_TEXT: &str = "-2147483648";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Index {
@@ -101,10 +119,65 @@ struct Flags {
     zero: bool,
     group: bool,
     paren: bool,
+    /// `<`: the previous argument.
+    prev: bool,
+}
+
+impl Flags {
+    /// `Flags.toString`, in Java's order; `upper` is Java's internal `^`.
+    fn text(self, upper: bool) -> String {
+        [
+            (self.left, '-'),
+            (upper, '^'),
+            (self.alt, '#'),
+            (self.plus, '+'),
+            (self.space, ' '),
+            (self.zero, '0'),
+            (self.group, ','),
+            (self.paren, '('),
+            (self.prev, '<'),
+        ]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, c)| *c)
+        .collect()
+    }
+
+    /// The flags set in both.
+    fn and(self, o: Self) -> Self {
+        Self {
+            left: self.left && o.left,
+            alt: self.alt && o.alt,
+            plus: self.plus && o.plus,
+            space: self.space && o.space,
+            zero: self.zero && o.zero,
+            group: self.group && o.group,
+            paren: self.paren && o.paren,
+            prev: self.prev && o.prev,
+        }
+    }
+
+    fn any(self) -> bool {
+        !self.text(false).is_empty()
+    }
+}
+
+/// The flags named by their characters (a mask for `checkBadFlags`).
+fn mask(chars: &str) -> Flags {
+    Flags {
+        left: chars.contains('-'),
+        alt: chars.contains('#'),
+        plus: chars.contains('+'),
+        space: chars.contains(' '),
+        zero: chars.contains('0'),
+        group: chars.contains(','),
+        paren: chars.contains('('),
+        prev: chars.contains('<'),
+    }
 }
 
 /// A parsed `%` specifier.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Spec {
     index: Index,
     flags: Flags,
@@ -112,163 +185,270 @@ struct Spec {
     precision: Option<usize>,
     conv: char,
     upper: bool,
-    /// The text as written, for error messages.
-    text: String,
 }
 
-fn digits(chars: &[char], at: &mut usize) -> Option<usize> {
+impl Spec {
+    /// `FormatSpecifier.toString`, as Java's messages quote a specifier:
+    /// flags (no `^`), then the index, width, precision and conversion.
+    fn java_text(&self) -> String {
+        let mut t = format!("%{}", self.flags.text(false));
+        if let Index::Explicit(n) = self.index {
+            t.push_str(&format!("{n}$"));
+        }
+        if let Some(w) = self.width {
+            t.push_str(&w.to_string());
+        }
+        if let Some(p) = self.precision {
+            t.push_str(&format!(".{p}"));
+        }
+        t.push(if self.upper {
+            self.conv.to_ascii_uppercase()
+        } else {
+            self.conv
+        });
+        t
+    }
+
+    fn missing_width(&self) -> KrishivError {
+        java("MissingFormatWidthException", self.java_text())
+    }
+
+    /// `checkBadFlags`: every flag of `bad` that is set, in one message.
+    fn bad_flags(&self, bad: &str) -> Result<(), KrishivError> {
+        let hit = self.flags.and(mask(bad));
+        if hit.any() {
+            return Err(java(
+                "FormatFlagsConversionMismatchException",
+                format!("Conversion = {}, Flags = {}", self.conv, hit.text(false)),
+            ));
+        }
+        Ok(())
+    }
+
+    fn illegal_flags(&self) -> KrishivError {
+        java(
+            "IllegalFormatFlagsException",
+            format!("Flags = '{}'", self.flags.text(self.upper)),
+        )
+    }
+
+    fn precision_error(&self) -> Result<(), KrishivError> {
+        match self.precision {
+            Some(p) => Err(java("IllegalFormatPrecisionException", p.to_string())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A run of ASCII digits from `*at`: its start and end.
+fn digit_run(chars: &[char], at: &mut usize) -> Option<(usize, usize)> {
     let start = *at;
-    let mut v: usize = 0;
-    while let Some(d) = chars.get(*at).and_then(|c| c.to_digit(10)) {
-        v = v.saturating_mul(10).saturating_add(d as usize);
+    while chars.get(*at).is_some_and(char::is_ascii_digit) {
         *at += 1;
     }
-    (*at > start).then_some(v)
+    (*at > start).then_some((start, *at))
 }
 
-/// Parses the specifier after the `%` at `chars[*at - 1]`.
-/// Sets a flag; a flag given twice is Java's `DuplicateFormatFlags`.
-fn dup(flag: &mut bool) -> Result<(), KrishivError> {
-    if std::mem::replace(flag, true) {
-        return Err(bad("a flag is given twice"));
+/// `Integer.parseInt` of a digit run: `None` past `int`.
+fn java_int(chars: &[char], (from, to): (usize, usize)) -> Option<usize> {
+    let mut v: usize = 0;
+    for c in &chars[from..to] {
+        v = v.checked_mul(10)?.checked_add(c.to_digit(10)? as usize)?;
+        if v > i32::MAX as usize {
+            return None;
+        }
     }
-    Ok(())
+    Some(v)
 }
 
+/// Parses the specifier after the `%` at `chars[*at - 1]` as Java's
+/// `Formatter` does: the syntax first (a failure names the character after
+/// the `%`), then the `FormatSpecifier` constructor's checks in its order.
 fn parse_spec(chars: &[char], at: &mut usize) -> Result<Spec, KrishivError> {
     let start = *at;
-    let mut index = Index::Ordinary;
+    let first = chars.get(start).copied().unwrap_or('%');
     let mut probe = *at;
-    if let Some(n) = digits(chars, &mut probe)
-        && chars.get(probe) == Some(&'$')
-    {
-        if n == 0 {
-            return Err(InvalidParameterValueZeroIndex {
-                function_name: "`format_string`".to_owned(),
-                parameter: "`strfmt`".to_owned(),
-            }
-            .into());
+    let index_run = match digit_run(chars, &mut probe) {
+        Some(run) if chars.get(probe) == Some(&'$') => {
+            *at = probe + 1;
+            Some(run)
         }
-        index = Index::Explicit(n);
-        *at = probe + 1;
-    }
-    let mut flags = Flags::default();
-    loop {
-        match chars.get(*at) {
-            Some('-') => dup(&mut flags.left)?,
-            Some('#') => dup(&mut flags.alt)?,
-            Some('+') => dup(&mut flags.plus)?,
-            Some(' ') => dup(&mut flags.space)?,
-            Some('0') => dup(&mut flags.zero)?,
-            Some(',') => dup(&mut flags.group)?,
-            Some('(') => dup(&mut flags.paren)?,
-            Some('<') => index = Index::Previous,
-            _ => break,
-        }
+        _ => None,
+    };
+    let flags_from = *at;
+    while chars.get(*at).is_some_and(|c| "-#+ 0,(<".contains(*c)) {
         *at += 1;
     }
-    let width = digits(chars, &mut *at);
-    let precision = if chars.get(*at) == Some(&'.') {
+    let flags_to = *at;
+    let width_run = digit_run(chars, at);
+    let precision_run = if chars.get(*at) == Some(&'.') {
         *at += 1;
-        Some(digits(chars, &mut *at).ok_or_else(|| bad("an unknown conversion '.'"))?)
+        Some(digit_run(chars, at).ok_or_else(|| unknown(first))?)
     } else {
         None
     };
-    let Some(&conv) = chars.get(*at) else {
-        return Err(bad("an unknown conversion '%'"));
+    let date_time = matches!(chars.get(*at), Some('t' | 'T'));
+    if date_time {
+        *at += 1;
+    }
+    let conv = match chars.get(*at) {
+        Some(&c) if c.is_ascii_alphabetic() || c == '%' => c,
+        _ => return Err(unknown(first)),
     };
     *at += 1;
-    let text: String = std::iter::once('%')
-        .chain(chars[start..*at].iter().copied())
-        .collect();
-    let upper = conv.is_ascii_uppercase();
-    let lower = conv.to_ascii_lowercase();
-    // Java has an upper-case form of only some conversions.
-    let known = match lower {
-        'b' | 's' | 'c' | 'x' | 'e' | 'g' | 'h' | 'a' => true,
-        'd' | 'o' | 'f' | 'n' | '%' => !upper,
-        't' => {
-            return Err(unsupported(format!("format_string with {text}")));
+
+    let mut index = Index::Ordinary;
+    if let Some(run) = index_run {
+        match java_int(chars, run) {
+            None => {
+                return Err(java(
+                    "IllegalFormatArgumentIndexException",
+                    "Format argument index: (not representable as int)",
+                ));
+            }
+            // Spark's own check finds `%0$` before Java sees it.
+            Some(0) if run.1 - run.0 == 1 => {
+                return Err(InvalidParameterValueZeroIndex {
+                    function_name: "`format_string`".to_owned(),
+                    parameter: "`strfmt`".to_owned(),
+                }
+                .into());
+            }
+            Some(0) => {
+                return Err(java(
+                    "IllegalFormatArgumentIndexException",
+                    "Illegal format argument index = 0",
+                ));
+            }
+            Some(n) => index = Index::Explicit(n),
         }
-        _ => false,
+    }
+    let mut flags = Flags::default();
+    for c in &chars[flags_from..flags_to] {
+        let flag = match c {
+            '-' => &mut flags.left,
+            '#' => &mut flags.alt,
+            '+' => &mut flags.plus,
+            ' ' => &mut flags.space,
+            '0' => &mut flags.zero,
+            ',' => &mut flags.group,
+            '(' => &mut flags.paren,
+            _ => &mut flags.prev,
+        };
+        if std::mem::replace(flag, true) {
+            return Err(java(
+                "DuplicateFormatFlagsException",
+                format!("Flags = '{c}'"),
+            ));
+        }
+    }
+    if flags.prev {
+        index = Index::Previous;
+    }
+    let width = match width_run {
+        Some(run) => Some(
+            java_int(chars, run)
+                .ok_or_else(|| java("IllegalFormatWidthException", INT_MIN_TEXT))?,
+        ),
+        None => None,
     };
-    if !known {
-        return Err(bad(format!("an unknown conversion '{conv}' in '{text}'")));
+    let precision = match precision_run {
+        Some(run) => Some(
+            java_int(chars, run)
+                .ok_or_else(|| java("IllegalFormatPrecisionException", INT_MIN_TEXT))?,
+        ),
+        None => None,
+    };
+    if date_time {
+        let text: String = chars[start..*at].iter().collect();
+        return Err(unsupported(format!("format_string with %{text}")));
     }
-    for n in [width, precision].into_iter().flatten() {
-        if n > MAX_FIELD {
-            return Err(too_big(n));
-        }
-    }
-    if (flags.left || flags.zero) && width.is_none() && lower != 'n' {
-        return Err(bad(format!("{text} needs a width")));
-    }
-    if flags.left && flags.zero {
-        return Err(bad(format!("illegal flags in {text}")));
-    }
-    if flags.plus && flags.space {
-        return Err(bad(format!("illegal flags in {text}")));
+    if !"bBhHsScCdoxXeEfgGaA%n".contains(conv) {
+        return Err(unknown(conv));
     }
     let spec = Spec {
         index,
         flags,
         width,
         precision,
-        conv: lower,
-        upper,
-        text,
+        conv: conv.to_ascii_lowercase(),
+        upper: conv.is_ascii_uppercase(),
     };
-    check_flags(&spec)?;
+    check_spec(&spec)?;
     Ok(spec)
 }
 
-/// Java's per-conversion rules for flags and precision, checked whatever
-/// the argument is (a NULL argument does not skip them).
-fn check_flags(spec: &Spec) -> Result<(), KrishivError> {
+/// Java's `checkNumeric`.
+fn check_numeric(spec: &Spec) -> Result<(), KrishivError> {
     let f = spec.flags;
-    let first = |names: &[(bool, char)]| names.iter().find(|(on, _)| *on).map(|(_, c)| *c);
-    let others = [
-        (f.alt, '#'),
-        (f.plus, '+'),
-        (f.space, ' '),
-        (f.zero, '0'),
-        (f.group, ','),
-        (f.paren, '('),
-    ];
-    let banned = match spec.conv {
-        'n' => {
-            if spec.width.is_some() || spec.precision.is_some() {
-                return Err(bad(format!("{} takes no width or precision", spec.text)));
+    if spec.width.is_none() && (f.left || f.zero) {
+        return Err(spec.missing_width());
+    }
+    if (f.plus && f.space) || (f.left && f.zero) {
+        return Err(spec.illegal_flags());
+    }
+    Ok(())
+}
+
+/// Java's per-conversion checks of the specifier (`checkGeneral`,
+/// `checkCharacter`, `checkInteger`, `checkFloat`, `checkText`), made
+/// whatever the argument is (a NULL argument does not skip them).
+fn check_spec(spec: &Spec) -> Result<(), KrishivError> {
+    let f = spec.flags;
+    match spec.conv {
+        'b' | 'h' | 's' => {
+            if spec.conv != 's' && f.alt {
+                spec.bad_flags("#")?;
             }
-            first(&others).or(f.left.then_some('-'))
+            if spec.width.is_none() && f.left {
+                return Err(spec.missing_width());
+            }
+            spec.bad_flags("+ 0,(")
         }
-        '%' | 'c' | 's' | 'b' | 'h' => {
-            if spec.precision.is_some() && matches!(spec.conv, '%' | 'c') {
-                return Err(bad(format!("precision does not fit {}", spec.text)));
+        'c' => {
+            spec.precision_error()?;
+            spec.bad_flags("#+ 0,(")?;
+            if spec.width.is_none() && f.left {
+                return Err(spec.missing_width());
             }
-            first(&others)
+            Ok(())
         }
         'd' | 'o' | 'x' => {
-            if spec.precision.is_some() {
-                return Err(bad(format!("precision does not fit {}", spec.text)));
-            }
-            if spec.conv == 'd' {
-                f.alt.then_some('#')
-            } else {
-                first(&[
-                    (f.plus, '+'),
-                    (f.space, ' '),
-                    (f.group, ','),
-                    (f.paren, '('),
-                ])
+            check_numeric(spec)?;
+            spec.precision_error()?;
+            spec.bad_flags(if spec.conv == 'd' { "#" } else { "," })
+        }
+        'e' | 'f' | 'g' | 'a' => {
+            check_numeric(spec)?;
+            match spec.conv {
+                'a' => spec.bad_flags("(,"),
+                'e' => spec.bad_flags(","),
+                'g' => spec.bad_flags("#"),
+                _ => Ok(()),
             }
         }
-        'e' => f.group.then_some(','),
-        'a' => first(&[(f.paren, '('), (f.group, ',')]),
-        'g' => f.alt.then_some('#'),
-        _ => None,
-    };
-    banned.map_or(Ok(()), |c| Err(flags_mismatch(spec, c)))
+        '%' => {
+            spec.precision_error()?;
+            if mask("#+ 0,(<").and(f).any() {
+                return Err(spec.illegal_flags());
+            }
+            if spec.width.is_none() && f.left {
+                return Err(spec.missing_width());
+            }
+            Ok(())
+        }
+        _ => {
+            // 'n'
+            spec.precision_error()?;
+            if let Some(w) = spec.width {
+                return Err(java("IllegalFormatWidthException", w.to_string()));
+            }
+            if f.any() {
+                return Err(spec.illegal_flags());
+            }
+            Ok(())
+        }
+    }
 }
 
 /// The length Java pads by: UTF-16 code units.
@@ -291,14 +471,12 @@ fn pad(s: String, spec: &Spec) -> String {
 }
 
 fn mismatch(spec: &Spec, v: &Val) -> KrishivError {
-    bad(format!("{} != {} in {}", spec.conv, v.class(), spec.text))
+    java(
+        "IllegalFormatConversionException",
+        format!("{} != {}", spec.conv, v.class()),
+    )
 }
 
-fn flags_mismatch(spec: &Spec, flag: char) -> KrishivError {
-    bad(format!("flag '{flag}' does not fit {}", spec.text))
-}
-
-/// Inserts `,` between groups of three digits.
 fn group(int: &str) -> String {
     let n = int.len();
     let mut out = String::with_capacity(n + n / 3);
@@ -460,15 +638,7 @@ fn nan_or_infinity_lower(v: f64, spec: &Spec) -> Option<String> {
 }
 
 fn clone_spec(s: &Spec) -> Spec {
-    Spec {
-        index: s.index,
-        flags: s.flags,
-        width: s.width,
-        precision: s.precision,
-        conv: s.conv,
-        upper: s.upper,
-        text: s.text.clone(),
-    }
+    s.clone()
 }
 
 /// A floating-point argument as a non-negative decimal and its
@@ -563,6 +733,10 @@ fn format_integer(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
     let Val::Int(n, bits) = v else {
         return Err(mismatch(spec, v));
     };
+    if spec.conv != 'd' {
+        // `print(int)` etc.: these flags need a `BigInteger`.
+        spec.bad_flags("( +")?;
+    }
     let f = spec.flags;
     match spec.conv {
         'd' => {
@@ -887,6 +1061,10 @@ fn truncate(mut s: String, precision: Option<usize>) -> String {
 }
 
 fn format_one(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
+    if spec.conv == 's' {
+        // `printString`: `#` needs a `Formattable`, which no argument is.
+        spec.bad_flags("#")?;
+    }
     if matches!(v, Val::Null) && !matches!(spec.conv, 'b' | 's') {
         // Java prints `null` for any other conversion.
         let t = truncate("null".to_owned(), spec.precision);
@@ -915,7 +1093,16 @@ fn format_one(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
             let c = u32::try_from(*n)
                 .ok()
                 .and_then(char::from_u32)
-                .ok_or_else(|| bad(format!("{n} is not a code point in {}", spec.text)))?;
+                .ok_or_else(|| {
+                    java(
+                        "IllegalFormatCodePointException",
+                        // Java prints the `int` in hex, two's complement.
+                        format!(
+                            "Code point = 0x{:x}",
+                            i32::try_from(*n).map_or(0, i32::cast_unsigned)
+                        ),
+                    )
+                })?;
             let t = c.to_string();
             Ok(pad(if spec.upper { t.to_uppercase() } else { t }, spec))
         }
@@ -927,19 +1114,40 @@ fn format_one(v: &Val, spec: &Spec) -> Result<String, KrishivError> {
     }
 }
 
-/// `format` over `args`.
+/// `format` over `args`: every specifier is parsed before any argument is
+/// formatted, as Java's `Formatter.format` does.
 fn format(fmt: &str, args: &[Val]) -> Result<String, KrishivError> {
+    enum Piece {
+        Text(char),
+        Spec(Spec),
+    }
     let chars: Vec<char> = fmt.chars().collect();
-    let mut out = String::with_capacity(fmt.len() + 16);
-    let (mut at, mut next, mut last) = (0usize, 0usize, None::<usize>);
+    let mut pieces = Vec::new();
+    let mut at = 0usize;
     while at < chars.len() {
         let c = chars[at];
         at += 1;
-        if c != '%' {
-            out.push(c);
-            continue;
+        pieces.push(if c == '%' {
+            Piece::Spec(parse_spec(&chars, &mut at)?)
+        } else {
+            Piece::Text(c)
+        });
+    }
+    let mut out = String::with_capacity(fmt.len() + 16);
+    let (mut next, mut last) = (0usize, None::<usize>);
+    for piece in pieces {
+        let spec = match piece {
+            Piece::Text(c) => {
+                out.push(c);
+                continue;
+            }
+            Piece::Spec(spec) => spec,
+        };
+        for n in [spec.width, spec.precision].into_iter().flatten() {
+            if n > MAX_FIELD {
+                return Err(too_big(n));
+            }
         }
-        let spec = parse_spec(&chars, &mut at)?;
         match spec.conv {
             'n' => {
                 out.push('\n');
@@ -951,17 +1159,21 @@ fn format(fmt: &str, args: &[Val]) -> Result<String, KrishivError> {
             }
             _ => {}
         }
+        let missing = || {
+            java(
+                "MissingFormatArgumentException",
+                format!("Format specifier '{}'", spec.java_text()),
+            )
+        };
         let idx = match spec.index {
             Index::Explicit(n) => n - 1,
-            Index::Previous => last.ok_or_else(|| bad(format!("no argument for {}", spec.text)))?,
+            Index::Previous => last.ok_or_else(missing)?,
             Index::Ordinary => {
                 next += 1;
                 next - 1
             }
         };
-        let v = args
-            .get(idx)
-            .ok_or_else(|| bad(format!("no argument for {}", spec.text)))?;
+        let v = args.get(idx).ok_or_else(missing)?;
         last = Some(idx);
         out.push_str(&format_one(v, &spec)?);
         if out.len() > MAX_ROW {
@@ -1244,6 +1456,100 @@ mod tests {
         ] {
             assert!(f(fmt, &[arg]).starts_with("ERR"), "{fmt}");
         }
+    }
+
+    /// A fixture argument, written as the SQL literal the Spark run used.
+    fn sql_arg(lit: &str) -> Val {
+        if lit.starts_with("cast(null") {
+            return Val::Null;
+        }
+        if let Some(t) = lit.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')) {
+            return s(t);
+        }
+        if let Some(rest) = lit.strip_prefix("cast(") {
+            let (n, ty) = rest.split_once(" as ").unwrap_or_default();
+            if ty == "float)" {
+                return Val::F32(n.parse().unwrap_or_default());
+            }
+            let bits = match ty.trim_end_matches(')') {
+                "tinyint" => 8,
+                "smallint" => 16,
+                _ => 32,
+            };
+            return Val::Int(n.parse().unwrap_or_default(), bits);
+        }
+        if let Some(d) = lit.strip_suffix("BD") {
+            return dec(d);
+        }
+        if let Some(d) = lit.strip_suffix('D') {
+            return Val::F64(d.parse().unwrap_or_default());
+        }
+        if let Some(n) = lit.strip_suffix('L') {
+            return Val::Int(n.parse().unwrap_or_default(), 64);
+        }
+        if lit == "true" || lit == "false" {
+            return Val::Bool(lit == "true");
+        }
+        i(lit.parse().unwrap_or_default())
+    }
+
+    /// Every case of the Spark 4.2.0 grid: the same result, or the same Java
+    /// exception and message (`KRISHIV_INVALID_FORMAT_STRING`'s `exception`
+    /// and `reason`).
+    #[test]
+    fn spark_grid() {
+        let text = include_str!("../../../../tests/fixtures/spark-4.2.0/format-string-grid.json");
+        let doc: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let cases = doc["cases"].as_array().cloned().unwrap_or_default();
+        assert!(cases.len() > 1_600, "{}", cases.len());
+        let mut wrong = Vec::new();
+        for case in cases {
+            let fmt = case["format"].as_str().unwrap_or_default();
+            let args: Vec<Val> = case["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| sql_arg(a.as_str().unwrap_or_default()))
+                .collect();
+            let got = match format(fmt, &args) {
+                Ok(out) => format!("OK {out}"),
+                Err(e) => {
+                    let p = e.message_parameters();
+                    let get = |k: &str| {
+                        p.iter()
+                            .find(|(n, _)| *n == k)
+                            .map(|(_, v)| v.clone())
+                            .unwrap_or_default()
+                    };
+                    format!(
+                        "ERR {} {}: {}",
+                        e.error_class().name(),
+                        get("exception"),
+                        get("reason")
+                    )
+                }
+            };
+            let want = match case["result"].as_str() {
+                Some(r) => format!("OK {r}"),
+                None => format!(
+                    "ERR KRISHIV_INVALID_FORMAT_STRING {}: {}",
+                    case["exception"].as_str().unwrap_or_default(),
+                    case["message"].as_str().unwrap_or_default()
+                ),
+            };
+            if got != want {
+                wrong.push(format!(
+                    "{fmt} {:?}\n  got  {got:?}\n  want {want:?}",
+                    case["args"]
+                ));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} cases differ:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
     }
 
     #[test]

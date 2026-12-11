@@ -655,6 +655,11 @@ def _class_for(
     return SparkRuntimeException
 
 
+#: Krishiv classes standing for a Java ``IllegalArgumentException`` Spark raises without
+#: an error class (``reason`` is Java's message).
+_JAVA_CLASSLESS = frozenset({"KRISHIV_INVALID_FORMAT_STRING", "KRISHIV_INVALID_BASE64_INPUT"})
+
+
 def _from_native(
     error_class: str,
     sql_state: str | None,
@@ -665,6 +670,11 @@ def _from_native(
 ) -> PySparkException:
     """The exception for an engine error (called by ``krishiv._native``); ``rendered`` is
     the message followed by the SQL span that raised the error, when the query text is known."""
+    if error_class in _JAVA_CLASSLESS:
+        # Spark raises a Java exception without an error class here; PySpark 4.2.0's
+        # Connect client raises it from the ``classes`` chain with the Java message
+        # alone and no condition, SQLSTATE or parameters.
+        return IllegalArgumentException(parameters.get("reason", message), messageParameters={})
     return _class_for(error_class, sql_state, parameters)(
         message,
         errorClass=error_class,

@@ -400,7 +400,7 @@ The value <value> of the option <option> of the <format> data source is invalid:
 SQLSTATE `22023`.
 
 ~~~text
-The format string or its arguments are invalid: <reason>. Spark raises a Java `java.util.IllegalFormatException` here without an error class.
+The format string or its arguments are invalid: <reason>. Spark raises the Java `<exception>` here without an error class.
 ~~~
 
 ## KRISHIV_INVALID_OPERATION_TAG
