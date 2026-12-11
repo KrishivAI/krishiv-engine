@@ -583,7 +583,7 @@ fn read_with_x(
 
 /// `from_json` and `from_csv` of nanosecond timestamps (Spark 4.3.0 run of
 /// `tests/scripts/probe_time_parser_exception_4.scala`); a map value's error makes the map NULL.
-/// (`from_xml` does not take the nanosecond types yet; Spark 4.3.0 raises it there too.)
+/// `from_xml` is [`from_xml_reads_nanosecond_timestamps`].
 #[test]
 fn the_text_functions_check_nanosecond_timestamps() {
     let s = nanos_session();
@@ -636,6 +636,58 @@ fn the_text_functions_check_nanosecond_timestamps() {
         let got = function_value(&s, &format!("SELECT CAST({call} AS STRING)"));
         if got != want {
             failures.push(format!("{call}: got {got}, want {want}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `from_xml` of nanosecond timestamps under EXCEPTION and CORRECTED (Spark 4.3.0 run of
+/// `tests/scripts/probe_time_parser_exception_6.scala`): the precision cuts the fraction at any
+/// depth, the patterns checked are those of the microsecond types (an unnamed
+/// `timestampNTZFormat` is not checked), and the parse mode does not catch the upgrade error.
+#[test]
+fn from_xml_reads_nanosecond_timestamps() {
+    let ts = "map('timestampFormat','dd/MM/yyyy')";
+    let ntz = "map('timestampNTZFormat','dd/MM/yyyy')";
+    // (call, EXCEPTION, CORRECTED)
+    let cases: Vec<(String, &str, &str)> = vec![
+        (format!("from_xml('<r><t>32/01/2020</t></r>','t timestamp_ltz(9)',{ts}).t"), "UPGRADE 32/01/2020", "NULL"),
+        (format!("from_xml('<r><t>32/01/2020</t></r>','t timestamp_ntz(9)',{ntz}).t"), "UPGRADE 32/01/2020", "NULL"),
+        ("from_xml('<r><t>2020-01-01 10:00:61</t></r>','t timestamp_ltz(9)').t".into(), "UPGRADE 2020-01-01 10:00:61", "NULL"),
+        ("from_xml('<r><t>2020-01-01 10:00:61</t></r>','t timestamp_ntz(9)').t".into(), "NULL", "NULL"),
+        ("from_xml('<r><t>abc</t></r>','t timestamp_ltz(9)').t".into(), "NULL", "NULL"),
+        ("from_xml('<r><t>abc</t></r>','t timestamp_ntz(9)').t".into(), "NULL", "NULL"),
+        ("from_xml('<r><t>2020-01-01 10:00:00.123456789</t></r>','t timestamp_ltz(9)').t".into(), "2020-01-01 10:00:00.123456789", "2020-01-01 10:00:00.123456789"),
+        ("from_xml('<r><t>2020-01-01 10:00:00.123456789</t></r>','t timestamp_ntz(9)').t".into(), "2020-01-01 10:00:00.123456789", "2020-01-01 10:00:00.123456789"),
+        ("from_xml('<r><t>2020-01-01 10:00:00.123456789</t></r>','t timestamp_ltz(7)').t".into(), "2020-01-01 10:00:00.1234567", "2020-01-01 10:00:00.1234567"),
+        ("from_xml('<r><t>2020-01-01 10:00:00.123456789</t></r>','t timestamp_ntz(8)').t".into(), "2020-01-01 10:00:00.12345678", "2020-01-01 10:00:00.12345678"),
+        ("from_xml('<r><t>2020-01-01T10:00:00.1234567+02:00</t></r>','t timestamp_ltz(9)').t".into(), "2020-01-01 08:00:00.1234567", "2020-01-01 08:00:00.1234567"),
+        ("from_xml('<r><t>01/02/2020 10:11:12.123456789</t></r>','t timestamp_ltz(9)',map('timestampFormat','dd/MM/yyyy HH:mm:ss.SSSSSSSSS')).t".into(), "2020-02-01 10:11:12.123456789", "2020-02-01 10:11:12.123456789"),
+        ("from_xml('<r><t>01/02/2020 10:11:12.123456789</t></r>','t timestamp_ntz(9)',map('timestampNTZFormat','dd/MM/yyyy HH:mm:ss.SSSSSSSSS')).t".into(), "2020-02-01 10:11:12.123456789", "2020-02-01 10:11:12.123456789"),
+        (r#"from_xml('<r a="2020-01-01 10:00:00.5"><t>1</t></r>','_a timestamp_ltz(9), t int')"#.into(), "{2020-01-01 10:00:00.5, 1}", "{2020-01-01 10:00:00.5, 1}"),
+        ("from_xml('<r><s><t>2020-01-01 10:00:00.987654321</t></s><t2>2020-01-02 00:00:00.1</t2><t2>2020-01-03</t2></r>','s struct<t: timestamp_ntz(7)>, t2 array<timestamp_ltz(9)>')".into(), "{{2020-01-01 10:00:00.9876543}, [2020-01-02 00:00:00.1, 2020-01-03 00:00:00]}", "{{2020-01-01 10:00:00.9876543}, [2020-01-02 00:00:00.1, 2020-01-03 00:00:00]}"),
+        ("from_xml('<r><m><a>2020-01-01 10:00:00.5</a></m></r>','m map<string,timestamp_ntz(9)>')".into(), "{{a -> 2020-01-01 10:00:00.5}}", "{{a -> 2020-01-01 10:00:00.5}}"),
+        ("from_xml('<r><t>abc</t><x>1</x></r>','t timestamp_ltz(9), x int')".into(), "{null, null}", "{null, null}"),
+        ("from_xml('<r><t>32/01/2020</t><x>1</x></r>','t timestamp_ltz(9), x int',map('timestampFormat','dd/MM/yyyy','mode','PERMISSIVE'))".into(), "UPGRADE 32/01/2020", "{null, null}"),
+        ("from_xml('<r><t>abc</t></r>','t timestamp_ltz(9)',map('mode','FAILFAST'))".into(), "MALFORMED", "MALFORMED"),
+    ];
+    let mut failures = Vec::new();
+    for (policy, pick) in [("EXCEPTION", 0), ("CORRECTED", 1)] {
+        let s = session(SparkProfile::V4_3, Some(policy));
+        block_on(s.sql("SET spark.sql.timestampNanosTypes.enabled = true")).unwrap();
+        for (call, exception, corrected) in &cases {
+            let want = if pick == 0 { *exception } else { *corrected };
+            let got = function_value(&s, &format!("SELECT CAST({call} AS STRING)"));
+            if got != want {
+                failures.push(format!("{policy} {call}: got {got}, want {want}"));
+            }
+        }
+        let typ = function_value(
+            &s,
+            "SELECT typeof(from_xml('<r><t>1</t></r>','t timestamp_ltz(8), u timestamp_ntz(7)'))",
+        );
+        if typ != "struct<t:timestamp_ltz(8),u:timestamp_ntz(7)>" {
+            failures.push(format!("{policy} typeof: got {typ}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
