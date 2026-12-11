@@ -27,6 +27,45 @@ impl Resolver<'_> {
         sets.len() > 1 || any_filtered
     }
 
+    /// Whether a single-set `DISTINCT` call, which plans as one aggregate, has a map argument
+    /// equal to a plain grouping column beside one that is not, where maps keep their entry
+    /// order. The one aggregate has a single boundary for all its arguments, so such a call
+    /// goes through the expansion, which orders the key-equal arguments first (Spark:
+    /// `count(DISTINCT m, m2) ... GROUP BY m` compares `m` sorted and `m2` in entry order).
+    pub(in crate::analyzer) fn mixed_key_map_distinct(
+        &self,
+        group: &[Bound],
+        items: &[Bound],
+    ) -> bool {
+        let maps_keep_order = self.ctx.profile < crate::analyzer::SparkProfile::V4_3
+            || !self.ctx.conf.insert_map_sort_in_distinct;
+        if !maps_keep_order {
+            return false;
+        }
+        let mut memo = HashMap::new();
+        let keys: HashSet<u128> = group
+            .iter()
+            .filter(|b| matches!(b.expr.node, ExprNode::Resolved(ResolvedExpr::Column(_))))
+            .map(|b| semantic_key(&b.expr, &mut memo))
+            .collect();
+        if keys.is_empty() {
+            return false;
+        }
+        let is_map = |a: &Arc<Expr>| {
+            a.resolved_type()
+                .is_some_and(|t| crate::analyzer::holds_map(&t))
+        };
+        Self::aggregate_calls(items).iter().any(|(_, f)| {
+            f.distinct
+                && f.args
+                    .iter()
+                    .any(|a| keys.contains(&semantic_key(a, &mut memo)))
+                && f.args
+                    .iter()
+                    .any(|a| is_map(a) && !keys.contains(&semantic_key(a, &mut memo)))
+        })
+    }
+
     /// The aggregate calls of bound select items, once each (keyed as the
     /// physical planner keys them: the whole call, filter included).
     pub(in crate::analyzer) fn aggregate_calls(items: &[Bound]) -> Vec<(String, ResolvedFunction)> {
@@ -91,7 +130,7 @@ impl Resolver<'_> {
         if items
             .iter()
             .any(|b| !b.lateral.is_empty() || b.win.is_some())
-            || !Self::needs_distinct_rewrite(items)
+            || !(Self::needs_distinct_rewrite(items) || self.mixed_key_map_distinct(group, items))
         {
             return Ok(None);
         }
@@ -939,34 +978,32 @@ pub(in crate::analyzer) fn keeps_map_order(
     grouping: &[Arc<Expr>],
     aggregates: &[Arc<Expr>],
 ) -> bool {
-    {
-        if !maps_keep_order {
-            return false;
-        }
-        let column = |e: &Expr| match &e.node {
-            ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
-            _ => None,
-        };
-        let keys: HashSet<AttrId> = grouping.iter().filter_map(|g| column(g)).collect();
-        let mut keeps = false;
-        for e in aggregates {
-            let _ = crate::walk::visit_distinct(crate::walk::Node::Expr(e), |n| {
-                if let crate::walk::Node::Expr(x) = n
-                    && let ExprNode::Resolved(ResolvedExpr::Function(f)) = &x.node
-                    && f.kind == FunctionKind::Aggregate
-                    && f.distinct
-                    && f.args.iter().any(|a| {
-                        !column(a).is_some_and(|id| keys.contains(&id))
-                            && a.resolved_type()
-                                .is_some_and(|t| crate::analyzer::holds_map(&t))
-                    })
-                {
-                    keeps = true;
-                    return std::ops::ControlFlow::Break(());
-                }
-                std::ops::ControlFlow::Continue(())
-            });
-        }
-        keeps
+    if !maps_keep_order {
+        return false;
     }
+    let column = |e: &Expr| match &e.node {
+        ExprNode::Resolved(ResolvedExpr::Column(c)) => Some(c.id),
+        _ => None,
+    };
+    let keys: HashSet<AttrId> = grouping.iter().filter_map(|g| column(g)).collect();
+    let mut keeps = false;
+    for e in aggregates {
+        let _ = crate::walk::visit_distinct(crate::walk::Node::Expr(e), |n| {
+            if let crate::walk::Node::Expr(x) = n
+                && let ExprNode::Resolved(ResolvedExpr::Function(f)) = &x.node
+                && f.kind == FunctionKind::Aggregate
+                && f.distinct
+                && f.args.iter().any(|a| {
+                    !column(a).is_some_and(|id| keys.contains(&id))
+                        && a.resolved_type()
+                            .is_some_and(|t| crate::analyzer::holds_map(&t))
+                })
+            {
+                keeps = true;
+                return std::ops::ControlFlow::Break(());
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+    }
+    keeps
 }

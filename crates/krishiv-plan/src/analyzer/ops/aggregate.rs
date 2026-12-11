@@ -700,7 +700,8 @@ impl Resolver<'_> {
         // rewrite: in items computed above the aggregate (windows, lateral
         // aliases), and before the DISTINCT rewrite can replace a body by a
         // grouping column.
-        let rewrites = analytics.is_none() && Self::needs_distinct_rewrite(items);
+        let rewrites = analytics.is_none()
+            && (Self::needs_distinct_rewrite(items) || self.mixed_key_map_distinct(&group, items));
         self.check_call_inputs(items, &group, rewrites, origin, global)?;
         if analytics.is_some() {
             if Self::needs_distinct_rewrite(items) {
