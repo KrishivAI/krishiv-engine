@@ -373,7 +373,7 @@ fn ivm_oracle_late_retraction() {
         LateRetraction::FullRefresh,
         LateRetraction::WarnDrop,
     ] {
-        let (mut lates, mut dropped, mut injected) = (0, 0_u64, 0_u64);
+        let (mut late_count, mut dropped, mut injected) = (0, 0_u64, 0_u64);
         for seed in seeds() {
             let mut join = Join::new(shape, 2);
             let mut gl = Changes::new(input_seed(seed, 0), &domains);
@@ -409,7 +409,7 @@ fn ivm_oracle_late_retraction() {
                     let mut with_late = epochs[side].clone();
                     with_late.push((row.clone(), *w));
                     let result = join.sides[side].prepare(&with_late, policy);
-                    lates += 1;
+                    late_count += 1;
                     match policy {
                         LateRetraction::WarnDrop => {
                             let delta = result.unwrap_or_else(|e| {
@@ -461,7 +461,7 @@ fn ivm_oracle_late_retraction() {
                 join.check(&mut batch, seed, epoch);
             }
         }
-        assert!(lates > 0, "{policy:?}: no late retraction was reached");
+        assert!(late_count > 0, "{policy:?}: no late retraction was reached");
         assert_eq!(dropped, injected, "{policy:?}: dropped weight");
     }
 }
