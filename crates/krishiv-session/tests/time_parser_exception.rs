@@ -813,6 +813,48 @@ fn a_map_value_error_inside_a_struct_moves_the_parser() {
     }
 }
 
+/// Under the Spark 3.5 profile (EXCEPTION is 3.5's default) the parser moves as in 4.x: Spark 3.5.7
+/// run of `tests/scripts/probe_time_parser_exception_5.scala` gives the same rows as 4.3.0. Its
+/// FAILFAST file read fails with `_LEGACY_ERROR_TEMP_2064`, which Krishiv does not map for any 3.5
+/// file read, so only the failure and the absence of the upgrade error are checked.
+#[test]
+fn a_map_value_error_moves_the_parser_under_spark_3_5() {
+    let s = session(SparkProfile::V3_5, None);
+    let dir = tempfile::tempdir().unwrap();
+    let line = r#"{"m":{"a":{"d":"32/01/2020"},"x":7},"x":1}"#;
+    let schema = "m map<string,struct<d: date>>, x int";
+    let fj = function_value(
+        &s,
+        &format!(
+            "SELECT CAST(from_json('{line}', '{schema}', map('dateFormat', 'dd/MM/yyyy')) AS STRING)"
+        ),
+    );
+    assert_eq!(fj, "{null, 7}", "from_json mapkeyx");
+    for mode in ["PERMISSIVE", "FAILFAST"] {
+        let file = dir.path().join(format!("mapkeyx-{mode}.json"));
+        std::fs::write(&file, format!("{line}\n")).unwrap();
+        let df = s
+            .read()
+            .format("json")
+            .schema_ddl(&format!("{schema}, _corrupt_record string"))
+            .unwrap()
+            .option("dateFormat", "dd/MM/yyyy")
+            .option("mode", mode)
+            .load([file.to_str().unwrap()]);
+        block_on(df.create_or_replace_temp_view("v")).unwrap();
+        let sql = "SELECT concat(CAST(struct(m, x) AS STRING), ' ', CAST(_corrupt_record IS NOT NULL AS STRING)) FROM v";
+        if mode == "PERMISSIVE" {
+            assert_eq!(function_value(&s, sql), "{null, 7} true", "file mapkeyx");
+        } else {
+            let msg = block_on(async { s.sql(sql).await?.collect().await })
+                .err()
+                .unwrap_or_else(|| panic!("file mapkeyx FAILFAST: no error"))
+                .to_string();
+            assert!(!msg.contains("PARSE_DATETIME_BY_NEW_PARSER"), "{msg}");
+        }
+    }
+}
+
 /// What the converters read after the parser moved: lists, maps, a string over an object and a
 /// failing member read from inside the map's object, a duplicate root member that fails there, and a
 /// date read there, whose upgrade error leaves the root and fails the query in any mode. Spark 4.3.0

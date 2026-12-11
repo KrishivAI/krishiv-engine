@@ -124,6 +124,14 @@ that fails before its last character inside a nested value, a broken literal) le
 Krishiv reads the whole record and returns it null. A string with an encoded surrogate that a column reads, or that also
 lacks its closing quote, makes the whole record null, where Spark reads on after the surrogate.
 
+## `from_json` into a map or array under `timeParserPolicy=EXCEPTION`
+
+Under `spark.sql.legacy.timeParserPolicy=EXCEPTION`, a map whose value raises the upgrade error catches it inside the
+value, and Spark's parser stays where the error left it: the converters around the map read on from there. Krishiv
+reads on from that point as Spark does when the record is a struct (a JSON or CSV read, or `from_json` into a struct).
+When `from_json`'s target is not a struct (a top-level map, or an array such as `array<map<string,struct<d: date>>>`),
+Krishiv keeps the value read in place, so the elements after the map may differ from Spark's.
+
 ## JSON values in a string column
 
 A string column over a JSON object, array or number takes its text as written without an `encoding`, and Jackson's

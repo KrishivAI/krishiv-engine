@@ -1696,7 +1696,10 @@ impl JsonDecoder {
             });
         }
         // A map caught the upgrade error inside its value: Spark's parser
-        // stayed there, and the converters above read on from there.
+        // stayed there, and the converters above read on from there. A
+        // record that also needed a replay (an undecodable string) keeps the
+        // replay's read: the replay already reads the record token by token
+        // as Spark's parser does, so the moved re-read is not run over it.
         if replay.is_none() && conv.moved.get() {
             let column = |name: &str| {
                 let slot = self.index.get(name).copied()?;
@@ -1710,7 +1713,10 @@ impl JsonDecoder {
                     *v = slots.get(*slot).cloned().unwrap_or(NVal::Null);
                 }
             }
-            bad = failed.then_some(None);
+            // The first pass's cause comes first (Spark's `badRecordException.orElse`).
+            if failed {
+                bad = Some(bad.flatten());
+            }
         }
         // A partial replay makes the record malformed; a column's own cause,
         // when one gave it, comes first (Spark's `badRecordException.orElse`).

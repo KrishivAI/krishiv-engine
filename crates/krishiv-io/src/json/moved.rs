@@ -96,36 +96,48 @@ pub(crate) fn record<'s>(
     Ok((out, root.failed()))
 }
 
-/// Appends a value's tokens and nodes.
+/// Appends a value's tokens and nodes. Iterative: a document may nest up to the reader's depth limit.
 fn flatten<'v>(v: &'v JVal, toks: &mut Vec<Tok<'v>>, nodes: &mut Vec<Option<&'v JVal>>) {
-    match v {
-        JVal::Object(fields, ..) => {
-            toks.push(Tok::Start(true));
-            nodes.push(Some(v));
-            for (name, v) in fields {
+    /// What is left to append, last first.
+    enum Work<'v> {
+        Value(&'v JVal),
+        Name(&'v str),
+        End(bool),
+    }
+    let mut work = vec![Work::Value(v)];
+    while let Some(w) = work.pop() {
+        match w {
+            Work::Name(name) => {
                 toks.push(Tok::Name(name));
                 nodes.push(None);
-                flatten(v, toks, nodes);
             }
-            toks.push(Tok::End(true));
-            nodes.push(None);
-        }
-        JVal::Array(items, _) => {
-            toks.push(Tok::Start(false));
-            nodes.push(Some(v));
-            for v in items {
-                flatten(v, toks, nodes);
+            Work::End(object) => {
+                toks.push(Tok::End(object));
+                nodes.push(None);
             }
-            toks.push(Tok::End(false));
-            nodes.push(None);
-        }
-        JVal::Null => {
-            toks.push(Tok::Null);
-            nodes.push(Some(v));
-        }
-        _ => {
-            toks.push(Tok::Value);
-            nodes.push(Some(v));
+            Work::Value(v @ JVal::Object(fields, ..)) => {
+                toks.push(Tok::Start(true));
+                nodes.push(Some(v));
+                work.push(Work::End(true));
+                for (name, v) in fields.iter().rev() {
+                    work.push(Work::Value(v));
+                    work.push(Work::Name(name));
+                }
+            }
+            Work::Value(v @ JVal::Array(items, _)) => {
+                toks.push(Tok::Start(false));
+                nodes.push(Some(v));
+                work.push(Work::End(false));
+                work.extend(items.iter().rev().map(Work::Value));
+            }
+            Work::Value(v @ JVal::Null) => {
+                toks.push(Tok::Null);
+                nodes.push(Some(v));
+            }
+            Work::Value(v) => {
+                toks.push(Tok::Value);
+                nodes.push(Some(v));
+            }
         }
     }
 }

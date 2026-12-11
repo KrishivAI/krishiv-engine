@@ -451,16 +451,22 @@ impl Reading<'_> {
             return Err(unsupported("from_xml", &format!("a field of type {dt}")));
         };
         // A nanosecond timestamp's precision rides the field's Spark type tag (9 when untagged).
-        let kind = match (kind, krishiv_types::DataType::from_arrow_field(field)) {
-            (
-                FieldKind::TimestampNanos(_),
-                Ok(krishiv_types::DataType::TimestampNanos { precision }),
-            ) => FieldKind::TimestampNanos(precision),
-            (
-                FieldKind::TimestampNtzNanos(_),
-                Ok(krishiv_types::DataType::TimestampNtzNanos { precision }),
-            ) => FieldKind::TimestampNtzNanos(precision),
-            (kind, _) => kind,
+        // Only a nanosecond field reads its tag, so other leaves skip the conversion.
+        let kind = match kind {
+            FieldKind::TimestampNanos(_) | FieldKind::TimestampNtzNanos(_) => {
+                match (kind, krishiv_types::DataType::from_arrow_field(field)) {
+                    (
+                        FieldKind::TimestampNanos(_),
+                        Ok(krishiv_types::DataType::TimestampNanos { precision }),
+                    ) => FieldKind::TimestampNanos(precision),
+                    (
+                        FieldKind::TimestampNtzNanos(_),
+                        Ok(krishiv_types::DataType::TimestampNtzNanos { precision }),
+                    ) => FieldKind::TimestampNtzNanos(precision),
+                    (kind, _) => kind,
+                }
+            }
+            kind => kind,
         };
         let null_text = self.o.null_value.as_deref();
         if null_text == Some(text) && !(text.is_empty() && kind == FieldKind::Str) {

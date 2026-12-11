@@ -65,6 +65,10 @@ pub fn read_json(
             rewrites.insert(i, text);
         }
     }
+    // The second pass reads every row of the batch again, not only the moved
+    // ones: deliberate, as building the column from two passes would cost
+    // more code than this rare path (EXCEPTION with the upgrade error inside
+    // a map) is worth.
     Ok(read_rows(json, target, &ctx, &rewrites)?.0)
 }
 
