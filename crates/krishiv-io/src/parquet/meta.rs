@@ -209,8 +209,10 @@ pub(crate) async fn read(
         whole.extend_from_slice(head);
         whole.extend_from_slice(tail_footer);
         thrift_guard::check(&whole).map_err(guard_error)?;
+        // The decoder looks a range up in one buffer: pushed as two pieces
+        // (the read and the tail) the footer would be fetched a third time.
         decoder
-            .push_range(missing, head.clone())
+            .push_range(footer_start..file.size - 8, bytes::Bytes::from(whole))
             .map_err(footer_error)?;
     }
     decoder

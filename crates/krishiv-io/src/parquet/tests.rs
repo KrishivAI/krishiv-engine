@@ -962,13 +962,14 @@ fn nested_types_read_in_engine_types() {
 #[test]
 fn a_large_footer_takes_a_second_read() {
     let env = Env::with_config(IoConfig {
-        footer_read_bytes: 8,
+        footer_read_bytes: 16,
         ..IoConfig::default()
     });
-    let file = env.put(
-        "f.parquet",
-        write(&[ints("k", 0..10)], WriterProperties::default()),
-    );
+    let good = write(&[ints("k", 0..10)], WriterProperties::default());
+    let footer_len = u64::from(u32::from_le_bytes(
+        good[good.len() - 8..good.len() - 4].try_into().unwrap(),
+    ));
+    let file = env.put("f.parquet", good);
     let o = env.options(&[]);
     let m = env
         .rt
@@ -978,6 +979,14 @@ fn a_large_footer_takes_a_second_read() {
         )
         .unwrap();
     assert_eq!(m.statistics().rows, crate::Precision::Exact(10));
+    // The tail, then the footer's part before it: no third read of the
+    // whole footer (the decoder looks a range up in a single buffer).
+    let c = env.io.counters();
+    assert_eq!(c.requests.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert_eq!(
+        c.bytes_read.load(std::sync::atomic::Ordering::Relaxed),
+        footer_len + 8
+    );
     let mut bytes = write(&[ints("k", 0..10)], WriterProperties::default());
     let n = bytes.len();
     bytes[n - 8..n - 4].copy_from_slice(&u32::MAX.to_le_bytes());
