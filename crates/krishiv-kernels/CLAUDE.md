@@ -152,5 +152,6 @@ Paths are relative to this crate.
 
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.
+- `json/read/rows.rs` (`from_json`'s row loop, `read_json`, and the second reading of a record whose map caught `timeParserPolicy=EXCEPTION`'s upgrade error inside its value, from a JSON text written from `json/cursor.rs`'s walk: Spark 4.3.0's converters over one shared Jackson cursor, also used by krishiv-io's JSON reader).
 - `csv/tests.rs`, `map/tests.rs` (the tests of `csv.rs` and `map.rs`).
 - `csv/to_csv.rs` (`to_csv`: `ToCsvOptions`, `struct_to_csv`, re-exported from `csv.rs`).

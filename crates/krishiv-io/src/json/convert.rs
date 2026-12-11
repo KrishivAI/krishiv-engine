@@ -58,6 +58,10 @@ pub(crate) struct JsonConverter<'a> {
     pub text: NonString,
     /// Member names are keyed ([`super::options::Syntax::keyed_names`]).
     pub keyed_names: bool,
+    /// Set when a map caught `timeParserPolicy=EXCEPTION`'s upgrade error
+    /// from inside a struct or list value: Spark's parser stays there, so
+    /// the decoder reads the record again with `super::moved`.
+    pub moved: std::cell::Cell<bool>,
 }
 
 /// The texts a datetime parse of the string `s` reads (`pat`: its text for a

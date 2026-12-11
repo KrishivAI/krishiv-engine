@@ -46,13 +46,10 @@ use arrow_array::builder::{
     Int32Builder, Int64Builder, IntervalYearMonthBuilder, StringViewBuilder,
     Time64NanosecondBuilder, TimestampMicrosecondBuilder, TimestampNanosecondBuilder,
 };
-use arrow_array::{Array, ArrayRef, NullArray, StringArray};
+use arrow_array::{Array, ArrayRef, NullArray};
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Fields, IntervalUnit, TimeUnit};
-use krishiv_common::error::{
-    InternalError, KrishivError, MalformedRecordInParsingCannotParseJsonArraysAsStructs,
-    MalformedRecordInParsingWithoutSuggestion,
-};
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_types::interval_parse::{cast_to_day_time, cast_to_year_month, parse_string};
 use krishiv_types::{DataType as SparkType, DayTimeField, YearMonthField};
 
@@ -63,116 +60,11 @@ use super::parse::{Error as ParseError, Lexer, RawKey, RawStr, Token, non_numeri
 use crate::cast::TimeZoneRules;
 use crate::text::{
     java_double_string, java_parse_double, spark_string_to_date, spark_string_to_timestamp,
-    spark_string_to_timestamp_ntz, timestamp_nanos_of, timestamp_string_sub_micros, today_in,
+    spark_string_to_timestamp_ntz, timestamp_nanos_of, timestamp_string_sub_micros,
 };
 
-/// Reads `json` into `target`, one row per string.
-///
-/// `PERMISSIVE` (the default) maps malformed input to a struct of `NULL`s
-/// for a struct target and to `NULL` otherwise (a struct field catches a
-/// failure and is `NULL` instead), and fills the corrupt-record column (see
-/// the module docs); `FAILFAST` fails the whole read with
-/// `MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION`.
-pub fn read_json(
-    json: &StringArray,
-    target: &ArrowType,
-    opts: &JsonOptions,
-    zone: &dyn TimeZoneRules,
-    query_start_micros: i64,
-) -> Result<ArrayRef, KrishivError> {
-    let mut out = Builder::for_type(target)?;
-    let today = today_in(query_start_micros, zone);
-    let ctx = Ctx {
-        opts,
-        zone,
-        today,
-        malformed: AtomicBool::new(false),
-    };
-    let fail_fast = matches!(opts.mode, ParseMode::FailFast);
-    // The corrupt-record column: the last top-level field of that name (a
-    // string, which the caller checks).
-    let corrupt = match target {
-        ArrowType::Struct(fields) => fields
-            .iter()
-            .rposition(|f| f.name() == opts.corrupt_column_name())
-            .filter(|&i| {
-                fields
-                    .get(i)
-                    .is_some_and(|f| f.data_type() == &ArrowType::Utf8View)
-            }),
-        _ => None,
-    };
-    let mut records = corrupt.map(|_| StringViewBuilder::with_capacity(json.len()));
-    for i in 0..json.len() {
-        ctx.malformed.store(false, Relaxed);
-        if json.is_null(i) {
-            out.append_null().map_err(|e| match e {
-                Fault::Internal(e) => e,
-                // Appending `NULL` never reads a value, so a row can neither
-                // poison nor seal here.
-                Fault::Poison | Fault::Sealed => InternalError {
-                    message: "appending a NULL JSON row poisoned it".to_owned(),
-                }
-                .into(),
-            })?;
-            if let Some(records) = records.as_mut() {
-                records.append_null();
-            }
-            continue;
-        }
-        let text = json.value(i);
-        match super::parse::per_row(text, || {
-            read_top(&mut Lexer::new(text, opts.lexer()), &mut out, &ctx)
-        }) {
-            Err(Fault::Poison | Fault::Sealed)
-                if fail_fast
-                    && matches!(out, Builder::Struct { .. })
-                    && text.trim_start().starts_with('[') =>
-            {
-                return Err(MalformedRecordInParsingCannotParseJsonArraysAsStructs {
-                    bad_record: text.to_owned(),
-                    fail_fast_mode: "FAILFAST".to_owned(),
-                }
-                .into());
-            }
-            Err(Fault::Poison | Fault::Sealed) if fail_fast => {
-                return Err(MalformedRecordInParsingWithoutSuggestion {
-                    bad_record: text.to_owned(),
-                    fail_fast_mode: "FAILFAST".to_owned(),
-                }
-                .into());
-            }
-            // A row that read: complete.
-            Ok(()) => {}
-            // A row that sealed itself as `NULL`: complete.
-            Err(Fault::Sealed) => ctx.malformed.store(true, Relaxed),
-            Err(Fault::Poison) => {
-                ctx.malformed.store(true, Relaxed);
-                append_malformed(&mut out).map_err(|e| match e {
-                    Fault::Internal(e) => e,
-                    // A poisoned row appends nothing, so the fallback
-                    // cannot seal either.
-                    Fault::Poison | Fault::Sealed => InternalError {
-                        message: "a poisoned JSON row poisoned its fallback".to_owned(),
-                    }
-                    .into(),
-                })?;
-            }
-            Err(Fault::Internal(e)) => return Err(e),
-        }
-        if let Some(records) = records.as_mut() {
-            records.append_option(ctx.malformed.load(Relaxed).then_some(text));
-        }
-    }
-    // The corrupt-record column replaces the `NULL`s its builder collected.
-    if let (Some(index), Some(records), Builder::Struct { children, .. }) =
-        (corrupt, records, &mut out)
-        && let Some(child) = children.get_mut(index)
-    {
-        *child = Builder::Scalar(Scalar::Str(records));
-    }
-    out.finish(target)
-}
+mod rows;
+pub use rows::read_json;
 
 /// A malformed record in `PERMISSIVE` mode: a struct target reads as a struct
 /// of `NULL`s, as Spark does (`'nope'`, a truncated document and a bad escape
@@ -246,6 +138,9 @@ struct Ctx<'a> {
     today: i32,
     /// Whether any value of the current record failed to read.
     malformed: AtomicBool,
+    /// Whether a map of the current record caught the upgrade error from
+    /// inside a struct or list value (see [`rows`]).
+    moved: AtomicBool,
 }
 
 /// One row's value at the top level: empty input is `NULL`; anything else is
@@ -620,6 +515,9 @@ fn read_map(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Result<(
             // map, so it is `NULL` and the record malformed (FAILFAST: `MALFORMED_RECORD_IN_PARSING`).
             // Spark 3.5.7 and 4.2.1 runs: `from_json` of a `MAP<STRING, DATE>` gives `NULL`.
             Err(Fault::Internal(e)) if is_upgrade(&e) => {
+                if !matches!(**values, Builder::Scalar(_)) {
+                    ctx.moved.store(true, Relaxed);
+                }
                 values.append_null()?;
                 ok = false;
                 break;

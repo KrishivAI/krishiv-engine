@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `from_json`'s row loop, and the second reading of a record whose map
+//! caught `timeParserPolicy=EXCEPTION`'s upgrade error from inside a struct
+//! or list value: Spark's parser stays inside that value, and the converters
+//! above the map read on from there ([`super::super::cursor`]; Spark 4.3.0
+//! run of `tests/scripts/probe_time_parser_exception_5.scala`). [`rewrite`]
+//! walks the record's tokens with those rules and writes a JSON text the
+//! reader reads to the values Spark's converters read: a member that failed
+//! is `null` there, and the record is malformed.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use arrow_array::builder::StringViewBuilder;
+use arrow_array::{Array, ArrayRef, StringArray};
+use arrow_schema::{DataType as ArrowType, Field};
+use krishiv_common::error::{
+    InternalError, KrishivError, MalformedRecordInParsingCannotParseJsonArraysAsStructs,
+    MalformedRecordInParsingWithoutSuggestion,
+};
+
+use super::super::JsonOptions;
+use super::super::cursor::{self, Got, Leaf, Tok};
+use super::super::options::ParseMode;
+use super::super::parse::{Error as ParseError, Lexer, RawKey, Token, per_row};
+use super::{Builder, Ctx, Fault, Scalar, append_malformed, read_top, read_value};
+use crate::cast::TimeZoneRules;
+use crate::text::today_in;
+
+/// Reads `json` into `target`, one row per string.
+///
+/// `PERMISSIVE` (the default) maps malformed input to a struct of `NULL`s
+/// for a struct target and to `NULL` otherwise (a struct field catches a
+/// failure and is `NULL` instead), and fills the corrupt-record column (see
+/// the module docs); `FAILFAST` fails the whole read with
+/// `MALFORMED_RECORD_IN_PARSING.WITHOUT_SUGGESTION`.
+///
+/// A record whose map caught `timeParserPolicy=EXCEPTION`'s upgrade error
+/// from inside a struct or list value is read a second time, as Spark's
+/// converters read it over one parser ([`super::super::cursor`]): its
+/// values come from a JSON text [`rewrite`] writes from what they read.
+pub fn read_json(
+    json: &StringArray,
+    target: &ArrowType,
+    opts: &JsonOptions,
+    zone: &dyn TimeZoneRules,
+    query_start_micros: i64,
+) -> Result<ArrayRef, KrishivError> {
+    let ctx = Ctx {
+        opts,
+        zone,
+        today: today_in(query_start_micros, zone),
+        malformed: AtomicBool::new(false),
+        moved: AtomicBool::new(false),
+    };
+    let (out, moved) = read_rows(json, target, &ctx, &HashMap::new())?;
+    if moved.is_empty() {
+        return Ok(out);
+    }
+    let mut rewrites = HashMap::with_capacity(moved.len());
+    for i in moved {
+        if let Some(text) = rewrite(json.value(i), target, &ctx)? {
+            rewrites.insert(i, text);
+        }
+    }
+    Ok(read_rows(json, target, &ctx, &rewrites)?.0)
+}
+
+/// The rows of `json` read into `target`, a row of `rewrites` from its
+/// rewritten text (and malformed when that says so), and the rows whose map
+/// caught the upgrade error from inside its value.
+fn read_rows(
+    json: &StringArray,
+    target: &ArrowType,
+    ctx: &Ctx<'_>,
+    rewrites: &HashMap<usize, (String, bool)>,
+) -> Result<(ArrayRef, Vec<usize>), KrishivError> {
+    let opts = ctx.opts;
+    let mut out = Builder::for_type(target)?;
+    let mut moved = Vec::new();
+    let fail_fast = matches!(opts.mode, ParseMode::FailFast);
+    // The corrupt-record column: the last top-level field of that name (a
+    // string, which the caller checks).
+    let corrupt = match target {
+        ArrowType::Struct(fields) => fields
+            .iter()
+            .rposition(|f| f.name() == opts.corrupt_column_name())
+            .filter(|&i| {
+                fields
+                    .get(i)
+                    .is_some_and(|f| f.data_type() == &ArrowType::Utf8View)
+            }),
+        _ => None,
+    };
+    let mut records = corrupt.map(|_| StringViewBuilder::with_capacity(json.len()));
+    for i in 0..json.len() {
+        ctx.malformed.store(false, Relaxed);
+        ctx.moved.store(false, Relaxed);
+        if json.is_null(i) {
+            out.append_null().map_err(|e| match e {
+                Fault::Internal(e) => e,
+                // Appending `NULL` never reads a value, so a row can neither
+                // poison nor seal here.
+                Fault::Poison | Fault::Sealed => InternalError {
+                    message: "appending a NULL JSON row poisoned it".to_owned(),
+                }
+                .into(),
+            })?;
+            if let Some(records) = records.as_mut() {
+                records.append_null();
+            }
+            continue;
+        }
+        let text = json.value(i);
+        let rewritten = rewrites.get(&i);
+        let read = rewritten.map_or(text, |(t, _)| t.as_str());
+        let got = per_row(read, || {
+            read_top(&mut Lexer::new(read, opts.lexer()), &mut out, ctx)
+        });
+        // In `FAILFAST` such a record fails as malformed, unless the
+        // converters reach an error that fails the query first.
+        if fail_fast && got.is_err() && ctx.moved.load(Relaxed) {
+            rewrite(text, target, ctx)?;
+        }
+        match got {
+            Err(Fault::Poison | Fault::Sealed)
+                if fail_fast
+                    && matches!(out, Builder::Struct { .. })
+                    && text.trim_start().starts_with('[') =>
+            {
+                return Err(MalformedRecordInParsingCannotParseJsonArraysAsStructs {
+                    bad_record: text.to_owned(),
+                    fail_fast_mode: "FAILFAST".to_owned(),
+                }
+                .into());
+            }
+            Err(Fault::Poison | Fault::Sealed) if fail_fast => {
+                return Err(MalformedRecordInParsingWithoutSuggestion {
+                    bad_record: text.to_owned(),
+                    fail_fast_mode: "FAILFAST".to_owned(),
+                }
+                .into());
+            }
+            // A row that read: complete.
+            Ok(()) => {}
+            // A row that sealed itself as `NULL`: complete.
+            Err(Fault::Sealed) => ctx.malformed.store(true, Relaxed),
+            Err(Fault::Poison) => {
+                ctx.malformed.store(true, Relaxed);
+                append_malformed(&mut out).map_err(|e| match e {
+                    Fault::Internal(e) => e,
+                    // A poisoned row appends nothing, so the fallback
+                    // cannot seal either.
+                    Fault::Poison | Fault::Sealed => InternalError {
+                        message: "a poisoned JSON row poisoned its fallback".to_owned(),
+                    }
+                    .into(),
+                })?;
+            }
+            Err(Fault::Internal(e)) => return Err(e),
+        }
+        if rewritten.is_some_and(|&(_, failed)| failed) {
+            ctx.malformed.store(true, Relaxed);
+        }
+        if ctx.moved.load(Relaxed) {
+            moved.push(i);
+        }
+        if let Some(records) = records.as_mut() {
+            records.append_option(ctx.malformed.load(Relaxed).then_some(text));
+        }
+    }
+    // The corrupt-record column replaces the `NULL`s its builder collected.
+    if let (Some(index), Some(records), Builder::Struct { children, .. }) =
+        (corrupt, records, &mut out)
+        && let Some(child) = children.get_mut(index)
+    {
+        *child = Builder::Scalar(Scalar::Str(records));
+    }
+    Ok((out.finish(target)?, moved))
+}
+
+/// One token of a record, owning its name.
+enum Raw {
+    Start(bool),
+    End(bool),
+    Name(String),
+    Value,
+    Null,
+}
+
+/// A record's tokens and each one's text span (an object's or array's start
+/// spans its whole text).
+#[derive(Default)]
+struct Tokens {
+    raw: Vec<Raw>,
+    spans: Vec<(usize, usize)>,
+}
+
+impl Tokens {
+    fn push(&mut self, t: Raw, span: (usize, usize)) -> usize {
+        self.raw.push(t);
+        self.spans.push(span);
+        self.raw.len().saturating_sub(1)
+    }
+
+    /// Lexes one value, the cursor before it.
+    fn value(&mut self, lx: &mut Lexer<'_>, depth: usize) -> Result<(), ParseError> {
+        if depth > super::super::parse::MAX_JSON_DEPTH {
+            return Err(ParseError::TooDeep);
+        }
+        lx.skip_trivia()?;
+        let start = lx.pos;
+        match lx.peek()? {
+            Some(Token::OpenBrace) => {
+                lx.next()?;
+                let at = self.push(Raw::Start(true), (start, start));
+                if !lx.eat_byte(b'}')? {
+                    loop {
+                        lx.skip_trivia()?;
+                        let key = lx.pos;
+                        let name = match lx.raw_key()? {
+                            RawKey::Quoted(raw) => lx.unescape(raw).ok_or(ParseError::Malformed)?,
+                            RawKey::Bare(word) => word.to_owned(),
+                        };
+                        self.push(Raw::Name(name), (key, lx.pos));
+                        lx.skip_trivia()?;
+                        if !lx.eat(Token::Colon)? {
+                            return Err(ParseError::Malformed);
+                        }
+                        self.value(lx, depth.saturating_add(1))?;
+                        lx.skip_trivia()?;
+                        if lx.eat(Token::Comma)? {
+                            continue;
+                        }
+                        if lx.eat(Token::CloseBrace)? {
+                            break;
+                        }
+                        return Err(ParseError::Malformed);
+                    }
+                }
+                self.close(at, true, lx.pos);
+            }
+            Some(Token::OpenBracket) => {
+                lx.next()?;
+                let at = self.push(Raw::Start(false), (start, start));
+                if !lx.eat_byte(b']')? {
+                    loop {
+                        self.value(lx, depth.saturating_add(1))?;
+                        lx.skip_trivia()?;
+                        if lx.eat(Token::Comma)? {
+                            continue;
+                        }
+                        if lx.eat(Token::CloseBracket)? {
+                            break;
+                        }
+                        return Err(ParseError::Malformed);
+                    }
+                }
+                self.close(at, false, lx.pos);
+            }
+            Some(Token::Null) => {
+                lx.next()?;
+                self.push(Raw::Null, (start, lx.pos));
+            }
+            Some(_) => {
+                lx.next()?;
+                self.push(Raw::Value, (start, lx.pos));
+            }
+            None => return Err(ParseError::Malformed),
+        }
+        Ok(())
+    }
+
+    /// Ends the object or array that starts at `at`, at `end`.
+    fn close(&mut self, at: usize, object: bool, end: usize) {
+        if let Some(span) = self.spans.get_mut(at) {
+            span.1 = end;
+        }
+        self.push(Raw::End(object), (end, end));
+    }
+}
+
+/// The cursor's shape of a field.
+fn shape_of(f: &Field) -> cursor::Shape<&Field> {
+    match f.data_type() {
+        ArrowType::Struct(fields) => cursor::Shape::of_struct(
+            fields
+                .iter()
+                .map(|c| (c.name().clone(), shape_of(c)))
+                .collect(),
+        ),
+        ArrowType::List(e) | ArrowType::LargeList(e) => cursor::Shape::List(Box::new(shape_of(e))),
+        ArrowType::Map(entries, _) => match entries.data_type() {
+            ArrowType::Struct(kv) if kv.len() == 2 => match kv.get(1) {
+                Some(v) => cursor::Shape::Map(Box::new(shape_of(v))),
+                None => leaf_of(f),
+            },
+            _ => leaf_of(f),
+        },
+        _ => leaf_of(f),
+    }
+}
+
+fn leaf_of(f: &Field) -> cursor::Shape<&Field> {
+    cursor::Shape::Leaf {
+        leaf: f,
+        string: matches!(
+            f.data_type(),
+            ArrowType::Utf8View | ArrowType::Utf8 | ArrowType::LargeUtf8
+        ),
+    }
+}
+
+/// A struct target's record `text` as a JSON text that reads to the values
+/// Spark's converters read over one parser, and whether a member failed
+/// (the record is malformed). `None` when `target` is not a struct or the
+/// text does not lex (the row reads as before).
+///
+/// # Errors
+/// The error of a value that fails the query (the upgrade error outside a
+/// map), when the converters reach it.
+fn rewrite(
+    text: &str,
+    target: &ArrowType,
+    ctx: &Ctx<'_>,
+) -> Result<Option<(String, bool)>, KrishivError> {
+    let ArrowType::Struct(fields) = target else {
+        return Ok(None);
+    };
+    let got = per_row(text, || -> Result<_, Fault> {
+        let mut tokens = Tokens::default();
+        tokens.value(&mut Lexer::new(text, ctx.opts.lexer()), 0)?;
+        if !matches!(tokens.raw.first(), Some(Raw::Start(true))) {
+            return Ok(None);
+        }
+        let corrupt = ctx.opts.corrupt_column_name();
+        let shapes: Vec<(usize, &Field, cursor::Shape<&Field>)> = fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.name() != corrupt)
+            .map(|(i, f)| (i, &**f, shape_of(f)))
+            .collect();
+        let column = |name: &str| {
+            shapes
+                .iter()
+                .find(|(_, f, _)| f.name() == name)
+                .map(|(i, _, s)| (*i, s))
+        };
+        let toks: Vec<Tok<'_>> = tokens
+            .raw
+            .iter()
+            .map(|r| match r {
+                Raw::Start(o) => Tok::Start(*o),
+                Raw::End(o) => Tok::End(*o),
+                Raw::Name(n) => Tok::Name(n),
+                Raw::Value => Tok::Value,
+                Raw::Null => Tok::Null,
+            })
+            .collect();
+        let raised = RefCell::new(None);
+        let mut leaf = |f: &&Field, node: usize| {
+            let Some(body) = span_text(text, &tokens, node) else {
+                return Leaf::Fails;
+            };
+            let Ok(mut scratch) = Builder::for_field(f) else {
+                return Leaf::Fails;
+            };
+            match read_value(&mut Lexer::new(body, ctx.opts.lexer()), &mut scratch, ctx) {
+                Ok(()) => Leaf::Converts,
+                Err(Fault::Poison | Fault::Sealed) => Leaf::Fails,
+                Err(Fault::Internal(e)) => {
+                    raised.borrow_mut().get_or_insert(e);
+                    Leaf::Raises
+                }
+            }
+        };
+        let root = cursor::walk(&toks, &column, &mut leaf);
+        if root.raised.is_some()
+            && let Some(e) = raised.into_inner()
+        {
+            return Err(Fault::Internal(e));
+        }
+        // The value each column ends with: a failed member keeps the earlier one.
+        let mut last: Vec<Option<&Got>> = vec![None; fields.len()];
+        for (_, col, got) in &root.members {
+            if let (Some(got), Some(l)) = (got, last.get_mut(*col)) {
+                *l = Some(got);
+            }
+        }
+        let mut out = String::from("{");
+        for (f, got) in fields.iter().zip(&last) {
+            if let Some(got) = got {
+                member(&mut out, f.name());
+                write_got(&mut out, got, f, text, &tokens);
+            }
+        }
+        out.push('}');
+        Ok(Some((out, root.failed())))
+    });
+    match got {
+        Ok(r) => Ok(r),
+        Err(Fault::Internal(e)) => Err(e),
+        Err(Fault::Poison | Fault::Sealed) => Ok(None),
+    }
+}
+
+/// The text of the token at `node`.
+fn span_text<'t>(text: &'t str, tokens: &Tokens, node: usize) -> Option<&'t str> {
+    let &(a, b) = tokens.spans.get(node)?;
+    text.get(a..b)
+}
+
+/// Starts a member named `name` (after a comma unless it is the first).
+fn member(out: &mut String, name: &str) {
+    if !out.ends_with('{') {
+        out.push(',');
+    }
+    out.push('"');
+    for c in name.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push_str("\":");
+}
+
+/// Writes what a converter read as `f`.
+fn write_got(out: &mut String, got: &Got, f: &Field, text: &str, tokens: &Tokens) {
+    match (got, f.data_type()) {
+        (Got::Leaf(node), _) => out.push_str(span_text(text, tokens, *node).unwrap_or("null")),
+        (Got::Struct(members), ArrowType::Struct(fields)) => {
+            let mut last: Vec<Option<&Got>> = vec![None; fields.len()];
+            for (i, got) in members {
+                if let (Some(got), Some(l)) = (got, last.get_mut(*i)) {
+                    *l = Some(got);
+                }
+            }
+            out.push('{');
+            for (f, got) in fields.iter().zip(&last) {
+                if let Some(got) = got {
+                    member(out, f.name());
+                    write_got(out, got, f, text, tokens);
+                }
+            }
+            out.push('}');
+        }
+        (Got::List(items), ArrowType::List(e) | ArrowType::LargeList(e)) => {
+            out.push('[');
+            for (n, got) in items.iter().enumerate() {
+                if n > 0 {
+                    out.push(',');
+                }
+                write_got(out, got, e, text, tokens);
+            }
+            out.push(']');
+        }
+        (Got::Map(entries), ArrowType::Map(kv, _)) => {
+            let value = match kv.data_type() {
+                ArrowType::Struct(kv) => kv.get(1),
+                _ => None,
+            };
+            out.push('{');
+            for (n, (key, got)) in entries.iter().enumerate() {
+                if n > 0 {
+                    out.push(',');
+                }
+                out.push_str(span_text(text, tokens, *key).unwrap_or("\"\""));
+                out.push(':');
+                match value {
+                    Some(v) => write_got(out, got, v, text, tokens),
+                    None => out.push_str("null"),
+                }
+            }
+            out.push('}');
+        }
+        _ => out.push_str("null"),
+    }
+}

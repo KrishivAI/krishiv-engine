@@ -24,6 +24,7 @@ use krishiv_common::error::{
 use krishiv_kernels::datetime_pattern::Purpose;
 
 use super::convert::{JsonConverter, NonString};
+use super::moved;
 use super::nested::{Fail, NVal, Shape, build, size_of};
 use super::options::{JsonOptions, Mode, Syntax};
 use super::replay;
@@ -1620,6 +1621,7 @@ impl JsonDecoder {
             non_numeric: self.o.syntax.non_numeric,
             text: self.text,
             keyed_names: self.o.syntax.keyed_names(),
+            moved: std::cell::Cell::new(false),
         };
         // Each record field to its data-column slot (later duplicates
         // already won in the parser).
@@ -1692,6 +1694,23 @@ impl JsonDecoder {
                     }
                 }
             });
+        }
+        // A map caught the upgrade error inside its value: Spark's parser
+        // stayed there, and the converters above read on from there.
+        if replay.is_none() && conv.moved.get() {
+            let column = |name: &str| {
+                let slot = self.index.get(name).copied()?;
+                Some((slot, shape_of(Some(slot))?))
+            };
+            let (read, failed) = moved::record(&conv, fields, &column, self.data_names.len(), raw)
+                .map_err(FormatError::Other)?;
+            let slots: Vec<NVal> = read.into_iter().map(|v| v.unwrap_or(NVal::Null)).collect();
+            for (v, out) in vals.iter_mut().zip(&self.outs) {
+                if let Out::Data { slot, .. } = out {
+                    *v = slots.get(*slot).cloned().unwrap_or(NVal::Null);
+                }
+            }
+            bad = failed.then_some(None);
         }
         // A partial replay makes the record malformed; a column's own cause,
         // when one gave it, comes first (Spark's `badRecordException.orElse`).

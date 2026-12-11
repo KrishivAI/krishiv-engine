@@ -15,6 +15,7 @@ mod convert;
 mod decode;
 mod encode;
 mod infer;
+mod moved;
 mod nested;
 mod options;
 mod replay;

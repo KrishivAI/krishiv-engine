@@ -218,13 +218,17 @@ impl JsonConverter<'_> {
                         // error of `timeParserPolicy=EXCEPTION` too, and skips the value; the
                         // map's `ArrayBasedMapData` then fails its key and value count check,
                         // which the enclosing field reads as a bad value: NULL, the record
-                        // malformed (Spark 4.3.0 and 3.5.7 runs; `from_json` alike). Known
-                        // difference: when the value is a struct or array and the error comes
+                        // malformed (Spark 4.3.0 and 3.5.7 runs; `from_json` alike). When the
+                        // value is a struct or array and the error comes
                         // from inside it, Jackson stays inside the value and the converters
                         // above read on from there, so later members of the enclosing objects
                         // read NULL or another object's value (Spark 4.3.0 run of
-                        // `tests/scripts/probe_time_parser_exception_5.scala`); here they are kept.
+                        // `tests/scripts/probe_time_parser_exception_5.scala`): the decoder
+                        // reads such a record again (`super::moved`).
                         Err(Fail::Fatal(e)) if is_parse_by_new_parser(&e) => {
+                            if !value.is_leaf() {
+                                self.moved.set(true);
+                            }
                             return Err(Fail::Whole(None));
                         }
                         Err(e) => return Err(e),

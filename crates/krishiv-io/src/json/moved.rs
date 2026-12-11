@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A record whose map caught `timeParserPolicy=EXCEPTION`'s upgrade error
+//! from inside a struct or list value, read as Spark reads it: the parser
+//! stays inside that value and the converters above read on from there
+//! (`krishiv_kernels::json::cursor`). The decoder reads the record again
+//! here when [`JsonConverter::moved`] is set.
+
+use std::cell::RefCell;
+
+use krishiv_common::error::KrishivError;
+use krishiv_kernels::json::cursor::{self, Got, Leaf, Tok};
+
+use super::convert::JsonConverter;
+use super::decode::{JVal, shown_name};
+use super::nested::{Fail, NVal, Shape};
+use crate::csv::convert::Kind;
+
+/// The record's values as Spark's converters read them over one cursor:
+/// one per column slot (`None` when the root never set it), and whether a
+/// member failed (the record is malformed). `column` gives a member name's
+/// slot and shape.
+///
+/// # Errors
+/// The error of a value that fails the query (the upgrade error outside a
+/// map, an unknown time zone), when the root reaches it.
+pub(crate) fn record<'s>(
+    conv: &JsonConverter<'_>,
+    fields: &[(String, JVal)],
+    column: &dyn Fn(&str) -> Option<(usize, &'s Shape)>,
+    slots: usize,
+    raw: &str,
+) -> Result<(Vec<Option<NVal>>, bool), KrishivError> {
+    let mut toks = vec![Tok::Start(true)];
+    let mut nodes: Vec<Option<&JVal>> = vec![None];
+    for (name, v) in fields {
+        toks.push(Tok::Name(name));
+        nodes.push(None);
+        flatten(v, &mut toks, &mut nodes);
+    }
+    toks.push(Tok::End(true));
+    nodes.push(None);
+    // The column shape and the cursor's shape of each column the record
+    // names, by slot.
+    let mut shapes: Vec<Option<(&Shape, cursor::Shape<&Shape>)>> =
+        (0..slots).map(|_| None).collect();
+    for (name, _) in fields {
+        if let Some((slot, shape)) = column(name)
+            && let Some(s) = shapes.get_mut(slot)
+            && s.is_none()
+        {
+            *s = Some((shape, of(shape)));
+        }
+    }
+    let by_name = |name: &str| {
+        let (slot, _) = column(name)?;
+        Some((slot, &shapes.get(slot)?.as_ref()?.1))
+    };
+    let raised = RefCell::new(None);
+    let mut leaf = |shape: &&Shape, node: usize| match conv.value(
+        shape,
+        "",
+        nodes.get(node).copied().flatten(),
+        raw,
+    ) {
+        Ok(_) | Err(Fail::Partial(..)) => Leaf::Converts,
+        Err(Fail::Whole(_)) => Leaf::Fails,
+        Err(Fail::Fatal(e)) => {
+            raised.borrow_mut().get_or_insert(e);
+            Leaf::Raises
+        }
+    };
+    let root = cursor::walk(&toks, &by_name, &mut leaf);
+    if root.raised.is_some()
+        && let Some(e) = raised.into_inner()
+    {
+        return Err(e);
+    }
+    let mut out: Vec<Option<NVal>> = (0..slots).map(|_| None).collect();
+    let read = Reader {
+        conv,
+        toks: &toks,
+        nodes: &nodes,
+        raw,
+    };
+    for (_, slot, got) in &root.members {
+        if let (Some(got), Some(Some((shape, _))), Some(o)) =
+            (got, shapes.get(*slot), out.get_mut(*slot))
+        {
+            *o = Some(read.value(got, shape));
+        }
+    }
+    Ok((out, root.failed()))
+}
+
+/// Appends a value's tokens and nodes.
+fn flatten<'v>(v: &'v JVal, toks: &mut Vec<Tok<'v>>, nodes: &mut Vec<Option<&'v JVal>>) {
+    match v {
+        JVal::Object(fields, ..) => {
+            toks.push(Tok::Start(true));
+            nodes.push(Some(v));
+            for (name, v) in fields {
+                toks.push(Tok::Name(name));
+                nodes.push(None);
+                flatten(v, toks, nodes);
+            }
+            toks.push(Tok::End(true));
+            nodes.push(None);
+        }
+        JVal::Array(items, _) => {
+            toks.push(Tok::Start(false));
+            nodes.push(Some(v));
+            for v in items {
+                flatten(v, toks, nodes);
+            }
+            toks.push(Tok::End(false));
+            nodes.push(None);
+        }
+        JVal::Null => {
+            toks.push(Tok::Null);
+            nodes.push(Some(v));
+        }
+        _ => {
+            toks.push(Tok::Value);
+            nodes.push(Some(v));
+        }
+    }
+}
+
+/// The cursor's shape of a column shape.
+fn of(shape: &Shape) -> cursor::Shape<&Shape> {
+    match shape {
+        Shape::Leaf(kind, _) => cursor::Shape::Leaf {
+            leaf: shape,
+            string: matches!(kind, Kind::Str),
+        },
+        Shape::Struct(fields, _) => {
+            cursor::Shape::of_struct(fields.iter().map(|(n, s)| (n.clone(), of(s))).collect())
+        }
+        Shape::List(element) => cursor::Shape::List(Box::new(of(element))),
+        Shape::Map(value) => cursor::Shape::Map(Box::new(of(value))),
+    }
+}
+
+/// Values of what the converters read.
+struct Reader<'a, 'v> {
+    conv: &'a JsonConverter<'a>,
+    toks: &'a [Tok<'v>],
+    nodes: &'a [Option<&'v JVal>],
+    raw: &'a str,
+}
+
+impl Reader<'_, '_> {
+    /// The value `got` read as `shape`: a failed struct member leaves the
+    /// field's earlier value (or null).
+    fn value(&self, got: &Got, shape: &Shape) -> NVal {
+        match (got, shape) {
+            (Got::Leaf(node), _) => {
+                match self.conv.value(
+                    shape,
+                    "",
+                    self.nodes.get(*node).copied().flatten(),
+                    self.raw,
+                ) {
+                    Ok(v) | Err(Fail::Partial(v, _)) => v,
+                    Err(Fail::Whole(_) | Fail::Fatal(_)) => NVal::Null,
+                }
+            }
+            (Got::Struct(members), Shape::Struct(fields, _)) => {
+                let mut out = vec![NVal::Null; fields.len()];
+                for (i, got) in members {
+                    if let (Some(got), Some((_, field)), Some(o)) =
+                        (got, fields.get(*i), out.get_mut(*i))
+                    {
+                        *o = self.value(got, field);
+                    }
+                }
+                NVal::Struct(out)
+            }
+            (Got::List(items), Shape::List(element)) => {
+                NVal::List(items.iter().map(|g| self.value(g, element)).collect())
+            }
+            (Got::Map(entries), Shape::Map(value)) => NVal::Map(
+                entries
+                    .iter()
+                    .map(|(k, g)| {
+                        let key = match self.toks.get(*k) {
+                            Some(Tok::Name(n)) => shown_name(n, self.conv.keyed_names).into_owned(),
+                            _ => String::new(),
+                        };
+                        (key, self.value(g, value))
+                    })
+                    .collect(),
+            ),
+            _ => NVal::Null,
+        }
+    }
+}

@@ -692,3 +692,123 @@ fn from_xml_reads_nanosecond_timestamps() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A map value's upgrade error from inside a struct or list leaves Spark's parser inside that
+/// value: the map ends at the value's closing brace and the converters above it read on from
+/// there, so later members read NULL or another object's member of the same name. Spark 4.3.0 run
+/// of `tests/scripts/probe_time_parser_exception_5.scala` (file reads and `from_json` agree; the
+/// record is malformed, FAILFAST fails it).
+#[test]
+fn a_map_value_error_inside_a_struct_moves_the_parser() {
+    let s = session(SparkProfile::V4_2, Some("EXCEPTION"));
+    let dir = tempfile::tempdir().unwrap();
+    // Name, record, schema, its columns, and Spark's row cast to a string.
+    let cases = [
+        (
+            "mapstruct",
+            r#"{"m":{"a":{"d":"32/01/2020"}},"x":1}"#,
+            "m map<string,struct<d: date>>, x int",
+            "m, x",
+            "{null, null}",
+        ),
+        (
+            "mapstruct2",
+            r#"{"m":{"a":{"d":"32/01/2020"},"b":{"d":"01/02/2020"}},"x":1}"#,
+            "m map<string,struct<d: date>>, x int",
+            "m, x",
+            "{null, null}",
+        ),
+        (
+            "mapstructmore",
+            r#"{"m":{"a":{"d":"32/01/2020","e":5}},"x":1}"#,
+            "m map<string,struct<d: date, e: int>>, x int",
+            "m, x",
+            "{null, null}",
+        ),
+        (
+            "maparray",
+            r#"{"m":{"a":["32/01/2020","01/02/2020"]},"x":1}"#,
+            "m map<string,array<date>>, x int",
+            "m, x",
+            "{null, 1}",
+        ),
+        (
+            "maparray1",
+            r#"{"m":{"a":["32/01/2020"]},"x":1}"#,
+            "m map<string,array<date>>, x int",
+            "m, x",
+            "{null, 1}",
+        ),
+        (
+            "structmapstruct",
+            r#"{"s":{"m":{"a":{"d":"32/01/2020"}},"y":2},"x":1}"#,
+            "s struct<m: map<string,struct<d: date>>, y: int>, x int",
+            "s, x",
+            "{{null, null}, null}",
+        ),
+        (
+            "mapkeyx",
+            r#"{"m":{"a":{"d":"32/01/2020"},"x":7},"x":1}"#,
+            "m map<string,struct<d: date>>, x int",
+            "m, x",
+            "{null, 7}",
+        ),
+        (
+            "arraymapstruct",
+            r#"{"m":[{"a":{"d":"32/01/2020"}}],"x":1}"#,
+            "m array<map<string,struct<d: date>>>, x int",
+            "m, x",
+            "{null, null}",
+        ),
+        (
+            "xfirst",
+            r#"{"x":1,"m":{"a":{"d":"32/01/2020"}},"y":2}"#,
+            "x int, m map<string,struct<d: date>>, y int",
+            "x, m, y",
+            "{1, null, null}",
+        ),
+        (
+            "mapmapstruct",
+            r#"{"m":{"a":{"b":{"d":"32/01/2020"}},"c":{"b":{"d":"01/02/2020"}}},"x":1}"#,
+            "m map<string,map<string,struct<d: date>>>, x int",
+            "m, x",
+            "{null, null}",
+        ),
+    ];
+    for (name, line, schema, columns, want) in cases {
+        let fj = function_value(
+            &s,
+            &format!(
+                "SELECT CAST(from_json('{line}', '{schema}', map('dateFormat', 'dd/MM/yyyy')) AS STRING)"
+            ),
+        );
+        assert_eq!(fj, want, "from_json {name}");
+        for mode in ["PERMISSIVE", "FAILFAST"] {
+            let file = dir.path().join(format!("{name}-{mode}.json"));
+            std::fs::write(&file, format!("{line}\n")).unwrap();
+            let df = s
+                .read()
+                .format("json")
+                .schema_ddl(&format!("{schema}, _corrupt_record string"))
+                .unwrap()
+                .option("dateFormat", "dd/MM/yyyy")
+                .option("mode", mode)
+                .load([file.to_str().unwrap()]);
+            block_on(df.create_or_replace_temp_view("v")).unwrap();
+            let sql = format!(
+                "SELECT concat(CAST(struct({columns}) AS STRING), ' ', CAST(_corrupt_record IS NOT NULL AS STRING)) FROM v"
+            );
+            let at = format!("file {name} {mode}");
+            if mode == "PERMISSIVE" {
+                assert_eq!(function_value(&s, &sql), format!("{want} true"), "{at}");
+            } else {
+                let msg = block_on(async { s.sql(&sql).await?.collect().await })
+                    .err()
+                    .unwrap_or_else(|| panic!("{at}: no error"))
+                    .to_string();
+                assert!(msg.contains("FAILED_READ_FILE.NO_HINT"), "{at}: {msg}");
+                assert!(!msg.contains("PARSE_DATETIME_BY_NEW_PARSER"), "{at}: {msg}");
+            }
+        }
+    }
+}
