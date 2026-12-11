@@ -1329,6 +1329,12 @@ impl PhysExpr for MapUnary {
             flat_record(columns)?
         };
         let body = self.body.eval(&flat, partition)?.into_array(total)?;
+        // Spark's map builder stores a float key with `-0.0` as `0.0` and one NaN.
+        let body = if self.name == "transform_keys" {
+            map::zero_normalised(&body)
+        } else {
+            body
+        };
         if body.len() != total {
             return Err(internal("a higher-order body of the wrong row count"));
         }
