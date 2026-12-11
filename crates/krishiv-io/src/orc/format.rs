@@ -526,12 +526,12 @@ impl FileFormat for OrcFormat {
         _o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
         Box::pin(std::future::ready(Err(FormatError::Other(unsupported(
-            "writing ORC files",
+            "writing the orc format",
         )))))
     }
 
     fn check_write(&self, _schema: &SchemaRef, _o: &FormatOptions) -> FormatResult<()> {
-        Err(FormatError::Other(unsupported("writing ORC files")))
+        Err(FormatError::Other(unsupported("writing the orc format")))
     }
 }
 

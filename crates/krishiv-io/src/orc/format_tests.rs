@@ -346,5 +346,5 @@ fn a_corrupt_stripe_is_an_error_not_a_panic() {
 fn writes_are_refused() {
     let schema = Arc::new(arrow_schema::Schema::empty());
     let e = OrcFormat.check_write(&schema, &Env::options()).unwrap_err();
-    assert!(e.to_string().contains("ORC"), "{e}");
+    assert!(e.to_string().contains("writing the orc format"), "{e}");
 }
