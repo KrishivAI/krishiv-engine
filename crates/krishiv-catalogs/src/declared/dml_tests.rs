@@ -2,8 +2,8 @@
 //! `DELETE`, `UPDATE` and `MERGE INTO` a declared Iceberg REST table through SQL (W1 step 3,
 //! design `0.4-commit-protocol` §3, §12.3): the fake catalog of `write_tests.rs` applies each
 //! commit, and the rows are read back. A `DELETE` the table takes whole from metadata commits
-//! Iceberg's `delete` (Spark's `canDeleteWhere`); one it cannot (the test table's files carry
-//! no column bounds, so no strict metric decides a filter) rewrites the files it touches.
+//! Iceberg's `delete` (Spark's `canDeleteWhere`); one that matches part of a file rewrites the
+//! files it touches.
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
@@ -61,8 +61,9 @@ fn read_back(s: &Session) -> Vec<(i64, String)> {
     rows(s, "SELECT id, name FROM lake.db.t ORDER BY id")
 }
 
-/// A `DELETE` without a condition takes every file whole: one `delete` commit, no file read or
-/// written. One whose filter no strict metric decides rewrites the file it touches.
+/// The test table's files are `(1, 'a'), (2, 'b')` and `(3, 'c')`. `id >= 3` takes the second
+/// file whole by its column bounds: one `delete` commit, no file read or written. `id = 1` matches
+/// part of the first file, so it is rewritten (`overwrite`). No condition takes every file whole.
 #[test]
 fn delete_from_a_declared_table() {
     let dir = tempfile::tempdir().unwrap();
@@ -71,30 +72,36 @@ fn delete_from_a_declared_table() {
     let s = writable(&server);
     run(&s, "DELETE FROM lake.db.t WHERE id >= 3").unwrap();
     assert_eq!(read_back(&s), pairs(&[(1, "a"), (2, "b")]));
-    assert_eq!(operations(&server), ["overwrite"]);
+    assert_eq!(operations(&server), ["delete"]);
+    run(&s, "DELETE FROM lake.db.t WHERE id = 1").unwrap();
+    assert_eq!(read_back(&s), pairs(&[(2, "b")]));
+    assert_eq!(operations(&server), ["delete", "overwrite"]);
     run(&s, "DELETE FROM lake.db.t").unwrap();
     assert_eq!(read_back(&s), pairs(&[]));
-    assert_eq!(operations(&server), ["overwrite", "delete"]);
+    assert_eq!(operations(&server), ["delete", "overwrite", "delete"]);
 }
 
-/// `UPDATE` and `MERGE INTO` rewrite the files they touch.
+/// `UPDATE` rewrites the file it touches. `MERGE INTO` an Iceberg table is not built yet (Spark's
+/// own multiple-match rule): it is refused before anything is written.
 #[test]
-fn update_and_merge_into_a_declared_table() {
+fn update_rewrites_and_merge_is_refused_on_a_declared_table() {
     let dir = tempfile::tempdir().unwrap();
     let table = write_table(dir.path()).unwrap();
     let (server, _lake) = catalog(&table, &[]);
     let s = writable(&server);
     run(&s, "UPDATE lake.db.t SET name = 'z' WHERE id = 1").unwrap();
     assert_eq!(read_back(&s), pairs(&[(1, "z"), (2, "b"), (3, "c")]));
-    run(
+    assert_eq!(operations(&server), ["overwrite"]);
+    let e = run(
         &s,
         "MERGE INTO lake.db.t t USING (SELECT 2L AS id, 'y' AS name) s ON t.id = s.id \
          WHEN MATCHED THEN UPDATE SET name = s.name \
          WHEN NOT MATCHED THEN INSERT *",
     )
-    .unwrap();
-    assert_eq!(read_back(&s), pairs(&[(1, "z"), (2, "y"), (3, "c")]));
-    assert_eq!(operations(&server).len(), 2);
+    .unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    assert_eq!(read_back(&s), pairs(&[(1, "z"), (2, "b"), (3, "c")]));
+    assert_eq!(operations(&server), ["overwrite"]);
 }
 
 /// A declared catalog without `option.write` has no row-level table: Spark's refusal of a v2
