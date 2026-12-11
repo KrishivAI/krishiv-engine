@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { col, sum } from "krishiv";
+import { col, sum } from "@krishivai/krishiv";
 import { openSession } from "./session.mjs";
 
 const dir = await mkdtemp(join(tmpdir(), "krishiv-example-"));
