@@ -42,7 +42,10 @@ use krishiv_exec::planner::TableProvider;
 use krishiv_io::IoContext;
 use krishiv_io::egress::EgressPolicy;
 use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{BoxFuture, Catalog, NameForm, Securable, TableIdent, TableMeta};
+use krishiv_plan::analyzer::{
+    BoxFuture, Catalog, CatalogSoftDelete, DroppedKind, DroppedObject, NameForm, Securable,
+    TableIdent, TableMeta,
+};
 
 use crate::auth::{InboundCredential, Method};
 use crate::catalog_decl::{
@@ -304,8 +307,34 @@ impl LoadedDeclared {
     }
 }
 
+/// The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
+/// each call: [`CatalogSoftDelete`] for a catalog whose answers depend on who asks.
+pub trait CallerSoftDelete: Send + Sync {
+    /// As [`CatalogSoftDelete::list_dropped`], for `caller`.
+    fn list_dropped<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        scope: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>>;
+
+    /// As [`CatalogSoftDelete::undrop`], for `caller`.
+    fn undrop<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        name: &'a [String],
+        id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+}
+
 /// A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
 pub trait CallerCatalog: fmt::Debug + Send + Sync {
+    /// The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
+    fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
+        None
+    }
+
     /// As `Catalog::epoch`.
     fn epoch(&self) -> u64 {
         0
@@ -432,9 +461,42 @@ impl fmt::Debug for ServerIdentity {
     }
 }
 
+impl CallerSoftDelete for ServerIdentity {
+    fn list_dropped<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        scope: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
+        match self.0.as_soft_delete() {
+            Some(sd) => sd.list_dropped(kind, scope),
+            None => Box::pin(async { Ok(Vec::new()) }),
+        }
+    }
+
+    fn undrop<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        kind: DroppedKind,
+        name: &'a [String],
+        id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        match self.0.as_soft_delete() {
+            Some(sd) => sd.undrop(kind, name, id),
+            None => Box::pin(async { Ok(()) }),
+        }
+    }
+}
+
 impl CallerCatalog for ServerIdentity {
     fn epoch(&self) -> u64 {
         self.0.epoch()
+    }
+
+    fn as_soft_delete(&self) -> Option<&dyn CallerSoftDelete> {
+        self.0
+            .as_soft_delete()
+            .map(|_| self as &dyn CallerSoftDelete)
     }
 
     fn load_table<'a>(
@@ -841,6 +903,66 @@ impl Catalog for DeclaredCatalog {
             }
             Ok(Some(loaded.meta))
         })
+    }
+
+    fn as_soft_delete(&self) -> Option<&dyn CatalogSoftDelete> {
+        // Whether the built catalog keeps dropped objects is known once it is built, which a
+        // lookup must not do: the calls below refuse when it does not.
+        Some(self)
+    }
+}
+
+/// The refusal of a declared catalog that keeps no dropped objects.
+fn no_soft_delete(catalog: &str, statement: String) -> KrishivError {
+    krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
+        statement,
+        catalog: catalog.to_owned(),
+    }
+    .into()
+}
+
+impl CatalogSoftDelete for DeclaredCatalog {
+    fn list_dropped<'a>(
+        &'a self,
+        kind: DroppedKind,
+        scope: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            match catalog.as_soft_delete() {
+                Some(sd) => sd.list_dropped(&self.1, kind, scope).await,
+                None => Err(no_soft_delete(
+                    &self.0.decl.name,
+                    format!("SHOW {}S DROPPED", kind_word(kind)),
+                )),
+            }
+        })
+    }
+
+    fn undrop<'a>(
+        &'a self,
+        kind: DroppedKind,
+        name: &'a [String],
+        id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let catalog = self.0.catalog()?;
+            match catalog.as_soft_delete() {
+                Some(sd) => sd.undrop(&self.1, kind, name, id).await,
+                None => Err(no_soft_delete(
+                    &self.0.decl.name,
+                    format!("UNDROP {}", kind_word(kind)),
+                )),
+            }
+        })
+    }
+}
+
+fn kind_word(kind: DroppedKind) -> &'static str {
+    match kind {
+        DroppedKind::Table => "TABLE",
+        DroppedKind::Schema => "SCHEMA",
+        DroppedKind::Catalog => "CATALOG",
     }
 }
 
