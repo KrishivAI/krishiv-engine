@@ -8,8 +8,11 @@
 //!
 //! Spark's `TableCapabilityCheck` decides before anything runs: an append needs `BATCH_WRITE`,
 //! an overwrite `TRUNCATE` or `OVERWRITE_BY_FILTER` (`UNSUPPORTED_FEATURE.TABLE_OPERATION`).
-//! Not here yet: a static `PARTITION` spec, a dynamic partition overwrite (the table's
-//! partitioning is not known to the session), `REPLACE WHERE|ON|USING`, the DataFrame writers.
+//! The DataFrame writers that stand for an `INSERT` take the same path: `insertInto` (by
+//! position), `writeTo(..).append()` and an append `saveAsTable` (by name, Spark's
+//! `AppendData.byName`). Not here yet: a static `PARTITION` spec, a dynamic partition overwrite
+//! (the table's partitioning is not known to the session), `REPLACE WHERE|ON|USING`, a writer's
+//! create, replace or overwrite `saveAsTable`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -130,21 +133,26 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<Option<Vec<String>>, KrishivError> {
         let parts = crate::access::ddl_parts(name, env)?;
+        Ok(self.declared_parts(parts, env))
+    }
+
+    /// [`Self::declared_write_parts`] for the parts of a name.
+    pub(crate) fn declared_parts(&self, parts: Vec<String>, env: &QueryEnv) -> Option<Vec<String>> {
         let declared = self.declared_catalogs();
         match parts.as_slice() {
             [first, _, _, ..] if !first.eq_ignore_ascii_case(CATALOG) => {
                 if let Some(catalog) = declared.canonical(first) {
-                    return Ok(Some(
+                    return Some(
                         std::iter::once(catalog)
                             .chain(parts[1..].iter().cloned())
                             .collect(),
-                    ));
+                    );
                 }
             }
             [first, _, ..]
                 if first.eq_ignore_ascii_case(CATALOG) || self.is_catalog_name(first) =>
             {
-                return Ok(None);
+                return None;
             }
             [view]
                 if self
@@ -152,7 +160,7 @@ impl Session {
                     .catalog
                     .exists(view, env.analysis.conf.case_sensitive) =>
             {
-                return Ok(None);
+                return None;
             }
             _ => {}
         }
@@ -161,7 +169,7 @@ impl Session {
             || crate::system::is_system(&current)
             || declared.canonical(&current).is_none()
         {
-            return Ok(None);
+            return None;
         }
         let full: Vec<String> = match parts.as_slice() {
             [table] => std::iter::once(current)
@@ -170,7 +178,7 @@ impl Session {
                 .collect(),
             _ => std::iter::once(current).chain(parts).collect(),
         };
-        Ok(Some(full))
+        Some(full)
     }
 
     /// The declared table `parts` names, loaded through `env`'s catalogs (so recorded in its
@@ -234,23 +242,25 @@ impl Session {
         df: &DataFrame,
         overwrite: bool,
         statics: &[(String, String)],
-        sql_options: &[(String, String)],
+        options: &BTreeMap<String, OptionValue>,
     ) -> Result<(), KrishivError> {
         if !statics.is_empty() {
             return Err(unsupported(
                 "INSERT ... PARTITION into a declared catalog's table",
             ));
         }
-        let options: BTreeMap<String, OptionValue> = sql_options
+        let plain: BTreeMap<String, String> = options
             .iter()
-            .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
-            .collect();
+            .map(|(k, v)| {
+                v.as_plain()
+                    .map(|v| (k.clone(), v.to_owned()))
+                    .ok_or_else(|| unsupported("secret write options"))
+            })
+            .collect::<Result<_, _>>()?;
         let mode = if !overwrite {
             WriteMode::Append
-        } else if crate::session::partition_overwrite_is_dynamic(
-            &self.query_env().config,
-            &options,
-        )? {
+        } else if crate::session::partition_overwrite_is_dynamic(&self.query_env().config, options)?
+        {
             // The session does not know the table's partitioning, and a truncate would drop the
             // partitions the rows do not reach.
             return Err(unsupported(
@@ -289,10 +299,7 @@ impl Session {
         };
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let mut request = WriteRequest::new(mode, &quoted, Arc::clone(physical.schema()));
-        request.options = super::row_level::with_conf_user_metadata(
-            sql_options.iter().cloned().collect(),
-            &analysis.env.config,
-        );
+        request.options = super::row_level::with_conf_user_metadata(plain, &analysis.env.config);
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
         let plan = physical.into_table_write(scan, TableWriteRequest::Write(request));
@@ -301,5 +308,62 @@ impl Session {
             batch?;
         }
         Ok(())
+    }
+
+    /// The declared table a `DataFrameWriter` call names (`insertInto`, `writeTo(..).append()`,
+    /// `saveAsTable`), loaded, or `None` for a session catalog table or a temporary view.
+    ///
+    /// # Errors
+    /// A name that does not parse; [`Self::load_declared_target`]'s.
+    pub(super) async fn writer_declared_target(
+        &self,
+        table: &str,
+        env: &QueryEnv,
+    ) -> Result<Option<DeclaredTarget>, KrishivError> {
+        match self.declared_parts(self.writer_parts(table)?, env) {
+            Some(parts) => Ok(Some(self.load_declared_target(&parts, env).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// A `DataFrameWriter` append (`overwrite`: a truncate) of `df` into the declared table
+    /// `target`: the access check of the `INSERT` it stands for (`MODIFY`), then the rows
+    /// matched to the table's columns (`by_name`: by name, else by position) as an `INSERT`
+    /// matches them, written by the table's own writer.
+    ///
+    /// # Errors
+    /// `42501` without `MODIFY`; [`Self::insert_rows`]' and [`Self::write_declared`]'s.
+    pub(super) async fn writer_insert_declared(
+        &self,
+        target: &DeclaredTarget,
+        df: &DataFrame,
+        by_name: bool,
+        overwrite: bool,
+        options: &BTreeMap<String, OptionValue>,
+        env: &QueryEnv,
+    ) -> Result<(), KrishivError> {
+        let text = if overwrite {
+            "INSERT OVERWRITE TABLE {} SELECT 1"
+        } else {
+            "INSERT INTO {} SELECT 1"
+        };
+        let text = text.replace("{}", &target.quoted());
+        let statement = krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
+        let class = krishiv_sql::classify(&statement);
+        self.authorize_statement(&statement, class, env).await?;
+        let (name, table) = target.entry();
+        let insert = super::InsertTarget {
+            listed: &[],
+            by_name,
+            overwrite,
+            statics: &[],
+            dry: false,
+            options: Some(options),
+            delta_name: None,
+            delta_writer_options: false,
+            sql_options: &[],
+            declared: Some(target),
+        };
+        self.insert_rows(&name, &table, df, &insert).await
     }
 }

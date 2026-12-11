@@ -206,3 +206,106 @@ fn insert_into_a_declared_table_needs_modify() {
     run(&ana, "INSERT INTO lake.db.w VALUES (1)");
     assert_eq!(log(&lake), [("append", vec![1])]);
 }
+
+/// The rows `SELECT <values> AS x` gives.
+fn rows(s: &crate::Session, values: &str) -> crate::dataframe::DataFrame {
+    block_on(s.sql(&format!("SELECT x FROM VALUES {values} AS v(x)")))
+        .unwrap_or_else(|e| panic!("{values}: {e}"))
+}
+
+/// The DataFrame writers reach the same writer: `insertInto` by position (append, and an
+/// overwrite truncates), `writeTo(..).append()` and an append `saveAsTable` by name, and a
+/// name under `USE lake.db`.
+#[test]
+fn dataframe_writers_reach_a_declared_tables_writer() {
+    let lake = Arc::new(Lake::default());
+    let s = session(&lake);
+    block_on(rows(&s, "(4)").write().insert_into("lake.db.w")).unwrap();
+    block_on(
+        rows(&s, "(5)")
+            .write()
+            .mode("overwrite")
+            .insert_into("lake.db.w"),
+    )
+    .unwrap();
+    block_on(rows(&s, "(6)").write_to_table("lake.db.w").append()).unwrap();
+    block_on(
+        rows(&s, "(7)")
+            .write()
+            .mode("append")
+            .save_as_table("lake.db.w"),
+    )
+    .unwrap();
+    run(&s, "USE lake.db");
+    block_on(rows(&s, "(8)").write().insert_into("w")).unwrap();
+    assert_eq!(
+        log(&lake),
+        [
+            ("append", vec![4]),
+            ("truncate", vec![5]),
+            ("append", vec![6]),
+            ("append", vec![7]),
+            ("append", vec![8]),
+        ]
+    );
+}
+
+/// A writer call the declared table cannot take is refused before anything is written: an
+/// append to a table without the capability (`UNSUPPORTED_FEATURE.TABLE_OPERATION`), a create
+/// or a replace (`KRISHIV_UNSUPPORTED_FEATURE`), and without `MODIFY` (42501).
+#[test]
+fn dataframe_writers_into_a_declared_table_are_checked() {
+    let lake = Arc::new(Lake::default());
+    let s = session(&lake);
+    let class = |r: Result<(), KrishivError>| r.unwrap_err().error_class().name().to_owned();
+    assert_eq!(
+        class(block_on(
+            rows(&s, "(1)").write_to_table("lake.db.t").append()
+        )),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION"
+    );
+    assert_eq!(
+        class(block_on(
+            rows(&s, "(1)").write_to_table("lake.db.w").create()
+        )),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    assert_eq!(
+        class(block_on(
+            rows(&s, "(1)")
+                .write()
+                .mode("overwrite")
+                .save_as_table("lake.db.w")
+        )),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    assert_eq!(
+        class(block_on(
+            rows(&s, "(1)").write().insert_into("lake.db.nope")
+        )),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+    assert!(log(&lake).is_empty());
+
+    let grants = crate::grants::Grants::new(Arc::new(crate::grants::MemoryGrantStore::new()));
+    let rt = lake_runtime(&lake);
+    let root = grants_session(&rt, &grants, "root", true);
+    for statement in [
+        "GRANT USAGE ON CATALOG lake TO user:ana",
+        "GRANT SELECT ON TABLE lake.db.w TO user:ana",
+    ] {
+        run(&root, statement);
+    }
+    let ana = grants_session(&rt, &grants, "ana", false);
+    assert_eq!(
+        class(block_on(rows(&ana, "(1)").write().insert_into("lake.db.w"))),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS"
+    );
+    assert_eq!(
+        class(block_on(
+            rows(&ana, "(1)").write_to_table("lake.db.w").append()
+        )),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS"
+    );
+    assert!(log(&lake).is_empty());
+}

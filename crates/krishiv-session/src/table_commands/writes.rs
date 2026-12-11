@@ -552,8 +552,16 @@ impl Session {
             if dry {
                 return Ok(());
             }
+            let mut options: BTreeMap<String, OptionValue> = target
+                .sql_options
+                .iter()
+                .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
+                .collect();
+            if let Some(writer) = target.options {
+                options.extend(writer.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
             return self
-                .write_declared(declared, &df, overwrite, statics, target.sql_options)
+                .write_declared(declared, &df, overwrite, statics, &options)
                 .await
                 .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
         }
@@ -693,7 +701,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<TableName, KrishivError> {
         let parts = self.writer_parts(table)?;
-        self.refuse_declared_table(&parts)?;
+        self.refuse_declared_ddl(&parts)?;
         TableName::resolve(&parts, &self.namespace_for_stored(&parts, env)?, env)
     }
 
@@ -706,7 +714,7 @@ impl Session {
         }
     }
 
-    fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
+    pub(super) fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
         let parsed = krishiv_sql::parse_multipart_identifier(table, &self.parser_options())
             .map_err(|e| e.error)?;
         Ok(parsed.parts.iter().map(|p| p.value.clone()).collect())
@@ -791,6 +799,14 @@ impl Session {
     ) -> Result<(), KrishivError> {
         use krishiv_io::SaveMode;
         let env = self.query_env();
+        // An append to a declared catalog's table that exists is Spark's `AppendData.byName`.
+        if mode == SaveMode::Append
+            && let Some(declared) = self.writer_declared_target(&spec.table, &env).await?
+        {
+            return self
+                .writer_insert_declared(&declared, df, true, false, &spec.options, &env)
+                .await;
+        }
         let name = self.writer_table_name(&spec.table, &env)?;
         let exists = self
             .state
@@ -1115,13 +1131,13 @@ impl Session {
                     self.admit_query(&analysis.env, false, krishiv_sql::StatementClass::Write)
                         .await?,
                 );
-                let done = async {
+                let done = Box::pin(async {
                     // From the drop on, a cancel waits for the write's query
                     // instead of dropping the statement half-way (`action.rs`).
                     crate::action::commit_point();
                     self.drop_named_table(&name, &env, true).await?;
                     self.exec_write_v2(df, spec, V2Mode::Create, &mut pre).await
-                }
+                })
                 .await;
                 // Not taken by a write (the drop or the create failed first): settle its row. A
                 // statement dropped meanwhile drops `pre`, which closes its row `cancelled`.
@@ -1155,6 +1171,11 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let overwrite = mode == krishiv_io::SaveMode::Overwrite;
         let env = self.query_env();
+        if let Some(declared) = self.writer_declared_target(table, &env).await? {
+            return self
+                .writer_insert_declared(&declared, df, false, overwrite, options, &env)
+                .await;
+        }
         let name = self.writer_insert_target(table, &env)?;
         self.authorize_equivalent(
             &name,
@@ -1206,6 +1227,14 @@ impl Session {
         pre: &mut Option<Admitted>,
     ) -> Result<(), KrishivError> {
         let env = self.query_env();
+        if mode == V2Mode::Append
+            && let Some(declared) = self.writer_declared_target(&spec.table, &env).await?
+        {
+            // An append ignores the layout the builder was given, as below.
+            return self
+                .writer_insert_declared(&declared, df, true, false, &spec.options, &env)
+                .await;
+        }
         let name = self.writer_table_name(&spec.table, &env)?;
         self.authorize_table_write(&name, mode != V2Mode::Append, &env)
             .await?;
