@@ -1394,3 +1394,113 @@ esac
         "{out:?}"
     );
 }
+
+/// `artifact-sizes`: `--measure-only` writes each key's bytes, `--compare`
+/// merges a folder of measurements, only reports without a baseline and gates
+/// growth and new artifacts against one (`BUDGET_APPROVED=1` approves).
+#[test]
+fn artifact_sizes_measure_and_gate() {
+    let dir = tmp("artifact-sizes");
+    let bin = dir.join("krishiv-linux-x86_64");
+    std::fs::write(&bin, vec![0_u8; 1000]).unwrap();
+    let run = |args: &[&str], approved: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_xtask"));
+        c.arg("artifact-sizes")
+            .args(args)
+            .env_remove("GITHUB_STEP_SUMMARY")
+            .env_remove("BUDGET_APPROVED");
+        if approved {
+            c.env("BUDGET_APPROVED", "1");
+        }
+        c.output().unwrap()
+    };
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    let base = dir.join("base");
+    let cur = dir.join("cur");
+    let bin_pair = format!("cli-release:linux-x86_64={}", s(&bin));
+    let out = run(
+        &["--measure-only", &s(&base.join("cli.json")), &bin_pair],
+        false,
+    );
+    assert!(out.status.success(), "{out:?}");
+    let recorded: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(base.join("cli.json")).unwrap()).unwrap();
+    assert_eq!(recorded["cli-release:linux-x86_64"], 1000);
+    // No baseline: report only.
+    let out = run(&["--compare", &s(&base)], false);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no baseline yet"));
+    // Errors: no pairs, no `=`, a bad key, a key twice, a missing file.
+    let out_file = s(&cur.join("x.json"));
+    assert!(!run(&["--measure-only", &out_file], false).status.success());
+    assert!(
+        !run(&["--measure-only", &out_file, "cli-release:a"], false)
+            .status
+            .success()
+    );
+    let bad = format!("wheel:x={}", s(&bin));
+    assert!(
+        !run(&["--measure-only", &out_file, &bad], false)
+            .status
+            .success()
+    );
+    let out = run(&["--measure-only", &out_file, &bin_pair, &bin_pair], false);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("given twice"),
+        "{out:?}"
+    );
+    let missing = format!("docker:linux-amd64={}", s(&dir.join("nope")));
+    assert!(
+        !run(&["--measure-only", &out_file, &missing], false)
+            .status
+            .success()
+    );
+    // 10% larger plus a new artifact in a second file: fails, approved passes.
+    std::fs::write(&bin, vec![0_u8; 1100]).unwrap();
+    assert!(
+        run(
+            &["--measure-only", &s(&cur.join("cli.json")), &bin_pair],
+            false
+        )
+        .status
+        .success()
+    );
+    std::fs::write(cur.join("docker.json"), r#"{"docker:linux-amd64": 5}"#).unwrap();
+    std::fs::write(cur.join("notes.txt"), "ignored").unwrap();
+    let out = run(&["--compare", &s(&cur), "--baseline", &s(&base)], false);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        run(&["--compare", &s(&cur), "--baseline", &s(&base)], true)
+            .status
+            .success()
+    );
+    // Same sizes pass.
+    assert!(
+        run(&["--compare", &s(&base), "--baseline", &s(&base)], false)
+            .status
+            .success()
+    );
+    // A key measured twice across files, a bad file, an empty folder.
+    std::fs::write(cur.join("dup.json"), r#"{"docker:linux-amd64": 6}"#).unwrap();
+    let out = run(&["--compare", &s(&cur)], false);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("measured twice"),
+        "{out:?}"
+    );
+    std::fs::write(cur.join("dup.json"), "not json").unwrap();
+    assert!(!run(&["--compare", &s(&cur)], false).status.success());
+    std::fs::write(cur.join("dup.json"), r#"{"npm:x": 1}"#).unwrap();
+    assert!(!run(&["--compare", &s(&cur)], false).status.success());
+    let empty = dir.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let out = run(&["--compare", &s(&empty)], false);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no artifact sizes"),
+        "{out:?}"
+    );
+    assert!(
+        !run(&["--compare", &s(&dir.join("absent"))], false)
+            .status
+            .success()
+    );
+}
