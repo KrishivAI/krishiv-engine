@@ -21,9 +21,11 @@
 //! [`walk`] replays the converters over the record's tokens with those
 //! rules and returns what each one read ([`Got`]); the JSON file reader turns
 //! that into values, and `from_json` into a JSON text its reader reads to the
-//! same values. Callers walk only a record whose map caught an upgrade error
-//! from a nested value; in any other record the cursor never leaves its
-//! place and the readers' own rules give the same values.
+//! same values. Callers walk a record whose map caught an upgrade error
+//! from a nested value, or whose read in place met an upgrade error (the
+//! walk decides whether Spark's converters reach it); in any other record
+//! the cursor never leaves its place and the readers' own rules give the
+//! same values.
 
 use std::collections::HashMap;
 
@@ -312,13 +314,18 @@ impl<L> Cursor<'_, '_, L> {
             (Shape::Struct(fields, index), Tok::Start(true)) => self.object(fields, index),
             (Shape::Map(value), Tok::Start(true)) => self.map(value),
             (Shape::List(element), Tok::Start(false)) => self.array(element),
-            // A string copies an object's or array's text, past its end.
+            // A string copies an object's or array's text, to its end.
             (Shape::Leaf { leaf, string: true }, Tok::Start(_)) => {
                 let got = self.scalar(leaf);
                 self.skip_children();
                 got
             }
-            (Shape::Leaf { leaf, .. }, Tok::Value) => self.scalar(leaf),
+            // A string takes any token (`case other`), a closing bracket the
+            // parser stands on too: with exact string parsing over the
+            // file's bytes its text (`]`), otherwise Jackson's generator
+            // fails to copy it. The caller's `leaf` answers which.
+            (Shape::Leaf { leaf, string: true }, Tok::End(_))
+            | (Shape::Leaf { leaf, .. }, Tok::Value) => self.scalar(leaf),
             _ => Err(Fault::Fails),
         }
     }

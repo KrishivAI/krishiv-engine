@@ -124,13 +124,21 @@ that fails before its last character inside a nested value, a broken literal) le
 Krishiv reads the whole record and returns it null. A string with an encoded surrogate that a column reads, or that also
 lacks its closing quote, makes the whole record null, where Spark reads on after the surrogate.
 
-## `from_json` into a map or array under `timeParserPolicy=EXCEPTION`
+## JSON maps that catch the upgrade error under `timeParserPolicy=EXCEPTION`
 
 Under `spark.sql.legacy.timeParserPolicy=EXCEPTION`, a map whose value raises the upgrade error catches it inside the
 value, and Spark's parser stays where the error left it: the converters around the map read on from there. Krishiv
-reads on from that point as Spark does when the record is a struct (a JSON or CSV read, or `from_json` into a struct).
-When `from_json`'s target is not a struct (a top-level map, or an array such as `array<map<string,struct<d: date>>>`),
-Krishiv keeps the value read in place, so the elements after the map may differ from Spark's.
+reads on from that point as Spark does when the record is an object read as a struct: a JSON file's record, or
+`from_json` into a struct. Three shapes are still read in place and may differ from Spark:
+
+- `from_json` with a target that is not a struct (a top-level map, or an array such as
+  `array<struct<m: map<string,struct<d: date>>, x: int>>`). For
+  `from_json('[{"m":{"a":{"d":"32/01/2020"}},"x":1}]', ..)` Spark's element struct ends early and the array then
+  meets `"x":1` as an element, which fails the record; Krishiv keeps `x`.
+- A JSON file whose record is a top-level array of objects: Krishiv reads each element on its own, while Spark's
+  parser, left inside one element, reads the following elements from there.
+- A map value Spark's moved parser reads with no member name (inside an array): Krishiv fails the map, where Spark
+  keeps a null key when a struct between two maps turns the inner failure into a partial result.
 
 ## JSON values in a string column
 

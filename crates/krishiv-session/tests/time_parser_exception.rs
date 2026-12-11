@@ -858,7 +858,8 @@ fn a_map_value_error_moves_the_parser_under_spark_3_5() {
 /// What the converters read after the parser moved: lists, maps, a string over an object and a
 /// failing member read from inside the map's object, a duplicate root member that fails there, and a
 /// date read there, whose upgrade error leaves the root and fails the query in any mode. Spark 4.3.0
-/// run of `tests/scripts/probe_time_parser_exception_7.scala`.
+/// runs of `tests/scripts/probe_time_parser_exception_7.scala` and `_8.scala` (a date the moved
+/// parser never reaches, a string column at a closing bracket).
 #[test]
 fn the_converters_read_on_after_the_parser_moved() {
     let s = session(SparkProfile::V4_2, Some("EXCEPTION"));
@@ -925,6 +926,59 @@ fn the_converters_read_on_after_the_parser_moved() {
             "m, t, x",
             "UPGRADE 32/01/2020",
             "UPGRADE 32/01/2020",
+        ),
+        // Probe 8: a date the moved parser never reaches does not raise,
+        // wherever the schema puts it, and nested too.
+        (
+            "skipped",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}}}},"t":{bad}}}"#),
+            "m map<string,struct<d: date>>, t date",
+            "m, t",
+            "{null, null}",
+            "{null, null}",
+        ),
+        (
+            "skippedfirst",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}}}},"t":{bad}}}"#),
+            "t date, m map<string,struct<d: date>>",
+            "t, m",
+            "{null, null}",
+            "{null, null}",
+        ),
+        (
+            "skippednested",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}}}},"s":{{"t":{bad}}},"x":1}}"#),
+            "m map<string,struct<d: date>>, s struct<t: date>, x int",
+            "m, s, x",
+            "{null, null, null}",
+            "{null, null, null}",
+        ),
+        // One it reaches, though `x` (first in the schema) fails in place.
+        (
+            "failbefore",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}},"t":{bad}}},"x":"no"}}"#),
+            "x int, m map<string,struct<d: date>>, t date",
+            "x, m, t",
+            "UPGRADE 32/01/2020",
+            "UPGRADE 32/01/2020",
+        ),
+        // A string column read at `]`: its text from the file's bytes;
+        // `from_json` fails it.
+        (
+            "strend",
+            format!(r#"{{"m":{{"a":[{{"d":{bad}}},5]}},"x":1}}"#),
+            "m map<string,array<struct<d: date>>>, a string, x int",
+            "m, a, x",
+            "{null, ], null}",
+            "{null, null, null}",
+        ),
+        (
+            "emptystr",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}},"l":["",{{"y":1}}]}},"x":1}}"#),
+            "m map<string,struct<d: date>>, l array<struct<y: int>>, x int",
+            "m, l, x",
+            "{null, null, null}",
+            "{null, null, null}",
         ),
     ];
     for (name, line, schema, columns, file_want, fj_want) in cases {

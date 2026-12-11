@@ -21,7 +21,7 @@ use bytes::Bytes;
 use krishiv_common::error::{
     ErrorClass, InvalidJsonRootField, KrishivError, MalformedRecordInParsingWithoutSuggestion,
 };
-use krishiv_kernels::datetime_pattern::Purpose;
+use krishiv_kernels::datetime_pattern::{Purpose, is_parse_by_new_parser};
 
 use super::convert::{JsonConverter, NonString};
 use super::moved;
@@ -1668,6 +1668,10 @@ impl JsonDecoder {
             }
         }
         let mut vals: Vec<NVal> = Vec::with_capacity(self.outs.len());
+        // The read in place met the upgrade error: Spark's parser may have
+        // moved before it reaches that value (a map earlier in the document
+        // caught one from inside its value), so the walk below decides.
+        let mut upgrade = false;
         for out in &self.outs {
             vals.push(match out {
                 // The corrupt text and the row index are set later.
@@ -1687,6 +1691,10 @@ impl JsonDecoder {
                             }
                             NVal::Null
                         }
+                        Err(Fail::Fatal(e)) if replay.is_none() && is_parse_by_new_parser(&e) => {
+                            upgrade = true;
+                            NVal::Null
+                        }
                         // A conversion that cannot be done at all (an
                         // unknown time zone) fails the scan even in
                         // PERMISSIVE.
@@ -1696,11 +1704,14 @@ impl JsonDecoder {
             });
         }
         // A map caught the upgrade error inside its value: Spark's parser
-        // stayed there, and the converters above read on from there. A
-        // record that also needed a replay (an undecodable string) keeps the
-        // replay's read: the replay already reads the record token by token
-        // as Spark's parser does, so the moved re-read is not run over it.
-        if replay.is_none() && conv.moved.get() {
+        // stayed there, and the converters above read on from there. The
+        // walk is in document order and reads a record that did not move as
+        // the read in place does, so it also decides whether an upgrade error
+        // met in place is reached (it raises it) or skipped. A record that
+        // also needed a replay (an undecodable string) keeps the replay's
+        // read: the replay already reads the record token by token as
+        // Spark's parser does, so the moved re-read is not run over it.
+        if replay.is_none() && (conv.moved.get() || upgrade) {
             let column = |name: &str| {
                 let slot = self.index.get(name).copied()?;
                 Some((slot, shape_of(Some(slot))?))

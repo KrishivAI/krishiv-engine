@@ -25,7 +25,7 @@ use super::super::JsonOptions;
 use super::super::cursor::{self, Got, Leaf, Tok};
 use super::super::options::ParseMode;
 use super::super::parse::{Error as ParseError, Lexer, RawKey, Token, per_row};
-use super::{Builder, Ctx, Fault, Scalar, append_malformed, read_top, read_value};
+use super::{Builder, Ctx, Fault, Scalar, append_malformed, is_upgrade, read_top, read_value};
 use crate::cast::TimeZoneRules;
 use crate::text::today_in;
 
@@ -55,35 +55,62 @@ pub fn read_json(
         malformed: AtomicBool::new(false),
         moved: AtomicBool::new(false),
     };
-    let (out, moved) = read_rows(json, target, &ctx, &HashMap::new())?;
-    if moved.is_empty() {
-        return Ok(out);
-    }
-    let mut rewrites = HashMap::with_capacity(moved.len());
-    for i in moved {
-        if let Some(text) = rewrite(json.value(i), target, &ctx)? {
-            rewrites.insert(i, text);
+    let mut rewrites = HashMap::new();
+    // At most one pass per row: a pass that ends without a new rewrite is
+    // the last.
+    for _ in 0..=json.len() {
+        let pass = read_rows(json, target, &ctx, &rewrites)?;
+        let mut added = !pass.walked.is_empty();
+        rewrites.extend(pass.walked);
+        for i in pass.moved {
+            if rewrites.contains_key(&i) {
+                continue;
+            }
+            if let Some(text) = rewrite(json.value(i), target, &ctx)? {
+                rewrites.insert(i, text);
+                added = true;
+            }
+        }
+        // A later pass reads every row of the batch again, not only the
+        // moved ones: deliberate, as building the column from two passes
+        // would cost more code than this rare path (EXCEPTION with the
+        // upgrade error inside a map) is worth.
+        match pass.out {
+            Some(out) if !added => return Ok(out),
+            _ => {}
         }
     }
-    // The second pass reads every row of the batch again, not only the moved
-    // ones: deliberate, as building the column from two passes would cost
-    // more code than this rare path (EXCEPTION with the upgrade error inside
-    // a map) is worth.
-    Ok(read_rows(json, target, &ctx, &rewrites)?.0)
+    Err(InternalError {
+        message: "from_json: the reads of moved records did not settle".to_owned(),
+    }
+    .into())
+}
+
+/// One reading of a batch.
+struct Pass {
+    /// The column; `None` when a row met the upgrade error that the walk
+    /// does not reach: the pass dropped what it built, and the next one
+    /// reads that row from [`Pass::walked`].
+    out: Option<ArrayRef>,
+    /// The rows whose map caught the upgrade error from inside its value.
+    moved: Vec<usize>,
+    /// Rewrites of rows that met the upgrade error in place, which the walk
+    /// does not reach.
+    walked: HashMap<usize, (String, bool)>,
 }
 
 /// The rows of `json` read into `target`, a row of `rewrites` from its
-/// rewritten text (and malformed when that says so), and the rows whose map
-/// caught the upgrade error from inside its value.
+/// rewritten text (and malformed when that says so): see [`Pass`].
 fn read_rows(
     json: &StringArray,
     target: &ArrowType,
     ctx: &Ctx<'_>,
     rewrites: &HashMap<usize, (String, bool)>,
-) -> Result<(ArrayRef, Vec<usize>), KrishivError> {
+) -> Result<Pass, KrishivError> {
     let opts = ctx.opts;
     let mut out = Builder::for_type(target)?;
     let mut moved = Vec::new();
+    let mut walked = HashMap::new();
     let fail_fast = matches!(opts.mode, ParseMode::FailFast);
     // The corrupt-record column: the last top-level field of that name (a
     // string, which the caller checks).
@@ -123,10 +150,36 @@ fn read_rows(
         let got = per_row(read, || {
             read_top(&mut Lexer::new(read, opts.lexer()), &mut out, ctx)
         });
-        // In `FAILFAST` such a record fails as malformed, unless the
-        // converters reach an error that fails the query first.
-        if fail_fast && got.is_err() && ctx.moved.load(Relaxed) {
+        // In `FAILFAST` a record that fails fails as malformed, unless the
+        // converters, read in document order over Spark's one parser, reach
+        // an error that fails the query first (a value read in place before
+        // it, in schema order, may not be the first Spark reads).
+        if fail_fast && rewritten.is_none() && matches!(got, Err(Fault::Poison | Fault::Sealed)) {
             rewrite(text, target, ctx)?;
+        }
+        // The upgrade error read in place: Spark's parser may have moved
+        // before it (a map earlier in the document caught one from inside
+        // its value), so the walk decides. It raises the error when the
+        // converters reach it; otherwise the row reads from its rewrite.
+        if rewritten.is_none()
+            && let Err(Fault::Internal(e)) = &got
+            && is_upgrade(e)
+            && let Some((text_read, failed)) = rewrite(text, target, ctx)?
+        {
+            if fail_fast && failed {
+                return Err(MalformedRecordInParsingWithoutSuggestion {
+                    bad_record: text.to_owned(),
+                    fail_fast_mode: "FAILFAST".to_owned(),
+                }
+                .into());
+            }
+            walked.insert(i, (text_read, failed));
+            // The row stopped part way, so what was built is dropped: the
+            // pass reads on to find the other such rows, and the next pass
+            // builds the column.
+            out = Builder::for_type(target)?;
+            records = corrupt.map(|_| StringViewBuilder::with_capacity(json.len()));
+            continue;
         }
         match got {
             Err(Fault::Poison | Fault::Sealed)
@@ -175,6 +228,13 @@ fn read_rows(
             records.append_option(ctx.malformed.load(Relaxed).then_some(text));
         }
     }
+    if !walked.is_empty() {
+        return Ok(Pass {
+            out: None,
+            moved,
+            walked,
+        });
+    }
     // The corrupt-record column replaces the `NULL`s its builder collected.
     if let (Some(index), Some(records), Builder::Struct { children, .. }) =
         (corrupt, records, &mut out)
@@ -182,7 +242,11 @@ fn read_rows(
     {
         *child = Builder::Scalar(Scalar::Str(records));
     }
-    Ok((out.finish(target)?, moved))
+    Ok(Pass {
+        out: Some(out.finish(target)?),
+        moved,
+        walked,
+    })
 }
 
 /// One token of a record, owning its name.
@@ -365,6 +429,11 @@ fn rewrite(
             .collect();
         let raised = RefCell::new(None);
         let mut leaf = |f: &&Field, node: usize| {
+            // A string at a closing bracket: `from_json` has no file bytes,
+            // so Jackson's generator fails to copy the token (Spark 4.3.0).
+            if matches!(tokens.raw.get(node), Some(Raw::End(_))) {
+                return Leaf::Fails;
+            }
             let Some(body) = span_text(text, &tokens, node) else {
                 return Leaf::Fails;
             };

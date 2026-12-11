@@ -3,17 +3,18 @@
 //! from inside a struct or list value, read as Spark reads it: the parser
 //! stays inside that value and the converters above read on from there
 //! (`krishiv_kernels::json::cursor`). The decoder reads the record again
-//! here when [`JsonConverter::moved`] is set.
+//! here when [`JsonConverter::moved`] is set, or when the read in place met
+//! the upgrade error (the walk decides whether Spark reaches it).
 
 use std::cell::RefCell;
 
 use krishiv_common::error::KrishivError;
 use krishiv_kernels::json::cursor::{self, Got, Leaf, Tok};
 
-use super::convert::JsonConverter;
+use super::convert::{JsonConverter, NonString};
 use super::decode::{JVal, shown_name};
 use super::nested::{Fail, NVal, Shape};
-use crate::csv::convert::Kind;
+use crate::csv::convert::{Kind, Val};
 
 /// The record's values as Spark's converters read them over one cursor:
 /// one per column slot (`None` when the root never set it), and whether a
@@ -60,17 +61,25 @@ pub(crate) fn record<'s>(
         Some((slot, &shapes.get(slot)?.as_ref()?.1))
     };
     let raised = RefCell::new(None);
-    let mut leaf = |shape: &&Shape, node: usize| match conv.value(
-        shape,
-        "",
-        nodes.get(node).copied().flatten(),
-        raw,
-    ) {
-        Ok(_) | Err(Fail::Partial(..)) => Leaf::Converts,
-        Err(Fail::Whole(_)) => Leaf::Fails,
-        Err(Fail::Fatal(e)) => {
-            raised.borrow_mut().get_or_insert(e);
-            Leaf::Raises
+    let mut leaf = |shape: &&Shape, node: usize| {
+        // A string column at a closing bracket reads its text under exact
+        // string parsing (the file's bytes); Jackson's generator fails to
+        // copy it otherwise (`JacksonParser`'s string converter, `case
+        // other`; Spark 4.3.0 run of probe 8).
+        if matches!(toks.get(node), Some(Tok::End(_))) {
+            return if conv.text == NonString::Exact {
+                Leaf::Converts
+            } else {
+                Leaf::Fails
+            };
+        }
+        match conv.value(shape, "", nodes.get(node).copied().flatten(), raw) {
+            Ok(_) | Err(Fail::Partial(..)) => Leaf::Converts,
+            Err(Fail::Whole(_)) => Leaf::Fails,
+            Err(Fail::Fatal(e)) => {
+                raised.borrow_mut().get_or_insert(e);
+                Leaf::Raises
+            }
         }
     };
     let root = cursor::walk(&toks, &by_name, &mut leaf);
@@ -170,6 +179,13 @@ impl Reader<'_, '_> {
     /// field's earlier value (or null).
     fn value(&self, got: &Got, shape: &Shape) -> NVal {
         match (got, shape) {
+            // A string read at a closing bracket: its text.
+            (Got::Leaf(node), _) if matches!(self.toks.get(*node), Some(Tok::End(_))) => {
+                match self.toks.get(*node) {
+                    Some(Tok::End(true)) => NVal::Leaf(Val::Text("}".to_owned())),
+                    _ => NVal::Leaf(Val::Text("]".to_owned())),
+                }
+            }
             (Got::Leaf(node), _) => {
                 match self.conv.value(
                     shape,
