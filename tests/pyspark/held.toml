@@ -5,14 +5,11 @@
 ["4.0.5"]
 ids = [
     "test_parity_functions.py::FunctionsParityTests::test_collation",
-    "test_parity_functions.py::FunctionsParityTests::test_first_last_ignorenulls",
     "test_parity_types.py::TypesParityTests::test_collated_string",
 ]
 
 ["4.1.4"]
 ids = [
-    "pandas/test_parity_pandas_map.py::MapInPandasParityTests::test_chain_map_partitions_in_pandas",
-    "pandas/test_parity_pandas_map.py::MapInPandasParityTests::test_large_variable_types",
     "test_parity_functions.py::FunctionsParityTests::test_collation",
     "test_parity_types.py::TypesParityTests::test_collated_string",
 ]
@@ -20,13 +17,9 @@ ids = [
 ["4.2.1"]
 ids = [
     "pandas/test_parity_pandas_cogrouped_map.py::CogroupedApplyInPandasTests::test_with_local_data",
-    "pandas/test_parity_pandas_map.py::MapInPandasParityTests::test_chain_map_partitions_in_pandas",
 ]
 
 ["4.3.0"]
 ids = [
-    "arrow/test_parity_arrow_map.py::ArrowMapParityTests::test_map_in_arrow_legacy_accept_any_iterable",
     "pandas/test_parity_pandas_cogrouped_map_misc.py::CogroupedApplyInPandasMiscTests::test_with_local_data",
-    "pandas/test_parity_pandas_map.py::MapInPandasParityTests::test_chain_map_partitions_in_pandas",
-    "pandas/test_parity_pandas_map.py::MapInPandasParityTests::test_map_in_pandas",
 ]

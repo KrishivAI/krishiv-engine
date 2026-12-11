@@ -18,7 +18,7 @@ use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 use serde_json::Value;
 
-mod vector_support;
+use crate::vector_support;
 use vector_support::random_vector;
 
 fn from_bits(v: &Value) -> Option<Vec<Option<f32>>> {

@@ -216,6 +216,7 @@ pub const FLIGHT_SQL_COMMAND_LABEL: LabelDef = LabelDef {
         "prepared_query",
         "prepared_update",
         "prepared_close",
+        "ingest",
         "catalogs",
         "db_schemas",
         "tables",

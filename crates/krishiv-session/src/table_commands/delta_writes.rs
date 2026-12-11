@@ -51,6 +51,26 @@ pub(crate) enum DeltaTarget {
         partition_by: Vec<String>,
         properties: BTreeMap<String, String>,
     },
+    /// A table that replaces the Delta table `source` reads (`CREATE OR REPLACE TABLE`,
+    /// `REPLACE TABLE`, `createOrReplace`): one commit at the read version + 1, as delta-spark
+    /// writes it.
+    Replace {
+        source: ReadSource,
+        name: Option<String>,
+        partition_by: Vec<String>,
+        properties: BTreeMap<String, String>,
+        /// `CREATE OR REPLACE` (the commit's operation name).
+        or_create: bool,
+        /// A managed catalog table (`operationParameters.isManaged`).
+        managed: bool,
+    },
+}
+
+/// How a new table replaces the one at its location.
+#[derive(Debug, Clone, Copy)]
+struct Replacing {
+    or_create: bool,
+    managed: bool,
 }
 
 /// The read of the Delta table at `path` (already qualified).
@@ -129,54 +149,27 @@ impl Session {
                 properties,
             } => {
                 create_local_root(&source).await?;
-                let a = df.action_analysis().await?;
-                let columns: Vec<TableColumn> = a
-                    .analyzed
-                    .output
-                    .iter()
-                    .map(|c| {
-                        // A query's columns are created nullable, as delta-spark creates them
-                        // (`WRITES.json`: an append of NULL after the CTAS).
-                        TableColumn::new(
-                            c.name.clone(),
-                            krishiv_plan::without_generated_marker(&c.data_type),
-                            true,
-                        )
-                    })
-                    .collect();
-                let schema = arrow_schema(&columns)?;
-                let env = self.query_env();
-                let new = env.catalog.delta.new_table(
-                    &source,
-                    &schema,
+                Box::pin(self.write_new_delta(df, source, name, partition_by, properties, None))
+                    .await?
+            }
+            DeltaTarget::Replace {
+                source,
+                name,
+                partition_by,
+                properties,
+                or_create,
+                managed,
+            } => {
+                let replacing = Replacing { or_create, managed };
+                Box::pin(self.write_new_delta(
+                    df,
+                    source,
+                    name,
                     partition_by,
                     properties,
-                    name,
-                )?;
-                let (hidden, entry) = self
-                    .state
-                    .catalog
-                    .put_hidden_provider(columns.clone(), Arc::new(new) as Arc<dyn TableProvider>);
-                let scan = Scan {
-                    source: ReadSource::Table {
-                        name: vec![hidden],
-                        options: BTreeMap::new(),
-                    },
-                    output: bound(&columns),
-                    version: None,
-                };
-                // The rows, and no rows of the hidden table: its scan in the plan makes the
-                // query load it, so the write's target resolves on the worker.
-                let mut hidden = DataFrame::new(
-                    self.clone(),
-                    Arc::new(krishiv_plan::LogicalPlan::new(
-                        krishiv_plan::PlanNode::Scan(scan.clone()),
-                    )),
-                );
-                hidden.keep.push(entry);
-                let fresh =
-                    DataFrame::new(self.clone(), Arc::clone(&df.plan)).union(&hidden.limit(0));
-                (scan, fresh, None)
+                    Some(replacing),
+                ))
+                .await?
             }
         };
         let analysis = match opened {
@@ -196,6 +189,73 @@ impl Session {
         drop(stream);
         self.refresh_files();
         Ok(())
+    }
+
+    /// The rows of `df` written to a new Delta table at `source` (replacing the table there when
+    /// `replacing` is set): the scan of the hidden provider that writes it and the frame whose
+    /// plan carries the rows.
+    async fn write_new_delta(
+        &self,
+        df: &DataFrame,
+        source: ReadSource,
+        name: Option<String>,
+        partition_by: Vec<String>,
+        properties: BTreeMap<String, String>,
+        replacing: Option<Replacing>,
+    ) -> Result<(Scan, DataFrame, Option<Arc<crate::dataframe::Analysis>>), KrishivError> {
+        let a = df.action_analysis().await?;
+        let columns: Vec<TableColumn> = a
+            .analyzed
+            .output
+            .iter()
+            .map(|c| {
+                // A query's columns are created nullable, as delta-spark creates them
+                // (`WRITES.json`: an append of NULL after the CTAS).
+                TableColumn::new(
+                    c.name.clone(),
+                    krishiv_plan::without_generated_marker(&c.data_type),
+                    true,
+                )
+            })
+            .collect();
+        let schema = arrow_schema(&columns)?;
+        let env = self.query_env();
+        let mut new = env.catalog.delta.new_table(
+            &source,
+            &schema,
+            partition_by,
+            properties,
+            name.clone(),
+        )?;
+        if let Some(r) = replacing {
+            // The table replaced is read in the query's own analysis, so a query that
+            // reads it (`AS SELECT .. FROM t`) and the replace see one snapshot.
+            let old = a.env.catalog.delta.open(&source, name).await?;
+            new = new.replacing((*old).clone(), r.or_create, r.managed);
+        }
+        let (hidden, entry) = self
+            .state
+            .catalog
+            .put_hidden_provider(columns.clone(), Arc::new(new) as Arc<dyn TableProvider>);
+        let scan = Scan {
+            source: ReadSource::Table {
+                name: vec![hidden],
+                options: BTreeMap::new(),
+            },
+            output: bound(&columns),
+            version: None,
+        };
+        // The rows, and no rows of the hidden table: its scan in the plan makes the
+        // query load it, so the write's target resolves on the worker.
+        let mut hidden = DataFrame::new(
+            self.clone(),
+            Arc::new(krishiv_plan::LogicalPlan::new(
+                krishiv_plan::PlanNode::Scan(scan.clone()),
+            )),
+        );
+        hidden.keep.push(entry);
+        let fresh = DataFrame::new(self.clone(), Arc::clone(&df.plan)).union(&hidden.limit(0));
+        Ok((scan, fresh, None))
     }
 
     /// `df` with the columns of `table` by name (ASCII case-insensitively), each stored in the

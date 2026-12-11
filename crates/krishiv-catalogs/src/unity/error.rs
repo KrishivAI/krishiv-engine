@@ -66,6 +66,8 @@ pub enum UnityError {
         /// The OAuth2 `error` code (`invalid_client`, ...), never `error_description`.
         error: Option<String>,
     },
+    /// The catalog's `token = file:` could not be read when a request needed it; nothing was sent.
+    TokenFile(String),
     /// A delegated catalog has no usable user token, or the IdP refused the exchange (UC-5, as Iceberg REST's). The
     /// reason is Krishiv's own text: at most an OAuth `error` code, never a token or `error_description`.
     Delegation(String),
@@ -104,6 +106,7 @@ impl From<HttpError> for UnityError {
                 no_tls_roots,
             },
             HttpError::Egress(r) => Self::Egress(r),
+            HttpError::TokenFile(d) => Self::TokenFile(d),
             HttpError::Delegation(d) => Self::Delegation(d),
             HttpError::DelegationLimit {
                 what,
@@ -158,6 +161,7 @@ impl UnityError {
                 "the token endpoint refused the client credentials: HTTP {status} {}",
                 error.as_deref().unwrap_or("(no error code)")
             ),
+            Self::TokenFile(d) => format!("token file: {}", shortened(d)),
             Self::Delegation(d) => format!("delegation: {}", shortened(d)),
             Self::DelegationLimit { what, value, .. } => format!("limit exceeded: {value} {what}"),
         }

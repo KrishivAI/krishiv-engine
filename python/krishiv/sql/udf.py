@@ -496,3 +496,39 @@ class UDFRegistration:
             name, run, ddl, register_udf.deterministic, register_udf._thread_safe, wrapper
         )
         return return_udf
+
+    # --- pyspark/sql/udf.py:729-782 (`registerJavaFunction`) ---
+    def registerJavaFunction(
+        self,
+        name: str,
+        javaClassName: str,
+        returnType: DataType | str | None = None,
+    ) -> None:
+        """Register a Java user-defined function as a SQL function.
+
+        Krishiv runs no JVM, so no Java class can be loaded: as Spark does for a class missing from its
+        classpath, this fails with ``_LEGACY_ERROR_TEMP_1329`` (after checking ``returnType``, as Spark does).
+        """
+        if returnType is not None and not isinstance(returnType, DataType):
+            _parse_datatype_string(returnType)
+        raise _java_class_not_loaded(javaClassName)
+
+    # --- pyspark/sql/udf.py:784-805 (`registerJavaUDAF`) ---
+    def registerJavaUDAF(self, name: str, javaClassName: str) -> None:
+        """Register a Java user-defined aggregate function as a SQL function.
+
+        Krishiv runs no JVM: this fails with ``_LEGACY_ERROR_TEMP_1329``, Spark's error for a class missing from
+        its classpath.
+        """
+        raise _java_class_not_loaded(javaClassName)
+
+
+def _java_class_not_loaded(java_class_name: str) -> Exception:
+    """Spark's ``QueryCompilationErrors.cannotLoadClassWhenRegisteringFunctionError`` (no JVM, no class)."""
+    from krishiv.errors import AnalysisException
+
+    return AnalysisException(
+        f"Can not load class {java_class_name}, please make sure it is on the classpath.",
+        errorClass="_LEGACY_ERROR_TEMP_1329",
+        messageParameters={"className": java_class_name},
+    )

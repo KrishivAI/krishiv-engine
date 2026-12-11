@@ -213,6 +213,31 @@ impl PythonUdfLibrary {
             .epoch
     }
 
+    /// The registered names, UDFs then UDTFs, lower-cased as Spark's function registries
+    /// store them (`SHOW FUNCTIONS`, `spark.catalog.listFunctions`: Spark lists both).
+    pub(crate) fn names(&self) -> Vec<String> {
+        let inner = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        inner
+            .udfs
+            .keys()
+            .chain(inner.udtfs.keys())
+            .cloned()
+            .collect()
+    }
+
+    /// `DROP TEMPORARY FUNCTION name` (any case): removes the UDF of that name, else the
+    /// UDTF, as Spark 4.2.0's `SessionCatalog.dropTempFunction` tries the function
+    /// registry before the table-function one. Whether one was removed.
+    pub(crate) fn drop_function(&self, name: &str) -> bool {
+        let key = name.to_lowercase();
+        let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        let dropped = inner.udfs.remove(&key).is_some() || inner.udtfs.remove(&key).is_some();
+        if dropped {
+            inner.epoch = inner.epoch.wrapping_add(1);
+        }
+        dropped
+    }
+
     /// The analyzer's entry for `name` (any case), if registered. Its
     /// identity names the UDF as it was registered, as Spark names the
     /// expression by the registered name.
@@ -679,11 +704,15 @@ impl crate::Session {
     ///
     /// # Errors
     /// `KRISHIV_INTERNAL_ERROR` when `def.eval_type` is not 300, 301 or 302
-    /// or the return type is not a struct.
+    /// or the return type is not a struct; `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only
+    /// session (ON-E1).
     pub fn register_python_udtf(
         &self,
         def: PythonUdtfDef,
     ) -> Result<PythonUdtfEntry, KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         self.state.python_udfs.register_udtf(def)
     }
 
@@ -744,6 +773,9 @@ impl crate::Session {
     /// version, which plans name the UDF by. The callable itself stays with
     /// the runtime set by [`set_python_udf_runtime`](Self::set_python_udf_runtime),
     /// keyed by name and version.
+    ///
+    /// It has no error to give, so it does not refuse in a read-only session (ON-E1): the transports
+    /// refuse client code before it is reached (Spark Connect's `register_function` and inline UDFs).
     pub fn register_python_udf(&self, def: PythonUdfDef) -> PythonUdfEntry {
         self.state.python_udfs.register(def)
     }

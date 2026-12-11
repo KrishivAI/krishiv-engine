@@ -65,6 +65,10 @@ pub(super) fn catalog(
     )?;
     Ok(RestCatalog::new(
         decl,
+        matches!(
+            decl.auth,
+            krishiv_session::catalog_decl::CatalogAuth::Delegated { .. }
+        ),
         Arc::new(client),
         METADATA_TTL,
         false,

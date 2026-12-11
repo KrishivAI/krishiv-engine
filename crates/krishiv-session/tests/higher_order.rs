@@ -540,6 +540,29 @@ fn higher_order_output_names_and_types() {
     );
 }
 
+/// `array_sort(arr)` is named with the comparator Spark writes into it (golden
+/// `tests/fixtures/spark-4.2.1/function-matrix/cases/lambda.jsonl`, `SELECT array_sort(array(1, 2))`).
+#[test]
+fn one_argument_array_sort_is_named_with_its_default_comparator() {
+    let s = session();
+    let df = block_on(s.sql("SELECT array_sort(array(1, 2)), array_sort(ys) FROM t")).unwrap();
+    let batches = block_on(df.collect()).unwrap();
+    let comparator = "lambdafunction((IF(((namedlambdavariable() IS NULL) AND (namedlambdavariable() IS NULL)), 0, \
+        (IF((namedlambdavariable() IS NULL), 1, (IF((namedlambdavariable() IS NULL), -1, \
+        (IF((namedlambdavariable() < namedlambdavariable()), -1, \
+        (IF((namedlambdavariable() > namedlambdavariable()), 1, 0)))))))))), \
+        namedlambdavariable(), namedlambdavariable())";
+    let schema = batches[0].schema();
+    assert_eq!(
+        schema.field(0).name(),
+        &format!("array_sort(array(1, 2), {comparator})")
+    );
+    assert_eq!(
+        schema.field(1).name(),
+        &format!("array_sort(ys, {comparator})")
+    );
+}
+
 #[test]
 fn lambda_variables_respect_case_sensitivity() {
     let s = session();

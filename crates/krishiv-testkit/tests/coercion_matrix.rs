@@ -199,12 +199,13 @@ fn coercion_matrix_analyzes_as_spark_does() {
         }
     }
     let (total, passed) = (rows.len(), rows.len() - failures.len());
-    // Of 15,038 matrix rows, 12,827 resolve as Spark resolves them (319 more
+    // Of 15,038 matrix rows, 13,163 resolve as Spark resolves them (319 more
     // since interval literals and arithmetic, P2-T001b; 87 more since a
     // string beside a number is a `double` with ANSI off and `sum`/`avg` take
     // a timestamp; 270 more since comparisons, `IN` and `CASE` coerce a
-    // string implicitly with ANSI off, R1-Q-3).
-    assert_eq!((total, passed), (15038, 12827));
+    // string implicitly with ANSI off, R1-Q-3; 336 more since an equality
+    // over maps is named `=` and `nullif` shows Spark's rewritten comparison).
+    assert_eq!((total, passed), (15038, 13221));
     let dir = root.join(MANIFEST_DIR);
     if std::env::var_os("KRISHIV_UPDATE_MANIFEST").is_some() {
         let mut by_form: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
@@ -247,4 +248,125 @@ fn coercion_matrix_analyzes_as_spark_does() {
         "unlisted failures: {new:#?}\nlisted but passing: {fixed:#?}\n\
          failing for another reason (listed, now): {changed:#?}"
     );
+}
+
+/// Spark 4.2.0 with `spark.sql.ansi.enabled=false` (`BooleanEqualityTypeCoercion`): `=` and `<=>` between a
+/// boolean and a number cast the boolean to the number's type, and a comparison with a numeric literal 1 or
+/// 0 is the boolean itself (`b = 1` is `b`, `0 <=> b` is `((b IS NOT NULL) AND (NOT b))`), which the column
+/// name shows. Names and rows from a run of the 4.2.0 oracle.
+#[test]
+fn boolean_equality_with_ansi_off_is_spark_boolean_equality()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = krishiv_session::Session::new()?;
+    futures::executor::block_on(s.sql("SET spark.sql.ansi.enabled=false"))?;
+    let run = |sql: &str| -> Result<(Vec<String>, Vec<String>), Box<dyn std::error::Error>> {
+        let batches =
+            futures::executor::block_on(futures::executor::block_on(s.sql(sql))?.collect())?;
+        let names = batches[0]
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        let mut rows = Vec::new();
+        for b in &batches {
+            for r in 0..b.num_rows() {
+                let row: String = b
+                    .columns()
+                    .iter()
+                    .map(|c| {
+                        match (
+                            arrow_array::Array::is_null(c, r),
+                            arrow_array::cast::AsArray::as_boolean(c).value(r),
+                        ) {
+                            (true, _) => 'n',
+                            (false, true) => 't',
+                            (false, false) => 'f',
+                        }
+                    })
+                    .collect();
+                rows.push(row);
+            }
+        }
+        Ok((names, rows))
+    };
+    let cases: [(&str, &[&str], &[&str]); 6] = [
+        (
+            "SELECT b = n, n <=> b, b <> n FROM VALUES (true, 1), (true, 2), (false, 0), (false, -1), (NULL, 1), \
+             (true, NULL) AS t(b, n)",
+            &["(b = n)", "(n <=> b)", "(NOT (b = n))"],
+            &["ttf", "fft", "ttf", "fft", "nfn", "nfn"],
+        ),
+        (
+            "SELECT b = d, d <=> b FROM VALUES (true, 1.0D), (true, 0.5D), (false, 0.0D), (NULL, 0.0D) AS t(b, d)",
+            &["(b = d)", "(d <=> b)"],
+            &["tt", "ff", "tt", "nf"],
+        ),
+        (
+            "SELECT b = CAST(1.00 AS DECIMAL(10,2)), b <=> CAST(0 AS DECIMAL(10,2)) FROM VALUES (true), (false), \
+             (NULL) AS t(b)",
+            &[
+                "(b = CAST(1.00 AS DECIMAL(10,2)))",
+                "(b <=> CAST(0 AS DECIMAL(10,2)))",
+            ],
+            &["tf", "ft", "nf"],
+        ),
+        (
+            "SELECT 1 = b, 0 = b, b <=> 1, 0.0D = b, b = 2.5D, b = CAST(NULL AS INT) FROM VALUES (true), (false), \
+             (NULL) AS t(b)",
+            &[
+                "b",
+                "(NOT b)",
+                "((b IS NOT NULL) AND b)",
+                "(NOT b)",
+                "(b = 2.5)",
+                "(b = CAST(NULL AS INT))",
+            ],
+            &["tftffn", "ftftfn", "nnfnnn"],
+        ),
+        (
+            "SELECT true = 1, false = 0, true = 2, true <=> 1, false <=> 0, CAST(NULL AS BOOLEAN) <=> 1, \
+             CAST(NULL AS BOOLEAN) = 0, 1.0 = true",
+            &[
+                "true",
+                "(NOT false)",
+                "(true = 2)",
+                "((true IS NOT NULL) AND true)",
+                "((false IS NOT NULL) AND (NOT false))",
+                "((CAST(NULL AS BOOLEAN) IS NOT NULL) AND CAST(NULL AS BOOLEAN))",
+                "(NOT CAST(NULL AS BOOLEAN))",
+                "true",
+            ],
+            &["ttfttfnt"],
+        ),
+        (
+            "SELECT true = 1.0D, true = 1.0F, false = -0.0D, true = 1.00BD, false = 0.00, true <> 1, false <> 0, \
+             1 = false",
+            &[
+                "true",
+                "true",
+                "(NOT false)",
+                "true",
+                "(NOT false)",
+                "(NOT true)",
+                "(NOT (NOT false))",
+                "false",
+            ],
+            &["tttttfff"],
+        ),
+    ];
+    for (sql, names, rows) in cases {
+        let (got_names, got_rows) = run(sql)?;
+        assert_eq!(got_names, names, "{sql}");
+        assert_eq!(got_rows, rows, "{sql}");
+    }
+    let (_, rows) = run("SELECT b FROM VALUES (true), (false), (NULL) AS t(b) WHERE b = 1")?;
+    assert_eq!(rows, ["t"]);
+    // The rule is ANSI off only.
+    futures::executor::block_on(s.sql("SET spark.sql.ansi.enabled=true"))?;
+    let err = futures::executor::block_on(s.sql("SELECT true = 1"))
+        .map(|_| ())
+        .unwrap_err();
+    assert!(err.to_string().contains("BINARY_OP_DIFF_TYPES"), "{err}");
+    Ok(())
 }

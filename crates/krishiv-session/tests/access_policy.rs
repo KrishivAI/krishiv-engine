@@ -12,8 +12,8 @@
 //! * a filtered reader cannot write; denials do not reveal existence;
 //! * `PathPrefixPolicy` keeps reads and writes under its roots.
 #![cfg(test)]
-mod file_url;
-mod literal_path;
+use crate::file_url;
+use crate::literal_path;
 use file_url::file_url;
 use literal_path::sql_path;
 

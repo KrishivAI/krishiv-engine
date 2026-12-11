@@ -10,7 +10,7 @@ use std::sync::Arc;
 use krishiv_types::DataType;
 
 use crate::analyzer::SparkProfile;
-use crate::{Expr, ExprNode, Literal, Origin};
+use crate::{AttrId, BoundColumn, Expr, ExprNode, Literal, Origin, ResolvedExpr};
 
 /// The pattern `from_unixtime` and `unix_timestamp` default to.
 const DEFAULT_PATTERN: &str = "yyyy-MM-dd HH:mm:ss";
@@ -83,26 +83,40 @@ pub(super) fn spark_display(
 }
 
 /// `(l, r) -> if(l is null and r is null, 0, if(l is null, 1, if(r is null, -1, if(l < r, -1,
-/// if(l > r, 1, 0)))))`, Spark's `ArraySort.comparator`, as `array_sort(array)` shows it.
+/// if(l > r, 1, 0)))))`, Spark's `ArraySort.comparator`, as `array_sort(array)` shows it once
+/// analyzed: its variables are bound, so they print as `namedlambdavariable()`.
 fn default_comparator(origin: Origin) -> Expr {
     let call = |n: &str, a: Vec<Expr>| Expr::function(n, a).with_origin(origin);
     let number = |n: i32| Expr::new(ExprNode::Literal(Literal::Integer(n))).with_origin(origin);
-    let variable = |n: &str| Expr::column([n]).with_origin(origin);
+    // Display only: the identities just mark the variables bound (never read by a plan).
+    let param = |id: u64, name: &str| BoundColumn {
+        id: AttrId(id),
+        name: name.to_owned(),
+        data_type: DataType::Null,
+        nullable: true,
+    };
+    let (l, r) = (param(0, "l"), param(1, "r"));
+    let variable = |c: &BoundColumn| {
+        Expr::new(ExprNode::Resolved(ResolvedExpr::LambdaVar(c.clone()))).with_origin(origin)
+    };
     let choose =
         |test: Expr, then: i32, otherwise: Expr| call("if", vec![test, number(then), otherwise]);
-    // Spark's text names every test of one side alike: the variables print without their names.
-    let missing = |n: &str| call("isnull", vec![variable(n)]);
+    let missing = |c: &BoundColumn| call("isnull", vec![variable(c)]);
     let ordered = choose(
-        call("<", vec![variable("l"), variable("r")]),
+        call("<", vec![variable(&l), variable(&r)]),
         -1,
-        choose(call(">", vec![variable("l"), variable("r")]), 1, number(0)),
+        choose(call(">", vec![variable(&l), variable(&r)]), 1, number(0)),
     );
     let body = choose(
-        call("and", vec![missing("l"), missing("r")]),
+        call("and", vec![missing(&l), missing(&r)]),
         0,
-        choose(missing("l"), 1, choose(missing("r"), -1, ordered)),
+        choose(missing(&l), 1, choose(missing(&r), -1, ordered)),
     );
-    Expr::lambda(vec!["l".to_owned(), "r".to_owned()], body).with_origin(origin)
+    Expr::new(ExprNode::Lambda {
+        params: vec![l, r],
+        body: Arc::new(body),
+    })
+    .with_origin(origin)
 }
 
 /// `to_char` and `to_varchar` of a datetime are `date_format`; of a binary value they are the encoding the

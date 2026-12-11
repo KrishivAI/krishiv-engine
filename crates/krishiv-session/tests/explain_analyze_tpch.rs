@@ -5,7 +5,7 @@
 //! spill bytes under a tight memory limit.
 #![cfg(test)]
 
-mod common;
+use crate::common;
 
 use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;

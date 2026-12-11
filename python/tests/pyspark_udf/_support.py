@@ -23,16 +23,12 @@ from krishiv.errors import (  # noqa: F401  (re-exported names the adapted tests
     PySparkException,
     PySparkNotImplementedError,
     PySparkTypeError,
+    PythonException,
 )
 from krishiv.sql import Row, SparkSession
 from krishiv.sql import session as _session
 from krishiv.sql.udf import PythonEvalType  # noqa: F401
 from krishiv.testing import assertDataFrameEqual  # noqa: F401
-
-#: Spark's ``PythonException`` is a captured JVM exception; Krishiv raises a ``PySparkException`` with the
-#: ``PYTHON_EXCEPTION`` condition. The alias keeps ``assertRaises(PythonException)`` as strict as the class
-#: hierarchy allows.
-PythonException = PySparkException
 
 
 def have_package(name: str) -> bool:

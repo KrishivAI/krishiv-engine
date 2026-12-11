@@ -244,6 +244,7 @@ fn every_node_and_expression_form_hashes_distinctly() {
     let lit = |v: i32| Arc::new(Expr::literal(Literal::Integer(v)));
     let unresolved = |node: ExprNode| Arc::new(Expr::new(node));
     let call = |name: &str| FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: name.to_owned(),
         qualifier: Vec::new(),

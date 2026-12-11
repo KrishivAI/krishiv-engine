@@ -53,7 +53,7 @@ use krishiv_plan::analyzer::{
     BoxFuture, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
 };
 use krishiv_plan::procedure::Procedure;
-use krishiv_session::catalog_decl::{CatalogAuth, CatalogDecl, CatalogStorage};
+use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
 };
@@ -144,8 +144,11 @@ pub(crate) struct RestCatalog {
 }
 
 impl RestCatalog {
+    /// `per_user`: the catalog answers per user (`delegated`, or `option.actAsUser`), so a
+    /// `loadTable` answer is cached per identity key, never shared between users.
     pub(crate) fn new(
         decl: &CatalogDecl,
+        per_user: bool,
         client: Arc<RestClient>,
         ttl: Duration,
         writes: bool,
@@ -156,7 +159,7 @@ impl RestCatalog {
             name: decl.name.clone(),
             client,
             storage: decl.storage,
-            delegated: matches!(decl.auth, CatalogAuth::Delegated { .. }),
+            delegated: per_user,
             writes,
             ttl,
             epoch: Arc::new(AtomicU64::new(0)),

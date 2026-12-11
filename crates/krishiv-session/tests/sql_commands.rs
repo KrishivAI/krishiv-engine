@@ -1330,3 +1330,163 @@ fn a_core_type_mismatch_hides_a_secret_value() {
     );
     assert!(shown.contains("*********(redacted)"), "{shown}");
 }
+
+/// A Spark key Krishiv takes as an alias of an entry without a default (`spark.sql.shuffle.partitions`, a
+/// hint) answers Spark's default while unset, in `conf.get` (Connect `Config` `Get`) and in `SET key`;
+/// once set, the value set.
+#[test]
+fn an_aliased_spark_key_without_a_krishiv_default_answers_sparks() {
+    let s = session();
+    let key = "spark.sql.shuffle.partitions";
+    assert_eq!(
+        s.conf().get_as_spark(key),
+        krishiv_session::SparkConfValue::Value("200".to_owned())
+    );
+    let (_, shown) = rows(&s, &format!("SET {key}"));
+    assert_eq!(shown, vec![vec![key.to_owned(), "200".to_owned()]]);
+    block_on(s.sql(&format!("SET {key}=64"))).unwrap();
+    assert_eq!(
+        s.conf().get_as_spark(key),
+        krishiv_session::SparkConfValue::Value("64".to_owned())
+    );
+}
+
+/// ON-E1: a read-only child of a session reads, keeps the flag through a clone, and refuses every
+/// statement that is not a read, setting changes and DataFrame temporary views.
+#[test]
+fn a_read_only_child_session_only_reads() {
+    let base = session();
+    let s = base.new_read_only_session_with_profile(base.spark_profile());
+    assert!(s.is_read_only() && !base.is_read_only());
+    assert!(s.clone_session().unwrap().is_read_only());
+    assert_eq!(rows(&s, "SELECT 1 AS x").1, vec![vec!["1".to_owned()]]);
+    let refused = "KRISHIV_MCP_STATEMENT_NOT_ALLOWED";
+    assert_eq!(
+        class(block_on(s.sql("CREATE TABLE t (a INT)"))).name(),
+        refused
+    );
+    assert_eq!(
+        class(block_on(s.sql("SET spark.sql.ansi.enabled=false"))).name(),
+        refused
+    );
+    let df = block_on(s.sql("SELECT 1 AS x")).unwrap();
+    assert_eq!(class(block_on(df.create_temp_view("v"))).name(), refused);
+    assert_eq!(
+        class(block_on(df.create_or_replace_temp_view("v"))).name(),
+        refused
+    );
+    // A read by path is the read-only rule's refusal, whatever the base session may read.
+    let dir = tempfile::tempdir().unwrap();
+    let by_path = format!("SELECT * FROM parquet.`{}`", dir.path().display());
+    let e = block_on(s.sql(&by_path)).unwrap_err();
+    assert_eq!(e.error_class().name(), refused);
+    assert!(
+        e.to_string()
+            .contains("of class READ, but it reads by path."),
+        "{e}"
+    );
+    // The catalog API's drop of a global view (`authorize_as`, not `Session::sql`): refused, and
+    // the base session's view stays.
+    block_on(base.sql("CREATE GLOBAL TEMPORARY VIEW g AS SELECT 1 AS x")).unwrap();
+    assert_eq!(
+        class(block_on(s.catalog().drop_global_temp_view("g"))).name(),
+        refused
+    );
+    assert_eq!(rows(&base, "SELECT * FROM global_temp.g").1.len(), 1);
+    // A missing view is refused too: the refusal comes before the existence check, so it says
+    // nothing about which global views exist.
+    assert_eq!(
+        class(block_on(s.catalog().drop_global_temp_view("no_such_view"))).name(),
+        refused
+    );
+    // The session's runtime configuration refuses every change and keeps the value.
+    let key = "spark.sql.caseSensitive";
+    let before = s.conf().get(key);
+    assert_eq!(class(s.conf().set(key, "true")).name(), refused);
+    assert_eq!(class(s.conf().unset(key)).name(), refused);
+    assert_eq!(s.conf().get(key), before);
+    // No UDF registers: user code cannot reach a read-only session's analysis.
+    assert_eq!(class(s.register_udf(One)).name(), refused);
+    // Nor a temporary table: the session's own registrations are refused as its temporary views are.
+    let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "a",
+        arrow_schema::DataType::Int32,
+        false,
+    )]));
+    assert_eq!(
+        class(s.register_batches("mem", std::sync::Arc::clone(&schema), Vec::new())).name(),
+        refused
+    );
+    let source: krishiv_session::BatchSource = std::sync::Arc::new(|| Ok(Vec::new()));
+    assert_eq!(
+        class(s.register_batch_source("src", "test", schema, source)).name(),
+        refused
+    );
+    let names = s.temp_table_names();
+    assert!(!names.iter().any(|n| n == "mem" || n == "src"), "{names:?}");
+    assert!(block_on(s.sql("SELECT one()")).is_err());
+}
+
+/// ON-E1: a read the caller's own policy denies stays `KRISHIV_INSUFFICIENT_PERMISSIONS` in a
+/// read-only session (the client lacks the grant); a write is the read-only class.
+#[test]
+fn a_read_only_session_keeps_the_policy_read_denials() {
+    use std::sync::Arc;
+
+    use krishiv_session::auth::{Role, RolePolicy};
+    use krishiv_session::{AccessPolicy, PolicyVersion, Principal};
+
+    let base = session();
+    let viewer: Arc<dyn AccessPolicy> = Arc::new(RolePolicy::new(
+        Some(Role::Viewer),
+        Role::Admin,
+        PolicyVersion(1),
+    ));
+    let s = base.new_read_only_session_as_with_profile(
+        Principal::new("vera", krishiv_common::principal::PrincipalKind::User),
+        viewer,
+        base.spark_profile(),
+    );
+    assert_eq!(
+        class(block_on(s.sql("SELECT * FROM people"))).name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS"
+    );
+    assert_eq!(
+        class(block_on(s.sql("DROP VIEW IF EXISTS people"))).name(),
+        "KRISHIV_MCP_STATEMENT_NOT_ALLOWED"
+    );
+}
+
+/// A native UDF of no arguments answering 1 (the read-only test's registration).
+#[derive(Debug)]
+struct One;
+
+impl krishiv_session::ScalarUdf for One {
+    fn name(&self) -> &str {
+        "one"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn signature(&self) -> &krishiv_session::Signature {
+        static SIG: std::sync::OnceLock<krishiv_session::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| krishiv_session::Signature::Exact(Vec::new()))
+    }
+    fn return_field(
+        &self,
+        _: &[krishiv_session::ArgField],
+    ) -> Result<krishiv_session::ReturnField, krishiv_session::UdfError> {
+        Ok(krishiv_session::ReturnField {
+            data_type: krishiv_types::DataType::Integer,
+            nullable: false,
+        })
+    }
+    fn invoke(
+        &self,
+        _: &[krishiv_session::UdfArg<'_>],
+        _: usize,
+        _: &krishiv_session::InvokeContext,
+    ) -> Result<arrow_array::ArrayRef, krishiv_session::UdfError> {
+        Ok(std::sync::Arc::new(arrow_array::Int32Array::from(vec![1])) as arrow_array::ArrayRef)
+    }
+}

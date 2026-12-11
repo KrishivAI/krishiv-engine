@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# This file was originally created by a porting script from:
+#   https://github.com/lakehq/sail/tree/43b6ed8221de5c4c4adbedbb267ae1351158b43c/crates/sail-spark-connect/tests/gold_data/function
+# This file is part of the implementation of the datafusion-spark function library.
+# For more information, please see:
+#   https://github.com/apache/datafusion/issues/15914
+
+## Original Query: SELECT crc32('Spark');
+## PySpark 3.5.5 Result: {'crc32(Spark)': 1557323817, 'typeof(crc32(Spark))': 'bigint', 'typeof(Spark)': 'string'}
+
+# Basic crc32 tests
+query I
+SELECT crc32('Spark');
+----
+1557323817
+
+query I
+SELECT crc32('');
+----
+0
+
+query I
+SELECT crc32(CAST('' AS BINARY));
+----
+0
+
+# Test with different types
+query I
+SELECT crc32(NULL);
+----
+NULL
+
+query I
+SELECT crc32(arrow_cast('Spark', 'LargeUtf8'));
+----
+1557323817
+
+query I
+SELECT crc32(CAST('Spark' AS STRING));
+----
+1557323817
+
+query I
+SELECT crc32(arrow_cast('Spark', 'Utf8'));
+----
+1557323817
+
+query I
+SELECT crc32(CAST('Spark' AS BINARY));
+----
+1557323817
+
+query I
+SELECT crc32(arrow_cast(CAST('Spark' AS BINARY), 'FixedSizeBinary(5)'));
+----
+1557323817
+
+query I
+SELECT crc32(arrow_cast('Spark', 'LargeBinary'));
+----
+1557323817
+
+query I
+SELECT crc32(arrow_cast('Spark', 'BinaryView'));
+----
+1557323817
+
+query I
+select crc32(arrow_cast(null, 'Dictionary(Int32, Utf8)'))
+----
+NULL
+
+query I
+SELECT crc32(arrow_cast('Spark', 'Dictionary(Int32, Utf8)'));
+----
+1557323817
+
+query I
+SELECT crc32(v) FROM (VALUES ('Spark'), (NULL), ('Spark')) AS t(v);
+----
+1557323817
+NULL
+1557323817
+
+# Spark's `Crc32.inputTypes` is BINARY. Only a STRING argument is cast to it.
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `crc32` requires the "BINARY" type, however it has the type "INT"\. SQLSTATE: 42K09
+SELECT crc32(CAST(1 AS INT));
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `crc32` requires the "BINARY" type, however it has the type "BIGINT"\. SQLSTATE: 42K09
+SELECT crc32(1);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `crc32` requires the "BINARY" type, however it has the type "DOUBLE"\. SQLSTATE: 42K09
+SELECT crc32(CAST(1.5 AS DOUBLE));
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `crc32` requires the "BINARY" type, however it has the type "BOOLEAN"\. SQLSTATE: 42K09
+SELECT crc32(true);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `crc32` requires the "BINARY" type, however it has the type "DATE"\. SQLSTATE: 42K09
+SELECT crc32(DATE '2024-01-01');
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `crc32` requires the "BINARY" type, however it has the type "ARRAY<STRING>"\. SQLSTATE: 42K09
+SELECT crc32(array('a'));
+
+query error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The `crc32` requires 1 parameters but the actual number is 2\.
+SELECT crc32('a', 'b');
+
+# With ANSI mode on, a STRING argument is still cast to BINARY, and an INT is still rejected.
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query I
+SELECT crc32('Spark');
+----
+1557323817
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `crc32` requires the "BINARY" type, however it has the type "INT"\. SQLSTATE: 42K09
+SELECT crc32(CAST(1 AS INT));
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;

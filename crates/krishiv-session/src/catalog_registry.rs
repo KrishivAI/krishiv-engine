@@ -50,7 +50,8 @@ use crate::catalog_decl::{
     DeclMode, Delegation,
 };
 
-/// Who a declared catalog answers: for a `delegated` catalog the catalog,
+/// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
+/// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
 /// the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 /// acting for it; for every other mode the catalog alone (every caller is the server). No token,
 /// token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
@@ -68,6 +69,9 @@ pub struct IdentityKey {
     /// The principal without its groups (kind, tenant, name, `delegated_by`): what per-principal
     /// limits count by, so a caller cannot get a fresh budget by varying its groups.
     pub limit_key: Option<String>,
+    /// `Principal::name` (already part of `principal_id`): the end user a catalog with
+    /// `option.actAsUser` names; `None` for the server identity.
+    pub name: Option<String>,
 }
 
 impl IdentityKey {
@@ -80,6 +84,7 @@ impl IdentityKey {
             tenant: None,
             delegated_by: None,
             limit_key: None,
+            name: None,
         }
     }
 
@@ -98,6 +103,7 @@ impl IdentityKey {
             tenant: principal.tenant.clone(),
             delegated_by: principal.delegated_by.clone(),
             limit_key: Some(format!("{} by {by}", bare.id())),
+            name: Some(principal.name.clone()),
         }
     }
 }
@@ -507,6 +513,11 @@ pub struct CatalogDeps {
     pub max_exchanges_per_minute: usize,
     /// `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`.
     pub max_distinct_exchanges_per_minute: usize,
+    /// In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories a
+    /// declared catalog with `storage = allowed-prefixes` may name `file://` locations under
+    /// (ADR 0046 §3a). Empty in embedded mode, when unset, or when a root is invalid (the
+    /// runtime refuses that at startup): a remote catalog's `file://` location is then refused.
+    pub local_roots: Vec<std::path::PathBuf>,
 }
 
 impl fmt::Debug for CatalogDeps {
@@ -522,6 +533,7 @@ impl fmt::Debug for CatalogDeps {
                 "max_distinct_exchanges_per_minute",
                 &self.max_distinct_exchanges_per_minute,
             )
+            .field("local_roots", &self.local_roots.len())
             .finish()
     }
 }
@@ -541,7 +553,15 @@ impl CatalogDeps {
             max_response_bytes: 256 << 20,
             max_exchanges_per_minute: 60,
             max_distinct_exchanges_per_minute: 20,
+            local_roots: Vec::new(),
         }
+    }
+
+    /// The same with `roots` as the server's canonical local roots ([`Self::local_roots`]).
+    #[must_use]
+    pub fn with_local_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
+        self.local_roots = roots;
+        self
     }
 
     /// The same with the admin's egress proxy.
@@ -578,6 +598,11 @@ impl CatalogDeps {
         }
         if let Some(n) = count(&CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE) {
             deps.max_distinct_exchanges_per_minute = n;
+        }
+        if mode == DeclMode::Server {
+            // An invalid root fails the runtime's start (`allowed_roots` there); here it only
+            // keeps the list empty, which refuses every `file://` location.
+            deps.local_roots = crate::access::allowed_roots(config).unwrap_or_default();
         }
         deps
     }
@@ -961,7 +986,8 @@ impl CatalogRegistry {
     ///
     /// The catalog `name` (any letter case) as a principal of `tenant` sees it: `None` when it is
     /// not declared or not visible, the same answer either way (hidden means absent).
-    /// It answers as the server: a `delegated` catalog fails every call for want of a user token.
+    /// It answers as the server: a `delegated` catalog fails every call for want of a user token,
+    /// and a catalog with `option.actAsUser` for want of an end user to name.
     #[must_use]
     pub fn catalog(&self, name: &str, tenant: Option<&str>) -> Option<Arc<dyn Catalog>> {
         self.catalog_for(name, tenant, None, None, &Arc::default())
@@ -1008,8 +1034,9 @@ impl CatalogRegistry {
     }
 }
 
-/// Who calls `decl`'s catalog (§3.2): only a delegated catalog tells callers apart; for the others
-/// the key is the catalog and no user token goes anywhere.
+/// Who calls `decl`'s catalog (§3.2): a delegated catalog and a token catalog acting for its users
+/// (`option.actAsUser`) tell callers apart by the session's principal; for the others the key is the
+/// catalog. A user token goes only to a delegated catalog.
 fn caller_of(
     decl: &CatalogDecl,
     principal: Option<&Principal>,
@@ -1021,8 +1048,23 @@ fn caller_of(
             inbound.map(|i| i.method),
             inbound.and_then(|i| i.credential.clone()),
         ),
+        // A catalog that takes the server's token and acts for the call's user (`option.actAsUser`,
+        // checked at build time by its factory) needs the user's identity, and no user token.
+        (CatalogAuth::Token(_), Some(p)) if acts_as_user(decl) => CatalogCaller::new(
+            IdentityKey::of(decl.name.clone(), p),
+            inbound.map(|i| i.method),
+            None,
+        ),
         _ => CatalogCaller::server(decl.name.clone()),
     }
+}
+
+/// `option.actAsUser` of `decl` is on. The factory refuses any value but `true` or `false` when the
+/// catalog is built, so a malformed value never reaches a call.
+fn acts_as_user(decl: &CatalogDecl) -> bool {
+    decl.options
+        .get("actAsUser")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
 }
 
 /// Resolves every secret reference of `decl` once, so a missing variable or an unsafe file stops
@@ -1052,7 +1094,8 @@ fn check_secrets(decl: &CatalogDecl) -> Result<(), KrishivError> {
 pub(crate) struct DeclaredView {
     registry: Arc<CatalogRegistry>,
     tenant: Option<String>,
-    /// The session's principal, for delegated catalogs' identity keys.
+    /// The session's principal, for the identity keys of delegated catalogs and of token catalogs
+    /// with `option.actAsUser`.
     principal: Option<Arc<Principal>>,
     /// The session's latest authentication, snapshotted for this view's query.
     inbound: Option<Inbound>,

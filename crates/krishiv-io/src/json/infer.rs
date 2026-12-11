@@ -319,7 +319,7 @@ impl Infer<'_> {
         };
         if self.time_type && matches!(self.dt.parse_time(p()), Ok(Some(_))) {
             Ty::Time
-        } else if self.default_ntz && matches!(self.dt.parse_ntz_exact(p()), Ok(Some(_))) {
+        } else if self.default_ntz && matches!(self.dt.parse_ntz(p()), Ok(Some(_))) {
             Ty::Ntz
         } else if matches!(self.dt.parse_timestamp_exact(p()), Ok(Some(_)))
             || (self.legacy && krishiv_kernels::text::spark_string_to_timestamp_ntz(s).is_some())
@@ -586,15 +586,20 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(WholeText, Option<Reservatio
         }
         let bytes = r.take().unwrap_or_default();
         let (charset, body) = ctx.o.whole_file(&bytes);
-        // The bytes and the text made of them are both held while decoding.
+        // The bytes and the text made of them are both held while decoding;
+        // the value tree parsed from the text is held beside the text.
         let decoded = WholeText::malformed_size(ctx.o, charset, body)
             .unwrap_or_else(|| charset.decoded_len(body));
+        let tree =
+            super::tree_size::tree_size(ctx.o.syntax, charset, body, charset.decoded_len(body));
         ctx.io
             .resize_reservation(&mut held, bytes.capacity().saturating_add(decoded))
             .await?;
         let text = WholeText::of(ctx.o, charset, body);
         drop(bytes);
-        ctx.io.resize_reservation(&mut held, text.size()).await?;
+        ctx.io
+            .resize_reservation(&mut held, text.size().saturating_add(tree))
+            .await?;
         return Ok((text, held));
     }
 }

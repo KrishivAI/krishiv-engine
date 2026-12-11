@@ -1551,3 +1551,23 @@ fn an_iterator_grouped_aggregate_over_a_window_is_refused() {
     );
     assert!(err.to_string().contains("254 over a window"), "{err}");
 }
+
+/// A cogroup whose sides group on keys of different types is refused: the
+/// analyzer adds no cast, and the two branches share one layout per key.
+#[test]
+fn a_cogroup_on_keys_of_different_types_is_refused() {
+    let env = env();
+    let (left, lc) = input(&env, "SELECT a, b FROM t");
+    let (right, rc) = input(&env, "SELECT s, a FROM t");
+    let node = LogicalPlan::new(PlanNode::CoGroupMap {
+        left,
+        right,
+        left_keys: vec![col(&lc[0])],
+        right_keys: vec![col(&rc[0])],
+        udf: udf("count", PythonEvalType::CogroupedMapArrow),
+        output: counted(),
+    });
+    let err = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(err.to_string().contains("keys of different types"), "{err}");
+}

@@ -134,7 +134,9 @@ impl Session {
         let Some(name) = f.name.parts.last().map(|p| p.value.as_str()) else {
             return Err(internal("a function without a name".to_owned()));
         };
-        if self.state.sql_functions.drop_function(name) {
+        if self.state.sql_functions.drop_function(name)
+            || self.state.python_udfs.drop_function(name)
+        {
             return Ok(());
         }
         if self.session_qualifier() {

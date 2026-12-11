@@ -626,8 +626,8 @@ impl Resolver<'_> {
         }
         // A call qualified by anything but the built-in catalog is resolved (or refused) by
         // `expr_node_inner`; the rewrites below would replace it with the built-in.
-        let rewritable =
-            f.qualifier.is_empty() || super::super::bind::is_builtin_qualifier(&f.qualifier);
+        let rewritable = f.qualifier.is_empty()
+            || super::super::bind::is_builtin_qualifier(&f.qualifier, self.ctx.profile);
         // Comparisons of `UTF8_LCASE` / `_RTRIM` strings compare their keys (design 3.3, unit 3a).
         if (KEYED.contains(&name.as_str()) || (rewritable && KEYED_SEARCH.contains(&name.as_str())))
             && !f.distinct
@@ -1068,6 +1068,14 @@ impl Resolver<'_> {
         window_fn: bool,
         cx: &Cx<'_>,
     ) -> Result<Option<Bound>, AnalysisError> {
+        // A map is no comparison operand to Spark: the ordinary type check refuses it with the
+        // declared type, not its key's.
+        if kids[..n]
+            .iter()
+            .any(|k| super::operators::holds_map(k.ty.data_type.as_ref()))
+        {
+            return Ok(None);
+        }
         // Nested operands (`array(c) = array('A')`): the key has the shape of the value. Only
         // equality: nested ordering stays with the guard.
         let nested = kids[..n].iter().find_map(|k| {

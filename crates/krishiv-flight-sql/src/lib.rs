@@ -10,6 +10,7 @@ pub mod cookies;
 pub mod encode;
 mod gate;
 pub mod handles;
+mod ingest;
 mod metadata;
 pub mod metrics;
 mod prepared;

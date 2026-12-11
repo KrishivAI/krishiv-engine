@@ -152,6 +152,8 @@ pub(crate) struct WriteTarget {
     /// stored: an option equal to one of them is not asked about again (P3-T067b).
     pub(crate) table_options: BTreeMap<String, OptionValue>,
     pub(crate) partition_by: Vec<String>,
+    /// Duplicate column names are not refused (csv of `INSERT OVERWRITE DIRECTORY`).
+    pub(crate) skip_duplicate_check: bool,
     /// The partition directory a static `INSERT OVERWRITE ... PARTITION` replaces.
     pub(crate) replace_under: Option<String>,
     /// Whether an overwrite of a partitioned table replaces only the partitions it writes, when the statement

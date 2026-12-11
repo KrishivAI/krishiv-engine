@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+query R
+SELECT expm1(CAST(0 AS INT));
+----
+0
+
+query R
+SELECT expm1(CAST(1 AS INT));
+----
+1.718281828459045
+
+query R
+SELECT expm1(a) FROM (VALUES (CAST(0 AS INT)), (CAST(1 AS INT))) AS t(a);
+----
+0
+1.718281828459045
+
+query R
+SELECT expm1(CAST(0.0 AS double));
+----
+0
+
+# Spark returns fdlibm's result. For each of these, macOS's math library
+# returns a result that differs in the last bit.
+query R
+SELECT expm1(a) FROM (VALUES (-CAST(2.5 AS DOUBLE)), (CAST(0.9 AS DOUBLE)), (CAST(1.7 AS DOUBLE))) AS t(a);
+----
+-0.9179150013761013
+1.4596031111569499
+4.473947391727199
+
+query R
+SELECT expm1(a) FROM (VALUES (-CAST(0.5 AS DOUBLE)), (CAST(1e-10 AS DOUBLE)), (CAST(710.0 AS DOUBLE)), (-CAST(800.0 AS DOUBLE))) AS t(a);
+----
+-0.3934693402873666
+0.000000000100000000005
+Infinity
+-1
+
+# Special values, as returned by Java's StrictMath.expm1
+query R
+SELECT expm1(a) FROM (VALUES (CAST('NaN' AS DOUBLE)), (CAST('Infinity' AS DOUBLE)), (CAST('-Infinity' AS DOUBLE))) AS t(a);
+----
+NaN
+Infinity
+-1
+
+query R
+SELECT expm1(-(CAST(0.0 AS DOUBLE)));
+----
+-0
+
+query R
+SELECT expm1(CAST(5e-324 AS DOUBLE));
+----
+0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005
+
+query R
+SELECT expm1(CAST(NULL AS DOUBLE));
+----
+NULL

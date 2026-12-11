@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use arrow_array::RecordBatch;
 use krishiv_common::error::{
-    AllParametersMustBeNamed, AssignmentArityMismatch, DuplicateAssignments,
+    AllParametersMustBeNamed, AssignmentArityMismatch, DuplicateAssignments, ErrorQueryContext,
     ExecImmediateDuplicateArgumentAliases, InvalidExprTypeForQueryExecuteImmediate,
     InvalidQueryMixedQueryParameters, InvalidSqlArg, InvalidStatementForExecuteInto, KrishivError,
     KrishivUnsupportedFeature, NestedExecuteImmediate, NullQueryStringExecuteImmediate,
@@ -21,7 +21,10 @@ use krishiv_common::error::{
 use krishiv_common::redact::RedactedSql;
 use krishiv_plan::analyzer::{AnalysisError, SqlFrontend, VariableValue};
 use krishiv_plan::{Expr as IrExpr, ExprNode, Literal, Plan, SourceId, SqlArgs};
-use krishiv_sql::ast::{ExecuteImmediate, Expr, ExprKind, Statement};
+use krishiv_sql::ast::{
+    BinaryOp, ExecuteImmediate, Expr, ExprKind, Literal as AstLiteral, ObjectName, SetQuantifier,
+    Statement, UnaryOp,
+};
 use krishiv_sql::{Frontend, ParserOptions};
 use krishiv_types::DataType;
 
@@ -29,6 +32,7 @@ use crate::command::{arrow_field_value, padded_select};
 use crate::dataframe::DataFrame;
 use crate::session::{Session, sql_context};
 use crate::variables::{StoredVariable, quote_normalized, variable_key};
+use krishiv_plan::analyzer::SparkProfile;
 
 /// How many `EXECUTE IMMEDIATE` statements may run inside one another: the
 /// text of a statement may itself be an `EXECUTE IMMEDIATE`, once.
@@ -76,6 +80,13 @@ impl Session {
         let case_sensitive = env0.analysis.conf.case_sensitive;
         let escaped = env0.parser.escaped_string_literals;
 
+        let spark_4_0 = self.state.profile < SparkProfile::V4_1;
+        if spark_4_0 {
+            // Spark 4.0 resolves the arguments first, as session variables only.
+            for a in &e.using {
+                self.spark_4_0_argument(&a.value, original, text)?;
+            }
+        }
         refuse_subquery(&e.query)?;
         let query_sql = padded_select("SELECT ", slice(&e.query), e.query.span.start, "");
         let (data_type, value) = self
@@ -157,10 +168,16 @@ impl Session {
         }
         let frame = match statement {
             Statement::ExecuteImmediate(inner) => {
-                if depth >= MAX_NESTING {
+                if spark_4_0 || depth >= MAX_NESTING {
                     let shown = krishiv_sql::redact_sql(&statement_text);
+                    let shown = shown.fragment(0..statement_text.len());
+                    // Spark 4.0 allows no nesting and shows the statement as `toSQLStmt` does.
                     return Err(NestedExecuteImmediate {
-                        sql_string: shown.fragment(0..statement_text.len()).to_owned(),
+                        sql_string: if spark_4_0 {
+                            shown.to_uppercase()
+                        } else {
+                            shown.to_owned()
+                        },
                     }
                     .into());
                 }
@@ -184,6 +201,48 @@ impl Session {
             }
         };
         Ok(frame)
+    }
+
+    /// Spark 4.0's check of one `USING` argument (`SubstituteExecuteImmediate.resolveArguments`):
+    /// a name is a session variable or `UNRESOLVED_VARIABLE`; any other expression that does not
+    /// resolve alone (it reads a name or a subquery) is `UNSUPPORTED_EXPR_FOR_PARAMETER`.
+    fn spark_4_0_argument(
+        &self,
+        value: &Expr,
+        original: &str,
+        text: &RedactedSql,
+    ) -> Result<(), KrishivError> {
+        if let ExprKind::Column(parts) = &value.kind {
+            let name = ObjectName {
+                parts: parts.clone(),
+                span: value.span,
+            };
+            let known = variable_key(&name).is_some_and(|k| self.state.variables.get(&k).is_some());
+            if known {
+                return Ok(());
+            }
+            return Err(crate::command::unresolved_variable(
+                &name,
+                "`system`.`session`",
+                text,
+            ));
+        }
+        if !unresolved_alone(value) {
+            return Ok(());
+        }
+        let shown = if contains_subquery(value) {
+            "scalarsubquery()".to_owned()
+        } else {
+            spark_4_0_sql(value, original)
+        };
+        Err(KrishivError::from(UnsupportedExprForParameter {
+            invalid_expr_sql: format!("\"{shown}\""),
+        })
+        .with_query_context(ErrorQueryContext::sql(
+            text.fragment(value.span.start..value.span.end),
+            value.span.start,
+            value.span.end.saturating_sub(1),
+        )))
     }
 
     /// The one row of `frame` as raw values, or `None` for no row. `width` is the number of targets:
@@ -318,6 +377,145 @@ fn contains_subquery(expr: &Expr) -> bool {
     let mut found = false;
     expr.for_each_child(&mut |c| found = found || contains_subquery(c));
     found
+}
+
+/// Whether `expr` reads a name or a subquery, so Spark 4.0 cannot resolve it outside a query.
+fn unresolved_alone(expr: &Expr) -> bool {
+    if matches!(expr.kind, ExprKind::Column(_)) || contains_subquery(expr) {
+        return true;
+    }
+    let mut found = false;
+    expr.for_each_child(&mut |c| found = found || unresolved_alone(c));
+    found
+}
+
+/// An unresolved argument as Spark 4.0's `toSQLExpr` (`usePrettyExpression(e).sql`) shows it: a name and a
+/// string literal bare, a number without its suffix, a function by the name as written, operators in their
+/// `sql` form (`(a + 1)`, `(a << 1)`, `(- a)`, `(NOT (a = 1))` for `<>`, `concat(a, b)` for `||`); a form
+/// not listed as written. Every form is from a Spark 4.0.1 run.
+fn spark_4_0_sql(expr: &Expr, original: &str) -> String {
+    let go = |e: &Expr| spark_4_0_sql(e, original);
+    let written = || {
+        original
+            .get(expr.span.start..expr.span.end)
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    match &expr.kind {
+        ExprKind::Column(parts) => parts
+            .iter()
+            .map(|p| p.value.as_str())
+            .collect::<Vec<_>>()
+            .join("."),
+        ExprKind::Literal(AstLiteral::String(s)) => s.clone(),
+        ExprKind::Literal(AstLiteral::Number { text, .. }) => text.clone(),
+        ExprKind::Nested(inner) => go(inner),
+        ExprKind::Unary(op, x) => match op {
+            UnaryOp::Minus => format!("(- {})", go(x)),
+            UnaryOp::Plus => format!("(+ {})", go(x)),
+            UnaryOp::BitNot => format!("~{}", go(x)),
+            _ => written(),
+        },
+        ExprKind::Not(x) => format!("(NOT {})", go(x)),
+        ExprKind::Binary(l, op, r) => {
+            let symbol = match op {
+                BinaryOp::NotEq => return format!("(NOT ({} = {}))", go(l), go(r)),
+                BinaryOp::Concat => return format!("concat({}, {})", go(l), go(r)),
+                BinaryOp::Or => "OR",
+                BinaryOp::And => "AND",
+                BinaryOp::Eq => "=",
+                BinaryOp::Lt => "<",
+                BinaryOp::LtEq => "<=",
+                BinaryOp::Gt => ">",
+                BinaryOp::GtEq => ">=",
+                BinaryOp::NullSafeEq => "<=>",
+                BinaryOp::Plus => "+",
+                BinaryOp::Minus => "-",
+                BinaryOp::Multiply => "*",
+                BinaryOp::Divide => "/",
+                BinaryOp::Modulo => "%",
+                BinaryOp::IntegerDivide => "div",
+                BinaryOp::BitAnd => "&",
+                BinaryOp::BitOr => "|",
+                BinaryOp::BitXor => "^",
+                BinaryOp::ShiftLeft => "<<",
+                BinaryOp::ShiftRight => ">>",
+                BinaryOp::ShiftRightUnsigned => ">>>",
+                _ => return written(),
+            };
+            format!("({} {symbol} {})", go(l), go(r))
+        }
+        ExprKind::IsNull {
+            expr: x,
+            negated: false,
+        } => format!("({} IS NULL)", go(x)),
+        ExprKind::InList {
+            expr: x,
+            list,
+            negated: false,
+            ..
+        } => format!(
+            "({} IN ({}))",
+            go(x),
+            list.iter().map(go).collect::<Vec<_>>().join(", ")
+        ),
+        ExprKind::Like {
+            expr: x,
+            pattern,
+            escape: None,
+            negated: false,
+            case_insensitive: false,
+        } => format!("{} LIKE {}", go(x), go(pattern)),
+        ExprKind::Between {
+            expr: x,
+            low,
+            high,
+            negated: false,
+            ..
+        } => format!("between({}, {}, {})", go(x), go(low), go(high)),
+        ExprKind::Case {
+            operand: None,
+            branches,
+            else_result,
+        } => {
+            let mut out = "CASE".to_owned();
+            for b in branches {
+                out.push_str(&format!(
+                    " WHEN {} THEN {}",
+                    go(&b.condition),
+                    go(&b.result)
+                ));
+            }
+            if let Some(e) = else_result {
+                out.push_str(&format!(" ELSE {}", go(e)));
+            }
+            out.push_str(" END");
+            out
+        }
+        ExprKind::Function(f) if f.filter.is_none() && f.over.is_none() => {
+            let name = f
+                .name
+                .parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            let distinct = if matches!(f.quantifier, Some(SetQuantifier::Distinct)) {
+                "DISTINCT "
+            } else {
+                ""
+            };
+            let args = f
+                .args
+                .iter()
+                .map(|a| go(&a.expr))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{name}({distinct}{args})")
+        }
+        _ => written(),
+    }
 }
 
 /// How an unnamed argument is shown in `ALL_PARAMETERS_MUST_BE_NAMED`: its

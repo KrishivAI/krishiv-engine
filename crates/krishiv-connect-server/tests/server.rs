@@ -726,3 +726,193 @@ async fn a_connection_cap_past_the_semaphore_limit_is_clamped() {
 fn local_caller() -> Authenticated {
     Authenticated::new(Principal::local_user(), None, Method::None)
 }
+
+/// A TCP proxy from a new local port to `server` whose server-to-client
+/// direction stops reading while `paused` is set: a client on a slow link.
+async fn stalling_proxy(
+    server: std::net::SocketAddr,
+    paused: Arc<std::sync::atomic::AtomicBool>,
+) -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // A small receive buffer (inherited by the accepted socket): the kernel
+    // holds little of what the server sent, HTTP/2 holds the rest.
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket.set_recv_buffer_size(4096).expect("rcvbuf");
+    socket
+        .bind("127.0.0.1:0".parse().expect("addr"))
+        .expect("bind");
+    let listener = socket.listen(16).expect("listen");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let (client, _) = listener.accept().await.expect("accept");
+        let upstream = tokio::net::TcpStream::connect(server)
+            .await
+            .expect("connect");
+        let (mut client_rx, mut client_tx) = client.into_split();
+        let (mut server_rx, mut server_tx) = upstream.into_split();
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut client_rx, &mut server_tx).await;
+        });
+        let mut buf = vec![0_u8; 64 * 1024];
+        loop {
+            while paused.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            match server_rx.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if client_tx.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = client_tx.shutdown().await;
+    });
+    addr
+}
+
+/// A finished result still in the HTTP/2 buffers of a slow reader is
+/// delivered after the drain: the connections get the rest of
+/// `shutdownTimeout`, not only `CLOSE_WAIT`, before `serve` returns and the
+/// caller drops the runtime (it used to return after `CLOSE_WAIT` and cut
+/// the stream).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_reader_gets_its_whole_result_after_the_drain() {
+    // About 400 KB: under h2's send buffer (`max_send_buffer_size`, 400 KiB),
+    // so every response is handed over while the link holds most of it.
+    const ROWS: i64 = 50_000;
+    let manager = Arc::new(SessionManager::from_base(
+        Session::new().expect("session"),
+        SessionLimits::default(),
+    ));
+    let (bound, server_addr) = std::sync::mpsc::channel();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let served_manager = Arc::clone(&manager);
+    // The server on a runtime of its own, dropped once `serve` returns, as
+    // `krishiv server` does: whatever it still runs goes with it.
+    let served = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let result = runtime.block_on(async move {
+            // Small kernel buffers (accepted sockets inherit them): what
+            // the link holds back stays in the server's HTTP/2 buffers.
+            let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+            socket.set_send_buffer_size(4096).expect("sndbuf");
+            socket
+                .bind("127.0.0.1:0".parse().expect("addr"))
+                .expect("bind");
+            let listener = socket.listen(16).expect("listen");
+            bound
+                .send(listener.local_addr().expect("addr"))
+                .expect("send the address");
+            ConnectServer::new(
+                served_manager,
+                ConnectServerConfig {
+                    shutdown_timeout: Duration::from_secs(30),
+                    ..ConnectServerConfig::default()
+                },
+            )
+            .serve(listener, async {
+                let _ = stopped.await;
+            })
+            .await
+        });
+        drop(runtime);
+        result
+    });
+    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_addr = tokio::task::spawn_blocking(move || server_addr.recv())
+        .await
+        .expect("join")
+        .expect("the server's address");
+    let proxy = stalling_proxy(server_addr, Arc::clone(&paused)).await;
+    // Windows larger than the result: the link is what holds it back.
+    let channel = Channel::from_shared(format!("http://{proxy}"))
+        .expect("uri")
+        .initial_stream_window_size(Some(8 * 1024 * 1024))
+        .initial_connection_window_size(Some(8 * 1024 * 1024))
+        .connect()
+        .await
+        .expect("connect");
+    let entry = manager
+        .get_or_create(&local_caller(), ID, None, "u")
+        .expect("create");
+    let execute = |end: i64, op: Option<&str>| pb::ExecutePlanRequest {
+        session_id: ID.to_owned(),
+        user_context: Some(pb::UserContext {
+            user_id: "someone".to_owned(),
+            ..Default::default()
+        }),
+        operation_id: op.map(str::to_owned),
+        plan: Some(pb::Plan {
+            op_type: Some(pb::plan::OpType::Root(Box::new(pb::Relation {
+                common: None,
+                rel_type: Some(pb::relation::RelType::Range(pb::Range {
+                    start: Some(0),
+                    end,
+                    step: 1,
+                    num_partitions: Some(1),
+                })),
+            }))),
+        }),
+        ..Default::default()
+    };
+    // Reads every response of a request, counting the rows.
+    let read_all = |channel: Channel, request: pb::ExecutePlanRequest| async move {
+        let mut grpc = tonic::client::Grpc::new(channel);
+        grpc.ready().await.expect("ready");
+        let mut responses = grpc
+            .server_streaming(
+                tonic::Request::new(request),
+                "/spark.connect.SparkConnectService/ExecutePlan"
+                    .parse()
+                    .expect("path"),
+                tonic_prost::ProstCodec::<pb::ExecutePlanRequest, pb::ExecutePlanResponse>::default(
+                ),
+            )
+            .await?
+            .into_inner();
+        let mut rows = 0;
+        while let Some(r) = responses.message().await? {
+            if let Some(pb::execute_plan_response::ResponseType::ArrowBatch(b)) = r.response_type {
+                rows += b.row_count;
+            }
+        }
+        Ok::<i64, tonic::Status>(rows)
+    };
+    // The HTTP/2 connection is up before the link stalls.
+    assert_eq!(
+        read_all(channel.clone(), execute(1, None))
+            .await
+            .expect("warm up"),
+        1
+    );
+    paused.store(true, Ordering::Release);
+    let op = "00112233-4455-6677-8899-aabbccddeeff";
+    let reader = tokio::spawn(read_all(channel.clone(), execute(ROWS, Some(op))));
+    // Every response handed to HTTP/2: the operation ended, nothing is busy.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while entry.operations().state_of(op) != Some(krishiv_connect_server::OperationState::Succeeded)
+        || manager.busy() > 0
+    {
+        assert!(tokio::time::Instant::now() < deadline, "never finished");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(entry);
+    stop.send(()).expect("stop");
+    // Past `CLOSE_WAIT`, well inside the grace period.
+    tokio::time::sleep(krishiv_connect_server::server::CLOSE_WAIT + Duration::from_secs(2)).await;
+    paused.store(false, Ordering::Release);
+    let rows = reader.await.expect("join").expect("the whole result");
+    assert_eq!(rows, ROWS);
+    drop(channel);
+    tokio::task::spawn_blocking(move || served.join())
+        .await
+        .expect("join")
+        .expect("server thread")
+        .expect("clean exit");
+}

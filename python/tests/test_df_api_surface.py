@@ -313,18 +313,12 @@ def test_names_the_engine_cannot_run_are_not_implemented(df, call) -> None:
         call(df)
 
 
-# the deprecated grouped-map apply stays refused ----------------------------------
+# the deprecated grouped-map apply takes only a grouped-map pandas_udf (PySpark 4.2.1) --------------
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda df: df.groupBy("a").apply(None),
-    ],
-)
-def test_map_functions_are_refused_until_the_udf_worker_pool_runs_them(df, call) -> None:
-    with pytest.raises(errors.PySparkNotImplementedError, match=r"NOT_IMPLEMENTED.*worker pool"):
-        call(df)
+def test_grouped_map_apply_refuses_anything_but_a_grouped_map_pandas_udf(df) -> None:
+    with pytest.raises(errors.PySparkTypeError, match="INVALID_UDF_EVAL_TYPE"):
+        df.groupBy("a").apply(None)
 
 
 # reader and writer (PY-018, PY-033) ----------------------------------------------------------------

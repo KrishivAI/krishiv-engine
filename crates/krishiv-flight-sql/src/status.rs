@@ -32,8 +32,11 @@ pub fn flight_status(error: &KrishivError) -> Status {
     let code = code_of(class, state);
     // The full error (cause chain, operator detail) is logged under the id the client gets: at
     // `warn` for an operator-audience or internal error, at `debug` for a user's own (an unknown
-    // table, a syntax error, an idle fetch), which BI tools probing metadata hit routinely.
-    if code == Code::Internal || error.audience() == Audience::Operator {
+    // table, a syntax error, an idle fetch), which BI tools probing metadata hit routinely, and for
+    // a Spark internal error Krishiv reproduces on purpose (no Krishiv bug).
+    if !error.is_spark_internal_reproduced()
+        && (code == Code::Internal || error.audience() == Audience::Operator)
+    {
         tracing::warn!(error_id = client.error_id(), error = %error, "flight sql call refused");
     } else {
         tracing::debug!(error_id = client.error_id(), error = %error, "flight sql call refused");
@@ -110,7 +113,7 @@ pub fn code_of(class: &str, sql_state: Option<&str>) -> Code {
 mod tests {
     use super::*;
     use krishiv_common::error::{
-        KrishivError, KrishivSessionLimit, KrishivSpillIoError, ParseSyntaxError,
+        InternalError, KrishivError, KrishivSessionLimit, KrishivSpillIoError, ParseSyntaxError,
         TableOrViewNotFound,
     };
 
@@ -270,5 +273,24 @@ mod tests {
         .into();
         let s = flight_status(&e);
         assert!(!s.message().contains("/var/spill"), "{}", s.message());
+    }
+
+    #[test]
+    fn a_reproduced_spark_internal_error_keeps_sparks_text() {
+        let internal = || {
+            KrishivError::from(InternalError {
+                message: "key not found: ExprId(7,metric-view)".into(),
+            })
+        };
+        let s = flight_status(&internal().reproducing_spark_internal());
+        assert_eq!(s.code(), Code::Internal);
+        assert!(
+            s.message().contains("key not found: ExprId(7,"),
+            "{}",
+            s.message()
+        );
+        // A Krishiv internal error still shows nothing of its text.
+        let s = flight_status(&internal());
+        assert!(!s.message().contains("key not found"), "{}", s.message());
     }
 }

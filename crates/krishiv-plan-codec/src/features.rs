@@ -124,6 +124,7 @@ registry! {
     (aggregate_filter, AggregateFilter, POST_MIGRATION_READER_VERSION, Semantic, "An aggregate's `FILTER (WHERE ...)` mask column."),
     (any_value_by_aggregates, AnyValueByAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The `any_value`, `max_by` and `min_by` aggregates."),
     (as_of_join, AsOfJoin, POST_MIGRATION_READER_VERSION, Semantic, "A sort-merge join's as-of match (`SortMergeJoinPlan.as_of`, Spark 4.3's `ASOF JOIN`): each left row with the nearest right row of its keys by the as-of columns; without it the join would return every matching pair."),
+    (as_of_join_local_check, AsOfJoinLocalCheck, POST_MIGRATION_READER_VERSION, Semantic, "A Connect as-of join (`AsOfMergeSpec::distance_on_every_pair`) on TIMESTAMP values in a session time zone whose local time runs backwards (`AsOfMergeSpec::local_zone`): the merge raises on a match an instant beyond a DST fallback could undercut, as Spark 4.3.0's `min_by` ranks by local date-times. A reader without it would return the nearest instant there, which is not Spark's row."),
     (as_of_join_local_descent, AsOfJoinLocalDescent, POST_MIGRATION_READER_VERSION, Semantic, "A forward as-of join on TIMESTAMP values in a session time zone whose local time runs backwards (`AsOfMergeSpec::local_zone`): a left row moves on from its first passing right row while the next passing row's local date-time is strictly smaller, as Spark 4.3.0's forward scan ranks by `R - L` over local date-times. A reader without it would take the first passing row."),
     (as_of_join_sort_operands, AsOfJoinSortOperands, POST_MIGRATION_READER_VERSION, Semantic, "An as-of join whose inputs sort by other columns than the as-of columns (`AsOfMergeSpec::sort`): Spark sorts by the operands before the comparison's coercion. A reader without it would sort by the coerced values and could pick another row."),
     (binary_output_style, BinaryOutputStyle, POST_MIGRATION_READER_VERSION, Semantic, "The `binary_output_style` expression environment setting (`spark.sql.binaryOutputStyle`): `to_csv` and `to_xml` print binary fields as UTF-8 text, signed bytes, base64 or hex instead of `[45 61]`."),
@@ -241,6 +242,8 @@ pub enum Construct<'a> {
     AsOfSort(&'a krishiv_exec::AsOfSortColumns),
     /// The session time zone a forward as-of join descends through local times in.
     AsOfLocalZone(&'a str),
+    /// The session time zone a Connect as-of join checks its matches' local times in.
+    AsOfLocalCheck(&'a str),
     /// An exchange's partitioning.
     Partitioning(&'a Partitioning),
     /// A window function.
@@ -600,6 +603,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         },
         Construct::AsOfSort(_) => Some(Feature::AsOfJoinSortOperands),
         Construct::AsOfLocalZone(_) => Some(Feature::AsOfJoinLocalDescent),
+        Construct::AsOfLocalCheck(_) => Some(Feature::AsOfJoinLocalCheck),
         Construct::Item(item) => match item {
             ProjectItemPlan::Column { .. } | ProjectItemPlan::Expr { .. } => None,
             ProjectItemPlan::NullOf { .. } => Some(Feature::Expand),
@@ -891,8 +895,14 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             if let Some(s) = j.as_of.as_ref().and_then(|a| a.sort.as_ref()) {
                 f(Construct::AsOfSort(s));
             }
-            if let Some(z) = j.as_of.as_ref().and_then(|a| a.local_zone.as_deref()) {
-                f(Construct::AsOfLocalZone(z));
+            if let Some(a) = &j.as_of
+                && let Some(z) = a.local_zone.as_deref()
+            {
+                f(if a.distance_on_every_pair {
+                    Construct::AsOfLocalCheck(z)
+                } else {
+                    Construct::AsOfLocalZone(z)
+                });
             }
         }
         PhysNode::NestedLoopJoin(j) => f(Construct::Join(j.join_type)),

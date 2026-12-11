@@ -21,7 +21,9 @@ use arrow_buffer::OffsetBuffer;
 use arrow_schema::{DataType, Field};
 use krishiv_common::error::ErrorClass;
 use krishiv_kernels::Operand;
-use krishiv_kernels::hash::{crc32, hash, md5, sha1, sha2, xxhash64};
+use krishiv_kernels::hash::{
+    crc32, hash, hash_interpreted, md5, sha1, sha2, xxhash64, xxhash64_interpreted,
+};
 use proptest::prelude::*;
 
 fn h(cols: &[&dyn Array]) -> Vec<i32> {
@@ -463,4 +465,56 @@ fn calendar_intervals_hash_micros_then_months() {
         &Int32Array::from(vec![-1]),
     ])[0];
     assert_eq!(list_hash, flat);
+}
+
+/// From Spark 4.3 a calendar interval hashes its microseconds, its days, then
+/// its months. A NULL row leaves the hash unchanged, nested and sliced columns
+/// too. The first value is a Spark 4.3.0 run (3.5.7 to 4.2.1 give 1663026100).
+#[test]
+fn calendar_intervals_hash_their_days_from_spark_4_3() {
+    use krishiv_types::calendar::{CalendarValue, calendar_array};
+
+    let one = calendar_array([Some(CalendarValue::new(1, 2, 3_000_000))]);
+    assert_eq!(
+        hash_interpreted(&[one.as_ref()], 1).unwrap().value(0),
+        432_748_207
+    );
+    assert_eq!(h(&[one.as_ref()]), [1_663_026_100]);
+
+    let cal = calendar_array([
+        Some(CalendarValue::new(14, 25, 7)),
+        None,
+        Some(CalendarValue::new(-1, 7, -1)),
+    ]);
+    let micros = Int64Array::from(vec![7, 0, -1]);
+    let days = Int32Array::from(vec![25, 0, 7]);
+    let months = Int32Array::from(vec![14, 0, -1]);
+    let parts: [&dyn Array; 3] = [&micros, &days, &months];
+    let seed = h(&[&NullArray::new(1)])[0];
+    let want = h(&parts);
+    let got = hash_interpreted(&[cal.as_ref()], 3).unwrap();
+    assert_eq!(got.values().to_vec(), [want[0], seed, want[2]]);
+    let wide = xxhash64_interpreted(&[cal.as_ref()], 3).unwrap();
+    assert_eq!(wide.value(0), x(&parts)[0]);
+    assert_eq!(wide.value(2), x(&parts)[2]);
+    let sliced = cal.slice(1, 2);
+    let got = hash_interpreted(&[sliced.as_ref()], 2).unwrap();
+    assert_eq!(got.values().to_vec(), [seed, want[2]]);
+
+    // Inside an array the elements chain, the NULL one skipped.
+    let list = ListArray::new(
+        Arc::new(Field::new_list_field(cal.data_type().clone(), true)),
+        OffsetBuffer::from_lengths([3]),
+        Arc::clone(&cal),
+        None,
+    );
+    let flat = h(&[
+        &Int64Array::from(vec![7]),
+        &Int32Array::from(vec![25]),
+        &Int32Array::from(vec![14]),
+        &Int64Array::from(vec![-1]),
+        &Int32Array::from(vec![7]),
+        &Int32Array::from(vec![-1]),
+    ])[0];
+    assert_eq!(hash_interpreted(&[&list], 1).unwrap().value(0), flat);
 }
