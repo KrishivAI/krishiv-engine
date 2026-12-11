@@ -1237,7 +1237,16 @@ fn derived_column_name<'a>(base: &Arc<LogicalPlan>, parts: &'a [String]) -> Opti
     }
     match parts {
         [name] => Some(name),
-        [qualifier, name] if matches!(&under.node, PlanNode::SubqueryAlias { alias, .. } if equals_ignore_case(alias, qualifier)) => {
+        // A permanent view's alias is `spark_catalog.<namespace>.<view>` (`ALIAS_PART_SEP`
+        // between the parts): the qualifier names the view, the last part.
+        [qualifier, name]
+            if matches!(&under.node, PlanNode::SubqueryAlias { alias, .. }
+                if equals_ignore_case(alias, qualifier)
+                    || alias
+                        .rsplit(crate::plan::ALIAS_PART_SEP)
+                        .next()
+                        .is_some_and(|last| equals_ignore_case(last, qualifier))) =>
+        {
             Some(name)
         }
         _ => None,

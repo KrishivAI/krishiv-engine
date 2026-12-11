@@ -716,3 +716,20 @@ fn a_repeated_name_view_in_a_function_body_is_still_read_by_position() {
     assert_eq!(rows(&s, "SELECT tf()"), ["1"]);
     assert_eq!(rows(&s, "SELECT max(q) FROM v"), ["11"]);
 }
+
+#[test]
+fn a_qualified_window_column_of_an_evolution_view_forwards_like_the_bare_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(&s, "CREATE TABLE t(ts TIMESTAMP) USING PARQUET");
+    run(&s, "INSERT INTO t VALUES (TIMESTAMP'2024-01-01 10:15:00')");
+    run(
+        &s,
+        "CREATE OR REPLACE VIEW pv WITH SCHEMA EVOLUTION AS \
+         SELECT window(ts, '1 hour') AS w, count(*) AS n FROM t GROUP BY window(ts, '1 hour')",
+    );
+    let bare = rows(&s, "SELECT CAST(window(w, '1 hour') AS STRING) FROM pv");
+    let qualified = rows(&s, "SELECT CAST(window(pv.w, '1 hour') AS STRING) FROM pv");
+    assert_eq!(bare.len(), 1);
+    assert_eq!(qualified, bare);
+}

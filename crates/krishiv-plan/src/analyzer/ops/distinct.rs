@@ -88,7 +88,9 @@ impl Resolver<'_> {
                 if !is_mixed_call(f, &keys, &mut memo) {
                     return Ok(x);
                 }
-                if f.id.name() != "count" {
+                // A built-in `count` only: a session UDF of that name is no count, and its
+                // arguments are not ours to reorder.
+                if f.id.name() != "count" || !matches!(f.id, crate::FunctionId::Registry { .. }) {
                     return Err(unsupported(
                         "a DISTINCT call other than count over a grouping map column and another map",
                         origin,
@@ -99,6 +101,14 @@ impl Resolver<'_> {
                     .iter()
                     .cloned()
                     .partition(|a| keys.contains(&semantic_key(a, &mut memo)));
+                // One boundary serves the aggregate: calls with different key-equal argument
+                // counts would disagree on it.
+                if on_key_count != 0 && on_key_count != on_key.len() {
+                    return Err(unsupported(
+                        "mixed DISTINCT calls over a grouping map column with different numbers of key arguments",
+                        origin,
+                    ));
+                }
                 on_key_count = on_key.len();
                 let mut e = Arc::unwrap_or_clone(x);
                 if let ExprNode::Resolved(ResolvedExpr::Function(f)) = &mut e.node {

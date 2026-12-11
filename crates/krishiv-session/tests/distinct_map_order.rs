@@ -19,6 +19,10 @@ const TWO_ORDERS: &str = "VALUES (1, map(1, 'a', 2, 'b')), (2, map(2, 'b', 1, 'a
 fn row(s: &Session, sql: &str) -> R<Vec<i64>> {
     block_on(async {
         let batches = s.sql(sql).await?.collect().await?;
+        let total: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
+        if total != 1 {
+            return Err(format!("{sql}: expected one row, got {total}").into());
+        }
         let batch = batches.iter().find(|b| b.num_rows() > 0).ok_or("no row")?;
         Ok(batch
             .columns()
