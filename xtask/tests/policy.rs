@@ -430,10 +430,56 @@ fn ci_policy_wiring() {
         job(&ci, "docs-rust").contains("cargo xtask docs-rust --check"),
         "docs-rust checks the generated pages"
     );
+    // The fuzz path filter lists every `krishiv-*` crate the fuzz workspace resolves, and every crate a target
+    // includes by `#[path]` (review of #1256).
+    let filter = ci
+        .lines()
+        .find(|line| line.contains("grep -qE '^(fuzz/|crates/krishiv-("))
+        .expect("the fuzz path filter");
+    let fuzz_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz");
+    let lock = std::fs::read_to_string(fuzz_root.join("Cargo.lock")).expect("fuzz/Cargo.lock");
+    for name in lock
+        .lines()
+        .filter_map(|l| l.strip_prefix("name = \"krishiv-")?.strip_suffix('"'))
+        .filter(|n| *n != "fuzz")
+    {
+        let listed = filter.contains(&format!("|{name}|"))
+            || filter.contains(&format!("({name}|"))
+            || filter.contains(&format!("|{name})"));
+        assert!(
+            listed,
+            "the fuzz filter lacks krishiv-{name} (fuzz/Cargo.lock links it)"
+        );
+    }
+    for entry in std::fs::read_dir(fuzz_root.join("fuzz_targets")).expect("fuzz targets") {
+        let text = std::fs::read_to_string(entry.expect("entry").path()).expect("target source");
+        for line in text
+            .lines()
+            .filter(|l| l.contains("#[path = \"../../crates/"))
+        {
+            let path = line
+                .split("../../")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .expect("path");
+            let krate = path
+                .split('/')
+                .nth(1)
+                .expect("crate")
+                .trim_start_matches("krishiv-");
+            let listed = filter.contains(&format!("|{krate}|"))
+                || filter.contains(&format!("({krate}|"))
+                || filter.contains(&format!("|{krate})"))
+                || filter.contains(&path.replace('.', "\\."));
+            assert!(listed, "the fuzz filter lacks the included file {path}");
+        }
+    }
     // The required `hack` check passes a skipped partition only on a pull request or in the merge queue.
     let hack = job(&ci, "hack");
     for needle in [
-        "    needs: [changes, hack-shard]\n",
+        "    needs: [changes, hack-shard, fuzz-build, docs-rust]\n",
+        "FUZZ: ${{ needs.fuzz-build.result }}",
+        "DOCS: ${{ needs.docs-rust.result }}",
         "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && { [ \"$EVENT\" = pull_request ] || [ \"$EVENT\" = merge_group ]; }; }",
     ] {
         assert!(hack.contains(needle), "hack lacks {needle:?}");

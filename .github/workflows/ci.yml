@@ -215,10 +215,10 @@ jobs:
             files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             grep -qE '^(ui/|crates/krishiv-ui-assets/|\.github/actions/setup-uv/|\.github/workflows/ci\.yml$)' <<< "$files" || ui=false
             grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
-            # fuzz/ and the crates it links (fuzz/Cargo.toml and their dependencies), plus the FFI file capsule_import includes.
-            grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
+            # fuzz/ and the crates it links (every krishiv-* name in fuzz/Cargo.lock, which also covers the session auth files two targets include by #[path]; state, stream and connector-sdk are listed too and only cost an extra run), plus the FFI file capsule_import includes. ci_policy_wiring checks this list against fuzz/Cargo.lock.
+            grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
             # The generated Rust API pages (`cargo xtask docs-rust`): public items and their docs, the page text, the generator.
-            grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$)|docs/reference/rust/|xtask/|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
+            grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
           fi
           { echo "ui=$ui"; echo "protos=$protos"; echo "fuzz=$fuzz"; echo "docsref=$docsref"; } >> "$GITHUB_OUTPUT"
           echo "ui: $ui, protos: $protos, fuzz: $fuzz, docsref: $docsref"
@@ -783,7 +783,7 @@ jobs:
   # The required check keeps its name: green when both partitions are, or when they did not run (a pull request
   # or the merge queue: tier 3, the nightly run has them).
   hack:
-    needs: [changes, hack-shard]
+    needs: [changes, hack-shard, fuzz-build, docs-rust]
     if: always() && needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -798,6 +798,15 @@ jobs:
         run: |
           echo "hack-shard: $RESULT, event: $EVENT"
           [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; }; }
+      # `fuzz-build` and `docs-rust` are not required checks themselves; this required one carries them, so a red run stops the
+      # merge queue. A skipped run (paths unchanged) passes.
+      - name: The fuzz build and the Rust API pages did not fail
+        env:
+          FUZZ: ${{ needs.fuzz-build.result }}
+          DOCS: ${{ needs.docs-rust.result }}
+        run: |
+          echo "fuzz-build: $FUZZ, docs-rust: $DOCS"
+          for r in "$FUZZ" "$DOCS"; do [ "$r" != failure ] && [ "$r" != cancelled ] || exit 1; done
 
   layering:
     needs: changes
@@ -961,7 +970,7 @@ jobs:
         # linked libc"). Name the runner's target.
         run: cargo "+$NIGHTLY" fuzz build --target x86_64-unknown-linux-gnu
 
-  # The generated Rust API pages must match the code (`docs-rust --check`, as the nightly docs-reference job does):
+  # The generated Rust API pages must match the code (`docs-rust --check`; the nightly docs-reference job also runs the SQL, Python and error generators, which stay nightly-only):
   # a pull request and the merge queue run it when a crate's sources or the pages change. Nightly keeps its own job.
   docs-rust:
     needs: changes
