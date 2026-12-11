@@ -22,8 +22,11 @@ use serde_json::Value;
 /// `zero_15`: `map_keys(map(-0.0, 1))` keeps -0.0 (Spark normalises a map key to 0.0);
 /// `zero_16`: `format_number(-0.0, 2)` gives `0.00` (Spark `-0.00`);
 /// `decimal_sum_overflow`, `decimal_avg_large`: the overflow error class is `ARITHMETIC_OVERFLOW` (Spark
-/// `NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION`); `decimal_sum_returns`: a decimal sum that leaves the range
-/// and comes back (`99..9 + 1 - 5`) fails here (Spark returns `99..95`);
+/// `NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION`). Not a runtime bug: Spark folds a `VALUES` literal table
+/// and raises the plain decimal error, while a grouped or table-backed sum raises `ARITHMETIC_OVERFLOW`
+/// (pinned in the `krishiv-exec` aggregate tests, part1.rs); closing it means emulating the fold.
+/// `decimal_sum_returns`: a decimal sum that leaves the range
+/// and comes back (`99..9 + 1 - 5`) fails here (Spark returns `99..95`; a documented divergence, ADR 0023);
 /// `collate_*`: `'x' COLLATE UTF8_LCASE = 'y'` names its right operand without `collate` and a `replace` result
 /// has type `string` where Spark has `string collate UTF8_LCASE`.
 const GAPS: [&str; 11] = [
