@@ -71,8 +71,7 @@ jobs:
           [ -n "$latest" ] || { echo "no release tag" >&2; exit 1; }
           { echo "ref=$ref"; echo "version=$version"; echo "latest=$latest"; } >> "$GITHUB_OUTPUT"
           echo "Building $version from $ref (latest $latest)"
-      # Pinned to vyasa#185's head until it merges; then the action and vyasa-ref move to the merge commit on main.
-      - uses: vyasa-cms/vyasa/.github/actions/docs-bundle@b0d00e635369f0b6741d182637c791e3d9965431
+      - uses: vyasa-cms/vyasa/.github/actions/docs-bundle@2b4b125e694fdc14dd3eff3ef9f9f62f16ec6435
         with:
           product: engine
           title: Krishiv Engine
@@ -81,4 +80,4 @@ jobs:
           version: ${{ steps.pick.outputs.version }}
           latest: ${{ steps.pick.outputs.latest }}
           latest-label: ${{ steps.pick.outputs.latest }} (latest)
-          vyasa-ref: b0d00e635369f0b6741d182637c791e3d9965431
+          vyasa-ref: 2b4b125e694fdc14dd3eff3ef9f9f62f16ec6435
