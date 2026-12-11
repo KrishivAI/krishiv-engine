@@ -452,11 +452,11 @@ impl IcebergWriteSink {
             }
         };
         let mut overwrite = self.overwrite.clone();
-        // Spark's `deleteWhere` skips an always-false delete
-        // (`SparkTable.java:266-269`).
+        // Spark's `deleteWhere` skips an always-false delete (`SparkTable.java:266-269`): the
+        // converted filter, whose `and`/`or`/`not` fold constants, is `alwaysFalse()`.
         if overwrite.as_ref().is_some_and(|o| {
             o.removals.streaming_delete
-                && o.removals.row_filter == Some(krishiv_io::PushdownExpr::Constant(false))
+                && o.removals.row_filter.as_ref().and_then(folded_constant) == Some(false)
         }) {
             written.delete().await;
             return Ok(());
@@ -1085,6 +1085,34 @@ impl CommitClock for IoClock {
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
+}
+
+/// The constant `e` folds to as Iceberg's `Expressions.and`, `or` and `not` fold one while a
+/// Spark filter is converted (`and` with an `alwaysFalse()` side is `alwaysFalse()`, `or` with
+/// an `alwaysTrue()` side is `alwaysTrue()`, a constant side of the other value drops out), or
+/// `None` when it does not fold. A leaf never folds: Java's unbound `in` of no value is not
+/// `alwaysFalse()`.
+fn folded_constant(e: &krishiv_io::PushdownExpr) -> Option<bool> {
+    use krishiv_io::PushdownExpr as E;
+    match e {
+        E::Constant(b) => Some(*b),
+        E::Not(c) => folded_constant(c).map(|b| !b),
+        E::And(cs) | E::Or(cs) => {
+            // `and` folds to false on a false side, `or` to true on a true side; with every
+            // side the other constant, to that constant.
+            let absorbing = matches!(e, E::Or(_));
+            let mut all = true;
+            for c in cs {
+                match folded_constant(c) {
+                    Some(b) if b == absorbing => return Some(absorbing),
+                    Some(_) => {}
+                    None => all = false,
+                }
+            }
+            all.then_some(!absorbing)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
