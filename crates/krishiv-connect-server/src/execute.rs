@@ -482,6 +482,9 @@ pub async fn execute_plan(
             let root_plan = unpacked.as_ref().unwrap_or(plan);
             let command_rows = match sql_command::of_root(root_plan) {
                 Some(command) => {
+                    // The statement may call a function the tenant persisted, as on the
+                    // `SqlCommand` path and in `execution_plan`: load them before it is analyzed.
+                    load_persisted_udfs(entry).await;
                     let answer = sql_command::run(
                         session,
                         &command,
