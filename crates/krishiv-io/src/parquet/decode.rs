@@ -184,6 +184,11 @@ pub(crate) struct ParquetDecoder {
     late_leaves: Vec<usize>,
     /// The page-index stage (`page_stage.rs`) until it has decided.
     pages: Option<PageStage>,
+    /// Dictionary pages the page stage fetched for row groups that stay, by
+    /// file offset (each starts its column chunk): a chunk read asks only
+    /// for the bytes after one, and [`Self::join_prefixes`] puts the page
+    /// back in front, so no byte is fetched twice.
+    prefixes: std::collections::BTreeMap<u64, Bytes>,
 }
 
 impl std::fmt::Debug for ParquetDecoder {
@@ -466,6 +471,7 @@ impl ParquetDecoder {
             sparse_units: Vec::new(),
             sparse: Vec::new(),
             attached_bytes: 0,
+            prefixes: std::collections::BTreeMap::new(),
         })
     }
 
@@ -737,6 +743,7 @@ impl ParquetDecoder {
         self.metrics.units_pruned_dictionary += stage.dict_pruned;
         self.metrics.dictionary_rejected += stage.dict_rejected;
         self.pages = None;
+        self.prefixes.extend(outcome.dictionaries);
         if outcome.decisions.is_empty() {
             return Ok(());
         }
@@ -885,6 +892,14 @@ impl ParquetDecoder {
             })?;
             match result {
                 DecodeResult::NeedsData(ranges) => {
+                    let (held, ranges) = self.split_held(ranges);
+                    if !held.is_empty() {
+                        let (r, b): (Vec<_>, Vec<_>) = held.into_iter().unzip();
+                        self.push_chunks(r, b)?;
+                    }
+                    if ranges.is_empty() {
+                        continue;
+                    }
                     let unit = ranges.first().and_then(|r| {
                         self.planned.iter().find(|u| {
                             u.chunks
@@ -908,6 +923,90 @@ impl ParquetDecoder {
                 DecodeResult::Finished => return Ok(Step::Done),
             }
         }
+    }
+}
+
+/// A file range and its bytes.
+type Chunk = (Range<u64>, Bytes);
+
+impl ParquetDecoder {
+    /// Hands chunk bytes to arrow-rs's decoder, after
+    /// [`Self::check_page_headers`].
+    fn push_chunks(&mut self, ranges: Vec<Range<u64>>, bytes: Vec<Bytes>) -> FormatResult<()> {
+        if let Err(e) = self.check_page_headers(&ranges, &bytes) {
+            self.poisoned = true;
+            return Err(e);
+        }
+        let decoder = self.decoder()?;
+        let result = super::contain("buffering", FormatError::Corrupt, || {
+            decoder
+                .push_ranges(ranges, bytes)
+                .map_err(|e| FormatError::Corrupt(e.to_string()))
+        });
+        self.poisoned |= result.is_err();
+        result
+    }
+
+    /// `r` without the held dictionary page it starts with: the bytes
+    /// after the page, or `None` when the page holds all of `r`.
+    fn trimmed(&self, r: Range<u64>) -> Option<Range<u64>> {
+        match self.prefixes.get(&r.start) {
+            Some(page) => {
+                let after = r.start.saturating_add(page.len() as u64);
+                (after < r.end).then_some(after..r.end)
+            }
+            None => Some(r),
+        }
+    }
+
+    /// Splits the ranges arrow-rs asks for into those a held dictionary
+    /// page holds whole (served from it, the page released) and those
+    /// still to fetch ([`Self::trimmed`]).
+    fn split_held(&mut self, ranges: Vec<Range<u64>>) -> (Vec<Chunk>, Vec<Range<u64>>) {
+        let mut held = Vec::new();
+        let mut wanted = Vec::new();
+        for r in ranges {
+            match self.trimmed(r.clone()) {
+                Some(rest) => wanted.push(rest),
+                None => {
+                    if let (Some(page), Ok(len)) = (
+                        self.prefixes.remove(&r.start),
+                        usize::try_from(r.end - r.start),
+                    ) {
+                        held.push((r, page.slice(..len)));
+                    }
+                }
+            }
+        }
+        (held, wanted)
+    }
+
+    /// Puts each held dictionary page back in front of the range that
+    /// starts where it ends (asked for via [`Self::trimmed`]): arrow-rs
+    /// serves a range only from one buffer that holds all of it.
+    fn join_prefixes(&mut self, data: Vec<(Range<u64>, Bytes)>) -> Vec<(Range<u64>, Bytes)> {
+        if self.prefixes.is_empty() {
+            return data;
+        }
+        data.into_iter()
+            .map(|(range, bytes)| {
+                let start = self
+                    .prefixes
+                    .range(..range.start)
+                    .next_back()
+                    .filter(|(at, page)| at.saturating_add(page.len() as u64) == range.start)
+                    .map(|(at, _)| *at);
+                match start.and_then(|at| self.prefixes.remove(&at).map(|p| (at, p))) {
+                    Some((at, page)) => {
+                        let mut joined = bytes::BytesMut::with_capacity(page.len() + bytes.len());
+                        joined.extend_from_slice(&page);
+                        joined.extend_from_slice(&bytes);
+                        (at..range.end, joined.freeze())
+                    }
+                    None => (range, bytes),
+                }
+            })
+            .collect()
     }
 }
 
@@ -944,19 +1043,9 @@ impl Decoder for ParquetDecoder {
             self.poisoned = true;
             return Err(e);
         }
+        let data = self.join_prefixes(data);
         let (ranges, bytes): (Vec<_>, Vec<_>) = data.into_iter().unzip();
-        if let Err(e) = self.check_page_headers(&ranges, &bytes) {
-            self.poisoned = true;
-            return Err(e);
-        }
-        let decoder = self.decoder()?;
-        let result = super::contain("buffering", FormatError::Corrupt, || {
-            decoder
-                .push_ranges(ranges, bytes)
-                .map_err(|e| FormatError::Corrupt(e.to_string()))
-        });
-        self.poisoned |= result.is_err();
-        result
+        self.push_chunks(ranges, bytes)
     }
 
     fn upcoming(&self, max_bytes: u64) -> Vec<Range<u64>> {
@@ -1015,7 +1104,7 @@ impl Decoder for ParquetDecoder {
                 total += size;
                 out.extend(chunks);
             }
-            return out;
+            return out.into_iter().filter_map(|r| self.trimmed(r)).collect();
         }
         for chunks in self
             .planned
@@ -1031,7 +1120,7 @@ impl Decoder for ParquetDecoder {
             total += size;
             out.extend(chunks.iter().cloned());
         }
-        out
+        out.into_iter().filter_map(|r| self.trimmed(r)).collect()
     }
 
     fn buffered_bytes(&self) -> usize {
@@ -1043,6 +1132,7 @@ impl Decoder for ParquetDecoder {
             .saturating_add(self.pages.as_ref().map_or(0, PageStage::held_bytes))
             .saturating_add(sparse_bytes(&self.sparse))
             .saturating_add(self.attached_bytes)
+            .saturating_add(self.prefixes.values().map(Bytes::len).sum())
     }
 
     fn working_bytes(&self) -> usize {

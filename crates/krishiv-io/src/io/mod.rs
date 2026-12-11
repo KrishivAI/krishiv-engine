@@ -75,7 +75,7 @@ pub use self::block_cache::{
 pub use self::cache::{CacheKey, CacheStats, MetadataCache};
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
-pub use self::fault::{FaultStats, FaultStore, ScheduledRequest, TransientError};
+pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, TransientError};
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};

@@ -31,6 +31,8 @@ pub(super) struct Env {
     pub(super) rt: tokio::runtime::Runtime,
     pub(super) io: IoContext,
     store: Arc<InMemory>,
+    /// The scheduler's view of `store`: its log holds every GET and HEAD.
+    pub(super) fault: Arc<crate::io::FaultStore>,
 }
 
 const STORE: &str = "memory://pq";
@@ -47,15 +49,17 @@ impl Env {
             .build()
             .unwrap();
         let store = Arc::new(InMemory::new());
+        let fault = crate::io::FaultStore::new(Arc::clone(&store) as Arc<dyn ObjectStore>);
         let sched = IoScheduler::new(config);
         sched.register_store(
             StoreId::new(STORE),
-            Arc::clone(&store) as Arc<dyn ObjectStore>,
+            Arc::clone(&fault) as Arc<dyn ObjectStore>,
         );
         Self {
             rt,
             io: sched.context(),
             store,
+            fault,
         }
     }
 
