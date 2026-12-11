@@ -478,6 +478,8 @@ fn ci_policy_wiring() {
     let hack = job(&ci, "hack");
     for needle in [
         "    needs: [changes, hack-shard, fuzz-build, docs-rust]\n",
+        // A docs-only change under docs/reference/rust/ has rust=false but runs docs-rust, so `hack` must run too.
+        "    if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')\n",
         "FUZZ: ${{ needs.fuzz-build.result }}",
         "DOCS: ${{ needs.docs-rust.result }}",
         "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && { [ \"$EVENT\" = pull_request ] || [ \"$EVENT\" = merge_group ]; }; }",

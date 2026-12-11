@@ -784,7 +784,7 @@ jobs:
   # or the merge queue: tier 3, the nightly run has them).
   hack:
     needs: [changes, hack-shard, fuzz-build, docs-rust]
-    if: always() && needs.changes.outputs.rust == 'true'
+    if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (audit egress)
