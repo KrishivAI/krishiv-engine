@@ -220,6 +220,11 @@ pub(crate) const MIN_WRITE_SLICE: usize = 8 << 10;
 /// The largest slice, halving from [`WRITE_SLICE`] to [`MIN_WRITE_SLICE`],
 /// whose writer scratch the `held` bytes being spilled plus a top-up from
 /// the pool into `topup` can fund; `None` when not even the smallest's.
+///
+/// The scratch funded is [`SpillWriter::scratch_bound`]'s, a bound for at
+/// most 32 buffers (16 primitive columns): a write of a wider schema asks
+/// the pool for about 142 bytes more per extra buffer, and a refusal there
+/// fails the query.
 pub(crate) fn fund_slice(topup: &mut Reservation, held: usize) -> Option<usize> {
     let mut slice = WRITE_SLICE;
     loop {

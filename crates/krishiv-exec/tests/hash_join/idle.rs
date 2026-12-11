@@ -251,3 +251,36 @@ async fn an_idle_spilled_build_goes_back_before_the_sink_above_the_probe_finaliz
         );
     }
 }
+
+/// An idle build whose tables hold less than a 64 KiB write slice's
+/// scratch, in a pool with too little left for the rest, spills in
+/// narrower slices its tables fund instead of declining: the requester
+/// gets its memory and the join is still right (a declined spill freed
+/// nothing and the request failed `UNABLE_TO_ACQUIRE_MEMORY`).
+///
+/// An end-to-end guard, not the discriminator: the harness's filler leaves
+/// this pool enough headroom to fund a full slice either way. The rule
+/// itself is pinned by `fund_slice_*` and `an_unfunded_must_spill_*` in
+/// `join/grace/tests.rs`, which fail with the narrowing removed.
+#[tokio::test(start_paused = true)]
+async fn an_idle_build_below_a_full_slice_spills_in_narrower_slices() {
+    let build = skewed(2_000, 1_500);
+    let probe = skewed(1_000, 2_000);
+    let case = Case {
+        join_type: JoinType::Inner,
+        keys: 2,
+        null_safe: vec![false, false],
+        filter: false,
+        row_layout: false,
+    };
+    let (rows, q) = run_held(&case, &probe, &build, 768 << 10, 16 << 10).await;
+    assert_eq!(rows, case.oracle(&probe, &build));
+    // The tables (about 140 KB) sit below a 64 KiB slice's scratch
+    // (about 327 KiB), so only a narrower slice can fund the spill.
+    let tables = metric(&q, "HashJoinBuild", "steady_reserved_bytes");
+    assert!(tables > 0 && tables < 320 << 10, "build tables {tables}");
+    assert!(
+        metric(&q, "HashJoinProbe", "idle_spills") > 0,
+        "the idle build spilled"
+    );
+}
