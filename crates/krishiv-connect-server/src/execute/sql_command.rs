@@ -285,9 +285,10 @@ pub(super) async fn with_references(
     if !session.is_command_text(&text).await {
         return Ok(None);
     }
-    // One such statement at a time per session; declared before `views`, so it is released after
-    // the views are dropped, also when the statement is cancelled.
-    let _serial = entry.argument_views().await;
+    // The aliases are held until the views are dropped (declared before `views`, so released after
+    // them), also when the statement is cancelled. A statement naming an alias in use waits.
+    let names: Vec<&str> = aliases.iter().map(|(a, _)| *a).collect();
+    let _serial = entry.argument_views(&names).await;
     // The frames hold what their relations read (local relations) while the views are used.
     let mut held = Vec::with_capacity(aliases.len());
     let mut views = Views {

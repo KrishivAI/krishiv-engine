@@ -848,3 +848,53 @@ fn the_profile_choice_parses_auto_and_release_lines() {
     assert_eq!(ProfileChoice::parse("3.4"), None);
     assert_eq!(ProfileChoice::Auto.for_client(Some("no version")), None);
 }
+
+/// A statement holds the aliases of its DataFrame arguments: another naming one of them waits, one
+/// naming other aliases does not, an alias named twice in one statement is not waited for by itself,
+/// a wait that is cancelled takes nothing, and the aliases are compared as the catalog does.
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime"
+)]
+async fn statements_wait_only_for_the_aliases_they_share() {
+    let m = manager(SessionLimits::default());
+    let e = m.get_or_create(&alice(), ID, None, "u").expect("create");
+    let soon = Duration::from_millis(100);
+    let held = e.argument_views(&["f"]).await;
+    // Another alias: no wait.
+    let other = tokio::time::timeout(soon, e.argument_views(&["g"]))
+        .await
+        .expect("a different alias does not wait");
+    // The same alias, in another case, together with a free one: waits, and takes nothing meanwhile.
+    assert!(
+        tokio::time::timeout(soon, e.argument_views(&["G2", "F"]))
+            .await
+            .is_err()
+    );
+    let third = tokio::time::timeout(soon, e.argument_views(&["g2"]))
+        .await
+        .expect("the cancelled wait took no alias");
+    drop(third);
+    // A waiter that is started wakes when the alias is freed.
+    let waiter = tokio::spawn({
+        let e = Arc::clone(&e);
+        async move {
+            let _g = e.argument_views(&["f", "f", "F"]).await;
+        }
+    });
+    tokio::time::sleep(soon).await;
+    assert!(!waiter.is_finished());
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(5), waiter)
+        .await
+        .expect("freed")
+        .expect("joined");
+    drop(other);
+    // Everything is free again.
+    drop(
+        tokio::time::timeout(soon, e.argument_views(&["f", "g"]))
+            .await
+            .expect("all freed"),
+    );
+}
