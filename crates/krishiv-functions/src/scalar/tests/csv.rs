@@ -981,3 +981,49 @@ fn from_csv_reads_an_unknown_mode_as_permissive() {
         assert!(st.column(0).is_null(0), "{mode:?}");
     }
 }
+
+/// Without a `timestampFormat` or `dateFormat`, a text the default grammar
+/// does not read is read again without `GMT` (Spark's
+/// `cleanLegacyTimestampStr` fallback, on unless
+/// `enableDateTimeParsingFallback` is `false`); a `timestamp_ntz` has no
+/// fallback (Spark 4.2.0 run under EXCEPTION, LEGACY and CORRECTED, UTC).
+#[test]
+fn from_csv_without_a_pattern_drops_gmt_in_the_fallback() {
+    let rows = [
+        "2020-01-01 10:00:00 GMT",
+        "2020-01-01T10:00:00GMT",
+        "GMT2020-01-01 10:00:00",
+        "2020-01-01 GMT",
+        "2020/01/01 10:00:00 GMT",
+    ];
+    let micros = |a: &ArrayRef| -> Vec<Option<i64>> {
+        a.as_primitive::<arrow_array::types::TimestampMicrosecondType>()
+            .iter()
+            .collect()
+    };
+    let days = |a: &ArrayRef| -> Vec<Option<i32>> {
+        a.as_primitive::<arrow_array::types::Date32Type>()
+            .iter()
+            .collect()
+    };
+    let ten = Some(1_577_872_800_000_000);
+    let out = from_csv_rows(&rows, "t TIMESTAMP", &[]);
+    assert_eq!(
+        micros(out.as_struct().column(0)),
+        [ten, ten, ten, Some(1_577_836_800_000_000), None]
+    );
+    let out = from_csv_rows(&rows, "d DATE", &[]);
+    let day = Some(18_262);
+    assert_eq!(days(out.as_struct().column(0)), [day, day, day, day, None]);
+    let out = from_csv_rows(&rows, "n TIMESTAMP_NTZ", &[]);
+    assert_eq!(out.as_struct().column(0).null_count(), rows.len());
+    // The option turns the fallback off: the default grammar reads a trailing
+    // `GMT` zone, and a date only as `yyyy-MM-dd` (Spark 4.2.0 run).
+    let off = [("enableDateTimeParsingFallback", "false")];
+    let out = from_csv_rows(&rows, "t TIMESTAMP, d DATE", &off);
+    assert_eq!(
+        micros(out.as_struct().column(0)),
+        [ten, ten, None, None, None]
+    );
+    assert_eq!(out.as_struct().column(1).null_count(), rows.len());
+}
