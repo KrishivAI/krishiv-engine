@@ -839,8 +839,19 @@ fn bind_spanned(
             &arg.sql,
             sql.get(m.end..).unwrap_or_default(),
         ));
-        // The padding and the text still to come count too.
-        if out.len().saturating_add(sql.len().saturating_sub(m.end)) > MAX_BOUND_BYTES {
+        // The padding and the text still to come count too; a marker still to come is at least
+        // nothing, so its own bytes do not.
+        let markers_after: usize = markers
+            .get(ordinal + 1..)
+            .unwrap_or_default()
+            .iter()
+            .map(|n| n.end.saturating_sub(n.start))
+            .sum();
+        let to_come = sql
+            .len()
+            .saturating_sub(m.end)
+            .saturating_sub(markers_after);
+        if out.len().saturating_add(to_come) > MAX_BOUND_BYTES {
             return Err(too_large());
         }
         at = m.end;
@@ -1106,6 +1117,14 @@ mod tests {
             )),
             "KRISHIV_UNSUPPORTED_FEATURE"
         );
+    }
+
+    #[test]
+    fn markers_still_to_come_do_not_count_as_final_text() {
+        // `SELECT <a>, 1` is exactly at the limit; the unresolved `:b` is 2 bytes, its value 1.
+        let a = "x".repeat(MAX_BOUND_BYTES - "SELECT ".len() - ", 1".len());
+        let args = [arg(Some("a"), &a, "a"), arg(Some("b"), "1", "b")];
+        assert!(bind("SELECT :a, :b", &args, true, false).is_ok());
     }
 
     #[cfg(feature = "unstable-ir")]

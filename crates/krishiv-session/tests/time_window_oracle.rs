@@ -741,6 +741,12 @@ fn a_session_window_in_one_grouping_set_with_every_key_merges_sessions() -> R {
     let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
     assert!(text.contains("class: KrishivUnsupportedFeature"), "{text}");
     assert!(text.contains("differs from the grouping keys"), "{text}");
+    // The session key written twice reaches the stages once at most: refused, not run twice.
+    let sql =
+        format!("SELECT {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY 1, 1 GROUPING SETS ((1, 1))");
+    let err = block_on(async { s.sql(&sql).await?.collect().await });
+    let text = format!("{:?}", err.err().ok_or_else(|| format!("no error: {sql}"))?);
+    assert!(text.contains("class: KrishivUnsupportedFeature"), "{text}");
     // A set without the window fails in Spark too.
     let sql =
         format!("SELECT {CALL} AS w, count(*) {SESSION_ROWS} GROUP BY GROUPING SETS ((1), ())");

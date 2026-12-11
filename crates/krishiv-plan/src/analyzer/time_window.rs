@@ -1790,7 +1790,12 @@ fn session_input(
             };
             // Both ways: a key only the set holds (`GROUP BY w GROUPING SETS ((w, c))`) would be grouped on
             // after the sessions merged without it.
-            if !exprs.iter().all(|e| set.iter().any(|k| same_key(k, e)))
+            // The session key named twice would reach the stages twice.
+            let repeated = exprs.iter().enumerate().any(|(i, e)| {
+                call_of(e, SESSION).is_some() && exprs[..i].iter().any(|f| same_key(f, e))
+            });
+            if repeated
+                || !exprs.iter().all(|e| set.iter().any(|k| same_key(k, e)))
                 || !set.iter().all(|k| exprs.iter().any(|e| same_key(k, e)))
             {
                 return Err(unsupported(

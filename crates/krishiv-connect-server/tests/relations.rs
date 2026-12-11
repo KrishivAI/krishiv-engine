@@ -2328,6 +2328,10 @@ async fn a_sql_command_runs_with_the_data_frames_it_is_given() {
         .await
         .expect_err("reads the dropped argument");
     assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
+    // The error names the argument `held` was made from, so `held` itself exists (a command that
+    // returned success without running would say `held` is not found).
+    assert!(status.message().contains("frame_0"), "{}", status.message());
+    assert!(!status.message().contains("`held`"), "{}", status.message());
     assert!(status.message().contains("`frame_0`"), "{status:?}");
     // As Spark 4.2.0 (a run): an argument replaces a view of the client's under its alias, and
     // the name is gone afterwards, so a view over it cannot be read either.
