@@ -470,11 +470,8 @@ fn a_json_file_map_value_makes_the_record_malformed() {
                         .err()
                         .unwrap_or_else(|| panic!("{at}: no error"))
                         .to_string();
-                    assert!(
-                        msg.contains("MALFORMED_RECORD_IN_PARSING")
-                            || msg.contains("FAILED_READ_FILE"),
-                        "{at}: {msg}"
-                    );
+                    // Spark 4.x wraps the malformed record in the file's read error.
+                    assert!(msg.contains("FAILED_READ_FILE.NO_HINT"), "{at}: {msg}");
                     assert!(!msg.contains("PARSE_DATETIME_BY_NEW_PARSER"), "{at}: {msg}");
                 }
             }

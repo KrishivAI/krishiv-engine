@@ -153,3 +153,4 @@ Paths are relative to this crate.
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.
 - `csv/tests.rs`, `map/tests.rs` (the tests of `csv.rs` and `map.rs`).
+- `csv/to_csv.rs` (`to_csv`: `ToCsvOptions`, `struct_to_csv`, re-exported from `csv.rs`).

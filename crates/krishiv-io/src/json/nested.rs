@@ -218,8 +218,11 @@ impl JsonConverter<'_> {
                         // error of `timeParserPolicy=EXCEPTION` too, and skips the value; the
                         // map's `ArrayBasedMapData` then fails its key and value count check,
                         // which the enclosing field reads as a bad value: NULL, the record
-                        // malformed (Spark 4.3.0 source; `from_json` alike, Spark 3.5.7 and
-                        // 4.2.1 runs).
+                        // malformed (Spark 4.3.0 and 3.5.7 runs; `from_json` alike). Known
+                        // difference: when the value is a struct or array and the error comes
+                        // from inside it, Spark's `skipChildren` leaves Jackson inside the value,
+                        // so the enclosing records also read their later fields as NULL; here
+                        // they are kept (queued with the nanosecond follow-up).
                         Err(Fail::Fatal(e)) if is_parse_by_new_parser(&e) => {
                             return Err(Fail::Whole(None));
                         }
