@@ -1750,12 +1750,17 @@ fn session_input(
                     origin,
                 ));
             };
+            // Both ways: a key only the set holds (`GROUP BY w GROUPING SETS ((w, c))`) would be grouped on
+            // after the sessions merged without it.
             if !exprs
                 .iter()
                 .all(|e| set.iter().any(|k| unaliased(k) == unaliased(e)))
+                || !set
+                    .iter()
+                    .all(|k| exprs.iter().any(|e| unaliased(k) == unaliased(e)))
             {
                 return Err(unsupported(
-                    "session_window with a grouping set that lacks a grouping key",
+                    "session_window with a grouping set that differs from the grouping keys",
                     origin,
                 ));
             }
