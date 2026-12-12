@@ -5,11 +5,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_flight::FlightData;
-use arrow_flight::decode::FlightRecordBatchStream;
+use arrow_flight::decode::{
+    DecodedFlightData, DecodedPayload, FlightDataDecoder, FlightRecordBatchStream,
+};
 use arrow_flight::error::FlightError;
 use arrow_flight::sql::{CommandStatementIngest, TableExistsOption, TableNotExistOption};
-use futures::stream::{self, Peekable};
-use futures::{StreamExt as _, TryStreamExt as _};
+use futures::StreamExt as _;
+use futures::stream::Peekable;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature, OperationCanceled};
 use krishiv_session::auth::Authenticated;
 use krishiv_session::{IfTableExists, IfTableMissing, IngestTarget};
@@ -20,7 +22,16 @@ use crate::cookies::{SessionCookie, session_cookie};
 use crate::server::FlightSqlServer;
 use crate::statement::{OpGuard, op_failed};
 use crate::status::flight_status;
-use crate::update::{DoPutStream, update_result};
+use crate::update::{DoPutStream, ipc_messages, update_result};
+
+/// What a client is told of a stream that failed: the transport's own status, or
+/// `INVALID_ARGUMENT` for bytes that are not Arrow IPC.
+fn not_ipc(e: FlightError) -> Status {
+    match e {
+        FlightError::Tonic(s) => *s,
+        other => Status::invalid_argument(format!("the ingested rows are not Arrow IPC ({other})")),
+    }
+}
 
 /// The load `command` asks for, or why it is refused. Nothing of the stream is read first.
 fn target_of(command: CommandStatementIngest) -> Result<IngestTarget, Status> {
@@ -81,34 +92,36 @@ impl FlightSqlServer {
 
         // The transport's own failure is what the client is told, not the load's.
         let broken: Arc<Mutex<Option<Status>>> = Arc::default();
-        let data = data
-            .try_filter(|d| futures::future::ready(!d.data_header.is_empty()))
-            .map_err(|s| FlightError::Tonic(Box::new(s)));
-        let mut decoded = FlightRecordBatchStream::new_from_flight_data(data);
+        let mut decoder = FlightDataDecoder::new(ipc_messages(data));
         let failed = {
             let broken = Arc::clone(&broken);
             move |e: FlightError| -> KrishivError {
-                let status = match e {
-                    FlightError::Tonic(s) => *s,
-                    other => Status::invalid_argument(format!(
-                        "the ingested rows are not Arrow IPC ({other})"
-                    )),
-                };
-                *broken.lock().unwrap_or_else(PoisonError::into_inner) = Some(status);
+                *broken.lock().unwrap_or_else(PoisonError::into_inner) = Some(not_ipc(e));
                 OperationCanceled {}.into()
             }
         };
-        // The schema message comes before the first batch, and alone for an empty table.
-        let first = decoded.next().await;
-        let Some(schema) = decoded.schema().cloned() else {
-            return Err(match first {
-                Some(Err(FlightError::Tonic(s))) => *s,
-                _ => Status::invalid_argument("the stream sent no Arrow schema"),
-            });
+        // Only the schema message is read here (no batch is decoded): the batches decode as
+        // `Session::ingest` reads them, after its read-only refusal and its write check (0.3.2
+        // release security review, finding 1). A batch before the schema is not Arrow IPC.
+        let schema = loop {
+            match decoder.next().await {
+                Some(Ok(DecodedFlightData {
+                    payload: DecodedPayload::Schema(schema),
+                    ..
+                })) => break schema,
+                Some(Ok(DecodedFlightData {
+                    payload: DecodedPayload::None,
+                    ..
+                })) => {}
+                Some(Err(e)) => return Err(not_ipc(e)),
+                Some(Ok(_)) | None => {
+                    return Err(Status::invalid_argument("the stream sent no Arrow schema"));
+                }
+            }
         };
-        let batches = stream::iter(first)
-            .chain(decoded)
-            .map(move |batch| batch.map_err(&failed));
+        // A second schema message is refused here, as before.
+        let batches =
+            FlightRecordBatchStream::new(decoder).map(move |batch| batch.map_err(&failed));
 
         if temporary {
             call.mark_changed();

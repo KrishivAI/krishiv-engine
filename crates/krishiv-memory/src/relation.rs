@@ -431,6 +431,28 @@ fn encode(schema: &SchemaRef, batches: &[Batch]) -> Result<Vec<u8>, KrishivError
     Ok(ipc)
 }
 
+/// Whether the Arrow IPC message `header` (a flatbuffer `Message`, as in Flight's
+/// `FlightData.data_header`) is a record batch or a dictionary batch whose body is compressed.
+///
+/// A compressed body declares its decompressed length per buffer, and arrow-ipc allocates what
+/// it declares: a few kilobytes of zstd can ask for gigabytes. A server that takes IPC from a
+/// client calls this before the message reaches a decoder and refuses a compressed one.
+///
+/// # Errors
+/// `INTERNAL_ERROR` for a header that is not a valid flatbuffer `Message`.
+pub fn ipc_body_compressed(header: &[u8]) -> Result<bool, KrishivError> {
+    let message = arrow_ipc::root_as_message(header)
+        .map_err(|e| internal(format!("an Arrow IPC message header is not valid: {e}")))?;
+    let batch = match message.header_type() {
+        arrow_ipc::MessageHeader::RecordBatch => message.header_as_record_batch(),
+        arrow_ipc::MessageHeader::DictionaryBatch => {
+            message.header_as_dictionary_batch().and_then(|d| d.data())
+        }
+        _ => None,
+    };
+    Ok(batch.is_some_and(|b| b.compression().is_some()))
+}
+
 /// The schema and record batches of one IPC stream (unweighted: every batch
 /// gets weight 1 at the caller's [`Batch::new`]).
 fn decode_records(ipc: &[u8]) -> Result<(SchemaRef, Vec<RecordBatch>), KrishivError> {
@@ -789,5 +811,82 @@ mod tests {
         assert_eq!(batches[0].num_rows(), 3);
         assert_eq!(store.len(), 1, "decoding stores nothing more");
         assert!(RelationStore::decode_ipc(b"not ipc").is_err());
+    }
+
+    /// The flatbuffer headers (as in `FlightData.data_header`) of the schema, the
+    /// dictionary batches and the record batch of `batch` written with `compression`.
+    fn ipc_headers(
+        batch: &RecordBatch,
+        compression: Option<arrow_ipc::CompressionType>,
+    ) -> (Vec<u8>, Vec<Vec<u8>>, Vec<u8>) {
+        use arrow_ipc::writer::{
+            DictionaryTracker, IpcDataGenerator, IpcWriteContext, IpcWriteOptions,
+        };
+        let options = IpcWriteOptions::default()
+            .try_with_compression(compression)
+            .unwrap();
+        let generator = IpcDataGenerator::default();
+        let mut tracker = DictionaryTracker::new(false);
+        let schema = generator.schema_to_bytes_with_dictionary_tracker(
+            &batch.schema(),
+            &mut tracker,
+            &options,
+        );
+        let (dictionaries, data) = generator
+            .encode(
+                batch,
+                &mut tracker,
+                &options,
+                &mut IpcWriteContext::default(),
+            )
+            .unwrap();
+        (
+            schema.ipc_message,
+            dictionaries.into_iter().map(|d| d.ipc_message).collect(),
+            data.ipc_message,
+        )
+    }
+
+    fn dictionary_batch() -> RecordBatch {
+        let keys: arrow_array::DictionaryArray<arrow_array::types::Int32Type> =
+            vec!["a", "b", "a"].into_iter().collect();
+        RecordBatch::try_from_iter([("d", Arc::new(keys) as arrow_array::ArrayRef)]).unwrap()
+    }
+
+    #[test]
+    fn compressed_bodies_are_seen_in_the_header() {
+        for codec in [
+            arrow_ipc::CompressionType::ZSTD,
+            arrow_ipc::CompressionType::LZ4_FRAME,
+        ] {
+            let (schema, _, data) = ipc_headers(batch(&schema(), &[1, 2, 3]).data(), Some(codec));
+            assert!(
+                !ipc_body_compressed(&schema).unwrap(),
+                "a schema has no body"
+            );
+            assert!(
+                ipc_body_compressed(&data).unwrap(),
+                "{codec:?} record batch"
+            );
+
+            let (_, dictionaries, data) = ipc_headers(&dictionary_batch(), Some(codec));
+            assert_eq!(dictionaries.len(), 1);
+            assert!(
+                ipc_body_compressed(&dictionaries[0]).unwrap(),
+                "{codec:?} dictionary"
+            );
+            assert!(ipc_body_compressed(&data).unwrap());
+        }
+    }
+
+    #[test]
+    fn uncompressed_bodies_pass_and_garbage_is_an_error() {
+        let (schema, _, data) = ipc_headers(batch(&schema(), &[1, 2, 3]).data(), None);
+        assert!(!ipc_body_compressed(&schema).unwrap());
+        assert!(!ipc_body_compressed(&data).unwrap());
+        let (_, dictionaries, data) = ipc_headers(&dictionary_batch(), None);
+        assert!(!ipc_body_compressed(&dictionaries[0]).unwrap());
+        assert!(!ipc_body_compressed(&data).unwrap());
+        assert!(ipc_body_compressed(b"not a flatbuffer").is_err());
     }
 }

@@ -22,8 +22,8 @@ use arrow_flight::sql::{
 };
 use arrow_flight::{FlightData, FlightDescriptor, FlightInfo, PutResult};
 use arrow_schema::{DataType, Field, Schema};
+use futures::StreamExt;
 use futures::stream::{self, Peekable};
-use futures::{StreamExt, TryStreamExt};
 use krishiv_common::error::{KrishivError, KrishivFlightSqlInvalidParameters};
 use krishiv_connect_server::SessionOwner;
 use krishiv_session::auth::Authenticated;
@@ -42,7 +42,7 @@ use crate::statement::{
     spark_schema, time_zone,
 };
 use crate::status::flight_status;
-use crate::update::{DoPutStream, update_result};
+use crate::update::{DoPutStream, ipc_messages, update_result};
 
 /// The `DoAction` response stream.
 pub(crate) type ActionStream =
@@ -175,15 +175,12 @@ struct InUse {
 
 /// The bound rows of a `DoPut` stream, its first message (the descriptor) included: at most
 /// `max` rows, more is `INVALID_ARGUMENT` (read no further). A message with no IPC header (the
-/// descriptor alone) carries no rows.
+/// descriptor alone) carries no rows; a compressed batch is refused ([`ipc_messages`]).
 async fn bound_rows(
     stream: Peekable<Streaming<FlightData>>,
     max: usize,
 ) -> Result<Vec<RecordBatch>, Status> {
-    let data = stream
-        .try_filter(|d| futures::future::ready(!d.data_header.is_empty()))
-        .map_err(|s| FlightError::Tonic(Box::new(s)));
-    let mut batches = FlightRecordBatchStream::new_from_flight_data(data);
+    let mut batches = FlightRecordBatchStream::new_from_flight_data(ipc_messages(stream));
     let mut out = Vec::new();
     let mut rows = 0usize;
     while let Some(batch) = batches.next().await {

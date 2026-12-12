@@ -99,7 +99,7 @@ pub use pool::{
     ArbitrationStats, DEFAULT_PRIORITY, DEFAULT_SPILL_SCRATCH_RESERVE, MAX_PRIORITY, MemoryConfig,
     PoolEntry, PoolSnapshot, TreePool,
 };
-pub use relation::{RelationHash, RelationLease, RelationRef, RelationStore};
+pub use relation::{RelationHash, RelationLease, RelationRef, RelationStore, ipc_body_compressed};
 pub use release::{
     EPOCH_INTERVAL, idle_epoch, note_idle, pressure_epoch, release_hook_installed,
     release_if_due_here, release_if_idle_here, release_if_pressured, release_if_pressured_here,
