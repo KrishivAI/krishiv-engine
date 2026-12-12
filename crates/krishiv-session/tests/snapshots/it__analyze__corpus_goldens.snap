@@ -1823,7 +1823,7 @@ error KRISHIV_UNSUPPORTED_FEATURE
 "statement_class":"READ",
 "explain":null,
 "partial":false,
-"securables":[],
+"securables":[{"kind":"namespace","name":["spark_catalog","c","s"],"display":"namespace `spark_catalog`.`c`.`s`","privilege":"BROWSE","columns":[]}],
 "output_schema":[],
 "lineage":[],
 "filters":[],
