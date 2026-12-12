@@ -101,3 +101,22 @@ fn describe_history_name_is_the_history_of_the_name() {
         assert_eq!(name(&table), vec!["c"], "{sql}");
     }
 }
+
+/// A `history` statement that is no history reading is read again as a table: its error is the
+/// table reading's, at the table reading's position (a rewind to the start of the name keeps the
+/// parser's full state, review F5), and a depth error of the first attempt is not swallowed.
+#[test]
+fn a_fallback_reports_the_table_reading_error_and_a_depth_error_stays() {
+    let sql = "DESCRIBE history a.b.c LIMIT";
+    let first = parse_statement(sql, &ParserOptions::default()).unwrap_err();
+    assert_eq!(first.error.error_class().name(), "PARSE_SYNTAX_ERROR");
+    assert_eq!(&sql[first.span.start..first.span.end], "LIMIT");
+
+    let deep = format!(
+        "DESCRIBE HISTORY t LIMIT {}1{}",
+        "(".repeat(5000),
+        ")".repeat(5000)
+    );
+    let e = parse_statement(&deep, &ParserOptions::default()).unwrap_err();
+    assert_eq!(e.error.error_class().name(), "FAILED_TO_PARSE_TOO_COMPLEX");
+}

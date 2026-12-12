@@ -52,6 +52,7 @@ fn split(
     match kind {
         DroppedKind::Table => {
             let ident = table_ident(catalogs, parts).ok_or_else(empty_name)?;
+            reserved(&ident.namespace, parts)?;
             let mut below = ident.namespace;
             below.push(ident.name);
             Ok((ident.catalog, below))
@@ -59,10 +60,33 @@ fn split(
         DroppedKind::Schema => {
             let mut full = namespace_parts(catalogs, parts).into_iter();
             let catalog = full.next().ok_or_else(empty_name)?;
-            Ok((catalog, full.collect()))
+            let below: Vec<String> = full.collect();
+            reserved(&below, parts)?;
+            Ok((catalog, below))
         }
         DroppedKind::Catalog => Ok((catalogs.current_catalog().to_owned(), parts.to_vec())),
     }
+}
+
+/// `global_temp` and `system` are not the catalog this name resolves to: the access check reads
+/// `global_temp` as the session catalog's registry and `system` as the system catalog, which
+/// hold no dropped objects. Refused here, so the check and the listing cannot name different places.
+fn reserved(namespace: &[String], written: &[String]) -> Result<(), KrishivError> {
+    let global_temp = namespace
+        .first()
+        .is_some_and(|n| n.eq_ignore_ascii_case(crate::access::GLOBAL_TEMP));
+    let system = written.last().is_some_and(|n| crate::system::is_system(n))
+        && (written.len() == 1
+            || (written.len() == 2 && written[0].eq_ignore_ascii_case(crate::catalog::CATALOG)));
+    if global_temp || system {
+        let name = if global_temp {
+            crate::catalog::CATALOG
+        } else {
+            crate::system::SYSTEM
+        };
+        return Err(refusal("UNDROP".to_owned(), name.to_owned()));
+    }
+    Ok(())
 }
 
 fn empty_name() -> KrishivError {
@@ -194,7 +218,10 @@ impl Session {
                                 .zip(&name)
                                 .all(|(a, b)| a.eq_ignore_ascii_case(b))
                     }
-                    DroppedKind::Schema | DroppedKind::Catalog => true,
+                    // An id alone for a schema was authorized on the catalog: only a schema directly
+                    // below it, never a nested one (`UNDROP SCHEMA a.b` asks `CREATE` on `a`).
+                    DroppedKind::Schema => o.name.len() == 1,
+                    DroppedKind::Catalog => true,
                 };
                 if !listed.iter().filter(direct).any(|o| o.id == id) {
                     return Err(not_listed(&u.id, &catalog, &scope));

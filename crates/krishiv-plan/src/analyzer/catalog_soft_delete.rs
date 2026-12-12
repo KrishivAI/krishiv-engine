@@ -50,6 +50,10 @@ pub trait CatalogSoftDelete: Catalog {
     /// Brings the dropped object `name` (below the catalog) back; `id` picks one of several drops
     /// of that name.
     ///
+    /// The engine compares names with the listing ignoring ASCII case when it checks that an id
+    /// lies in the namespace the statement was authorized for, so a soft-delete catalog treats
+    /// names case-insensitively (two objects differing only in case are not both kept).
+    ///
     /// # Errors
     /// The catalog's: no such dropped object, the name taken again, the retention passed.
     fn undrop<'a>(

@@ -433,14 +433,13 @@ fn undrop_needs_create_and_the_listing_needs_browse() {
     assert!(bin.undropped.lock().unwrap().is_empty());
 }
 
-/// The test catalog bumps its epoch on an undrop (what a cached plan is keyed on).
+/// An undrop reaches the catalog once, with the resolved name. (The epoch a cached plan is keyed
+/// on is the catalog's duty, ADR draft §4; the fixture moves it itself, so it is not asserted.)
 #[test]
-fn an_undrop_moves_the_catalog_epoch() {
+fn an_undrop_reaches_the_catalog_once() {
     let bin = Arc::new(Bin::default());
     let s = session_over(Arc::clone(&bin));
-    let before = bin.epoch();
     block_on(s.sql("UNDROP TABLE bin.s.t")).unwrap();
-    assert_eq!(bin.epoch(), before + 1);
     assert_eq!(
         *bin.undropped.lock().unwrap(),
         [(
@@ -499,6 +498,7 @@ fn an_undrop_by_id_alone_is_checked_where_the_id_may_restore() {
             "nested",
         ));
         all.push(dropped(DroppedKind::Schema, &["x"], "sch"));
+        all.push(dropped(DroppedKind::Schema, &["x", "y"], "nested_sch"));
     }
     let policy = Arc::new(Recording(Mutex::new(Vec::new())));
     let rt = EngineRuntime::builder()
@@ -524,6 +524,11 @@ fn an_undrop_by_id_alone_is_checked_where_the_id_may_restore() {
         "{checked:?}"
     );
     assert!(kept(&bin, DroppedKind::Schema, &[], Some("sch")));
+    // A nested schema is not the catalog's own: `UNDROP SCHEMA x.y` asks `CREATE` on `x`, which an
+    // id alone (authorized on the catalog) does not carry.
+    let e = refusal(&s, "UNDROP SCHEMA WITH ID 'nested_sch'");
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    assert!(!kept(&bin, DroppedKind::Schema, &[], Some("nested_sch")));
 
     let e = refusal(&s, "UNDROP TABLE WITH ID 'nested'");
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
@@ -534,4 +539,29 @@ fn an_undrop_by_id_alone_is_checked_where_the_id_may_restore() {
     // The named form is held to the same listing: an id of another table is refused.
     let e = refusal(&s, "UNDROP TABLE bin.default.u WITH ID 'direct'");
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+}
+
+/// `global_temp` and `system` resolve in the access check to the session catalog's registry and
+/// the system catalog, not to the current catalog: the statements refuse them rather than list or
+/// restore from another place than the one that was authorized.
+#[test]
+fn global_temp_and_system_are_refused_not_resolved_to_the_current_catalog() {
+    let bin = Arc::new(Bin::default());
+    let s = session_over(Arc::clone(&bin));
+    block_on(s.sql("USE bin")).unwrap();
+    for (sql, catalog) in [
+        ("SHOW TABLES DROPPED IN global_temp", "spark_catalog"),
+        ("UNDROP TABLE global_temp.v", "spark_catalog"),
+        ("UNDROP SCHEMA global_temp", "spark_catalog"),
+        ("SHOW TABLES DROPPED IN system", "system"),
+    ] {
+        let e = refusal(&s, sql);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivCatalogSoftDeleteUnsupported,
+            "{sql}: {e}"
+        );
+        assert!(e.to_string().contains(catalog), "{sql}: {e}");
+    }
+    assert!(bin.undropped.lock().unwrap().is_empty());
 }
