@@ -75,21 +75,22 @@ impl Env {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("t");
         std::fs::create_dir_all(dir.join("_delta_log")).unwrap();
-        Self::rooted(tmp, dir, memory)
+        Self::rooted(tmp, dir, memory, IoConfig::default())
     }
 
     /// The table at `dir`, which outlives the environment (another engine reads it next).
     pub(super) fn at(dir: PathBuf) -> Self {
-        Self::rooted(tempfile::tempdir().unwrap(), dir, &MemoryConfig::default())
+        let tmp = tempfile::tempdir().unwrap();
+        Self::rooted(tmp, dir, &MemoryConfig::default(), IoConfig::default())
     }
 
-    fn rooted(tmp: tempfile::TempDir, dir: PathBuf, memory: &MemoryConfig) -> Self {
+    fn rooted(tmp: tempfile::TempDir, dir: PathBuf, memory: &MemoryConfig, io: IoConfig) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
-        let sched = IoScheduler::new(IoConfig::default());
+        let sched = IoScheduler::new(io);
         let id = StoreId::new("file");
         sched.register_whole_listing_store(id.clone(), Arc::new(crate::TestLocalStore::new()));
         let root = TreePool::new(memory);
@@ -867,6 +868,36 @@ fn a_deletion_vector_is_reserved_before_it_is_decoded() {
         "{e}"
     );
     assert_eq!(env.query_pool.reserved(), 0);
+}
+
+/// A file with a deletion vector has its footer read once, though the metadata cache has no room
+/// for it: the footer that sized the vector's selection is the one the scan opens the file with.
+#[test]
+fn a_file_with_a_deletion_vector_reads_its_footer_once() {
+    use std::sync::atomic::Ordering;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    copy_dir(&fixtures().join("deletion-vectors"), &dir);
+    let io = IoConfig {
+        metadata_cache_bytes: 1,
+        ..IoConfig::default()
+    };
+    let env = Env::rooted(tmp, dir, &MemoryConfig::default(), io);
+    let table = env.open().unwrap();
+    let files = table.units().len() as u64;
+    assert!(table.units().iter().all(|u| u.dv.has_vector()));
+    let misses = || {
+        let counters = env.engine.io().counters();
+        counters.cache_misses.load(Ordering::Relaxed)
+    };
+    let before = misses();
+    let batches = env.run(table.delta_scan().build(ScanPushdowns::default()).unwrap());
+    assert_eq!(
+        rows(&batches, &table.schema()),
+        spark_rows("deletion-vectors").unwrap().1
+    );
+    assert_eq!(misses() - before, files);
 }
 
 /// A data file with a deletion vector that is gone is skipped under
