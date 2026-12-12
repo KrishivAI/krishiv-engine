@@ -5,7 +5,7 @@
 #![expect(clippy::panic, reason = "test code")]
 
 use krishiv_common::error::ErrorClass;
-use krishiv_sql::ast::{DdlName, DroppedKind, Statement};
+use krishiv_sql::ast::{DdlName, DroppedKind, ShowKind, Statement};
 use krishiv_sql::{ParserOptions, StatementClass, classify, parse_statement};
 
 fn parse(sql: &str) -> Statement {
@@ -68,30 +68,39 @@ fn undrop_names_the_object_and_an_optional_id() {
 
 #[test]
 fn show_dropped_lists_with_an_optional_scope() {
-    for (sql, kind, scope) in [
-        ("SHOW TABLES DROPPED", DroppedKind::Table, None),
+    for (sql, kind, scope, limit) in [
+        ("SHOW TABLES DROPPED", DroppedKind::Table, None, None),
         (
             "SHOW TABLES DROPPED IN c.s",
             DroppedKind::Table,
             Some(vec!["c", "s"]),
+            None,
         ),
         (
             "SHOW SCHEMAS DROPPED IN c",
             DroppedKind::Schema,
             Some(vec!["c"]),
+            None,
         ),
-        ("SHOW CATALOGS DROPPED", DroppedKind::Catalog, None),
+        ("SHOW CATALOGS DROPPED", DroppedKind::Catalog, None, None),
         (
             "SHOW TABLES DROPPED FROM c.s LIMIT 5",
             DroppedKind::Table,
             Some(vec!["c", "s"]),
+            Some(5),
         ),
-        ("SHOW TABLES DROPPED LIMIT 2", DroppedKind::Table, None),
+        (
+            "SHOW TABLES DROPPED LIMIT 2",
+            DroppedKind::Table,
+            None,
+            Some(2),
+        ),
     ] {
         let Statement::ShowDropped(s) = parse(sql) else {
             panic!("{sql}")
         };
         assert_eq!(s.kind, kind, "{sql}");
+        assert_eq!(s.limit, limit, "{sql}");
         assert_eq!(
             s.scope.as_ref().map(parts),
             scope.map(|v| v.into_iter().map(str::to_owned).collect()),
@@ -138,14 +147,27 @@ fn spark_statements_are_unchanged() {
         "SELECT 1 AS undrop, 2 AS dropped",
         "SELECT * FROM dropped",
         "SHOW TABLES",
-        "SHOW TABLES IN dropped",
         "SHOW SCHEMAS LIKE 'x'",
         "SHOW CATALOGS",
     ] {
         let s = parse(sql);
         assert!(
             !matches!(s, Statement::Undrop(_) | Statement::ShowDropped(_)),
-            "{sql}"
+            "{sql}: {s:?}"
         );
     }
+    // A namespace called `dropped` stays a namespace.
+    let Statement::Show(show) = parse("SHOW TABLES IN dropped") else {
+        panic!("SHOW TABLES IN dropped is not a SHOW");
+    };
+    let ShowKind::Tables {
+        namespace: Some(namespace),
+        pattern: None,
+        as_json: false,
+        ..
+    } = &show.kind
+    else {
+        panic!("{show:?}");
+    };
+    assert_eq!(parts(namespace), vec!["dropped".to_owned()], "{show:?}");
 }

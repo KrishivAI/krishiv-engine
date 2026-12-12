@@ -1307,7 +1307,9 @@ impl<'s> Parser<'s> {
         // read again as one. `DESCRIBE history c` is the history of `c`, as in Delta's grammar (Spark
         // would read the column `c` of the table `history`: known-differences.md).
         if self.kw_at(0, "HISTORY")
-            && matches!(self.kind(1), Some(TokenKind::Word | TokenKind::QuotedIdent))
+            && (matches!(self.kind(1), Some(TokenKind::Word | TokenKind::QuotedIdent))
+                || (self.opts.double_quoted_identifiers
+                    && matches!(self.kind(1), Some(TokenKind::DoubleQuoted))))
         {
             let save = self.pos;
             self.pos += 1;

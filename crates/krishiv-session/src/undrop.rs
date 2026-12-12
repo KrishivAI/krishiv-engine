@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use krishiv_common::error::{KrishivCatalogSoftDeleteUnsupported, KrishivError};
+use krishiv_common::error::{
+    KrishivCatalogSoftDeleteUnsupported, KrishivError, TableOrViewNotFound,
+};
 use krishiv_plan::analyzer::{
     Catalog, CatalogResolver, DroppedKind as Kind, DroppedObject, namespace_parts, table_ident,
 };
@@ -71,6 +73,22 @@ fn empty_name() -> KrishivError {
     .into()
 }
 
+/// The id names nothing dropped in the scope the statement was authorized for.
+fn not_listed(id: &Option<String>, catalog: &str, scope: &[String]) -> KrishivError {
+    let mut parts = vec![catalog.to_owned()];
+    parts.extend(scope.iter().cloned());
+    parts.push(id.clone().unwrap_or_default());
+    TableOrViewNotFound {
+        relation_name: parts
+            .iter()
+            .map(|p| krishiv_common::names::to_sql_id(p).unwrap_or_else(|_| p.clone()))
+            .collect::<Vec<_>>()
+            .join("."),
+        search_path: String::new(),
+    }
+    .into()
+}
+
 fn refusal(statement: String, catalog: String) -> KrishivError {
     KrishivCatalogSoftDeleteUnsupported { statement, catalog }.into()
 }
@@ -87,12 +105,14 @@ fn soft_delete(
         .ok_or_else(|| refusal(statement.to_owned(), catalog.to_owned()))
 }
 
-/// UTC microseconds as decimal seconds (`1733000000.123456`), cast to a timestamp by the frame.
+/// UTC microseconds as decimal seconds (`1733000000.123456`, `-1.500000`), cast to a timestamp by the frame.
 fn seconds(micros: i64) -> String {
+    let sign = if micros < 0 { "-" } else { "" };
+    let magnitude = micros.unsigned_abs();
     format!(
-        "{}.{:06}",
-        micros.div_euclid(1_000_000),
-        micros.rem_euclid(1_000_000)
+        "{sign}{}.{:06}",
+        magnitude / 1_000_000,
+        magnitude % 1_000_000
     )
 }
 
@@ -113,11 +133,17 @@ fn row(o: &DroppedObject) -> Vec<Option<String>> {
 
 impl Session {
     /// `UNDROP ..`.
-    pub(crate) async fn exec_undrop(&self, u: &Undrop) -> Result<DataFrame, KrishivError> {
-        let env = self.query_env();
+    ///
+    /// `env` is the one the statement was authorized under: a concurrent `USE` changes the session's
+    /// position, never what this statement resolves or restores into.
+    pub(crate) async fn exec_undrop(
+        &self,
+        u: &Undrop,
+        env: &QueryEnv,
+    ) -> Result<DataFrame, KrishivError> {
         let statement = format!("UNDROP {}", u.kind.keyword());
         let parts = match &u.name {
-            Some(name) => crate::access::ddl_parts(name, &env)?,
+            Some(name) => crate::access::ddl_parts(name, env)?,
             None => Vec::new(),
         };
         // `WITH ID` alone names no object: the current catalog restores it by id.
@@ -127,10 +153,27 @@ impl Session {
                 Vec::new(),
             )
         } else {
-            split(&parts, u.kind, &env)?
+            split(&parts, u.kind, env)?
         };
-        let found = soft_delete(&env, &catalog, &statement)?;
+        let found = soft_delete(env, &catalog, &statement)?;
         if let Some(sd) = found.as_soft_delete() {
+            // `WITH ID` alone: the catalog restores an object into the parent it was dropped from,
+            // which may not be the namespace the statement was authorized for (`CREATE` on the
+            // current one). Restore only an id the authorized scope lists.
+            if name.is_empty() {
+                let scope = match u.kind {
+                    DroppedKind::Table => env.analysis.catalogs.current_namespace().to_vec(),
+                    DroppedKind::Schema | DroppedKind::Catalog => Vec::new(),
+                };
+                let listed = sd.list_dropped(kind_of(u.kind), &scope).await?;
+                if !u
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| listed.iter().any(|o| o.id == id))
+                {
+                    return Err(not_listed(&u.id, &catalog, &scope));
+                }
+            }
             sd.undrop(kind_of(u.kind), &name, u.id.as_deref()).await?;
         }
         self.empty_frame().await
@@ -140,14 +183,14 @@ impl Session {
     pub(crate) async fn exec_show_dropped(
         &self,
         s: &ShowDropped,
+        env: &QueryEnv,
     ) -> Result<DataFrame, KrishivError> {
-        let env = self.query_env();
         let statement = format!("SHOW {}S DROPPED", s.kind.keyword());
         let (catalog, scope) = match (&s.scope, s.kind) {
             // `IN schema`: resolved as a namespace name; without it the current schema.
             (Some(scope), DroppedKind::Table) => {
-                let parts = crate::access::ddl_parts(scope, &env)?;
-                split(&parts, DroppedKind::Schema, &env)?
+                let parts = crate::access::ddl_parts(scope, env)?;
+                split(&parts, DroppedKind::Schema, env)?
             }
             (None, DroppedKind::Table) => (
                 env.analysis.catalogs.current_catalog().to_owned(),
@@ -155,7 +198,7 @@ impl Session {
             ),
             // `IN catalog` of schemas.
             (Some(scope), _) => {
-                let parts = crate::access::ddl_parts(scope, &env)?;
+                let parts = crate::access::ddl_parts(scope, env)?;
                 let name = parts.last().cloned().unwrap_or_default();
                 if env.analysis.catalogs.catalog(&name).is_none() {
                     return Err(krishiv_common::error::CatalogNotFound {
@@ -171,7 +214,7 @@ impl Session {
                 Vec::new(),
             ),
         };
-        let found = soft_delete(&env, &catalog, &statement)?;
+        let found = soft_delete(env, &catalog, &statement)?;
         let mut rows = Vec::new();
         if let Some(sd) = found.as_soft_delete() {
             rows = sd
@@ -199,5 +242,19 @@ impl Session {
         }));
         typed.analyzed_in(self.query_env()).await?;
         Ok(typed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seconds;
+
+    #[test]
+    fn seconds_keep_the_sign_of_the_whole_value() {
+        assert_eq!(seconds(1_733_000_000_123_456), "1733000000.123456");
+        assert_eq!(seconds(0), "0.000000");
+        assert_eq!(seconds(-1_500_000), "-1.500000");
+        assert_eq!(seconds(-1), "-0.000001");
+        assert_eq!(seconds(i64::MIN), "-9223372036854.775808");
     }
 }

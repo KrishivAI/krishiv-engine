@@ -672,8 +672,8 @@ impl Session {
                 Box::pin(self.exec_insert_directory(&d, &env.identifier_spans)).await
             }
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
-            Statement::Undrop(u) => Box::pin(self.exec_undrop(&u)).await,
-            Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s)).await,
+            Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
+            Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {

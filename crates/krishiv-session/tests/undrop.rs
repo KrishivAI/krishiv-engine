@@ -308,8 +308,19 @@ fn routing_follows_the_catalog_resolution_of_the_access_check() {
     assert_eq!(e.error_class(), ErrorClass::CatalogNotFound, "{e}");
     // Unqualified names, and `WITH ID` alone, follow the current catalog.
     block_on(s.sql("USE bin")).unwrap();
+    bin.dropped.lock().unwrap().push(DroppedObject {
+        id: "d9".to_owned(),
+        kind: DroppedKind::Table,
+        name: vec!["default".to_owned(), "t".to_owned()],
+        dropped_at_micros: 0,
+        dropped_by: None,
+    });
     block_on(s.sql("UNDROP TABLE t")).unwrap();
     assert!(kept(&bin, DroppedKind::Table, &["t"], None));
+    // An id the current namespace does not list is refused: the catalog would restore it into
+    // the namespace it was dropped from, which the statement was not authorized for.
+    let e = refusal(&s, "UNDROP TABLE WITH ID 'nope'");
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
     block_on(s.sql("UNDROP TABLE WITH ID 'd9'")).unwrap();
     assert!(kept(&bin, DroppedKind::Table, &[], Some("d9")));
     block_on(s.sql("UNDROP CATALOG x")).unwrap();
@@ -413,5 +424,13 @@ fn an_undrop_moves_the_catalog_epoch() {
     let s = session_over(Arc::clone(&bin));
     let before = bin.epoch();
     block_on(s.sql("UNDROP TABLE bin.s.t")).unwrap();
-    assert_ne!(before, bin.epoch());
+    assert_eq!(bin.epoch(), before + 1);
+    assert_eq!(
+        *bin.undropped.lock().unwrap(),
+        [(
+            DroppedKind::Table,
+            vec!["s".to_owned(), "t".to_owned()],
+            None
+        )]
+    );
 }

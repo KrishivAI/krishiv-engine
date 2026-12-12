@@ -27,7 +27,7 @@ pub struct DroppedObject {
     pub id: String,
     /// What was dropped.
     pub kind: DroppedKind,
-    /// The name below the catalog (namespace parts, then the object); empty for a catalog.
+    /// The name below the catalog (namespace parts, then the object); for a catalog, its own name as one component.
     pub name: Vec<String>,
     /// When it was dropped, UTC microseconds since the epoch.
     pub dropped_at_micros: i64,
