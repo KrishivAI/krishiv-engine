@@ -1686,13 +1686,19 @@ pub static BINARY_OUTPUT_STYLE: ConfigEntry = ConfigEntry {
 pub static LEGACY_TIME_PARSER_POLICY: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.legacy.timeParserPolicy",
     value_type: ValueType::Enum(&["EXCEPTION", "LEGACY", "CORRECTED"]),
-    default: Some(ConfigValue::String(Cow::Borrowed("EXCEPTION"))),
+    default: Some(ConfigValue::String(Cow::Borrowed("CORRECTED"))),
     doc: "How the datetime pattern functions (`date_format`, `to_date`, `to_timestamp`, \
           `unix_timestamp`, `from_unixtime`) and the JSON, CSV and XML functions read and print \
           patterns. `LEGACY` is the pre-3.0 behaviour: `SimpleDateFormat` for the datetime \
           functions, and a lenient commons-lang `FastDateFormat` for the `DATE` and `TIMESTAMP` \
           fields of the JSON, CSV and XML functions; `CORRECTED` and `EXCEPTION` use the \
-          `DateTimeFormatter` patterns.",
+          `DateTimeFormatter` patterns. Under `EXCEPTION` (the Spark 3.5 profile's default) JSON \
+          and CSV file reads and `from_json`, `from_csv` and `from_xml` fail with \
+          `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` on a `DATE`, \
+          `TIMESTAMP` or (with `timestampNTZFormat` named) `TIMESTAMP_NTZ` text that the \
+          `DateTimeFormatter` pattern and the parsing fallback refuse and the legacy \
+          `FastDateFormat` one reads; a JSON map value is NULL instead and its record malformed. \
+          Nanosecond timestamps (`TIMESTAMP_LTZ(p)`, `TIMESTAMP_NTZ(p)`) are checked the same way.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",

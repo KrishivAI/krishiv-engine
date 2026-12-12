@@ -180,6 +180,10 @@ pub struct BindOptions {
     /// use `SimpleDateFormat`, and the JSON, CSV and XML functions the
     /// lenient `FastDateFormat` for their `DATE` and `TIMESTAMP` fields.
     pub legacy_time_parser: bool,
+    /// `spark.sql.legacy.timeParserPolicy = EXCEPTION`: `from_json`, `from_csv` and `from_xml`
+    /// raise `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` on a `DATE`,
+    /// `TIMESTAMP` or `TIMESTAMP_NTZ` text the new parser refuses and the legacy one reads.
+    pub exception_time_parser: bool,
     /// `spark.sql.files.supportSecondOffsetFormat` (`krishiv.io.text.secondOffsets`, off under
     /// the 3.5 profile): outside `LEGACY`, the default `timestampFormat` of `to_json`, `to_csv`
     /// and `to_xml` keeps the seconds of a zone offset (`-07:52:58`), as the file writers do.
@@ -215,6 +219,7 @@ impl BindOptions {
                 replace_malformed: false,
             },
             legacy_time_parser: false,
+            exception_time_parser: false,
             second_offsets: true,
             binary_style: krishiv_kernels::binary_style::BinaryStyle::HexDiscrete,
             user: Arc::from("unknown"),
@@ -276,6 +281,13 @@ impl BindOptions {
     #[must_use]
     pub const fn with_legacy_time_parser(mut self, on: bool) -> Self {
         self.legacy_time_parser = on;
+        self
+    }
+
+    /// With `spark.sql.legacy.timeParserPolicy = EXCEPTION` when `on`.
+    #[must_use]
+    pub const fn with_exception_time_parser(mut self, on: bool) -> Self {
+        self.exception_time_parser = on;
         self
     }
 

@@ -73,7 +73,7 @@ Every option is read from `spark.read.option(key, value)` or `df.write.option(ke
 | `sep` | string | unset | — | The field separator (default `,`, may be several characters). |
 | `spark.sql.csv.parser.columnPruning.enabled` | boolean | unset | `spark.sql.csv.parser.columnPruning.enabled` | The session's `spark.sql.csv.parser.columnPruning.enabled`, carried apart from `columnPruning` (Spark ANDs it with `!multiLine`). |
 | `spark.sql.legacy.javaCharsets` | boolean | `false` | `spark.sql.legacy.javaCharsets` | The session's switch for Java charset names (`spark.sql.legacy.javaCharsets`, or `krishiv.io.text.javaCharsets` from its Spark profile): `encoding` takes any alias, as Spark 3.5 does. |
-| `spark.sql.legacy.timeParserPolicy` | string | `EXCEPTION` | `spark.sql.legacy.timeParserPolicy` | The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback, and inference never gives a DATE. |
+| `spark.sql.legacy.timeParserPolicy` | string | `CORRECTED` | `spark.sql.legacy.timeParserPolicy` | The session's `spark.sql.legacy.timeParserPolicy`: `LEGACY` reads dates and timestamps with `FastDateFormat` patterns and the lenient fallback, and inference never gives a DATE. |
 | `spark.sql.timeType.enabled` | boolean | `false` | `spark.sql.timeType.enabled` | The session's `spark.sql.timeType.enabled`: inference may give `TIME`. |
 | `timeFormat` | string | unset | — | The pattern of TIME values (default: Spark's TIME grammar to read, the value's own digits to write). |
 | `timestampFormat` | string | unset | — | The pattern of TIMESTAMP values. |

@@ -148,6 +148,13 @@ pub struct ExprEnv {
     /// feature: second_offsets
     #[prost(bool, optional, tag = "13")]
     pub second_offsets: ::core::option::Option<bool>,
+    /// `spark.sql.legacy.timeParserPolicy = EXCEPTION`: `from_json`, `from_csv` and `from_xml` fail
+    /// with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` on a datetime text
+    /// the new parser refuses and the legacy one reads. Written whenever set; the feature is listed
+    /// only for a plan that calls one of them (a reader without it would give NULL there).
+    /// feature: exception_time_parser
+    #[prost(bool, optional, tag = "14")]
+    pub exception_time_parser: ::core::option::Option<bool>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ExplainNode {

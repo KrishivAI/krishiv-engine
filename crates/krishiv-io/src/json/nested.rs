@@ -27,6 +27,7 @@ use arrow_array::{ArrayRef, LargeListArray, ListArray, MapArray, StructArray, ne
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field, Fields};
 use krishiv_common::error::KrishivError;
+use krishiv_kernels::datetime_pattern::is_parse_by_new_parser;
 
 use super::convert::{JsonConverter, kind_of};
 use super::decode::{JVal, shown_name};
@@ -165,10 +166,13 @@ impl JsonConverter<'_> {
                     Ok(val) => Ok(NVal::Leaf(val)),
                     Err(Conv::Malformed) => Err(Fail::Whole(None)),
                     Err(Conv::Fatal(e)) => {
+                        // `JacksonParser.parse` lets a `SparkUpgradeException` through
+                        // whatever the parse mode (`timeParserPolicy=EXCEPTION`).
                         if matches!(
                             e.error_class().name(),
                             "KRISHIV_UNSUPPORTED_FEATURE" | "INVALID_TIMEZONE"
-                        ) {
+                        ) || is_parse_by_new_parser(&e)
+                        {
                             Err(Fail::Fatal(e))
                         } else {
                             Err(Fail::Whole(Some(e)))
@@ -208,6 +212,24 @@ impl JsonConverter<'_> {
                         Err(Fail::Partial(x, cause)) => {
                             out.push((key(), x));
                             first(&mut bad, cause);
+                        }
+                        // `JacksonParser.convertMap` catches every `NonFatal` value error under
+                        // `spark.sql.json.enablePartialResults` (always on here), the upgrade
+                        // error of `timeParserPolicy=EXCEPTION` too, and skips the value; the
+                        // map's `ArrayBasedMapData` then fails its key and value count check,
+                        // which the enclosing field reads as a bad value: NULL, the record
+                        // malformed (Spark 4.3.0 and 3.5.7 runs; `from_json` alike). When the
+                        // value is a struct or array and the error comes
+                        // from inside it, Jackson stays inside the value and the converters
+                        // above read on from there, so later members of the enclosing objects
+                        // read NULL or another object's value (Spark 4.3.0 run of
+                        // `tests/scripts/probe_time_parser_exception_5.scala`): the decoder
+                        // reads such a record again (`super::moved`).
+                        Err(Fail::Fatal(e)) if is_parse_by_new_parser(&e) => {
+                            if !value.is_leaf() {
+                                self.moved.set(true);
+                            }
+                            return Err(Fail::Whole(None));
                         }
                         Err(e) => return Err(e),
                     }

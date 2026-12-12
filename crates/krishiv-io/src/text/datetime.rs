@@ -25,6 +25,9 @@ const NTZ_PATTERN: &str = "yyyy-MM-dd'T'HH:mm:ss[.SSS]";
 /// and write defaults alike).
 const LEGACY_DATE: &str = "yyyy-MM-dd";
 const LEGACY_TIMESTAMP: &str = "yyyy-MM-dd'T'HH:mm:ss.SSSXXX";
+/// Spark's `TimestampFormatter.defaultPattern`: the legacy formatter an
+/// unnamed `timestampFormat` is checked against under EXCEPTION.
+const DEFAULT_TIMESTAMP_PATTERN: &str = "yyyy-MM-dd HH:mm:ss";
 
 /// Dates and timestamps as text in one session time zone.
 #[derive(Debug)]
@@ -53,12 +56,33 @@ pub(crate) struct Datetimes {
     today: i32,
     fallback_date: bool,
     fallback_timestamp: bool,
+    /// Under `timeParserPolicy=EXCEPTION`, reading: the `FastDateFormat`
+    /// patterns of Spark's `checkParsedDiff` (see [`Legacy`]).
+    exception: Option<Legacy>,
     /// The JSON date fallback's last step: a text that is a whole number is
     /// a day count since the epoch, rebased from the Julian calendar
     /// (`JacksonParser`, Spark 1.5's storage; CSV has no such step). Spark
     /// 4.3.0 run: JSON `"123"` reads `1970-05-04`, `"-5"` `1969-12-27`, CSV
     /// `123` NULL.
     epoch_days: bool,
+}
+
+/// The legacy formatters `timeParserPolicy=EXCEPTION` checks a text the new
+/// parser refuses against (Spark's `Iso8601*Formatter.checkParsedDiff`, the
+/// options' `FAST_DATE_FORMAT`): when one reads it, the read fails with
+/// `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`, after
+/// the fallback (which catches the error) found nothing either. A pattern
+/// left unnamed checks against Spark's default one (`yyyy-MM-dd`,
+/// `yyyy-MM-dd HH:mm:ss`); an unnamed `timestampNTZFormat` is not checked
+/// (Spark 3.5.7, 4.0.0, 4.2.1 and 4.3.0 runs alike,
+/// `krishiv-session/tests/time_parser_exception.rs`). Inference never fails
+/// (Spark wraps it in `allCatch`). Nanosecond timestamps are checked alike
+/// (Spark 4.3's `parseNanos`; `tests/scripts/probe_time_parser_exception_4.scala`).
+#[derive(Debug)]
+struct Legacy {
+    date: DateTimePattern,
+    timestamp: DateTimePattern,
+    ntz: Option<DateTimePattern>,
 }
 
 /// Spark's `cleanLegacyTimestampStr`: the fallback (only) drops `GMT`, after
@@ -188,6 +212,14 @@ impl Datetimes {
                     && *p == krishiv_kernels::datetime_pattern::DEFAULT_TIME_PATTERN)
             })
             .map(|p| DateTimePattern::new(p, purpose));
+        let exception = (reading && crate::text::exception_parser(o)).then(|| Legacy {
+            date: DateTimePattern::new_fast(o.str("dateFormat").unwrap_or(LEGACY_DATE)),
+            timestamp: DateTimePattern::new_fast(
+                o.str("timestampFormat")
+                    .unwrap_or(DEFAULT_TIMESTAMP_PATTERN),
+            ),
+            ntz: o.str("timestampNTZFormat").map(DateTimePattern::new_fast),
+        });
         let explicit = o.bool("enableDateTimeParsingFallback");
         // CSV under `preferDate` reads `yyyy-MM-dd` when no `dateFormat` is
         // named; the fallback (on unless named) makes that lenient again.
@@ -218,8 +250,31 @@ impl Datetimes {
             ntz,
             time,
             time_micros_only: !o.bool(crate::text::TIME_NANOS_CONF).unwrap_or(true),
+            exception,
             epoch_days,
         })
+    }
+
+    /// `parsed` unless it is `None` and the EXCEPTION policy's legacy
+    /// formatter of the kind reads `s` ([`Legacy`]).
+    fn checked<T>(
+        &self,
+        parsed: Option<T>,
+        s: &str,
+        legacy_reads: impl FnOnce(&Legacy) -> bool,
+    ) -> Result<Option<T>, KrishivError> {
+        match (&parsed, &self.exception) {
+            (None, Some(l)) if legacy_reads(l) => {
+                Err(krishiv_kernels::datetime_pattern::parse_by_new_parser(s))
+            }
+            _ => Ok(parsed),
+        }
+    }
+
+    /// Whether the legacy `p` reads `s` as a timestamp (an error is a refusal).
+    fn legacy_timestamp(&self, p: &DateTimePattern, s: &str) -> bool {
+        self.rules()
+            .is_ok_and(|rules| matches!(p.parse_timestamp(s, rules), Ok(Some(_))))
     }
 
     fn rules(&self) -> Result<&ZoneRef, KrishivError> {
@@ -246,11 +301,14 @@ impl Datetimes {
             Some(p) => p.parse_date(s.pattern)?,
             None => spark_string_to_date(s.text),
         };
-        match parsed {
-            None if self.fallback_date => Ok(spark_string_to_date(&clean(s.text))
-                .or_else(|| self.epoch_days.then(|| epoch_day(s.text)).flatten())),
-            other => Ok(other),
-        }
+        let parsed = match parsed {
+            None if self.fallback_date => spark_string_to_date(&clean(s.text))
+                .or_else(|| self.epoch_days.then(|| epoch_day(s.text)).flatten()),
+            other => other,
+        };
+        self.checked(parsed, s.pattern, |l| {
+            matches!(l.date.parse_date(s.pattern), Ok(Some(_)))
+        })
     }
 
     /// A `TIMESTAMP` (microseconds since the epoch) from text: the pattern,
@@ -271,12 +329,15 @@ impl Datetimes {
             Some(p) => p.parse_timestamp(s.pattern, rules)?,
             None => spark_string_to_timestamp(s.text, rules, self.today)?,
         };
-        match parsed {
+        let parsed = match parsed {
             None if self.fallback_timestamp => {
-                spark_string_to_timestamp(&clean(s.text), rules, self.today)
+                spark_string_to_timestamp(&clean(s.text), rules, self.today)?
             }
-            other => Ok(other),
-        }
+            other => other,
+        };
+        self.checked(parsed, s.pattern, |l| {
+            self.legacy_timestamp(&l.timestamp, s.pattern)
+        })
     }
 
     /// A `TIMESTAMP` under `timestampFormat` alone (the default grammar
@@ -309,10 +370,15 @@ impl Datetimes {
         s: impl Into<Parsed<'s>>,
     ) -> Result<Option<i64>, KrishivError> {
         let s = s.into();
-        match &self.ntz {
-            Some(p) => p.parse_local(s.pattern, false),
-            None => Ok(spark_string_to_timestamp_ntz(s.text)),
-        }
+        let parsed = match &self.ntz {
+            Some(p) => p.parse_local(s.pattern, false)?,
+            None => spark_string_to_timestamp_ntz(s.text),
+        };
+        self.checked(parsed, s.pattern, |l| {
+            l.ntz
+                .as_ref()
+                .is_some_and(|p| self.legacy_timestamp(p, s.pattern))
+        })
     }
 
     /// A `TIME` (nanoseconds since midnight) from text: `timeFormat` exactly
@@ -415,6 +481,10 @@ impl Datetimes {
             None => spark_string_to_timestamp(s.text, rules, self.today)?
                 .map(|m| (m, timestamp_string_sub_micros(s.text))),
         };
+        // A past-carrier value is no parse failure: Spark's `checkParsedDiff` sees only those.
+        let parsed = self.checked(parsed, s.pattern, |l| {
+            self.legacy_timestamp(&l.timestamp, s.pattern)
+        })?;
         parsed.map(|v| nanos_of(v, precision)).transpose()
     }
 
@@ -434,6 +504,11 @@ impl Datetimes {
             None => spark_string_to_timestamp_ntz(s.text)
                 .map(|m| (m, timestamp_string_sub_micros(s.text))),
         };
+        let parsed = self.checked(parsed, s.pattern, |l| {
+            l.ntz
+                .as_ref()
+                .is_some_and(|p| self.legacy_timestamp(p, s.pattern))
+        })?;
         parsed.map(|v| nanos_of(v, precision)).transpose()
     }
 

@@ -32,6 +32,7 @@
 //! the JSON data source.
 
 mod base64;
+pub mod cursor;
 pub mod decimal;
 mod infer;
 mod options;

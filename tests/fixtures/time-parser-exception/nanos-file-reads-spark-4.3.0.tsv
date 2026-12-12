@@ -1,0 +1,183 @@
+# Spark 4.3.0 run of tests/scripts/probe_time_parser_exception_4.scala (timeParserPolicy=EXCEPTION, session zone UTC,
+# spark.sql.timestampNanosTypes.enabled): a file read of one record `t <type>, x int`.
+# format	type	pattern (none: unnamed)	enableDateTimeParsingFallback	text	result (value | NULL | UPGRADE)
+json	timestamp_ltz(9)	none	unset	32/01/2020	NULL
+csv	timestamp_ltz(9)	none	unset	32/01/2020	NULL
+json	timestamp_ltz(9)	none	true	32/01/2020	NULL
+csv	timestamp_ltz(9)	none	true	32/01/2020	NULL
+json	timestamp_ltz(9)	dd/MM/yyyy	unset	32/01/2020	UPGRADE
+csv	timestamp_ltz(9)	dd/MM/yyyy	unset	32/01/2020	UPGRADE
+json	timestamp_ltz(9)	dd/MM/yyyy	true	32/01/2020	UPGRADE
+csv	timestamp_ltz(9)	dd/MM/yyyy	true	32/01/2020	UPGRADE
+json	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	32/01/2020	NULL
+csv	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	32/01/2020	NULL
+json	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	32/01/2020	NULL
+csv	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	32/01/2020	NULL
+json	timestamp_ntz(9)	none	unset	32/01/2020	NULL
+csv	timestamp_ntz(9)	none	unset	32/01/2020	NULL
+json	timestamp_ntz(9)	none	true	32/01/2020	NULL
+csv	timestamp_ntz(9)	none	true	32/01/2020	NULL
+json	timestamp_ntz(9)	dd/MM/yyyy	unset	32/01/2020	UPGRADE
+csv	timestamp_ntz(9)	dd/MM/yyyy	unset	32/01/2020	UPGRADE
+json	timestamp_ntz(9)	dd/MM/yyyy	true	32/01/2020	UPGRADE
+csv	timestamp_ntz(9)	dd/MM/yyyy	true	32/01/2020	UPGRADE
+json	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	32/01/2020	NULL
+csv	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	32/01/2020	NULL
+json	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	32/01/2020	NULL
+csv	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	32/01/2020	NULL
+json	timestamp_ltz(7)	none	unset	32/01/2020	NULL
+csv	timestamp_ltz(7)	none	unset	32/01/2020	NULL
+json	timestamp_ltz(7)	none	true	32/01/2020	NULL
+csv	timestamp_ltz(7)	none	true	32/01/2020	NULL
+json	timestamp_ltz(7)	dd/MM/yyyy	unset	32/01/2020	UPGRADE
+csv	timestamp_ltz(7)	dd/MM/yyyy	unset	32/01/2020	UPGRADE
+json	timestamp_ltz(7)	dd/MM/yyyy	true	32/01/2020	UPGRADE
+csv	timestamp_ltz(7)	dd/MM/yyyy	true	32/01/2020	UPGRADE
+json	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	32/01/2020	NULL
+csv	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	32/01/2020	NULL
+json	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	32/01/2020	NULL
+csv	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	32/01/2020	NULL
+json	timestamp_ltz(9)	none	unset	2020-01-01 10:00:61.000000	UPGRADE
+csv	timestamp_ltz(9)	none	unset	2020-01-01 10:00:61.000000	UPGRADE
+json	timestamp_ltz(9)	none	true	2020-01-01 10:00:61.000000	UPGRADE
+csv	timestamp_ltz(9)	none	true	2020-01-01 10:00:61.000000	UPGRADE
+json	timestamp_ltz(9)	dd/MM/yyyy	unset	2020-01-01 10:00:61.000000	NULL
+csv	timestamp_ltz(9)	dd/MM/yyyy	unset	2020-01-01 10:00:61.000000	NULL
+json	timestamp_ltz(9)	dd/MM/yyyy	true	2020-01-01 10:00:61.000000	NULL
+csv	timestamp_ltz(9)	dd/MM/yyyy	true	2020-01-01 10:00:61.000000	NULL
+json	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61.000000	UPGRADE
+csv	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61.000000	UPGRADE
+json	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61.000000	UPGRADE
+csv	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61.000000	UPGRADE
+json	timestamp_ntz(9)	none	unset	2020-01-01 10:00:61.000000	NULL
+csv	timestamp_ntz(9)	none	unset	2020-01-01 10:00:61.000000	NULL
+json	timestamp_ntz(9)	none	true	2020-01-01 10:00:61.000000	NULL
+csv	timestamp_ntz(9)	none	true	2020-01-01 10:00:61.000000	NULL
+json	timestamp_ntz(9)	dd/MM/yyyy	unset	2020-01-01 10:00:61.000000	NULL
+csv	timestamp_ntz(9)	dd/MM/yyyy	unset	2020-01-01 10:00:61.000000	NULL
+json	timestamp_ntz(9)	dd/MM/yyyy	true	2020-01-01 10:00:61.000000	NULL
+csv	timestamp_ntz(9)	dd/MM/yyyy	true	2020-01-01 10:00:61.000000	NULL
+json	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61.000000	UPGRADE
+csv	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61.000000	UPGRADE
+json	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61.000000	UPGRADE
+csv	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61.000000	UPGRADE
+json	timestamp_ltz(7)	none	unset	2020-01-01 10:00:61.000000	UPGRADE
+csv	timestamp_ltz(7)	none	unset	2020-01-01 10:00:61.000000	UPGRADE
+json	timestamp_ltz(7)	none	true	2020-01-01 10:00:61.000000	UPGRADE
+csv	timestamp_ltz(7)	none	true	2020-01-01 10:00:61.000000	UPGRADE
+json	timestamp_ltz(7)	dd/MM/yyyy	unset	2020-01-01 10:00:61.000000	NULL
+csv	timestamp_ltz(7)	dd/MM/yyyy	unset	2020-01-01 10:00:61.000000	NULL
+json	timestamp_ltz(7)	dd/MM/yyyy	true	2020-01-01 10:00:61.000000	NULL
+csv	timestamp_ltz(7)	dd/MM/yyyy	true	2020-01-01 10:00:61.000000	NULL
+json	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61.000000	UPGRADE
+csv	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61.000000	UPGRADE
+json	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61.000000	UPGRADE
+csv	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61.000000	UPGRADE
+json	timestamp_ltz(9)	none	unset	2020-01-01 10:00:61	UPGRADE
+csv	timestamp_ltz(9)	none	unset	2020-01-01 10:00:61	UPGRADE
+json	timestamp_ltz(9)	none	true	2020-01-01 10:00:61	UPGRADE
+csv	timestamp_ltz(9)	none	true	2020-01-01 10:00:61	UPGRADE
+json	timestamp_ltz(9)	dd/MM/yyyy	unset	2020-01-01 10:00:61	NULL
+csv	timestamp_ltz(9)	dd/MM/yyyy	unset	2020-01-01 10:00:61	NULL
+json	timestamp_ltz(9)	dd/MM/yyyy	true	2020-01-01 10:00:61	NULL
+csv	timestamp_ltz(9)	dd/MM/yyyy	true	2020-01-01 10:00:61	NULL
+json	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61	NULL
+csv	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61	NULL
+json	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61	NULL
+csv	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61	NULL
+json	timestamp_ntz(9)	none	unset	2020-01-01 10:00:61	NULL
+csv	timestamp_ntz(9)	none	unset	2020-01-01 10:00:61	NULL
+json	timestamp_ntz(9)	none	true	2020-01-01 10:00:61	NULL
+csv	timestamp_ntz(9)	none	true	2020-01-01 10:00:61	NULL
+json	timestamp_ntz(9)	dd/MM/yyyy	unset	2020-01-01 10:00:61	NULL
+csv	timestamp_ntz(9)	dd/MM/yyyy	unset	2020-01-01 10:00:61	NULL
+json	timestamp_ntz(9)	dd/MM/yyyy	true	2020-01-01 10:00:61	NULL
+csv	timestamp_ntz(9)	dd/MM/yyyy	true	2020-01-01 10:00:61	NULL
+json	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61	NULL
+csv	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61	NULL
+json	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61	NULL
+csv	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61	NULL
+json	timestamp_ltz(7)	none	unset	2020-01-01 10:00:61	UPGRADE
+csv	timestamp_ltz(7)	none	unset	2020-01-01 10:00:61	UPGRADE
+json	timestamp_ltz(7)	none	true	2020-01-01 10:00:61	UPGRADE
+csv	timestamp_ltz(7)	none	true	2020-01-01 10:00:61	UPGRADE
+json	timestamp_ltz(7)	dd/MM/yyyy	unset	2020-01-01 10:00:61	NULL
+csv	timestamp_ltz(7)	dd/MM/yyyy	unset	2020-01-01 10:00:61	NULL
+json	timestamp_ltz(7)	dd/MM/yyyy	true	2020-01-01 10:00:61	NULL
+csv	timestamp_ltz(7)	dd/MM/yyyy	true	2020-01-01 10:00:61	NULL
+json	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61	NULL
+csv	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-01 10:00:61	NULL
+json	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61	NULL
+csv	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-01 10:00:61	NULL
+json	timestamp_ltz(9)	none	unset	2020-01-32	NULL
+csv	timestamp_ltz(9)	none	unset	2020-01-32	NULL
+json	timestamp_ltz(9)	none	true	2020-01-32	NULL
+csv	timestamp_ltz(9)	none	true	2020-01-32	NULL
+json	timestamp_ltz(9)	dd/MM/yyyy	unset	2020-01-32	NULL
+csv	timestamp_ltz(9)	dd/MM/yyyy	unset	2020-01-32	NULL
+json	timestamp_ltz(9)	dd/MM/yyyy	true	2020-01-32	NULL
+csv	timestamp_ltz(9)	dd/MM/yyyy	true	2020-01-32	NULL
+json	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-32	NULL
+csv	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-32	NULL
+json	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-32	NULL
+csv	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-32	NULL
+json	timestamp_ntz(9)	none	unset	2020-01-32	NULL
+csv	timestamp_ntz(9)	none	unset	2020-01-32	NULL
+json	timestamp_ntz(9)	none	true	2020-01-32	NULL
+csv	timestamp_ntz(9)	none	true	2020-01-32	NULL
+json	timestamp_ntz(9)	dd/MM/yyyy	unset	2020-01-32	NULL
+csv	timestamp_ntz(9)	dd/MM/yyyy	unset	2020-01-32	NULL
+json	timestamp_ntz(9)	dd/MM/yyyy	true	2020-01-32	NULL
+csv	timestamp_ntz(9)	dd/MM/yyyy	true	2020-01-32	NULL
+json	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-32	NULL
+csv	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-32	NULL
+json	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-32	NULL
+csv	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-32	NULL
+json	timestamp_ltz(7)	none	unset	2020-01-32	NULL
+csv	timestamp_ltz(7)	none	unset	2020-01-32	NULL
+json	timestamp_ltz(7)	none	true	2020-01-32	NULL
+csv	timestamp_ltz(7)	none	true	2020-01-32	NULL
+json	timestamp_ltz(7)	dd/MM/yyyy	unset	2020-01-32	NULL
+csv	timestamp_ltz(7)	dd/MM/yyyy	unset	2020-01-32	NULL
+json	timestamp_ltz(7)	dd/MM/yyyy	true	2020-01-32	NULL
+csv	timestamp_ltz(7)	dd/MM/yyyy	true	2020-01-32	NULL
+json	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-32	NULL
+csv	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	2020-01-32	NULL
+json	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-32	NULL
+csv	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	2020-01-32	NULL
+json	timestamp_ltz(9)	none	unset	abc	NULL
+csv	timestamp_ltz(9)	none	unset	abc	NULL
+json	timestamp_ltz(9)	none	true	abc	NULL
+csv	timestamp_ltz(9)	none	true	abc	NULL
+json	timestamp_ltz(9)	dd/MM/yyyy	unset	abc	NULL
+csv	timestamp_ltz(9)	dd/MM/yyyy	unset	abc	NULL
+json	timestamp_ltz(9)	dd/MM/yyyy	true	abc	NULL
+csv	timestamp_ltz(9)	dd/MM/yyyy	true	abc	NULL
+json	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	abc	NULL
+csv	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	abc	NULL
+json	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	abc	NULL
+csv	timestamp_ltz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	abc	NULL
+json	timestamp_ntz(9)	none	unset	abc	NULL
+csv	timestamp_ntz(9)	none	unset	abc	NULL
+json	timestamp_ntz(9)	none	true	abc	NULL
+csv	timestamp_ntz(9)	none	true	abc	NULL
+json	timestamp_ntz(9)	dd/MM/yyyy	unset	abc	NULL
+csv	timestamp_ntz(9)	dd/MM/yyyy	unset	abc	NULL
+json	timestamp_ntz(9)	dd/MM/yyyy	true	abc	NULL
+csv	timestamp_ntz(9)	dd/MM/yyyy	true	abc	NULL
+json	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	abc	NULL
+csv	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	abc	NULL
+json	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	abc	NULL
+csv	timestamp_ntz(9)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	abc	NULL
+json	timestamp_ltz(7)	none	unset	abc	NULL
+csv	timestamp_ltz(7)	none	unset	abc	NULL
+json	timestamp_ltz(7)	none	true	abc	NULL
+csv	timestamp_ltz(7)	none	true	abc	NULL
+json	timestamp_ltz(7)	dd/MM/yyyy	unset	abc	NULL
+csv	timestamp_ltz(7)	dd/MM/yyyy	unset	abc	NULL
+json	timestamp_ltz(7)	dd/MM/yyyy	true	abc	NULL
+csv	timestamp_ltz(7)	dd/MM/yyyy	true	abc	NULL
+json	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	abc	NULL
+csv	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	unset	abc	NULL
+json	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	abc	NULL
+csv	timestamp_ltz(7)	yyyy-MM-dd HH:mm:ss.SSSSSS	true	abc	NULL

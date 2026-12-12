@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: Apache-2.0
+# from_json / from_csv / from_xml under spark.sql.legacy.timeParserPolicy=EXCEPTION, session zone UTC:
+# Spark 4.2.1 run of tests/scripts/probe_time_parser_exception_2.scala (3.5.7 agrees on from_json and
+# from_csv). Each line: the call, a tab, then the field `t` as a string, NULL, `UPGRADE <text>` for
+# INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER, or MALFORMED for
+# MALFORMED_RECORD_IN_PARSING (FAILFAST).
+from_json('{"t":"2020-01-01 10:00:61"}','t timestamp')	UPGRADE 2020-01-01 10:00:61
+from_csv('2020-01-01 10:00:61','t timestamp')	UPGRADE 2020-01-01 10:00:61
+from_xml('<r><t>2020-01-01 10:00:61</t></r>','t timestamp')	UPGRADE 2020-01-01 10:00:61
+from_json('{"t":"2020-01-01 10:00:61"}','t date')	2020-01-01
+from_csv('2020-01-01 10:00:61','t date')	2020-01-01
+from_xml('<r><t>2020-01-01 10:00:61</t></r>','t date')	UPGRADE 2020-01-01 10:00:61
+from_json('{"t":"2020-01-01 10:00:61"}','t timestamp_ntz')	NULL
+from_csv('2020-01-01 10:00:61','t timestamp_ntz')	NULL
+from_xml('<r><t>2020-01-01 10:00:61</t></r>','t timestamp_ntz')	NULL
+from_json('{"t":"32/01/2020"}','t timestamp')	NULL
+from_csv('32/01/2020','t timestamp')	NULL
+from_xml('<r><t>32/01/2020</t></r>','t timestamp')	NULL
+from_json('{"t":"32/01/2020"}','t date')	NULL
+from_csv('32/01/2020','t date')	NULL
+from_xml('<r><t>32/01/2020</t></r>','t date')	NULL
+from_json('{"t":"32/01/2020"}','t timestamp_ntz')	NULL
+from_csv('32/01/2020','t timestamp_ntz')	NULL
+from_xml('<r><t>32/01/2020</t></r>','t timestamp_ntz')	NULL
+from_json('{"t":"2020-01-32"}','t timestamp')	NULL
+from_csv('2020-01-32','t timestamp')	NULL
+from_xml('<r><t>2020-01-32</t></r>','t timestamp')	NULL
+from_json('{"t":"2020-01-32"}','t date')	UPGRADE 2020-01-32
+from_csv('2020-01-32','t date')	UPGRADE 2020-01-32
+from_xml('<r><t>2020-01-32</t></r>','t date')	UPGRADE 2020-01-32
+from_json('{"t":"2020-01-32"}','t timestamp_ntz')	NULL
+from_csv('2020-01-32','t timestamp_ntz')	NULL
+from_xml('<r><t>2020-01-32</t></r>','t timestamp_ntz')	NULL
+from_json('{"t":"2020-02-30"}','t timestamp')	NULL
+from_csv('2020-02-30','t timestamp')	NULL
+from_xml('<r><t>2020-02-30</t></r>','t timestamp')	NULL
+from_json('{"t":"2020-02-30"}','t date')	UPGRADE 2020-02-30
+from_csv('2020-02-30','t date')	UPGRADE 2020-02-30
+from_xml('<r><t>2020-02-30</t></r>','t date')	UPGRADE 2020-02-30
+from_json('{"t":"2020-02-30"}','t timestamp_ntz')	NULL
+from_csv('2020-02-30','t timestamp_ntz')	NULL
+from_xml('<r><t>2020-02-30</t></r>','t timestamp_ntz')	NULL
+from_json('{"t":"2020-1-1 1:2:3"}','t timestamp')	2020-01-01 01:02:03
+from_csv('2020-1-1 1:2:3','t timestamp')	2020-01-01 01:02:03
+from_xml('<r><t>2020-1-1 1:2:3</t></r>','t timestamp')	2020-01-01 01:02:03
+from_json('{"t":"2020-1-1 1:2:3"}','t date')	2020-01-01
+from_csv('2020-1-1 1:2:3','t date')	2020-01-01
+from_xml('<r><t>2020-1-1 1:2:3</t></r>','t date')	UPGRADE 2020-1-1 1:2:3
+from_json('{"t":"2020-1-1 1:2:3"}','t timestamp_ntz')	2020-01-01 01:02:03
+from_csv('2020-1-1 1:2:3','t timestamp_ntz')	2020-01-01 01:02:03
+from_xml('<r><t>2020-1-1 1:2:3</t></r>','t timestamp_ntz')	2020-01-01 01:02:03
+from_json('{"t":"1"}','t timestamp')	NULL
+from_csv('1','t timestamp')	NULL
+from_xml('<r><t>1</t></r>','t timestamp')	NULL
+from_json('{"t":"1"}','t date')	1970-01-02
+from_csv('1','t date')	NULL
+from_xml('<r><t>1</t></r>','t date')	NULL
+from_json('{"t":"1"}','t timestamp_ntz')	NULL
+from_csv('1','t timestamp_ntz')	NULL
+from_xml('<r><t>1</t></r>','t timestamp_ntz')	NULL
+from_json('{"t":"abc"}','t timestamp')	NULL
+from_csv('abc','t timestamp')	NULL
+from_xml('<r><t>abc</t></r>','t timestamp')	NULL
+from_json('{"t":"abc"}','t date')	NULL
+from_csv('abc','t date')	NULL
+from_xml('<r><t>abc</t></r>','t date')	NULL
+from_json('{"t":"abc"}','t timestamp_ntz')	NULL
+from_csv('abc','t timestamp_ntz')	NULL
+from_xml('<r><t>abc</t></r>','t timestamp_ntz')	NULL
+from_json('{"t":"2020-01-01T10:00:00.000+00:00"}','t timestamp')	2020-01-01 10:00:00
+from_csv('2020-01-01T10:00:00.000+00:00','t timestamp')	2020-01-01 10:00:00
+from_xml('<r><t>2020-01-01T10:00:00.000+00:00</t></r>','t timestamp')	2020-01-01 10:00:00
+from_json('{"t":"2020-01-01T10:00:00.000+00:00"}','t date')	2020-01-01
+from_csv('2020-01-01T10:00:00.000+00:00','t date')	2020-01-01
+from_xml('<r><t>2020-01-01T10:00:00.000+00:00</t></r>','t date')	UPGRADE 2020-01-01T10:00:00.000+00:00
+from_json('{"t":"2020-01-01T10:00:00.000+00:00"}','t timestamp_ntz')	NULL
+from_csv('2020-01-01T10:00:00.000+00:00','t timestamp_ntz')	NULL
+from_xml('<r><t>2020-01-01T10:00:00.000+00:00</t></r>','t timestamp_ntz')	NULL
+from_json('{"t":"32/01/2020"}','t timestamp',map('timestampFormat','dd/MM/yyyy'))	UPGRADE 32/01/2020
+from_csv('32/01/2020','t timestamp',map('timestampFormat','dd/MM/yyyy'))	UPGRADE 32/01/2020
+from_xml('<r><t>32/01/2020</t></r>','t timestamp',map('timestampFormat','dd/MM/yyyy'))	UPGRADE 32/01/2020
+from_json('{"t":"32/01/2020"}','t timestamp',map('timestampFormat','dd/MM/yyyy','mode','FAILFAST'))	UPGRADE 32/01/2020
+from_csv('32/01/2020','t timestamp',map('timestampFormat','dd/MM/yyyy','mode','FAILFAST'))	UPGRADE 32/01/2020
+from_xml('<r><t>32/01/2020</t></r>','t timestamp',map('timestampFormat','dd/MM/yyyy','mode','FAILFAST'))	UPGRADE 32/01/2020
+from_json('{"t":"32/01/2020"}','t timestamp',map('timestampFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	UPGRADE 32/01/2020
+from_csv('32/01/2020','t timestamp',map('timestampFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	UPGRADE 32/01/2020
+from_xml('<r><t>32/01/2020</t></r>','t timestamp',map('timestampFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	UPGRADE 32/01/2020
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp',map('timestampFormat','dd/MM/yyyy'))	NULL
+from_csv('2020-01-01 10:00:61.000000','t timestamp',map('timestampFormat','dd/MM/yyyy'))	NULL
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp',map('timestampFormat','dd/MM/yyyy'))	NULL
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp',map('timestampFormat','dd/MM/yyyy','mode','FAILFAST'))	MALFORMED
+from_csv('2020-01-01 10:00:61.000000','t timestamp',map('timestampFormat','dd/MM/yyyy','mode','FAILFAST'))	MALFORMED
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp',map('timestampFormat','dd/MM/yyyy','mode','FAILFAST'))	MALFORMED
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp',map('timestampFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	NULL
+from_csv('2020-01-01 10:00:61.000000','t timestamp',map('timestampFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	NULL
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp',map('timestampFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	NULL
+from_json('{"t":"32/01/2020"}','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	NULL
+from_csv('32/01/2020','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	NULL
+from_xml('<r><t>32/01/2020</t></r>','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	NULL
+from_json('{"t":"32/01/2020"}','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	MALFORMED
+from_csv('32/01/2020','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	MALFORMED
+from_xml('<r><t>32/01/2020</t></r>','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	MALFORMED
+from_json('{"t":"32/01/2020"}','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	NULL
+from_csv('32/01/2020','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	NULL
+from_xml('<r><t>32/01/2020</t></r>','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	NULL
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	UPGRADE 2020-01-01 10:00:61.000000
+from_csv('2020-01-01 10:00:61.000000','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	UPGRADE 2020-01-01 10:00:61.000000
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	UPGRADE 2020-01-01 10:00:61.000000
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	UPGRADE 2020-01-01 10:00:61.000000
+from_csv('2020-01-01 10:00:61.000000','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	UPGRADE 2020-01-01 10:00:61.000000
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	UPGRADE 2020-01-01 10:00:61.000000
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	UPGRADE 2020-01-01 10:00:61.000000
+from_csv('2020-01-01 10:00:61.000000','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	UPGRADE 2020-01-01 10:00:61.000000
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp',map('timestampFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	UPGRADE 2020-01-01 10:00:61.000000
+from_json('{"t":"32/01/2020"}','t date',map('dateFormat','dd/MM/yyyy'))	UPGRADE 32/01/2020
+from_csv('32/01/2020','t date',map('dateFormat','dd/MM/yyyy'))	UPGRADE 32/01/2020
+from_xml('<r><t>32/01/2020</t></r>','t date',map('dateFormat','dd/MM/yyyy'))	UPGRADE 32/01/2020
+from_json('{"t":"32/01/2020"}','t date',map('dateFormat','dd/MM/yyyy','mode','FAILFAST'))	UPGRADE 32/01/2020
+from_csv('32/01/2020','t date',map('dateFormat','dd/MM/yyyy','mode','FAILFAST'))	UPGRADE 32/01/2020
+from_xml('<r><t>32/01/2020</t></r>','t date',map('dateFormat','dd/MM/yyyy','mode','FAILFAST'))	UPGRADE 32/01/2020
+from_json('{"t":"32/01/2020"}','t date',map('dateFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	UPGRADE 32/01/2020
+from_csv('32/01/2020','t date',map('dateFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	UPGRADE 32/01/2020
+from_xml('<r><t>32/01/2020</t></r>','t date',map('dateFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	UPGRADE 32/01/2020
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t date',map('dateFormat','dd/MM/yyyy'))	NULL
+from_csv('2020-01-01 10:00:61.000000','t date',map('dateFormat','dd/MM/yyyy'))	NULL
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t date',map('dateFormat','dd/MM/yyyy'))	NULL
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t date',map('dateFormat','dd/MM/yyyy','mode','FAILFAST'))	MALFORMED
+from_csv('2020-01-01 10:00:61.000000','t date',map('dateFormat','dd/MM/yyyy','mode','FAILFAST'))	MALFORMED
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t date',map('dateFormat','dd/MM/yyyy','mode','FAILFAST'))	MALFORMED
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t date',map('dateFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	2020-01-01
+from_csv('2020-01-01 10:00:61.000000','t date',map('dateFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	2020-01-01
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t date',map('dateFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	NULL
+from_json('{"t":"32/01/2020"}','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	NULL
+from_csv('32/01/2020','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	NULL
+from_xml('<r><t>32/01/2020</t></r>','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	NULL
+from_json('{"t":"32/01/2020"}','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	MALFORMED
+from_csv('32/01/2020','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	MALFORMED
+from_xml('<r><t>32/01/2020</t></r>','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	MALFORMED
+from_json('{"t":"32/01/2020"}','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	NULL
+from_csv('32/01/2020','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	NULL
+from_xml('<r><t>32/01/2020</t></r>','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	NULL
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	UPGRADE 2020-01-01 10:00:61.000000
+from_csv('2020-01-01 10:00:61.000000','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	UPGRADE 2020-01-01 10:00:61.000000
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	UPGRADE 2020-01-01 10:00:61.000000
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	UPGRADE 2020-01-01 10:00:61.000000
+from_csv('2020-01-01 10:00:61.000000','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	UPGRADE 2020-01-01 10:00:61.000000
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	UPGRADE 2020-01-01 10:00:61.000000
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	2020-01-01
+from_csv('2020-01-01 10:00:61.000000','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	2020-01-01
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t date',map('dateFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	UPGRADE 2020-01-01 10:00:61.000000
+from_json('{"t":"32/01/2020"}','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy'))	UPGRADE 32/01/2020
+from_csv('32/01/2020','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy'))	UPGRADE 32/01/2020
+from_xml('<r><t>32/01/2020</t></r>','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy'))	UPGRADE 32/01/2020
+from_json('{"t":"32/01/2020"}','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','mode','FAILFAST'))	UPGRADE 32/01/2020
+from_csv('32/01/2020','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','mode','FAILFAST'))	UPGRADE 32/01/2020
+from_xml('<r><t>32/01/2020</t></r>','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','mode','FAILFAST'))	UPGRADE 32/01/2020
+from_json('{"t":"32/01/2020"}','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	UPGRADE 32/01/2020
+from_csv('32/01/2020','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	UPGRADE 32/01/2020
+from_xml('<r><t>32/01/2020</t></r>','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	UPGRADE 32/01/2020
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy'))	NULL
+from_csv('2020-01-01 10:00:61.000000','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy'))	NULL
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy'))	NULL
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','mode','FAILFAST'))	MALFORMED
+from_csv('2020-01-01 10:00:61.000000','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','mode','FAILFAST'))	MALFORMED
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','mode','FAILFAST'))	MALFORMED
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	NULL
+from_csv('2020-01-01 10:00:61.000000','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	NULL
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp_ntz',map('timestampNTZFormat','dd/MM/yyyy','enableDateTimeParsingFallback','true'))	NULL
+from_json('{"t":"32/01/2020"}','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	NULL
+from_csv('32/01/2020','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	NULL
+from_xml('<r><t>32/01/2020</t></r>','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	NULL
+from_json('{"t":"32/01/2020"}','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	MALFORMED
+from_csv('32/01/2020','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	MALFORMED
+from_xml('<r><t>32/01/2020</t></r>','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	MALFORMED
+from_json('{"t":"32/01/2020"}','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	NULL
+from_csv('32/01/2020','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	NULL
+from_xml('<r><t>32/01/2020</t></r>','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	NULL
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	UPGRADE 2020-01-01 10:00:61.000000
+from_csv('2020-01-01 10:00:61.000000','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	UPGRADE 2020-01-01 10:00:61.000000
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS'))	UPGRADE 2020-01-01 10:00:61.000000
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	UPGRADE 2020-01-01 10:00:61.000000
+from_csv('2020-01-01 10:00:61.000000','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	UPGRADE 2020-01-01 10:00:61.000000
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','mode','FAILFAST'))	UPGRADE 2020-01-01 10:00:61.000000
+from_json('{"t":"2020-01-01 10:00:61.000000"}','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	UPGRADE 2020-01-01 10:00:61.000000
+from_csv('2020-01-01 10:00:61.000000','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	UPGRADE 2020-01-01 10:00:61.000000
+from_xml('<r><t>2020-01-01 10:00:61.000000</t></r>','t timestamp_ntz',map('timestampNTZFormat','yyyy-MM-dd HH:mm:ss.SSSSSS','enableDateTimeParsingFallback','true'))	UPGRADE 2020-01-01 10:00:61.000000

@@ -21,9 +21,10 @@ use bytes::Bytes;
 use krishiv_common::error::{
     ErrorClass, InvalidJsonRootField, KrishivError, MalformedRecordInParsingWithoutSuggestion,
 };
-use krishiv_kernels::datetime_pattern::Purpose;
+use krishiv_kernels::datetime_pattern::{Purpose, is_parse_by_new_parser};
 
 use super::convert::{JsonConverter, NonString};
+use super::moved;
 use super::nested::{Fail, NVal, Shape, build, size_of};
 use super::options::{JsonOptions, Mode, Syntax};
 use super::replay;
@@ -1620,6 +1621,7 @@ impl JsonDecoder {
             non_numeric: self.o.syntax.non_numeric,
             text: self.text,
             keyed_names: self.o.syntax.keyed_names(),
+            moved: std::cell::Cell::new(false),
         };
         // Each record field to its data-column slot (later duplicates
         // already won in the parser).
@@ -1666,6 +1668,10 @@ impl JsonDecoder {
             }
         }
         let mut vals: Vec<NVal> = Vec::with_capacity(self.outs.len());
+        // The read in place met the upgrade error: Spark's parser may have
+        // moved before it reaches that value (a map earlier in the document
+        // caught one from inside its value), so the walk below decides.
+        let mut upgrade = false;
         for out in &self.outs {
             vals.push(match out {
                 // The corrupt text and the row index are set later.
@@ -1685,6 +1691,14 @@ impl JsonDecoder {
                             }
                             NVal::Null
                         }
+                        // The upgrade error read in place does not end the
+                        // record: the walk (`moved::record`) decides. So a
+                        // later column's other fatal error returns first,
+                        // not in Spark's document order; both fail the query.
+                        Err(Fail::Fatal(e)) if replay.is_none() && is_parse_by_new_parser(&e) => {
+                            upgrade = true;
+                            NVal::Null
+                        }
                         // A conversion that cannot be done at all (an
                         // unknown time zone) fails the scan even in
                         // PERMISSIVE.
@@ -1692,6 +1706,32 @@ impl JsonDecoder {
                     }
                 }
             });
+        }
+        // A map caught the upgrade error inside its value: Spark's parser
+        // stayed there, and the converters above read on from there. The
+        // walk is in document order and reads a record that did not move as
+        // the read in place does, so it also decides whether an upgrade error
+        // met in place is reached (it raises it) or skipped. A record that
+        // also needed a replay (an undecodable string) keeps the replay's
+        // read: the replay already reads the record token by token as
+        // Spark's parser does, so the moved re-read is not run over it.
+        if replay.is_none() && (conv.moved.get() || upgrade) {
+            let column = |name: &str| {
+                let slot = self.index.get(name).copied()?;
+                Some((slot, shape_of(Some(slot))?))
+            };
+            let (read, failed) = moved::record(&conv, fields, &column, self.data_names.len(), raw)
+                .map_err(FormatError::Other)?;
+            let slots: Vec<NVal> = read.into_iter().map(|v| v.unwrap_or(NVal::Null)).collect();
+            for (v, out) in vals.iter_mut().zip(&self.outs) {
+                if let Out::Data { slot, .. } = out {
+                    *v = slots.get(*slot).cloned().unwrap_or(NVal::Null);
+                }
+            }
+            // The first pass's cause comes first (Spark's `badRecordException.orElse`).
+            if failed {
+                bad = Some(bad.flatten());
+            }
         }
         // A partial replay makes the record malformed; a column's own cause,
         // when one gave it, comes first (Spark's `badRecordException.orElse`).

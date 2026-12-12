@@ -79,6 +79,7 @@ fn from_csv_builds_structs() {
         fallback: false,
         date_fallback: false,
         time_micros_only: false,
+        exception_check: None,
     };
     let zone = crate::cast::FixedOffset(0);
     let out = from_csv(
@@ -343,6 +344,7 @@ fn from_csv_converts_every_kind_and_reports_the_parsed_row() {
         fallback: false,
         date_fallback: false,
         time_micros_only: false,
+        exception_check: None,
     };
     let zone = crate::cast::FixedOffset(0);
     let ts = |s: &str| -> Result<Option<i64>, KernelError> { Ok((s == "T").then_some(5)) };
