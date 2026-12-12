@@ -53,7 +53,8 @@ use krishiv_udf_sdk::UdfLibrary;
 use super::{
     AggregatePlan, ExchangeId, ExchangePlan, HashJoinPlan, NestedLoopPlan, Partitioning, PhysNode,
     PhysicalPlan, ProjectItemPlan, Residual, ScanId, ScanNode, ScanSplits, SharedPlan,
-    SortMergeJoinPlan, SubqueryPlan, ValueId, Version, WritePlan, files_of, partitions_of,
+    SortMergeJoinPlan, StreamExchangePlan, SubqueryPlan, ValueId, Version, WritePlan, files_of,
+    partitions_of,
 };
 use crate::aggregate::{AggInput, AggregateExpr, AggregateOutput, CollectMetrics, HashAggregate};
 use crate::error::{Result, internal};
@@ -1372,6 +1373,11 @@ impl Instantiation<'_> {
                 partitioning,
                 schema,
             } => self.exchange_source(*id, partitioning, schema),
+            PhysNode::StreamExchange(StreamExchangePlan { edge, .. })
+            | PhysNode::StreamExchangeSource { edge, .. } => Err(internal(format!(
+                "a stream exchange (edge {}) in a batch plan: stream nodes are lowered by krishiv-stream",
+                edge.0
+            ))),
         }
     }
 

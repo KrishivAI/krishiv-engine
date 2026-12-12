@@ -57,6 +57,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
 use krishiv_kernels::hash::routing;
 use krishiv_plan::{AttrId, Expr, Scan};
+use krishiv_types::stream::EdgeId;
 
 use data::plan_data;
 pub use data::{PlanData, assert_plan_data};
@@ -282,6 +283,30 @@ pub struct ExchangePlan {
     /// plan written without it; the fragmenter's caller then instantiates
     /// the plan to learn them ([`exchange_schemas`]).
     pub schema: Option<SchemaRef>,
+}
+
+/// A stream exchange (0.4 S0 §1.3, S1): `input`'s rows sent, as they
+/// come, to the tasks of the next stream stage over a
+/// [`StreamChannel`](crate::exchange::stream::StreamChannel) edge, with the
+/// epoch's barriers and watermarks to every task. Rows go to the task that
+/// owns their key group ([`HashScheme::KeyGroupV1`] over `keys`), so one
+/// key group has one writer; with no keys every row goes to the owner of
+/// the empty key's group ([`route`](crate::exchange::stream::route)).
+///
+/// Only a stream plan holds one: batch instantiation refuses it with an
+/// internal error (S0 §1.4, "one physical plan type").
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamExchangePlan {
+    /// The edge of the stream job graph this exchange writes.
+    pub edge: EdgeId,
+    /// The input.
+    pub input: Box<PhysNode>,
+    /// The key columns of `input`, in hash order; empty for a global
+    /// aggregate's input.
+    pub keys: Vec<usize>,
+    /// The columns of its input, as the planner typed them: what a
+    /// fragmenter gives the [`PhysNode::StreamExchangeSource`] in its place.
+    pub schema: SchemaRef,
 }
 
 /// A runtime filter an exchange collects from the rows it writes, in place
@@ -717,6 +742,22 @@ pub enum PhysNode {
         /// operators above an exchange rely on (hash buckets of a sort,
         /// a broadcast build).
         partitioning: Partitioning,
+        /// The exchange's columns.
+        schema: SchemaRef,
+    },
+    /// Moves a stream's rows between tasks (see [`StreamExchangePlan`]).
+    StreamExchange(StreamExchangePlan),
+    /// The rows a stream task receives on `edge` from every task of the
+    /// stage before it: a leaf of a stream plan fragment, where the
+    /// fragmenter cut the plan at a [`PhysNode::StreamExchange`]. Which
+    /// senders a task reads is task data, as for
+    /// [`PhysNode::ExchangeSource`].
+    StreamExchangeSource {
+        /// The edge read.
+        edge: EdgeId,
+        /// The key columns the rows were routed by (their key groups are
+        /// this task's), as the exchange's `keys`.
+        keys: Vec<usize>,
         /// The exchange's columns.
         schema: SchemaRef,
     },
@@ -1187,6 +1228,7 @@ plan_data!(enum Partitioning {
     Range { keys },
 });
 plan_data!(struct ExchangePlan { id, input, partitioning, filters, schema });
+plan_data!(struct StreamExchangePlan { edge, input, keys, schema });
 plan_data!(struct ExchangeFilterPlan { id, column, key_type, options, null_safe });
 plan_data!(
     enum JoinDistribution {
@@ -1296,6 +1338,8 @@ plan_data!(enum PhysNode {
     TableWrite { input, table, request },
     Exchange(exchange),
     ExchangeSource { id, partitioning, schema },
+    StreamExchange(exchange),
+    StreamExchangeSource { edge, keys, schema },
     SharedRead { id, layout },
     UnionLoop { id, anchor, recursive, layout, nullable, limits },
     LoopRef { id, layout },
@@ -1366,6 +1410,7 @@ impl PhysNode {
             | Self::Range(_)
             | Self::SharedRead { .. }
             | Self::ExchangeSource { .. }
+            | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. } => Vec::new(),
             Self::Filter {
                 input, subqueries, ..
@@ -1403,6 +1448,7 @@ impl PhysNode {
             | Self::WriteFiles { input, .. }
             | Self::TableWrite { input, .. } => vec![input.as_ref()],
             Self::Exchange(e) => vec![e.input.as_ref()],
+            Self::StreamExchange(e) => vec![e.input.as_ref()],
             Self::HashJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
             Self::SortMergeJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
             Self::NestedLoopJoin(j) => vec![j.probe.as_ref(), j.build.as_ref()],
@@ -1433,6 +1479,7 @@ impl PhysNode {
             | Self::Range(_)
             | Self::SharedRead { .. }
             | Self::ExchangeSource { .. }
+            | Self::StreamExchangeSource { .. }
             | Self::LoopRef { .. } => Vec::new(),
             Self::Filter {
                 input, subqueries, ..
@@ -1470,6 +1517,7 @@ impl PhysNode {
             | Self::WriteFiles { input, .. }
             | Self::TableWrite { input, .. } => vec![input.as_mut()],
             Self::Exchange(e) => vec![e.input.as_mut()],
+            Self::StreamExchange(e) => vec![e.input.as_mut()],
             Self::HashJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
             Self::SortMergeJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],
             Self::NestedLoopJoin(j) => vec![j.probe.as_mut(), j.build.as_mut()],

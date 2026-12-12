@@ -25,7 +25,6 @@
 //! `End` body is empty.
 
 use std::io::Cursor;
-use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 
@@ -249,26 +248,4 @@ pub fn body_batch(body: &[u8]) -> Result<RecordBatch, FrameError> {
     }
 }
 
-/// CRC32C (Castagnoli) of `bytes`.
-#[must_use]
-pub fn crc32c(bytes: &[u8]) -> u32 {
-    static TABLE: std::sync::OnceLock<Arc<[u32; 256]>> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        let mut t = [0_u32; 256];
-        for (i, slot) in (0_u32..).zip(t.iter_mut()) {
-            let mut c = i;
-            for _ in 0..8 {
-                c = if c & 1 == 1 {
-                    (c >> 1) ^ 0x82F6_3B78
-                } else {
-                    c >> 1
-                };
-            }
-            *slot = c;
-        }
-        Arc::new(t)
-    });
-    !bytes.iter().fold(!0_u32, |crc, &b| {
-        table[((crc ^ u32::from(b)) & 0xFF) as usize] ^ (crc >> 8)
-    })
-}
+pub use krishiv_common::checksum::crc32c;

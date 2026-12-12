@@ -3742,14 +3742,18 @@ name = "krishiv-shuffle"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-flight",
  "arrow-ipc 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
  "krishiv-common",
  "krishiv-exec",
  "krishiv-memory",
+ "krishiv-types",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tonic",
 ]
 
 [[package]]
@@ -3762,6 +3766,7 @@ dependencies = [
  "krishiv-common",
  "krishiv-exec",
  "krishiv-io",
+ "krishiv-kernels",
  "krishiv-memory",
  "krishiv-optimizer",
  "krishiv-plan",
@@ -3797,6 +3802,13 @@ dependencies = [
 [[package]]
 name = "krishiv-state"
 version = "0.3.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "krishiv-common",
+ "krishiv-kernels",
+ "krishiv-types",
+]
 
 [[package]]
 name = "krishiv-store"
@@ -3817,6 +3829,17 @@ dependencies = [
 [[package]]
 name = "krishiv-stream"
 version = "0.3.0"
+dependencies = [
+ "arrow-schema 60.2.0",
+ "futures",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-state",
+ "krishiv-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "krishiv-testkit"

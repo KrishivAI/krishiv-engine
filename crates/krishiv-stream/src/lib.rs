@@ -1,4 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Streaming runtime (layer L4; empty skeleton).
+//! Streaming runtime (layer L4; 0.4 S0 §2, §3, §5, §6).
+//!
+//! The interfaces of the streaming runtime: what a task acks at a barrier ([`BarrierAck`]), the
+//! per-task context ([`StreamTaskContext`]), stateful operators ([`StreamStateOp`]), sources
+//! ([`StreamSource`]) and sinks ([`StreamSink`]), and the checkpoint manifest ([`Manifest`]).
+//! These traits are internal (ADR 0026: no stability promise); the checkpoint files they write
+//! carry a format version and a checksum.
 
 #![forbid(unsafe_code)]
+
+pub mod ack;
+pub mod checkpoint_file;
+pub mod context;
+pub mod manifest;
+pub mod operator;
+pub mod sink;
+pub mod source;
+
+pub use ack::{BarrierAck, EventTimeStats};
+pub use context::StreamTaskContext;
+pub use manifest::{MANIFEST_FORMAT_VERSION, Manifest, SinkGroup, SinkManifest};
+pub use operator::{EmitStep, EmitTrigger, StreamStateOp};
+pub use sink::{
+    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
+    TxnPayload,
+};
+pub use source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};

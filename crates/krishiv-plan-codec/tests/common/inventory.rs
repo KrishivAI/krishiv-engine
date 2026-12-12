@@ -16,8 +16,8 @@ use krishiv_exec::physical::{
     AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
     JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProbeColumn, ProbeFilter,
     ProbeFilterColumn, ProbeRowStage, ProbeSelect, ProjectItemPlan, Residual, ScanFilter, ScanId,
-    ScanNode, ScanRuntimeFilter, SortMergeJoinPlan, SubqueryId, SubqueryPlan, SubqueryValueKind,
-    TableWriteRequest, WritePlan,
+    ScanNode, ScanRuntimeFilter, SortMergeJoinPlan, StreamExchangePlan, SubqueryId, SubqueryPlan,
+    SubqueryValueKind, TableWriteRequest, WritePlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest,
@@ -33,6 +33,7 @@ use krishiv_plan::{
     Literal, Origin, PlanId, ReadSource, ResolvedExpr, ResolvedFunction, Scan, SourceId, Span,
     TableVersion, YearMonthField,
 };
+use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid, parse_data_type};
 
 pub(crate) fn env() -> ExprEnv {
@@ -2161,6 +2162,32 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::ExchangeSource {
                 id: ExchangeId(17),
                 partitioning: Partitioning::Single,
+                schema: schema(),
+            },
+        ),
+        (
+            "stream_exchange",
+            PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(3),
+                input: boxed(scan()),
+                keys: vec![1, 0],
+                schema: schema(),
+            }),
+        ),
+        (
+            "stream_exchange_global",
+            PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(4),
+                input: boxed(scan()),
+                keys: Vec::new(),
+                schema: schema(),
+            }),
+        ),
+        (
+            "stream_exchange_source",
+            PhysNode::StreamExchangeSource {
+                edge: EdgeId(3),
+                keys: vec![1, 0],
                 schema: schema(),
             },
         ),

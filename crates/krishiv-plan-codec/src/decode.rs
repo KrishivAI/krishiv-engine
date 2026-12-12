@@ -14,7 +14,7 @@ use krishiv_exec::physical::{
     AggregatePlan, ExchangeId, ExchangePlan, ExprEnv, HashJoinPlan, HashScheme, JoinDistribution,
     JoinFilterPlan, NestedLoopPlan, Partitioning, PhysNode, PhysicalPlan, ProjectItemPlan,
     PythonCallPlan, Residual, ScanFilter, ScanId, ScanNode, ScanRuntimeFilter, SortMergeJoinPlan,
-    SubqueryId, SubqueryPlan, SubqueryValueKind, WritePlan,
+    StreamExchangePlan, SubqueryId, SubqueryPlan, SubqueryValueKind, WritePlan,
 };
 use krishiv_exec::physical::{
     ExchangeFilterPlan, ProbeColumn, ProbeFilter, ProbeFilterColumn, ProbeRowStage, ProbeSelect,
@@ -34,6 +34,7 @@ use krishiv_plan::{
     Literal, Origin, PlanId, PythonEvalType, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
     SourceId, Span, TableVersion, YearMonthField,
 };
+use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
 
 use crate::arrow::{schema_from, type_from};
@@ -499,6 +500,11 @@ impl Decoder {
                 partitioning: partitioning(required(&e.partitioning, "the partitioning")?)?,
                 schema: schema_from(&e.schema)?,
             },
+            Kind::StreamExchangeSource(e) => PhysNode::StreamExchangeSource {
+                edge: EdgeId(e.edge),
+                keys: usizes(&e.keys)?,
+                schema: schema_from(&e.schema)?,
+            },
             Kind::SharedRead(s) => PhysNode::SharedRead {
                 id: SharedId(s.id),
                 layout: layout(&s.layout),
@@ -750,6 +756,12 @@ impl Decoder {
                 write: w.write.as_ref().map(write_plan).transpose()?,
             },
             Kind::Exchange(e) => PhysNode::Exchange(self.exchange(e)?),
+            Kind::StreamExchange(e) => PhysNode::StreamExchange(StreamExchangePlan {
+                edge: EdgeId(e.edge),
+                input: self.boxed(e.input)?,
+                keys: usizes(&e.keys)?,
+                schema: schema_from(&e.schema)?,
+            }),
             Kind::TableWrite(t) => self.table_write(t)?,
         })
     }

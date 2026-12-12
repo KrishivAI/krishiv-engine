@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Stateful streaming operators (S0 §3.2). Stateless stream fragments reuse krishiv-exec's
+//! `Operator` where `stream_safe()` is true (S0 §3.1).
+
+use std::sync::Arc;
+
+use arrow_schema::SchemaRef;
+use futures::future::BoxFuture;
+use krishiv_exec::exchange::stream::BarrierFrame;
+use krishiv_exec::{LocalState, OperatorOutput, Result};
+use krishiv_state::StateSnapshot;
+use krishiv_types::batch::Batch;
+use krishiv_types::stream::{EpochContext, WatermarkView};
+
+use crate::context::StreamTaskContext;
+
+/// A stateful streaming operator. Only the owning driver touches its `LocalState` (ADR 0007).
+pub trait StreamStateOp: Send + Sync {
+    /// The output schema (a weighted batch).
+    fn schema(&self) -> SchemaRef;
+
+    /// Opens the operator's state handles through `ctx` (from the manifest's snapshots on
+    /// restore; `StateBackend::open` is the only restore path).
+    fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>>;
+
+    /// Async, between calls: a sorted `multi_get` of the keys `input` touches into the
+    /// write-through cache. The prefetched entries of the pending batch stay pinned (not
+    /// spillable) until `process` returns for it.
+    fn prefetch<'a>(
+        &'a self,
+        input: &'a Batch,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<()>>;
+
+    /// Sync and bounded (krishiv-exec rules: `NeedMemory` returns with the state unchanged, never
+    /// half-applied). Filters late rows with the context's [`WatermarkView`].
+    fn process(&self, input: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput>;
+
+    /// Stepped emission, called until [`EmitStep::Done`]: closing windows and timers on a
+    /// watermark, epoch-end output and the state write at a barrier, processing-time timers on a
+    /// tick.
+    fn emit<'a>(
+        &'a self,
+        trigger: &'a EmitTrigger,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<EmitStep>>;
+
+    /// Moves dirty cache entries to a spill run owned by the operator; returns the bytes freed
+    /// (the arguments of `Operator::spill`).
+    fn spill<'a>(
+        &'a self,
+        ctx: &'a StreamTaskContext,
+        target: usize,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<usize>>;
+}
+
+/// Why [`StreamStateOp::emit`] is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmitTrigger {
+    /// An epoch starts: the operator takes its timestamp and watermark view.
+    EpochStart(Arc<EpochContext>),
+    /// A watermark advanced: emit and evict with `for_eviction_us`.
+    Watermark(WatermarkView),
+    /// An epoch ends; a checkpoint barrier also writes and commits the state.
+    Barrier(BarrierFrame),
+    /// A processing-time tick (at every barrier; on `krishiv.stream.timerTickInterval` in the
+    /// continuous profile).
+    ProcessingTime {
+        /// The tick's time, microseconds.
+        now_us: i64,
+    },
+}
+
+/// One step of [`StreamStateOp::emit`].
+#[derive(Debug)]
+pub enum EmitStep {
+    /// Output; call again.
+    Batch(Batch),
+    /// No output in this step (e.g. a state flush); call again.
+    Continue,
+    /// Out of memory: the driver spills, then calls again.
+    NeedMemory,
+    /// Emission for the trigger ended; checkpoint barriers carry the state snapshots.
+    Done(Option<Vec<StateSnapshot>>),
+}

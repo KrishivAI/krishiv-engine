@@ -205,6 +205,10 @@ message Node {
     PythonUdtfNode python_udtf = 34;
     // feature: tail
     TailNode tail = 35;
+    // feature: stream_exchange
+    StreamExchangeNode stream_exchange = 36;
+    // feature: stream_exchange
+    StreamExchangeSourceNode stream_exchange_source = 37;
   }
 }
 
@@ -442,6 +446,28 @@ message ExchangeSourceNode {
   uint64 id = 1;
   // How the exchange placed its rows.
   Partitioning partitioning = 2;
+  // Its columns (Arrow IPC `Schema` flatbuffer).
+  bytes schema = 3;
+}
+
+// feature: stream_exchange
+// A stream exchange (0.4 S1): the rows of `input` sent over the stream edge
+// `edge` to the task owning each row's key group (key-group hash of `keys`;
+// none: the owner of the empty key's group). Stream plans only.
+message StreamExchangeNode {
+  uint32 edge = 1;
+  uint32 input = 2;
+  repeated uint64 keys = 3;
+  // Its input's columns (Arrow IPC `Schema` flatbuffer).
+  bytes schema = 4;
+}
+
+// feature: stream_exchange
+// The rows a stream task receives on `edge`: a leaf of a stream plan
+// fragment. Which senders it reads is task data.
+message StreamExchangeSourceNode {
+  uint32 edge = 1;
+  repeated uint64 keys = 2;
   // Its columns (Arrow IPC `Schema` flatbuffer).
   bytes schema = 3;
 }

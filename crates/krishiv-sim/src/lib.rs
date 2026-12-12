@@ -13,6 +13,7 @@
 
 pub mod cluster;
 pub mod exchange;
+pub mod stream;
 pub mod task;
 pub mod wire;
 pub mod worker;

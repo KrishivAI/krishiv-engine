@@ -260,6 +260,13 @@ impl Encoder {
                 partitioning: Some(partitioning(p)),
                 schema: flagged_schema_bytes(schema, &self.nested),
             }),
+            PhysNode::StreamExchangeSource { edge, keys, schema } => {
+                Kind::StreamExchangeSource(pb::StreamExchangeSourceNode {
+                    edge: edge.0,
+                    keys: indexes(keys),
+                    schema: flagged_schema_bytes(schema, &self.nested),
+                })
+            }
             PhysNode::SharedRead { id, layout } => Kind::SharedRead(pb::SharedReadNode {
                 id: id.0,
                 layout: layout.iter().map(|a| a.0).collect(),
@@ -531,6 +538,12 @@ impl Encoder {
                 request,
             } => Kind::TableWrite(self.table_write(input, table, request)?),
             PhysNode::Exchange(exchange) => Kind::Exchange(self.exchange(exchange)?),
+            PhysNode::StreamExchange(e) => Kind::StreamExchange(pb::StreamExchangeNode {
+                edge: e.edge.0,
+                input: self.node_index(&e.input)?,
+                keys: indexes(&e.keys),
+                schema: flagged_schema_bytes(&e.schema, &self.nested),
+            }),
             PhysNode::Expand {
                 input,
                 layout: l,

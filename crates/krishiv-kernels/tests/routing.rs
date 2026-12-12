@@ -14,8 +14,8 @@ use arrow_array::{
     Int64Array, LargeBinaryArray, LargeStringArray, NullArray, StringArray, StringViewArray,
 };
 use krishiv_kernels::hash::routing::{
-    FOLD_INIT, KEY_GROUPS, NULL_HASH, fold_column, hash_columns, key_group, key_group_range,
-    partition_of, radix, routable, xxh64, xxh64_fixed,
+    EMPTY_KEY_GROUP, FOLD_INIT, KEY_GROUPS, NULL_HASH, fold_column, hash_columns, key_group,
+    key_group_range, partition_of, radix, routable, xxh64, xxh64_fixed,
 };
 use proptest::prelude::*;
 
@@ -516,6 +516,26 @@ fn every_fixed_width_type_hashes_its_own_bytes() {
     assert_eq!(h_of(&[&fixed]), want(&le(8)));
 }
 
+/// A rescale 3 -> 8 moves a global aggregate's state (key group [`EMPTY_KEY_GROUP`]) to one task, the
+/// one `partition_of(FOLD_INIT, n)` routes the key-less rows to, and with 8 tasks that is not task 0
+/// (design 0.4-S0 §5 routing, r19/r20): the owner of the group's range and the router agree at both
+/// parallelisms, so no group is written by two tasks.
+#[test]
+fn a_rescale_from_3_to_8_keeps_the_empty_key_group_with_one_owner() {
+    for n in [3_u32, 8] {
+        let owner = partition_of(FOLD_INIT, n);
+        let owners: Vec<u32> = (0..n)
+            .filter(|&p| key_group_range(p, n).contains(&EMPTY_KEY_GROUP))
+            .collect();
+        assert_eq!(owners, vec![owner], "n = {n}");
+    }
+    assert_ne!(
+        partition_of(FOLD_INIT, 8),
+        0,
+        "8 tasks: the owner is not task 0"
+    );
+}
+
 /// The seeded XXH64 entry points (HyperLogLog++ hashes with seed 42) agree with the Spark-pinned
 /// `xxhash64` kernel, which hashes a column's values with the same seed (mutation run 42472191782
 /// missed every constant replacement of the three).
@@ -580,4 +600,12 @@ fn the_seeded_xxh64_entry_points_agree_with_the_xxhash64_kernel() {
     for (i, want) in by_kernel(&ba).into_iter().enumerate() {
         assert_eq!(xxh64_seed(binaries.value(i), 42), want, "binary {i}");
     }
+}
+
+/// A key of no columns is in key group 579, `key_group(FOLD_INIT)`; the stream exchange and the IVM state key
+/// (krishiv-exec `rows/norm_key.rs`) both read this constant.
+#[test]
+fn the_empty_key_group_is_579() {
+    assert_eq!(EMPTY_KEY_GROUP, 579);
+    assert_eq!(EMPTY_KEY_GROUP, key_group(FOLD_INIT));
 }

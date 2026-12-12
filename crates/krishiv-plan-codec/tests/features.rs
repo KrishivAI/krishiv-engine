@@ -163,6 +163,15 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["binary_output_style"]
     );
     assert_eq!(message("spark_version").features, ["spark_version"]);
+    assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
+    assert_eq!(
+        message("stream_exchange_global").features,
+        ["stream_exchange"]
+    );
+    assert_eq!(
+        message("stream_exchange_source").features,
+        ["stream_exchange"]
+    );
     assert_eq!(message("second_offsets").features, ["second_offsets"]);
     // Dropping the seconds is what a reader without the feature does, so it lists none.
     assert!(message("no_second_offsets").features.is_empty());
@@ -798,6 +807,19 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
             missing: vec!["second_offsets".to_owned()]
         }
     );
+    // A reader without `stream_exchange` refuses a stream plan's exchange
+    // and its source (batch instantiation would refuse them anyway).
+    for name in ["stream_exchange", "stream_exchange_source"] {
+        let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
+        let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+        assert_eq!(
+            err,
+            CodecError::UnsupportedFeatures {
+                missing: vec!["stream_exchange".to_owned()]
+            },
+            "{name}"
+        );
+    }
     // A reader without `partial_aggregate` refuses states computed below a
     // join.
     let bytes = encode(

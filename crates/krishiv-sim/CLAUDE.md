@@ -15,6 +15,7 @@ Paths are relative to this crate.
   `BroadcastTables` per job, so a broadcast join's table is built once per host and job, capped by the task's
   `krishiv.exec.join.sharedBroadcastBytes`) and `HostSetup` (`task_memory`: each task's pool limit, default none)
 - `src/exchange.rs` `HostExchange` (writes to the host's `LocalShuffle`, reads map partition `m` from worker `m mod W`, remotely over TCP), `Fault`
+- `src/stream.rs` (0.4 S1) `tcp_wire`: krishiv-shuffle's stream `WireTx`/`WireRx` over one turmoil connection (meta and body lengths, then both); `tests/stream_sim.rs` the remote stream channel between hosts: order and credit slicing, an oversized row, a sender dropped or its host crashed before `End` fails the receiver, a stream hash exchange at 3 and 8 tasks (each key group at its owner, no-key rows at the owner of `EMPTY_KEY_GROUP`)
 - `src/wire.rs` the length-prefixed request/reply messages; `src/task.rs` the `krishiv.task.v1alpha` task descriptor
   (with the file splits the coordinator dealt, `Coordinator::deal_scans`; relation batches are refused)
 - `tests/tpch_sim.rs` TPC-H on two workers with dealt scans equals one worker; same seed, same trace; a killed map
