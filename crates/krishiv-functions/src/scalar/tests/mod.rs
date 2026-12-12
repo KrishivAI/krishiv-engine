@@ -629,6 +629,7 @@ mod variant;
 mod variant_edit;
 mod vector;
 mod xml_binary;
+mod xpath;
 
 #[test]
 fn session_user_and_local_clock() {

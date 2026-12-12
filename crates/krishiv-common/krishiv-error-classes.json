@@ -603,5 +603,11 @@
       "The feature <feature> is not supported by Krishiv yet."
     ],
     "sqlState" : "0A000"
+  },
+  "KRISHIV_XPATH_FAILED" : {
+    "message" : [
+      "The XPath function <function> failed: <reason>."
+    ],
+    "sqlState" : "22018"
   }
 }

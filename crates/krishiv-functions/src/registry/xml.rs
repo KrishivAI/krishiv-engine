@@ -19,8 +19,10 @@ use krishiv_types::DataType;
 
 use super::Execution;
 use super::csv::{check_options_map, schema_of_text, struct_of_ddl};
+use super::defs::exact;
 use super::defs::{Spec, scalar};
 use crate::signature::{ArgType, CallTypes, Constant, FunctionKind, InputType, Inputs};
+use krishiv_types::ArrayType;
 
 /// The options argument at `at`, if any: absent is the defaults, anything but
 /// a string map is refused with Spark's class.
@@ -124,6 +126,29 @@ fn schema_of_xml(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     schema_of_text(c, "schema_of_xml", "xml")
 }
 
+/// `xpath`: an array of strings, nullable.
+fn xpath_array(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    Ok(ArgType::new(
+        DataType::Array(ArrayType::new(DataType::String, true).into()),
+        true,
+    ))
+}
+
+macro_rules! xpath_result {
+    ($name:ident, $ty:expr) => {
+        fn $name(_: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+            Ok(ArgType::new($ty, true))
+        }
+    };
+}
+xpath_result!(xpath_boolean, DataType::Boolean);
+xpath_result!(xpath_short, DataType::Short);
+xpath_result!(xpath_int, DataType::Integer);
+xpath_result!(xpath_long, DataType::Long);
+xpath_result!(xpath_float, DataType::Float);
+xpath_result!(xpath_double, DataType::Double);
+xpath_result!(xpath_string, DataType::String);
+
 pub(super) fn specs() -> Vec<Spec> {
     let mut out = vec![Spec {
         name: "schema_of_xml",
@@ -138,5 +163,19 @@ pub(super) fn specs() -> Vec<Spec> {
         from_xml,
     ));
     out.extend(scalar(&["to_xml"], &Inputs::Any, to_xml));
+    // `xpath*(xml, path)`: both arguments are strings (a non-string is cast), the result is always nullable.
+    let two = Inputs::Expects(vec![exact(DataType::String), exact(DataType::String)]);
+    out.extend(scalar(&["xpath"], &two, xpath_array));
+    out.extend(scalar(&["xpath_boolean"], &two, xpath_boolean));
+    out.extend(scalar(&["xpath_short"], &two, xpath_short));
+    out.extend(scalar(&["xpath_int"], &two, xpath_int));
+    out.extend(scalar(&["xpath_long"], &two, xpath_long));
+    out.extend(scalar(&["xpath_float"], &two, xpath_float));
+    out.extend(scalar(
+        &["xpath_double", "xpath_number"],
+        &two,
+        xpath_double,
+    ));
+    out.extend(scalar(&["xpath_string"], &two, xpath_string));
     out
 }

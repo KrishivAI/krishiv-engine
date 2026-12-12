@@ -53,15 +53,6 @@ an empty cell means there is none yet.
 | [`schema_of_variant_agg`](../reference/sql/functions/schema_of_variant_agg.md) | not yet |  |
 | [`sentences`](../reference/sql/functions/sentences.md) | not yet | for the words of one sentence: regexp_extract_all(str, '[A-Za-z0-9_]+', 0); Spark's sentence and word break rules are not reproduced |
 | [`try_reflect`](../reference/sql/functions/try_reflect.md) | not yet | Krishiv has no JVM to call into; register a UDF instead (see the Native Rust UDFs reference) |
-| [`xpath`](../reference/sql/functions/xpath.md) | not yet |  |
-| [`xpath_boolean`](../reference/sql/functions/xpath_boolean.md) | not yet |  |
-| [`xpath_double`](../reference/sql/functions/xpath_double.md) | not yet |  |
-| [`xpath_float`](../reference/sql/functions/xpath_float.md) | not yet |  |
-| [`xpath_int`](../reference/sql/functions/xpath_int.md) | not yet |  |
-| [`xpath_long`](../reference/sql/functions/xpath_long.md) | not yet |  |
-| [`xpath_number`](../reference/sql/functions/xpath_number.md) | not yet |  |
-| [`xpath_short`](../reference/sql/functions/xpath_short.md) | not yet |  |
-| [`xpath_string`](../reference/sql/functions/xpath_string.md) | not yet |  |
 
 ## Behaviour that differs from Spark
 

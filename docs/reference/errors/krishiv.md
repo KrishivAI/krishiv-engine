@@ -786,3 +786,11 @@ SQLSTATE `0A000`.
 ~~~text
 The feature <feature> is not supported by Krishiv yet.
 ~~~
+
+## KRISHIV_XPATH_FAILED
+
+SQLSTATE `22018`.
+
+~~~text
+The XPath function <function> failed: <reason>.
+~~~
