@@ -295,6 +295,54 @@ fn an_object_store_directory_is_found_by_its_own_listing() {
     });
 }
 
+/// Azure Data Lake Storage Gen2 has real directories. An empty one lists nothing, and only the
+/// listing of its parent names it; that is asked for only when the directory's own is empty.
+#[test]
+fn an_empty_azure_directory_is_found_in_its_parent() {
+    rt().block_on(async {
+        let s = setup(IoConfig::default());
+        put(&s, "d/full/a", 1).await;
+        s.fault.set_empty_directory(Path::from("d/empty"));
+        s.fault.set_empty_directory(Path::from("top"));
+        let azure = StoreId::new("abfss://c@a.dfs.core.windows.net");
+        let bucket = StoreId::new("s3://b");
+        for id in [&azure, &bucket] {
+            s.sched
+                .register_store(id.clone(), Arc::clone(&s.fault) as Arc<dyn ObjectStore>);
+        }
+        // Path, whether it is a directory on Azure, and the listings of its parent that takes.
+        for (path, there, level_lists) in [
+            ("d/full", true, 0),
+            ("d/empty", true, 1),
+            ("top", true, 1),
+            ("d/no", false, 1),
+        ] {
+            let path = Path::from(path);
+            let before = s.fault.stats().level_lists;
+            assert_eq!(s.io.is_directory(&azure, &path).await.unwrap(), there);
+            assert_eq!(s.fault.stats().level_lists - before, level_lists, "{path}");
+            let listed = s.io.list_directory(&azure, &path).await.unwrap();
+            assert_eq!(listed.is_some(), there, "{path}");
+            assert_eq!(
+                s.fault.stats().level_lists - before,
+                2 * level_lists,
+                "{path}"
+            );
+        }
+        // Elsewhere the parent is never asked.
+        let before = s.fault.stats().level_lists;
+        let empty = Path::from("d/empty");
+        assert!(!s.io.is_directory(&bucket, &empty).await.unwrap());
+        assert!(
+            s.io.list_directory(&bucket, &empty)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(s.fault.stats().level_lists, before);
+    });
+}
+
 /// `dir/`, the empty object a console or Hadoop makes for a directory, reaches us as `dir`.
 #[test]
 fn directory_markers_are_not_listed_as_files() {

@@ -82,6 +82,7 @@ struct FaultState {
     stats: FaultStats,
     get_threads: Vec<Option<String>>,
     markers: Vec<Path>,
+    empty_dirs: Vec<Path>,
 }
 
 /// Wraps a store with injected faults and request accounting.
@@ -172,6 +173,12 @@ impl FaultStore {
     /// asking for `path` itself finds nothing.
     pub fn set_directory_marker(&self, path: Path) {
         lock(&self.state).markers.push(path);
+    }
+
+    /// `path` is an empty directory of a store with real directories (Azure Data Lake Storage
+    /// Gen2): the listing of its parent names it, its own listing is empty.
+    pub fn set_empty_directory(&self, path: Path) {
+        lock(&self.state).empty_dirs.push(path);
     }
 
     fn check_scheduled(&self, scheduled: bool) {
@@ -318,8 +325,19 @@ impl ObjectStore for FaultStore {
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> StoreResult<ListResult> {
-        lock(&self.state).stats.level_lists += 1;
-        self.inner.list_with_delimiter(prefix).await
+        let empty_dirs = {
+            let mut st = lock(&self.state);
+            st.stats.level_lists += 1;
+            st.empty_dirs.clone()
+        };
+        let mut listed = self.inner.list_with_delimiter(prefix).await?;
+        let parent = prefix.map_or("", |p| p.as_ref());
+        listed.common_prefixes.extend(
+            empty_dirs
+                .into_iter()
+                .filter(|d| d.as_ref().rsplit_once('/').map_or("", |(up, _)| up) == parent),
+        );
+        Ok(listed)
     }
 
     async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> StoreResult<()> {

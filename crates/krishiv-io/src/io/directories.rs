@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What a directory is on each kind of store: whether a path is one, its listing, and the marker
+//! objects that stand for directories in a bucket.
+
+use std::collections::HashSet;
+
+use object_store::path::Path;
+use object_store::{ObjectMeta, ObjectStore};
+
+use super::{IoContext, Result, StoreId};
+
+impl IoContext {
+    /// [`Self::list`] of a directory, `None` when there is no such directory. On an object store
+    /// the listing itself answers that, except for an empty one where [`empty_directories_exist`].
+    ///
+    /// # Errors
+    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
+    pub async fn list_directory(
+        &self,
+        store: &StoreId,
+        path: &Path,
+    ) -> Result<Option<Vec<ObjectMeta>>> {
+        if store.is_remote() {
+            let listed = self.list_after(store, path, None).await?;
+            let exists = !listed.is_empty()
+                || path.as_ref().is_empty()
+                || (empty_directories_exist(store) && self.parent_names(store, path).await?);
+            return Ok(exists.then(|| without_markers(path, listed)));
+        }
+        if !self.is_directory(store, path).await? {
+            return Ok(None);
+        }
+        self.list(store, path).await.map(Some)
+    }
+
+    /// Whether `path` is a directory. On an object store that is whether anything lies under it,
+    /// which the first page of its own listing answers: its parent may hold any number of other
+    /// directories, and the credentials may not cover it. A file system shows an empty directory
+    /// only in the listing of its parent, and so does Azure, where the parent is asked about a
+    /// path with nothing under it.
+    ///
+    /// # Errors
+    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
+    pub async fn is_directory(&self, store: &StoreId, path: &Path) -> Result<bool> {
+        if path.as_ref().is_empty() {
+            // The root always exists.
+            return Ok(true);
+        }
+        if store.is_remote() {
+            let (s, lane) = self.sched.store(store)?;
+            let first = self
+                .metadata_request(&lane, store, path, || async {
+                    let mut listed = s.list(Some(path));
+                    futures::TryStreamExt::try_next(&mut listed).await
+                })
+                .await?;
+            if first.is_some() || !empty_directories_exist(store) {
+                return Ok(first.is_some());
+            }
+        }
+        self.parent_names(store, path).await
+    }
+
+    /// Whether the listing of `path`'s parent names `path` as a directory.
+    async fn parent_names(&self, store: &StoreId, path: &Path) -> Result<bool> {
+        let (s, lane) = self.sched.store(store)?;
+        let mut parts: Vec<_> = path.parts().collect();
+        parts.pop();
+        let parent = Path::from_iter(parts);
+        let listed = self
+            .metadata_request(&lane, store, &parent, || {
+                s.list_with_delimiter((parent.as_ref() != "").then_some(&parent))
+            })
+            .await?;
+        Ok(listed.common_prefixes.iter().any(|p| p == path))
+    }
+}
+
+/// Whether the object store `store` may hold a directory with nothing in it: an Azure account
+/// with a hierarchical namespace does. `object_store` leaves directories out of `list`, so only
+/// the parent's listing names such a one. The id does not say which kind of account it is.
+fn empty_directories_exist(store: &StoreId) -> bool {
+    store.key().split_once("://").is_some_and(|(scheme, _)| {
+        ["abfss", "abfs", "az", "azure"]
+            .iter()
+            .any(|azure| scheme.eq_ignore_ascii_case(azure))
+    })
+}
+
+/// `listed`, the objects under `prefix` in an object store, without the markers that stand for
+/// directories: tools write an empty object named `dir/` to make `dir` exist, and an
+/// [`ObjectMeta`] names it `dir`, which no object to read has. A marker is the entry named as
+/// `prefix` itself, or an empty one named as a directory of another entry. The marker of a
+/// directory with nothing under it looks like an empty file and stays; it holds no rows.
+pub(super) fn without_markers(prefix: &Path, mut listed: Vec<ObjectMeta>) -> Vec<ObjectMeta> {
+    listed.retain(|m| m.location != *prefix);
+    if listed.iter().all(|m| m.size > 0) {
+        return listed;
+    }
+    let mut dirs: HashSet<String> = HashSet::new();
+    for m in &listed {
+        let mut at = m.location.as_ref();
+        // An ancestor already there has its own ancestors there too.
+        while let Some((dir, _)) = at.rsplit_once('/') {
+            if !dirs.insert(dir.to_owned()) {
+                break;
+            }
+            at = dir;
+        }
+    }
+    listed.retain(|m| m.size > 0 || !dirs.contains(m.location.as_ref()));
+    listed
+}

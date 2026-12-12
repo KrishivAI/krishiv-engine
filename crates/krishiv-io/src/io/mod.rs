@@ -27,6 +27,7 @@ pub mod beneath;
 pub mod block_cache;
 pub mod cache;
 mod coalesce;
+mod directories;
 pub mod distinct_samples;
 pub mod fault;
 pub mod inferred;
@@ -42,7 +43,7 @@ pub mod staging;
 pub mod stores;
 pub mod upload;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::ops::Range;
@@ -75,6 +76,7 @@ pub use self::block_cache::{
 };
 pub use self::cache::{CacheKey, CacheStats, MetadataCache};
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
+use self::directories::without_markers;
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
 pub use self::fault::{FaultStats, FaultStore, ScheduledRequest, TransientError};
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
@@ -797,30 +799,6 @@ fn store_reason(e: &object_store::Error) -> String {
     } else {
         format!("{text} (cause: {cause})")
     }
-}
-
-/// `listed`, the objects under `prefix` in an object store, without the markers that stand for
-/// directories: tools write an empty object named `dir/` to make `dir` exist, and an
-/// [`ObjectMeta`] names it `dir`, which no object to read has. A marker is the entry named as
-/// `prefix` itself, or an empty one named as a directory of another entry.
-fn without_markers(prefix: &Path, mut listed: Vec<ObjectMeta>) -> Vec<ObjectMeta> {
-    listed.retain(|m| m.location != *prefix);
-    if listed.iter().all(|m| m.size > 0) {
-        return listed;
-    }
-    let mut dirs: HashSet<String> = HashSet::new();
-    for m in &listed {
-        let mut at = m.location.as_ref();
-        // An ancestor already there has its own ancestors there too.
-        while let Some((dir, _)) = at.rsplit_once('/') {
-            if !dirs.insert(dir.to_owned()) {
-                break;
-            }
-            at = dir;
-        }
-    }
-    listed.retain(|m| m.size > 0 || !dirs.contains(m.location.as_ref()));
-    listed
 }
 
 /// `Some(retry_after)` when `e` is worth retrying: a [`TransientError`] or
@@ -1679,31 +1657,11 @@ impl IoContext {
         })
     }
 
-    /// [`Self::list`] of a directory, `None` when there is no such directory. On an object store
-    /// the listing itself answers that, so nothing else is asked.
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn list_directory(
-        &self,
-        store: &StoreId,
-        path: &Path,
-    ) -> Result<Option<Vec<ObjectMeta>>> {
-        if store.is_remote() {
-            let listed = self.list_after(store, path, None).await?;
-            let exists = !listed.is_empty() || path.as_ref().is_empty();
-            return Ok(exists.then(|| without_markers(path, listed)));
-        }
-        if !self.is_directory(store, path).await? {
-            return Ok(None);
-        }
-        self.list(store, path).await.map(Some)
-    }
-
     /// Every object under the directory `prefix` of `store`, at any depth,
     /// whose path sorts strictly after `offset` (UTF-8 byte order), sorted
     /// by path: object_store's `list_with_offset`, the listing a Delta log
     /// replay starts from. Stores that do not list in order are sorted here.
+    /// Unlike [`Self::list`], it keeps the markers of directories: a log has none.
     ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
@@ -1795,38 +1753,6 @@ impl IoContext {
             }
         })
         .await
-    }
-
-    /// Whether `path` is a directory. On an object store that is whether anything lies under it,
-    /// which the first page of its own listing answers: its parent may hold any number of other
-    /// directories, and the credentials may not cover it. A file system shows an empty directory
-    /// only in the listing of its parent.
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn is_directory(&self, store: &StoreId, path: &Path) -> Result<bool> {
-        let (s, lane) = self.sched.store(store)?;
-        let mut parts: Vec<_> = path.parts().collect();
-        if parts.pop().is_none() {
-            // The root always exists.
-            return Ok(true);
-        }
-        if store.is_remote() {
-            return self
-                .metadata_request(&lane, store, path, || async {
-                    let mut listed = s.list(Some(path));
-                    futures::TryStreamExt::try_next(&mut listed).await
-                })
-                .await
-                .map(|first| first.is_some());
-        }
-        let parent = Path::from_iter(parts);
-        let listed = self
-            .metadata_request(&lane, store, &parent, || {
-                s.list_with_delimiter((parent.as_ref() != "").then_some(&parent))
-            })
-            .await?;
-        Ok(listed.common_prefixes.iter().any(|p| p == path))
     }
 
     /// A listing or `HEAD` request, admitted, counted and retried as reads
