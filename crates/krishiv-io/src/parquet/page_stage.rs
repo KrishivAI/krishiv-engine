@@ -220,23 +220,36 @@ fn takes_part(d: &ColumnDescriptor, dt: &arrow_schema::DataType) -> bool {
 
 impl PageStage {
     /// The stage for the row groups `units` of `meta` under `predicate`, or
-    /// `None` when no unit takes part: no usable conjunct, no declared
-    /// index, statistics already decided every unit, or the index would
-    /// cost more than an eighth of what the unit's chunks hold.
+    /// `None` when no unit takes part: no usable conjunct and no unit in
+    /// `selected`, no declared index, statistics already decided every
+    /// unit, or the index would cost more than an eighth of what the unit's
+    /// chunks hold.
+    ///
+    /// A unit in `selected` already has a row selection (a take, a
+    /// deletion vector): with `page` on, the offset indexes of its
+    /// `read_leaves` are fetched even when no conjunct needs its pages
+    /// (W2a), so arrow-rs fetches only the pages the selection touches.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the stage's inputs are independent switches and sets; a struct would only rename them"
+    )]
     pub(super) fn plan(
         meta: &ParquetMetadata,
         units: &[usize],
-        predicate: &PushdownExpr,
+        predicate: Option<&PushdownExpr>,
+        selected: &[usize],
         read_leaves: &[usize],
         page: bool,
         bloom: bool,
         dict: bool,
     ) -> Option<Self> {
-        let conjuncts: Vec<PushdownExpr> = conjuncts_of(predicate)
+        let conjuncts: Vec<PushdownExpr> = predicate
+            .map(conjuncts_of)
+            .unwrap_or_default()
             .into_iter()
             .filter(|c| single_column(c).is_some())
             .collect();
-        if conjuncts.is_empty() {
+        if conjuncts.is_empty() && (selected.is_empty() || !page) {
             return None;
         }
         let descr = meta.reader.parquet_schema();
@@ -409,12 +422,13 @@ impl PageStage {
                     }
                 }
             }
-            if columns.is_empty() && blooms.is_empty() && dicts.is_empty() {
+            let takes = page && selected.contains(&index);
+            if columns.is_empty() && blooms.is_empty() && dicts.is_empty() && !takes {
                 continue;
             }
             // The other projected columns' offset indexes (all or none: a
             // row group with one missing is not attached, see decode.rs).
-            let mut reads = (!columns.is_empty()).then(Vec::new);
+            let mut reads = (!columns.is_empty() || takes).then(Vec::new);
             for &leaf in read_leaves {
                 if columns.iter().any(|c| c.leaf == leaf) {
                     continue;
@@ -453,7 +467,11 @@ impl PageStage {
                 columns.clear();
                 reads = None;
             }
-            if columns.is_empty() && blooms.is_empty() && dicts.is_empty() {
+            if columns.is_empty()
+                && blooms.is_empty()
+                && dicts.is_empty()
+                && reads.as_ref().is_none_or(Vec::is_empty)
+            {
                 continue;
             }
             for c in &columns {
@@ -595,7 +613,7 @@ impl PageStage {
                     }
                 }
             }
-            if unit.columns.is_empty() {
+            if unit.columns.is_empty() && unit.reads.is_none() {
                 continue;
             }
             let decided = super::contain("applying a page index", FormatError::Corrupt, || {
@@ -865,5 +883,7 @@ fn page_statistics(index: &ColumnIndexMetaData, page: usize, rows: u64) -> Optio
 
 #[cfg(test)]
 mod dict_tests;
+#[cfg(test)]
+mod take_tests;
 #[cfg(test)]
 mod tests;
