@@ -662,3 +662,73 @@ async fn sql_reference_finds_by_pattern_and_prints_plain_arities() {
     let (text, _) = call(&t, "sql_reference", json!({})).await;
     assert!(!text.contains("Arity {"), "{text}");
 }
+
+#[tokio::test]
+async fn run_query_returns_structured_content_with_the_same_rows() {
+    let (_d, t) = fixture();
+    let r = t
+        .call(
+            "run_query",
+            &args(&json!({"sql": "SELECT id, CAST(NULL AS STRING) AS gap, concat('n', id) AS name FROM nums ORDER BY id LIMIT 2"})),
+        )
+        .await;
+    assert!(!r.is_error, "{}", r.text);
+    let s = r.structured.unwrap();
+    assert_eq!(
+        s["columns"],
+        json!([
+            {"name": "id", "type": "bigint"},
+            {"name": "gap", "type": "string"},
+            {"name": "name", "type": "string"},
+        ])
+    );
+    assert_eq!(s["rows"], json!([["1", null, "n1"], ["2", null, "n2"]]));
+    assert_eq!(s["status"], "complete");
+    assert_eq!(s["rows_shown"], 2);
+    assert_eq!(s["rows_total"], 2);
+    assert_eq!(s["total_exact"], true);
+    assert!(s["hash"].is_string());
+    assert!(s["query_id"].as_str().unwrap().starts_with('q'));
+}
+
+#[tokio::test]
+async fn structured_content_follows_the_row_cap() {
+    let (_d, t) = fixture();
+    let r = t
+        .call(
+            "run_query",
+            &args(&json!({"sql": "SELECT id FROM nums ORDER BY id", "max_rows": 3})),
+        )
+        .await;
+    let s = r.structured.unwrap();
+    assert_eq!(s["status"], "row_cap");
+    assert_eq!(s["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(s["total_exact"], false);
+    assert!(s["hash"].is_null());
+}
+
+#[tokio::test]
+async fn describe_and_errors_carry_the_right_structure() {
+    let (_d, t) = fixture();
+    let r = t
+        .call(
+            "describe_table",
+            &args(&json!({"table": "nums", "sample_rows": 2})),
+        )
+        .await;
+    let s = r.structured.unwrap();
+    assert!(s["schema"]["rows"].as_array().unwrap().len() >= 2);
+    assert_eq!(s["sample"]["rows"].as_array().unwrap().len(), 2);
+    // An error has text and the error flag only.
+    let e = t
+        .call("run_query", &args(&json!({"sql": "DROP TABLE nums"})))
+        .await;
+    assert!(e.is_error && e.structured.is_none());
+    // Tools that answer prose have no structured form.
+    assert!(
+        t.call("list_catalogs", &args(&json!({})))
+            .await
+            .structured
+            .is_none()
+    );
+}

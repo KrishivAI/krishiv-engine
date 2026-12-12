@@ -12,12 +12,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use arrow_array::Array as _;
 use futures::StreamExt as _;
 use krishiv_common::error::{KrishivError, KrishivMcpQueueFull};
 use krishiv_session::agent::{
-    AgentLimits, AgentRender, AgentStop, DEFAULT_MAX_BYTES, DEFAULT_MAX_CELL_CHARS,
-    DEFAULT_MAX_ROWS, ErrorSource, escape_text, render_batches, render_error, render_estimate,
-    session_zone,
+    AgentLimits, AgentRender, AgentResult, AgentStatus, AgentStop, DEFAULT_MAX_BYTES,
+    DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, escape_text, field_cell, render_batches,
+    render_error, render_estimate, session_zone,
 };
 use krishiv_session::{PathPrefixPolicy, Principal, Session};
 use krishiv_sql::ParserOptions;
@@ -151,6 +152,8 @@ pub struct Answer {
     pub text: String,
     /// Whether the call failed (`isError`).
     pub is_error: bool,
+    /// The same answer as data (`structuredContent`), for the tools that return rows.
+    pub structured: Option<Value>,
 }
 
 impl Answer {
@@ -158,6 +161,7 @@ impl Answer {
         Self {
             text,
             is_error: false,
+            structured: None,
         }
     }
 
@@ -165,6 +169,7 @@ impl Answer {
         Self {
             text,
             is_error: true,
+            structured: None,
         }
     }
 }
@@ -432,6 +437,10 @@ impl Tools {
                 return Ok(Answer {
                     text: format!("{}{}", schema.text, sample.text),
                     is_error: sample.is_error,
+                    // The schema is the `describe` rows, the sample the `sample` rows.
+                    structured: schema.structured.map(|described| {
+                        serde_json::json!({"schema": described, "sample": sample.structured})
+                    }),
                 });
             }
             "run_query" => {
@@ -756,12 +765,100 @@ impl Tools {
                 stop,
             },
         );
+        let structured = structured_result(
+            &schema,
+            &batches,
+            &rendered,
+            &StructuredMeta {
+                query_id: id,
+                elapsed_ms,
+                tables: &tables,
+                max_cell_chars: agent_limits.max_cell_chars,
+                zone: &zone,
+            },
+        );
         let mut text = rendered.text;
         if limits.show_skipped {
             text.push_str(&skipped_text(&skipped));
         }
-        Ok(Answer::ok(text))
+        let mut answer = Answer::ok(text);
+        answer.structured = Some(structured);
+        Ok(answer)
     }
+}
+
+/// What [`structured_result`] needs besides the rows.
+struct StructuredMeta<'a> {
+    query_id: &'a str,
+    elapsed_ms: u64,
+    tables: &'a [String],
+    max_cell_chars: usize,
+    zone: &'a krishiv_session::agent::ZoneRef,
+}
+
+/// The `structuredContent` of a result: columns with Spark types, the rows
+/// that were shown (cells as the text form `render_batches` prints, `null`
+/// for SQL NULL, cut at the cell cap), and how the read ended.
+fn structured_result(
+    schema: &arrow_schema::Schema,
+    batches: &[arrow_array::RecordBatch],
+    rendered: &AgentResult,
+    meta: &StructuredMeta<'_>,
+) -> Value {
+    let columns: Vec<Value> = schema
+        .fields()
+        .iter()
+        .map(|f| {
+            let ty = krishiv_types::DataType::from_arrow_field(f)
+                .map_or_else(|_| "unknown".to_owned(), |t| t.simple_string());
+            serde_json::json!({"name": f.name(), "type": ty})
+        })
+        .collect();
+    let row = |batch: &arrow_array::RecordBatch, r: usize| -> Value {
+        Value::Array(
+            (0..batch.num_columns())
+                .map(|c| {
+                    let col = batch.column(c);
+                    if col.is_null(r) {
+                        return Value::Null;
+                    }
+                    let text = field_cell(schema.field(c), col.as_ref(), r, "", meta.zone);
+                    Value::String(text.chars().take(meta.max_cell_chars).collect())
+                })
+                .collect(),
+        )
+    };
+    let all: Vec<Value> = batches
+        .iter()
+        .flat_map(|b| (0..b.num_rows()).map(|r| row(b, r)))
+        .collect();
+    // Same rows as the text table: all, the head and tail, or the first `shown`.
+    let (rows, status) = match rendered.status {
+        AgentStatus::Complete => (all, "complete"),
+        AgentStatus::Truncated { head, tail } => {
+            let n = all.len();
+            let mut kept: Vec<Value> = all.iter().take(head).cloned().collect();
+            kept.extend(all.into_iter().skip(n.saturating_sub(tail)));
+            (kept, "truncated")
+        }
+        AgentStatus::StoppedRowCap => (all.into_iter().take(rendered.shown).collect(), "row_cap"),
+        AgentStatus::StoppedTimeCap => (all.into_iter().take(rendered.shown).collect(), "time_cap"),
+        AgentStatus::StoppedCancelled => {
+            (all.into_iter().take(rendered.shown).collect(), "cancelled")
+        }
+    };
+    serde_json::json!({
+        "query_id": meta.query_id,
+        "columns": columns,
+        "rows": rows,
+        "status": status,
+        "rows_shown": rendered.shown,
+        "rows_total": rendered.total,
+        "total_exact": rendered.exact,
+        "hash": rendered.hash,
+        "elapsed_ms": meta.elapsed_ms,
+        "tables": meta.tables,
+    })
 }
 
 /// One comment line for each entry of `--data` that is not a table of this
