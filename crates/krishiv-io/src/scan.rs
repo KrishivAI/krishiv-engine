@@ -248,7 +248,11 @@ pub struct ScanStream {
     ready: Ready,
     /// The whole file, when its metadata read fetched all of it
     /// ([`crate::FileMetadata::whole_file`]): ranges come from it, never
-    /// from the store.
+    /// from the store. Not in the stream's reservation: the cache's pool
+    /// covers the bytes while the metadata is cached, and an entry evicted
+    /// or refused meanwhile stays with its readers uncharged, as any held
+    /// metadata does (`io/cache.rs`, "Held entries"). At most one
+    /// footer tail read per open stream.
     whole: Option<Bytes>,
     /// Ranges an earlier read of this file fetched ([`Self::serving_from`]):
     /// taken from there, never fetched.

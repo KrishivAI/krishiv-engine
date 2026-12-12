@@ -163,9 +163,10 @@ fn bytes_read_counts_the_reads_before_the_run() {
 /// The bounded ranges of the GETs in `log`, in order.
 fn ranges(log: &[GetRecord]) -> Vec<std::ops::Range<u64>> {
     log.iter()
-        .filter_map(|r| match &r.range {
-            Some(object_store::GetRange::Bounded(b)) if !r.head => Some(b.clone()),
-            _ => None,
+        .filter(|r| !r.head)
+        .map(|r| match &r.range {
+            Some(object_store::GetRange::Bounded(b)) => b.clone(),
+            other => panic!("a GET without a bounded range: {other:?}: {log:?}"),
         })
         .collect()
 }
@@ -193,12 +194,20 @@ fn a_sampled_column_chunk_is_read_once_per_statement() {
     let store = counted(&s);
     let sql = format!("SELECT k, sum(v) FROM parquet.`{file}` WHERE k = '3' GROUP BY k");
     let rows = block_on(async { s.sql(&sql).await?.collect().await }).unwrap();
-    assert_eq!(
-        rows.iter()
-            .map(arrow_array::RecordBatch::num_rows)
-            .sum::<usize>(),
-        1
-    );
+    // `k = '3'` holds for v = 3, 8, .., 998: 200 values of mean 500.5.
+    let got: Vec<(String, i64)> = rows
+        .iter()
+        .flat_map(|b| {
+            let k = arrow_cast::cast(b.column(0), &arrow_schema::DataType::Utf8).unwrap();
+            let k = arrow_array::cast::AsArray::as_string::<i32>(&k).clone();
+            let sum = arrow_array::cast::AsArray::as_primitive::<arrow_array::types::Int64Type>(
+                b.column(1),
+            )
+            .clone();
+            (0..b.num_rows()).map(move |i| (k.value(i).to_owned(), sum.value(i)))
+        })
+        .collect();
+    assert_eq!(got, [("3".to_owned(), 100_100)]);
     let read = ranges(&store.take_get_log());
     for (i, a) in read.iter().enumerate() {
         for b in &read[i + 1..] {

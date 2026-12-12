@@ -32,12 +32,13 @@ impl ExecNode for Leaf {
     }
 }
 
+/// The ranges of the GETs in `log`; one without a bounded range fails the test, so no read is missed.
 fn data_reads(log: &[GetRecord]) -> Vec<Range<u64>> {
     log.iter()
         .filter(|r| !r.head)
-        .filter_map(|r| match &r.range {
-            Some(GetRange::Bounded(b)) => Some(b.clone()),
-            _ => None,
+        .map(|r| match &r.range {
+            Some(GetRange::Bounded(b)) => b.clone(),
+            other => panic!("a GET without a bounded range: {other:?}: {log:?}"),
         })
         .collect()
 }

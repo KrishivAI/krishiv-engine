@@ -126,14 +126,46 @@ fn open(
     (bytes, decoder)
 }
 
-/// The bounded ranges of the data GETs in `log` (HEADs and the footer's
-/// reads are checked apart).
+/// The ranges of the GETs in `log` (HEADs are checked apart). A scan knows
+/// the file's size, so a GET of the whole object, an offset or a suffix is a
+/// read these tests would otherwise miss: it fails the test.
 fn data_reads(log: &[GetRecord]) -> Vec<Range<u64>> {
     log.iter()
         .filter(|r| !r.head)
-        .filter_map(|r| match &r.range {
-            Some(GetRange::Bounded(b)) => Some(b.clone()),
-            _ => None,
+        .map(|r| match &r.range {
+            Some(GetRange::Bounded(b)) => b.clone(),
+            other => panic!("a GET without a bounded range: {other:?}: {log:?}"),
+        })
+        .collect()
+}
+
+/// The `b` values of the rows `file` gives `"x"`, in file order: what `s =
+/// 'x'` selects.
+fn bodies_of_x(shape: Shape) -> Vec<String> {
+    (0..ROWS)
+        .filter(|i| match shape {
+            Shape::Spread => i.is_multiple_of(100),
+            Shape::Clustered => (6_000..6_400).contains(i),
+        })
+        .map(|i| format!("body {i} {}", "z".repeat(40)))
+        .collect()
+}
+
+/// The `b` values of the rows of `batches` (`s`, `b`) with `s = 'x'`: a scan
+/// may return more rows than its predicate selects, so it is applied here.
+fn scanned_bodies_of_x(batches: &[RecordBatch]) -> Vec<String> {
+    batches
+        .iter()
+        .flat_map(|batch| {
+            let (s, b) = (
+                batch.column(0).as_string_view(),
+                batch.column(1).as_string_view(),
+            );
+            s.iter()
+                .zip(b.iter())
+                .filter(|(s, _)| *s == Some("x"))
+                .map(|(_, b)| b.unwrap().to_owned())
+                .collect::<Vec<_>>()
         })
         .collect()
 }
@@ -177,36 +209,17 @@ fn a_filter_column_and_an_output_column_are_each_read_once() {
         );
         req.predicate = Some(predicate.clone());
         req.row_filter = policy;
-        let rows: usize = env
-            .scan(&f, &req, &o)
-            .unwrap()
-            .iter()
-            .map(|b| {
-                b.column(0)
-                    .as_string_view()
-                    .iter()
-                    .filter(|v| *v == Some("x"))
-                    .count()
-            })
-            .sum();
+        let mut rows = scanned_bodies_of_x(&env.scan(&f, &req, &o).unwrap());
+        let mut want = bodies_of_x(shape);
+        if matches!(predicate, PushdownExpr::And(_)) {
+            rows.retain(|b| b.contains('7'));
+            want.retain(|b| b.contains('7'));
+        }
         // Dropped prefetches finish on the runtime.
         env.rt
             .block_on(async { tokio::time::sleep(std::time::Duration::from_secs(1)).await });
         let log = env.fault.take_get_log();
-        let want = match (shape, predicate) {
-            (Shape::Spread, PushdownExpr::And(_)) => (0..ROWS)
-                .filter(|i| i.is_multiple_of(100) && format!("body {i}").contains('7'))
-                .count(),
-            (Shape::Spread, _) => ROWS / 100,
-            (Shape::Clustered, PushdownExpr::And(_)) => (6_000..6_400)
-                .filter(|i| format!("body {i}").contains('7'))
-                .count(),
-            (Shape::Clustered, _) => 400,
-        };
-        assert!(
-            rows >= want,
-            "{predicate:?} {policy:?} {shape:?}: {rows} x rows, at least {want} expected"
-        );
+        assert_eq!(rows, want, "{predicate:?} {policy:?} {shape:?}");
         assert!(
             log.iter().all(|r| !r.head),
             "{predicate:?} {policy:?} {shape:?}: no HEAD: {log:?}"
@@ -241,10 +254,14 @@ fn the_prefetch_list_never_names_bytes_already_pushed() {
         // flight holds.
         let mut held: Vec<Range<u64>> = Vec::new();
         let mut listed_any = false;
+        let mut batches = Vec::new();
         loop {
             match decoder.step().unwrap() {
                 Step::Done => break,
-                Step::Batch(_) => held.clear(),
+                Step::Batch(batch) => {
+                    held.clear();
+                    batches.push(batch);
+                }
                 Step::NeedData(ranges) => {
                     let data = ranges
                         .iter()
@@ -274,6 +291,11 @@ fn the_prefetch_list_never_names_bytes_already_pushed() {
         assert!(
             listed_any,
             "{shape:?}: nothing was ever listed for prefetch"
+        );
+        assert_eq!(
+            scanned_bodies_of_x(&batches),
+            bodies_of_x(shape),
+            "{shape:?}"
         );
     }
 }
@@ -428,7 +450,7 @@ fn a_large_chunk_is_fetched_whole_instead_of_joined_to_its_held_dictionary_page(
     env.rt
         .block_on(async { tokio::time::sleep(std::time::Duration::from_secs(1)).await });
     let reads = data_reads(&env.fault.take_get_log());
-    assert!(rows >= N / 1_000, "{rows} rows: {reads:?}");
+    assert_eq!(rows, N / 1_000, "{reads:?}");
     // The page stage's read: the dictionary page alone, at the chunk's start.
     assert!(
         reads
