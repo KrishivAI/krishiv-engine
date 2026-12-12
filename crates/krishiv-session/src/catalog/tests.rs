@@ -1349,10 +1349,14 @@ fn a_kept_frame_pins_no_footers() {
         .unwrap();
 
     let a = rt.block_on(df.analysis()).unwrap();
+    let reserved = || krishiv_memory::MemoryPool::reserved(&*session.state.runtime.memory_tree);
+    let before = reserved();
     let (_, physical) = rt.block_on(session.physical(&a.analyzed, &a.env)).unwrap();
     assert!(pinned() > 0, "the plan's scan holds them");
+    assert!(reserved() > before, "and pays for them");
     drop(physical);
     assert_eq!(pinned(), 0, "the analysis does not");
+    assert_eq!(reserved(), before, "nor their memory");
 
     rt.block_on(df.warnings()).unwrap();
     assert_eq!(pinned(), 0, "after warnings");
@@ -1370,4 +1374,74 @@ fn a_kept_frame_pins_no_footers() {
     assert!((4..=5).contains(&read), "{read} footer reads for 4 files");
     assert_eq!(pinned(), 0, "after a run");
     drop(df);
+}
+
+/// A planning that fails after it opened a table leaves none of that table's footers pinned.
+#[test]
+fn a_failed_planning_pins_no_footers() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (good, bad) = (dir.path().join("good"), dir.path().join("bad"));
+    for d in [&good, &bad] {
+        std::fs::create_dir(d).unwrap();
+        write_parquet(&d.join("0.parquet"), 10, 10);
+    }
+    let session = Session::builder()
+        // No room for a footer, so the planning reads the broken one.
+        .config("krishiv.io.metadataCacheBytes", "1")
+        .build()
+        .unwrap();
+    let df = rt
+        .block_on(session.sql(&format!(
+            "SELECT a.id FROM parquet.`{}` a JOIN parquet.`{}` b ON a.id = b.id",
+            good.display(),
+            bad.display()
+        )))
+        .unwrap();
+    let a = rt.block_on(df.analysis()).unwrap();
+    // After the schema was read, before the planning reads the footer.
+    std::fs::write(bad.join("0.parquet"), b"not a parquet file").unwrap();
+    assert!(rt.block_on(session.physical(&a.analyzed, &a.env)).is_err());
+    assert_eq!(session.state.io.pinned_metadata_bytes(), 0);
+    drop(df);
+}
+
+/// A recursive CTE builds its scans once a round, after the run started: they too find the
+/// footers the planning read.
+#[test]
+fn a_recursive_query_reads_each_footer_once() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+        write_parquet(&dir.path().join(format!("{i}.parquet")), 10, 10);
+    }
+    let session = Session::builder()
+        .config("krishiv.io.metadataCacheBytes", "1")
+        .build()
+        .unwrap();
+    let path = dir.path().to_str().unwrap();
+    let df = rt
+        .block_on(session.sql(&format!(
+            "WITH RECURSIVE r(n) AS (SELECT count(id) FROM parquet.`{path}` \
+             UNION ALL SELECT n + 1 FROM r WHERE n < 45) SELECT n FROM r"
+        )))
+        .unwrap();
+    let misses = || {
+        let totals = session.runtime().io_totals();
+        totals
+            .cache_misses
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = misses();
+    let rows = rt.block_on(df.collect()).unwrap();
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 6);
+    let read = misses() - before;
+    assert!((4..=5).contains(&read), "{read} footer reads for 4 files");
+    assert_eq!(session.state.io.pinned_metadata_bytes(), 0);
 }

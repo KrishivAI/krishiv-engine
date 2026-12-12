@@ -538,8 +538,9 @@ impl FileReads {
             paths,
             self.width(),
             // Boxed: these futures sit on the recursion of nested scripts, where a larger one
-            // overflows the stack (`script_nesting_is_bounded_at_the_limit`).
-            |p| Box::pin(self.list_root(p, options, &mode, catalog)),
+            // overflows the stack (`script_nesting_is_bounded_at_the_limit`). As trait objects,
+            // or a caller's `Send` check goes through every type below and past rustc's limit.
+            |p| -> BoxFuture<'_, _> { Box::pin(self.list_root(p, options, &mode, catalog)) },
             |(files, root)| {
                 listed.extend(files);
                 roots.extend(root);
@@ -1056,11 +1057,11 @@ impl FileReads {
         in_order(
             &dirs,
             self.width(),
-            |dir| {
+            |dir| -> BoxFuture<'_, Result<Vec<Listed>>> {
                 Box::pin(async {
                     let mut files = Vec::new();
                     self.list_path(dir, &inner, false, &mut files).await?;
-                    Ok::<_, KrishivError>(files)
+                    Ok(files)
                 })
             },
             |files| out.extend(files),

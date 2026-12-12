@@ -95,6 +95,22 @@ async fn the_paths_of_a_read_are_listed_at_once() {
     }
 }
 
+/// The empty object a tool leaves for a directory (`d/p=1/`) is not a file a glob matches: the
+/// rows below it are read, with and without one.
+#[tokio::test]
+async fn a_glob_reads_the_directories_of_a_bucket_that_have_markers() {
+    let files = ["d/p=1/a.csv".to_owned(), "d/p=2/b.csv".to_owned()];
+    let (reads, store) = reads_over_store(StoreId::new("s3://b"), &files).await;
+    let marker = Path::from("d/p=1");
+    store.put(&marker, PutPayload::new()).await.unwrap();
+    store.set_directory_marker(marker);
+    assert_eq!(list(&reads, &["/d/*".to_owned()]).await.unwrap(), files);
+    assert_eq!(
+        list(&reads, &["/d/*/*.csv".to_owned()]).await.unwrap(),
+        files
+    );
+}
+
 /// What lies beside a table in a bucket is not asked about: neither its name nor its number
 /// changes the requests of a read, and a path that is not there is still not found.
 #[tokio::test]

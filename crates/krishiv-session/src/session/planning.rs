@@ -246,7 +246,8 @@ impl Session {
 
 /// A physical plan and the footers its file tables were opened with. The plan is data: its scans
 /// are built when it runs, and find the footers as long as this is held. Keep it until the run
-/// started (then the scans hold them); dropped without a run, nothing keeps them.
+/// started (then the scans hold them), or with its rows when the plan builds scans as it runs
+/// ([`Self::hold`]); dropped without a run, nothing keeps them.
 pub(crate) struct Planned {
     plan: PhysicalPlan,
     _footers: Vec<Arc<krishiv_io::MetadataPins>>,
@@ -259,6 +260,18 @@ impl Planned {
             plan: f(self.plan),
             ..self
         }
+    }
+
+    /// `stream` keeping the footers until it is dropped: for a plan that builds scans while it
+    /// runs (a recursive CTE, once a round), not only when the run starts.
+    pub(crate) fn hold(self, stream: RecordBatchStream) -> RecordBatchStream {
+        let footers = self._footers;
+        if footers.is_empty() {
+            return stream;
+        }
+        Box::pin(stream.inspect(move |_| {
+            let _held = &footers;
+        }))
     }
 
     /// [`Self::map`] with an `f` that can fail.

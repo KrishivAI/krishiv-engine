@@ -81,6 +81,7 @@ struct FaultState {
     list_latency: Duration,
     stats: FaultStats,
     get_threads: Vec<Option<String>>,
+    markers: Vec<Path>,
 }
 
 /// Wraps a store with injected faults and request accounting.
@@ -167,6 +168,12 @@ impl FaultStore {
         std::mem::take(&mut lock(&self.state).get_threads)
     }
 
+    /// The object `path` stands for a directory (`dir/` in a bucket): listings name it, and
+    /// asking for `path` itself finds nothing.
+    pub fn set_directory_marker(&self, path: Path) {
+        lock(&self.state).markers.push(path);
+    }
+
     fn check_scheduled(&self, scheduled: bool) {
         if !scheduled {
             lock(&self.state).stats.unscheduled += 1;
@@ -227,6 +234,12 @@ impl ObjectStore for FaultStore {
             if st.fail_gets > 0 {
                 st.fail_gets -= 1;
                 return Err(transient(st.retry_after));
+            }
+            if st.markers.contains(location) {
+                return Err(object_store::Error::NotFound {
+                    path: location.to_string(),
+                    source: "a directory marker".into(),
+                });
             }
             st.latency
         };
