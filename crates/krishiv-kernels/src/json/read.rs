@@ -152,7 +152,7 @@ pub fn read_json(
                         "'{}'",
                         f.value.replace('\\', "\\\\").replace('\'', "\\'")
                     ),
-                    field_name: sql_id(&f.field),
+                    field_name: krishiv_common::names::to_sql_id(&f.field)?,
                     target_type: f.target.to_owned(),
                     input_type: "StringType".to_owned(),
                 }
@@ -288,15 +288,6 @@ struct NotAFloat {
     field: String,
     /// `DoubleType` or `FloatType` (Spark's `DataType.toString`).
     target: &'static str,
-}
-
-/// A field name as Spark's `toSQLId` prints it: the dotted parts of the name, each in backticks. (A
-/// backtick inside a name is doubled here; Spark raises `INVALID_ATTRIBUTE_NAME_SYNTAX` instead.)
-fn sql_id(name: &str) -> String {
-    name.split('.')
-        .map(|part| format!("`{}`", part.replace('`', "``")))
-        .collect::<Vec<_>>()
-        .join(".")
 }
 
 impl Ctx<'_> {
@@ -452,17 +443,55 @@ fn read_struct(
         return Err(Poison.into());
     }
     let text = lexer.text();
-    // `FAILFAST` raises for the first failing value in document order (Spark's `convertObject` walks the
-    // object, not the schema), so the fields are read in the order their keys appear; a field with no key
-    // cannot fail. Other modes read in schema order, as the failures there are per field.
+    // `FAILFAST` raises for the first failing value in document order (Spark's `convertObject` converts
+    // every occurrence of a key where it stands and keeps the first exception). Without a repeated key
+    // that is the fields in the order their keys appear (a field with no key cannot fail); with one, every
+    // span is first read in document order into a scratch builder, and the real read then cannot fail.
+    // Other modes read in schema order, as the failures there are per field.
     let mut order: Vec<usize> = (0..fields.len()).collect();
     if matches!(ctx.opts.mode, ParseMode::FailFast) {
-        order.sort_by_key(|&i| {
-            fields
-                .get(i)
-                .and_then(|f| spans.iter().position(|(key, ..)| key == f.name()))
-                .unwrap_or(usize::MAX)
+        let mut seen = std::collections::HashSet::new();
+        let repeated = spans.iter().any(|(key, ..)| {
+            corrupt != Some(key.as_str())
+                && fields.iter().any(|f| f.name() == key)
+                && !seen.insert(key.as_str())
         });
+        if repeated {
+            for (key, start, end) in &spans {
+                let Some(field) = fields
+                    .iter()
+                    .find(|f| f.name() == key && corrupt != Some(key.as_str()))
+                else {
+                    continue;
+                };
+                let mut scratch = Builder::for_field(field).map_err(Fault::Internal)?;
+                let outer = ctx.probing.swap(true, Relaxed);
+                let read = read_span(&mut scratch, (*start, *end), text, ctx);
+                ctx.probing.store(outer, Relaxed);
+                match read {
+                    Ok(()) => {}
+                    Err(Fault::Internal(e)) => return Err(Fault::Internal(e)),
+                    Err(Fault::Poison | Fault::Sealed) => {
+                        ctx.note_not_a_float(field, &scratch, (*start, *end), text);
+                        return Err(Poison.into());
+                    }
+                }
+            }
+            // Under a probe the value is thrown away and only whether it reads matters: every span
+            // just read, so reading them again at every level of nested duplicates would double the
+            // work per level.
+            if ctx.probing.load(Relaxed) {
+                valid.push(true);
+                return Ok(());
+            }
+        } else {
+            order.sort_by_cached_key(|&i| {
+                fields
+                    .get(i)
+                    .and_then(|f| spans.iter().position(|(key, ..)| key == f.name()))
+                    .unwrap_or(usize::MAX)
+            });
+        }
     }
     for i in order {
         let (Some(field), Some(child)) = (fields.get(i), children.get_mut(i)) else {

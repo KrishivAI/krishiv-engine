@@ -844,10 +844,9 @@ fn failfast_outcome(json: &str, fields: Vec<Field>) -> String {
     let err = read_json(&strs(&[Some(json)]), &struct_of(fields), &opts, &zone(), 0).unwrap_err();
     match err.error_class() {
         ErrorClass::MalformedRecordInParsingCannotParseStringAsDatatype => {
+            // The whole message, from the quoted value on: value, field, target and input type.
             let m = err.message();
-            let at = m.find('`').unwrap_or_default();
-            let name = m[at..].split(" as target").next().unwrap_or("").to_owned();
-            format!("string:{name}")
+            format!("string:{}", &m[m.find("value").unwrap_or_default()..])
         }
         ErrorClass::MalformedRecordInParsingWithoutSuggestion => "plain".to_owned(),
         other => format!("{other:?} {}", err.message()),
@@ -859,6 +858,12 @@ fn failfast_outcome(json: &str, fields: Vec<Field>) -> String {
 #[test]
 fn read_failfast_not_a_float_follows_spark_4_2_1() {
     let f = |n: &str, t: DataType| Field::new(n, t, true);
+    let string = |v: &str, n: &str, ty: &str| {
+        format!(
+            "string:value '{v}' of the field {n} as target spark data type {ty} from the input type StringType."
+        )
+    };
+    let string = |v: &str, n: &str| string(v, n, "DoubleType");
     let map = map_of(
         Field::new("key", DataType::Utf8View, false),
         Field::new("value", DataType::Float64, true),
@@ -870,7 +875,7 @@ fn read_failfast_not_a_float_follows_spark_4_2_1() {
     // 2: document order, not schema order.
     assert_eq!(
         failfast_outcome(r#"{"a":"zz","b":"yy"}"#, ba()),
-        "string:`a`"
+        string("zz", "`a`")
     );
     assert_eq!(failfast_outcome(r#"{"b":"yy","a":"zz"}"#, ab()), "plain");
     assert_eq!(
@@ -878,7 +883,7 @@ fn read_failfast_not_a_float_follows_spark_4_2_1() {
             r#"{"b":"y","a":"z"}"#,
             vec![f("a", DataType::Float64), f("b", DataType::Float64)]
         ),
-        "string:`b`"
+        string("y", "`b`")
     );
     // 3: a map value, even through an array, is an ordinary bad record; a struct in it keeps the class.
     assert_eq!(
@@ -894,11 +899,11 @@ fn read_failfast_not_a_float_follows_spark_4_2_1() {
     let arr_of_struct = DataType::List(Arc::new(Field::new("item", nested.clone(), true)));
     assert_eq!(
         failfast_outcome(r#"{"a":[{"x":"zz"}]}"#, vec![f("a", arr_of_struct)]),
-        "string:`x`"
+        string("zz", "`x`")
     );
     assert_eq!(
         failfast_outcome(r#"{"n":{"x":"zz"}}"#, vec![f("n", nested)]),
-        "string:`x`"
+        string("zz", "`x`")
     );
     // 5: an empty string is an ordinary bad record.
     assert_eq!(
@@ -911,13 +916,52 @@ fn read_failfast_not_a_float_follows_spark_4_2_1() {
     );
     // 6: a repeated key, either order.
     let a = || vec![f("a", DataType::Float64)];
-    assert_eq!(failfast_outcome(r#"{"a":"zz","a":1.0}"#, a()), "string:`a`");
-    assert_eq!(failfast_outcome(r#"{"a":1.0,"a":"zz"}"#, a()), "string:`a`");
+    assert_eq!(
+        failfast_outcome(r#"{"a":"zz","a":1.0}"#, a()),
+        string("zz", "`a`")
+    );
+    assert_eq!(
+        failfast_outcome(r#"{"a":1.0,"a":"zz"}"#, a()),
+        string("zz", "`a`")
+    );
     // 7: a dotted name is a multi-part identifier.
     assert_eq!(
         failfast_outcome(r#"{"a.b":"zz"}"#, vec![f("a.b", DataType::Float64)]),
-        "string:`a`.`b`"
+        string("zz", "`a`.`b`")
     );
+    // Repeated keys: the first failing span in document order decides, across keys.
+    assert_eq!(
+        failfast_outcome(r#"{"a":1.0,"b":"yy","a":"zz"}"#, ab()),
+        "plain"
+    );
+    assert_eq!(
+        failfast_outcome(
+            r#"{"a":1,"b":"zz","a":"yy"}"#,
+            vec![f("a", DataType::Int32), f("b", DataType::Float64)]
+        ),
+        string("zz", "`b`")
+    );
+    let n = DataType::Struct(vec![f("x", DataType::Float64)].into());
+    assert_eq!(
+        failfast_outcome(
+            r#"{"n":{"x":1.0},"b":"yy","n":{"x":"zz"}}"#,
+            vec![f("n", n), f("b", DataType::Int32)]
+        ),
+        "plain"
+    );
+    // Field names as `toSQLId`: a backticked name is one part, an invalid name is its own error.
+    assert_eq!(
+        failfast_outcome(r#"{"`a.b`":"zz"}"#, vec![f("`a.b`", DataType::Float64)]),
+        string("zz", "`a.b`")
+    );
+    for bad in ["a..b", "a.", "a`b"] {
+        let json = format!(r#"{{"{bad}":"zz"}}"#);
+        let out = failfast_outcome(&json, vec![f(bad, DataType::Float64)]);
+        assert!(
+            out.starts_with("InvalidAttributeNameSyntax"),
+            "{bad}: {out}"
+        );
+    }
 }
 
 #[test]
