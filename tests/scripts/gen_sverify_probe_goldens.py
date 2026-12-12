@@ -5,9 +5,12 @@
 sverify (github.com/AlexanderNenninger/substrait-lean, MPL-2.0) keeps 293 Spark SQL probes in
 `engines/spark/probes/probes.json`. They are an EXTERNAL input: the queries are read from a local clone at test
 time and none of its files is copied here. This script runs each probe on a REAL Spark (ANSI on and off, the
-session settings sverify's probes record) and writes only our own oracle output, keyed by the probe's
-`construct` id: the columns, the rows as Spark's `CAST(.. AS STRING)` of each column, or the error class and
-SQLSTATE. The query text and sverify's observed values never enter this repo.
+session settings sverify's probes record, on `local[2]`: the generator refuses any other master) and writes only
+our own oracle output, keyed by the probe's `construct` id: the columns, the rows as Spark's
+`CAST(.. AS STRING)` of each column, or the error class and SQLSTATE, once on Spark's default (folded VALUES)
+path and once with `ConvertToLocalRelation` and `ConstantFolding` excluded (how a real table runs). Each case
+also holds the sha256 of the probe's SQL, so the test can tell a probe that changed upstream. The query text and
+sverify's observed values never enter this repo. The fixture's `sverify_rev` is the clone's `git rev-parse HEAD`.
 
 Usage (from repo root), against a Spark Connect server:
 
@@ -20,7 +23,9 @@ Usage (from repo root), against a Spark Connect server:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 from pathlib import Path
 
 FORMAT_VERSION = 1
@@ -32,6 +37,26 @@ BASE_CONF = {
     "spark.sql.caseSensitive": "true",
     "spark.sql.parser.escapedStringLiterals": "false",
 }
+
+
+# sverify's second setting: the optimizer does not evaluate a VALUES table on the driver, so the query runs as a
+# job, the way a real table does (probes.json `settings`, "codegen path"). Spark's two paths differ on a few probes.
+_OPT = "org.apache.spark.sql.catalyst.optimizer"
+NOFOLD = f"{_OPT}.ConvertToLocalRelation,{_OPT}.ConstantFolding"
+EXCLUDED = "spark.sql.optimizer.excludedRules"
+# Set on Spark only (sverify's session value); it changes no Krishiv result.
+SPARK_ONLY_CONF = {"spark.sql.shuffle.partitions": "2"}
+# Probes read from `local[2]`; a probe over VALUES slices its rows by the default parallelism.
+MASTER = "local[2]"
+
+
+def ordered(sql: str) -> bool:
+    """Whether the query has an ORDER BY outside every parenthesis (its rows are compared in order)."""
+    depth, out = 0, []
+    for ch in sql:
+        depth += (ch == "(") - (ch == ")")
+        out.append(ch if depth == 0 else " ")
+    return re.search(r"\bORDER\s+BY\b", "".join(out), re.IGNORECASE) is not None
 
 
 def run(spark, sql: str) -> dict:
@@ -61,17 +86,27 @@ def main() -> None:
     args = p.parse_args()
     probes = json.loads(args.probes.read_text(encoding="utf-8"))["probes"]
     spark = SparkSession.builder.remote(args.remote).getOrCreate()
-    for k, v in BASE_CONF.items():
+    for k, v in {**BASE_CONF, **SPARK_ONLY_CONF}.items():
         spark.conf.set(k, v)
+    master = spark.conf.get("spark.master")
+    if master != MASTER:
+        raise SystemExit(f"the probes' VALUES slicing depends on the master: run against {MASTER}, not {master}")
     cases = {}
     for probe in probes:
+        sql = probe["sql"]
         for ansi in ("true", "false"):
             spark.conf.set("spark.sql.ansi.enabled", ansi)
-            case: dict = {"ansi": ansi}
-            try:
-                case["result"] = run(spark, probe["sql"])
-            except PySparkException as e:
-                case["error"] = {"class": e.getCondition(), "sqlstate": e.getSqlState()}
+            case: dict = {"ansi": ansi, "sql_sha256": hashlib.sha256(sql.encode()).hexdigest(), "ordered": ordered(sql)}
+            for key, excluded in (("folded", None), ("unfolded", NOFOLD)):
+                if excluded is None:
+                    spark.conf.unset(EXCLUDED)
+                else:
+                    spark.conf.set(EXCLUDED, excluded)
+                try:
+                    case[key] = {"result": run(spark, sql)}
+                except PySparkException as e:
+                    case[key] = {"error": {"class": e.getCondition(), "sqlstate": e.getSqlState()}}
+            spark.conf.unset(EXCLUDED)
             cases[f"{probe['construct']}|ansi={ansi}"] = case
     out = {
         "format_version": FORMAT_VERSION,
@@ -79,10 +114,11 @@ def main() -> None:
         "spark_version": spark.version,
         "sverify_rev": args.sverify_rev,
         "conf": BASE_CONF,
+        "spark_master": master,
         "cases": cases,
     }
     args.out.write_text(json.dumps(out, indent=1, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
-    errors = sum("error" in c for c in cases.values())
+    errors = sum("error" in c["folded"] for c in cases.values())
     print(f"{len(cases)} cases, {errors} errors")
 
 
