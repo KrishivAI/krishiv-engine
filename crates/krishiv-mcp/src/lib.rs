@@ -7,6 +7,7 @@
 //! still has one. See [`protocol`] for the pin and [`server`] for the tools.
 
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
 
 pub mod gate;
 pub mod protocol;

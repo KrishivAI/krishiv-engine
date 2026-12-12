@@ -36,6 +36,7 @@ use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
 use crate::proto as pb;
+use crate::write_base::{encode_base, encode_read};
 use crate::{EPOCH, FORMAT_VERSION};
 
 /// Encodes `plan` as `krishiv.plan.v1` bytes. Deterministic: the same plan
@@ -802,6 +803,8 @@ impl Encoder {
                     input_schema: flagged_schema_bytes(&w.input_schema, &self.nested),
                     options: options(&w.options)?,
                     write_id: w.write_id.clone(),
+                    base: encode_base(&w.base)?,
+                    read: encode_read(w.read.as_ref(), |f| self.expr(f))?,
                 })
             }
             TableWriteRequest::RowLevel(r) => Request::RowLevel(pb::RowLevelWriteRequest {
@@ -822,6 +825,8 @@ impl Encoder {
                 read_filter: r.read_filter.as_ref().map(|f| self.expr(f)).transpose()?,
                 options: options(&r.options)?,
                 write_id: r.write_id.clone(),
+                base: encode_base(&r.base)?,
+                read: encode_read(r.read.as_ref(), |f| self.expr(f))?,
             }),
         };
         Ok(pb::TableWriteNode {

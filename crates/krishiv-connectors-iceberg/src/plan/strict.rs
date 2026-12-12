@@ -348,6 +348,64 @@ impl<'a> RowFilter<'a> {
             })
     }
 
+    /// Whether Spark's `canDeleteWhere` takes `file` whole
+    /// (`SparkTable.java:217-260`, iceberg-spark 1.12.0): a file the scan's
+    /// filter skips (the inclusive partition projection, then the inclusive
+    /// metrics evaluator, each over the **whole** predicate, no residual) is
+    /// not asked; one it keeps must have every row proven by the strict
+    /// partition projection of the whole predicate or by the strict metrics
+    /// evaluator over it. Stricter than [`Self::rows_must_match`] (the
+    /// commit's per-leaf residual), as Java's planning-time choice is.
+    pub(crate) fn deletes_whole(&self, file: &ContentFile) -> bool {
+        let scanned = file.record_count > 0
+            && self.whole(&self.pred, file, Side::InclusivePartition)
+            && self.whole(&self.pred, file, Side::InclusiveMetrics);
+        !scanned
+            || self.whole(&self.pred, file, Side::StrictPartition)
+            || file.record_count == 0
+            || self.whole(&self.pred, file, Side::StrictMetrics)
+    }
+
+    /// `p` over `file` answered by one evaluator alone (`side`).
+    fn whole(&self, p: &Pred, file: &ContentFile, side: Side) -> bool {
+        let might = matches!(side, Side::InclusivePartition | Side::InclusiveMetrics);
+        match p {
+            Pred::Const(b) => *b,
+            Pred::And(xs) => xs.iter().all(|x| self.whole(x, file, side)),
+            Pred::Or(xs) => xs.iter().any(|x| self.whole(x, file, side)),
+            Pred::Unknown => might,
+            Pred::Leaf(c, leaf) => {
+                let Some(field) = self.fields.iter().find(|f| &f.path == c) else {
+                    return might;
+                };
+                let options = metric_options(self.metrics, field.id, PruneOptions::default());
+                let spec = self
+                    .specs
+                    .get(&file.spec_id)
+                    .filter(|s| s.fields.len() == file.partition.len());
+                match side {
+                    Side::InclusivePartition => spec.is_none_or(|spec| {
+                        inclusive_op(leaf).is_none_or(|op| {
+                            projected(spec, field, op, |i, pf| {
+                                file.partition
+                                    .get(i)
+                                    .map_or_else(Default::default, |v| partition_facts(v, pf))
+                            })
+                        })
+                    }),
+                    Side::StrictPartition => spec.is_some_and(|spec| {
+                        spec.fields.iter().zip(&file.partition).any(|(pf, pv)| {
+                            pf.source_id == field.id && strict_partition(pf, &field.ty, leaf, pv)
+                        })
+                    }),
+                    Side::InclusiveMetrics => inclusive_op(leaf)
+                        .is_none_or(|op| metric_facts(file, field, options).may_match(op)),
+                    Side::StrictMetrics => strict_metrics(file, field, options, leaf),
+                }
+            }
+        }
+    }
+
     /// `p` with each leaf answered as its residual for `file`'s partition
     /// would be: true when the strict projection holds, false when the
     /// inclusive one fails, else `metrics`. `might`: the might-match side,
@@ -394,6 +452,19 @@ impl<'a> RowFilter<'a> {
             }
         }
     }
+}
+
+/// One evaluator of [`RowFilter::deletes_whole`].
+#[derive(Debug, Clone, Copy)]
+enum Side {
+    /// Java's `ManifestEvaluator` on the inclusive projection.
+    InclusivePartition,
+    /// Java's `InclusiveMetricsEvaluator`.
+    InclusiveMetrics,
+    /// Java's `Evaluator` on the strict projection.
+    StrictPartition,
+    /// Java's `StrictMetricsEvaluator`.
+    StrictMetrics,
 }
 
 /// The leaf as `prune.rs`'s inclusive evaluator takes it (`None`: it

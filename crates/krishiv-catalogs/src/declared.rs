@@ -68,7 +68,10 @@ fn writes(decl: &CatalogDecl) -> Result<bool, KrishivError> {
 /// The header carries the principal's name only (no kind, no tenant), and for a `SQL SECURITY
 /// DEFINER` view or a materialized-view refresh it is the definer's or owner's name, not the
 /// reader's: turn it on only for a catalog that binds each session's user itself, never for a
-/// multi-tenant server whose catalog takes bare names.
+/// multi-tenant server whose catalog takes bare names. With authentication off (embedded, or a
+/// loopback server with no auth, ADR 0046 §6) and in the server's own base session the name sent
+/// is the local OS user's (`Principal::local_user`), which nobody authenticated: the catalog must
+/// not hold a user of that name it would trust.
 fn acts_as_user(decl: &CatalogDecl) -> Result<bool, KrishivError> {
     let on = flag(decl, "actAsUser")?;
     if on && !matches!(decl.auth, CatalogAuth::Token(_)) {

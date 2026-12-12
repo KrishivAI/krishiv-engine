@@ -75,6 +75,10 @@ jobs:
       # when their paths change (`ui`, `protos`, `js`, `python`); nightly runs them all.
       ui: ${{ steps.paths.outputs.ui }}
       protos: ${{ steps.paths.outputs.protos }}
+      # The fuzz build and the generated Rust API pages (docs-rust) used to run only nightly, so a break reached main
+      # unseen (nightly 48755805950). A pull request and the merge queue now run them when their paths change.
+      fuzz: ${{ steps.paths.outputs.fuzz }}
+      docsref: ${{ steps.paths.outputs.docsref }}
       # CI split (owner 2026-12-10): `true` runs the tier-C jobs (test-extra, budgets-measure and the budgets gate;
       # coverage.yml's diff-coverage decides the same way): the merge queue, nightly, and a pull request labelled
       # `run-full-ci` (read live, so re-running CI after adding the label is enough). Otherwise they report their
@@ -205,13 +209,19 @@ jobs:
         run: |
           ui=true
           protos=true
+          fuzz=true
+          docsref=true
           if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; then
             files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
             grep -qE '^(ui/|crates/krishiv-ui-assets/|\.github/actions/setup-uv/|\.github/workflows/ci\.yml$)' <<< "$files" || ui=false
             grep -qE '^(proto/|tools/|xtask/|crates/krishiv-(connect|connect-server|plan-codec|server|access-proto)/|tests/scripts/check_proto_manifest\.py$|tests/fixtures/spark-connect-[^/]*\.fds$|tests/connect/proto-manifest\.json$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || protos=false
+            # fuzz/ and the crates it links (every krishiv-* name in fuzz/Cargo.lock, which also covers the session auth files two targets include by #[path]; state, stream and connector-sdk are listed too and only cost an extra run), plus the FFI file capsule_import includes. ci_policy_wiring checks this list against fuzz/Cargo.lock.
+            grep -qE '^(fuzz/|crates/krishiv-(alloc|catalogs|common|types|memory|kernels|functions|io|sql|plan|optimizer|exec|plan-codec|state|stream|connect|connectors-delta|udf-pool|udf-sdk|connector-sdk|testkit|session|store|udf-sandbox)/|crates/krishiv-python/src/stream/ffi\.rs$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || fuzz=false
+            # The generated Rust API pages (`cargo xtask docs-rust`): public items and their docs, the page text, the generator.
+            grep -qE '^(crates/[^/]+/(src/|Cargo\.toml$)|docs/reference/rust/|xtask/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<< "$files" || docsref=false
           fi
-          { echo "ui=$ui"; echo "protos=$protos"; } >> "$GITHUB_OUTPUT"
-          echo "ui: $ui, protos: $protos"
+          { echo "ui=$ui"; echo "protos=$protos"; echo "fuzz=$fuzz"; echo "docsref=$docsref"; } >> "$GITHUB_OUTPUT"
+          echo "ui: $ui, protos: $protos, fuzz: $fuzz, docsref: $docsref"
       # CI split (tier C): the merge queue and nightly run test-extra, budgets-measure and the budgets gate; a pull
       # request only with the `run-full-ci` label, read from the API (a re-run must not see a stale payload).
       - id: full
@@ -299,7 +309,7 @@ jobs:
           uv run --no-project --python 3.12 --with playwright==1.55.0 playwright install --with-deps chromium
           uv run --no-project --python 3.12 --with playwright==1.55.0 python ui/tests/check_pages.py
 
-  # The npm package `krishiv` (js/): typecheck and vitest on the supported Node majors (22 and 24, one addon
+  # The npm package `@krishivai/krishiv` (js/): typecheck and vitest on the supported Node majors (22 and 24, one addon
   # build for both); the embedded-mode tests load the addon built from crates/krishiv-node (a debug build: the
   # tests check behaviour, not speed). Runs when Rust or js/ changes (`changes.js`).
   js:
@@ -773,8 +783,8 @@ jobs:
   # The required check keeps its name: green when both partitions are, or when they did not run (a pull request
   # or the merge queue: tier 3, the nightly run has them).
   hack:
-    needs: [changes, hack-shard]
-    if: always() && needs.changes.outputs.rust == 'true'
+    needs: [changes, hack-shard, fuzz-build, docs-rust]
+    if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (audit egress)
@@ -788,6 +798,15 @@ jobs:
         run: |
           echo "hack-shard: $RESULT, event: $EVENT"
           [ "$RESULT" = success ] || { [ "$RESULT" = skipped ] && { [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; }; }
+      # `fuzz-build` and `docs-rust` are not required checks themselves; this required one carries them, so a red run stops the
+      # merge queue. A skipped run (paths unchanged) passes.
+      - name: The fuzz build and the Rust API pages did not fail
+        env:
+          FUZZ: ${{ needs.fuzz-build.result }}
+          DOCS: ${{ needs.docs-rust.result }}
+        run: |
+          echo "fuzz-build: $FUZZ, docs-rust: $DOCS"
+          for r in "$FUZZ" "$DOCS"; do [ "$r" != failure ] && [ "$r" != cancelled ] || exit 1; done
 
   layering:
     needs: changes
@@ -919,8 +938,9 @@ jobs:
   # committed fuzz/Cargo.lock pins the graph.
   fuzz-build:
     needs: changes
-    # Tier 3 (owner 2026-12-05): nightly and release branches only.
-    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    # Nightly and release branches; a pull request and the merge queue when fuzz/ or a crate it links changes
+    # (nightly 48755805950: the build broke on main, unseen by PR CI).
+    if: needs.changes.outputs.rust == 'true' && (needs.changes.outputs.fuzz == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -949,6 +969,33 @@ jobs:
         # sanitizer cannot link ("sanitizer is incompatible with statically
         # linked libc"). Name the runner's target.
         run: cargo "+$NIGHTLY" fuzz build --target x86_64-unknown-linux-gnu
+
+  # The generated Rust API pages must match the code (`docs-rust --check`; the nightly docs-reference job also runs the SQL, Python and error generators, which stay nightly-only):
+  # a pull request and the merge queue run it when a crate's sources or the pages change. Nightly keeps its own job.
+  docs-rust:
+    needs: changes
+    if: needs.changes.outputs.docsref == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Nightly toolchain (rustdoc JSON)
+        run: rustup toolchain install nightly-2026-08-12 --profile minimal
+      - uses: $/.github/actions/setup-rust
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: $/.github/actions/setup-mold
+      - name: Install rustdoc-md
+        run: cargo install rustdoc-md --version 0.2.0 --locked
+      - name: Rust API pages match the generator
+        run: cargo xtask docs-rust --check
 
   msrv:
     needs: changes

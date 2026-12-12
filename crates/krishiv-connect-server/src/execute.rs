@@ -79,8 +79,8 @@ use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::plan::compressed_operation::OpType as CompressedOpType;
 use krishiv_connect::translate::{
     Built, CachedRemoteIds, Command as RunCommand, LocalRelations, LocalRequest, TranslateConf,
-    UdfHost as TranslateHost, cached_remote_table, cached_request, command_not_supported,
-    translate_command, translate_relation_with,
+    UdfHost as TranslateHost, Variables, cached_remote_table, cached_request,
+    command_not_supported, translate_command, translate_relation_with,
 };
 use krishiv_connect::wire;
 use krishiv_memory::ConsumerHandle;
@@ -374,43 +374,52 @@ pub async fn execute_plan(
             #[cfg(test)]
             hooks::preparing(id.as_str()).await;
             // `spark.sql()`: a command runs now, a query is analyzed; neither returns rows.
-            if let Some(command) = sql_command::of(plan, limits).await? {
+            if let Some(wrapped) = sql_command::of(plan, limits).await? {
                 // The command's ADR 0046 §3b class is checked before it runs, as for any command.
-                let wrapped = pb::Command {
-                    command_type: Some(pb::command::CommandType::SqlCommand(Box::new(command))),
-                };
-                crate::auth::enforce(&check_command(&wrapped), session).await?;
+                let check = wrapped.get().map_or(Check::Plan, check_command);
+                crate::auth::enforce(&check, session).await?;
                 // A statement may call a function the tenant persisted.
                 load_persisted_udfs(entry).await;
-                let Some(pb::command::CommandType::SqlCommand(command)) = wrapped.command_type
-                else {
-                    return Err(InternalError {
-                        message: "a sql_command lost its variant".to_owned(),
+                let command = sql_command::statement(&wrapped)?;
+                // `spark.sql(.., t=df)`: a command runs with its DataFrames bound as views; a
+                // query is analyzed through the whole pre-pass, as its DataFrames may hold
+                // local relations or UDFs, and answered as it is.
+                if let Some(root) = sql_command::referencing(command)? {
+                    if let Some(answer) = Box::pin(sql_command::with_references(
+                        entry,
+                        command,
+                        limits,
+                        &query_options,
+                        &helper_options,
+                    ))
+                    .await?
+                    {
+                        return Ok(Prepared::Command(answer));
                     }
-                    .into());
-                };
-                // `spark.sql(.., t=df)`: analyzed through the whole pre-pass, as its
-                // DataFrames may hold local relations or UDFs, and answered as it is.
-                if let Some(relation) = sql_command::referencing(&command) {
-                    let root = pb::Plan {
-                        op_type: Some(OpType::Root(Box::new(relation.clone()))),
+                    let lost = || -> KrishivError {
+                        InternalError {
+                            message: "a WithRelations command is not a relation".to_owned(),
+                        }
+                        .into()
                     };
                     let Executed::Relation(requested) = Box::pin(execution_plan(
                         entry,
-                        &root,
+                        root.get().ok_or_else(lost)?,
                         limits,
                         &query_options,
                         &helper_options,
                     ))
                     .await?
                     else {
-                        return Err(InternalError {
-                            message: "a WithRelations command is not a relation".to_owned(),
-                        }
-                        .into());
+                        return Err(lost());
                     };
                     let df = requested.frame(session, query_options.clone()).await?;
                     df.schema_boxed().await?;
+                    let relation = deep(|| match root.get().and_then(|p| p.op_type.as_ref()) {
+                        Some(OpType::Root(relation)) => Some((**relation).clone()),
+                        _ => None,
+                    })?
+                    .ok_or_else(lost)?;
                     return Ok(Prepared::Command(sql_command::Answer {
                         relation,
                         is_command: false,
@@ -418,7 +427,7 @@ pub async fn execute_plan(
                 }
                 let answer = sql_command::run(
                     session,
-                    &command,
+                    command,
                     query_options.clone(),
                     limits.max_batch_size,
                 )
@@ -475,10 +484,39 @@ pub async fn execute_plan(
                     show_string::render(&df, &shown, limits.max_batch_size).await?,
                 ));
             }
+            // A root `spark.sql` relation: Spark runs a command in it once, as `session.sql`
+            // does, and answers its rows; a query goes on as a relation, analyzed again below. The
+            // check carries no operation id: a query's frame below takes it, a command's rows frame
+            // has none (the id would be taken twice).
+            let root_plan = unpacked.as_ref().unwrap_or(plan);
+            let command_rows = match sql_command::of_root(root_plan) {
+                Some(command) => {
+                    // The statement may call a function the tenant persisted, as on the
+                    // `SqlCommand` path and in `execution_plan`: load them before it is analyzed.
+                    load_persisted_udfs(entry).await;
+                    let answer = sql_command::run(
+                        session,
+                        &command,
+                        helper_options.clone(),
+                        limits.max_batch_size,
+                    )
+                    .await?;
+                    answer.is_command.then_some(pb::Plan {
+                        op_type: Some(OpType::Root(Box::new(answer.relation))),
+                    })
+                }
+                None => None,
+            };
+            // The operation id named the command's own statement: its rows are read without it.
+            let frame_options = if command_rows.is_some() {
+                helper_options.clone()
+            } else {
+                query_options.clone()
+            };
             // Decompression (up to `maxPlanSize`) runs off the async workers.
             match Box::pin(execution_plan(
                 entry,
-                plan,
+                command_rows.as_ref().unwrap_or(plan),
                 limits,
                 &query_options,
                 &helper_options,
@@ -486,7 +524,7 @@ pub async fn execute_plan(
             .await?
             {
                 Executed::Relation(requested) => {
-                    let df = requested.frame(session, query_options).await?;
+                    let df = requested.frame(session, frame_options).await?;
                     let schema = df.schema_boxed().await?;
                     let schema_response = schema::proto_schema(&schema)?;
                     Ok(Prepared::Rows(
@@ -719,7 +757,14 @@ enum Executed {
 
 /// The session's `spark.sql.sources.default` for translation.
 fn translate_conf(session: &krishiv_session::Session) -> TranslateConf {
+    translate_conf_with(session, Variables::new(session.variable_substituter()))
+}
+
+/// [`translate_conf`] substituting `${name}` with `variables`, which a request that translates
+/// in several steps shares (one configuration snapshot: [`Memo`]).
+fn translate_conf_with(session: &krishiv_session::Session, variables: Variables) -> TranslateConf {
     TranslateConf {
+        variables,
         default_data_source: session
             .conf()
             .get("spark.sql.sources.default")
@@ -892,16 +937,45 @@ pub(crate) async fn request_plan(
     limits: &ExecuteLimits,
     options: &QueryOptions,
 ) -> Result<Requested, KrishivError> {
+    prepared_plan(entry, plan, limits, options, Memo::new(entry.session())).await
+}
+
+/// [`request_plan`] for a request that answers only the plan's schema: `describe` and
+/// `summary` are not computed (Spark builds them lazily), their relations are empty.
+///
+/// # Errors
+/// As [`request_plan`].
+pub(crate) async fn request_schema_plan(
+    entry: &SessionEntry,
+    plan: &pb::Plan,
+    limits: &ExecuteLimits,
+    options: &QueryOptions,
+) -> Result<Requested, KrishivError> {
+    let memo = Memo {
+        schema_only: true,
+        ..Memo::new(entry.session())
+    };
+    prepared_plan(entry, plan, limits, options, memo).await
+}
+
+async fn prepared_plan(
+    entry: &SessionEntry,
+    plan: &pb::Plan,
+    limits: &ExecuteLimits,
+    options: &QueryOptions,
+    mut memo: Memo,
+) -> Result<Requested, KrishivError> {
     let session = entry.session();
     let decompressed = decompressed(plan, limits).await?;
     // Inline Python UDFs are typed, never registered: analysis runs no client code.
     let mut udfs = InlineUdfs::analysis(entry.python());
-    let (translated, cached) = translate_locals(
+    let (translated, cached) = translate_locals_memo(
         entry,
         Input::Plan(plan),
         decompressed.as_deref(),
         &mut udfs,
         options,
+        &mut memo,
     )
     .await?;
     match translated {
@@ -1000,9 +1074,35 @@ fn deep<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, KrishivError> {
     })
 }
 
-/// The values of the pivots collected so far, by the encoded pivot input and column: a chain of
-/// pivots without values asks each once, not once per enclosing pivot.
-type PivotMemo = std::collections::HashMap<Vec<u8>, Vec<krishiv_plan::Literal>>;
+/// What one pre-pass has computed so far, so that a chain of requests asks each once, not once
+/// per translation of every enclosing one.
+struct Memo {
+    /// How many requests of the pre-pass are being answered inside one another.
+    depth: usize,
+    /// Only the schema of the plan is asked: `describe` and `summary` are left empty. Off
+    /// while the rows of a request are needed (a pivot's values, a `crosstab`).
+    schema_only: bool,
+    /// The values of pivots, by the encoded pivot input and column.
+    pivots: std::collections::HashMap<Vec<u8>, Vec<krishiv_plan::Literal>>,
+    /// The rows of `describe`, `summary` and `crosstab`, by the encoded input and the call.
+    statistics: std::collections::HashMap<(Vec<u8>, String), arrow_array::RecordBatch>,
+    /// The `${name}` substitution of the whole request, over the configuration as the request
+    /// began: a pivot's values query and the final translation of its input read the same
+    /// settings, so a `conf().set` between them cannot make the values and the aggregates differ.
+    variables: Variables,
+}
+
+impl Memo {
+    fn new(session: &krishiv_session::Session) -> Self {
+        Self {
+            depth: 0,
+            schema_only: false,
+            pivots: std::collections::HashMap::new(),
+            statistics: std::collections::HashMap::new(),
+            variables: Variables::new(session.variable_substituter()),
+        }
+    }
+}
 
 /// The plan translated, with its local relations (`createDataFrame`) built by an async pre-pass, as
 /// the translator is synchronous: a first translation records what the plan needs, the relations are
@@ -1021,21 +1121,21 @@ async fn translate_locals(
         decompressed,
         udfs,
         options,
-        &mut PivotMemo::new(),
+        &mut Memo::new(entry.session()),
     )
     .await
 }
 
-/// [`translate_locals`] sharing the pivot values found so far.
+/// [`translate_locals`] sharing what the pre-pass has computed so far.
 async fn translate_locals_memo(
     entry: &SessionEntry,
     plan: Input<'_>,
     decompressed: Option<&[u8]>,
     udfs: &mut InlineUdfs<'_>,
     options: &QueryOptions,
-    memo: &mut PivotMemo,
+    memo: &mut Memo,
 ) -> Result<(Translated, Vec<String>), KrishivError> {
-    let translate = translate_conf(entry.session());
+    let translate = translate_conf_with(entry.session(), memo.variables.clone());
     let cached = translate.cached_remote.clone();
     let collecting = LocalRelations::collecting();
     let first = TranslateConf {
@@ -1064,9 +1164,12 @@ async fn translate_locals_memo(
     let mut built = Vec::with_capacity(requests.len());
     for request in requests {
         built.push(match request {
-            LocalRequest::PivotValues { input, column } => Built::PivotValues(
-                pivot_values::collect(entry, &input, &column, options, memo).await?,
-            ),
+            LocalRequest::PivotValues { input, column } => {
+                let schema_only = std::mem::take(&mut memo.schema_only);
+                let values = pivot_values::collect(entry, &input, &column, options, memo).await;
+                memo.schema_only = schema_only;
+                Built::PivotValues(values?)
+            }
             LocalRequest::Statistics { input, call } => {
                 Built::Relation(statistics::run(entry, &input, &call, options, memo).await?)
             }
@@ -1081,6 +1184,11 @@ async fn translate_locals_memo(
     Ok((translated, cached.take()))
 }
 
+/// Most pivots without values, `describe`, `summary` and `crosstab` calls inside one another.
+/// Each level is answered from within the one above it, on the worker's stack: more would
+/// overflow it, which aborts the server.
+const MAX_NESTED_REQUESTS: usize = 8;
+
 /// [`translate_locals`] for a relation the host synthesizes (a pivot's values query), as a
 /// bound plan. Boxed: the pre-pass recurses through the pivot's own input. The query's own
 /// Python UDFs are checked (`Usage` on `System("udf")`) and registered before it is bound: it
@@ -1094,12 +1202,23 @@ fn request_translated<'a>(
     input: Input<'a>,
     udfs: &'a mut InlineUdfs<'_>,
     options: &'a QueryOptions,
-    memo: &'a mut PivotMemo,
+    memo: &'a mut Memo,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Requested, KrishivError>> + Send + 'a>>
 {
     Box::pin(async move {
-        let (translated, cached) =
-            translate_locals_memo(entry, input, None, udfs, options, memo).await?;
+        if memo.depth >= MAX_NESTED_REQUESTS {
+            return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: format!(
+                    "more than {MAX_NESTED_REQUESTS} pivots without values, describe, summary or \
+                     crosstab calls inside one another"
+                ),
+            }
+            .into());
+        }
+        memo.depth += 1;
+        let translated = translate_locals_memo(entry, input, None, udfs, options, memo).await;
+        memo.depth -= 1;
+        let (translated, cached) = translated?;
         match translated {
             Translated::Relation(logical) => {
                 // `seen`, not `has_pending`: a UDF the session already holds runs too, and the

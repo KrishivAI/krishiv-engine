@@ -283,7 +283,7 @@ pub(super) fn subqueries(e: &Arc<Expr>) -> Vec<Arc<Expr>> {
 
 /// `e` without the origins of its nodes, so equal expressions written in
 /// two places compare equal.
-fn without_origins(e: &Arc<Expr>) -> Arc<Expr> {
+pub(super) fn without_origins(e: &Arc<Expr>) -> Arc<Expr> {
     let out = Arc::clone(e).transform_up(&mut |x: Arc<Expr>| {
         Ok::<_, std::convert::Infallible>(Arc::new(Expr::new(x.node.clone())))
     });
