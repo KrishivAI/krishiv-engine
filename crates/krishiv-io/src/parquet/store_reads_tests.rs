@@ -359,6 +359,90 @@ fn a_page_read_takes_the_held_dictionary_page() {
     }
 }
 
+/// A dictionary page the first read fetched is joined with the rest of its
+/// chunk only when that rest is small: the join copies both, and the copy is
+/// not reserved. Past the cap the page is released and the chunk is fetched
+/// whole, so a scan holds no unreserved copy of a large chunk. `k` (1,000
+/// values, a dictionary) has one chunk of about 1.4 MiB and no page index
+/// (statistics per chunk), so arrow-rs asks for the chunk in one range.
+#[test]
+fn a_large_chunk_is_fetched_whole_instead_of_joined_to_its_held_dictionary_page() {
+    use arrow_array::Int32Array;
+    use arrow_array::cast::AsArray as _;
+    use arrow_array::types::Int32Type;
+    use parquet::file::properties::EnabledStatistics;
+    use parquet::file::reader::FileReader as _;
+    const N: usize = 1_200_000;
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+    let k = (0..N).map(|i| Some(i32::try_from(i % 1_000).unwrap()));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![Arc::new(Int32Array::from_iter(k)) as ArrayRef],
+    )
+    .unwrap();
+    let props = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(N))
+        .set_statistics_enabled(EnabledStatistics::Chunk)
+        .build();
+    let bytes = write(&[batch], props);
+    let (start, len) = parquet::file::serialized_reader::SerializedFileReader::new(
+        bytes::Bytes::from(bytes.clone()),
+    )
+    .unwrap()
+    .metadata()
+    .row_group(0)
+    .column(0)
+    .byte_range();
+    assert!(
+        len > super::decode::MAX_JOINED_REST_BYTES + 4096,
+        "chunk of {len} bytes"
+    );
+    let env = Env::with_io_runtime();
+    let f = env.put("large.parquet", bytes);
+    let o = env.options(&[]);
+    let meta = env
+        .rt
+        .block_on(
+            env.io
+                .read_metadata(&ParquetFormat, &f, MetadataNeeds::default(), &o),
+        )
+        .unwrap();
+    env.fault.take_get_log();
+    let mut req = ScanRequest::new(meta.schema(), vec![ColumnPath::new("k")]);
+    req.predicate = Some(PushdownExpr::cmp(
+        ColumnPath::new("k"),
+        CmpOp::Eq,
+        ScalarValue::Int32(7),
+    ));
+    let batches = env.scan(&f, &req, &o).unwrap();
+    let rows: usize = batches
+        .iter()
+        .map(|b| {
+            b.column(0)
+                .as_primitive::<Int32Type>()
+                .iter()
+                .filter(|v| *v == Some(7))
+                .count()
+        })
+        .sum();
+    env.rt
+        .block_on(async { tokio::time::sleep(std::time::Duration::from_secs(1)).await });
+    let reads = data_reads(&env.fault.take_get_log());
+    assert!(rows >= N / 1_000, "{rows} rows: {reads:?}");
+    // The page stage's read: the dictionary page alone, at the chunk's start.
+    assert!(
+        reads
+            .iter()
+            .any(|r| r.start == start && r.end < start + len),
+        "the first read fetched no dictionary page: {reads:?}"
+    );
+    assert!(
+        reads.contains(&(start..start + len)),
+        "the chunk {start}..{} was not fetched whole: {reads:?}",
+        start + len
+    );
+}
+
 /// A chunk whose dictionary page the first read already holds is checked
 /// whole when the rest arrives: a malformed page header after the held page
 /// fails the scan, and every later step, as a malformed chunk read in one
@@ -485,6 +569,58 @@ fn a_file_inside_the_tail_read_is_read_once() {
         }
         assert!(log.iter().all(|r| !r.head), "run {run}: {log:?}");
     }
+    // The object replaced after its bytes were read (every row now "x"): a
+    // scan of the listed version reads those bytes, never the new object,
+    // and asks the store for nothing.
+    let replaced = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(StringArray::from_iter((0..200).map(|_| Some("x")))) as ArrayRef,
+            Arc::new(StringArray::from_iter(
+                (0..200).map(|i| Some(format!("body {i}"))),
+            )),
+        ],
+    )
+    .unwrap();
+    let newer = env.put(
+        "small.parquet",
+        write(&[replaced], WriterProperties::default()),
+    );
+    assert_ne!(newer.version, f.version, "the object was not replaced");
+    env.fault.take_get_log();
+    let meta = env
+        .rt
+        .block_on(
+            env.io
+                .read_metadata(&ParquetFormat, &f, MetadataNeeds::default(), &o),
+        )
+        .unwrap();
+    let mut req = ScanRequest::new(
+        meta.schema(),
+        vec![ColumnPath::new("s"), ColumnPath::new("b")],
+    );
+    req.predicate = Some(PushdownExpr::cmp(
+        ColumnPath::new("s"),
+        CmpOp::Eq,
+        ScalarValue::Utf8("x".to_owned()),
+    ));
+    let rows: usize = env
+        .scan(&f, &req, &o)
+        .unwrap()
+        .iter()
+        .map(|b| {
+            b.column(0)
+                .as_string_view()
+                .iter()
+                .filter(|v| *v == Some("x"))
+                .count()
+        })
+        .sum();
+    assert_eq!(rows, 20, "the replaced object was read");
+    assert!(
+        data_reads(&env.fault.take_get_log()).is_empty(),
+        "the listed version was read again"
+    );
 }
 
 /// A planning read of `s` (the first rows only, as a distinct-value sample

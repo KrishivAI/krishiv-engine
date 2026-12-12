@@ -1017,7 +1017,10 @@ impl IoContext {
     /// Hands `held`, the ranges a planning read kept for the query's scan, to the next query
     /// bound to this context or a clone sharing its binding ([`Self::bind_query_memory`]):
     /// it is cleared when that query ends, so a plan whose scan never takes it (optimized
-    /// away) holds nothing past its statement.
+    /// away) holds nothing past its statement. A run that fails after planning and before its
+    /// bind (an admission refusal, say) clears nothing: the ranges stay charged to the pool
+    /// they were read on until the next query bound here ends (at most the sample's budget per
+    /// table).
     pub fn hold_until_query_end(&self, held: &Arc<crate::HeldReads>) {
         self.memory.hold(held);
     }

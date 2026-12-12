@@ -933,6 +933,11 @@ impl ParquetDecoder {
 /// A file range and its bytes.
 type Chunk = (Range<u64>, Bytes);
 
+/// The longest rest of a column chunk that a held dictionary page is joined
+/// with ([`ParquetDecoder::split_held`]). The join's copy is not reserved,
+/// so this bounds it, with the page, at one MiB more than the page.
+pub(super) const MAX_JOINED_REST_BYTES: u64 = 1 << 20;
+
 impl ParquetDecoder {
     /// Hands chunk bytes to arrow-rs's decoder, after
     /// [`Self::check_page_headers`].
@@ -953,12 +958,20 @@ impl ParquetDecoder {
     }
 
     /// `r` without the held dictionary page it starts with: the bytes
-    /// after the page, or `None` when the page holds all of `r`.
+    /// after the page, `None` when the page holds all of `r`, or all of `r`
+    /// when the bytes after the page are more than
+    /// [`MAX_JOINED_REST_BYTES`] (the page is not joined with them).
     fn trimmed(&self, r: Range<u64>) -> Option<Range<u64>> {
         match self.prefixes.get(&r.start) {
             Some(page) => {
                 let after = r.start.saturating_add(page.len() as u64);
-                (after < r.end).then_some(after..r.end)
+                if after >= r.end {
+                    None
+                } else if r.end - after > MAX_JOINED_REST_BYTES {
+                    Some(r)
+                } else {
+                    Some(after..r.end)
+                }
             }
             None => Some(r),
         }
@@ -966,13 +979,23 @@ impl ParquetDecoder {
 
     /// Splits the ranges arrow-rs asks for into those a held dictionary
     /// page holds whole (served from it, the page released) and those
-    /// still to fetch ([`Self::trimmed`]).
+    /// still to fetch ([`Self::trimmed`]). A held page is joined with the
+    /// rest of its chunk only when that rest is at most
+    /// [`MAX_JOINED_REST_BYTES`]: the join copies both, unreserved, while
+    /// they are alive. A longer chunk releases the page and is fetched
+    /// whole.
     fn split_held(&mut self, ranges: Vec<Range<u64>>) -> (Vec<Chunk>, Vec<Range<u64>>) {
         let mut held = Vec::new();
         let mut wanted = Vec::new();
         for r in ranges {
             match self.trimmed(r.clone()) {
-                Some(rest) => wanted.push(rest),
+                Some(rest) => {
+                    // Fetched whole: a page held for it is not joined.
+                    if rest == r {
+                        self.prefixes.remove(&r.start);
+                    }
+                    wanted.push(rest);
+                }
                 None => {
                     if let (Some(page), Ok(len)) = (
                         self.prefixes.remove(&r.start),

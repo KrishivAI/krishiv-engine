@@ -905,12 +905,17 @@ impl DataFrame {
             )),
             _ => None,
         };
-        match context {
+        let analysis = match context {
             Some(context) => {
                 Box::pin(context.scope(self.analyzed_in_with_text(env, text.as_deref()))).await
             }
             None => self.analyzed_in_with_text(env, text.as_deref()).await,
+        }?;
+        // A fresh analysis made for a run is that run's: the next run lists files again.
+        if run {
+            analysis.unrun.store(false, Ordering::Release);
         }
+        Ok(analysis)
     }
 
     /// [`Self::analysis`] for an action that runs the query: a re-analysis

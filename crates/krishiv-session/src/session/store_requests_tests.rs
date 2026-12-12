@@ -65,8 +65,8 @@ fn a_named_file_is_asked_for_its_metadata_once_per_statement() {
     }
 }
 
-/// A frame's first run takes the listing its analysis made; every later run lists the files again,
-/// so it sees files written since.
+/// A frame's first run takes the listing its analysis made; every later run (the third as well as the
+/// second) lists the files again, so it sees files written since.
 #[test]
 fn only_a_frames_later_runs_list_its_files_again() {
     let s = Session::new().unwrap();
@@ -104,6 +104,12 @@ fn only_a_frames_later_runs_list_its_files_again() {
     let before = lists(&store);
     assert_eq!(count(&df), 15);
     assert!(lists(&store) > before, "a later run did not list again");
+    // The second run's own analysis is spent too: the third lists again and sees a file added
+    // since.
+    write(3);
+    let before = lists(&store);
+    assert_eq!(count(&df), 18);
+    assert!(lists(&store) > before, "the third run did not list again");
 }
 
 /// `system.queries.bytes_read` holds every byte the statement read from the store, its analysis'
