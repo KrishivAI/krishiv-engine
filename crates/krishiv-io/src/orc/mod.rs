@@ -14,15 +14,17 @@ mod format;
 #[cfg(test)]
 mod format_tests;
 mod lzo;
-mod memory;
 pub(crate) mod projection;
+#[expect(
+    dead_code,
+    reason = "generated (tests/scripts/gen_orc_proto.py): a getter or setter for every field the reader keeps; some are called only by tests"
+)]
 pub(crate) mod proto;
 pub(crate) mod reader;
 pub(crate) mod row_selection;
 pub(crate) mod schema;
 #[cfg(test)]
 mod spark_tests;
-pub(crate) mod statistics;
 pub(crate) mod stripe;
 
 pub(crate) use format::OrcFormat;

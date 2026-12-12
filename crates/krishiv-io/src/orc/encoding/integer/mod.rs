@@ -131,6 +131,7 @@ pub(crate) trait VarintSerde:
 
     /// Calculate the minimum bit size required to represent this value, by truncating
     /// the leading zeros.
+    #[cfg(test)]
     #[inline]
     fn bits_used(self) -> usize {
         Self::BYTE_SIZE * 8 - self.leading_zeros() as usize
@@ -163,6 +164,7 @@ pub(crate) trait NInt:
     fn from_be_bytes(b: Self::Bytes) -> Self;
 
     // TODO: use num_traits::ToBytes instead
+    #[cfg(test)]
     fn to_be_bytes(self) -> Self::Bytes;
 
     fn add_i64(self, i: i64) -> Option<Self>;
@@ -245,6 +247,7 @@ impl NInt for i16 {
     }
 
     #[inline]
+    #[cfg(test)]
     fn to_be_bytes(self) -> Self::Bytes {
         self.to_be_bytes()
     }
@@ -283,6 +286,7 @@ impl NInt for i32 {
     }
 
     #[inline]
+    #[cfg(test)]
     fn to_be_bytes(self) -> Self::Bytes {
         self.to_be_bytes()
     }
@@ -317,6 +321,7 @@ impl NInt for i64 {
     }
 
     #[inline]
+    #[cfg(test)]
     fn to_be_bytes(self) -> Self::Bytes {
         self.to_be_bytes()
     }

@@ -477,6 +477,7 @@ pub(crate) fn encode_bit_width(n: usize) -> usize {
     }
 }
 
+#[cfg(test)]
 fn decode_bit_width(n: usize) -> usize {
     match n {
         0..=23 => n + 1,

@@ -58,6 +58,20 @@ SELECT id,
   IF(id % 3 = 0, NULL, id) nul
 FROM range(0, {ROWS})""")
 COLS = df.columns
+# Nulls at every nesting level (a null struct, list or map over children with their own nulls),
+# so a child's present stream is read under its parent's.
+nested = spark.sql(f"""
+SELECT id,
+  IF(id % 4 = 0, NULL, NAMED_STRUCT('a', IF(id % 3 = 0, NULL, CAST(id AS INT)),
+    'b', IF(id % 5 = 0, NULL, CONCAT('s', id)))) st,
+  IF(id % 6 = 0, NULL, ARRAY(CAST(id AS INT), IF(id % 2 = 0, NULL, CAST(id + 1 AS INT)))) arr,
+  IF(id % 7 = 0, NULL, MAP(CONCAT('k', id), IF(id % 3 = 0, NULL, id))) m,
+  IF(id % 5 = 0, NULL, id % 2 = 0) bo,
+  IF(id % 8 = 0, NULL, ARRAY(NAMED_STRUCT('x', IF(id % 3 = 1, NULL, id)),
+    IF(id % 2 = 0, NULL, NAMED_STRUCT('x', id)))) arr_st,
+  IF(id % 9 = 0, NULL, NAMED_STRUCT('inner', IF(id % 2 = 0, NULL,
+    NAMED_STRUCT('v', IF(id % 3 = 0, NULL, CAST(id AS SMALLINT)))))) deep
+FROM range(0, {ROWS})""")
 
 
 def write_one(frame, name, **opts):
@@ -86,6 +100,7 @@ CODECS = ["none", "zlib", "snappy", "lzo", "lz4", "zstd"]
 if mode == "write":
     for codec in CODECS:
         write_one(df, codec, compression=codec)
+    write_one(nested, "nested")
 
     # Probe (d): an unknown writer time zone. The `none` file's stripe footers
     # hold the zone name uncompressed; a same-length rename keeps every length.
@@ -107,7 +122,8 @@ spark.conf.set("spark.sql.session.timeZone", "UTC")
 
 
 def values(path):
-    """Every column as Spark reads it, rendered as text (None = null)."""
+    """Every column as Spark reads it, rendered as text (None = null; nested values as `to_json`
+    keeping null struct fields)."""
     r = spark.read.orc(path)
     exprs = []
     for f in r.schema.fields:
@@ -117,7 +133,7 @@ def values(path):
         elif t == "binary":
             exprs.append(f"hex({f.name}) {f.name}")
         elif t in ("array", "map", "struct"):
-            exprs.append(f"to_json({f.name}) {f.name}")
+            exprs.append(f"to_json({f.name}, map('ignoreNullFields', 'false')) {f.name}")
         else:
             exprs.append(f"CAST({f.name} AS STRING) {f.name}")
     rows = r.orderBy("id").selectExpr(*exprs).collect()
@@ -136,6 +152,8 @@ result = {
 }
 for codec in CODECS:
     result["codecs"][codec] = values(os.path.join(out, codec + ".orc"))[1] == cols
+nested_schema, nested_cols = values(os.path.join(out, "nested.orc"))
+result["nested"] = {"schema": nested_schema, "columns": nested_cols}
 
 # (a) + (b): the same file under another session zone: TIMESTAMP keeps the
 # instant, TIMESTAMP_NTZ keeps the wall clock.

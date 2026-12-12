@@ -74,6 +74,8 @@ fn json(a: &ArrayRef, i: usize, out: &mut String) {
         return;
     }
     match a.data_type() {
+        DataType::Int16 => write!(out, "{}", a.as_primitive::<Int16Type>().value(i)).unwrap(),
+        DataType::Int32 => write!(out, "{}", a.as_primitive::<Int32Type>().value(i)).unwrap(),
         DataType::Int64 => write!(out, "{}", a.as_primitive::<Int64Type>().value(i)).unwrap(),
         DataType::Utf8View => write!(out, "\"{}\"", a.as_string_view().value(i)).unwrap(),
         DataType::List(_) => {
@@ -214,6 +216,56 @@ fn every_codec_reads_what_spark_reads() {
             }
         }
     }
+}
+
+const NESTED: &[u8] = fixture!("nested.orc");
+
+/// Rows `rows` of Spark's columns `want` against `b` (its rows in that order).
+fn check(b: &RecordBatch, want: &serde_json::Map<String, Value>, rows: &[usize]) {
+    assert_eq!(b.num_rows(), rows.len());
+    assert_eq!(b.num_columns(), want.len());
+    for (name, values) in want {
+        let col = b.column_by_name(name).unwrap();
+        for (k, &r) in rows.iter().enumerate() {
+            let v = &values[r];
+            assert!(
+                same(col, k, v),
+                "{name}[{r}]: Spark reads {v}, we read {}",
+                shown(col, k)
+            );
+        }
+    }
+}
+
+#[test]
+fn nulls_at_every_level_read_as_spark_reads_them() {
+    // A null struct, list or map over children with nulls of their own: each child's present
+    // stream is read under its parent's.
+    let g = golden();
+    let want = g["nested"]["columns"].as_object().unwrap();
+    let b = read_all(&Env::new(), "nested", NESTED);
+    check(&b, want, &(0..64).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_selection_over_nested_nulls_reads_the_selected_rows() {
+    // Skipped runs make every decoder skip values under its parent's nulls.
+    let g = golden();
+    let want = g["nested"]["columns"].as_object().unwrap();
+    let env = Env::new();
+    let file = env.put("nested", NESTED);
+    let schema = env.metadata(&file).unwrap().schema();
+    let ranges = [1_u64..4, 9..10, 20..41, 63..64];
+    let mut req = ScanRequest::all(Arc::clone(&schema));
+    req.selection = Some(crate::RowSelection::from_ranges(ranges.clone()));
+    let batches = env.scan(&file, &req);
+    let b = arrow_select::concat::concat_batches(&schema, &batches).unwrap();
+    let rows: Vec<usize> = ranges
+        .into_iter()
+        .flatten()
+        .map(|r| usize::try_from(r).unwrap())
+        .collect();
+    check(&b, want, &rows);
 }
 
 #[test]

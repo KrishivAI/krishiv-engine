@@ -25,21 +25,7 @@ use std::io::Read;
 use crate::orc::error::Result;
 
 use super::PrimitiveValueDecoder;
-#[cfg(test)]
-use super::PrimitiveValueEncoder;
 use super::byte::ByteRleDecoder;
-#[cfg(test)]
-use super::byte::ByteRleEncoder;
-#[cfg(test)]
-use crate::orc::memory::EstimateMemory;
-#[cfg(test)]
-use arrow_buffer::BooleanBuffer;
-#[cfg(test)]
-use arrow_buffer::BooleanBufferBuilder;
-#[cfg(test)]
-use arrow_buffer::NullBuffer;
-#[cfg(test)]
-use bytes::Bytes;
 
 pub(crate) struct BooleanDecoder<R: Read> {
     decoder: ByteRleDecoder<R>,
@@ -127,62 +113,6 @@ impl<R: Read> PrimitiveValueDecoder<bool> for BooleanDecoder<R> {
 /// ORC encodes validity starting from MSB, whilst Arrow encodes it
 /// from LSB. After bytes are filled with the present bits, they are
 /// further encoded via Byte RLE.
-#[cfg(test)]
-pub(crate) struct BooleanEncoder {
-    // TODO: can we refactor to not need two separate buffers?
-    byte_encoder: ByteRleEncoder,
-    builder: BooleanBufferBuilder,
-}
-
-#[cfg(test)]
-impl EstimateMemory for BooleanEncoder {
-    fn estimate_memory_size(&self) -> usize {
-        self.builder.len() / 8
-    }
-}
-
-#[cfg(test)]
-impl BooleanEncoder {
-    pub(crate) fn new() -> Self {
-        Self {
-            byte_encoder: ByteRleEncoder::new(),
-            builder: BooleanBufferBuilder::new(8),
-        }
-    }
-
-    pub(crate) fn extend(&mut self, null_buffer: &NullBuffer) {
-        let bb = null_buffer.inner();
-        self.extend_bb(bb);
-    }
-
-    pub(crate) fn extend_bb(&mut self, bb: &BooleanBuffer) {
-        self.builder.append_buffer(bb);
-    }
-
-    /// Extend with n true bits.
-    pub(crate) fn extend_present(&mut self, n: usize) {
-        self.builder.append_n(n, true);
-    }
-
-    pub(crate) fn extend_boolean(&mut self, b: bool) {
-        self.builder.append(b);
-    }
-
-    /// Produce ORC present stream bytes and reset internal builder.
-    pub(crate) fn finish(&mut self) -> Bytes {
-        // TODO: don't throw away allocation?
-        let bb = self.builder.finish();
-        // We use BooleanBufferBuilder so offset is 0
-        let bytes = bb.values();
-        // Reverse bits as ORC stores from MSB
-        let bytes = bytes.iter().map(|b| b.reverse_bits()).collect::<Vec<_>>();
-        for &b in bytes.as_slice() {
-            self.byte_encoder.write_one(b as i8);
-        }
-        self.byte_encoder.take_inner()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

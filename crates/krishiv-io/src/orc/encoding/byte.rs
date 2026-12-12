@@ -31,12 +31,11 @@ use super::rle::GenericRle;
 use super::util::read_u8;
 use super::util::try_read_u8;
 #[cfg(test)]
-use crate::orc::memory::EstimateMemory;
-#[cfg(test)]
 use bytes::BufMut;
 #[cfg(test)]
 use bytes::BytesMut;
 
+#[cfg(test)]
 const MAX_LITERAL_LENGTH: usize = 128;
 const MIN_REPEAT_LENGTH: usize = 3;
 const MAX_REPEAT_LENGTH: usize = 130;
@@ -151,13 +150,6 @@ impl ByteRleEncoder {
             }
             self.clear_state();
         }
-    }
-}
-
-#[cfg(test)]
-impl EstimateMemory for ByteRleEncoder {
-    fn estimate_memory_size(&self) -> usize {
-        self.writer.len() + self.num_literals
     }
 }
 

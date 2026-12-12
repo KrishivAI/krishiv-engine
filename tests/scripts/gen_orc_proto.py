@@ -299,14 +299,20 @@ def main() -> None:
             out.append("}")
             out.append("")
         out.append(f"impl Decode for {m.path} {{")
-        args = "tag: u32, wire: u8, r: &mut Wire<'_>"
-        out.append(f"    fn merge_field(&mut self, {args}) -> Result<(), ProtoError> {{")
-        out.append("        match tag {")
-        for f in fields:
-            out.append(f"            {f.tag} => {decode_arm(f)},")
-        out.append("            _ => r.skip(wire)?,")
-        out.append("        }")
-        out.append("        Ok(())")
+        if fields:
+            args = "tag: u32, wire: u8, r: &mut Wire<'_>"
+            out.append(f"    fn merge_field(&mut self, {args}) -> Result<(), ProtoError> {{")
+            out.append("        match tag {")
+            for f in fields:
+                out.append(f"            {f.tag} => {decode_arm(f)},")
+            out.append("            _ => r.skip(wire)?,")
+            out.append("        }")
+            out.append("        Ok(())")
+        else:
+            # A message the reader keeps none of whose fields: every field is skipped.
+            args = "_tag: u32, wire: u8, r: &mut Wire<'_>"
+            out.append(f"    fn merge_field(&mut self, {args}) -> Result<(), ProtoError> {{")
+            out.append("        r.skip(wire)")
         out.append("    }")
         out.append("}")
         out.append("")

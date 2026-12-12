@@ -20,7 +20,7 @@
 
 //! Handling decoding of Integer Run Length Encoded V1 data in ORC files
 
-use std::{io::Read, marker::PhantomData, ops::RangeInclusive};
+use std::{io::Read, marker::PhantomData};
 
 use crate::orc::error::OptionExt;
 
@@ -40,14 +40,14 @@ use super::util::read_varint_zigzagged;
 #[cfg(test)]
 use super::util::write_varint_zigzagged;
 #[cfg(test)]
-use crate::orc::memory::EstimateMemory;
-#[cfg(test)]
 use bytes::BytesMut;
 
 const MIN_RUN_LENGTH: usize = 3;
 const MAX_RUN_LENGTH: usize = 127 + MIN_RUN_LENGTH;
+#[cfg(test)]
 const MAX_LITERAL_LENGTH: usize = 128;
-const DELAT_RANGE: RangeInclusive<i64> = -128..=127;
+#[cfg(test)]
+const DELAT_RANGE: std::ops::RangeInclusive<i64> = -128..=127;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum EncodingType {
@@ -241,6 +241,7 @@ impl<N: NInt, R: Read, S: EncodingSign> GenericRle<N> for RleV1Decoder<N, R, S> 
 /// 1. `Empty`: The buffer is empty and there are no values to encode.
 /// 2. `Literal`: The encoder is in literal mode, with values saved in buffer.
 /// 3. `Run`: The encoder is in run mode, with a run value, delta, and length.
+#[cfg(test)]
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 enum RleV1EncodingState<N: NInt> {
     #[default]
@@ -404,13 +405,6 @@ fn write_literals<N: NInt, S: EncodingSign>(writer: &mut BytesMut, buffer: &[N])
     // write literals
     for literal in buffer {
         write_varint_zigzagged::<_, S>(writer, *literal);
-    }
-}
-
-#[cfg(test)]
-impl<N: NInt, S: EncodingSign> EstimateMemory for RleV1Encoder<N, S> {
-    fn estimate_memory_size(&self) -> usize {
-        self.writer.len()
     }
 }
 

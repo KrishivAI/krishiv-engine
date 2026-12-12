@@ -607,10 +607,6 @@ impl NaiveStripeDecoder {
         }
     }
 
-    pub(crate) fn new(stripe: Stripe, schema_ref: SchemaRef, batch_size: usize) -> Result<Self> {
-        Self::new_with_selection(stripe, schema_ref, batch_size, None)
-    }
-
     pub(crate) fn new_with_selection(
         stripe: Stripe,
         schema_ref: SchemaRef,

@@ -49,10 +49,6 @@ impl std::fmt::Display for Compression {
 }
 
 impl Compression {
-    pub(crate) fn compression_type(&self) -> CompressionType {
-        self.compression_type
-    }
-
     pub(crate) fn from_proto(
         kind: proto::CompressionKind,
         compression_block_size: Option<u64>,
@@ -102,18 +98,6 @@ pub(crate) enum CompressionType {
 impl std::fmt::Display for CompressionType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self:?}")
-    }
-}
-
-impl CompressionType {
-    pub(crate) fn to_proto(self) -> proto::CompressionKind {
-        match self {
-            Self::Zlib => proto::CompressionKind::Zlib,
-            Self::Snappy => proto::CompressionKind::Snappy,
-            Self::Lzo => proto::CompressionKind::Lzo,
-            Self::Lz4 => proto::CompressionKind::Lz4,
-            Self::Zstd => proto::CompressionKind::Zstd,
-        }
     }
 }
 

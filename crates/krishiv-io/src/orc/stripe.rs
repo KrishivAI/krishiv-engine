@@ -34,16 +34,15 @@ use crate::orc::{
     proto::{self, StripeFooter, stream::Kind},
     reader::{ChunkReader, metadata::FileMetadata},
     schema::RootDataType,
-    statistics::ColumnStatistics,
 };
 
 /// Stripe metadata parsed from the file tail metadata sections.
+///
+/// Krishiv: column statistics are not kept (no ORC pruning yet).
 /// Does not contain the actual stripe bytes, as those are decoded
 /// when they are required.
 #[derive(Debug, Clone)]
 pub(crate) struct StripeMetadata {
-    /// Statistics of columns across this specific stripe
-    column_statistics: Vec<ColumnStatistics>,
     /// Byte offset of start of stripe from start of file
     offset: u64,
     /// Byte length of index section
@@ -77,33 +76,8 @@ impl StripeMetadata {
         self.number_of_rows
     }
 
-    pub(crate) fn column_statistics(&self) -> &[ColumnStatistics] {
-        &self.column_statistics
-    }
-
     pub(crate) fn footer_offset(&self) -> u64 {
         self.offset + self.index_length + self.data_length
-    }
-}
-
-impl TryFrom<(&proto::StripeInformation, &proto::StripeStatistics)> for StripeMetadata {
-    type Error = error::OrcError;
-
-    fn try_from(value: (&proto::StripeInformation, &proto::StripeStatistics)) -> Result<Self> {
-        let (info, statistics) = value;
-        let column_statistics = statistics
-            .col_stats
-            .iter()
-            .map(TryFrom::try_from)
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
-            column_statistics,
-            offset: info.offset(),
-            index_length: info.index_length(),
-            data_length: info.data_length(),
-            footer_length: info.footer_length(),
-            number_of_rows: info.number_of_rows(),
-        })
     }
 }
 
@@ -112,7 +86,6 @@ impl TryFrom<&proto::StripeInformation> for StripeMetadata {
 
     fn try_from(value: &proto::StripeInformation) -> Result<Self> {
         Ok(Self {
-            column_statistics: vec![],
             offset: value.offset(),
             index_length: value.index_length(),
             data_length: value.data_length(),
@@ -150,7 +123,6 @@ impl Stripe {
             .iter()
             .map(|col| {
                 Column::new(
-                    col.name().to_string(),
                     col.data_type().clone(),
                     std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(&footer),
                 )

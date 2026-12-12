@@ -24,8 +24,6 @@ use arrow_buffer::NullBuffer;
 
 use crate::orc::error::Result;
 #[cfg(test)]
-use crate::orc::memory::EstimateMemory;
-#[cfg(test)]
 use bytes::Bytes;
 
 pub(crate) mod boolean;
@@ -40,7 +38,7 @@ mod util;
 /// Encodes primitive values into an internal buffer, usually with a specialized run length
 /// encoding for better compression.
 #[cfg(test)]
-pub(crate) trait PrimitiveValueEncoder<V: Copy>: EstimateMemory {
+pub(crate) trait PrimitiveValueEncoder<V: Copy> {
     fn new() -> Self
     where
         Self: Sized;

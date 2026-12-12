@@ -29,17 +29,12 @@ use crate::orc::schema::DataType;
 #[derive(Clone, Debug)]
 pub(crate) struct Column {
     footer: Arc<StripeFooter>,
-    name: String,
     data_type: DataType,
 }
 
 impl Column {
-    pub(crate) fn new(name: String, data_type: DataType, footer: Arc<StripeFooter>) -> Self {
-        Self {
-            footer,
-            data_type,
-            name,
-        }
+    pub(crate) fn new(data_type: DataType, footer: Arc<StripeFooter>) -> Self {
+        Self { footer, data_type }
     }
 
     pub(crate) fn dictionary_size(&self) -> usize {
@@ -65,10 +60,6 @@ impl Column {
 
     pub(crate) fn data_type(&self) -> &DataType {
         &self.data_type
-    }
-
-    pub(crate) fn name(&self) -> &str {
-        &self.name
     }
 
     pub(crate) fn column_id(&self) -> u32 {
@@ -97,14 +88,12 @@ impl Column {
                 .iter()
                 .map(|col| Column {
                     footer: std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(&self.footer),
-                    name: col.name().to_string(),
                     data_type: col.data_type().clone(),
                 })
                 .collect(),
             DataType::List { child, .. } => {
                 vec![Column {
                     footer: std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(&self.footer),
-                    name: "item".to_string(),
                     data_type: *child.clone(),
                 }]
             }
@@ -114,14 +103,12 @@ impl Column {
                         footer: std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(
                             &self.footer,
                         ),
-                        name: "key".to_string(),
                         data_type: *key.clone(),
                     },
                     Column {
                         footer: std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(
                             &self.footer,
                         ),
-                        name: "value".to_string(),
                         data_type: *value.clone(),
                     },
                 ]
@@ -130,12 +117,10 @@ impl Column {
                 // TODO: might need corrections
                 variants
                     .iter()
-                    .enumerate()
-                    .map(|(index, data_type)| Column {
+                    .map(|data_type| Column {
                         footer: std::sync::Arc::<crate::orc::proto::StripeFooter>::clone(
                             &self.footer,
                         ),
-                        name: format!("{index}"),
                         data_type: data_type.clone(),
                     })
                     .collect()

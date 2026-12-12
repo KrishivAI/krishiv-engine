@@ -51,8 +51,6 @@ use super::NInt;
 #[cfg(test)]
 use super::util::calculate_percentile_bits;
 #[cfg(test)]
-use crate::orc::memory::EstimateMemory;
-#[cfg(test)]
 use bytes::BytesMut;
 
 mod delta;
@@ -63,7 +61,9 @@ mod short_repeat;
 const MAX_RUN_LENGTH: usize = 512;
 /// Minimum number of repeated values required to use Short Repeat sub-encoding
 const SHORT_REPEAT_MIN_LENGTH: usize = 3;
+#[cfg(test)]
 const SHORT_REPEAT_MAX_LENGTH: usize = 10;
+#[cfg(test)]
 const BASE_VALUE_LIMIT: i64 = 1 << 56;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,6 +89,7 @@ impl EncodingType {
     }
 
     /// Return byte with highest two bits set according to variant.
+    #[cfg(test)]
     #[inline]
     fn to_header(self) -> u8 {
         match self {
@@ -414,13 +415,6 @@ impl<N: NInt, S: EncodingSign> RleV2Encoder<N, S> {
                 determine_variable_run_encoding::<_, S>(&mut self.data, &mut literals);
             }
         }
-    }
-}
-
-#[cfg(test)]
-impl<N: NInt, S: EncodingSign> EstimateMemory for RleV2Encoder<N, S> {
-    fn estimate_memory_size(&self) -> usize {
-        self.data.len()
     }
 }
 

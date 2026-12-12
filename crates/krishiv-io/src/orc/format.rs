@@ -36,7 +36,7 @@ use super::proto::wire::Decode;
 use super::reader::ChunkReader;
 use super::reader::metadata::{FileMetadata as OrcFileMetadata, read_metadata};
 use super::row_selection::RowSelection as OrcSelection;
-use super::schema::{ArrowSchemaOptions, CATALYST_TYPE, RootDataType, TimestampPrecision};
+use super::schema::{CATALYST_TYPE, RootDataType};
 use super::stripe::Stripe;
 use crate::error::{FormatError, FormatResult, unsupported};
 use crate::format::{
@@ -130,7 +130,7 @@ impl FileMetadata for OrcMetadata {
     }
 
     fn heap_size(&self) -> usize {
-        let columns = self.file.column_file_statistics().len();
+        let columns = self.arrow.fields().len();
         let fields = self
             .arrow
             .fields()
@@ -150,9 +150,7 @@ impl FileMetadata for OrcMetadata {
 
 /// The Arrow schema the reader decodes `root` into (microsecond timestamps).
 fn native_schema(root: &RootDataType) -> Schema {
-    let options =
-        ArrowSchemaOptions::new().with_timestamp_precision(TimestampPrecision::Microsecond);
-    root.create_arrow_schema_with_options(&HashMap::new(), &options)
+    root.create_arrow_schema(&HashMap::new())
 }
 
 /// The engine type of a decoded type: strings and binary as views, decimals on their carrier,

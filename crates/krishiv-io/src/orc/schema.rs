@@ -40,20 +40,12 @@ use arrow_schema::TimeUnit;
 
 use arrow_schema::UnionMode;
 
-/// Configuration for timestamp precision when converting ORC timestamps to Arrow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum TimestampPrecision {
-    /// Convert timestamps to microseconds (lower precision).
-    Microsecond,
-    /// Convert timestamps to nanoseconds (default, higher precision).
-    #[default]
-    Nanosecond,
-}
-
-/// Builder for configuring Arrow schema conversion options.
+/// Arrow schema conversion options.
+///
+/// Krishiv: timestamps are always microseconds (Spark's precision); orc-rust's nanosecond option
+/// was not kept.
 #[derive(Debug, Clone)]
 pub(crate) struct ArrowSchemaOptions {
-    timestamp_precision: TimestampPrecision,
     /// Krishiv: Spark's `spark.sql.catalyst.type` attribute by column index, put on each
     /// field's metadata under [`CATALYST_TYPE`].
     catalyst: Arc<HashMap<usize, String>>,
@@ -63,39 +55,7 @@ pub(crate) struct ArrowSchemaOptions {
 /// `OrcUtils.CATALYST_TYPE_ATTRIBUTE_NAME`.
 pub(crate) const CATALYST_TYPE: &str = "spark.sql.catalyst.type";
 
-impl Default for ArrowSchemaOptions {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl ArrowSchemaOptions {
-    /// Create a new options builder with default values.
-    /// - Timestamp precision is [`TimestampPrecision::Nanosecond`]
-    pub(crate) fn new() -> Self {
-        Self {
-            timestamp_precision: TimestampPrecision::default(),
-            catalyst: Arc::default(),
-        }
-    }
-
-    /// Set the timestamp precision for converting ORC timestamps to Arrow.
-    ///
-    /// ORC timestamps have nanosecond precision, but you may want to convert
-    /// them to microseconds for compatibility with systems that don't support
-    /// nanosecond precision.
-    ///
-    /// Default: [`TimestampPrecision::Nanosecond`]
-    pub(crate) fn with_timestamp_precision(mut self, precision: TimestampPrecision) -> Self {
-        self.timestamp_precision = precision;
-        self
-    }
-
-    /// Get the timestamp precision
-    fn timestamp_precision(&self) -> TimestampPrecision {
-        self.timestamp_precision
-    }
-
     /// The Arrow field of the ORC column `col`, with its Catalyst type attribute as metadata.
     fn field(&self, name: impl Into<String>, col: &DataType, nullable: bool) -> Field {
         let field = Field::new(name, col.to_arrow_data_type_with_options(self), nullable);
@@ -126,11 +86,6 @@ pub(crate) struct RootDataType {
 }
 
 impl RootDataType {
-    /// Root column index is always 0.
-    pub(crate) fn column_index(&self) -> usize {
-        0
-    }
-
     /// Base columns of the file.
     pub(crate) fn children(&self) -> &[NamedColumn] {
         &self.children
@@ -142,20 +97,11 @@ impl RootDataType {
         self.all_children.contains(&index)
     }
 
-    /// Convert into an Arrow schema.
+    /// Convert into an Arrow schema (microsecond timestamps, Catalyst type attributes as field
+    /// metadata).
     pub(crate) fn create_arrow_schema(&self, user_metadata: &HashMap<String, String>) -> Schema {
-        self.create_arrow_schema_with_options(user_metadata, &ArrowSchemaOptions::new())
-    }
-
-    /// Convert into an Arrow schema with custom options.
-    pub(crate) fn create_arrow_schema_with_options(
-        &self,
-        user_metadata: &HashMap<String, String>,
-        options: &ArrowSchemaOptions,
-    ) -> Schema {
         let options = ArrowSchemaOptions {
             catalyst: Arc::clone(&self.catalyst),
-            ..options.clone()
         };
         let fields = self
             .children
@@ -609,21 +555,12 @@ impl DataType {
         Ok(dt)
     }
 
-    /// Convert this ORC data type to an Arrow data type with default options.
-    pub(crate) fn to_arrow_data_type(&self) -> ArrowDataType {
-        self.to_arrow_data_type_with_options(&ArrowSchemaOptions::new())
-    }
-
     /// Convert this ORC data type to an Arrow data type with custom options.
     pub(crate) fn to_arrow_data_type_with_options(
         &self,
         options: &ArrowSchemaOptions,
     ) -> ArrowDataType {
-        let timestamp_precision = options.timestamp_precision();
-        let time_unit = match timestamp_precision {
-            TimestampPrecision::Microsecond => TimeUnit::Microsecond,
-            TimestampPrecision::Nanosecond => TimeUnit::Nanosecond,
-        };
+        let time_unit = TimeUnit::Microsecond;
 
         match self {
             DataType::Boolean { .. } => ArrowDataType::Boolean,
@@ -815,6 +752,84 @@ mod tests {
             let types = [ty(Kind::Struct, &[1]), decimal(p, s)];
             assert!(err(&types).contains("precision"), "{p:?} {s:?}");
         }
+    }
+
+    #[test]
+    fn every_kind_prints_and_maps_to_arrow() {
+        let mut varchar = ty(Kind::Varchar, &[]);
+        varchar.maximum_length = Some(4);
+        let mut char = ty(Kind::Char, &[]);
+        char.maximum_length = Some(5);
+        let types = [
+            ty(
+                Kind::Struct,
+                &[
+                    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 21, 23,
+                ],
+            ),
+            ty(Kind::Boolean, &[]),
+            ty(Kind::Byte, &[]),
+            ty(Kind::Short, &[]),
+            ty(Kind::Int, &[]),
+            ty(Kind::Long, &[]),
+            ty(Kind::Float, &[]),
+            ty(Kind::Double, &[]),
+            ty(Kind::String, &[]),
+            varchar,
+            char,
+            ty(Kind::Binary, &[]),
+            decimal(Some(10), Some(2)),
+            ty(Kind::Timestamp, &[]),
+            ty(Kind::TimestampInstant, &[]),
+            ty(Kind::Date, &[]),
+            ty(Kind::List, &[17]),
+            ty(Kind::Int, &[]),
+            ty(Kind::Map, &[19, 20]),
+            ty(Kind::String, &[]),
+            ty(Kind::Int, &[]),
+            ty(Kind::Struct, &[22]),
+            ty(Kind::Int, &[]),
+            ty(Kind::Union, &[24, 25]),
+            ty(Kind::Int, &[]),
+            ty(Kind::String, &[]),
+        ];
+        let root = RootDataType::from_proto(&types).unwrap();
+        let text = root.to_string();
+        for want in [
+            "BOOLEAN",
+            "BYTE",
+            "SHORT",
+            "INTEGER",
+            "LONG",
+            "FLOAT",
+            "DOUBLE",
+            "STRING",
+            "VARCHAR(4)",
+            "CHAR(5)",
+            "BINARY",
+            "DECIMAL(10, 2)",
+            "TIMESTAMP INSTANT",
+            "DATE",
+            "LIST\n  INTEGER",
+            "MAP\n  STRING\n  INTEGER",
+            "STRUCT\n  ",
+            "UNION\n  INTEGER\n  STRING",
+        ] {
+            assert!(text.contains(want), "{want:?} not in {text}");
+        }
+        let schema = root.create_arrow_schema(&HashMap::new());
+        let ty = |i: usize| schema.field(i).data_type().clone();
+        assert_eq!(ty(8), ArrowDataType::Utf8);
+        assert_eq!(ty(9), ArrowDataType::Utf8);
+        assert_eq!(
+            ty(12),
+            ArrowDataType::Timestamp(TimeUnit::Microsecond, None)
+        );
+        assert_eq!(
+            ty(13),
+            ArrowDataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
+        );
+        assert!(matches!(ty(18), ArrowDataType::Union(f, UnionMode::Sparse) if f.len() == 2));
     }
 
     #[test]

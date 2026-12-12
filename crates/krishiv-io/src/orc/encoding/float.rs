@@ -21,6 +21,7 @@
 //! Float and double streams: little-endian IEEE 754 values, no run-length encoding.
 
 use crate::orc::error::ResultExt;
+#[cfg(test)]
 use bytes::BytesMut;
 
 use crate::orc::error::{IoSnafu, Result};
@@ -28,8 +29,6 @@ use crate::orc::error::{IoSnafu, Result};
 use super::PrimitiveValueDecoder;
 #[cfg(test)]
 use super::PrimitiveValueEncoder;
-#[cfg(test)]
-use crate::orc::memory::EstimateMemory;
 #[cfg(test)]
 use bytes::Bytes;
 #[cfg(test)]
@@ -45,6 +44,7 @@ pub(crate) trait Float:
     /// The value of `SIZE` little-endian bytes (`bytes.len() == SIZE`).
     fn from_le_slice(bytes: &[u8]) -> Self;
     /// Appends the value's little-endian bytes.
+    #[cfg(test)]
     fn put_le(self, out: &mut BytesMut);
 }
 
@@ -53,6 +53,7 @@ impl Float for f32 {
     fn from_le_slice(bytes: &[u8]) -> Self {
         <[u8; 4]>::try_from(bytes).map_or(0.0, f32::from_le_bytes)
     }
+    #[cfg(test)]
     fn put_le(self, out: &mut BytesMut) {
         out.extend_from_slice(&self.to_le_bytes());
     }
@@ -63,6 +64,7 @@ impl Float for f64 {
     fn from_le_slice(bytes: &[u8]) -> Self {
         <[u8; 8]>::try_from(bytes).map_or(0.0, f64::from_le_bytes)
     }
+    #[cfg(test)]
     fn put_le(self, out: &mut BytesMut) {
         out.extend_from_slice(&self.to_le_bytes());
     }
@@ -119,13 +121,6 @@ impl<F: Float, R: std::io::Read> PrimitiveValueDecoder<F> for FloatDecoder<F, R>
 pub(crate) struct FloatEncoder<F: Float> {
     data: BytesMut,
     _phantom: PhantomData<F>,
-}
-
-#[cfg(test)]
-impl<F: Float> EstimateMemory for FloatEncoder<F> {
-    fn estimate_memory_size(&self) -> usize {
-        self.data.len()
-    }
 }
 
 #[cfg(test)]

@@ -44,7 +44,6 @@
 //! If they are compressed then their lengths indicate their
 //! compressed lengths.
 
-use std::collections::HashMap;
 use std::io::Read;
 
 use crate::orc::error::{OptionExt, ResultExt, ensure};
@@ -55,7 +54,6 @@ use crate::orc::compression::{Compression, Decompressor};
 use crate::orc::error::{self, EmptyFileSnafu, OutOfSpecSnafu, Result};
 use crate::orc::proto::{self, Footer, Metadata, PostScript};
 use crate::orc::schema::RootDataType;
-use crate::orc::statistics::ColumnStatistics;
 use crate::orc::stripe::StripeMetadata;
 
 use crate::orc::reader::ChunkReader;
@@ -68,13 +66,7 @@ pub(crate) struct FileMetadata {
     compression: Option<Compression>,
     root_data_type: RootDataType,
     number_of_rows: u64,
-    file_format_version: String,
-    /// Statistics of columns across entire file
-    column_statistics: Vec<ColumnStatistics>,
     stripes: Vec<StripeMetadata>,
-    user_custom_metadata: HashMap<String, Vec<u8>>,
-    /// The maximum number of rows in each index entry (default 10,000)
-    row_index_stride: Option<u32>,
 }
 
 impl FileMetadata {
@@ -87,57 +79,24 @@ impl FileMetadata {
             Compression::from_proto(postscript.compression(), postscript.compression_block_size);
         let root_data_type = RootDataType::from_proto(&footer.types)?;
         let number_of_rows = footer.number_of_rows();
-        let column_statistics = footer
-            .statistics
-            .iter()
-            .map(TryFrom::try_from)
-            .collect::<Result<Vec<_>>>()?;
         ensure!(
             metadata.stripe_stats.is_empty() || metadata.stripe_stats.len() == footer.stripes.len(),
             OutOfSpecSnafu {
                 msg: "stripe stats length must equal the number of stripes"
             }
         );
-        // TODO: confirm if this is valid
-        let stripes = if metadata.stripe_stats.is_empty() {
-            footer
-                .stripes
-                .iter()
-                .map(TryFrom::try_from)
-                .collect::<Result<Vec<_>>>()?
-        } else {
-            footer
-                .stripes
-                .iter()
-                .zip(metadata.stripe_stats.iter())
-                .map(TryFrom::try_from)
-                .collect::<Result<Vec<_>>>()?
-        };
-        let user_custom_metadata = footer
-            .metadata
+        // Krishiv: the stripe statistics are checked for count only; they are not kept.
+        let stripes = footer
+            .stripes
             .iter()
-            .map(|kv| (kv.name().to_owned(), kv.value().to_vec()))
-            .collect::<HashMap<_, _>>();
-
-        let file_format_version = postscript
-            .version
-            .iter()
-            .map(|v| v.to_string() + ".")
-            .collect::<String>();
-        let file_format_version = file_format_version
-            .strip_suffix('.')
-            .unwrap_or("")
-            .to_string();
+            .map(TryFrom::try_from)
+            .collect::<Result<Vec<_>>>()?;
 
         Ok(Self {
             compression,
             root_data_type,
             number_of_rows,
-            file_format_version,
-            column_statistics,
             stripes,
-            user_custom_metadata,
-            row_index_stride: footer.row_index_stride,
         })
     }
 
@@ -153,30 +112,8 @@ impl FileMetadata {
         &self.root_data_type
     }
 
-    pub(crate) fn column_file_statistics(&self) -> &[ColumnStatistics] {
-        &self.column_statistics
-    }
-
     pub(crate) fn stripe_metadatas(&self) -> &[StripeMetadata] {
         &self.stripes
-    }
-
-    pub(crate) fn user_custom_metadata(&self) -> &HashMap<String, Vec<u8>> {
-        &self.user_custom_metadata
-    }
-
-    /// Get the row index stride (rows per row group)
-    ///
-    /// Returns the number of rows per row group used for row-level indexes.
-    /// Default is 10,000 according to ORC spec.
-    ///
-    /// If `None` is returned, it means row indexes are not enabled for this file.
-    pub(crate) fn row_index_stride(&self) -> Option<usize> {
-        self.row_index_stride.map(|s| s as usize)
-    }
-
-    pub(crate) fn file_format_version(&self) -> &str {
-        &self.file_format_version
     }
 }
 

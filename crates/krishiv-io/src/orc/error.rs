@@ -43,9 +43,6 @@ pub(crate) enum OrcError {
     #[error("Out of spec, message: {msg}")]
     OutOfSpec { msg: String },
 
-    #[error("Failed to decode float, source: {source}")]
-    DecodeFloat { source: io::Error },
-
     #[error(
         "Overflow while decoding timestamp (seconds={seconds}, nanoseconds={nanoseconds}) to {to_time_unit:?}"
     )]
@@ -185,7 +182,6 @@ macro_rules! source_selectors {
 
 source_selectors! {
     IoSnafu => IoError(io::Error),
-    DecodeFloatSnafu => DecodeFloat(io::Error),
     DecodeProtoSnafu => DecodeProto(crate::orc::proto::wire::ProtoError),
     ConvertRecordBatchSnafu => ConvertRecordBatch(ArrowError),
     BuildZstdDecoderSnafu => BuildZstdDecoder(io::Error),
@@ -228,7 +224,6 @@ impl IntoError<NoneError> for NoTypesSnafu {
         OrcError::NoTypes
     }
 }
-leaf_methods!(NoTypesSnafu);
 
 /// Selector of [`OrcError::VarintTooLarge`].
 pub(crate) struct VarintTooLargeSnafu;
@@ -237,7 +232,6 @@ impl IntoError<NoneError> for VarintTooLargeSnafu {
         OrcError::VarintTooLarge
     }
 }
-leaf_methods!(VarintTooLargeSnafu);
 
 /// Selector of [`OrcError::OutOfSpec`].
 pub(crate) struct OutOfSpecSnafu<M> {
@@ -274,7 +268,6 @@ impl IntoError<NoneError> for UnsupportedTypeVariantSnafu {
         OrcError::UnsupportedTypeVariant { msg: self.msg }
     }
 }
-leaf_methods!(UnsupportedTypeVariantSnafu);
 
 /// Selector of [`OrcError::DecodeTimestamp`].
 pub(crate) struct DecodeTimestampSnafu {
@@ -308,7 +301,6 @@ impl IntoError<NoneError> for OffsetOverflowSnafu {
         }
     }
 }
-leaf_methods!(OffsetOverflowSnafu);
 
 /// Selector of [`OrcError::MismatchedSchema`].
 pub(crate) struct MismatchedSchemaSnafu {

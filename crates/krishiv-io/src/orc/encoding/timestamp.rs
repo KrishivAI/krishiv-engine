@@ -29,9 +29,7 @@ use crate::orc::{
     error::{DecodeTimestampSnafu, Result, ensure},
 };
 #[cfg(test)]
-use crate::orc::{
-    encoding::PrimitiveValueEncoder, error::EncodeTimestampSnafu, memory::EstimateMemory,
-};
+use crate::orc::{encoding::PrimitiveValueEncoder, error::EncodeTimestampSnafu};
 use arrow_schema::TimeUnit;
 #[cfg(test)]
 use bytes::Bytes;
@@ -128,13 +126,6 @@ impl<T: ArrowTimestampType> TimestampEncoder<T> {
     }
 }
 
-#[cfg(test)]
-impl<T: ArrowTimestampType> EstimateMemory for TimestampEncoder<T> {
-    fn estimate_memory_size(&self) -> usize {
-        self.data.estimate_memory_size() + self.secondary.estimate_memory_size()
-    }
-}
-
 pub(crate) struct TimestampDecoder<T: ArrowTimestampType> {
     base_from_epoch: i64,
     /// Krishiv: the stripe's writer zone, whose wall clock the values keep (see [`decode`]).
@@ -191,56 +182,6 @@ impl<T: ArrowTimestampType> PrimitiveValueDecoder<T::Native> for TimestampDecode
 /// Arrow TimestampNanosecond type cannot represent the full datetime range of
 /// the ORC Timestamp type, so this iterator provides the ability to decode the
 /// raw nanoseconds without restricting it to the Arrow TimestampNanosecond range.
-pub(crate) struct TimestampNanosecondAsDecimalDecoder {
-    base_from_epoch: i64,
-    writer_tz: Option<ZoneRef>,
-    data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
-    secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
-}
-
-impl TimestampNanosecondAsDecimalDecoder {
-    pub(crate) fn new(
-        base_from_epoch: i64,
-        writer_tz: Option<ZoneRef>,
-        data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
-        secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
-    ) -> Self {
-        Self {
-            base_from_epoch,
-            writer_tz,
-            data,
-            secondary,
-        }
-    }
-}
-
-impl PrimitiveValueDecoder<i128> for TimestampNanosecondAsDecimalDecoder {
-    fn skip(&mut self, n: usize) -> Result<()> {
-        self.data.skip(n)?;
-        self.secondary.skip(n)?;
-        Ok(())
-    }
-
-    fn decode(&mut self, out: &mut [i128]) -> Result<()> {
-        // TODO: can probably optimize, reuse buffers?
-        let mut data = vec![0; out.len()];
-        let mut secondary = vec![0; out.len()];
-        self.data.decode(&mut data)?;
-        self.secondary.decode(&mut secondary)?;
-        for (index, (&seconds_since_orc_base, &nanoseconds)) in
-            data.iter().zip(secondary.iter()).enumerate()
-        {
-            out[index] = decode_timestamp_as_i128(
-                self.base_from_epoch,
-                self.writer_tz.as_ref(),
-                seconds_since_orc_base,
-                nanoseconds,
-            );
-        }
-        Ok(())
-    }
-}
-
 /// Nanoseconds since the epoch of one stored value, with its seconds and nanoseconds for errors.
 ///
 /// Krishiv: `base + seconds` is the instant the writer stored. With a writer zone, Spark 4.2.0
@@ -331,17 +272,6 @@ fn decode_timestamp<T: ArrowTimestampType>(
         })?;
 
     Ok(num_since_epoch)
-}
-
-fn decode_timestamp_as_i128(
-    base: i64,
-    writer_tz: Option<&ZoneRef>,
-    seconds_since_orc_base: i64,
-    nanoseconds: i64,
-) -> i128 {
-    let (nanoseconds_since_epoch, _, _) =
-        decode(base, writer_tz, seconds_since_orc_base, nanoseconds);
-    nanoseconds_since_epoch
 }
 
 #[cfg(test)]

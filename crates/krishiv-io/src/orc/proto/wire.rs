@@ -277,6 +277,7 @@ impl<'a> Wire<'a> {
     }
 
     /// One occurrence of a repeated `fixed64` field, packed or not.
+    #[cfg(test)]
     pub(crate) fn repeated_fixed64(
         &mut self,
         tag: u32,
@@ -315,6 +316,7 @@ impl<'a> Wire<'a> {
     }
 
     /// One occurrence of a repeated `bytes` field.
+    #[cfg(test)]
     pub(crate) fn repeated_bytes(
         &mut self,
         tag: u32,
@@ -455,5 +457,121 @@ mod tests {
             bytes = outer;
         }
         assert_eq!(Nest::decode(&bytes).unwrap_err(), ProtoError::TooDeep);
+    }
+
+    /// A field key and varint value.
+    fn varint_field(out: &mut Vec<u8>, tag: u32, v: u64) {
+        varint(out, u64::from(tag) << 3);
+        varint(out, v);
+    }
+
+    fn bytes_field(out: &mut Vec<u8>, tag: u32, b: &[u8]) {
+        varint(out, (u64::from(tag) << 3) | 2);
+        varint(out, b.len() as u64);
+        out.extend_from_slice(b);
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "test encoder: each byte keeps the low seven bits"
+    )]
+    fn varint(out: &mut Vec<u8>, mut v: u64) {
+        while v >= 0x80 {
+            out.push((v as u8) | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+
+    /// Field 1000 (not a field of any ORC message; `PostScript.magic` is 8000), varint 7.
+    const UNKNOWN: &[u8] = &[0xC0, 0x3E, 0x07];
+
+    fn skips<M: Decode + PartialEq + std::fmt::Debug>() {
+        assert_eq!(M::decode(UNKNOWN).unwrap(), M::default());
+    }
+
+    #[test]
+    fn generated_messages_skip_unknown_fields_and_read_their_own() {
+        use super::super::{
+            ColumnEncoding, ColumnStatistics, CompressionKind, FileStatistics, Footer, Metadata,
+            PostScript, Stream, StringPair, StripeFooter, StripeInformation, StripeStatistics,
+            Type, UserMetadataItem, column_encoding, stream, r#type,
+        };
+        skips::<ColumnStatistics>();
+        skips::<Stream>();
+        skips::<ColumnEncoding>();
+        skips::<StripeFooter>();
+        skips::<StringPair>();
+        skips::<Type>();
+        skips::<StripeInformation>();
+        skips::<UserMetadataItem>();
+        skips::<StripeStatistics>();
+        skips::<Metadata>();
+        skips::<FileStatistics>();
+        skips::<Footer>();
+        skips::<PostScript>();
+
+        let mut b = Vec::new();
+        varint_field(&mut b, 2, 9);
+        let mut e = ColumnEncoding::decode(&b).unwrap();
+        assert_eq!(e.dictionary_size(), 9);
+        e.set_kind(column_encoding::Kind::Dictionary);
+        assert_eq!(e.kind(), column_encoding::Kind::Dictionary);
+
+        let mut st = Stream::default();
+        st.set_kind(stream::Kind::Secondary);
+        assert_eq!(st.kind(), stream::Kind::Secondary);
+
+        let mut b = Vec::new();
+        bytes_field(&mut b, 2, b"v");
+        assert_eq!(StringPair::decode(&b).unwrap().value(), "v");
+
+        let mut b = Vec::new();
+        bytes_field(&mut b, 1, b"n");
+        bytes_field(&mut b, 2, &[1, 2]);
+        let u = UserMetadataItem::decode(&b).unwrap();
+        assert_eq!((u.name(), u.value()), ("n", &[1_u8, 2][..]));
+
+        let mut b = Vec::new();
+        varint_field(&mut b, 1, 77);
+        assert_eq!(PostScript::decode(&b).unwrap().footer_length(), 77);
+
+        // Every enum value reads back from its number; an unknown number is refused.
+        for k in [
+            stream::Kind::Present,
+            stream::Kind::Data,
+            stream::Kind::Length,
+            stream::Kind::DictionaryData,
+            stream::Kind::DictionaryCount,
+            stream::Kind::Secondary,
+            stream::Kind::RowIndex,
+            stream::Kind::BloomFilter,
+            stream::Kind::BloomFilterUtf8,
+            stream::Kind::EncryptedIndex,
+            stream::Kind::EncryptedData,
+            stream::Kind::StripeStatistics,
+            stream::Kind::FileStatistics,
+        ] {
+            assert_eq!(stream::Kind::try_from(k as i32), Ok(k));
+        }
+        assert_eq!(stream::Kind::try_from(11), Err(11));
+        for k in [
+            column_encoding::Kind::Direct,
+            column_encoding::Kind::Dictionary,
+            column_encoding::Kind::DirectV2,
+            column_encoding::Kind::DictionaryV2,
+        ] {
+            assert_eq!(column_encoding::Kind::try_from(k as i32), Ok(k));
+        }
+        assert_eq!(column_encoding::Kind::try_from(4), Err(4));
+        for v in 0..=18 {
+            let k = r#type::Kind::try_from(v).unwrap();
+            assert_eq!(k as i32, v);
+        }
+        assert_eq!(r#type::Kind::try_from(19), Err(19));
+        for v in 0..=5 {
+            assert_eq!(CompressionKind::try_from(v).unwrap() as i32, v);
+        }
+        assert_eq!(CompressionKind::try_from(6), Err(6));
     }
 }

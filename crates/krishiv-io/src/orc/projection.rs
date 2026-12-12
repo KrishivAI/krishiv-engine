@@ -33,30 +33,6 @@ pub(crate) struct ProjectionMask {
 }
 
 impl ProjectionMask {
-    /// Project all columns.
-    pub(crate) fn all() -> Self {
-        Self { indices: None }
-    }
-
-    /// Project only specific columns from the root type by column index.
-    pub(crate) fn roots(
-        root_data_type: &RootDataType,
-        indices: impl IntoIterator<Item = usize>,
-    ) -> Self {
-        // TODO: return error if column index not found?
-        let input_indices = indices.into_iter().collect::<Vec<_>>();
-        // By default always project root
-        let mut indices = vec![0];
-        root_data_type
-            .children()
-            .iter()
-            .filter(|col| input_indices.contains(&col.data_type().column_index()))
-            .for_each(|col| indices.extend(col.data_type().all_indices()));
-        Self {
-            indices: Some(indices),
-        }
-    }
-
     /// Project only specific columns from the root type by column name.
     pub(crate) fn named_roots<T>(root_data_type: &RootDataType, names: &[T]) -> Self
     where
