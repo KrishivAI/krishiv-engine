@@ -1,3 +1,11 @@
 {
-  "alerts": []
+  "alerts": [
+    {"number": 102, "reason": "RUSTSEC-2026-0543 (unmaintained, no patched version) through every Arrow crate; ignored in deny.toml with the same review date", "review_by": "2027-01-31"},
+    {"number": 114, "reason": "RUSTSEC-2026-0542 (unmaintained, no patched version) through krishiv-store cloud, object_store, sqllogictest, console-subscriber; ignored in deny.toml with the same review date", "review_by": "2027-01-31"},
+    {"number": 115, "reason": "RUSTSEC-2026-0542 in fuzz/Cargo.lock: same unmaintained crate as #114, no patched version", "review_by": "2027-01-31"},
+    {"number": 116, "reason": "RUSTSEC-2026-0543 in the kernels fuzz lock: same unmaintained crate as #102, no patched version", "review_by": "2027-01-31"},
+    {"number": 117, "reason": "RUSTSEC-2026-0543 in fuzz/Cargo.lock: same unmaintained crate as #102, no patched version", "review_by": "2027-01-31"},
+    {"number": 118, "reason": "stale: url 2.5.8 last seen 2026-11-23 at 38428cb3d; fuzz/Cargo.lock now has url 2.5.9 (patched >= 2.5.9); closes at the next weekly osv-scanner upload on main", "review_by": "2026-12-21"},
+    {"number": 119, "reason": "stale: parquet 58.4.1 last seen 2026-11-23 at 38428cb3d; Cargo.lock now has parquet 58.4.2 and 60.2.0 (patched >= 58.4.2 and >= 60.2.0); closes at the next weekly osv-scanner upload on main", "review_by": "2026-12-21"}
+  ]
 }
