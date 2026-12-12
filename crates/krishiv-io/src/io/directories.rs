@@ -11,7 +11,8 @@ use super::{IoContext, Result, StoreId};
 
 impl IoContext {
     /// [`Self::list`] of a directory, `None` when there is no such directory. On an object store
-    /// the listing itself answers that, except for an empty one where [`empty_directories_exist`].
+    /// the listing itself answers that, except for an empty one on Azure,
+    /// which the listing of its parent names.
     ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
@@ -78,7 +79,8 @@ impl IoContext {
 
 /// Whether the object store `store` may hold a directory with nothing in it: an Azure account
 /// with a hierarchical namespace does. `object_store` leaves directories out of `list`, so only
-/// the parent's listing names such a one. The id does not say which kind of account it is.
+/// the parent's listing names such a one. The id does not say which kind of account it is,
+/// so an account with a flat namespace pays one parent listing for every path that is missing.
 fn empty_directories_exist(store: &StoreId) -> bool {
     store.key().split_once("://").is_some_and(|(scheme, _)| {
         ["abfss", "abfs", "az", "azure"]

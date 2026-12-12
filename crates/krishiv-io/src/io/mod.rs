@@ -1644,7 +1644,7 @@ impl IoContext {
     }
 
     /// Every object under the directory `prefix` of `store`, at any depth. The markers an object
-    /// store keeps for directories (see [`without_markers`]) are not among them.
+    /// store keeps for directories (empty `dir/` objects) are not among them.
     ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
