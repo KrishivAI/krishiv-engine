@@ -62,7 +62,7 @@ example. To try it, point a declared catalog at an Iceberg REST catalog you run.
 
 Writing Iceberg tables needs a declared catalog with `krishiv.catalog.<name>.option.write = true`; without it every
 table of the catalog is read-only and `INSERT INTO lake.ns.t` is refused with Spark's
-`UNSUPPORTED_FEATURE.TABLE_OPERATION` (a WARN line in the server log names the option). With it, `INSERT INTO`,
+`UNSUPPORTED_FEATURE.TABLE_OPERATION` (a WARN line in the log names the option). With it, `INSERT INTO`,
 `INSERT OVERWRITE` (the whole table), `DataFrame.writeTo(...).append()`, `insertInto` and append-mode `saveAsTable`
 write through the catalog. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not yet
 available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, `CREATE TABLE

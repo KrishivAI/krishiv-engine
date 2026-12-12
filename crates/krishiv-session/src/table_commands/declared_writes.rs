@@ -314,7 +314,7 @@ impl Session {
                 catalog = %target.meta.ident.catalog,
                 "the declared catalog's table {quoted} cannot be written: set \
                  krishiv.catalog.{}.option.write = true to write its tables (error class \
-                 UNSUPPORTED_FEATURE.TABLE_OPERATION, docs/reference/errors/)",
+                 UNSUPPORTED_FEATURE.TABLE_OPERATION, docs/reference/errors/u.md#unsupported_featuretable_operation)",
                 target.meta.ident.catalog
             );
             return Err(e);
