@@ -626,6 +626,8 @@ mod subquery_single_join;
 mod subscripts;
 #[path = "substring_in.rs"]
 mod substring_in;
+#[path = "sverify_probe_goldens.rs"]
+mod sverify_probe_goldens;
 #[path = "system_sessions.rs"]
 mod system_sessions;
 #[path = "system_tables.rs"]
