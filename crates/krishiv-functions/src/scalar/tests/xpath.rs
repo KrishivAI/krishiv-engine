@@ -284,3 +284,14 @@ fn an_external_dtd_and_entity_read_no_file() {
     .unwrap();
     assert_eq!(out.as_string::<i32>().value(0), "");
 }
+
+#[test]
+fn a_bad_document_or_path_is_krishiv_xpath_failed() {
+    let bad_doc = run_case("xpath_string", Some("<a>"), "a").unwrap_err();
+    assert_eq!(bad_doc, ErrorClass::KrishivXpathFailed);
+    let bad_path = run_case("xpath_string", Some("<a/>"), "r[").unwrap_err();
+    assert_eq!(bad_path, ErrorClass::KrishivXpathFailed);
+    // `xpath` of a value that is not a node-set.
+    let not_nodes = run_case("xpath", Some("<a/>"), "count(a)").unwrap_err();
+    assert_eq!(not_nodes, ErrorClass::KrishivXpathFailed);
+}
