@@ -53,7 +53,7 @@ A Spark Connect or Flight SQL client can ask for less than its role allows: send
 `x-krishiv-read-only: true` on every request and the server gives that caller a session that only reads. Writes,
 `CREATE`, `DROP`, setting a config key, temporary views, caching, client code such as Python UDFs and reads by path are
 refused with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`. The value must be exactly `true`; any other value, or the header
-twice, is refused, never read as writable. A read-only and a writable session never share a session id.
+twice, is refused, never read as writable. A read-only and a writable session never share a session id. Registering a function (`CREATE FUNCTION`, a Python UDF) is refused; calling one still runs. Flight SQL's `GetSqlInfo` reports `FLIGHT_SQL_SERVER_READ_ONLY = true` to such a caller, so a driver can tell before it sends a write.
 
 Every response to such a request, a refusal included, carries the header `x-krishiv-read-only: applied`. A server that
 does not support read-only sessions ignores the request header and runs the statement with the caller's full role, so a

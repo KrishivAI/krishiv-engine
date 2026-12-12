@@ -7,7 +7,7 @@
 
 use arrow_flight::sql::{
     ActionCreatePreparedStatementRequest, ActionCreatePreparedStatementResult, Any,
-    CommandPreparedStatementUpdate, CommandStatementUpdate, DoPutUpdateResult,
+    CommandGetSqlInfo, CommandPreparedStatementUpdate, CommandStatementUpdate, DoPutUpdateResult,
 };
 
 use krishiv_flight_sql::session_options::{
@@ -99,6 +99,10 @@ const WRITES: [&str; 6] = [
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_passes_and_every_write_is_refused() {
     let mut h = start(FlightSqlConfig::default()).await;
+    // Calling a function still runs; only registering one is refused (`WRITES`).
+    statement(&mut h, None, true, "SELECT abs(-1), upper('a')")
+        .await
+        .expect("a function call");
     let (info, cookie) = statement(&mut h, None, true, "SELECT * FROM range(3)")
         .await
         .expect("a read");
@@ -125,6 +129,50 @@ async fn a_read_passes_and_every_write_is_refused() {
         .await
         .expect_err("the refused view exists");
     assert_eq!(class_of(&missing), "TABLE_OR_VIEW_NOT_FOUND", "{missing:?}");
+}
+
+/// `GetSqlInfo(FLIGHT_SQL_SERVER_READ_ONLY)` as `ops`, with the read-only header when `read_only`:
+/// the boolean the server reports.
+async fn reports_read_only(h: &mut Harness, read_only: bool) -> bool {
+    use arrow_array::{Array, BooleanArray, UnionArray};
+    let cmd = CommandGetSqlInfo { info: vec![3] };
+    let descriptor = FlightDescriptor::new_cmd(cmd.as_any().encode_to_vec());
+    let info = h
+        .client
+        .get_flight_info(asked(descriptor, None, read_only))
+        .await
+        .expect("info")
+        .into_inner();
+    let stream = h
+        .client
+        .do_get(asked(ticket(&info), None, read_only))
+        .await
+        .expect("fetch")
+        .into_inner()
+        .map_err(|s| FlightError::Tonic(Box::new(s)));
+    let batches: Vec<RecordBatch> = FlightRecordBatchStream::new_from_flight_data(stream)
+        .try_collect()
+        .await
+        .expect("batches");
+    assert_eq!(rows(&batches), 1);
+    let union = batches[0]
+        .column(1)
+        .as_any()
+        .downcast_ref::<UnionArray>()
+        .expect("a union");
+    let value = union.value(0);
+    value
+        .as_any()
+        .downcast_ref::<BooleanArray>()
+        .expect("a boolean")
+        .value(0)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sql_info_says_read_only_for_a_read_only_session_only() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    assert!(reports_read_only(&mut h, true).await, "read-only session");
+    assert!(!reports_read_only(&mut h, false).await, "writable session");
 }
 
 #[tokio::test(flavor = "multi_thread")]
