@@ -1026,4 +1026,12 @@ fn from_csv_without_a_pattern_drops_gmt_in_the_fallback() {
         [ten, ten, None, None, None]
     );
     assert_eq!(out.as_struct().column(1).null_count(), rows.len());
+    // With `preferDate` off a date has no pattern and Spark's cast reads it,
+    // trailing text after a blank or `T` included; the fallback still drops
+    // the `GMT` in front (Spark 4.2.0 run, the three policies agree).
+    let no_prefer = ("preferDate", "false");
+    let out = from_csv_rows(&rows, "d DATE", &[no_prefer]);
+    assert_eq!(days(out.as_struct().column(0)), [day, day, day, day, None]);
+    let out = from_csv_rows(&rows, "d DATE", &[no_prefer, off[0]]);
+    assert_eq!(days(out.as_struct().column(0)), [day, day, None, day, None]);
 }
