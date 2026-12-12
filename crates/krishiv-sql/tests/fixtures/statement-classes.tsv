@@ -112,6 +112,7 @@ Show::CurrentNamespace	READ	SHOW CURRENT NAMESPACE
 Describe::Table	READ	DESCRIBE TABLE t
 Describe::Function	READ	DESCRIBE FUNCTION abs
 Describe::Namespace	READ	DESCRIBE DATABASE d
+Describe::History	READ	DESCRIBE HISTORY t LIMIT 5
 Describe::Query	READ	DESCRIBE QUERY SELECT * FROM t
 Cache::Cache	SESSION	CACHE TABLE t
 Cache::Cache	SESSION	CACHE LAZY TABLE c AS SELECT * FROM t
@@ -155,3 +156,5 @@ AccessControl	ADMIN	GRANT ROLE r TO group:g
 AccessControl	ADMIN	REVOKE ROLE r FROM group:g
 AccessControl	READ	SHOW GRANTS
 AccessControl	READ	SHOW GRANTS ON SCHEMA s TO user:ana
+Undrop	DDL	UNDROP TABLE c.s.t WITH ID 'abc'
+ShowDropped	READ	SHOW TABLES DROPPED IN c.s

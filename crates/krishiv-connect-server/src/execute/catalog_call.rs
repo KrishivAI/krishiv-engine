@@ -230,45 +230,11 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
         CatalogCall::FunctionExists { db, function } => {
             one_bool(c.function_exists(&named(db.as_deref(), &function)).await?)
         }
-        CatalogCall::CreateTable(CreateTable {
-            table,
-            source,
-            schema,
-            description,
-            options,
-            lossy_in_escaped_mode,
-        }) => {
-            // Under `escapedStringLiterals` a quote or backslash in a column comment cannot be
-            // written back as given: refuse it rather than store altered documentation.
-            if lossy_in_escaped_mode
-                && session
-                    .conf()
-                    .get("spark.sql.parser.escapedStringLiterals")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-            {
-                return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                    feature: "a column comment holding a quote or backslash under \
-                              spark.sql.parser.escapedStringLiterals"
-                        .to_owned(),
-                }
-                .into());
-            }
-            let options: Vec<(&str, &str)> = options
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            c.create_table(
-                &table,
-                source.as_deref(),
-                schema.as_deref(),
-                Some(description.as_str()),
-                &options,
-            )
-            .await?;
-            // Spark answers the created table's rows (an empty relation of its schema); the
-            // client reads no rows from it.
-            nothing()
-        }
+        // Handled by `run` (`create_table`), which answers the table's rows.
+        CatalogCall::CreateTable(_) => Err(internal(
+            "a catalog call",
+            "CreateTable reached the one-batch path",
+        )),
         // ON-E1: `Catalog::drop_temp_view` answers `false` in a read-only session (it has no error
         // to give); refused here, as `drop_global_temp_view` refuses, so the client never reads a
         // successful "did not exist" from a refused drop.
@@ -393,6 +359,118 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
     }
 }
 
+/// The `createTable` relations a session ran, by the `plan_id` and the content of the relation (a
+/// bounded list: the oldest forgotten first, as Spark's plan cache is bounded). Content is kept as
+/// a hash, never as text: options may hold credentials.
+#[derive(Debug, Default)]
+pub(crate) struct CreatedTables(std::collections::VecDeque<(RelationKey, Slot)>);
+
+/// A relation's `plan_id` and the hash of its content.
+type RelationKey = (i64, u64);
+
+/// Whether a relation was created, behind the lock held across its create.
+type Slot = Arc<tokio::sync::Mutex<bool>>;
+
+impl CreatedTables {
+    /// The most relations remembered.
+    const LIMIT: usize = 1024;
+
+    /// The slot of one relation: made if new. A slot says whether the relation was created.
+    fn slot(&mut self, key: RelationKey) -> Slot {
+        if let Some((_, slot)) = self.0.iter().find(|(k, _)| *k == key) {
+            return Arc::clone(slot);
+        }
+        if self.0.len() == Self::LIMIT {
+            self.0.pop_front();
+        }
+        let slot = Arc::default();
+        self.0.push_back((key, Arc::clone(&slot)));
+        slot
+    }
+}
+
+/// A hash of everything a `createTable` relation says (Spark's plan cache keys the whole relation;
+/// the `plan_id` alone is not an identity).
+fn content_hash(call: &CreateTable) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    call.table.hash(&mut h);
+    call.source.hash(&mut h);
+    call.schema.hash(&mut h);
+    call.lossy_in_escaped_mode.hash(&mut h);
+    call.description.hash(&mut h);
+    call.options.hash(&mut h);
+    h.finish()
+}
+
+/// Spark's `createTable` (checked against a 4.3.0 Connect server): a call creates the table and
+/// fails `TABLE_OR_VIEW_ALREADY_EXISTS` when it exists, even with the same arguments as an earlier
+/// call; a client that keeps the result sends the same relation (same `plan_id`, same content) again
+/// with every action, and Spark's plan cache serves its translation without creating again, whether
+/// or not the table still exists. So only a relation this session has not run is created. The
+/// session-wide list is locked only to find the relation's slot; the slot's own lock is held across
+/// the create, so two executions of one relation create once (the second waits and then sees it
+/// done) while other relations go on, and a failed create leaves the slot open for a retry. The
+/// relation the plan reads is the table itself (`translate/relation.rs`), read lazily.
+async fn create_table(
+    session: &Session,
+    created: &tokio::sync::Mutex<CreatedTables>,
+    call: CreateTable,
+) -> Result<(), KrishivError> {
+    let Some(id) = call.plan_id else {
+        return run_create(session, call).await;
+    };
+    let slot = created.lock().await.slot((id, content_hash(&call)));
+    let mut done = slot.lock().await;
+    if *done {
+        return Ok(());
+    }
+    run_create(session, call).await?;
+    *done = true;
+    Ok(())
+}
+
+async fn run_create(session: &Session, call: CreateTable) -> Result<(), KrishivError> {
+    let c = session.catalog();
+    let CreateTable {
+        table,
+        source,
+        schema,
+        description,
+        options,
+        lossy_in_escaped_mode,
+        plan_id: _,
+    } = call;
+    // Under `escapedStringLiterals` a quote or backslash in a column comment cannot be
+    // written back as given: refuse it rather than store altered documentation.
+    if lossy_in_escaped_mode
+        && session
+            .conf()
+            .get("spark.sql.parser.escapedStringLiterals")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "a column comment holding a quote or backslash under \
+                              spark.sql.parser.escapedStringLiterals"
+                .to_owned(),
+        }
+        .into());
+    }
+    let options: Vec<(&str, &str)> = options
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    c.create_table(
+        &table,
+        source.as_deref(),
+        schema.as_deref(),
+        Some(description.as_str()),
+        &options,
+    )
+    .await?;
+    Ok(())
+}
+
 /// The relation a `Catalog` call answers: the call run, its rows encoded as an Arrow IPC stream
 /// and held by the session as a local relation.
 ///
@@ -400,16 +478,29 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
 /// The call's errors, see [`rows`].
 pub(super) async fn run(
     session: &Session,
+    created: &tokio::sync::Mutex<CreatedTables>,
     call: CatalogCall,
 ) -> Result<LocalRelation, KrishivError> {
-    let result = rows(session, call).await?;
+    let (schema, batches) = match call {
+        // The plan reads the table by name: the relation held here is not read.
+        CatalogCall::CreateTable(call) => {
+            create_table(session, created, call).await?;
+            (Arc::new(arrow_schema::Schema::empty()), Vec::new())
+        }
+        call => {
+            let one = rows(session, call).await?;
+            (one.schema(), vec![one])
+        }
+    };
     let mut data = Vec::new();
     {
-        let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut data, &result.schema())
+        let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut data, &schema)
             .map_err(|e| internal("encoding a catalog result", e))?;
-        writer
-            .write(&result)
-            .map_err(|e| internal("encoding a catalog result", e))?;
+        for batch in &batches {
+            writer
+                .write(batch)
+                .map_err(|e| internal("encoding a catalog result", e))?;
+        }
         writer
             .finish()
             .map_err(|e| internal("encoding a catalog result", e))?;

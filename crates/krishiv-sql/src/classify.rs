@@ -22,8 +22,9 @@ use crate::ParserOptions;
 
 use crate::ast::{
     AlterNamespaceAction, AlterTableAction, AlterViewAction, CacheKind, Compound, DdlName,
-    DescribeKind, ExecuteImmediate, ExplainMode, ExprKind, HandlerBody, Literal, MergeSource,
-    ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind, ShowKind, Statement,
+    DescribeKind, DroppedKind, ExecuteImmediate, ExplainMode, ExprKind, HandlerBody, Literal,
+    MergeSource, ObjectName, Query, RefreshKind, ScriptStatement, SetVariableKind, ShowKind,
+    Statement,
 };
 
 /// What kind of effect a statement has.
@@ -155,7 +156,8 @@ fn class_of(
         Statement::Query(_)
         | Statement::Show(_)
         | Statement::Describe(_)
-        | Statement::ListResource(_) => StatementClass::Read,
+        | Statement::ListResource(_)
+        | Statement::ShowDropped(_) => StatementClass::Read,
         // `EXPLAIN ANALYZE` runs its statement: it takes that statement's
         // class; any other mode only shows a plan.
         Statement::Explain(e) => match e.mode {
@@ -242,6 +244,7 @@ fn class_of(
         | Statement::AlterView(_)
         | Statement::AlterNamespace(_)
         | Statement::Repair(_)
+        | Statement::Undrop(_)
         | Statement::CreateMetricView(_) => StatementClass::Ddl,
         // `ANALYZE TABLE` and `ANALYZE TABLES` write table statistics.
         Statement::Insert(_)
@@ -390,6 +393,7 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
             DescribeKind::Query { query, .. } => vec![&**query],
             DescribeKind::Table { .. }
             | DescribeKind::Function { .. }
+            | DescribeKind::History { .. }
             | DescribeKind::Namespace { .. } => Vec::new(),
         },
         Statement::AlterView(a) => match &a.action {
@@ -436,6 +440,8 @@ pub fn statement_queries(statement: &Statement) -> Option<Vec<&Query>> {
         | Statement::Call(_)
         | Statement::LoadData(_)
         | Statement::ListResource(_)
+        | Statement::Undrop(_)
+        | Statement::ShowDropped(_)
         | Statement::AccessControl(_) => Vec::new(),
         // A metric view's source and expressions are YAML text, read only when the session creates
         // the view: its reads are not known here, so fail closed (`partial`), as `MERGE` does.
@@ -647,6 +653,23 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             out
         }
         Statement::DropTable(d) => vec![t(O::Table(&d.name), Drop)],
+        // Bringing an object back creates it again: the privilege `CREATE` on what holds it; a
+        // catalog is an administrator's act (`MANAGE` on the cluster). `WITH ID` alone names no
+        // object: it restores into the current namespace.
+        Statement::Undrop(u) => vec![match (u.kind, &u.name) {
+            (DroppedKind::Catalog, _) => t(O::Cluster, Manage),
+            (DroppedKind::Table, Some(name)) => t(O::ParentOf(name), Create),
+            (DroppedKind::Schema, Some(name)) => t(O::ParentOfNamespace(name), Create),
+            (_, None) => t(O::CurrentNamespace, Create),
+        }],
+        // A browse of the scope: the namespace (tables; the current one without `IN`), the catalog
+        // (schemas) or the current catalog.
+        Statement::ShowDropped(s) => vec![match (s.kind, &s.scope) {
+            (DroppedKind::Table, Some(scope)) => t(O::Namespace(scope), Browse),
+            (DroppedKind::Table, None) => t(O::CurrentNamespace, Browse),
+            (DroppedKind::Schema, Some(scope)) => t(O::NamedCatalog(scope), Browse),
+            _ => t(O::CurrentCatalog, Browse),
+        }],
         Statement::CreateNamespace(c) => {
             let mut out = vec![t(O::ParentOfNamespace(&c.name), Create)];
             out.extend(location(&c.location));
@@ -788,6 +811,8 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 vec![t(O::Table(table), if data { Select } else { Browse })]
             }
             DescribeKind::Namespace { name, .. } => vec![t(O::Namespace(name), Browse)],
+            // The history lists who changed the table and how: data about it, not its columns.
+            DescribeKind::History { table, .. } => vec![t(O::Table(table), Select)],
             // Built-in functions are public; a query's reads are analyzed.
             DescribeKind::Function { .. } | DescribeKind::Query { .. } => Vec::new(),
         },

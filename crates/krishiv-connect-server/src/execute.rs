@@ -46,7 +46,7 @@
 
 pub mod arrow;
 mod cache_command;
-mod catalog_call;
+pub(crate) mod catalog_call;
 #[cfg(test)]
 pub(crate) mod hooks;
 pub mod observed;
@@ -1270,7 +1270,11 @@ async fn build_local_relation(
                         > + Send
                         + '_,
                 >,
-            > = Box::pin(catalog_call::run(entry.session(), call));
+            > = Box::pin(catalog_call::run(
+                entry.session(),
+                entry.created_tables(),
+                call,
+            ));
             return run.await;
         }
         LocalRequest::PivotValues { .. } | LocalRequest::Statistics { .. } => {

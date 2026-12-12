@@ -3100,7 +3100,20 @@ pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
     ```
 
   - ```rust
+    fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
+    ```
+
+  - ```rust
     fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
+    ```
+
+- **CallerSoftDelete**
+  - ```rust
+    fn list_dropped<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, scope: &'a [String]) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> { /* ... */ }
+    ```
+
+  - ```rust
+    fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
     ```
 
 - **CastableFrom**
@@ -3506,6 +3519,30 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
 
 - `open`: The table's provider, read with `inputs`.
 
+#### Trait `CallerSoftDelete`
+
+The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
+each call: [`CatalogSoftDelete`] for a catalog whose answers depend on who asks.
+
+```rust
+pub trait CallerSoftDelete: Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `list_dropped`: As [`CatalogSoftDelete::list_dropped`], for `caller`.
+- `undrop`: As [`CatalogSoftDelete::undrop`], for `caller`.
+
+##### Implementations
+
+This trait is implemented for the following types:
+
+- `ServerIdentity`
+
 #### Trait `CallerCatalog`
 
 A built declared catalog: the analyzer's `Catalog` with the caller of each call (§3.2).
@@ -3523,6 +3560,11 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 - `load_table`: As `Catalog::load_table`, for `caller`.
 
 ##### Provided Methods
+
+- ```rust
+  fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
+  ```
+  The soft-delete half, when the catalog keeps dropped objects. The default keeps none.
 
 - ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }

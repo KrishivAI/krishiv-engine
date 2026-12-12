@@ -1302,6 +1302,22 @@ impl<'s> Parser<'s> {
         if self.eat_kw("TABLE") {
             return self.describe_table();
         }
+        // `DESCRIBE HISTORY name [LIMIT n]`, taken only when it is the whole statement: otherwise the
+        // statement is a table named `history` (`DESCRIBE history PARTITION (..)`, `.. AS JSON`) and is
+        // read again as one. `DESCRIBE history c` is the history of `c`, as in Delta's grammar (Spark
+        // would read the column `c` of the table `history`: known-differences.md).
+        if self.kw_at(0, "HISTORY")
+            && (matches!(self.kind(1), Some(TokenKind::Word | TokenKind::QuotedIdent))
+                || (self.opts.double_quoted_identifiers
+                    && matches!(self.kind(1), Some(TokenKind::DoubleQuoted))))
+        {
+            let save = self.pos;
+            self.pos += 1;
+            if let Some(found) = self.describe_history_rest(start) {
+                return Ok(found);
+            }
+            self.pos = save;
+        }
         if self.query_starts() {
             let query_start = self.start();
             let query = Box::new(self.query()?);
@@ -1311,6 +1327,25 @@ impl<'s> Parser<'s> {
             });
         }
         self.describe_table()
+    }
+
+    /// What follows `DESCRIBE HISTORY`: the table and an optional `LIMIT n`, only when nothing else
+    /// follows in the statement; `None` leaves the cursor for the caller to restore.
+    fn describe_history_rest(&mut self, start: usize) -> Option<DescribeKind> {
+        let table = self.ddl_name().ok()?;
+        let limit = if self.eat_kw("LIMIT") {
+            Some(Box::new(self.expr().ok()?))
+        } else {
+            None
+        };
+        if !self.item_end_at(0) {
+            return None;
+        }
+        Some(DescribeKind::History {
+            table,
+            limit,
+            span: self.span_from(start),
+        })
     }
 
     /// `[EXTENDED|FORMATTED] table [PARTITION ...] [column] [AS JSON]`.
