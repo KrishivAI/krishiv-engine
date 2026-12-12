@@ -286,6 +286,8 @@ Reported: median per engine, ratio of medians with a bootstrap 95% CI, the geome
 (`krishiv_cpu_s`, `duckdb_cpu_s`; DuckDB's includes turning the rows into Python objects, as its wall time here does). The table shows
 the mean per run and `cpu_ratio`, the ratio of the means. The kernel counts CPU in ticks of 10 ms, so a query has a ratio only when both
 engines used 200 ms or more over all their samples.
+CPU seconds depend on the conditions too: the same binary and six TPC-H SF10 queries used up to 1.6 times the CPU seconds in an unpinned
+run on a loaded machine as in a run pinned to 8 logical CPUs. Compare CPU figures within one run, or between runs of the same set-up.
 `/proc/loadavg` is recorded around every query; a run whose maximum exceeds 4 is marked indicative. The run holds
 `$KRISHIV_DATA/.bench.lock` (`flock`). Output: `$KRISHIV_DATA/results/<ts>_abba_tpch_sf<N>.json` plus the Markdown table on stdout.
 
