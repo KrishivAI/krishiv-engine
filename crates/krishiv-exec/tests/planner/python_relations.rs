@@ -782,6 +782,7 @@ fn a_python_aggregate_yields_one_row_per_group() {
         input,
         grouping: Grouping::GroupBy(vec![col(&cols[0])]),
         aggregates: vec![col(&cols[0]), alias(udaf(&cols[1]), 950, "n")],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -807,6 +808,7 @@ fn a_python_aggregate_groups_a_collated_key_by_its_collation() {
         input,
         grouping: Grouping::GroupBy(vec![col(&cols[0])]),
         aggregates: vec![col(&cols[0]), alias(udaf(&cols[1]), 950, "n")],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -865,6 +867,7 @@ fn a_scalar_python_call_in_a_python_aggregates_argument_runs_below_it() {
             col(&cols[0]),
             alias(udaf_of(plus1(col(&cols[1]))), 950, "n"),
         ],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -884,6 +887,7 @@ fn a_scalar_python_call_in_a_python_aggregates_key_runs_below_it() {
         input,
         grouping: Grouping::GroupBy(vec![Arc::clone(&key)]),
         aggregates: vec![alias(key, 949, "k"), alias(udaf(&cols[0]), 950, "n")],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -903,6 +907,7 @@ fn a_scalar_python_call_over_a_python_aggregate_runs_above_it() {
         input,
         grouping: Grouping::GroupBy(vec![col(&cols[0])]),
         aggregates: vec![col(&cols[0]), alias(plus1(udaf(&cols[1])), 950, "n")],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -927,6 +932,7 @@ fn a_keyless_python_aggregate_over_no_rows_yields_no_row() {
         input,
         grouping: Grouping::GroupBy(Vec::new()),
         aggregates: vec![alias(udaf(&cols[1]), 950, "n")],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::clone(&rt))).unwrap();
     assert!(lines(&out).is_empty(), "{:?}", lines(&out));
@@ -946,6 +952,7 @@ fn two_python_aggregates_pair_their_values_per_key() {
             alias(udaf(&cols[1]), 950, "n"),
             alias(udaf_named("slow_count", &cols[0]), 951, "m"),
         ],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -1038,6 +1045,7 @@ fn a_python_aggregate_beside_a_builtin_is_refused() {
         input,
         grouping,
         aggregates,
+        unsorted_map_keys_from: _,
     } = &root.node
     else {
         panic!("{root}")
@@ -1049,6 +1057,7 @@ fn a_python_aggregate_beside_a_builtin_is_refused() {
         input: Arc::clone(input),
         grouping: grouping.clone(),
         aggregates,
+        unsorted_map_keys_from: None,
     });
     // Raised at physical planning, as Spark does (`SparkStrategies`): the
     // plan itself is valid and optimizes.
@@ -1094,6 +1103,7 @@ fn a_python_aggregate_with_distinct_filter_or_within_group_is_refused() {
             input: Arc::clone(&input),
             grouping: Grouping::GroupBy(vec![col(&cols[0])]),
             aggregates: vec![col(&cols[0]), alias(call, 950, "n")],
+            unsorted_map_keys_from: None,
         });
         let err = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap_err();
         assert_eq!(

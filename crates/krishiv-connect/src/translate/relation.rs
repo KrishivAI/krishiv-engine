@@ -376,6 +376,7 @@ impl Translator<'_> {
             input,
             grouping: Grouping::GroupBy(Vec::new()),
             aggregates: vec![Arc::new(value)],
+            unsorted_map_keys_from: None,
         })
     }
 
@@ -885,7 +886,7 @@ impl Translator<'_> {
             SqlArgs::None
         };
         Ok(PlanNode::Sql {
-            query: s.query.clone(),
+            query: self.conf.variables.apply_to_sql(&s.query),
             args,
         })
     }
@@ -1073,6 +1074,7 @@ impl Translator<'_> {
             input,
             grouping,
             aggregates: keys.into_iter().chain(aggregates).collect(),
+            unsorted_map_keys_from: None,
         })
     }
 
