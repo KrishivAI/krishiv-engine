@@ -33,7 +33,9 @@ use sha2::{Digest, Sha256};
 /// `bigint-sum-partial-overflow` depends on how `LocalTableScanExec` slices the 3 VALUES rows over the default
 /// parallelism: under `local[2]` (the fixture's master) no partial sum overflows and Spark returns
 /// 9223372036854775806; under `local[1]` it raises `ARITHMETIC_OVERFLOW`, as Krishiv does.
-const NONDET: [&str; 8] = [
+/// `double-sort` is a tie: Spark's ORDER BY (`SQLOrderingUtil.compareDoubles`, `DoublePrefixComparator`) treats
+/// -0.0 and 0.0 as equal, so their order in the result is the order `local[2]` slices the VALUES rows in (#1277).
+const NONDET: [&str; 9] = [
     "first-partitions",
     "collect-partitions",
     "window-tie-order",
@@ -42,6 +44,7 @@ const NONDET: [&str; 8] = [
     "sum-double-order-values",
     "collect-order",
     "bigint-sum-partial-overflow",
+    "double-sort",
 ];
 
 /// Cases where Krishiv matches Spark's non-folded path (what a real table runs) and differs only from its
@@ -81,9 +84,6 @@ const GAPS: &[&str] = &[
     "timestamp-overflow|ansi=false",
     // #1276: ANSI on only: Krishiv raises INVALID_UTF8_STRING where Spark returns the non-UTF-8 bytes.
     "cast-to-string|ansi=true",
-    // #1277: ORDER BY on doubles puts -0.0 before 0.0 in Spark.
-    "double-sort|ansi=true",
-    "double-sort|ansi=false",
 ];
 
 /// Under the 4.2 profile only (#1272): `variance` over an overflowing double sum is NaN in 4.2.0, 0.0 in 4.3.0.
@@ -299,7 +299,8 @@ fn run(version: &str, profile: SparkProfile, gaps: &[&str]) {
                         continue;
                     }
                     // Spark's folded-VALUES path differs from a real table's here, and Krishiv gives the latter.
-                    if check(&s, &id, sql, &case(&c["unfolded"]), &mut hex).is_empty() {
+                    // A second run of the same case: its hex cases are already counted.
+                    if check(&s, &id, sql, &case(&c["unfolded"]), &mut 0).is_empty() {
                         folded_only.push(id);
                     } else {
                         failing.push(id);

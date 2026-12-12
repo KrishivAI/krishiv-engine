@@ -16,7 +16,7 @@ Usage (from repo root), against a Spark Connect server:
 
     SPARK_HOME=<empty dir> uv run --no-project --python 3.12 --with 'pyspark-client==4.2.0' \\
       python tests/scripts/gen_sverify_probe_goldens.py --probes <clone>/engines/spark/probes/probes.json \\
-      --sverify-rev <git rev of the clone> --remote sc://127.0.0.1:15012 \\
+      --remote sc://127.0.0.1:15012 \\
       --out tests/fixtures/spark-4.2.0/sverify-probes.json
 """
 
@@ -26,6 +26,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 from pathlib import Path
 
 FORMAT_VERSION = 1
@@ -52,8 +53,16 @@ MASTER = "local[2]"
 
 def ordered(sql: str) -> bool:
     """Whether the query has an ORDER BY outside every parenthesis (its rows are compared in order)."""
-    depth, out = 0, []
+    depth, out, quote = 0, [], None
     for ch in sql:
+        if quote:  # inside a string literal: no parenthesis counts (a doubled quote reopens at once)
+            quote = None if ch == quote else quote
+            out.append(" ")
+            continue
+        if ch in "'\"":
+            quote = ch
+            out.append(" ")
+            continue
         depth += (ch == "(") - (ch == ")")
         out.append(ch if depth == 0 else " ")
     return re.search(r"\bORDER\s+BY\b", "".join(out), re.IGNORECASE) is not None
@@ -80,11 +89,13 @@ def main() -> None:
 
     p = argparse.ArgumentParser()
     p.add_argument("--probes", required=True, type=Path)
-    p.add_argument("--sverify-rev", required=True)
     p.add_argument("--remote", required=True)
     p.add_argument("--out", required=True, type=Path)
     args = p.parse_args()
     probes = json.loads(args.probes.read_text(encoding="utf-8"))["probes"]
+    clone = args.probes.resolve().parents[2]  # <clone>/engines/spark/probes/probes.json
+    rev = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
+    sverify_rev = rev.stdout.strip()
     spark = SparkSession.builder.remote(args.remote).getOrCreate()
     for k, v in {**BASE_CONF, **SPARK_ONLY_CONF}.items():
         spark.conf.set(k, v)
@@ -112,7 +123,7 @@ def main() -> None:
         "format_version": FORMAT_VERSION,
         "generator": GENERATOR,
         "spark_version": spark.version,
-        "sverify_rev": args.sverify_rev,
+        "sverify_rev": sverify_rev,
         "conf": BASE_CONF,
         "spark_master": master,
         "cases": cases,
