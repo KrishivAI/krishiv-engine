@@ -6,6 +6,7 @@ import contextlib
 import os
 import statistics
 from pathlib import Path
+from typing import Any
 
 from .adapters import Measure
 
@@ -40,6 +41,53 @@ def resource_fields(meas: list[Measure], times: list[float]) -> dict:
         "syscr_median": syscr,
         "read_size_mean_bytes": (rchar / syscr) if rchar is not None and syscr else None,
     }
+
+
+# ``/proc`` counts CPU in ticks of 10 ms, so a ratio of two small sums says little: both sides need 20 ticks.
+MIN_CPU_RATIO_S = 0.2
+
+
+def cpu_spent(before: float | None, after: float | None) -> float | None:
+    """CPU seconds between two ``Engine.cpu_seconds_total`` readings; ``None`` when either is missing."""
+    return None if before is None or after is None else max(0.0, after - before)
+
+
+def cpu_pair_fields(a: str, b: str, cpus: dict[str, list[float | None]], num: str, den: str) -> dict[str, Any]:
+    """CPU fields of an interleaved comparison of the sides ``a`` and ``b``.
+
+    ``<side>_cpu_s`` are the samples, ``<side>_cpu_mean_s`` their mean: a single run of a short query is a few ticks,
+    and their rounding averages out over the runs, which a median does not do. ``cpu_ratio`` is ``num`` / ``den``
+    of the means, ``None`` below ``MIN_CPU_RATIO_S`` in total on either side. A side with a missing sample has neither.
+    """
+    out: dict[str, Any] = {}
+    totals: dict[str, float | None] = {}
+    for side in (a, b):
+        known = [c for c in cpus[side] if c is not None]
+        whole = bool(known) and len(known) == len(cpus[side])
+        totals[side] = sum(known) if whole else None
+        out[f"{side}_cpu_s"] = cpus[side]
+        out[f"{side}_cpu_mean_s"] = statistics.fmean(known) if whole else None
+    n, d = totals[num], totals[den]
+    enough = n is not None and d is not None and min(n, d) >= MIN_CPU_RATIO_S
+    out["cpu_ratio"] = out[f"{num}_cpu_mean_s"] / out[f"{den}_cpu_mean_s"] if enough else None
+    return out
+
+
+def cpu_summary(queries: dict[str, dict]) -> dict[str, Any]:
+    """Geomean of the per-query ``cpu_ratio`` over the queries that have one, and how many do."""
+    ratios = [e["cpu_ratio"] for e in queries.values() if e.get("cpu_ratio")]
+    if not ratios:
+        return {}
+    return {"cpu_geomean": statistics.geometric_mean(ratios), "cpu_queries": len(ratios)}
+
+
+def cpu_cell(seconds: float | None) -> str:
+    """CPU milliseconds for a table; ``-`` when not measured."""
+    return "-" if seconds is None else f"{seconds * 1000:.0f}"
+
+
+def ratio_cell(ratio: float | None) -> str:
+    return "-" if ratio is None else f"{ratio:.2f}"
 
 
 def evict_page_cache(root: Path) -> dict:

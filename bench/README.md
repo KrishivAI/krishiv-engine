@@ -282,6 +282,10 @@ Per query: both engines run it once (untimed, warms the page cache) and Krishiv'
 Krishiv, DuckDB, DuckDB, Krishiv give `2 * reps` samples per engine. Same Parquet files, same thread count and memory limit
 (DuckDB `threads`/`memory_limit`, Krishiv executor threads/`krishiv.memory.limit`); the OS page cache is never dropped.
 Reported: median per engine, ratio of medians with a bootstrap 95% CI, the geomean of the ratios (bootstrap CI) and the worst query.
+**CPU time** stands next to it: user + system seconds of each engine's process, read right before and right after every timed run
+(`krishiv_cpu_s`, `duckdb_cpu_s`; DuckDB's includes turning the rows into Python objects, as its wall time here does). The table shows
+the mean per run and `cpu_ratio`, the ratio of the means. The kernel counts CPU in ticks of 10 ms, so a query has a ratio only when both
+engines used 200 ms or more over all their samples.
 `/proc/loadavg` is recorded around every query; a run whose maximum exceeds 4 is marked indicative. The run holds
 `$KRISHIV_DATA/.bench.lock` (`flock`). Output: `$KRISHIV_DATA/results/<ts>_abba_tpch_sf<N>.json` plus the Markdown table on stdout.
 
@@ -376,7 +380,7 @@ uv run krishiv-bench ab --suite tpch --sf 10 --a-runner $R --b-runner $R --b-con
 Before the first sample the run waits (up to 15 min) for the 1-minute load average to fall below 2. Both runners stay alive for the run and each keeps its own memory limit (`--memory-limit`, default 12g), so budget for two. Per query
 both sides run once and their rows must match (type-aware, as `abba`); a mismatch or error fails the query and it is never timed. Then
 `--reps` blocks of A B B A. The table and `$KRISHIV_DATA/results/<ts>_ab_<suite>_sf<N>.json` hold the per-query medians, B/A ratio with a
-bootstrap 95% CI, the spread of each side ((max - min) / median), the geomean and the load. The JSON records per side the runner path,
+bootstrap 95% CI, the spread of each side ((max - min) / median), CPU time per side and its B/A ratio (as `abba`), the geomean and the load. The JSON records per side the runner path,
 `--conf` list, `--a-sha`/`--b-sha` and the runner's `--build-info` (stored as `null` for runners that predate it).
 
 ## Groupby and join suites (`h2o-groupby`, `h2o-join`)
@@ -607,7 +611,7 @@ Sail, and Krishiv's spill bytes (the runner does not report them yet).
 | `read_bytes_median` | bytes fetched from the storage layer; 0 when the run came from the page cache |
 | `rchar_median`, `syscr_median` | bytes requested of read syscalls (cache hits included) and the number of those syscalls |
 | `read_size_mean_bytes` | `rchar / syscr`: small values mean many small reads |
-| `cpu_seconds_median`, `avg_cores` | user+system CPU seconds; median of CPU / wall per sample |
+| `cpu_seconds_median`, `avg_cores` | user+system CPU seconds; median of CPU / wall per sample. `report` lists the CPU time of every query with its ratio |
 | `peak_rss_bytes`, `spill_bytes` | maximum over the samples; spill is `null` where the engine does not report it |
 
 `krishiv-bench report` shows them in its "Resource use" table. A process of the tree that exits inside a sample

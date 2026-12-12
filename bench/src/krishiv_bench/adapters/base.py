@@ -105,6 +105,14 @@ class Engine(ABC):
         rows = self.run(query)
         return len(rows), time.perf_counter() - t0
 
+    def cpu_seconds_total(self) -> float | None:
+        """User + system CPU seconds the engine has used so far, or ``None`` when it cannot be read.
+
+        The interleaved harnesses read it right before and right after a timed run. It is one read of ``/proc``, with
+        no sampler thread beside the run (``begin_measure`` has one).
+        """
+        return None
+
     # The full result of the last ``timed_run`` as an Arrow table (or something ``_as_arrow`` turns into one), kept
     # until ``result_checksum`` takes it. The conversion and the checksum happen outside the timed span.
     _pending: Any = None

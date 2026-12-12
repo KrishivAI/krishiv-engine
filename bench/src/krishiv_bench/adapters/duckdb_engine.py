@@ -120,6 +120,10 @@ class DuckDBEngine(Engine):
             syscr=io.syscr,
         )
 
+    def cpu_seconds_total(self) -> float | None:
+        # This process only: DuckDB runs in it, and a Krishiv runner beside it is a child process.
+        return self._p.read()[2]
+
     def teardown(self) -> None:
         if self.con:
             self.con.close()

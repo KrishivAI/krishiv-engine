@@ -525,3 +525,45 @@ def test_workers_spill_to_the_data_root_unless_told_otherwise(monkeypatch, tmp_p
     assert (tmp_path / "tmp" / "spill").is_dir()
     monkeypatch.setenv("POLARS_TEMP_DIR", "/elsewhere")
     assert worker_env()["POLARS_TEMP_DIR"] == "/elsewhere"
+
+
+def test_cpu_ratio_needs_enough_ticks_and_complete_samples():
+    few = resources.cpu_pair_fields("a", "b", {"a": [0.01, 0.02], "b": [1.0, 1.0]}, num="b", den="a")
+    assert few["a_cpu_mean_s"] == pytest.approx(0.015)
+    assert few["cpu_ratio"] is None  # three ticks on one side
+    hole = resources.cpu_pair_fields("a", "b", {"a": [1.0, None], "b": [1.0, 1.0]}, num="a", den="b")
+    assert hole["a_cpu_mean_s"] is None
+    assert hole["cpu_ratio"] is None
+    assert resources.cpu_spent(2.0, 5.0) == 3.0
+    assert resources.cpu_spent(None, 5.0) is None
+
+
+def test_duckdb_reports_the_cpu_its_runs_use(tmp_path: Path):
+    from krishiv_bench.adapters import Dataset, Query
+    from krishiv_bench.adapters.duckdb_engine import DuckDBEngine
+
+    duck = DuckDBEngine(threads=1, memory_limit="1GB")
+    duck.setup(Dataset("none", 1, tmp_path, []))
+    try:
+        before = duck.cpu_seconds_total()
+        duck.run(Query("q", "select sum(hash(i)) from range(100000000) t(i)", "x"))
+        spent = resources.cpu_spent(before, duck.cpu_seconds_total())
+    finally:
+        duck.teardown()
+    assert spent is not None
+    assert spent > 0.0
+
+
+def test_the_report_lists_cpu_time_per_query():
+    from krishiv_bench.report import cpu_table
+
+    def res(**cpu):
+        return {"queries": {q: {"cpu_seconds_median": c} for q, c in cpu.items()}}
+
+    both = {"duckdb": res(q01=2.0, q02=0.01), "krishiv": res(q01=1.0, q02=0.02)}
+    text = "\n".join(cpu_table(both, ["duckdb", "krishiv"], "duckdb", ["q01", "q02"]))
+    assert "| q01 | 2000 | 1000 | 0.50x |" in text
+    assert "| q02 | 10 | 20 | - |" in text
+    assert "**0.50x** (1)" in text
+    none = {"duckdb": res(q01=None), "krishiv": {"queries": {}}}
+    assert cpu_table(none, ["duckdb", "krishiv"], "duckdb", ["q01"]) == []

@@ -35,7 +35,7 @@ from pathlib import Path
 
 from . import session_modes
 from .base import Dataset, Engine, Measure, Query
-from .proc_mem import TreeProc, tree_measure
+from .proc_mem import TreeProc, tree_cpu_seconds, tree_measure
 
 
 def _enc(path: Path) -> str:
@@ -139,6 +139,9 @@ class KrishivEngine(Engine):
     def end_measure(self) -> Measure:
         tree, self._tree = self._tree, None
         return tree_measure(tree)
+
+    def cpu_seconds_total(self) -> float | None:
+        return None if self._proc is None else tree_cpu_seconds(self._proc.pid)
 
     def config(self) -> dict:
         return {

@@ -313,6 +313,10 @@ def test_run_abba_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ca
     result = json.loads(out.read_text())
     assert result["queries"]["q01"]["status"] == "ok"
     assert len(result["queries"]["q01"]["duckdb_s"]) == 4
+    for side in ("krishiv", "duckdb"):  # both engines' processes are read around every timed run
+        cpu = result["queries"]["q01"][f"{side}_cpu_s"]
+        assert len(cpu) == 4
+        assert all(c >= 0 for c in cpu)
     assert result["summary"]["queries_ok"] == 1
     assert "Geomean over 1/1" in capsys.readouterr().out
     assert abba.report_from_file(out).startswith("| query")
