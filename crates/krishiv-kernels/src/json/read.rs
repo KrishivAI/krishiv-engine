@@ -107,9 +107,11 @@ pub fn read_json(
     let mut records = corrupt.map(|_| StringViewBuilder::with_capacity(json.len()));
     for i in 0..json.len() {
         ctx.malformed.store(false, Relaxed);
-        *ctx.not_a_float
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        if fail_fast {
+            *ctx.not_a_float
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+        }
         if json.is_null(i) {
             out.append_null().map_err(|e| match e {
                 Fault::Internal(e) => e,
@@ -142,15 +144,7 @@ pub fn read_json(
             }
             // A string that is not a float for a float or double field is its own error
             // (Spark's `StringAsDataTypeException`, raised as is).
-            Err(Fault::Poison | Fault::Sealed)
-                if fail_fast
-                    && let Some(f) = ctx
-                        .not_a_float
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take()
-                    && let Some(name) = f.field =>
-            {
+            Err(Fault::Poison | Fault::Sealed) if fail_fast && let Some(f) = ctx.take_note() => {
                 return Err(MalformedRecordInParsingCannotParseStringAsDatatype {
                     bad_record: text.to_owned(),
                     fail_fast_mode: "FAILFAST".to_owned(),
@@ -158,7 +152,7 @@ pub fn read_json(
                         "'{}'",
                         f.value.replace('\\', "\\\\").replace('\'', "\\'")
                     ),
-                    field_name: format!("`{}`", name.replace('`', "``")),
+                    field_name: sql_id(&f.field),
                     target_type: f.target.to_owned(),
                     input_type: "StringType".to_owned(),
                 }
@@ -290,26 +284,64 @@ struct Ctx<'a> {
 /// A string that is not a float, noted for the error `FAILFAST` raises.
 struct NotAFloat {
     value: String,
-    /// The innermost struct field it was read for, once known.
-    field: Option<String>,
-    /// `"DOUBLE"` or `"FLOAT"`, quoted.
+    /// The struct field it was read for.
+    field: String,
+    /// `DoubleType` or `FloatType` (Spark's `DataType.toString`).
     target: &'static str,
 }
 
+/// A field name as Spark's `toSQLId` prints it: the dotted parts of the name, each in backticks. (A
+/// backtick inside a name is doubled here; Spark raises `INVALID_ATTRIBUTE_NAME_SYNTAX` instead.)
+fn sql_id(name: &str) -> String {
+    name.split('.')
+        .map(|part| format!("`{}`", part.replace('`', "``")))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 impl Ctx<'_> {
-    /// Notes the first string a float field refused (`FAILFAST` only).
-    fn note_not_a_float(&self, value: &str, target: &'static str) {
-        if matches!(self.opts.mode, ParseMode::FailFast) {
-            let mut slot = self
-                .not_a_float
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            slot.get_or_insert_with(|| NotAFloat {
-                value: value.to_owned(),
-                field: None,
+    /// Takes the note of the row, if one was made.
+    fn take_note(&self) -> Option<NotAFloat> {
+        self.not_a_float
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// Notes the string a float or double struct field refused (`FAILFAST` only). Only a field whose
+    /// own value is a non-empty string counts (Spark's `StringAsDataTypeException`): an array element,
+    /// a map value or an empty string is an ordinary bad record (for an array element Spark 4.2.1 fails with a raw
+    /// `NullPointerException`; this crate raises the ordinary error instead). `span` is the field's value in `text`.
+    fn note_not_a_float(&self, field: &Field, builder: &Builder, span: (usize, usize), text: &str) {
+        if !matches!(self.opts.mode, ParseMode::FailFast) {
+            return;
+        }
+        let target = match builder {
+            Builder::Scalar(Scalar::F32(_)) => "FloatType",
+            Builder::Scalar(Scalar::F64(_)) => "DoubleType",
+            _ => return,
+        };
+        let Some(body) = text.get(span.0..span.1) else {
+            return;
+        };
+        let mut lexer = Lexer::new(body, self.opts.lexer());
+        let Ok(Some(Token::Str(raw))) = lexer.next() else {
+            return;
+        };
+        let Some(value) = raw.unescape_value(self.opts.allow_backslash_escaping_any) else {
+            return;
+        };
+        if value.is_empty() {
+            return;
+        }
+        self.not_a_float
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| NotAFloat {
+                value,
+                field: field.name().clone(),
                 target,
             });
-        }
     }
 }
 
@@ -420,7 +452,22 @@ fn read_struct(
         return Err(Poison.into());
     }
     let text = lexer.text();
-    for (field, child) in fields.iter().zip(children.iter_mut()) {
+    // `FAILFAST` raises for the first failing value in document order (Spark's `convertObject` walks the
+    // object, not the schema), so the fields are read in the order their keys appear; a field with no key
+    // cannot fail. Other modes read in schema order, as the failures there are per field.
+    let mut order: Vec<usize> = (0..fields.len()).collect();
+    if matches!(ctx.opts.mode, ParseMode::FailFast) {
+        order.sort_by_key(|&i| {
+            fields
+                .get(i)
+                .and_then(|f| spans.iter().position(|(key, ..)| key == f.name()))
+                .unwrap_or(usize::MAX)
+        });
+    }
+    for i in order {
+        let (Some(field), Some(child)) = (fields.get(i), children.get_mut(i)) else {
+            continue;
+        };
         if corrupt.is_some_and(|name| name == field.name()) {
             child.append_null()?;
             continue;
@@ -466,14 +513,7 @@ fn read_field(
     match read_span(child, span, text, ctx) {
         Ok(()) => Ok(()),
         Err(Fault::Poison | Fault::Sealed) if fail_fast => {
-            if let Some(f) = ctx
-                .not_a_float
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_mut()
-            {
-                f.field.get_or_insert_with(|| field.name().clone());
-            }
+            ctx.note_not_a_float(field, child, span, text);
             Err(Poison.into())
         }
         // The field sealed itself as `NULL`: it is complete.
@@ -523,6 +563,7 @@ fn last_readable(
             Ok(()) => last = Some(span),
             Err(Fault::Poison | Fault::Sealed) => {
                 if matches!(ctx.opts.mode, ParseMode::FailFast) {
+                    ctx.note_not_a_float(field, &scratch, span, text);
                     return Err(Poison.into());
                 }
                 ctx.malformed.store(true, Relaxed);
@@ -1227,20 +1268,14 @@ fn read_string(raw: RawStr<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), F
                 b.append_value(f32_from_f64(v));
                 Ok(())
             }
-            None => {
-                ctx.note_not_a_float(&text, "\"FLOAT\"");
-                Err(Poison.into())
-            }
+            None => Err(Poison.into()),
         },
         Scalar::F64(b) => match quoted_special(&text, ctx) {
             Some(v) => {
                 b.append_value(v);
                 Ok(())
             }
-            None => {
-                ctx.note_not_a_float(&text, "\"DOUBLE\"");
-                Err(Poison.into())
-            }
+            None => Err(Poison.into()),
         },
         Scalar::YearMonth {
             builder,
