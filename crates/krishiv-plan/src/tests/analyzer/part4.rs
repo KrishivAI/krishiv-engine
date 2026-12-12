@@ -326,6 +326,38 @@ fn order_by_ordinal_counts_missing_columns_when_legacy() {
         crate::SortOrder::asc(int(2)),
     ]);
     assert_eq!(class(&run(none, &legacy)), "ORDER_BY_POS_OUT_OF_RANGE");
+    // A zero, negative or too large position is out of range before a key that does not
+    // resolve, against the columns the other keys add (Spark 4.2.1 / 4.3.0: `SELECT a ... ORDER
+    // BY -1, 2, b, missing` is position -1, and `ORDER BY 5, 2, b, missing` position 5, valid
+    // range [1, 2]).
+    for bad in [-1, 0, 5] {
+        let plan = LogicalPlan::table(["t"]).project(vec![c("a")]).sort(vec![
+            crate::SortOrder::asc(int(bad)),
+            crate::SortOrder::asc(int(2)),
+            crate::SortOrder::asc(c("b")),
+            crate::SortOrder::asc(c("missing")),
+        ]);
+        let err = run(plan, &legacy).unwrap_err();
+        assert_eq!(
+            err.error.error_class().name(),
+            "ORDER_BY_POS_OUT_OF_RANGE",
+            "{bad}"
+        );
+        let params: Vec<_> = err
+            .error
+            .message_parameters()
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect();
+        assert!(
+            params.contains(&("index".to_owned(), bad.to_string())),
+            "{params:?}"
+        );
+        assert!(
+            params.contains(&("size".to_owned(), "2".to_owned())),
+            "{params:?}"
+        );
+    }
 }
 
 /// `GROUP BY` attribute precedence and `HAVING`/`ORDER BY` over the

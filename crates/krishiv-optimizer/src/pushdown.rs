@@ -466,6 +466,7 @@ fn push(
             input,
             grouping: Grouping::GroupBy(keys),
             aggregates,
+            unsorted_map_keys_from: _,
         } if !keys.is_empty() && aggregates.iter().all(|e| is_deterministic(e)) => {
             let (own, child) = (ids(plan), ids(input));
             let aliases: AttrMap<Arc<Expr>> = alias_map(aggregates)

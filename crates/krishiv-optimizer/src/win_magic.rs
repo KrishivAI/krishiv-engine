@@ -129,6 +129,7 @@ impl Rule<'_> {
             input: s,
             grouping: Grouping::GroupBy(keys),
             aggregates,
+            unsorted_map_keys_from: _,
         } = &node.node
         else {
             return None;

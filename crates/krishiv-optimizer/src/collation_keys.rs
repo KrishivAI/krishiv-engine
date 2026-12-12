@@ -283,6 +283,7 @@ fn distinct_over_keys(
     input: &Arc<LogicalPlan>,
     keys: &[Arc<Expr>],
     aggregates: &[Arc<Expr>],
+    map_from: Option<usize>,
     next: &mut u64,
 ) -> Res<Option<Arc<LogicalPlan>>> {
     let mut found = Vec::new();
@@ -400,6 +401,9 @@ fn distinct_over_keys(
         input: Arc::clone(input),
         grouping: Grouping::GroupBy(grouping),
         aggregates: items,
+        // The inner groups by the keys, then the value: the map argument keeps the position the
+        // input aggregate's boundary names.
+        unsorted_map_keys_from: map_from,
     });
     inner.origin = p.origin;
     let mut rewritten = Vec::with_capacity(aggregates.len());
@@ -418,6 +422,7 @@ fn distinct_over_keys(
         input: Arc::new(inner),
         grouping: Grouping::GroupBy(outer_keys),
         aggregates: rewritten,
+        unsorted_map_keys_from: None,
     });
     outer.origin = p.origin;
     aggregate(&Arc::new(outer), next).map(Some)
@@ -448,6 +453,7 @@ fn aggregate(p: &Arc<LogicalPlan>, next: &mut u64) -> Res<Arc<LogicalPlan>> {
         input,
         grouping: Grouping::GroupBy(keys),
         aggregates,
+        unsorted_map_keys_from,
     } = &p.node
     else {
         return Ok(Arc::clone(p));
@@ -460,7 +466,9 @@ fn aggregate(p: &Arc<LogicalPlan>, next: &mut u64) -> Res<Arc<LogicalPlan>> {
     if found.iter().any(|f| python_udaf(f)) {
         return Ok(Arc::clone(p));
     }
-    if let Some(done) = distinct_over_keys(p, input, keys, aggregates, next)? {
+    if let Some(done) =
+        distinct_over_keys(p, input, keys, aggregates, *unsorted_map_keys_from, next)?
+    {
         return Ok(done);
     }
     let held: Vec<Arc<Expr>> = keys.iter().filter(|k| collated(k)).cloned().collect();
@@ -480,6 +488,7 @@ fn aggregate(p: &Arc<LogicalPlan>, next: &mut u64) -> Res<Arc<LogicalPlan>> {
         input: Arc::clone(input),
         grouping: Grouping::GroupBy(grouping),
         aggregates,
+        unsorted_map_keys_from: *unsorted_map_keys_from,
     });
     out.origin = p.origin;
     Ok(Arc::new(out))

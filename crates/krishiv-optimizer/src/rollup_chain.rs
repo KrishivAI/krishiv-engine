@@ -179,6 +179,7 @@ fn rewrite(
         input,
         grouping: Grouping::GroupBy(group),
         aggregates,
+        unsorted_map_keys_from,
     } = &p.node
     else {
         return None;
@@ -560,6 +561,7 @@ fn rewrite(
             input: rebuilt,
             grouping: Grouping::GroupBy(group.clone()),
             aggregates: aggregates.clone(),
+            unsorted_map_keys_from: *unsorted_map_keys_from,
         })
         .with_origin(p.origin),
     ))

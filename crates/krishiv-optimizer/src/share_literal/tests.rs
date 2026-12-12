@@ -235,6 +235,7 @@ fn eager_with(state: u64, out: u64, merged: bool) -> (Arc<LogicalPlan>, AttrId) 
         input,
         grouping: Grouping::GroupBy(keys),
         aggregates,
+        unsorted_map_keys_from: _,
     } = &top.node
     else {
         panic!("not a grouped aggregate: {top}");
@@ -255,6 +256,7 @@ fn eager_with(state: u64, out: u64, merged: bool) -> (Arc<LogicalPlan>, AttrId) 
         input: partial,
         grouping: Grouping::GroupBy(keys.clone()),
         aggregates: vec![Arc::clone(&aggregates[0]), merged],
+        unsorted_map_keys_from: None,
     }));
     (plan, g)
 }

@@ -10,6 +10,7 @@
 //! | `ARITHMETIC_OVERFLOW` text of `int`/`bigint` `+ - *`, unary `-`, `abs` | `integer overflow` / `long overflow` (`byte`/`short` for unary) | as 4.0 | `overflow` | as 4.2 |
 //! | `%`, `pmod`, `try_mod` by zero | `DIVIDE_BY_ZERO` | `REMAINDER_BY_ZERO` | `REMAINDER_BY_ZERO` | as 4.2 |
 //! | `upper`/`lower` of the 56 code points that gained a case mapping in Unicode 17 | unchanged | unchanged | mapped | mapped |
+//! | `make_date`/`make_timestamp` with a field out of range (ANSI) | `DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION` | as 4.0 | as 4.0 | `.WITHOUT_SUGGESTION` |
 
 /// A supported Spark release line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]

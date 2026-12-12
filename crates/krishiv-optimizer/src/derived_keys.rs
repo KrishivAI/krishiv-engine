@@ -134,6 +134,7 @@ fn at_aggregate(p: Arc<LogicalPlan>, cx: &mut Context<'_>) -> Arc<LogicalPlan> {
         input,
         grouping,
         aggregates,
+        unsorted_map_keys_from,
     } = &p.node
     else {
         return p;
@@ -311,6 +312,8 @@ fn at_aggregate(p: Arc<LogicalPlan>, cx: &mut Context<'_>) -> Arc<LogicalPlan> {
             input: Arc::clone(input),
             grouping: Grouping::GroupBy(kept),
             aggregates: outputs,
+            unsorted_map_keys_from: unsorted_map_keys_from
+                .map(|n| n - moved.iter().filter(|m| m.index < n).count()),
         })
         .with_origin(p.origin),
     );

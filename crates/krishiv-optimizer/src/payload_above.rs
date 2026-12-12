@@ -290,10 +290,16 @@ fn at_aggregate(
         input,
         grouping,
         aggregates: outputs,
+        unsorted_map_keys_from,
     } = &agg.node
     else {
         return None;
     };
+    // Map keys compared by entry order (the distinct rewrite under profiles before 4.3)
+    // would group by sorted entries in a partial phase: left as it is.
+    if unsorted_map_keys_from.is_some() {
+        return None;
+    }
     let mut found = Vec::new();
     let mut budget = MAX_WALK;
     let mut expand = false;
@@ -851,6 +857,7 @@ fn try_candidate(
             input: below,
             grouping: Grouping::GroupBy(group_cols.iter().map(column).collect()),
             aggregates: agg_outputs,
+            unsorted_map_keys_from: None,
         })
         .with_origin(agg.origin),
     );

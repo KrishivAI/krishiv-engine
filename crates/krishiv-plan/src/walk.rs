@@ -448,6 +448,7 @@ impl Teardown {
                 input,
                 grouping,
                 aggregates,
+                ..
             } => {
                 self.plans.push(input);
                 match grouping {

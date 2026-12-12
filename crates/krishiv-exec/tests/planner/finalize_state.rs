@@ -67,6 +67,7 @@ fn finalized(plan: &Plan, shape: Shape) -> Plan {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from: _,
             } = &p.node
             else {
                 return Ok::<_, Infallible>(p);

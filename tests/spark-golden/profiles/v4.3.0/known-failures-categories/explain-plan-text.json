@@ -1,0 +1,14 @@
+{
+  "adr": "0023",
+  "category": "explain-plan-text",
+  "format_version": 1,
+  "kind": "divergence",
+  "rules": [
+    {
+      "file": "^explain(-aqe|-cbo)?$",
+      "order": 1,
+      "query": "^\\s*(?i:explain)\\b"
+    }
+  ],
+  "summary": "EXPLAIN statements: Spark's expected output is its own plan text (operator tree, AdaptiveSparkPlan, codegen ids, Statistics); Krishiv's EXPLAIN prints its own plan, and refuses EXPLAIN of CREATE VIEW and INSERT. Owner decision 2026-11-29 (accepted exclusion)."
+}

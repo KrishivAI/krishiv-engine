@@ -101,6 +101,7 @@ pub(super) fn rewrite(
         legacy_null_in_empty: conf.legacy_null_in_empty_list,
         in_join_as_join: conf.in_join_condition_as_join,
         legacy_scalar_count: conf.legacy_scalar_count,
+        maps_keep_order: profile < SparkProfile::V4_3 || !conf.insert_map_sort_in_distinct,
         nested_count_fix: conf.nested_count_fix(),
         single_join: conf.scalar_single_join && profile != SparkProfile::V3_5,
         legacy_group_by: conf.legacy_group_by_non_equality,
@@ -143,6 +144,8 @@ pub(super) struct Rewriter {
     in_join_as_join: bool,
     /// `spark.sql.optimizer.decorrelateSubqueryLegacyIncorrectCountHandling.enabled`.
     legacy_scalar_count: bool,
+    /// Distinct map arguments keep their entry order (before 4.3, or the sort setting off).
+    maps_keep_order: bool,
     nested_count_fix: bool,
     /// `spark.sql.optimizer.scalarSubqueryUseSingleJoin` (always off for 3.5).
     single_join: bool,
@@ -627,7 +630,14 @@ impl Rewriter {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
-            } => self.aggregate(&p, Arc::clone(input), keys, aggregates),
+                unsorted_map_keys_from,
+            } => self.aggregate(
+                &p,
+                Arc::clone(input),
+                keys,
+                aggregates,
+                *unsorted_map_keys_from,
+            ),
             PlanNode::Join {
                 left,
                 right,
@@ -1109,6 +1119,7 @@ impl Rewriter {
         input: Arc<LogicalPlan>,
         keys: &[Arc<Expr>],
         aggregates: &[Arc<Expr>],
+        unsorted_map_keys_from: Option<usize>,
     ) -> R<Arc<LogicalPlan>> {
         let aggregates = &split::share_keys(keys, aggregates);
         let all: Vec<Arc<Expr>> = keys.iter().chain(aggregates).cloned().collect();
@@ -1151,6 +1162,7 @@ impl Rewriter {
                 input: base,
                 grouping: Grouping::GroupBy(split::group_joined(all, &aggregates, &before)),
                 aggregates,
+                unsorted_map_keys_from,
             },
             p.origin,
         ))
@@ -1468,6 +1480,7 @@ impl Rewriter {
                 input,
                 grouping: Grouping::GroupBy(keys),
                 aggregates,
+                unsorted_map_keys_from,
             } if keep && !keys.is_empty() && !keys.iter().any(|k| has_outer(Node::Expr(k))) => {
                 let (inner, corr) = self.pull(input, true)?;
                 if !corr.iter().all(|c| is_outer_equality(c) || outer_only(c)) {
@@ -1503,6 +1516,7 @@ impl Rewriter {
                     input: inner,
                     grouping: Grouping::GroupBy(keys),
                     aggregates,
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
                 };
                 Ok((node(agg, plan.origin), corr))
             }
@@ -1602,3 +1616,10 @@ pub(in crate::analyzer) use support::*;
 mod domain;
 
 mod scalar;
+
+impl Rewriter {
+    /// [`Analyzer::distinct_keeps_map_order`] for an aggregate this pass rebuilds.
+    pub(super) fn keeps_map_order(&self, grouping: &[Arc<Expr>], aggregates: &[Arc<Expr>]) -> bool {
+        super::ops::distinct::keeps_map_order(self.maps_keep_order, grouping, aggregates)
+    }
+}

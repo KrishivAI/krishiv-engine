@@ -235,7 +235,9 @@ impl Resolver<'_> {
                 && matches!(lk, Kind::Date | Kind::Timestamp)
                 && matches!(rk, Kind::Date | Kind::Timestamp);
             let calendar = lk == Kind::Calendar || rk == Kind::Calendar;
-            if !ansi(lk) && !ansi(rk) && !datetimes && !calendar {
+            // `time + NULL`, `time - NULL` and `time - time` follow the operator.
+            let times = matches!(op, "+" | "-") && kids.iter().any(is_time);
+            if !ansi(lk) && !ansi(rk) && !datetimes && !calendar && !times {
                 return Ok(None);
             }
             let Some(inner) = self.operator(op, origin, kids, cx, true)? else {
@@ -806,7 +808,6 @@ impl Resolver<'_> {
         exact: bool,
         subtract: bool,
     ) -> Result<Option<Bound>, AnalysisError> {
-        let is_time = |b: &Bound| matches!(b.ty.data_type, Some(DataType::Time { .. }));
         if !is_time(l) && !is_time(r) {
             return Ok(None);
         }
@@ -1043,6 +1044,11 @@ impl Resolver<'_> {
         scaled.ty.nullable = nullable;
         Ok(scaled)
     }
+}
+
+/// Whether the value is a `TIME`.
+fn is_time(b: &Bound) -> bool {
+    matches!(b.ty.data_type, Some(DataType::Time { .. }))
 }
 
 /// A `try_*` function, in any case: its name and the operator it evaluates.

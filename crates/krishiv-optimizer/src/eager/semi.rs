@@ -171,6 +171,7 @@ fn build(
         let PlanNode::Aggregate {
             grouping,
             aggregates,
+            unsorted_map_keys_from,
             ..
         } = &plan.node
         else {
@@ -181,6 +182,7 @@ fn build(
                 input: joined,
                 grouping: grouping.clone(),
                 aggregates: aggregates.clone(),
+                unsorted_map_keys_from: *unsorted_map_keys_from,
             })
             .with_origin(plan.origin),
         )
@@ -385,6 +387,7 @@ fn distinct(
             input: Arc::clone(input),
             grouping: Grouping::GroupBy(cols.clone()),
             aggregates: cols,
+            unsorted_map_keys_from: None,
         })
         .with_origin(like.origin),
     )

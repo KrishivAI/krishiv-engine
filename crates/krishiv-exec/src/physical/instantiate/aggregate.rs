@@ -43,21 +43,31 @@ pub(crate) fn aggregate_spec(
         spill,
         require_unit_weights: false,
         moments: crate::aggregate::MomentRules::of(env),
+        unsorted_map_keys_from: a.unsorted_map_keys_from.unwrap_or(usize::MAX),
         udafs: UdafEnv::of(env.udfs.as_ref(), env.zone),
     }
 }
 
 /// The aggregate of `spec` over `input` (two for `DISTINCT` aggregates, or
 /// one counting at the merge with `count_at_merge`: see
-/// [`crate::aggregate::distinct_plan_with`]).
+/// [`crate::aggregate::distinct_plan_with`]); the distinct arguments keep
+/// their map entry order with `keep_map_order` (the plan's
+/// `unsorted_map_keys_from`, set by the planner), else their entries are sorted.
 pub(crate) fn aggregate_node(
     input: Arc<dyn ExecNode>,
     spec: AggregateSpec,
     distinct: &[bool],
     count_at_merge: bool,
+    keep_map_order: bool,
 ) -> Result<Arc<dyn ExecNode>> {
     if distinct.iter().any(|d| *d) {
-        crate::aggregate::distinct_plan_with(input, spec, distinct, count_at_merge)
+        crate::aggregate::distinct_plan_keeping(
+            input,
+            spec,
+            distinct,
+            count_at_merge,
+            keep_map_order,
+        )
     } else {
         Ok(AggregateNode::new(input, HashAggregate::new(spec)?))
     }
@@ -364,12 +374,21 @@ impl Instantiation<'_> {
         sorted: Option<SortedRuns>,
     ) -> Result<Arc<dyn ExecNode>> {
         let addr = std::ptr::from_ref(n).addr();
+        // The plan carries whether distinct arguments keep map entry order (the analyzer decided
+        // from the profile and `insertMapSortInDistinctAggregates`, `unsorted_map_keys_from`).
+        let keep_map_order = spec.unsorted_map_keys_from != usize::MAX;
         if distinct.iter().any(|d| *d)
             || !(self.output_filters.contains_key(&addr)
                 || self.output_bounds.contains_key(&addr)
                 || sorted.is_some())
         {
-            return aggregate_node(input, spec, distinct, self.worker.distinct_count_at_merge());
+            return aggregate_node(
+                input,
+                spec,
+                distinct,
+                self.worker.distinct_count_at_merge(),
+                keep_map_order,
+            );
         }
         let schema = spec.output_schema()?;
         let agg = self.with_output_filter(n, &schema, HashAggregate::new(spec)?)?;

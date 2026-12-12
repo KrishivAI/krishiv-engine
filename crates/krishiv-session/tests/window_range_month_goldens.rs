@@ -297,7 +297,11 @@ const KNOWN_GAPS: &[(&str, &str)] = &[
 #[test]
 fn range_month_windows_match_spark() {
     let g = fixture();
-    let s = Session::new().unwrap();
+    // The goldens were recorded on Spark 4.2.0.
+    let s = Session::builder()
+        .profile(krishiv_plan::analyzer::SparkProfile::V4_2)
+        .build()
+        .unwrap();
     let mut report = String::new();
     let (mut checked, mut skipped, mut gaps) = (0, Vec::new(), 0);
     for case in g["cases"].as_array().unwrap() {

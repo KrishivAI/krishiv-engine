@@ -319,6 +319,7 @@ impl Display for NodeLine<'_> {
             PlanNode::Aggregate {
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
                 ..
             } => {
                 f.write_str("Aggregate ")?;
@@ -334,7 +335,11 @@ impl Display for NodeLine<'_> {
                         f.write_str(")")?;
                     }
                 }
-                write!(f, ", [{}]", List(aggregates))
+                write!(f, ", [{}]", List(aggregates))?;
+                match unsorted_map_keys_from {
+                    Some(n) => write!(f, ", map keys from {n} unsorted"),
+                    None => Ok(()),
+                }
             }
             PlanNode::Join {
                 kind, condition, ..

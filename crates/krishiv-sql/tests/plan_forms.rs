@@ -1290,7 +1290,8 @@ const REJECTED: &[(&str, ErrorClass)] = &[
 const NOT_LOWERED: &[(&str, ErrorClass)] = &[
     (
         "SELECT a, sum(b) OVER (ROWS BETWEEN a PRECEDING AND CURRENT ROW) FROM t",
-        ErrorClass::LegacyErrorTemp0064,
+        // The parser defaults to Spark 4.3, which named this refusal's class.
+        ErrorClass::InvalidSqlSyntaxInvalidWindowFrameBound,
     ),
     (
         "SELECT a FROM t WHERE a > ANY (SELECT x FROM u)",

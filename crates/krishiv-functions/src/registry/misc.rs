@@ -24,13 +24,14 @@
 
 use krishiv_common::error::{
     DatatypeMismatchNonFoldableInput, DatatypeMismatchUnexpectedInputType,
-    InvalidParameterValueLong, KrishivError, SeedExpressionIsUnfoldable,
+    DatatypeMismatchValueOutOfRange, InvalidParameterValueLong, KrishivError,
+    SeedExpressionIsUnfoldable,
 };
 use krishiv_types::DataType;
 
 use super::super::uniform::{UniformKind, uniform_result};
 use super::defs::{Spec, scalar};
-use crate::signature::{ArgType, CallTypes, Constant, Inputs};
+use crate::signature::{ArgType, CallTypes, Constant, Inputs, SparkProfile};
 
 /// `version`, `current_database` (`current_schema`), `current_catalog`,
 /// `input_file_name`: a non-nullable string; `input_file_block_start` /
@@ -295,7 +296,55 @@ fn randstr(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
             Some(_) => {}
         }
     }
+    // Spark 4.3 refuses a negative length while typing the call, even over no
+    // rows; older releases raise it when a row is drawn.
+    if c.profile() >= SparkProfile::V4_3
+        && let Some(n) = c.constant(0).and_then(|k| int_value(k, c.ansi()))
+        && n < 0
+    {
+        return Err(DatatypeMismatchValueOutOfRange {
+            sql_expr: call_sql("randstr", c),
+            expr_name: "`length`".to_owned(),
+            value_range: "[0, 2147483647]".to_owned(),
+            current_value: n.to_string(),
+        }
+        .into());
+    }
     Ok(ArgType::new(DataType::String, false))
+}
+
+/// The `INT` a literal length casts to. Without ANSI a literal outside `INT` wraps
+/// (Java's narrowing) and a string truncates its fraction (`'-1.5'` is `-1`);
+/// with ANSI an out-of-range value is not an `INT` and is not checked here.
+fn int_value(c: &Constant, ansi: bool) -> Option<i32> {
+    match c {
+        Constant::Integral(n) | Constant::Fractional(n) => {
+            if ansi {
+                i32::try_from(*n).ok()
+            } else {
+                #[expect(clippy::cast_possible_truncation, reason = "Java's narrowing cast")]
+                Some(*n as i32)
+            }
+        }
+        Constant::String(s) => {
+            let t = s.trim();
+            if let Ok(n) = t.parse() {
+                return Some(n);
+            }
+            if ansi {
+                return None;
+            }
+            let (int, frac) = t.split_once('.')?;
+            if !frac.bytes().all(|b| b.is_ascii_digit()) || (int.is_empty() && frac.is_empty()) {
+                return None;
+            }
+            match int {
+                "" | "+" | "-" => Some(0),
+                _ => int.parse().ok(),
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Every implemented misc function.

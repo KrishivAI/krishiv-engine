@@ -327,10 +327,16 @@ impl<'a> Shape<'a> {
             input,
             grouping: Grouping::GroupBy(keys),
             aggregates: outputs,
+            unsorted_map_keys_from,
         } = &plan.node
         else {
             return None;
         };
+        // Map keys compared by entry order (the distinct rewrite under profiles before 4.3)
+        // would group by sorted entries in a partial phase: left as it is.
+        if unsorted_map_keys_from.is_some() {
+            return None;
+        }
         let mut spine = Vec::new();
         let mut at = input;
         loop {
@@ -510,6 +516,7 @@ impl<'a> Shape<'a> {
                 input: below,
                 grouping: Grouping::GroupBy(self.keys.to_vec()),
                 aggregates: outputs,
+                unsorted_map_keys_from: None,
             })
             .with_origin(self.plan.origin),
         ))

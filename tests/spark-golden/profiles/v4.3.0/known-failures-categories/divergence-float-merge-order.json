@@ -1,0 +1,15 @@
+{
+  "adr": "0023",
+  "category": "divergence-float-merge-order",
+  "format_version": 1,
+  "kind": "divergence",
+  "rules": [
+    {
+      "detail": "^rows differ",
+      "file": "^(linear-regression|group-by|udf/udf-group-by)$",
+      "order": 4,
+      "query": "(?i)\\b(regr_r2|regr_sxx|regr_sxy|regr_slope|regr_intercept|corr|skewness)\\b"
+    }
+  ],
+  "summary": "Last digits of regression and moment aggregates: Spark splits the VALUES rows over partitions and merges the partial states, Krishiv computes them in one partition; the values differ in the last digits only (relative error under 1e-14). Owner decision 2026-11-29 (accepted exclusion)."
+}

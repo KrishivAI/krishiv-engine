@@ -125,7 +125,7 @@ fn run_cli() -> Result<(), String> {
     let st = spark_tag.unwrap_or_else(|| tag.clone());
     let result = match engine_name.as_str() {
         "sql-parse" => run_with(
-            &mut ParseOnlyEngine::default(),
+            &mut ParseOnlyEngine::default().with_tag(&tag),
             &set,
             &manifest,
             &in_dql_scope,

@@ -80,6 +80,8 @@ impl Rewriter {
             input,
             grouping: Grouping::GroupBy(keys),
             aggregates,
+            // Decided again where the aggregate is rebuilt (`scalar_join`).
+            unsorted_map_keys_from: _,
         } = &plan.node
         else {
             self.check_single(plan)?;
@@ -278,11 +280,16 @@ impl Rewriter {
             };
             key_cols.push(col);
         }
+        // The rebuilt aggregate keeps the entry-order decision its calls ask for.
+        let unsorted_map_keys_from = self
+            .keeps_map_order(&grouping, &aggregates)
+            .then_some(grouping.len());
         let agg = node(
             PlanNode::Aggregate {
                 input: inner,
                 grouping: Grouping::GroupBy(grouping),
                 aggregates,
+                unsorted_map_keys_from,
             },
             plan.origin,
         );
