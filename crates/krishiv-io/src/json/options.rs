@@ -217,6 +217,9 @@ pub(crate) struct JsonOptions {
     pub ignore_corrupt_files: bool,
     /// Which file suffixes name a compression codec.
     pub suffixes: crate::text::codec::CompressionSuffixes,
+    /// A record may be read a second time (`moved.rs`): `timeParserPolicy=EXCEPTION` and a date or timestamp
+    /// among the columns read. The decoder sets it.
+    pub replays: bool,
 }
 
 impl JsonOptions {
@@ -291,6 +294,7 @@ impl JsonOptions {
             ignore_null_fields: o.bool("ignoreNullFields").unwrap_or(true),
             ignore_corrupt_files: o.bool("ignoreCorruptFiles").unwrap_or(false),
             suffixes: crate::text::codec::CompressionSuffixes::of(o),
+            replays: false,
         })
     }
 

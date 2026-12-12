@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use arrow_array::builder::StringViewBuilder;
 use arrow_array::{Array, ArrayRef, StringArray};
-use arrow_schema::{DataType as ArrowType, Field};
+use arrow_schema::{DataType as ArrowType, Field, Fields};
 use krishiv_common::error::{
     InternalError, KrishivError, MalformedRecordInParsingCannotParseJsonArraysAsStructs,
     MalformedRecordInParsingWithoutSuggestion,
@@ -170,11 +170,14 @@ fn read_rows(
         let got = per_row(read, || {
             read_top(&mut Lexer::new(read, opts.lexer()), &mut out, ctx)
         });
-        // In `FAILFAST` a record that fails fails as malformed, unless the
-        // converters, read in document order over Spark's one parser, reach
-        // an error that fails the query first (a value read in place before
-        // it, in schema order, may not be the first Spark reads).
-        if fail_fast && rewritten.is_none() && matches!(got, Err(Fault::Poison | Fault::Sealed)) {
+        // A record that fails is malformed, unless the converters, read in
+        // document order over Spark's one parser, reach an error that fails
+        // the query first: a value before a syntax error (in any mode), or,
+        // in `FAILFAST`, one after the value read in place in schema order.
+        if (fail_fast || opts.exception_check.is_some())
+            && rewritten.is_none()
+            && matches!(got, Err(Fault::Poison | Fault::Sealed))
+        {
             rewrite(text, target, ctx)?;
         }
         // The upgrade error read in place: Spark's parser may have moved
@@ -373,6 +376,8 @@ impl Tokens {
 /// The cursor's shape of a field.
 fn shape_of(f: &Field) -> cursor::Shape<&Field> {
     match f.data_type() {
+        // A calendar interval is one string.
+        t if krishiv_types::arrow::is_calendar_struct(t) => leaf_of(f),
         ArrowType::Struct(fields) => cursor::Shape::of_struct(
             fields
                 .iter()
@@ -408,18 +413,41 @@ fn leaf_of(f: &Field) -> cursor::Shape<&Field> {
 ///
 /// # Errors
 /// The error of a value that fails the query (the upgrade error outside a
-/// map), when the converters reach it.
+/// map), when the converters reach it: for any target, and in a text that
+/// does not lex when the value comes before the syntax error (Spark 3.5.7,
+/// 4.2.1 and 4.3.0 runs of `tests/scripts/probe_time_parser_exception_9.scala`).
 fn rewrite(
     text: &str,
     target: &ArrowType,
     ctx: &Ctx<'_>,
 ) -> Result<Option<(String, bool)>, KrishivError> {
-    let ArrowType::Struct(fields) = target else {
-        return Ok(None);
+    let object = text
+        .trim_start_matches([' ', '\t', '\r', '\n'])
+        .starts_with('{');
+    // Another target reads as the one member of a root object.
+    let wrapped: Fields = match target {
+        ArrowType::Struct(_) => Fields::empty(),
+        // An object is the one element of a top-level array of structs.
+        ArrowType::List(e) if object && matches!(e.data_type(), ArrowType::Struct(_)) => {
+            vec![e.as_ref().clone().with_name("")].into()
+        }
+        t => vec![Field::new("", t.clone(), true)].into(),
+    };
+    let (fields, wraps) = match target {
+        ArrowType::Struct(fields) => (fields, false),
+        _ => (&wrapped, true),
     };
     let got = per_row(text, || -> Result<_, Fault> {
         let mut tokens = Tokens::default();
-        tokens.value(&mut Lexer::new(text, ctx.opts.lexer()), 0)?;
+        if wraps {
+            tokens.push(Raw::Start(true), (0, 0));
+            tokens.push(Raw::Name(String::new()), (0, 0));
+        }
+        // The tokens before a syntax error: Spark converts their values
+        // before its parser meets the error.
+        let lexed = tokens
+            .value(&mut Lexer::new(text, ctx.opts.lexer()), 0)
+            .is_ok();
         if !matches!(tokens.raw.first(), Some(Raw::Start(true))) {
             return Ok(None);
         }
@@ -476,6 +504,9 @@ fn rewrite(
             && let Some((_, e)) = raised.into_inner().into_iter().rfind(|(n, _)| *n == at)
         {
             return Err(Fault::Internal(e));
+        }
+        if wraps || !lexed {
+            return Ok(None);
         }
         // The value each column ends with: a failed member keeps the earlier one.
         let mut last: Vec<Option<&Got>> = vec![None; fields.len()];

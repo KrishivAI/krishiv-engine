@@ -3184,7 +3184,8 @@ pub(crate) fn exception_time_parser() -> PhysNode {
         },
     ))));
     PhysNode::Project {
-        input: boxed(scan()),
+        // A Parquet scan lists no feature: the call alone does.
+        input: boxed(PhysNode::Scan(file_scan())),
         layout: vec![AttrId(1), AttrId(2)],
         items: vec![ProjectItemPlan::Expr {
             name: "d".to_owned(),

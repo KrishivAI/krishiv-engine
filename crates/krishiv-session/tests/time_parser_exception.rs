@@ -270,12 +270,14 @@ fn inference_is_not_checked() {
         .option("inferSchema", "true")
         .option("timestampFormat", DMY)
         .load([file.to_str().unwrap()]);
-    let rows: usize = block_on(df.collect())
-        .unwrap()
-        .iter()
-        .map(arrow_array::RecordBatch::num_rows)
-        .sum();
-    assert_eq!(rows, 2);
+    let batches = block_on(df.collect()).unwrap();
+    let mut got = Vec::new();
+    for b in &batches {
+        assert_eq!(b.column(0).data_type(), &arrow_schema::DataType::Utf8View);
+        let col = b.column(0).as_string_view();
+        got.extend(col.iter().map(|v| v.map(str::to_owned)));
+    }
+    assert_eq!(got, [Some(SEC61.to_owned()), Some(DAY32.to_owned())]);
 }
 
 /// `from_json`, `from_csv` and `from_xml` raise it too, with and without a pattern, in every mode
@@ -816,7 +818,7 @@ fn a_map_value_error_inside_a_struct_moves_the_parser() {
 /// Under the Spark 3.5 profile (EXCEPTION is 3.5's default) the parser moves as in 4.x: Spark 3.5.7
 /// run of `tests/scripts/probe_time_parser_exception_5.scala` gives the same rows as 4.3.0. Its
 /// FAILFAST file read fails with `_LEGACY_ERROR_TEMP_2064`, which Krishiv does not map for any 3.5
-/// file read, so only the failure and the absence of the upgrade error are checked.
+/// file read: it gives 4.x's `FAILED_READ_FILE.NO_HINT`.
 #[test]
 fn a_map_value_error_moves_the_parser_under_spark_3_5() {
     let s = session(SparkProfile::V3_5, None);
@@ -850,8 +852,118 @@ fn a_map_value_error_moves_the_parser_under_spark_3_5() {
                 .err()
                 .unwrap_or_else(|| panic!("file mapkeyx FAILFAST: no error"))
                 .to_string();
+            assert!(msg.contains("FAILED_READ_FILE.NO_HINT"), "{msg}");
             assert!(!msg.contains("PARSE_DATETIME_BY_NEW_PARSER"), "{msg}");
         }
+    }
+}
+
+/// `from_json` (`fj`) and a file read of one record in `mode`: the row and whether the record is malformed, or the
+/// error's class among those Spark gives here.
+fn record_both(s: &Session, line: &str, schema: &str, mode: &str) -> [String; 2] {
+    let run = |sql: &str| match block_on(async { s.sql(sql).await?.collect().await }) {
+        Ok(_) => function_value(s, sql),
+        Err(e) => {
+            let msg = e.to_string();
+            [
+                "PARSE_DATETIME_BY_NEW_PARSER",
+                "FAILED_READ_FILE.NO_HINT",
+                "MALFORMED_RECORD_IN_PARSING",
+            ]
+            .into_iter()
+            .find(|c| msg.contains(c))
+            .map_or(msg.clone(), str::to_owned)
+        }
+    };
+    let fj = run(&format!(
+        "SELECT CAST(from_json('{line}', '{schema}', map('dateFormat', 'dd/MM/yyyy', 'mode', '{mode}')) AS STRING)"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("r.json");
+    std::fs::write(&file, format!("{line}\n")).unwrap();
+    let df = s
+        .read()
+        .format("json")
+        .schema_ddl(&schema.replace("i interval", "i string"))
+        .unwrap()
+        .option("dateFormat", "dd/MM/yyyy")
+        .option("mode", mode)
+        .load([file.to_str().unwrap()]);
+    block_on(df.create_or_replace_temp_view("rec")).unwrap();
+    [fj, run("SELECT CAST(struct(*) AS STRING) FROM rec")]
+}
+
+/// A struct or list read part way inside a map, a calendar interval beside a moved map, and a syntax error after the
+/// value that raises: Spark converts a value before its parser reads on, so the upgrade error comes first. Spark
+/// 3.5.7, 4.2.1 and 4.3.0 runs of `tests/scripts/probe_time_parser_exception_9.scala` agree (the file read's
+/// FAILFAST class is 4.x's).
+#[test]
+fn a_value_part_way_and_a_syntax_error_after_the_value() {
+    const UP: &str = "PARSE_DATETIME_BY_NEW_PARSER";
+    let cases = [
+        (
+            r#"{"m":{"a":{"i":7,"d":"32/01/2020"}},"x":1}"#,
+            "m map<string,struct<i: int, d: date>>, x int",
+            ["{null, null}"; 2],
+        ),
+        (
+            r#"{"m":{"a":[{"i":7,"d":"01/02/2020"},{"i":8,"d":"32/01/2020"}]},"x":1}"#,
+            "m map<string,array<struct<i: int, d: date>>>, x int",
+            ["{null, null}"; 2],
+        ),
+        (
+            r#"{"i":"1 day","m":{"a":{"d":"32/01/2020"}}}"#,
+            "i interval, m map<string,struct<d: date>>",
+            ["{1 days, null}", "{1 day, null}"],
+        ),
+        (r#"{"d":"32/01/2020","x": }"#, "d date, x int", [UP; 2]),
+        (r#"{"d":"32/01/2020","x":1"#, "d date, x int", [UP; 2]),
+        (
+            r#"{"s":{"d":"32/01/2020","x": }}"#,
+            "s struct<d: date, x: int>",
+            [UP; 2],
+        ),
+        (
+            r#"{"m":{"a":"32/01/2020","b": }}"#,
+            "m map<string,date>",
+            ["{null}"; 2],
+        ),
+        (
+            r#"{"x": ,"d":"32/01/2020"}"#,
+            "x int, d date",
+            ["{null, null}"; 2],
+        ),
+        (
+            r#"{"x":nul,"d":"32/01/2020"}"#,
+            "x int, d date",
+            ["{null, null}"; 2],
+        ),
+        (r#"{"d":"32/01/2020"} zz"#, "d date", [UP; 2]),
+    ];
+    for profile in [SparkProfile::V3_5, SparkProfile::V4_3] {
+        let s = session(profile, Some("EXCEPTION"));
+        for (line, schema, want) in &cases {
+            let got = record_both(&s, line, schema, "PERMISSIVE");
+            assert_eq!(&got, want, "{profile:?} {line}");
+            let fast = if want[0] == UP {
+                [UP; 2]
+            } else {
+                ["MALFORMED_RECORD_IN_PARSING", "FAILED_READ_FILE.NO_HINT"]
+            };
+            assert_eq!(
+                record_both(&s, line, schema, "FAILFAST"),
+                fast,
+                "{profile:?} FAILFAST {line}"
+            );
+        }
+        // The row after one read part way keeps its own elements, and an array's syntax error comes second too.
+        let two = r#"SELECT concat_ws(';', collect_list(coalesce(CAST(from_json(j, 'MAP<STRING,ARRAY<STRUCT<i: INT, d: DATE>>>', map('dateFormat','dd/MM/yyyy')) AS STRING), 'null'))) FROM VALUES ('{"a":[{"i":8,"d":"32/01/2020"}]}'), ('{"b":[{"i":9,"d":"01/02/2020"}]}') t(j)"#;
+        assert_eq!(function_value(&s, two), "null;{b -> [{9, 2020-02-01}]}");
+        let array = r#"SELECT CAST(from_json('[{"d":"32/01/2020","x": }]', 'ARRAY<STRUCT<d: DATE, x: INT>>', map('dateFormat','dd/MM/yyyy')) AS STRING)"#;
+        let e = block_on(async { s.sql(array).await?.collect().await })
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(UP), "{e}");
     }
 }
 

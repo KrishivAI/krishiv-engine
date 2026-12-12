@@ -60,7 +60,8 @@ pub(crate) fn record<'s>(
         let (slot, _) = column(name)?;
         Some((slot, &shapes.get(slot)?.as_ref()?.1))
     };
-    let raised = RefCell::new(Vec::new());
+    // The last one only: the error that leaves the root ends the walk.
+    let raised = RefCell::new(None);
     let mut leaf = |shape: &&Shape, node: usize| {
         // A string column at a closing bracket reads its text under exact
         // string parsing (the file's bytes); Jackson's generator fails to
@@ -77,7 +78,7 @@ pub(crate) fn record<'s>(
             Ok(_) | Err(Fail::Partial(..)) => Leaf::Converts,
             Err(Fail::Whole(_)) => Leaf::Fails,
             Err(Fail::Fatal(e)) => {
-                raised.borrow_mut().push((node, e));
+                *raised.borrow_mut() = Some((node, e));
                 Leaf::Raises
             }
         }
@@ -87,7 +88,7 @@ pub(crate) fn record<'s>(
     // with an earlier one a map caught (Spark 4.3.0: "Fail to parse
     // '33/01/2020'" for `{"m":{"a":{"d":"32/01/2020"},"t":"33/01/2020"}}`).
     if let Some(at) = root.raised
-        && let Some((_, e)) = raised.into_inner().into_iter().rfind(|(n, _)| *n == at)
+        && let Some((_, e)) = raised.into_inner().filter(|(n, _)| *n == at)
     {
         return Err(e);
     }
@@ -108,14 +109,29 @@ pub(crate) fn record<'s>(
     Ok((out, root.failed()))
 }
 
+/// What [`flatten`] has left to append, last first.
+enum Work<'v> {
+    Value(&'v JVal),
+    Name(&'v str),
+    End(bool),
+}
+
+/// The most bytes [`record`] holds beside the tree of a record of `values` values and `text_len` bytes of text:
+/// reserved with the tree.
+pub(super) fn size(values: usize, text_len: usize) -> usize {
+    use std::mem::size_of;
+    // A value has at most a name, itself or its start, and an end; a vector's capacity is at most twice its length
+    // (four at least). What the converters read, its values and their copy into the row hold one entry a value.
+    let token = size_of::<Tok<'_>>() + size_of::<Option<&JVal>>() + size_of::<Work<'_>>();
+    let read = 2 * size_of::<(usize, usize, Option<Got>)>() + 4 * size_of::<(String, NVal)>();
+    values
+        .saturating_add(2)
+        .saturating_mul(2 * 3 * token + read)
+        .saturating_add(text_len.saturating_mul(2))
+}
+
 /// Appends a value's tokens and nodes. Iterative: a document may nest up to the reader's depth limit.
 fn flatten<'v>(v: &'v JVal, toks: &mut Vec<Tok<'v>>, nodes: &mut Vec<Option<&'v JVal>>) {
-    /// What is left to append, last first.
-    enum Work<'v> {
-        Value(&'v JVal),
-        Name(&'v str),
-        End(bool),
-    }
     let mut work = vec![Work::Value(v)];
     while let Some(w) = work.pop() {
         match w {

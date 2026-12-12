@@ -24,6 +24,7 @@ use krishiv_common::error::{
 use krishiv_kernels::datetime_pattern::{Purpose, is_parse_by_new_parser};
 
 use super::convert::{JsonConverter, NonString};
+use super::count::{no_record, prefix_rows};
 use super::moved;
 use super::nested::{Fail, NVal, Shape, build, size_of};
 use super::options::{JsonOptions, Mode, Syntax};
@@ -182,7 +183,7 @@ impl JVal {
 
     /// Whether the value holds a string whose closing quote the parser
     /// fails at a second time ([`Broken::Quote`] or [`Broken::ItemQuote`]).
-    fn quoted(&self) -> bool {
+    pub(super) fn quoted(&self) -> bool {
         self.stray_quote() || self.item_quote()
     }
 }
@@ -252,6 +253,8 @@ pub(crate) struct WholeText {
     marks: Vec<(usize, Mark)>,
     /// The value read last holds a string that cannot be decoded.
     failed: bool,
+    /// What the value read last held before its syntax error.
+    cut: Option<JVal>,
 }
 
 impl WholeText {
@@ -271,6 +274,7 @@ impl WholeText {
             malformed: false,
             marks,
             failed: false,
+            cut: None,
         }
     }
 
@@ -303,9 +307,7 @@ impl WholeText {
         };
         built
             .saturating_add(text)
-            .saturating_add(super::tree_size::tree_size(
-                o.syntax, o.charset, bytes, text,
-            ))
+            .saturating_add(super::tree_size::record_size(o, o.charset, bytes, text))
     }
 
     /// A line's `bytes`.
@@ -322,6 +324,7 @@ impl WholeText {
                 malformed,
                 marks: Vec::new(),
                 failed: false,
+                cut: None,
             };
         }
         Self::of(o, o.charset, bytes)
@@ -330,6 +333,13 @@ impl WholeText {
     /// The text.
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Whether its first value is an array.
+    pub(super) fn opens_array(&self, syntax: Syntax) -> bool {
+        let mut c = Cur::new(&self.text, 0, syntax);
+        c.skip_gap();
+        c.at() == Some(b'[')
     }
 
     /// The first value of a line.
@@ -343,6 +353,7 @@ impl WholeText {
         };
         let top = parse_top(&mut c, &self.text);
         self.failed = c.failed;
+        self.cut = c.cut;
         top
     }
 
@@ -359,6 +370,7 @@ impl WholeText {
         };
         let next = next_value(&mut c, &self.text);
         self.failed = c.failed;
+        self.cut = c.cut;
         next
     }
 }
@@ -384,6 +396,8 @@ struct Cur<'t> {
     broken: Option<Broken>,
     /// A string before the cursor cannot be decoded.
     failed: bool,
+    /// The object or array read up to a syntax error.
+    cut: Option<JVal>,
 }
 
 impl<'t> Cur<'t> {
@@ -398,6 +412,7 @@ impl<'t> Cur<'t> {
             lone: Vec::new(),
             broken: None,
             failed: false,
+            cut: None,
         }
     }
 }
@@ -889,6 +904,36 @@ fn member_name(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
 /// [`MAX_NESTING_DEPTH`] is malformed (Jackson's limit).
 fn parse_value(c: &mut Cur<'_>, text: &str, outer: usize) -> Result<JVal, Reason> {
     let mut stack: Vec<Frame> = Vec::new();
+    let value = parse_frames(c, text, outer, &mut stack);
+    if value.is_err() {
+        let end = c.pos - c.base;
+        c.cut = stack.into_iter().rev().fold(None, |inner, frame| {
+            Some(match frame {
+                Frame::Object {
+                    start,
+                    mut fields,
+                    name,
+                } => {
+                    fields.extend(inner.map(|v| (name, v)));
+                    JVal::Object(fields, Span { start, end })
+                }
+                Frame::Array { start, mut items } => {
+                    items.extend(inner);
+                    JVal::Array(items, Span { start, end })
+                }
+            })
+        });
+    }
+    value
+}
+
+/// [`parse_value`], its open containers on `stack`.
+fn parse_frames(
+    c: &mut Cur<'_>,
+    text: &str,
+    outer: usize,
+    stack: &mut Vec<Frame>,
+) -> Result<JVal, Reason> {
     loop {
         c.skip_gap();
         // A value starts here: open a container or read a scalar.
@@ -1016,16 +1061,37 @@ fn parse_name(c: &mut Cur<'_>, text: &str) -> Result<String, Reason> {
 /// The members of the `{` at `c.pos` (the cursor is on `{`); ends after
 /// `}`.
 fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
+    let start = c.pos - c.base;
+    let mut fields = Vec::new();
+    if let Err(reason) = parse_fields(c, text, &mut fields) {
+        let end = c.pos - c.base;
+        c.cut = Some(JVal::Object(fields, Span { start, end }));
+        return Err(reason);
+    }
+    Ok(JObject { fields })
+}
+
+/// [`parse_members`] into `fields`, with what a member held before its syntax error.
+fn parse_fields(
+    c: &mut Cur<'_>,
+    text: &str,
+    fields: &mut Vec<(String, JVal)>,
+) -> Result<(), Reason> {
     c.pos += 1;
-    let mut fields: Vec<(String, JVal)> = Vec::new();
     c.skip_gap();
     if c.at() == Some(b'}') {
         c.pos += 1;
-        return Ok(JObject { fields });
+        return Ok(());
     }
     loop {
         let name = member_name(c, text)?;
-        let mut value = parse_value(c, text, 1)?;
+        let mut value = match parse_value(c, text, 1) {
+            Ok(value) => value,
+            Err(reason) => {
+                fields.extend(c.cut.take().map(|v| (name, v)));
+                return Err(reason);
+            }
+        };
         c.skip_gap();
         // The closing quote of a member that failed at its last character:
         // Jackson fails there and reads on after it, so the replay decides
@@ -1042,7 +1108,7 @@ fn parse_members(c: &mut Cur<'_>, text: &str) -> Result<JObject, Reason> {
             Some(b',') => c.pos += 1,
             Some(b'}') => {
                 c.pos += 1;
-                return Ok(JObject { fields });
+                return Ok(());
             }
             Some(_) => return Err("expected a comma"),
             None => return Err("truncated object"),
@@ -1060,28 +1126,6 @@ fn parse_top(c: &mut Cur<'_>, text: &str) -> Result<Top, Reason> {
             JVal::Array(items, _) => Ok(Top::Array(items)),
             v => Ok(Top::Other(v)),
         },
-    }
-}
-
-/// Whether a line holds nothing but white space and, when allowed, closed comments: Spark's parser
-/// reads no token from it, so it gives no record. A block comment left open is a malformed record.
-pub(crate) fn no_record(line: &str, syntax: Syntax) -> bool {
-    let mut rest = line;
-    loop {
-        rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
-        if rest.is_empty() {
-            return true;
-        }
-        if !syntax.comments {
-            return false;
-        }
-        rest = if let Some(body) = rest.strip_prefix("//") {
-            body.find(['\n', '\r']).map_or("", |i| &body[i..])
-        } else if let Some((_, after)) = rest.strip_prefix("/*").and_then(|b| b.split_once("*/")) {
-            after
-        } else {
-            return false;
-        };
     }
 }
 
@@ -1113,28 +1157,6 @@ fn next_value(c: &mut Cur<'_>, text: &str) -> Result<Option<Top>, Reason> {
         return Ok(None);
     }
     parse_top(c, text).map(Some)
-}
-
-/// The rows a record of a line before the split counts, as the main loop
-/// counts them: one per element of a top-level array of objects (none for
-/// `[]`), else one (a record, malformed or not). The first value byte is
-/// found past comments too, when `allowComments` is on.
-fn prefix_rows(line: &mut WholeText, syntax: Syntax) -> i64 {
-    let mut c = Cur::new(&line.text, 0, syntax);
-    c.skip_gap();
-    if c.at() != Some(b'[') {
-        return 1;
-    }
-    match line.parse_line(syntax) {
-        Ok(Top::Array(items))
-            if items
-                .iter()
-                .all(|v| matches!(v, JVal::Object(..)) && !v.quoted()) =>
-        {
-            i64::try_from(items.len()).unwrap_or(i64::MAX)
-        }
-        _ => 1,
-    }
 }
 
 /// The cause Spark gives a top-level value that is not an object (or a
@@ -1225,6 +1247,8 @@ pub(crate) struct JsonDecoder {
     text: NonString,
     /// The record being read holds a string that cannot be decoded.
     undecoded: bool,
+    /// What a malformed record held before its syntax error.
+    cut: Option<JVal>,
     /// Reads the lines before a split that starts after byte 0, to count
     /// the rows `_metadata.row_index` continues from (line mode only).
     prefix: Option<LineReader>,
@@ -1256,7 +1280,7 @@ impl JsonDecoder {
         o: &crate::options::FormatOptions,
     ) -> FormatResult<Self> {
         let m: TextMetadata = crate::text::downcast(m)?;
-        let opts = JsonOptions::new(o, false)?;
+        let mut opts = JsonOptions::new(o, false)?;
         let dt = Datetimes::new(o, Purpose::Parse)?;
         let schema = req.output_schema()?;
         let table = &req.table_schema;
@@ -1289,6 +1313,8 @@ impl JsonDecoder {
             }
             columns.push(Builder::Flat(Column::new(f.data_type())?));
         }
+        opts.replays = crate::text::exception_parser(o)
+            && (outs.iter()).any(|o| matches!(o, Out::Data { shape, .. } if shape.dated()));
         let data_names: Vec<String> = data.iter().map(|s| (*s).to_owned()).collect();
         let index = data_names
             .iter()
@@ -1337,6 +1363,7 @@ impl JsonDecoder {
             prefix,
             row_no: 0,
             undecoded: false,
+            cut: None,
             text: if compact {
                 NonString::Compact
             } else {
@@ -1409,6 +1436,7 @@ impl JsonDecoder {
                             }
                             let parsed = line.parse_line(self.syntax);
                             self.undecoded = line.failed;
+                            self.cut = line.cut.take();
                             // The marks stand for other bytes than the text's.
                             let raw = (!line.marks.is_empty())
                                 .then(|| Charset::Utf8.decode(bytes).into_owned());
@@ -1463,11 +1491,8 @@ impl JsonDecoder {
                                     malformed
                                         .unwrap_or(decoded)
                                         .saturating_add(raw)
-                                        .saturating_add(super::tree_size::tree_size(
-                                            self.o.syntax,
-                                            charset,
-                                            body,
-                                            decoded,
+                                        .saturating_add(super::tree_size::record_size(
+                                            &self.o, charset, body, decoded,
                                         ))
                                 });
                                 if let Some(size) = size.filter(|s| *s > 0) {
@@ -1503,6 +1528,7 @@ impl JsonDecoder {
                     *done = true;
                     let record = t.record(self.syntax);
                     self.undecoded = t.failed;
+                    self.cut = t.cut.take();
                     return Ok(match record {
                         Ok(None) => Next::End,
                         Ok(Some(top)) => Next::Record(Ok(top), t.text, raw),
@@ -1518,6 +1544,7 @@ impl JsonDecoder {
     /// `text` is what `parsed` was parsed from, `raw` the record's text.
     fn add(&mut self, text: &str, raw: &str, parsed: &Result<Top, Reason>) -> FormatResult<()> {
         let Ok(top) = parsed else {
+            self.raise_before_cut(text)?;
             return self.malformed(raw, None);
         };
         match top {
@@ -1579,6 +1606,27 @@ impl JsonDecoder {
                 self.malformed(raw, cause)
             }
         }
+    }
+
+    /// The upgrade error of a value before a record's syntax error: Spark converts each value before its parser
+    /// reads on, so that error comes first (`tests/scripts/probe_time_parser_exception_9.scala`).
+    fn raise_before_cut(&mut self, text: &str) -> FormatResult<()> {
+        let cut = self.cut.take();
+        if !self.o.replays || self.undecoded {
+            return Ok(());
+        }
+        let rows = match &cut {
+            Some(JVal::Array(items, _)) => items,
+            Some(v) => std::slice::from_ref(v),
+            None => &[],
+        };
+        for row in rows {
+            let JVal::Object(fields, ..) = row else {
+                break;
+            };
+            self.row(fields, text)?;
+        }
+        Ok(())
     }
 
     /// The pending rows of a top-level array, until the batch is full.

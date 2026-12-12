@@ -50,6 +50,22 @@ pub(crate) enum Shape {
 }
 
 impl Shape {
+    /// Whether a date or timestamp is read anywhere in it.
+    pub(crate) fn dated(&self) -> bool {
+        match self {
+            Self::Leaf(kind, _) => matches!(
+                kind,
+                Kind::Date
+                    | Kind::Timestamp
+                    | Kind::TimestampNtz
+                    | Kind::TimestampNanos(_)
+                    | Kind::TimestampNtzNanos(_)
+            ),
+            Self::Struct(fields, _) => fields.iter().any(|(_, s)| s.dated()),
+            Self::List(inner) | Self::Map(inner) => inner.dated(),
+        }
+    }
+
     /// The shape of a column of `f`'s type.
     ///
     /// # Errors

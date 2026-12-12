@@ -559,7 +559,8 @@ fn read_map(lexer: &mut Lexer<'_>, out: &mut Builder, ctx: &Ctx<'_>) -> Result<(
                 if !matches!(**values, Builder::Scalar(_)) {
                     ctx.moved.store(true, Relaxed);
                 }
-                values.append_null()?;
+                // The error left a struct or list part way: some of its children hold the row already.
+                values.level(keys.len_total()?)?;
                 ok = false;
                 break;
             }
@@ -1795,6 +1796,58 @@ impl Builder {
                 Ok(())
             }
         }
+    }
+
+    /// The rows begun: a struct whose value stopped part way has children a row ahead of it.
+    fn begun(&self) -> Result<i32, Fault> {
+        match self {
+            Self::Struct { children, .. } => children
+                .iter()
+                .try_fold(self.len_total()?, |n, c| Ok(n.max(c.begun()?))),
+            _ => self.len_total(),
+        }
+    }
+
+    /// Brings a builder whose last value stopped part way to `rows` rows: each child that does not hold that row
+    /// yet gets a `NULL`, and the row itself is `NULL`.
+    fn level(&mut self, rows: i32) -> Result<(), Fault> {
+        match self {
+            Self::Null { .. } | Self::Scalar(_) => {}
+            Self::List {
+                offsets,
+                values,
+                valid,
+                ..
+            }
+            | Self::Map {
+                offsets,
+                values,
+                valid,
+                ..
+            } => {
+                // Elements read before the error stay behind, inside the `NULL` row.
+                let held = values.begun()?;
+                values.level(held)?;
+                if i32::try_from(valid.len()).is_ok_and(|n| n < rows) {
+                    offsets.push(held);
+                    valid.push(false);
+                }
+            }
+            Self::Struct {
+                children, valid, ..
+            } => {
+                for child in children.iter_mut() {
+                    child.level(rows)?;
+                }
+                if i32::try_from(valid.len()).is_ok_and(|n| n < rows) {
+                    valid.push(false);
+                }
+            }
+        }
+        while self.len_total()? < rows {
+            self.append_null()?;
+        }
+        Ok(())
     }
 
     /// Marks the open list, map or struct row valid (`valid = true`) or
