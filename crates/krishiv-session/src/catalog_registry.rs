@@ -461,6 +461,18 @@ impl fmt::Debug for ServerIdentity {
     }
 }
 
+impl ServerIdentity {
+    /// The refusal of a soft-delete call on a catalog that keeps nothing (the session's guard on
+    /// `as_soft_delete` makes it unreachable today; it stays an error, not a silent success).
+    fn unsupported(&self, statement: &str) -> KrishivError {
+        krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
+            statement: statement.to_owned(),
+            catalog: self.0.name().to_owned(),
+        }
+        .into()
+    }
+}
+
 impl CallerSoftDelete for ServerIdentity {
     fn list_dropped<'a>(
         &'a self,
@@ -470,7 +482,7 @@ impl CallerSoftDelete for ServerIdentity {
     ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
         match self.0.as_soft_delete() {
             Some(sd) => sd.list_dropped(kind, scope),
-            None => Box::pin(async { Ok(Vec::new()) }),
+            None => Box::pin(std::future::ready(Err(self.unsupported("SHOW DROPPED")))),
         }
     }
 
@@ -483,7 +495,7 @@ impl CallerSoftDelete for ServerIdentity {
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         match self.0.as_soft_delete() {
             Some(sd) => sd.undrop(kind, name, id),
-            None => Box::pin(async { Ok(()) }),
+            None => Box::pin(std::future::ready(Err(self.unsupported("UNDROP")))),
         }
     }
 }

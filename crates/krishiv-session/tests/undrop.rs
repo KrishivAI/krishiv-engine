@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use arrow_array::cast::AsArray;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_plan::TableVersion;
@@ -31,17 +32,28 @@ fn a_catalog_without_soft_delete_refuses_by_class() {
     let s = Session::new().unwrap();
     for (sql, catalog, statement) in [
         ("UNDROP TABLE t", "spark_catalog", "UNDROP TABLE"),
-        ("UNDROP TABLE main.s.t WITH ID 'x'", "main", "UNDROP TABLE"),
-        ("UNDROP SCHEMA main.s", "main", "UNDROP SCHEMA"),
-        ("UNDROP CATALOG main", "main", "UNDROP CATALOG"),
+        // `main` is no catalog here, so `main.s.t` is table `t` of schema `main.s` of the current one.
+        (
+            "UNDROP TABLE main.s.t WITH ID 'x'",
+            "spark_catalog",
+            "UNDROP TABLE",
+        ),
+        ("UNDROP TABLE WITH ID 'x'", "spark_catalog", "UNDROP TABLE"),
+        ("UNDROP SCHEMA main.s", "spark_catalog", "UNDROP SCHEMA"),
+        ("UNDROP CATALOG main", "spark_catalog", "UNDROP CATALOG"),
         (
             "SHOW TABLES DROPPED IN main.s",
-            "main",
+            "spark_catalog",
             "SHOW TABLES DROPPED",
         ),
         (
-            "SHOW SCHEMAS DROPPED IN main",
-            "main",
+            "SHOW TABLES DROPPED FROM s LIMIT 3",
+            "spark_catalog",
+            "SHOW TABLES DROPPED",
+        ),
+        (
+            "SHOW SCHEMAS DROPPED",
+            "spark_catalog",
             "SHOW SCHEMAS DROPPED",
         ),
         (
@@ -180,7 +192,12 @@ fn a_catalog_that_keeps_dropped_objects_lists_and_restores_them() {
     assert_eq!(column("id"), "d1");
     assert_eq!(column("name"), "s.t");
     assert_eq!(column("kind"), "TABLE");
-    assert_eq!(column("dropped_at"), "2026-12-11 12:00:00.000000");
+    // A timestamp, not text: 2026-12-11 12:00:00 UTC.
+    let at = b
+        .column_by_name("dropped_at")
+        .unwrap()
+        .as_primitive::<arrow_array::types::TimestampMicrosecondType>();
+    assert_eq!(at.value(0), 1_796_990_400_000_000);
     assert_eq!(column("dropped_by"), "ada");
 
     // Another schema lists nothing.
@@ -255,4 +272,146 @@ fn a_declared_catalog_without_soft_delete_refuses_by_class() {
         );
         assert!(e.to_string().contains("plain"), "{sql}: {e}");
     }
+}
+
+fn kept(bin: &Bin, kind: DroppedKind, name: &[&str], id: Option<&str>) -> bool {
+    bin.undropped.lock().unwrap().contains(&(
+        kind,
+        name.iter().map(|p| (*p).to_owned()).collect(),
+        id.map(str::to_owned),
+    ))
+}
+
+/// The statement is routed by the rule the access check uses: a first part that is a registered
+/// catalog qualifies the name, whatever its length (review F1).
+#[test]
+fn routing_follows_the_catalog_resolution_of_the_access_check() {
+    let bin = Arc::new(Bin::default());
+    let s = session_over(Arc::clone(&bin));
+    // Current catalog `spark_catalog`, `bin` registered.
+    block_on(s.sql("UNDROP TABLE bin.t")).unwrap();
+    assert!(kept(&bin, DroppedKind::Table, &["t"], None));
+    block_on(s.sql("UNDROP TABLE bin.a.b.t")).unwrap();
+    assert!(kept(&bin, DroppedKind::Table, &["a", "b", "t"], None));
+    block_on(s.sql("UNDROP SCHEMA bin.a.b")).unwrap();
+    assert!(kept(&bin, DroppedKind::Schema, &["a", "b"], None));
+    block_on(s.sql("UNDROP SCHEMA bin.a")).unwrap();
+    assert!(kept(&bin, DroppedKind::Schema, &["a"], None));
+    // `c` is no catalog: `c.s.t` names a table of schema `c.s` of the current catalog.
+    let e = refusal(&s, "UNDROP TABLE c.s.t");
+    assert!(e.to_string().contains("spark_catalog"), "{e}");
+    // A dropped catalog is answered by the current one.
+    let e = refusal(&s, "UNDROP CATALOG bin");
+    assert!(e.to_string().contains("spark_catalog"), "{e}");
+    // `IN` of schemas names a catalog.
+    let e = refusal(&s, "SHOW SCHEMAS DROPPED IN nocat");
+    assert_eq!(e.error_class(), ErrorClass::CatalogNotFound, "{e}");
+    // Unqualified names, and `WITH ID` alone, follow the current catalog.
+    block_on(s.sql("USE bin")).unwrap();
+    block_on(s.sql("UNDROP TABLE t")).unwrap();
+    assert!(kept(&bin, DroppedKind::Table, &["t"], None));
+    block_on(s.sql("UNDROP TABLE WITH ID 'd9'")).unwrap();
+    assert!(kept(&bin, DroppedKind::Table, &[], Some("d9")));
+    block_on(s.sql("UNDROP CATALOG x")).unwrap();
+    assert!(kept(&bin, DroppedKind::Catalog, &["x"], None));
+}
+
+/// A policy that answers `Allow` except for the listed privileges.
+#[derive(Debug)]
+struct Denying(Vec<krishiv_plan::analyzer::Privilege>);
+
+impl krishiv_plan::analyzer::AccessPolicy for Denying {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(0)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_plan::analyzer::Principal,
+        _: &'a krishiv_plan::analyzer::Securable,
+        privilege: krishiv_plan::analyzer::Privilege,
+    ) -> BoxFuture<'a, Result<krishiv_plan::analyzer::AccessDecision, KrishivError>> {
+        let decision = if self.0.contains(&privilege) {
+            krishiv_plan::analyzer::AccessDecision::Deny {
+                reason: "no".to_owned(),
+            }
+        } else {
+            krishiv_plan::analyzer::AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+fn session_denying(bin: Arc<Bin>, deny: Vec<krishiv_plan::analyzer::Privilege>) -> Session {
+    use krishiv_plan::analyzer::{Principal, PrincipalKind};
+    let rt = EngineRuntime::builder()
+        .catalogs(
+            CatalogSetup::new(DeclMode::Embedded)
+                .factory(Arc::new(BinFactory(bin)))
+                .setting("krishiv.catalog.bin.type", "memory"),
+        )
+        .build()
+        .unwrap();
+    Session::builder()
+        .runtime(rt)
+        .principal(Principal::new("ana", PrincipalKind::User))
+        .access_policy(Arc::new(Denying(deny)))
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn undrop_needs_create_and_the_listing_needs_browse() {
+    use krishiv_plan::analyzer::Privilege;
+    let bin = Arc::new(Bin::default());
+    let s = session_denying(Arc::clone(&bin), vec![Privilege::Create]);
+    for sql in [
+        "UNDROP TABLE bin.s.t",
+        "UNDROP TABLE t",
+        "UNDROP TABLE WITH ID 'x'",
+        "UNDROP SCHEMA bin.s",
+    ] {
+        let e = refusal(&s, sql);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivInsufficientPermissions,
+            "{sql}: {e}"
+        );
+    }
+    assert!(bin.undropped.lock().unwrap().is_empty());
+
+    let s = session_denying(Arc::clone(&bin), vec![Privilege::Browse, Privilege::Select]);
+    for sql in [
+        "SHOW TABLES DROPPED IN bin.s",
+        "SHOW TABLES DROPPED",
+        "SHOW SCHEMAS DROPPED IN bin",
+        "SHOW CATALOGS DROPPED",
+    ] {
+        let e = refusal(&s, sql);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivInsufficientPermissions,
+            "{sql}: {e}"
+        );
+    }
+
+    // A catalog is an administrator's act.
+    let s = session_denying(Arc::clone(&bin), vec![Privilege::Manage]);
+    let e = refusal(&s, "UNDROP CATALOG x");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInsufficientPermissions,
+        "{e}"
+    );
+    assert!(bin.undropped.lock().unwrap().is_empty());
+}
+
+/// The test catalog bumps its epoch on an undrop (what a cached plan is keyed on).
+#[test]
+fn an_undrop_moves_the_catalog_epoch() {
+    let bin = Arc::new(Bin::default());
+    let s = session_over(Arc::clone(&bin));
+    let before = bin.epoch();
+    block_on(s.sql("UNDROP TABLE bin.s.t")).unwrap();
+    assert_ne!(before, bin.epoch());
 }

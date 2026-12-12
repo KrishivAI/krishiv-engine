@@ -466,23 +466,40 @@ async fn tables_are_created_listed_described_and_dropped() {
     assert_eq!(error_class(&e), "TABLE_OR_VIEW_NOT_FOUND");
 }
 
-/// The relation of `createTable` reads the created table (Spark returns the table), and a client that
-/// keeps it sends it again with each action: the `CREATE` runs once. Another `CREATE` of the table
-/// by other means still fails.
+/// `createTable` as Spark 4.3.0's Connect server answers it (a real run): the relation reads the
+/// created table lazily, a relation the client sends again (same `plan_id`) is not created again
+/// (Spark's plan cache), and a new call for an existing table fails, whatever its arguments.
 #[tokio::test]
-async fn create_table_answers_the_table_and_runs_once() {
+async fn create_table_answers_the_table_and_runs_once_per_relation() {
     let r = start().await;
-    let relation = create_table("t", Some(int_struct(&["a", "b"])));
+    let with_id = |id: i64, mut rel: pb::Relation| {
+        rel.common = Some(pb::RelationCommon {
+            plan_id: Some(id),
+            ..Default::default()
+        });
+        rel
+    };
+    let relation = with_id(7, create_table("t", Some(int_struct(&["a", "b"]))));
     let first = ok(&r, relation.clone()).await;
     assert_eq!(first[0].schema().fields().len(), 2);
     assert_eq!(first[0].schema().field(0).name(), "a");
+    // The same relation again: no second CREATE, the columns of the table.
     let again = ok(&r, relation.clone()).await;
     assert_eq!(again[0].schema().field(1).name(), "b");
     assert_eq!(rows(&again), 0);
-    let e = run(&r, create_table("t", Some(int_struct(&["c"]))))
-        .await
-        .expect_err("a different CREATE of the same table");
-    assert_eq!(error_class(&e), "TABLE_OR_VIEW_ALREADY_EXISTS");
+    // A lazy read: rows inserted since show in the relation sent again.
+    ddl(&r, "INSERT INTO t VALUES (1, 2), (3, 4)").await;
+    assert_eq!(rows(&ok(&r, relation.clone()).await), 2);
+    // A new call with the same arguments, and a different one, both fail as Spark's do.
+    for rel in [
+        with_id(8, create_table("t", Some(int_struct(&["a", "b"])))),
+        with_id(9, create_table("t", Some(int_struct(&["c"])))),
+    ] {
+        let e = run(&r, rel)
+            .await
+            .expect_err("a second CREATE of the table");
+        assert_eq!(error_class(&e), "TABLE_OR_VIEW_ALREADY_EXISTS");
+    }
 }
 
 #[tokio::test]

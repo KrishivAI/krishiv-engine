@@ -48,10 +48,27 @@ fn a_table_named_history_is_still_a_table() {
         "DESCRIBE history.t",
         "DESCRIBE TABLE history",
         "DESCRIBE EXTENDED history",
+        // Words after the name that make it no history statement (review F6).
+        "DESCRIBE history PARTITION (p = 1)",
+        "DESCRIBE EXTENDED history AS JSON",
     ] {
         assert!(
             matches!(kind(sql), DescribeKind::Table { .. }),
             "{sql}: expected a table"
         );
     }
+}
+
+/// As in Delta's grammar, `DESCRIBE history c` is the history of `c` (Spark: the column `c` of the
+/// table `history`; known-differences.md).
+#[test]
+fn describe_history_name_is_the_history_of_the_name() {
+    assert!(matches!(
+        kind("DESCRIBE history c"),
+        DescribeKind::History { .. }
+    ));
+    assert!(matches!(
+        kind("DESCRIBE HISTORY c LIMIT 5"),
+        DescribeKind::History { .. }
+    ));
 }

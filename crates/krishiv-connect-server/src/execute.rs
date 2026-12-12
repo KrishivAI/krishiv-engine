@@ -46,7 +46,7 @@
 
 pub mod arrow;
 mod cache_command;
-mod catalog_call;
+pub(crate) mod catalog_call;
 #[cfg(test)]
 pub(crate) mod hooks;
 pub mod observed;

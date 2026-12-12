@@ -118,10 +118,23 @@ impl Translator<'_> {
                 })?))
             }
             RelType::Catalog(c) => {
-                let call = super::catalog::catalog_call(c)?;
-                PlanNode::Read(ReadSource::Local(
-                    self.local_relation(|| Ok(super::LocalRequest::Catalog(call)))?,
-                ))
+                let mut call = super::catalog::catalog_call(c)?;
+                // `createTable` answers the table itself, read lazily by name: the host creates it
+                // while the plan is prepared (Spark's `transformCreateTable` returns a table read).
+                let created = if let super::CatalogCall::CreateTable(t) = &mut call {
+                    t.plan_id = rel.common.as_ref().and_then(|c| c.plan_id);
+                    Some(parse_multipart_identifier(&t.table)?)
+                } else {
+                    None
+                };
+                let local = self.local_relation(|| Ok(super::LocalRequest::Catalog(call)))?;
+                match created {
+                    Some(name) => PlanNode::Read(ReadSource::Table {
+                        name,
+                        options: BTreeMap::new(),
+                    }),
+                    None => PlanNode::Read(ReadSource::Local(local)),
+                }
             }
             RelType::Describe(d) => self.statistics(
                 "StatDescribe",

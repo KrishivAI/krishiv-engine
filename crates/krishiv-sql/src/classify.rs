@@ -556,7 +556,6 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         | Statement::CreateView(_)
         | Statement::DropView(_)
         | Statement::ListResource(_)
-        | Statement::ShowDropped(_)
         // Checked by the grants themselves when they run (P3-T062).
         | Statement::AccessControl(_) => Vec::new(),
         // A temporary function is the session's own; a stored one is catalog
@@ -654,14 +653,23 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             out
         }
         Statement::DropTable(d) => vec![t(O::Table(&d.name), Drop)],
-        // Bringing an object back creates it again: the privilege `CREATE` on what holds it.
-        Statement::Undrop(u) => vec![t(
-            match u.kind {
-                DroppedKind::Table => O::ParentOf(&u.name),
-                DroppedKind::Schema | DroppedKind::Catalog => O::ParentOfNamespace(&u.name),
-            },
-            Create,
-        )],
+        // Bringing an object back creates it again: the privilege `CREATE` on what holds it; a
+        // catalog is an administrator's act (`MANAGE` on the cluster). `WITH ID` alone names no
+        // object: it restores into the current namespace.
+        Statement::Undrop(u) => vec![match (u.kind, &u.name) {
+            (DroppedKind::Catalog, _) => t(O::Cluster, Manage),
+            (DroppedKind::Table, Some(name)) => t(O::ParentOf(name), Create),
+            (DroppedKind::Schema, Some(name)) => t(O::ParentOfNamespace(name), Create),
+            (_, None) => t(O::CurrentNamespace, Create),
+        }],
+        // A browse of the scope: the namespace (tables; the current one without `IN`), the catalog
+        // (schemas) or the current catalog.
+        Statement::ShowDropped(s) => vec![match (s.kind, &s.scope) {
+            (DroppedKind::Table, Some(scope)) => t(O::Namespace(scope), Browse),
+            (DroppedKind::Table, None) => t(O::CurrentNamespace, Browse),
+            (DroppedKind::Schema, Some(scope)) => t(O::NamedCatalog(scope), Browse),
+            _ => t(O::CurrentCatalog, Browse),
+        }],
         Statement::CreateNamespace(c) => {
             let mut out = vec![t(O::ParentOfNamespace(&c.name), Create)];
             out.extend(location(&c.location));

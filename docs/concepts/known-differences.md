@@ -1349,3 +1349,17 @@ Each line names what does not work and what to use instead.
   not available. Use timestamp columns, or format a time of day with `date_format`.
 - **Python spatial functions** (`st_asbinary`, `st_geomfromwkb`, `st_srid` and the other `st_*` functions) are not
   available. Keep geometries as WKB in a `BINARY` column.
+
+## `UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)
+
+Spark has no soft delete. Krishiv parses Databricks' forms (`UNDROP TABLE|SCHEMA|CATALOG { name | WITH ID 'id' }`,
+`SHOW TABLES|SCHEMAS|CATALOGS DROPPED [{ FROM | IN } name] [LIMIT n]`); only a catalog that keeps dropped objects
+answers them, every other catalog `KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`. `SHOW .. DROPPED` returns `id`,
+`name`, `kind`, `dropped_at` (a timestamp), `dropped_by`, not the columns Databricks documents (`catalogName`,
+`schemaName`, `tableName`, `tableId`, `tableType`, `deletedAt`, ...). `SHOW TABLES DROPPED` without `IN` lists the
+current schema, as Databricks does.
+
+`DESCRIBE HISTORY name [LIMIT n]` is Delta's statement. When it is the whole statement it is the history of `name`:
+`DESCRIBE history c` is the history of the table `c`, where Spark describes the column `c` of the table `history`
+(`DESCRIBE history`, `DESCRIBE history PARTITION (..)`, `DESCRIBE EXTENDED history AS JSON` and `DESCRIBE history.t` still
+describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax error.

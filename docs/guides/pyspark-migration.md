@@ -140,6 +140,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [A killed write leaves finished files that a Spark reader counts](../concepts/known-differences.md#a-killed-write-leaves-finished-files-that-a-spark-reader-counts) |
 | [Found in the 0.3.0 acceptance tests](../concepts/known-differences.md#found-in-the-030-acceptance-tests) |
 | [Not in 0.3](../concepts/known-differences.md#not-in-03) |
+| [`UNDROP`, `SHOW .. DROPPED` and `DESCRIBE HISTORY` (Krishiv extensions)](../concepts/known-differences.md#undrop-show--dropped-and-describe-history-krishiv-extensions) |
 
 ## Where it runs
 

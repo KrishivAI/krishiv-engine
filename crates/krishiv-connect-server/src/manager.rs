@@ -207,9 +207,9 @@ pub struct SessionEntry {
     /// `remove_cached_remote_relation_command` or with the session. A frame's rows and files end
     /// when the last frame that reads them is dropped.
     cached_frames: Mutex<HashMap<String, DataFrame>>,
-    /// The `Catalog.createTable` calls the session ran (their texts): a client sends the relation
-    /// again with every action, and the table is created once.
-    created_tables: Mutex<std::collections::HashSet<String>>,
+    /// The relations of `Catalog.createTable` the session ran (by `plan_id`): a client sends the
+    /// relation again with every action, and the table is created once per relation.
+    created_tables: tokio::sync::Mutex<crate::execute::catalog_call::CreatedTables>,
     /// Milliseconds since the manager's epoch at the last lookup.
     last_access: AtomicU64,
     /// Held shared by the RPCs that change the session's state while they
@@ -218,8 +218,10 @@ pub struct SessionEntry {
 }
 
 impl SessionEntry {
-    /// The `Catalog.createTable` calls this session ran.
-    pub(crate) fn created_tables(&self) -> &Mutex<std::collections::HashSet<String>> {
+    /// The `Catalog.createTable` relations this session ran.
+    pub(crate) fn created_tables(
+        &self,
+    ) -> &tokio::sync::Mutex<crate::execute::catalog_call::CreatedTables> {
         &self.created_tables
     }
 
@@ -550,7 +552,7 @@ impl SessionManager {
             operations: Arc::default(),
             python,
             cached_frames: Mutex::default(),
-            created_tables: Mutex::default(),
+            created_tables: tokio::sync::Mutex::default(),
             last_access: AtomicU64::new(self.now_ms()),
             gate: tokio::sync::RwLock::new(()),
         })

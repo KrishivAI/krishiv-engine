@@ -1730,27 +1730,31 @@ impl DroppedKind {
     }
 }
 
-/// `UNDROP TABLE|SCHEMA|CATALOG name [WITH ID 'id']` (Databricks SQL; a Krishiv extension: open
-/// Spark has no such grammar). The catalog decides whether it keeps dropped objects.
+/// `UNDROP TABLE|SCHEMA|CATALOG name` or `UNDROP TABLE|SCHEMA|CATALOG WITH ID 'id'` (Databricks
+/// SQL; a Krishiv extension: open Spark has no such grammar). The catalog decides whether it keeps
+/// dropped objects.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Undrop {
     /// What is brought back.
     pub kind: DroppedKind,
-    /// The name as written.
-    pub name: DdlName,
-    /// `WITH ID '<id>'`: the dropped object's id, when several share the name.
+    /// The name as written; none for `WITH ID`, where the id replaces the name.
+    pub name: Option<DdlName>,
+    /// `WITH ID '<id>'`: the dropped object's id.
     pub id: Option<String>,
     /// Source text.
     pub span: Span,
 }
 
-/// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN name]` (Databricks SQL; a Krishiv extension).
+/// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [{ FROM | IN } name] [LIMIT n]` (Databricks SQL; a
+/// Krishiv extension).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ShowDropped {
     /// What is listed.
     pub kind: DroppedKind,
     /// `IN schema` (tables) or `IN catalog` (schemas); never for catalogs.
     pub scope: Option<DdlName>,
+    /// `LIMIT n`.
+    pub limit: Option<u64>,
     /// Source text.
     pub span: Span,
 }

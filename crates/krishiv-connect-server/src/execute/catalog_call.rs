@@ -8,12 +8,11 @@
 //! Scala classes Spark derives the rows' encoders from: a `String` or an array is nullable, a
 //! `Boolean` is not.
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use arrow_array::builder::{ListBuilder, StringBuilder};
 use arrow_array::{ArrayRef, BooleanArray, RecordBatch, StringArray};
-use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use arrow_schema::{DataType, Field, Schema};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_connect::translate::{CatalogCall, CreateTable};
 use krishiv_plan::LocalRelation;
@@ -360,34 +359,49 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
     }
 }
 
-/// Spark's `createTable`: the table is created and the relation is the rows of that table, so a
-/// client that keeps the relation (`df.columns`, then `df.count()`) gets the columns of the table,
-/// not the empty `value` relation of a command. A client re-sends the relation with every action,
-/// and each translation would run the `CREATE` again and fail `TABLE_OR_VIEW_ALREADY_EXISTS`: a
-/// call this session already ran, whose table still exists, is not run a second time. (A table
-/// dropped and made again by other means under the same call is created again; one made by other
-/// means while it still exists makes the repeated call read it instead of failing.)
+/// The `createTable` relations a session ran, by the `plan_id` of the relation (a bounded list: the
+/// oldest forgotten first, as Spark's plan cache is bounded).
+#[derive(Debug, Default)]
+pub(crate) struct CreatedTables(std::collections::VecDeque<i64>);
+
+impl CreatedTables {
+    /// The most relations remembered.
+    const LIMIT: usize = 1024;
+
+    fn contains(&self, id: i64) -> bool {
+        self.0.contains(&id)
+    }
+
+    fn insert(&mut self, id: i64) {
+        if self.0.len() == Self::LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back(id);
+    }
+}
+
+/// Spark's `createTable` (checked against a 4.3.0 Connect server): a call creates the table and
+/// fails `TABLE_OR_VIEW_ALREADY_EXISTS` when it exists, even with the same arguments as an earlier
+/// call; a client that keeps the result sends the same relation (same `plan_id`) again with every
+/// action, and Spark's plan cache serves its translation without creating again, whether or not the
+/// table still exists. So only a relation this session has not run is created; the check and the
+/// create hold one lock, so two executions of one relation create once. The relation the plan reads
+/// is the table itself (`translate/relation.rs`), read lazily.
 async fn create_table(
     session: &Session,
-    created: &Mutex<HashSet<String>>,
+    created: &tokio::sync::Mutex<CreatedTables>,
     call: CreateTable,
-) -> Result<(SchemaRef, Vec<RecordBatch>), KrishivError> {
-    let key = format!("{call:?}");
-    let name = call.table.clone();
-    let again = created
-        .lock()
-        .map_err(|_| internal("the created tables", "poisoned lock"))?
-        .contains(&key)
-        && session.catalog().table_exists(&name).await?;
-    if !again {
-        run_create(session, call).await?;
-        created
-            .lock()
-            .map_err(|_| internal("the created tables", "poisoned lock"))?
-            .insert(key);
+) -> Result<(), KrishivError> {
+    let mut seen = created.lock().await;
+    let id = call.plan_id;
+    if id.is_some_and(|id| seen.contains(id)) {
+        return Ok(());
     }
-    let frame = session.table(&name);
-    Ok((frame.schema().await?, frame.collect().await?))
+    run_create(session, call).await?;
+    if let Some(id) = id {
+        seen.insert(id);
+    }
+    Ok(())
 }
 
 async fn run_create(session: &Session, call: CreateTable) -> Result<(), KrishivError> {
@@ -399,6 +413,7 @@ async fn run_create(session: &Session, call: CreateTable) -> Result<(), KrishivE
         description,
         options,
         lossy_in_escaped_mode,
+        plan_id: _,
     } = call;
     // Under `escapedStringLiterals` a quote or backslash in a column comment cannot be
     // written back as given: refuse it rather than store altered documentation.
@@ -437,11 +452,15 @@ async fn run_create(session: &Session, call: CreateTable) -> Result<(), KrishivE
 /// The call's errors, see [`rows`].
 pub(super) async fn run(
     session: &Session,
-    created: &Mutex<HashSet<String>>,
+    created: &tokio::sync::Mutex<CreatedTables>,
     call: CatalogCall,
 ) -> Result<LocalRelation, KrishivError> {
     let (schema, batches) = match call {
-        CatalogCall::CreateTable(call) => create_table(session, created, call).await?,
+        // The plan reads the table by name: the relation held here is not read.
+        CatalogCall::CreateTable(call) => {
+            create_table(session, created, call).await?;
+            (Arc::new(arrow_schema::Schema::empty()), Vec::new())
+        }
         call => {
             let one = rows(session, call).await?;
             (one.schema(), vec![one])

@@ -36,6 +36,12 @@ fn undrop_names_the_object_and_an_optional_id() {
             None,
         ),
         (
+            "UNDROP TABLE WITH ID 'a-1'",
+            DroppedKind::Table,
+            vec![],
+            Some("a-1"),
+        ),
+        (
             "UNDROP CATALOG main WITH ID 'x'",
             DroppedKind::Catalog,
             vec!["main"],
@@ -46,7 +52,11 @@ fn undrop_names_the_object_and_an_optional_id() {
             panic!("{sql}")
         };
         assert_eq!(u.kind, kind, "{sql}");
-        assert_eq!(parts(&u.name), name, "{sql}");
+        assert_eq!(
+            u.name.as_ref().map(parts).unwrap_or_default(),
+            name,
+            "{sql}"
+        );
         assert_eq!(u.id.as_deref(), id, "{sql}");
         assert_eq!(
             classify(&Statement::Undrop(u)),
@@ -71,6 +81,12 @@ fn show_dropped_lists_with_an_optional_scope() {
             Some(vec!["c"]),
         ),
         ("SHOW CATALOGS DROPPED", DroppedKind::Catalog, None),
+        (
+            "SHOW TABLES DROPPED FROM c.s LIMIT 5",
+            DroppedKind::Table,
+            Some(vec!["c", "s"]),
+        ),
+        ("SHOW TABLES DROPPED LIMIT 2", DroppedKind::Table, None),
     ] {
         let Statement::ShowDropped(s) = parse(sql) else {
             panic!("{sql}")
@@ -95,6 +111,8 @@ fn malformed_forms_are_syntax_errors() {
         "UNDROP",
         "UNDROP VIEW v",
         "UNDROP TABLE",
+        "SHOW TABLES DROPPED LIMIT",
+        "SHOW TABLES DROPPED LIMIT x",
         "UNDROP TABLE t WITH ID",
         "UNDROP TABLE t WITH ID 5",
         "UNDROP TABLE t WITH 'a'",

@@ -2,8 +2,8 @@
 //! Databricks' soft-delete statements (a Krishiv extension; open Spark has no such grammar):
 //!
 //! ```text
-//! UNDROP TABLE|SCHEMA|CATALOG <name> [WITH ID '<id>']
-//! SHOW TABLES|SCHEMAS|CATALOGS DROPPED [IN <name>]
+//! UNDROP TABLE|SCHEMA|CATALOG { <name> [WITH ID '<id>'] | WITH ID '<id>' }
+//! SHOW TABLES|SCHEMAS|CATALOGS DROPPED [{ FROM | IN } <name>] [LIMIT <n>]
 //! ```
 //!
 //! `UNDROP` starts no Spark statement, and Spark's `SHOW TABLES|SCHEMAS|CATALOGS` has no
@@ -35,7 +35,12 @@ impl Parser<'_> {
                     p.expect_kw("CATALOG")?;
                     DroppedKind::Catalog
                 };
-                let name = p.ddl_name()?;
+                // Databricks' form names the object by its id alone.
+                let name = if p.kw_at(0, "WITH") && p.kw_at(1, "ID") {
+                    None
+                } else {
+                    Some(p.ddl_name()?)
+                };
                 let id = if p.eat_kw("WITH") {
                     p.expect_kw("ID")?;
                     match p.string_lit() {
@@ -45,6 +50,9 @@ impl Parser<'_> {
                 } else {
                     None
                 };
+                if name.is_none() && id.is_none() {
+                    return p.fail();
+                }
                 let span = p.span_from(start);
                 p.command_end()?;
                 return Ok(Statement::Undrop(Undrop {
@@ -64,14 +72,27 @@ impl Parser<'_> {
                 DroppedKind::Catalog
             };
             p.expect_kw("DROPPED")?;
-            let scope = if kind != DroppedKind::Catalog && p.eat_kw("IN") {
+            let scope = if kind != DroppedKind::Catalog && (p.eat_kw("IN") || p.eat_kw("FROM")) {
                 Some(p.ddl_name()?)
+            } else {
+                None
+            };
+            let limit = if p.eat_kw("LIMIT") {
+                match p.integer_text()?.parse::<u64>() {
+                    Ok(n) => Some(n),
+                    Err(_) => return p.fail(),
+                }
             } else {
                 None
             };
             let span = p.span_from(start);
             p.command_end()?;
-            Ok(Statement::ShowDropped(ShowDropped { kind, scope, span }))
+            Ok(Statement::ShowDropped(ShowDropped {
+                kind,
+                scope,
+                limit,
+                span,
+            }))
         })
     }
 }

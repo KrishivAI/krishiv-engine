@@ -8,11 +8,16 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{KrishivCatalogSoftDeleteUnsupported, KrishivError};
-use krishiv_plan::analyzer::{Catalog, CatalogResolver, DroppedKind as Kind, DroppedObject};
+use krishiv_plan::analyzer::{
+    Catalog, CatalogResolver, DroppedKind as Kind, DroppedObject, namespace_parts, table_ident,
+};
 use krishiv_sql::ast::{DroppedKind, ShowDropped, Undrop};
+
+use krishiv_types::{DataType, DecimalType};
 
 use crate::analyze::command_schema::CommandColumn;
 use crate::catalog::QueryCatalogs;
+use crate::functions::col;
 use crate::session::QueryEnv;
 use crate::{DataFrame, Session};
 
@@ -32,30 +37,38 @@ fn kind_of(kind: DroppedKind) -> Kind {
     }
 }
 
-/// The catalog a name of `kind` (`depth` parts when qualified up to the catalog) resolves to and
-/// the name below it: the written parts after a leading catalog, else the current namespace and
-/// the parts, in the current catalog.
-fn split(parts: Vec<String>, kind: DroppedKind, env: &QueryCatalogs) -> (String, Vec<String>) {
-    let depth = match kind {
-        DroppedKind::Table => 3,
-        DroppedKind::Schema => 2,
-        DroppedKind::Catalog => 1,
-    };
-    if kind == DroppedKind::Catalog {
-        return (parts.into_iter().next().unwrap_or_default(), Vec::new());
+/// The catalog a name of `kind` resolves to and the name below it, resolved once by the rules the
+/// access check uses (`table_ident`, `namespace_parts`: a first part that is a registered catalog
+/// qualifies the name, whatever its length; else the current catalog, and for a one-part table the
+/// current namespace). A catalog's own name is answered by the current catalog.
+fn split(
+    parts: &[String],
+    kind: DroppedKind,
+    env: &QueryEnv,
+) -> Result<(String, Vec<String>), KrishivError> {
+    let catalogs = &*env.analysis.catalogs;
+    match kind {
+        DroppedKind::Table => {
+            let ident = table_ident(catalogs, parts).ok_or_else(empty_name)?;
+            let mut below = ident.namespace;
+            below.push(ident.name);
+            Ok((ident.catalog, below))
+        }
+        DroppedKind::Schema => {
+            let mut full = namespace_parts(catalogs, parts).into_iter();
+            let catalog = full.next().ok_or_else(empty_name)?;
+            Ok((catalog, full.collect()))
+        }
+        DroppedKind::Catalog => Ok((catalogs.current_catalog().to_owned(), parts.to_vec())),
     }
-    if parts.len() == depth {
-        let mut it = parts.into_iter();
-        let catalog = it.next().unwrap_or_default();
-        return (catalog, it.collect());
+}
+
+fn empty_name() -> KrishivError {
+    KrishivCatalogSoftDeleteUnsupported {
+        statement: "UNDROP".to_owned(),
+        catalog: String::new(),
     }
-    let mut below = if kind == DroppedKind::Table && parts.len() == 1 {
-        env.current_namespace().to_vec()
-    } else {
-        Vec::new()
-    };
-    below.extend(parts);
-    (env.current_catalog().to_owned(), below)
+    .into()
 }
 
 fn refusal(statement: String, catalog: String) -> KrishivError {
@@ -74,26 +87,12 @@ fn soft_delete(
         .ok_or_else(|| refusal(statement.to_owned(), catalog.to_owned()))
 }
 
-/// UTC microseconds as `yyyy-MM-dd HH:mm:ss.SSSSSS` (days to a civil date by Hinnant's algorithm).
-fn timestamp(micros: i64) -> String {
-    let secs = micros.div_euclid(1_000_000);
-    let frac = micros.rem_euclid(1_000_000);
-    let days = secs.div_euclid(86_400);
-    let day_secs = secs.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+/// UTC microseconds as decimal seconds (`1733000000.123456`), cast to a timestamp by the frame.
+fn seconds(micros: i64) -> String {
     format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}.{frac:06}",
-        day_secs / 3_600,
-        day_secs % 3_600 / 60,
-        day_secs % 60
+        "{}.{:06}",
+        micros.div_euclid(1_000_000),
+        micros.rem_euclid(1_000_000)
     )
 }
 
@@ -107,7 +106,7 @@ fn row(o: &DroppedObject) -> Vec<Option<String>> {
         Some(o.id.clone()),
         Some(o.name.join(".")),
         Some(kind.to_owned()),
-        Some(timestamp(o.dropped_at_micros)),
+        Some(seconds(o.dropped_at_micros)),
         o.dropped_by.clone(),
     ]
 }
@@ -116,9 +115,20 @@ impl Session {
     /// `UNDROP ..`.
     pub(crate) async fn exec_undrop(&self, u: &Undrop) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
-        let here = QueryCatalogs(Arc::clone(&env.catalog));
         let statement = format!("UNDROP {}", u.kind.keyword());
-        let (catalog, name) = split(crate::access::ddl_parts(&u.name, &env)?, u.kind, &here);
+        let parts = match &u.name {
+            Some(name) => crate::access::ddl_parts(name, &env)?,
+            None => Vec::new(),
+        };
+        // `WITH ID` alone names no object: the current catalog restores it by id.
+        let (catalog, name) = if parts.is_empty() {
+            (
+                env.analysis.catalogs.current_catalog().to_owned(),
+                Vec::new(),
+            )
+        } else {
+            split(&parts, u.kind, &env)?
+        };
         let found = soft_delete(&env, &catalog, &statement)?;
         if let Some(sd) = found.as_soft_delete() {
             sd.undrop(kind_of(u.kind), &name, u.id.as_deref()).await?;
@@ -132,18 +142,34 @@ impl Session {
         s: &ShowDropped,
     ) -> Result<DataFrame, KrishivError> {
         let env = self.query_env();
-        let here = QueryCatalogs(Arc::clone(&env.catalog));
         let statement = format!("SHOW {}S DROPPED", s.kind.keyword());
-        // `IN schema` names `catalog.schema`, `IN catalog` a catalog.
-        let (catalog, scope) = match &s.scope {
-            Some(scope) => {
-                let scope_kind = match s.kind {
-                    DroppedKind::Table => DroppedKind::Schema,
-                    _ => DroppedKind::Catalog,
-                };
-                split(crate::access::ddl_parts(scope, &env)?, scope_kind, &here)
+        let (catalog, scope) = match (&s.scope, s.kind) {
+            // `IN schema`: resolved as a namespace name; without it the current schema.
+            (Some(scope), DroppedKind::Table) => {
+                let parts = crate::access::ddl_parts(scope, &env)?;
+                split(&parts, DroppedKind::Schema, &env)?
             }
-            None => (here.current_catalog().to_owned(), Vec::new()),
+            (None, DroppedKind::Table) => (
+                env.analysis.catalogs.current_catalog().to_owned(),
+                env.analysis.catalogs.current_namespace().to_vec(),
+            ),
+            // `IN catalog` of schemas.
+            (Some(scope), _) => {
+                let parts = crate::access::ddl_parts(scope, &env)?;
+                let name = parts.last().cloned().unwrap_or_default();
+                if env.analysis.catalogs.catalog(&name).is_none() {
+                    return Err(krishiv_common::error::CatalogNotFound {
+                        catalog_name: krishiv_common::names::to_sql_id(&name)?,
+                        config: format!("\"spark.sql.catalog.{name}\""),
+                    }
+                    .into());
+                }
+                (name, Vec::new())
+            }
+            (None, _) => (
+                env.analysis.catalogs.current_catalog().to_owned(),
+                Vec::new(),
+            ),
         };
         let found = soft_delete(&env, &catalog, &statement)?;
         let mut rows = Vec::new();
@@ -155,6 +181,23 @@ impl Session {
                 .map(row)
                 .collect();
         }
-        self.ordered_frame(SHOW_DROPPED, &[], rows).await
+        if let Some(limit) = s.limit {
+            rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        }
+        let frame = self.ordered_frame(SHOW_DROPPED, &[], rows).await?;
+        // `dropped_at` is a timestamp, not text: seconds since the epoch cast through a decimal.
+        let seconds = DecimalType::try_new(20, 6)?;
+        let typed = frame.select(SHOW_DROPPED.iter().map(|c| {
+            if c.name == "dropped_at" {
+                col(c.name)
+                    .cast(DataType::Decimal(seconds))
+                    .cast(DataType::Timestamp)
+                    .alias(c.name)
+            } else {
+                col(c.name)
+            }
+        }));
+        typed.analyzed_in(self.query_env()).await?;
+        Ok(typed)
     }
 }
