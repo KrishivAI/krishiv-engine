@@ -799,13 +799,15 @@ impl Session {
     ) -> Result<(), KrishivError> {
         use krishiv_io::SaveMode;
         let env = self.query_env();
-        // An append to a declared catalog's table that exists is Spark's `AppendData.byName`.
+        // An append to a declared catalog's table that exists is Spark's `AppendData.byName`; a
+        // missing one goes on to the create, which a declared catalog refuses (IW-2).
         if mode == SaveMode::Append
-            && let Some(declared) = self.writer_declared_target(&spec.table, &env).await?
+            && let Some(parts) = self.writer_declared_parts(&spec.table, &env)?
+            && self
+                .writer_insert_declared(&parts, df, true, false, &spec.options, &env)
+                .await?
         {
-            return self
-                .writer_insert_declared(&declared, df, true, false, &spec.options, &env)
-                .await;
+            return Ok(());
         }
         let name = self.writer_table_name(&spec.table, &env)?;
         let exists = self
@@ -1171,9 +1173,9 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let overwrite = mode == krishiv_io::SaveMode::Overwrite;
         let env = self.query_env();
-        if let Some(declared) = self.writer_declared_target(table, &env).await? {
+        if let Some(parts) = self.writer_declared_parts(table, &env)? {
             return self
-                .writer_insert_declared(&declared, df, false, overwrite, options, &env)
+                .writer_insert_declared_existing(&parts, df, false, overwrite, options, &env)
                 .await;
         }
         let name = self.writer_insert_target(table, &env)?;
@@ -1228,11 +1230,11 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let env = self.query_env();
         if mode == V2Mode::Append
-            && let Some(declared) = self.writer_declared_target(&spec.table, &env).await?
+            && let Some(parts) = self.writer_declared_parts(&spec.table, &env)?
         {
             // An append ignores the layout the builder was given, as below.
             return self
-                .writer_insert_declared(&declared, df, true, false, &spec.options, &env)
+                .writer_insert_declared_existing(&parts, df, true, false, &spec.options, &env)
                 .await;
         }
         let name = self.writer_table_name(&spec.table, &env)?;

@@ -309,3 +309,88 @@ fn dataframe_writers_into_a_declared_table_are_checked() {
     );
     assert!(log(&lake).is_empty());
 }
+
+/// A writer is authorized before the catalog is asked (review of 23036651f, finding 1): without
+/// `MODIFY`, `insertInto`, `writeTo(..).append()` and an append `saveAsTable` of a missing table
+/// are 42501, as of one that exists, and no table is loaded, so the refusal tells nothing of
+/// which tables exist.
+#[test]
+fn a_writer_without_modify_never_asks_the_catalog() {
+    let lake = Arc::new(Lake::default());
+    let grants = crate::grants::Grants::new(Arc::new(crate::grants::MemoryGrantStore::new()));
+    let rt = lake_runtime(&lake);
+    let root = grants_session(&rt, &grants, "root", true);
+    run(&root, "GRANT USAGE ON CATALOG lake TO user:ana");
+    let ana = grants_session(&rt, &grants, "ana", false);
+    lake.loaded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    let class = |r: Result<(), KrishivError>| r.unwrap_err().error_class().name().to_owned();
+    for table in ["lake.db.nope", "lake.db.w"] {
+        assert_eq!(
+            class(block_on(rows(&ana, "(1)").write().insert_into(table))),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{table}"
+        );
+        assert_eq!(
+            class(block_on(rows(&ana, "(1)").write_to_table(table).append())),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{table}"
+        );
+        assert_eq!(
+            class(block_on(
+                rows(&ana, "(1)")
+                    .write()
+                    .mode("append")
+                    .save_as_table(table)
+            )),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{table}"
+        );
+    }
+    let loaded = lake
+        .loaded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(
+        !loaded.iter().any(|n| n == "nope" || n == "w"),
+        "{loaded:?}"
+    );
+    assert!(log(&lake).is_empty());
+}
+
+/// Under `USE lake` (no namespace) a bare name names no table: an insert into it is
+/// `TABLE_OR_VIEW_NOT_FOUND`, as its read is and as in Spark (review of 23036651f, finding 2).
+#[test]
+fn a_bare_name_under_a_declared_catalog_alone_is_not_found() {
+    let lake = Arc::new(Lake::default());
+    let s = session(&lake);
+    run(&s, "USE lake");
+    assert_eq!(
+        error_class(&s, "INSERT INTO w VALUES (1)"),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+    let e = block_on(rows(&s, "(1)").write().insert_into("w")).unwrap_err();
+    assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
+    assert!(log(&lake).is_empty());
+}
+
+/// An append `saveAsTable` of a missing declared table would create it, as Spark's does: it is
+/// the create refusal (`KRISHIV_UNSUPPORTED_FEATURE`), never `TABLE_OR_VIEW_NOT_FOUND` (review of
+/// 23036651f, finding 3); so is the bare name under `USE lake.db`.
+#[test]
+fn an_append_save_as_table_of_a_missing_declared_table_is_a_create() {
+    let lake = Arc::new(Lake::default());
+    let s = session(&lake);
+    let append = |table: &str| {
+        block_on(rows(&s, "(1)").write().mode("append").save_as_table(table)).unwrap_err()
+    };
+    let e = append("lake.db.nope");
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    run(&s, "USE lake.db");
+    let e = append("nope");
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    assert!(log(&lake).is_empty());
+}

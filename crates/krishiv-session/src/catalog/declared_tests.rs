@@ -37,6 +37,8 @@ struct Lake {
     table_listings: AtomicUsize,
     /// What the writable table `db.w` (x INT) was given: the write mode and the rows, per write.
     written: Written,
+    /// The name of every table `load_declared` was asked for, in order.
+    loaded: Mutex<Vec<String>>,
 }
 
 /// The writes `db.w` committed: each write's mode and rows.
@@ -94,6 +96,10 @@ impl CallerCatalog for Lake {
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
+            self.loaded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(id.name.clone());
             if id.namespace != ["db"] || (id.name != "t" && id.name != "w") {
                 return Ok(None);
             }

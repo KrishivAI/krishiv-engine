@@ -61,13 +61,15 @@ declared REST catalog: there is no `read.format("iceberg").load(path)` on a meta
 example. To try it, point a declared catalog at an Iceberg REST catalog you run. Reads cover position deletes, deletion vectors and equality deletes.
 
 Writing Iceberg tables needs a declared catalog with `krishiv.catalog.<name>.option.write = true`; without it every
-table of the catalog is read-only. With it, `INSERT INTO`, `INSERT OVERWRITE`, `DataFrame.writeTo(...).append()`,
-`insertInto` and append-mode `saveAsTable` write through the catalog, and `DELETE` and `UPDATE` rewrite the data files
-they touch (copy-on-write). A `DELETE` whose condition selects whole data files (by partition or by column
-statistics) removes them without rewriting anything, as Spark does. Not yet available: `CREATE TABLE ... USING
-iceberg`, `REPLACE` and overwrite-mode DataFrame writes, and `MERGE INTO` an Iceberg table (refused with
-`KRISHIV_UNSUPPORTED_FEATURE`). On a read-only catalog `INSERT` is refused with `KRISHIV_UNSUPPORTED_FEATURE` naming
-the catalog, and `DELETE`, `UPDATE` and `MERGE` with Spark's `UNSUPPORTED_FEATURE.TABLE_OPERATION`.
+table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are refused with Spark's
+`UNSUPPORTED_FEATURE.TABLE_OPERATION` (for an insert, a WARN line in the server log names the option). With it,
+`INSERT INTO`, `INSERT OVERWRITE` (the whole table), `DataFrame.writeTo(...).append()`, `insertInto` and append-mode
+`saveAsTable` write through the catalog, and `DELETE` and `UPDATE` rewrite the data files they touch (copy-on-write).
+A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
+rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
+yet available: `INSERT ... PARTITION`, a dynamic partition overwrite, `REPLACE WHERE`, a multi-table insert, `CREATE
+TABLE ... USING iceberg`, a writer's create, replace or overwrite, and `MERGE INTO` an Iceberg table (refused with
+`KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or Parquet.
 
 ## Declare a catalog
 
