@@ -749,7 +749,7 @@ def test_a_constructor_that_raises_fails_the_step_it_runs_in(spark: SparkSession
 def test_name_must_be_a_classmethod_once_the_source_is_used(spark: SparkSession) -> None:
     class Static(DataSource):
         @staticmethod
-        def name() -> str:  # ty: ignore[invalid-method-override]
+        def name() -> str:
             return "static"
 
         def schema(self) -> str:
@@ -776,7 +776,7 @@ def test_what_name_raises_at_registration_reaches_the_caller(spark: SparkSession
             raise ValueError("name boom")
 
     class Instance(DataSource):
-        def name(self) -> str:  # ty: ignore[invalid-method-override]
+        def name(self) -> str:
             return "instance"
 
     with pytest.raises(ValueError, match="name boom"):
