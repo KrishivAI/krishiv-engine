@@ -103,3 +103,26 @@ async fn the_first_missing_path_is_the_one_reported() {
     assert_eq!(e.error_class().name(), "PATH_NOT_FOUND");
     assert!(e.to_string().contains("no1"), "{e}");
 }
+
+/// With `basePath` a file a read names, itself or by a glob, has the partition values of the
+/// directories between the two.
+#[tokio::test]
+async fn a_named_file_takes_its_partitions_from_the_base_path() {
+    let files = ["d/p=1/f.csv".to_owned(), "d/p=2/f.csv".to_owned()];
+    let (reads, _) = reads_over(&files).await;
+    let options = BTreeMap::from([("basePath".to_owned(), OptionValue::Plain("/d".to_owned()))]);
+    let schema = StructType::new(vec![krishiv_types::StructField::new(
+        "a",
+        DataType::Integer,
+        true,
+    )]);
+    for (path, found) in [("/d/p=1/f.csv", 1), ("/d/*/f.csv", 2)] {
+        let paths = [OptionValue::Plain(path.to_owned())];
+        let listing = reads
+            .listing_with_schema("csv", &paths, &options, Some(&schema))
+            .await
+            .unwrap();
+        assert_eq!(listing.files.len(), found, "{path}");
+        assert_eq!(listing.schema.field(1).name(), "p", "{path}");
+    }
+}

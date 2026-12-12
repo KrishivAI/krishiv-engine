@@ -1325,3 +1325,49 @@ fn warnings_after_a_run_do_not_plan_it_again() {
     assert_eq!(rt.block_on(df.warnings()).unwrap(), before_run);
     assert!(misses() > ran, "planned again");
 }
+
+/// The footers a planning pinned are its physical plan's: a frame kept after a run, an `explain`
+/// or `warnings` (a notebook's `df`) keeps none of them, nor their memory.
+#[test]
+fn a_kept_frame_pins_no_footers() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+        write_parquet(&dir.path().join(format!("{i}.parquet")), 10, 10);
+    }
+    let session = Session::builder()
+        .config("krishiv.io.metadataCacheBytes", "1")
+        .build()
+        .unwrap();
+    let pinned = || session.state.io.pinned_metadata_bytes();
+    let path = dir.path().to_str().unwrap();
+    let df = rt
+        .block_on(session.sql(&format!("SELECT id FROM parquet.`{path}`")))
+        .unwrap();
+
+    let a = rt.block_on(df.analysis()).unwrap();
+    let (_, physical) = rt.block_on(session.physical(&a.analyzed, &a.env)).unwrap();
+    assert!(pinned() > 0, "the plan's scan holds them");
+    drop(physical);
+    assert_eq!(pinned(), 0, "the analysis does not");
+
+    rt.block_on(df.warnings()).unwrap();
+    assert_eq!(pinned(), 0, "after warnings");
+    let misses = || {
+        let totals = session.runtime().io_totals();
+        totals
+            .cache_misses
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = misses();
+    let rows = rt.block_on(df.collect()).unwrap();
+    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 40);
+    // One a file, and at most one for the schema: the run still found the planner's.
+    let read = misses() - before;
+    assert!((4..=5).contains(&read), "{read} footer reads for 4 files");
+    assert_eq!(pinned(), 0, "after a run");
+    drop(df);
+}

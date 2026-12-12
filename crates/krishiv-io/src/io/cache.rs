@@ -32,6 +32,8 @@
 //! per split. A cache of limit `0` is disabled and holds nothing either.
 //! An entry evicted while someone holds it is kept the same way: a table
 //! pins the footers it was opened with for its scan ([`super::pins`]).
+//! The keys of held entries (a path each) are not counted in the cache's
+//! bytes; with pins there can be one per file of the tables being read.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;

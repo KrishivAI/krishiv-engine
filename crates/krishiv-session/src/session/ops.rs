@@ -388,7 +388,7 @@ impl Session {
     /// written).
     pub(crate) async fn write_files(
         &self,
-        physical: PhysicalPlan,
+        physical: Planned,
         env: &QueryEnv,
         target: WriteTarget,
         types: &[DataType],
@@ -594,22 +594,24 @@ impl Session {
                 &options,
             ))
             .await?;
-            let plan = physical.into_write(WritePlan {
-                format: format.name().to_owned(),
-                // The session's conf fallbacks travel with the plan: a
-                // worker parses these options against its own config.
-                options: format.options().with_conf_fallbacks(
-                    &format.options().without_session_confs(&options),
-                    &env.config,
-                ),
-                store: store.key().to_owned(),
-                dir: at.path.as_ref().to_owned(),
-                job_uuid: job,
-                max_records_per_file: max_records,
-                target_file_bytes: 0,
-                partition_by: partitions.iter().map(|(i, _)| *i).collect(),
-                column_types,
-                bucket: bucket_write,
+            let plan = physical.try_map(|p| {
+                p.into_write(WritePlan {
+                    format: format.name().to_owned(),
+                    // The session's conf fallbacks travel with the plan: a
+                    // worker parses these options against its own config.
+                    options: format.options().with_conf_fallbacks(
+                        &format.options().without_session_confs(&options),
+                        &env.config,
+                    ),
+                    store: store.key().to_owned(),
+                    dir: at.path.as_ref().to_owned(),
+                    job_uuid: job,
+                    max_records_per_file: max_records,
+                    target_file_bytes: 0,
+                    partition_by: partitions.iter().map(|(i, _)| *i).collect(),
+                    column_types,
+                    bucket: bucket_write,
+                })
             })?;
             let worker = self.worker(env);
             let (rows, _, row_id) = self

@@ -23,7 +23,7 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
+    ) -> Result<(Plan, Planned), KrishivError> {
         let (optimized, physical, _) = self
             .physical_with(analyzed, env, false, false, false, true)
             .await?;
@@ -36,7 +36,7 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
+    ) -> Result<(Plan, Planned), KrishivError> {
         // A plan that is shown shows the queries of its definer views (P3-T062 §2.4).
         self.authorize_shown_definer_reads(analyzed).await?;
         let (optimized, physical, _) = self
@@ -51,7 +51,7 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
+    ) -> Result<(Plan, Planned), KrishivError> {
         self.authorize_shown_definer_reads(analyzed).await?;
         let (optimized, physical, _) = self
             .physical_with(analyzed, env, false, false, true, false)
@@ -67,7 +67,7 @@ impl Session {
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
         trace: bool,
-    ) -> Result<(Plan, PhysicalPlan, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
+    ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         self.authorize_shown_definer_reads(analyzed).await?;
         self.physical_with(analyzed, env, trace, false, true, true)
             .await
@@ -80,7 +80,7 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
+    ) -> Result<(Plan, Planned), KrishivError> {
         self.authorize_shown_definer_reads(analyzed).await?;
         let (optimized, physical, _) = self
             .physical_with(analyzed, env, false, true, true, false)
@@ -94,7 +94,7 @@ impl Session {
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<(Plan, PhysicalPlan), KrishivError> {
+    ) -> Result<(Plan, Planned), KrishivError> {
         let (optimized, physical, _) = self
             .physical_with(analyzed, env, false, false, false, false)
             .await?;
@@ -111,7 +111,7 @@ impl Session {
         withheld: bool,
         inspected: bool,
         decisions: bool,
-    ) -> Result<(Plan, PhysicalPlan, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
+    ) -> Result<(Plan, Planned, Vec<krishiv_optimizer::RuleStep>), KrishivError> {
         let began = std::time::Instant::now();
         let start = self.query_start.unwrap_or_else(query_start_micros);
         // A metric-view read no aggregate rewrote, or a `measure(..)` left over, is analyzable but
@@ -141,6 +141,8 @@ impl Session {
             }
             None => analyzed,
         };
+        // A planning that fails or is dropped leaves no footers with the tables.
+        let _release = ReleaseFooters(&env.catalog);
         let tables = if withheld {
             env.catalog
                 .open_files_unsampled(analyzed.plan.root())
@@ -234,6 +236,56 @@ impl Session {
         if !inspected {
             env.planning.add(began.elapsed());
         }
-        Ok((optimized, physical, steps))
+        let planned = Planned {
+            plan: physical,
+            _footers: env.catalog.take_footers(),
+        };
+        Ok((optimized, planned, steps))
+    }
+}
+
+/// A physical plan and the footers its file tables were opened with. The plan is data: its scans
+/// are built when it runs, and find the footers as long as this is held. Keep it until the run
+/// started (then the scans hold them); dropped without a run, nothing keeps them.
+pub(crate) struct Planned {
+    plan: PhysicalPlan,
+    _footers: Vec<Arc<krishiv_io::MetadataPins>>,
+}
+
+impl Planned {
+    /// The plan `f` makes of this one, with the same footers.
+    pub(crate) fn map(self, f: impl FnOnce(PhysicalPlan) -> PhysicalPlan) -> Self {
+        Self {
+            plan: f(self.plan),
+            ..self
+        }
+    }
+
+    /// [`Self::map`] with an `f` that can fail.
+    pub(crate) fn try_map<E>(
+        self,
+        f: impl FnOnce(PhysicalPlan) -> Result<PhysicalPlan, E>,
+    ) -> Result<Self, E> {
+        Ok(Self {
+            plan: f(self.plan)?,
+            ..self
+        })
+    }
+}
+
+impl std::ops::Deref for Planned {
+    type Target = PhysicalPlan;
+
+    fn deref(&self) -> &PhysicalPlan {
+        &self.plan
+    }
+}
+
+/// Drops the footers the catalog's tables still own: none after a planning that succeeded.
+struct ReleaseFooters<'a>(&'a crate::catalog::QueryCatalog);
+
+impl Drop for ReleaseFooters<'_> {
+    fn drop(&mut self) {
+        drop(self.0.take_footers());
     }
 }

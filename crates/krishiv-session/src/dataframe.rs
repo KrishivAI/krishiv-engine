@@ -1207,7 +1207,7 @@ impl DataFrame {
     pub(crate) async fn physical_cached(
         &self,
         a: &Arc<Analysis>,
-    ) -> Result<(krishiv_exec::planner::PhysicalPlan, CacheFill), KrishivError> {
+    ) -> Result<(crate::session::Planned, CacheFill), KrishivError> {
         self.session.register_pending_caches().await;
         self.session.fill_registered_subtrees(&a.analyzed).await;
         let key = crate::cache::key_of(a.analyzed.plan.root(), &a.analyzed);

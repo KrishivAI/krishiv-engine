@@ -237,8 +237,8 @@ impl FileScan {
     /// The same scan keeping `pins`, its files' metadata as the planner read
     /// it, until the scan and every source built from it are gone.
     #[must_use]
-    pub fn with_metadata_pins(mut self, pins: MetadataPins) -> Self {
-        self.pins = (!pins.is_empty()).then(|| Arc::new(pins));
+    pub fn with_metadata_pins(mut self, pins: Option<Arc<MetadataPins>>) -> Self {
+        self.pins = pins;
         self
     }
 

@@ -9,13 +9,17 @@
 //!
 //! Pins are best effort. Their bytes are reserved from the runtime's memory
 //! root, as a consumer outside any query (it is never asked to spill and never
-//! aborted), and all pins together take at most an eighth of its limit.
+//! aborted), and all pins together take at most an eighth of its limit
+//! (without a root, or with one that has no limit, they are not bounded).
 //! What does not fit is not pinned: it is read again, as without pins.
+//!
+//! Pins should live as long as the scans that read through them, not as long
+//! as the table: whoever keeps opened tables after planning lets go of theirs.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use krishiv_memory::{ConsumerHandle, Reservation};
+use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 
 use super::{IoContext, IoScheduler};
 use crate::format::FileMetadata;
@@ -28,6 +32,8 @@ pub struct MetadataPins {
     metas: Vec<Arc<dyn FileMetadata>>,
     bytes: u64,
     /// `None` without a memory root: then the pins are not accounted.
+    root: Option<Arc<dyn MemoryPool>>,
+    /// The pins' reservation from `root`, made by the first pin.
     reservation: Option<Reservation>,
     /// The most bytes all pins of the scheduler may hold.
     budget: u64,
@@ -40,6 +46,14 @@ impl std::fmt::Debug for MetadataPins {
             .field("entries", &self.metas.len())
             .field("bytes", &self.bytes)
             .finish_non_exhaustive()
+    }
+}
+
+impl IoScheduler {
+    /// Bytes of metadata pinned for scans now, of every query ([`MetadataPins`]).
+    #[must_use]
+    pub fn pinned_metadata_bytes(&self) -> u64 {
+        self.pinned.load(Ordering::Relaxed)
     }
 }
 
@@ -56,13 +70,11 @@ impl IoContext {
             root.and_then(|p| p.limit())
                 .map_or(u64::MAX, |l| (l / PIN_SHARE) as u64)
         };
-        let reservation = root.map(|p| {
-            ConsumerHandle::register(Arc::clone(p), "file-table-footers", None).reservation()
-        });
         MetadataPins {
             metas: Vec::new(),
             bytes: 0,
-            reservation,
+            root: root.cloned(),
+            reservation: None,
             budget,
             sched,
         }
@@ -82,9 +94,14 @@ impl MetadataPins {
         {
             return false;
         }
-        if let Some(Err(_)) = self.reservation.as_mut().map(|r| r.try_grow(heap)) {
-            total.fetch_sub(bytes, Ordering::Relaxed);
-            return false;
+        if let Some(root) = &self.root {
+            let reservation = self.reservation.get_or_insert_with(|| {
+                ConsumerHandle::register(Arc::clone(root), "file-table-footers", None).reservation()
+            });
+            if reservation.try_grow(heap).is_err() {
+                total.fetch_sub(bytes, Ordering::Relaxed);
+                return false;
+            }
         }
         self.bytes += bytes;
         self.metas.push(Arc::clone(meta));

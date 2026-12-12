@@ -4,15 +4,15 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use arrow_schema::SchemaRef;
 use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, FailedReadFileNoHint, KrishivError};
 use krishiv_io::split::SplitConfig;
 use krishiv_io::{
-    FileFormat, FileRef, FileStatistics, FormatOptions, IoContext, MetadataNeeds, ScalarValue,
-    ScanOptions,
+    FileFormat, FileRef, FileStatistics, FormatOptions, IoContext, MetadataNeeds, MetadataPins,
+    ScalarValue, ScanOptions,
 };
 use krishiv_optimizer::{ColumnStats, StatSource, TableStats};
 use krishiv_plan::Literal;
@@ -22,6 +22,24 @@ use super::table::TableProvider;
 use crate::error::Result;
 use crate::operators::{FileScan, PathRoots, ScanPushdown};
 use crate::ordered::in_order;
+
+/// The footers a table was opened with: its own until [`FileTable::take_footers`], then only
+/// found while a scan or the one that took them holds them.
+#[derive(Debug, Default)]
+struct Footers {
+    own: Option<Arc<MetadataPins>>,
+    shared: Weak<MetadataPins>,
+}
+
+impl Footers {
+    fn new(pins: MetadataPins) -> Self {
+        let own = (!pins.is_empty()).then(|| Arc::new(pins));
+        Self {
+            shared: own.as_ref().map_or_else(Weak::new, Arc::downgrade),
+            own,
+        }
+    }
+}
 
 /// A table of `files` read by one [`FileFormat`] (spec 13 §7): the file
 /// scan with Spark's split planning, and the row counts, null counts and
@@ -57,6 +75,8 @@ pub struct FileTable {
     wanted: Arc<Mutex<Vec<Vec<String>>>>,
     /// What each [`discover_unique`](Self::discover_unique) call did.
     key_outcomes: Arc<Mutex<Vec<super::key_count::KeyOutcome>>>,
+    /// The footers [`Self::open`] read.
+    footers: Arc<Mutex<Footers>>,
 }
 
 impl FileTable {
@@ -163,8 +183,7 @@ impl FileTable {
             config
                 .get_unregistered("spark.sql.caseSensitive")
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
-        )
-        .with_metadata_pins(pins);
+        );
         Ok(Self {
             scan,
             statistics,
@@ -180,13 +199,20 @@ impl FileTable {
             keys: Arc::default(),
             wanted: Arc::default(),
             key_outcomes: Arc::default(),
+            footers: Arc::new(Mutex::new(Footers::new(pins))),
         })
     }
 }
 
 impl TableProvider for FileTable {
     fn scan(&self) -> Result<Arc<dyn ScanPushdown>> {
-        Ok(Arc::new(self.scan.clone()))
+        let footers = self
+            .footers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shared
+            .upgrade();
+        Ok(Arc::new(self.scan.clone().with_metadata_pins(footers)))
     }
 
     fn statistics(&self) -> Option<TableStats> {
@@ -241,6 +267,16 @@ impl FileTable {
         self.partition_columns = columns.iter().map(|f| f.name().clone()).collect();
         self.scan = self.scan.with_partition_columns(columns);
         self
+    }
+
+    /// Takes the footers [`Self::open`] read. From now on the table does not keep them: its scans,
+    /// those built later too, share them for as long as the caller or another scan holds them.
+    /// A planner that keeps its tables (a session keeps them with a frame's analysis) gives the
+    /// footers to the one who runs the plan, whose scans are built only then.
+    #[must_use]
+    pub fn take_footers(&self) -> Option<Arc<MetadataPins>> {
+        let mut footers = self.footers.lock().unwrap_or_else(PoisonError::into_inner);
+        footers.own.take().or_else(|| footers.shared.upgrade())
     }
 
     /// The same table printing its files' `_metadata.file_path` under `roots` (see
