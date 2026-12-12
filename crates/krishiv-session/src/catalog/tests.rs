@@ -1277,3 +1277,51 @@ fn a_create_only_put_keeps_the_entry_it_finds() {
     assert!(Arc::ptr_eq(&first, &catalog.get("v", false).unwrap()));
     assert_eq!(catalog.entry_count(), 1);
 }
+
+/// After a run, `warnings` are the run's own: the files are not listed and no footer is read
+/// again (`krishiv sql` asks for them after every query). A changed configuration plans anew.
+#[test]
+fn warnings_after_a_run_do_not_plan_it_again() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..4 {
+        write_parquet(&dir.path().join(format!("{i}.parquet")), 10, 10);
+    }
+    let session = Session::builder()
+        // No room for a footer, so every planning reads them all.
+        .config("krishiv.io.metadataCacheBytes", "1")
+        .build()
+        .unwrap();
+    let path = dir.path().to_str().unwrap();
+    let df = rt
+        .block_on(session.sql(&format!(
+            "SELECT /*+ NOPE, BROADCAST(a) */ a.id FROM parquet.`{path}` a \
+             LEFT JOIN parquet.`{path}` b ON a.id = b.id"
+        )))
+        .unwrap();
+    let misses = || {
+        let totals = session.runtime().io_totals();
+        totals
+            .cache_misses
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before_run = rt.block_on(df.warnings()).unwrap();
+    assert_eq!(before_run.len(), 2, "{before_run:?}");
+    assert!(before_run[0].starts_with("Unrecognized hint: NOPE"));
+    assert!(before_run[1].starts_with("Hint (strategy=broadcast)"));
+
+    rt.block_on(df.collect()).unwrap();
+    let ran = misses();
+    assert_eq!(rt.block_on(df.warnings()).unwrap(), before_run);
+    assert_eq!(misses(), ran, "nothing was read again");
+
+    session
+        .conf()
+        .set("spark.sql.shuffle.partitions", "7")
+        .unwrap();
+    assert_eq!(rt.block_on(df.warnings()).unwrap(), before_run);
+    assert!(misses() > ran, "planned again");
+}

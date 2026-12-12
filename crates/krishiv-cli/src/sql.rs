@@ -584,8 +584,9 @@ fn print_agent_result(
     };
     let zone = session_zone(session.conf().get("spark.sql.session.timeZone").as_deref())?;
     let max_rows = args.max_rows.unwrap_or(DEFAULT_MAX_ROWS);
-    let mut stream = futures::executor::block_on(df.execute_stream()).map_err(|e| fail(out, &e))?;
+    // Before the run: over files it analyzes again, and `warnings` below wants the run's analysis.
     let schema = futures::executor::block_on(df.schema()).map_err(|e| fail(out, &e))?;
+    let mut stream = futures::executor::block_on(df.execute_stream()).map_err(|e| fail(out, &e))?;
     let (batches, stop) = read_batches(&mut stream, max_rows, args.max_seconds, *stmt.start)
         .map_err(|e| fail(out, &e))?;
     drop(stream);

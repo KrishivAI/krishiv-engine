@@ -121,6 +121,7 @@ impl DataFrame {
             env: Arc::new(env),
             analyzed: Arc::new(analyzed),
             policy_version,
+            ran: std::sync::OnceLock::new(),
         }))
     }
 }
