@@ -496,15 +496,23 @@ returning a result:
 - a NULL pivot value for a binary or collated pivot column: Spark 4.2 compares it with the other values in a sorted
   map (and fails), earlier versions look it up in a hash map.
 
-## `spark.sql` with arguments or DataFrames over Spark Connect
+## `spark.sql` with arguments or DataFrames
 
 - A parameter value (`args=`) is written into the SQL text as a literal, so a value that is not a literal or an
   `array`, `map` or `struct` constructor of literals is `INVALID_SQL_ARG`, as in Spark; a constructor's value must be
   of a type a literal's SQL text carries.
-- DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. A command over one (`CREATE VIEW v AS SELECT *
-  FROM {t}`) is refused, where Spark runs it.
-- `spark.sql(args=...)` is not supported by the `krishiv` Python package's embedded session
-  (`NOT_IMPLEMENTED`).
+- DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. Over Spark Connect, a command over one
+  (`CREATE TEMPORARY VIEW v AS SELECT * FROM {t}`) is refused, where Spark runs it; the `krishiv` package runs it. A
+  permanent view over one is refused in both (`INVALID_TEMP_OBJ_REFERENCE`: the argument is a temporary view).
+- With `spark.sql.parser.escapedStringLiterals=true`, a string argument that holds `${` is refused
+  (`KRISHIV_UNSUPPORTED_FEATURE`), also for Connect `args=` and `EXECUTE IMMEDIATE ... USING`; Spark accepts it.
+- A typed literal argument is one of `DATE`, `TIMESTAMP`, `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ` or `TIME`; an ANSI
+  year-month or day-time interval (`INTERVAL '3' DAY`) is bound as its SQL text; a calendar interval argument is
+  `INVALID_SQL_ARG`, where Spark binds it.
+- `F.expr("...")` in the embedded `krishiv` package reads the string when it is called, with the `${...}`
+  substitution and parser settings of the active session at that moment; Spark reads it when a query uses the column,
+  with the settings of the session that runs the query. A setting changed in between, or a column built under one
+  session and used in another, gives a different value.
 
 ## `createDataFrame` inputs in Python
 

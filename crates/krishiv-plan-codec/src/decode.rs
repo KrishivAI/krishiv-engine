@@ -1214,6 +1214,7 @@ fn aggregate(a: &pb::AggregateNode) -> Result<AggregatePlan> {
         ));
     }
     Ok(AggregatePlan {
+        unsorted_map_keys_from: crate::decode_aggregate::map_order_boundary(a)?,
         group_by,
         aggregates: a
             .aggregates

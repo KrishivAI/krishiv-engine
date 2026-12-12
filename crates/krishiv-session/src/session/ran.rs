@@ -150,6 +150,16 @@ fn script_statement(text: &str, class: &'static str) -> Arc<Command> {
     })
 }
 
+/// Whether a statement's text still has its `${name}` references to substitute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Substitution {
+    /// Text as it was written: substituted before it is parsed.
+    Due,
+    /// Text the session already substituted and bound arguments into: substitution is not
+    /// idempotent (`${a}{b}` with `a` = `$`), and Spark's parser substitutes once.
+    Done,
+}
+
 /// What [`Session::sql_here_marked`] did with a statement.
 #[expect(
     clippy::large_enum_variant,
@@ -191,9 +201,18 @@ impl Session {
         row: Arc<std::sync::Mutex<Option<String>>>,
         parsed: &std::sync::OnceLock<&'static str>,
         queries_only: bool,
+        substitution: Substitution,
     ) -> Result<Ran, KrishivError> {
+        let inner = self.sql_here_inner(
+            query,
+            row,
+            Vec::new(),
+            Some(parsed),
+            queries_only,
+            substitution,
+        );
         // Boxed: one more nested future level overflows the compiler's query depth in the binaries.
-        Box::pin(self.sql_here_inner(query, row, Vec::new(), Some(parsed), queries_only)).await
+        Box::pin(inner).await
     }
 
     /// With `queries_only`, a statement that is not a query is not authorized or run: its class
@@ -205,13 +224,17 @@ impl Session {
         spans: Vec<krishiv_sql::ast::Span>,
         parsed: Option<&std::sync::OnceLock<&'static str>>,
         queries_only: bool,
+        substitution: Substitution,
     ) -> Result<Ran, KrishivError> {
         let mut env = self.query_env();
         // Planning starts here: substitution, `IDENTIFIER(..)` clauses and the parse count (MODES-2).
         env.planning.parse_started(std::time::Instant::now());
         env.row = row;
         let written = query;
-        let query = self.substituted(query);
+        let query = match substitution {
+            Substitution::Due => self.substituted(query),
+            Substitution::Done => std::borrow::Cow::Borrowed(query),
+        };
         let query: &str = &query;
         // `IDENTIFIER(expr)` names are evaluated first: parsing, access checks and the run see them.
         // This runs before the statement's `StatementContext` scope below, so a check it made would

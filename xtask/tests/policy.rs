@@ -407,20 +407,106 @@ fn ci_policy_wiring() {
         "the wheel legs come from `changes`"
     );
     // Tier 3: nightly and release branches only (a skipped required check passes).
-    for name in ["hack-shard", "release-dry-run", "fuzz-build", "msrv"] {
+    for name in ["hack-shard", "release-dry-run", "msrv"] {
         let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
         assert!(
             job(&ci, name).lines().any(|line| line == condition),
             "{name} runs nightly only"
         );
     }
+    // The fuzz build also runs on a pull request and in the merge queue when fuzz/ or a crate it links changes
+    // (nightly 48755805950: it broke on main unseen); the `docs-rust` check follows the same path filter.
+    assert!(
+        job(&ci, "fuzz-build").lines().any(|line| line
+            == "    if: needs.changes.outputs.rust == 'true' && (needs.changes.outputs.fuzz == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))"),
+        "fuzz-build runs nightly, or when its paths change"
+    );
+    assert!(
+        job(&ci, "docs-rust").lines().any(|line| line
+            == "    if: needs.changes.outputs.docsref == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')"),
+        "docs-rust runs on a pull request or in the merge queue, when its paths change"
+    );
+    assert!(
+        job(&ci, "docs-rust").contains("cargo xtask docs-rust --check"),
+        "docs-rust checks the generated pages"
+    );
+    // The fuzz path filter lists every `krishiv-*` crate the fuzz workspace resolves, and every crate a target
+    // includes by `#[path]` (review of #1256).
+    let filter = ci
+        .lines()
+        .find(|line| line.contains("grep -qE '^(fuzz/|crates/krishiv-("))
+        .expect("the fuzz path filter");
+    let fuzz_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz");
+    let lock = std::fs::read_to_string(fuzz_root.join("Cargo.lock")).expect("fuzz/Cargo.lock");
+    for name in lock
+        .lines()
+        .filter_map(|l| l.strip_prefix("name = \"krishiv-")?.strip_suffix('"'))
+        .filter(|n| *n != "fuzz")
+    {
+        let listed = filter.contains(&format!("|{name}|"))
+            || filter.contains(&format!("({name}|"))
+            || filter.contains(&format!("|{name})"));
+        assert!(
+            listed,
+            "the fuzz filter lacks krishiv-{name} (fuzz/Cargo.lock links it)"
+        );
+    }
+    for entry in std::fs::read_dir(fuzz_root.join("fuzz_targets")).expect("fuzz targets") {
+        let text = std::fs::read_to_string(entry.expect("entry").path()).expect("target source");
+        for line in text
+            .lines()
+            .filter(|l| l.contains("#[path = \"../../crates/"))
+        {
+            let path = line
+                .split("../../")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .expect("path");
+            let krate = path
+                .split('/')
+                .nth(1)
+                .expect("crate")
+                .trim_start_matches("krishiv-");
+            let listed = filter.contains(&format!("|{krate}|"))
+                || filter.contains(&format!("({krate}|"))
+                || filter.contains(&format!("|{krate})"))
+                || filter.contains(&path.replace('.', "\\."));
+            assert!(listed, "the fuzz filter lacks the included file {path}");
+        }
+    }
     // The required `hack` check passes a skipped partition only on a pull request or in the merge queue.
     let hack = job(&ci, "hack");
     for needle in [
-        "    needs: [changes, hack-shard]\n",
+        "    needs: [changes, hack-shard, fuzz-build, docs-rust]\n",
+        // A docs-only change under docs/reference/rust/ has rust=false but runs docs-rust, so `hack` must run too.
+        "    if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')\n",
+        "FUZZ: ${{ needs.fuzz-build.result }}",
+        "DOCS: ${{ needs.docs-rust.result }}",
         "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && { [ \"$EVENT\" = pull_request ] || [ \"$EVENT\" = merge_group ]; }; }",
     ] {
         assert!(hack.contains(needle), "hack lacks {needle:?}");
+    }
+    // The rejecting loop itself, run for each result: success and skipped pass; failure and cancelled fail.
+    let reject = "for r in \"$FUZZ\" \"$DOCS\"; do [ \"$r\" != failure ] && [ \"$r\" != cancelled ] || exit 1; done";
+    assert!(
+        hack.contains(reject),
+        "hack lacks the loop rejecting failed fuzz-build and docs-rust results"
+    );
+    for (result, passes) in [
+        ("success", true),
+        ("skipped", true),
+        ("failure", false),
+        ("cancelled", false),
+    ] {
+        for (fuzz, docs) in [(result, "success"), ("success", result)] {
+            let status = std::process::Command::new("bash")
+                .args(["-c", reject])
+                .env("FUZZ", fuzz)
+                .env("DOCS", docs)
+                .status()
+                .expect("bash runs");
+            assert_eq!(status.success(), passes, "FUZZ={fuzz} DOCS={docs}");
+        }
     }
     // The fuzz targets are built by their own job.
     let fuzz_build = job(&ci, "fuzz-build");

@@ -85,6 +85,7 @@ impl Lowerer {
                     input: arc(plan),
                     grouping,
                     aggregates: items,
+                    unsorted_map_keys_from: None,
                 },
                 s.span,
             );
