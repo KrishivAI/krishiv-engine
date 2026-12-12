@@ -523,15 +523,6 @@ _ENGINE_UNSUPPORTED = (
     "sentences",
     "session_window",
     "try_reflect",
-    "xpath",
-    "xpath_boolean",
-    "xpath_double",
-    "xpath_float",
-    "xpath_int",
-    "xpath_long",
-    "xpath_number",
-    "xpath_short",
-    "xpath_string",
 )
 
 
@@ -3217,48 +3208,48 @@ def width_bucket(v: ColumnOrName, min: ColumnOrName, max: ColumnOrName, numBucke
 
 
 def xpath(xml: ColumnOrName, path: ColumnOrName) -> Column:
-    """Not supported by the engine yet: calling it raises ``UnsupportedOperationException``."""
-    raise _unsupported("xpath")
+    """Calls the registry function ``xpath``."""
+    return _call("xpath", _named(xml, "xml"), _named(path, "path"))
 
 
 def xpath_boolean(xml: ColumnOrName, path: ColumnOrName) -> Column:
-    """Not supported by the engine yet: calling it raises ``UnsupportedOperationException``."""
-    raise _unsupported("xpath_boolean")
+    """Calls the registry function ``xpath_boolean``."""
+    return _call("xpath_boolean", _named(xml, "xml"), _named(path, "path"))
 
 
 def xpath_double(xml: ColumnOrName, path: ColumnOrName) -> Column:
-    """Not supported by the engine yet: calling it raises ``UnsupportedOperationException``."""
-    raise _unsupported("xpath_double")
+    """Calls the registry function ``xpath_double``."""
+    return _call("xpath_double", _named(xml, "xml"), _named(path, "path"))
 
 
 def xpath_float(xml: ColumnOrName, path: ColumnOrName) -> Column:
-    """Not supported by the engine yet: calling it raises ``UnsupportedOperationException``."""
-    raise _unsupported("xpath_float")
+    """Calls the registry function ``xpath_float``."""
+    return _call("xpath_float", _named(xml, "xml"), _named(path, "path"))
 
 
 def xpath_int(xml: ColumnOrName, path: ColumnOrName) -> Column:
-    """Not supported by the engine yet: calling it raises ``UnsupportedOperationException``."""
-    raise _unsupported("xpath_int")
+    """Calls the registry function ``xpath_int``."""
+    return _call("xpath_int", _named(xml, "xml"), _named(path, "path"))
 
 
 def xpath_long(xml: ColumnOrName, path: ColumnOrName) -> Column:
-    """Not supported by the engine yet: calling it raises ``UnsupportedOperationException``."""
-    raise _unsupported("xpath_long")
+    """Calls the registry function ``xpath_long``."""
+    return _call("xpath_long", _named(xml, "xml"), _named(path, "path"))
 
 
 def xpath_number(xml: ColumnOrName, path: ColumnOrName) -> Column:
-    """Not supported by the engine yet: calling it raises ``UnsupportedOperationException``."""
-    raise _unsupported("xpath_number")
+    """Calls the registry function ``xpath_number``."""
+    return _call("xpath_number", _named(xml, "xml"), _named(path, "path"))
 
 
 def xpath_short(xml: ColumnOrName, path: ColumnOrName) -> Column:
-    """Not supported by the engine yet: calling it raises ``UnsupportedOperationException``."""
-    raise _unsupported("xpath_short")
+    """Calls the registry function ``xpath_short``."""
+    return _call("xpath_short", _named(xml, "xml"), _named(path, "path"))
 
 
 def xpath_string(xml: ColumnOrName, path: ColumnOrName) -> Column:
-    """Not supported by the engine yet: calling it raises ``UnsupportedOperationException``."""
-    raise _unsupported("xpath_string")
+    """Calls the registry function ``xpath_string``."""
+    return _call("xpath_string", _named(xml, "xml"), _named(path, "path"))
 
 
 def xxhash64(*cols: ColumnOrName) -> Column:

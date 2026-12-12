@@ -72,6 +72,7 @@ mod url;
 mod variant;
 mod vector;
 mod xml;
+mod xpath;
 
 pub use json::schema_of_json_ddl;
 pub use random::is_stateful;
@@ -568,6 +569,7 @@ const FAMILIES: &[(&[&str], Binder)] = &[
     (csv::NAMES, csv::bind),
     (format::NAMES, format::bind),
     (xml::NAMES, xml::bind),
+    (xpath::NAMES, xpath::bind),
     (vector::NAMES, vector::bind),
     (element::NAMES, element::bind),
     (time_window::NAMES, time_window::bind),

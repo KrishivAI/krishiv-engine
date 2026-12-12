@@ -8,7 +8,7 @@ description: "Returns an integer value, or the value zero if no match is found, 
 
 Returns an integer value, or the value zero if no match is found, or a match is found but the value is non-numeric.
 
-**Applies to:** not available in Krishiv yet. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.4.0 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -20,7 +20,7 @@ xpath_int(xml, xpath)
 
 | | |
 |---|---|
-| Krishiv | Not implemented yet |
+| Krishiv | Implemented |
 | Group | `xml_funcs` |
 | Kind | scalar (function) |
 | Added in Spark | 2.0.0 |
@@ -39,6 +39,7 @@ Error: KRISHIV_UNSUPPORTED_FEATURE
 ## Version history
 
 - Added in Spark 2.0.0.
+- Added in Krishiv 0.4.0.
 
 ## Related
 

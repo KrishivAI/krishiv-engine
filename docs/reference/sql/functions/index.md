@@ -568,15 +568,15 @@ Every Spark built-in function and operator, with Spark 4.2.0's description and e
 | [`width_bucket`](width_bucket.md) | scalar | yes | Returns the bucket number to which |
 | [`window`](window.md) | aggregate | yes | Bucketize rows into one or more time windows given a timestamp specifying column. |
 | [`window_time`](window_time.md) | aggregate | yes | Extract the time value from time/session window column which can be used for event time value of window. |
-| [`xpath`](xpath.md) | scalar | not yet | Returns a string array of values within the nodes of xml that match the XPath expression. |
-| [`xpath_boolean`](xpath_boolean.md) | scalar | not yet | Returns true if the XPath expression evaluates to true, or if a matching node is found. |
-| [`xpath_double`](xpath_double.md) | scalar | not yet | Returns a double value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
-| [`xpath_float`](xpath_float.md) | scalar | not yet | Returns a float value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
-| [`xpath_int`](xpath_int.md) | scalar | not yet | Returns an integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
-| [`xpath_long`](xpath_long.md) | scalar | not yet | Returns a long integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
-| [`xpath_number`](xpath_number.md) | scalar | not yet | Returns a double value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
-| [`xpath_short`](xpath_short.md) | scalar | not yet | Returns a short integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
-| [`xpath_string`](xpath_string.md) | scalar | not yet | Returns the text contents of the first xml node that matches the XPath expression. |
+| [`xpath`](xpath.md) | scalar | yes | Returns a string array of values within the nodes of xml that match the XPath expression. |
+| [`xpath_boolean`](xpath_boolean.md) | scalar | yes | Returns true if the XPath expression evaluates to true, or if a matching node is found. |
+| [`xpath_double`](xpath_double.md) | scalar | yes | Returns a double value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
+| [`xpath_float`](xpath_float.md) | scalar | yes | Returns a float value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
+| [`xpath_int`](xpath_int.md) | scalar | yes | Returns an integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
+| [`xpath_long`](xpath_long.md) | scalar | yes | Returns a long integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
+| [`xpath_number`](xpath_number.md) | scalar | yes | Returns a double value, the value zero if no match is found, or NaN if a match is found but the value is non-numeric. |
+| [`xpath_short`](xpath_short.md) | scalar | yes | Returns a short integer value, or the value zero if no match is found, or a match is found but the value is non-numeric. |
+| [`xpath_string`](xpath_string.md) | scalar | yes | Returns the text contents of the first xml node that matches the XPath expression. |
 | [`xxhash64`](xxhash64.md) | scalar | yes | Returns a 64-bit hash value of the arguments. Hash seed is 42. |
 | [`year`](year.md) | scalar | yes | Returns the year component of the date/timestamp. |
 | [`zeroifnull`](zeroifnull.md) | scalar | yes | Returns zero if `expr` is equal to null, or `expr` otherwise. |
@@ -585,4 +585,4 @@ Every Spark built-in function and operator, with Spark 4.2.0's description and e
 | [`\|\|`](op-pipe-pipe.md) | scalar | yes | Returns the concatenation of `expr1` and `expr2`. |
 | [`~`](op-tilde.md) | scalar | yes | Returns the result of bitwise NOT of `expr`. |
 
-553 of 574 functions are implemented. The 21 that are not are listed in [functions not implemented yet](not-implemented.md).
+562 of 574 functions are implemented. The 12 that are not are listed in [functions not implemented yet](not-implemented.md).
