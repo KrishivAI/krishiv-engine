@@ -36,8 +36,8 @@
 //! entries keep document order (duplicates kept).
 
 use std::borrow::Cow;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::builder::ArrayBuilder;
 use arrow_array::builder::{
@@ -51,18 +51,19 @@ use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Fields, IntervalUnit, TimeUnit};
 use krishiv_common::error::{
     InternalError, KrishivError, MalformedRecordInParsingCannotParseJsonArraysAsStructs,
-    MalformedRecordInParsingWithoutSuggestion,
+    MalformedRecordInParsingCannotParseStringAsDatatype, MalformedRecordInParsingWithoutSuggestion,
 };
 use krishiv_types::interval_parse::{cast_to_day_time, cast_to_year_month, parse_string};
 use krishiv_types::{DataType as SparkType, DayTimeField, YearMonthField};
 
 use super::JsonOptions;
 use super::base64;
+use super::compact::{json_number_text, render_compact_value};
 use super::options::ParseMode;
 use super::parse::{Error as ParseError, Lexer, RawKey, RawStr, Token, non_numeric_value};
 use crate::cast::TimeZoneRules;
 use crate::text::{
-    java_double_string, java_parse_double, spark_string_to_date, spark_string_to_timestamp,
+    java_parse_double, spark_string_to_date, spark_string_to_timestamp,
     spark_string_to_timestamp_ntz, timestamp_nanos_of, timestamp_string_sub_micros, today_in,
 };
 
@@ -88,6 +89,7 @@ pub fn read_json(
         today,
         malformed: AtomicBool::new(false),
         probing: AtomicBool::new(false),
+        not_a_float: Mutex::new(None),
     };
     let fail_fast = matches!(opts.mode, ParseMode::FailFast);
     // The corrupt-record column: the last top-level field of that name (a
@@ -106,6 +108,11 @@ pub fn read_json(
     let mut records = corrupt.map(|_| StringViewBuilder::with_capacity(json.len()));
     for i in 0..json.len() {
         ctx.malformed.store(false, Relaxed);
+        if fail_fast {
+            *ctx.not_a_float
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+        }
         if json.is_null(i) {
             out.append_null().map_err(|e| match e {
                 Fault::Internal(e) => e,
@@ -133,6 +140,22 @@ pub fn read_json(
                 return Err(MalformedRecordInParsingCannotParseJsonArraysAsStructs {
                     bad_record: text.to_owned(),
                     fail_fast_mode: "FAILFAST".to_owned(),
+                }
+                .into());
+            }
+            // A string that is not a float for a float or double field is its own error
+            // (Spark's `StringAsDataTypeException`, raised as is).
+            Err(Fault::Poison | Fault::Sealed) if fail_fast && let Some(f) = ctx.take_note() => {
+                return Err(MalformedRecordInParsingCannotParseStringAsDatatype {
+                    bad_record: text.to_owned(),
+                    fail_fast_mode: "FAILFAST".to_owned(),
+                    field_value: format!(
+                        "'{}'",
+                        f.value.replace('\\', "\\\\").replace('\'', "\\'")
+                    ),
+                    field_name: krishiv_common::names::to_sql_id(&f.field)?,
+                    target_type: f.target.to_owned(),
+                    input_type: "StringType".to_owned(),
                 }
                 .into());
             }
@@ -207,7 +230,7 @@ fn append_malformed(out: &mut Builder) -> Result<(), Fault> {
 }
 
 /// What reading one value can report.
-enum Fault {
+pub(super) enum Fault {
     /// A conversion failure with nothing appended: the enclosing array, map
     /// or row is `NULL` (a struct field catches it and is `NULL` instead).
     Poison,
@@ -238,7 +261,7 @@ impl From<Poison> for Fault {
 }
 
 /// A conversion failure (maps to [`Fault::Poison`]).
-struct Poison;
+pub(super) struct Poison;
 
 /// Unreachable states (a kernel called with a type it does not read).
 fn internal(message: String) -> Fault {
@@ -255,6 +278,63 @@ struct Ctx<'a> {
     /// Whether the value being read is thrown away: only whether it reads matters
     /// ([`last_readable`]).
     probing: AtomicBool,
+    /// `FAILFAST`: the first quoted string a float or double field could not read.
+    not_a_float: Mutex<Option<NotAFloat>>,
+}
+
+/// A string that is not a float, noted for the error `FAILFAST` raises.
+struct NotAFloat {
+    value: String,
+    /// The struct field it was read for.
+    field: String,
+    /// `DoubleType` or `FloatType` (Spark's `DataType.toString`).
+    target: &'static str,
+}
+
+impl Ctx<'_> {
+    /// Takes the note of the row, if one was made.
+    fn take_note(&self) -> Option<NotAFloat> {
+        self.not_a_float
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// Notes the string a float or double struct field refused (`FAILFAST` only). Only a field whose
+    /// own value is a non-empty string counts (Spark's `StringAsDataTypeException`): an array element,
+    /// a map value or an empty string is an ordinary bad record (for an array element Spark 4.2.1 fails with a raw
+    /// `NullPointerException`; this crate raises the ordinary error instead). `span` is the field's value in `text`.
+    fn note_not_a_float(&self, field: &Field, builder: &Builder, span: (usize, usize), text: &str) {
+        if !matches!(self.opts.mode, ParseMode::FailFast) {
+            return;
+        }
+        let target = match builder {
+            Builder::Scalar(Scalar::F32(_)) => "FloatType",
+            Builder::Scalar(Scalar::F64(_)) => "DoubleType",
+            _ => return,
+        };
+        let Some(body) = text.get(span.0..span.1) else {
+            return;
+        };
+        let mut lexer = Lexer::new(body, self.opts.lexer());
+        let Ok(Some(Token::Str(raw))) = lexer.next() else {
+            return;
+        };
+        let Some(value) = raw.unescape_value(self.opts.allow_backslash_escaping_any) else {
+            return;
+        };
+        if value.is_empty() {
+            return;
+        }
+        self.not_a_float
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| NotAFloat {
+                value,
+                field: field.name().clone(),
+                target,
+            });
+    }
 }
 
 /// One row's value at the top level: empty input is `NULL`; anything else is
@@ -364,7 +444,60 @@ fn read_struct(
         return Err(Poison.into());
     }
     let text = lexer.text();
-    for (field, child) in fields.iter().zip(children.iter_mut()) {
+    // `FAILFAST` raises for the first failing value in document order (Spark's `convertObject` converts
+    // every occurrence of a key where it stands and keeps the first exception). Without a repeated key
+    // that is the fields in the order their keys appear (a field with no key cannot fail); with one, every
+    // span is first read in document order into a scratch builder, and the real read then cannot fail.
+    // Other modes read in schema order, as the failures there are per field.
+    let mut order: Vec<usize> = (0..fields.len()).collect();
+    if matches!(ctx.opts.mode, ParseMode::FailFast) {
+        let mut seen = std::collections::HashSet::new();
+        let repeated = spans.iter().any(|(key, ..)| {
+            corrupt != Some(key.as_str())
+                && fields.iter().any(|f| f.name() == key)
+                && !seen.insert(key.as_str())
+        });
+        if repeated {
+            for (key, start, end) in &spans {
+                let Some(field) = fields
+                    .iter()
+                    .find(|f| f.name() == key && corrupt != Some(key.as_str()))
+                else {
+                    continue;
+                };
+                let mut scratch = Builder::for_field(field).map_err(Fault::Internal)?;
+                let outer = ctx.probing.swap(true, Relaxed);
+                let read = read_span(&mut scratch, (*start, *end), text, ctx);
+                ctx.probing.store(outer, Relaxed);
+                match read {
+                    Ok(()) => {}
+                    Err(Fault::Internal(e)) => return Err(Fault::Internal(e)),
+                    Err(Fault::Poison | Fault::Sealed) => {
+                        ctx.note_not_a_float(field, &scratch, (*start, *end), text);
+                        return Err(Poison.into());
+                    }
+                }
+            }
+            // Under a probe the value is thrown away and only whether it reads matters: every span
+            // just read, so reading them again at every level of nested duplicates would double the
+            // work per level.
+            if ctx.probing.load(Relaxed) {
+                valid.push(true);
+                return Ok(());
+            }
+        } else {
+            order.sort_by_cached_key(|&i| {
+                fields
+                    .get(i)
+                    .and_then(|f| spans.iter().position(|(key, ..)| key == f.name()))
+                    .unwrap_or(usize::MAX)
+            });
+        }
+    }
+    for i in order {
+        let (Some(field), Some(child)) = (fields.get(i), children.get_mut(i)) else {
+            continue;
+        };
         if corrupt.is_some_and(|name| name == field.name()) {
             child.append_null()?;
             continue;
@@ -409,7 +542,10 @@ fn read_field(
     let fail_fast = matches!(ctx.opts.mode, ParseMode::FailFast);
     match read_span(child, span, text, ctx) {
         Ok(()) => Ok(()),
-        Err(Fault::Poison | Fault::Sealed) if fail_fast => Err(Poison.into()),
+        Err(Fault::Poison | Fault::Sealed) if fail_fast => {
+            ctx.note_not_a_float(field, child, span, text);
+            Err(Poison.into())
+        }
         // The field sealed itself as `NULL`: it is complete.
         Err(Fault::Sealed) => {
             ctx.malformed.store(true, Relaxed);
@@ -457,6 +593,7 @@ fn last_readable(
             Ok(()) => last = Some(span),
             Err(Fault::Poison | Fault::Sealed) => {
                 if matches!(ctx.opts.mode, ParseMode::FailFast) {
+                    ctx.note_not_a_float(field, &scratch, span, text);
                     return Err(Poison.into());
                 }
                 ctx.malformed.store(true, Relaxed);
@@ -775,147 +912,6 @@ fn append_key(keys: &mut Builder, key: Key) {
         _ => {}
     }
 }
-
-/// One JSON value at the cursor as compact JSON text (for a `STRING`
-/// field holding a nested value): numbers as [`push_json_number`] writes
-/// them, booleans as written, strings re-quoted, arrays and objects without whitespace, `null` as
-/// `null`. Past [`super::parse::MAX_JSON_DEPTH`] (Jackson's default, 1000)
-/// is a conversion failure.
-fn render_compact_value(
-    lexer: &mut Lexer<'_>,
-    text: &mut String,
-    depth: usize,
-) -> Result<(), Fault> {
-    super::parse::on_own_stack(depth, || render_compact_value_here(lexer, text, depth))
-}
-
-/// [`render_compact_value`] on the current stack.
-fn render_compact_value_here(
-    lexer: &mut Lexer<'_>,
-    text: &mut String,
-    depth: usize,
-) -> Result<(), Fault> {
-    if depth > super::parse::MAX_JSON_DEPTH {
-        return Err(Poison.into());
-    }
-    let deeper = depth.saturating_add(1);
-    match lexer.next()? {
-        Some(Token::Null) => text.push_str("null"),
-        Some(Token::Bool(true)) => text.push_str("true"),
-        Some(Token::Bool(false)) => text.push_str("false"),
-        Some(Token::Num(raw, is_float)) => push_json_number(raw, is_float, text),
-        Some(Token::Str(raw)) => {
-            let s = lexer.unescape(raw).ok_or(Poison)?;
-            super::write::push_quoted(&s, text);
-        }
-        Some(Token::OpenBracket) => render_compact_array(lexer, text, deeper)?,
-        Some(Token::OpenBrace) => render_compact_object(lexer, text, deeper)?,
-        None | Some(_) => return Err(Poison.into()),
-    }
-    Ok(())
-}
-
-/// Appends the JSON number `raw` as Jackson's generator writes it back: a
-/// fraction or exponent is a double's Java text (`1e2` is `100.0`), the
-/// infinities and `NaN` are quoted, and an integer keeps its digits without
-/// leading zeros (`-0` is `0`).
-#[inline(never)]
-pub fn push_json_number(raw: &str, is_float: bool, text: &mut String) {
-    text.push_str(&json_number_text(raw, is_float));
-}
-
-/// [`push_json_number`]'s text of `raw`, borrowed when it is `raw` itself (an
-/// integer without leading zeros, a float Java cannot parse): a string column
-/// over numbers builds no text per value.
-fn json_number_text(raw: &str, is_float: bool) -> Cow<'_, str> {
-    if is_float {
-        return match non_numeric_value(raw).or_else(|| java_parse_double(raw)) {
-            Some(v) if v.is_finite() => Cow::Owned(java_double_string(v)),
-            Some(v) => {
-                let mut quoted = String::new();
-                super::write::push_quoted(&java_double_string(v), &mut quoted);
-                Cow::Owned(quoted)
-            }
-            None => Cow::Borrowed(raw),
-        };
-    }
-    let digits = raw.strip_prefix('-').unwrap_or(raw);
-    match digits.trim_start_matches('0') {
-        "" => Cow::Borrowed("0"),
-        trimmed if trimmed.len() == digits.len() => Cow::Borrowed(raw),
-        trimmed if raw.starts_with('-') => Cow::Owned(format!("-{trimmed}")),
-        trimmed => Cow::Borrowed(trimmed),
-    }
-}
-
-/// The rest of a JSON array after its `[`, rendered compactly into `text`, nested `deeper` deep. Its
-/// own function so that [`render_compact_value`]'s frame stays small: the walk recurses up to
-/// `MAX_JSON_DEPTH` (1000) deep and must fit a 2 MiB thread stack, also in sanitizer and debug builds.
-#[inline(never)]
-fn render_compact_array(
-    lexer: &mut Lexer<'_>,
-    text: &mut String,
-    deeper: usize,
-) -> Result<(), Fault> {
-    text.push('[');
-    if lexer.eat(Token::CloseBracket)? {
-        text.push(']');
-        return Ok(());
-    }
-    loop {
-        render_compact_value(lexer, text, deeper)?;
-        lexer.skip_trivia()?;
-        if lexer.eat(Token::Comma)? {
-            text.push(',');
-            continue;
-        }
-        if lexer.eat(Token::CloseBracket)? {
-            break;
-        }
-        return Err(Poison.into());
-    }
-    text.push(']');
-    Ok(())
-}
-
-/// The rest of a JSON object after its `{` (see [`render_compact_array`]).
-#[inline(never)]
-fn render_compact_object(
-    lexer: &mut Lexer<'_>,
-    text: &mut String,
-    deeper: usize,
-) -> Result<(), Fault> {
-    text.push('{');
-    if lexer.eat_byte(b'}')? {
-        text.push('}');
-        return Ok(());
-    }
-    loop {
-        let key = match lexer.raw_key()? {
-            RawKey::Quoted(raw) => lexer.unescape(raw).ok_or(Poison)?,
-            RawKey::Bare(word) => word.to_owned(),
-        };
-        lexer.skip_trivia()?;
-        if !lexer.eat(Token::Colon)? {
-            return Err(Poison.into());
-        }
-        super::write::push_quoted(&key, text);
-        text.push(':');
-        render_compact_value(lexer, text, deeper)?;
-        lexer.skip_trivia()?;
-        if lexer.eat(Token::Comma)? {
-            text.push(',');
-            continue;
-        }
-        if lexer.eat(Token::CloseBrace)? {
-            break;
-        }
-        return Err(Poison.into());
-    }
-    text.push('}');
-    Ok(())
-}
-
 /// One scalar token into `out`.
 fn read_scalar_token(lexer: &mut Lexer<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), Fault> {
     match lexer.next()? {
@@ -1233,7 +1229,7 @@ fn f32_from_f64(v: f64) -> f32 {
 }
 
 /// One JSON number into `out`: a `STRING` field accepts any number as
-/// its JSON text ([`push_json_number`], as Spark does); a float into an integral stays `NULL`,
+/// its JSON text ([`super::compact::push_json_number`], as Spark does); a float into an integral stays `NULL`,
 /// as does a string like `"1"` into an integral.
 fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault> {
     if is_float {

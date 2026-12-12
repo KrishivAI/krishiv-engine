@@ -212,6 +212,37 @@ pub struct SessionEntry {
     /// Held shared by the RPCs that change the session's state while they
     /// do, exclusively by `CloneSession` around its copy.
     gate: tokio::sync::RwLock<()>,
+    /// The aliases (lower-cased) of the DataFrame arguments that are temporary views right now.
+    /// A statement holds its aliases from the moment its arguments become views until they are
+    /// dropped: the views live in the session's one catalog, so two statements naming the same
+    /// alias would otherwise replace and drop each other's. Statements with different aliases
+    /// (what PySpark always sends: one fresh name per argument) do not wait for each other.
+    /// A client that creates a view of the same name itself (`createOrReplaceTempView`, `dropTempView`)
+    /// is not covered: that is the replace-and-drop rule seen concurrently.
+    argument_views: Mutex<std::collections::HashSet<String>>,
+    /// Woken when aliases are released.
+    argument_views_freed: tokio::sync::Notify,
+}
+
+/// The aliases a statement holds (`SessionEntry::argument_views`); freed on drop.
+pub(crate) struct ArgumentViews<'a> {
+    entry: &'a SessionEntry,
+    aliases: Vec<String>,
+}
+
+impl Drop for ArgumentViews<'_> {
+    fn drop(&mut self) {
+        let mut in_use = self
+            .entry
+            .argument_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for a in &self.aliases {
+            in_use.remove(a);
+        }
+        drop(in_use);
+        self.entry.argument_views_freed.notify_waiters();
+    }
 }
 
 impl SessionEntry {
@@ -303,6 +334,35 @@ impl SessionEntry {
     /// other lock while it waits for it, so it cannot deadlock.
     pub async fn shared(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
         self.gate.read().await
+    }
+
+    /// Waits until none of `aliases` is in use by another statement and takes them all (see the
+    /// field). One alias named twice is taken once. The guard frees them when dropped, also when
+    /// the statement is cancelled; cancelling the wait takes nothing.
+    pub(crate) async fn argument_views(&self, aliases: &[&str]) -> ArgumentViews<'_> {
+        let mut wanted: Vec<String> = aliases.iter().map(|a| a.to_lowercase()).collect();
+        wanted.sort();
+        wanted.dedup();
+        loop {
+            let freed = self.argument_views_freed.notified();
+            tokio::pin!(freed);
+            // Registered before the check, so a release in between is not missed.
+            freed.as_mut().enable();
+            {
+                let mut in_use = self
+                    .argument_views
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if wanted.iter().all(|a| !in_use.contains(a)) {
+                    in_use.extend(wanted.iter().cloned());
+                    return ArgumentViews {
+                        entry: self,
+                        aliases: wanted,
+                    };
+                }
+            }
+            freed.await;
+        }
     }
 
     /// The statement gate, exclusively (`CloneSession` around its copy).
@@ -544,6 +604,8 @@ impl SessionManager {
             cached_frames: Mutex::default(),
             last_access: AtomicU64::new(self.now_ms()),
             gate: tokio::sync::RwLock::new(()),
+            argument_views: Mutex::default(),
+            argument_views_freed: tokio::sync::Notify::new(),
         })
     }
 
