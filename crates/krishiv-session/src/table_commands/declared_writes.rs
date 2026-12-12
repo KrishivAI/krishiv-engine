@@ -11,8 +11,12 @@
 //! The DataFrame writers that stand for an `INSERT` take the same path: `insertInto` (by
 //! position), `writeTo(..).append()` and an append `saveAsTable` (by name, Spark's
 //! `AppendData.byName`). Not here yet: a static `PARTITION` spec, a dynamic partition overwrite
-//! (the table's partitioning is not known to the session), `REPLACE WHERE|ON|USING`, a writer's
-//! create, replace or overwrite `saveAsTable`.
+//! (the table's partitioning is not known to the session), `REPLACE WHERE|ON|USING`, a
+//! multi-table insert, a writer's create (an append `saveAsTable` of a missing table included),
+//! replace or overwrite `saveAsTable`.
+//!
+//! A table without the capability is refused with Spark's error; a WARN line on
+//! `krishiv::catalog` names the catalog's `option.write` (design `0.4-commit-protocol` §12.2).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,7 +33,7 @@ use krishiv_sql::ast::DdlName;
 use super::{TableName, unsupported};
 use crate::catalog::CATALOG;
 use crate::dataframe::DataFrame;
-use crate::session::{QueryEnv, Session, internal};
+use crate::session::{QueryEnv, Session};
 
 /// A declared catalog's table an `INSERT` names: its parts (catalog, namespace, name) and the
 /// columns its catalog reports.
@@ -92,18 +96,16 @@ impl DeclaredTarget {
     }
 }
 
-/// The table `parts` (catalog first) as its catalog knows it.
-fn ident(parts: &[String]) -> Result<TableIdent, KrishivError> {
+/// The table `parts` (catalog first) as its catalog knows it; `None` for a name with no
+/// namespace (`t` under `USE cat`), which names no table, as in Spark.
+fn ident(parts: &[String]) -> Option<TableIdent> {
     match parts {
-        [catalog, namespace @ .., name] if !namespace.is_empty() => Ok(TableIdent {
+        [catalog, namespace @ .., name] if !namespace.is_empty() => Some(TableIdent {
             catalog: catalog.clone(),
             namespace: namespace.to_vec(),
             name: name.clone(),
         }),
-        _ => Err(internal(format!(
-            "a declared table name of {} parts",
-            parts.len()
-        ))),
+        _ => None,
     }
 }
 
@@ -164,7 +166,9 @@ impl Session {
             }
             _ => {}
         }
-        let (current, namespace) = self.state.catalog.position_parts();
+        // The statement's snapshot, the one its access check read.
+        let current = env.analysis.catalogs.current_catalog().to_owned();
+        let namespace = env.analysis.catalogs.current_namespace().to_vec();
         if current == CATALOG
             || crate::system::is_system(&current)
             || declared.canonical(&current).is_none()
@@ -182,7 +186,45 @@ impl Session {
     }
 
     /// The declared table `parts` names, loaded through `env`'s catalogs (so recorded in its
-    /// query's loads).
+    /// query's loads), or `None` when there is no such table.
+    ///
+    /// # Errors
+    /// The catalog's failures.
+    async fn find_declared_target(
+        &self,
+        parts: &[String],
+        env: &QueryEnv,
+    ) -> Result<Option<DeclaredTarget>, KrishivError> {
+        let Some(id) = ident(parts) else {
+            return Ok(None);
+        };
+        let Some(catalog) = env.catalog.declared_catalog(&id.catalog) else {
+            return Ok(None);
+        };
+        let form = NameForm {
+            case_sensitive: env.analysis.conf.case_sensitive,
+            qualified: true,
+            temporary_only: false,
+        };
+        Ok(catalog
+            .load_table(&id, None, form)
+            .await?
+            .map(|meta| DeclaredTarget {
+                parts: meta.ident.parts(),
+                meta,
+            }))
+    }
+
+    /// `TABLE_OR_VIEW_NOT_FOUND` for the declared name `parts`.
+    fn declared_not_found(&self, parts: &[String]) -> KrishivError {
+        TableOrViewNotFound {
+            relation_name: krishiv_common::names::quote_parts(parts),
+            search_path: self.search_path(),
+        }
+        .into()
+    }
+
+    /// [`Self::find_declared_target`], a missing table being an error.
     ///
     /// # Errors
     /// `TABLE_OR_VIEW_NOT_FOUND` when the catalog has no such table; the catalog's failures.
@@ -191,31 +233,9 @@ impl Session {
         parts: &[String],
         env: &QueryEnv,
     ) -> Result<DeclaredTarget, KrishivError> {
-        let not_found = || -> KrishivError {
-            TableOrViewNotFound {
-                relation_name: krishiv_common::names::quote_parts(parts),
-                search_path: self.search_path(),
-            }
-            .into()
-        };
-        let id = ident(parts)?;
-        let catalog = env
-            .catalog
-            .declared_catalog(&id.catalog)
-            .ok_or_else(not_found)?;
-        let form = NameForm {
-            case_sensitive: env.analysis.conf.case_sensitive,
-            qualified: true,
-            temporary_only: false,
-        };
-        let meta = catalog
-            .load_table(&id, None, form)
+        self.find_declared_target(parts, env)
             .await?
-            .ok_or_else(not_found)?;
-        Ok(DeclaredTarget {
-            parts: meta.ident.parts(),
-            meta,
-        })
+            .ok_or_else(|| self.declared_not_found(parts))
     }
 
     /// The declared table an `INSERT` writes, for its column matching.
@@ -288,7 +308,17 @@ impl Session {
                 target.meta.ident.catalog.replace('`', "``")
             ))
         })?;
-        provider.capabilities().check(&mode, &quoted)?;
+        if let Err(e) = provider.capabilities().check(&mode, &quoted) {
+            tracing::warn!(
+                target: "krishiv::catalog",
+                catalog = %target.meta.ident.catalog,
+                "the declared catalog's table {quoted} cannot be written: set \
+                 krishiv.catalog.{}.option.write = true to write its tables (error class \
+                 UNSUPPORTED_FEATURE.TABLE_OPERATION, docs/reference/errors/)",
+                target.meta.ident.catalog
+            );
+            return Err(e);
+        }
         let scan = Scan {
             source: ReadSource::Table {
                 name,
@@ -307,50 +337,56 @@ impl Session {
         while let Some(batch) = stream.next().await {
             batch?;
         }
+        // A cached relation of the table is stale now, as after the other write paths.
+        self.state.cache.invalidate_table(&target.parts.join("."));
         Ok(())
     }
 
-    /// The declared table a `DataFrameWriter` call names (`insertInto`, `writeTo(..).append()`,
-    /// `saveAsTable`), loaded, or `None` for a session catalog table or a temporary view.
+    /// The parts of the declared table a `DataFrameWriter` call names (`insertInto`,
+    /// `writeTo(..).append()`, `saveAsTable`), or `None` for a session catalog table or a
+    /// temporary view. Nothing is loaded: the access check comes first.
     ///
     /// # Errors
-    /// A name that does not parse; [`Self::load_declared_target`]'s.
-    pub(super) async fn writer_declared_target(
+    /// A name that does not parse.
+    pub(super) fn writer_declared_parts(
         &self,
         table: &str,
         env: &QueryEnv,
-    ) -> Result<Option<DeclaredTarget>, KrishivError> {
-        match self.declared_parts(self.writer_parts(table)?, env) {
-            Some(parts) => Ok(Some(self.load_declared_target(&parts, env).await?)),
-            None => Ok(None),
-        }
+    ) -> Result<Option<Vec<String>>, KrishivError> {
+        Ok(self.declared_parts(self.writer_parts(table)?, env))
     }
 
     /// A `DataFrameWriter` append (`overwrite`: a truncate) of `df` into the declared table
-    /// `target`: the access check of the `INSERT` it stands for (`MODIFY`), then the rows
-    /// matched to the table's columns (`by_name`: by name, else by position) as an `INSERT`
-    /// matches them, written by the table's own writer.
+    /// `parts` names: the access check of the `INSERT` it stands for (`MODIFY`), made before the
+    /// catalog is asked, so a principal without it learns nothing of which tables exist; then
+    /// the table is loaded and the rows matched to its columns (`by_name`: by name, else by
+    /// position) as an `INSERT` matches them, written by the table's own writer. `false` when
+    /// the catalog has no such table (nothing written).
     ///
     /// # Errors
-    /// `42501` without `MODIFY`; [`Self::insert_rows`]' and [`Self::write_declared`]'s.
+    /// `42501` without `MODIFY`; the catalog's failures; [`Self::insert_rows`]' and
+    /// [`Self::write_declared`]'s.
     pub(super) async fn writer_insert_declared(
         &self,
-        target: &DeclaredTarget,
+        parts: &[String],
         df: &DataFrame,
         by_name: bool,
         overwrite: bool,
         options: &BTreeMap<String, OptionValue>,
         env: &QueryEnv,
-    ) -> Result<(), KrishivError> {
+    ) -> Result<bool, KrishivError> {
         let text = if overwrite {
             "INSERT OVERWRITE TABLE {} SELECT 1"
         } else {
             "INSERT INTO {} SELECT 1"
         };
-        let text = text.replace("{}", &target.quoted());
+        let text = text.replace("{}", &krishiv_common::names::quote_parts(parts));
         let statement = krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
         let class = krishiv_sql::classify(&statement);
         self.authorize_statement(&statement, class, env).await?;
+        let Some(target) = self.find_declared_target(parts, env).await? else {
+            return Ok(false);
+        };
         let (name, table) = target.entry();
         let insert = super::InsertTarget {
             listed: &[],
@@ -362,8 +398,33 @@ impl Session {
             delta_name: None,
             delta_writer_options: false,
             sql_options: &[],
-            declared: Some(target),
+            declared: Some(&target),
         };
-        self.insert_rows(&name, &table, df, &insert).await
+        self.insert_rows(&name, &table, df, &insert).await?;
+        Ok(true)
+    }
+
+    /// [`Self::writer_insert_declared`], a missing table being `TABLE_OR_VIEW_NOT_FOUND`
+    /// (`insertInto`, `writeTo(..).append()`).
+    ///
+    /// # Errors
+    /// As [`Self::writer_insert_declared`]; `TABLE_OR_VIEW_NOT_FOUND`.
+    pub(super) async fn writer_insert_declared_existing(
+        &self,
+        parts: &[String],
+        df: &DataFrame,
+        by_name: bool,
+        overwrite: bool,
+        options: &BTreeMap<String, OptionValue>,
+        env: &QueryEnv,
+    ) -> Result<(), KrishivError> {
+        if self
+            .writer_insert_declared(parts, df, by_name, overwrite, options, env)
+            .await?
+        {
+            Ok(())
+        } else {
+            Err(self.declared_not_found(parts))
+        }
     }
 }
