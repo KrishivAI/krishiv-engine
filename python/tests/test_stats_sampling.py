@@ -98,6 +98,23 @@ def test_describe_decimal_and_big_long_formats(spark: SparkSession) -> None:
     assert table(big.describe())[1:3] == [("mean", "4.611686018427388E18"), ("stddev", "0.0")]
 
 
+def test_summary_decimal_percentiles_are_plain_doubles(spark: SparkSession) -> None:
+    # Spark 4.2.0: BigDecimal.valueOf(double) in plain digits, whatever the column's scale.
+    df = spark.sql(
+        "select cast(w as decimal(38,10)) w, cast(z as decimal(10,0)) z, cast(n as decimal(12,10)) n "
+        "from values ('123456789012345678.1234567891', '5', '0.0000001'), "
+        "('223456789012345678.5', '15000000', '0.0000002') t(w, z, n)"
+    )
+    assert table(df.summary("0%", "100%")) == [
+        ("0%", "123456789012345680", "5.0", "0.00000010"),
+        ("100%", "223456789012345660", "15000000", "0.00000020"),
+    ]
+    short = spark.sql("select cast(x as decimal(10,2)) x from values ('1.20'), ('2.00'), ('3.45'), ('9.99') t(x)")
+    assert table(short.summary("25%", "50%", "75%")) == [("25%", "1.2"), ("50%", "2.0"), ("75%", "3.45")]
+    empty = spark.sql("select cast(null as decimal(4,2)) q")
+    assert table(empty.summary("50%", "max")) == [("50%", None), ("max", None)]
+
+
 def test_describe_numeric_strings(spark: SparkSession) -> None:
     df = spark.createDataFrame([("1",), ("2",), ("x",), (None,)], "s string")
     assert table(df.describe()) == [
@@ -156,13 +173,6 @@ def test_summary_percentiles_are_nearest_rank(spark: SparkSession) -> None:
         ("100%", "100"),
         ("99.9%", "100"),
     ]
-
-
-def test_summary_of_decimals_keeps_decimal_percentiles(spark: SparkSession) -> None:
-    from decimal import Decimal
-
-    df = spark.createDataFrame([(Decimal(v),) for v in ("1.20", "2.00", "3.45", "9.99")], "x decimal(10,2)")
-    assert table(df.summary("25%", "50%", "75%")) == [("25%", "1.20"), ("50%", "2.00"), ("75%", "3.45")]
 
 
 def test_summary_errors(mixed: DataFrame) -> None:

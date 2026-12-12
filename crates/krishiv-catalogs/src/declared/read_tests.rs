@@ -326,6 +326,70 @@ fn declared_table_outside_allowed_prefixes_refused() {
     assert!(e.to_string().contains("`lake`.`db`.`t`"), "{e}");
 }
 
+/// `lake` on `server` for a server: read with the server's I/O, `config` as the runtime's.
+fn server_session(server: &Server, config: &[(&str, &str)]) -> Session {
+    session_with(
+        DeclMode::Server,
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.allowInsecure", "true"),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ],
+        config,
+    )
+}
+
+/// A catalog whose tables lie on a local mount the server shares: a server reads a `file://`
+/// table the catalog names when it lies under `krishiv.io.local.allowedRoots`.
+#[test]
+fn a_server_reads_a_local_table_under_its_allowed_roots() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = root.path().join("org").join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let table = write_table(&ws).unwrap();
+    let server = catalog(body(&table, "{}", ""));
+    let roots = std::fs::canonicalize(&ws).unwrap().display().to_string();
+    let s = server_session(
+        &server,
+        &[("krishiv.io.local.allowedRoots", roots.as_str())],
+    );
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM lake.db.t"),
+        pairs(&[(1, "a"), (2, "b"), (3, "c")])
+    );
+}
+
+/// The same table outside the roots, or with no roots at all, is the catalog's fault.
+#[test]
+fn a_server_refuses_a_local_table_outside_its_allowed_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = catalog(body(&table, "{}", ""));
+    let other = elsewhere.path().display().to_string();
+    for (config, rule) in [
+        (
+            vec![("krishiv.io.local.allowedRoots", other.as_str())],
+            "file location outside the allowed roots",
+        ),
+        (vec![], "file location from a remote catalog"),
+    ] {
+        let s = server_session(&server, &config);
+        let e = run(&s, "SELECT id FROM lake.db.t").unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivCatalogLocationRefused,
+            "{e}"
+        );
+        assert!(e.to_string().contains(rule), "{e}");
+        assert!(
+            !e.to_string().contains(&dir.path().display().to_string()),
+            "{e}"
+        );
+    }
+}
+
 #[test]
 fn declared_listing_tables_and_namespaces() {
     let dir = tempfile::tempdir().unwrap();
@@ -390,6 +454,10 @@ fn declared_metadata_cache_ttl_and_refresh() {
     let ttl = Duration::from_millis(300);
     let built = super::RestCatalog::new(
         &d,
+        matches!(
+            d.auth,
+            krishiv_session::catalog_decl::CatalogAuth::Delegated { .. }
+        ),
         Arc::new(client),
         ttl,
         false,
@@ -482,6 +550,10 @@ fn a_load_across_a_refresh_table_is_not_kept() {
     .unwrap();
     let built = super::RestCatalog::new(
         &d,
+        matches!(
+            d.auth,
+            krishiv_session::catalog_decl::CatalogAuth::Delegated { .. }
+        ),
         Arc::new(client),
         super::table::METADATA_TTL,
         false,

@@ -23,6 +23,7 @@ use krishiv_plan::{
 };
 
 use crate::cache::SnapshotLease;
+use crate::cache::Substituted;
 use crate::column::Column;
 use crate::run_site::DF_SOURCE;
 use crate::session::{QueryEnv, RecordBatchStream, Session, WriteTarget, read_files, typed_paths};
@@ -354,11 +355,40 @@ impl DataFrame {
         &self,
         exprs: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Self, KrishivError> {
+        self.select_expr_substituting(exprs, true)
+    }
+
+    /// [`Self::select_expr`] for expression text the host generated (Connect's `show` builds
+    /// field references from the data's own names): `${name}` in it is not substituted, so a
+    /// field named `${x}` stays that field whatever the session's settings say.
+    ///
+    /// # Errors
+    /// As [`Self::select_expr`].
+    #[cfg(feature = "unstable-ir")]
+    pub fn select_generated_expr(
+        &self,
+        exprs: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<Self, KrishivError> {
+        self.select_expr_substituting(exprs, false)
+    }
+
+    pub(crate) fn select_expr_substituting(
+        &self,
+        exprs: impl IntoIterator<Item = impl AsRef<str>>,
+        substitute: bool,
+    ) -> Result<Self, KrishivError> {
         let options = self.session.parser_options();
+        // One configuration snapshot for the whole list.
+        let substitute_with = substitute.then(|| self.session.snapshot_substituter());
         let mut lowered = Vec::new();
         for text in exprs {
+            let text = if let Some(with) = &substitute_with {
+                std::borrow::Cow::Owned(with(text.as_ref()))
+            } else {
+                std::borrow::Cow::Borrowed(text.as_ref())
+            };
             lowered.push(
-                krishiv_sql::parse_and_lower_named_expression(text.as_ref(), &options, DF_SOURCE)
+                krishiv_sql::parse_and_lower_named_expression(&text, &options, DF_SOURCE)
                     .map_err(|e| e.error)?,
             );
         }
@@ -409,7 +439,7 @@ impl DataFrame {
     /// for constructs the IR lacks.
     pub fn filter_expr(&self, condition: &str) -> Result<Self, KrishivError> {
         let predicate = krishiv_sql::parse_and_lower_named_expression(
-            condition,
+            &self.session.substituted(condition),
             &self.session.parser_options(),
             DF_SOURCE,
         )
@@ -1120,16 +1150,38 @@ impl DataFrame {
         &self,
         a: &Arc<Analysis>,
     ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        let sub = self.session.state.cache.substitute(&a.analyzed);
+        self.pin_substituted(a, &a.analyzed, sub)
+    }
+
+    /// [`cache_substituted`](Self::cache_substituted) of the nodes below the root of `analyzed`,
+    /// a subplan of `a`'s: what a cached plan itself reads from the cache.
+    pub(crate) fn cache_substituted_below(
+        &self,
+        a: &Analysis,
+        analyzed: &AnalyzedPlan,
+    ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        let sub = self.session.state.cache.substitute_below(analyzed);
+        self.pin_substituted(a, analyzed, sub)
+    }
+
+    fn pin_substituted(
+        &self,
+        a: &Analysis,
+        analyzed: &AnalyzedPlan,
+        sub: Option<Substituted>,
+    ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
         let cache = &self.session.state.cache;
-        let Some(sub) = cache.substitute(&a.analyzed) else {
+        let Some(sub) = sub else {
             return Ok((None, SnapshotLease::default()));
         };
         // The query keeps its snapshots: clearing the cache before it is
         // planned must not fail it, nor free memory it still reads.
-        let lease = SnapshotLease::pin(&a.env.catalog, cache, sub.tables);
+        let mut lease = SnapshotLease::pin(&a.env.catalog, cache, sub.tables);
+        lease.scans = sub.scans;
         let plan = AnalyzedPlan {
             plan: krishiv_plan::Plan::try_new(sub.plan)?,
-            ..(*a.analyzed).clone()
+            ..analyzed.clone()
         };
         Ok((Some(plan), lease))
     }
@@ -1271,11 +1323,18 @@ impl DataFrame {
     /// ```
     #[must_use]
     pub fn persist(&self, level: StorageLevel) -> Self {
+        self.persist_as(level, None)
+    }
+
+    /// [`persist`](Self::persist) under the name `CACHE TABLE` or `catalog.cacheTable` was given.
+    pub(crate) fn persist_as(&self, level: StorageLevel, label: Option<&str>) -> Self {
         if self.invalid.is_none() {
-            self.session
-                .state
-                .cache
-                .request(Arc::clone(&self.plan), self.keep.clone(), level);
+            self.session.state.cache.request(
+                Arc::clone(&self.plan),
+                self.keep.clone(),
+                level,
+                label.map(Arc::from),
+            );
         }
         self.clone()
     }
@@ -1490,6 +1549,7 @@ impl DataFrame {
             bucket_by: None,
             sort_by: None,
             bucket_table: false,
+            skip_duplicate_check: false,
             format_set: false,
             replace_under: None,
             overwrite_dynamic: None,

@@ -11,7 +11,7 @@ Sort [s_suppkey#18 ASC NULLS FIRST]
             +- Filter (total_revenue#26 == scalar-subquery)
                :- Project [supplier_no#46 AS supplier_no#25, total_revenue#47 AS total_revenue#26]
                :  +- Project [l_suppkey#2 AS supplier_no#16, sum((l_extendedprice#5 * (1 - l_discount#6)))#4611686018427387919 AS total_revenue#17] (ids +30)
-               :     +- HashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))]
+               :     +- HashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))], sorted runs candidate: [l_suppkey#2]
                :        +- Exchange hashpartitioning(l_suppkey#2)
                :           +- PartialHashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))]
                :              +- Project [l_suppkey#2, (l_extendedprice#5 * (1 - l_discount#6))]
@@ -26,7 +26,7 @@ Sort [s_suppkey#18 ASC NULLS FIRST]
                               +- Project [total_revenue#28]
                                  +- Project [supplier_no#46 AS supplier_no#25, total_revenue#47 AS total_revenue#26] (ids +2)
                                     +- Project [l_suppkey#2 AS supplier_no#16, sum((l_extendedprice#5 * (1 - l_discount#6)))#4611686018427387935 AS total_revenue#17] (ids +30)
-                                       +- HashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))]
+                                       +- HashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))], sorted runs candidate: [l_suppkey#2]
                                           +- Exchange hashpartitioning(l_suppkey#2)
                                              +- PartialHashAggregate keys=[l_suppkey#2], functions=[sum((l_extendedprice#5 * (1 - l_discount#6)))]
                                                 +- Project [l_suppkey#2, (l_extendedprice#5 * (1 - l_discount#6))]

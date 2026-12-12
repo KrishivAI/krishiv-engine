@@ -16,7 +16,7 @@ impl DataFrame {
     /// The statement a frame derived from this one runs as: this frame's own analysis's, else the
     /// one it inherited, so a `limit` or `filter` of a `sql` frame shows that SQL in
     /// `system.queries`. Its `system.queries` row marker is its own, not the statement's.
-    pub(super) fn statement_for_derived(&self) -> Option<Arc<QueryEnv>> {
+    pub(crate) fn statement_for_derived(&self) -> Option<Arc<QueryEnv>> {
         let own = self
             .analysis
             .lock()

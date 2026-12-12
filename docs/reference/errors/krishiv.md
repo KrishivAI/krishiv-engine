@@ -435,6 +435,14 @@ SQLSTATE `42000`.
 The Python relation (mapInPandas, applyInPandas and their Arrow forms) is invalid: <reason>.
 ~~~
 
+## KRISHIV_INVALID_STORAGE_LEVEL
+
+SQLSTATE `22023`.
+
+~~~text
+Invalid StorageLevel: <level>
+~~~
+
 ## KRISHIV_JOIN_PARTITION_TOO_LARGE
 
 SQLSTATE `53200`.

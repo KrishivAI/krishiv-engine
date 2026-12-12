@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use arrow_array::RecordBatch;
 use krishiv_common::error::{
-    AllParametersMustBeNamed, AssignmentArityMismatch, DuplicateAssignments,
+    AllParametersMustBeNamed, AssignmentArityMismatch, DuplicateAssignments, ErrorQueryContext,
     ExecImmediateDuplicateArgumentAliases, InvalidExprTypeForQueryExecuteImmediate,
     InvalidQueryMixedQueryParameters, InvalidSqlArg, InvalidStatementForExecuteInto, KrishivError,
     KrishivUnsupportedFeature, NestedExecuteImmediate, NullQueryStringExecuteImmediate,
@@ -20,19 +20,36 @@ use krishiv_common::error::{
 };
 use krishiv_common::redact::RedactedSql;
 use krishiv_plan::analyzer::{AnalysisError, SqlFrontend, VariableValue};
-use krishiv_plan::{Expr as IrExpr, ExprNode, Literal, Plan, SourceId, SqlArgs};
-use krishiv_sql::ast::{ExecuteImmediate, Expr, ExprKind, Statement};
+use krishiv_plan::{Expr as IrExpr, ExprNode, Literal, Plan, SourceId, SqlArgs, TypedLiteralKind};
+use krishiv_sql::ast::{
+    BinaryOp, ExecuteImmediate, Expr, ExprKind, Literal as AstLiteral, ObjectName, SetQuantifier,
+    Statement, UnaryOp,
+};
 use krishiv_sql::{Frontend, ParserOptions};
 use krishiv_types::DataType;
 
+#[cfg(feature = "unstable-ir")]
+use crate::column::Column;
 use crate::command::{arrow_field_value, padded_select};
 use crate::dataframe::DataFrame;
 use crate::session::{Session, sql_context};
 use crate::variables::{StoredVariable, quote_normalized, variable_key};
+use krishiv_plan::analyzer::SparkProfile;
 
 /// How many `EXECUTE IMMEDIATE` statements may run inside one another: the
 /// text of a statement may itself be an `EXECUTE IMMEDIATE`, once.
 const MAX_NESTING: usize = 1;
+
+/// The most bytes of SQL text one argument, or a statement with its arguments bound, may take.
+/// A constructor may share a child, so its text can be exponentially larger than its plan.
+const MAX_BOUND_BYTES: usize = 64 << 20;
+
+fn too_large() -> KrishivError {
+    KrishivUnsupportedFeature {
+        feature: format!("parameter values taking more than {MAX_BOUND_BYTES} bytes of SQL text"),
+    }
+    .into()
+}
 
 /// One evaluated `USING` argument.
 struct Argument {
@@ -76,6 +93,13 @@ impl Session {
         let case_sensitive = env0.analysis.conf.case_sensitive;
         let escaped = env0.parser.escaped_string_literals;
 
+        let spark_4_0 = self.state.profile < SparkProfile::V4_1;
+        if spark_4_0 {
+            // Spark 4.0 resolves the arguments first, as session variables only.
+            for a in &e.using {
+                self.spark_4_0_argument(&a.value, original, text)?;
+            }
+        }
         refuse_subquery(&e.query)?;
         let query_sql = padded_select("SELECT ", slice(&e.query), e.query.span.start, "");
         let (data_type, value) = self
@@ -157,10 +181,16 @@ impl Session {
         }
         let frame = match statement {
             Statement::ExecuteImmediate(inner) => {
-                if depth >= MAX_NESTING {
+                if spark_4_0 || depth >= MAX_NESTING {
                     let shown = krishiv_sql::redact_sql(&statement_text);
+                    let shown = shown.fragment(0..statement_text.len());
+                    // Spark 4.0 allows no nesting and shows the statement as `toSQLStmt` does.
                     return Err(NestedExecuteImmediate {
-                        sql_string: shown.fragment(0..statement_text.len()).to_owned(),
+                        sql_string: if spark_4_0 {
+                            shown.to_uppercase()
+                        } else {
+                            shown.to_owned()
+                        },
                     }
                     .into());
                 }
@@ -184,6 +214,48 @@ impl Session {
             }
         };
         Ok(frame)
+    }
+
+    /// Spark 4.0's check of one `USING` argument (`SubstituteExecuteImmediate.resolveArguments`):
+    /// a name is a session variable or `UNRESOLVED_VARIABLE`; any other expression that does not
+    /// resolve alone (it reads a name or a subquery) is `UNSUPPORTED_EXPR_FOR_PARAMETER`.
+    fn spark_4_0_argument(
+        &self,
+        value: &Expr,
+        original: &str,
+        text: &RedactedSql,
+    ) -> Result<(), KrishivError> {
+        if let ExprKind::Column(parts) = &value.kind {
+            let name = ObjectName {
+                parts: parts.clone(),
+                span: value.span,
+            };
+            let known = variable_key(&name).is_some_and(|k| self.state.variables.get(&k).is_some());
+            if known {
+                return Ok(());
+            }
+            return Err(crate::command::unresolved_variable(
+                &name,
+                "`system`.`session`",
+                text,
+            ));
+        }
+        if !unresolved_alone(value) {
+            return Ok(());
+        }
+        let shown = if contains_subquery(value) {
+            "scalarsubquery()".to_owned()
+        } else {
+            spark_4_0_sql(value, original)
+        };
+        Err(KrishivError::from(UnsupportedExprForParameter {
+            invalid_expr_sql: format!("\"{shown}\""),
+        })
+        .with_query_context(ErrorQueryContext::sql(
+            text.fragment(value.span.start..value.span.end),
+            value.span.start,
+            value.span.end.saturating_sub(1),
+        )))
     }
 
     /// The one row of `frame` as raw values, or `None` for no row. `width` is the number of targets:
@@ -320,6 +392,145 @@ fn contains_subquery(expr: &Expr) -> bool {
     found
 }
 
+/// Whether `expr` reads a name or a subquery, so Spark 4.0 cannot resolve it outside a query.
+fn unresolved_alone(expr: &Expr) -> bool {
+    if matches!(expr.kind, ExprKind::Column(_)) || contains_subquery(expr) {
+        return true;
+    }
+    let mut found = false;
+    expr.for_each_child(&mut |c| found = found || unresolved_alone(c));
+    found
+}
+
+/// An unresolved argument as Spark 4.0's `toSQLExpr` (`usePrettyExpression(e).sql`) shows it: a name and a
+/// string literal bare, a number without its suffix, a function by the name as written, operators in their
+/// `sql` form (`(a + 1)`, `(a << 1)`, `(- a)`, `(NOT (a = 1))` for `<>`, `concat(a, b)` for `||`); a form
+/// not listed as written. Every form is from a Spark 4.0.1 run.
+fn spark_4_0_sql(expr: &Expr, original: &str) -> String {
+    let go = |e: &Expr| spark_4_0_sql(e, original);
+    let written = || {
+        original
+            .get(expr.span.start..expr.span.end)
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    match &expr.kind {
+        ExprKind::Column(parts) => parts
+            .iter()
+            .map(|p| p.value.as_str())
+            .collect::<Vec<_>>()
+            .join("."),
+        ExprKind::Literal(AstLiteral::String(s)) => s.clone(),
+        ExprKind::Literal(AstLiteral::Number { text, .. }) => text.clone(),
+        ExprKind::Nested(inner) => go(inner),
+        ExprKind::Unary(op, x) => match op {
+            UnaryOp::Minus => format!("(- {})", go(x)),
+            UnaryOp::Plus => format!("(+ {})", go(x)),
+            UnaryOp::BitNot => format!("~{}", go(x)),
+            _ => written(),
+        },
+        ExprKind::Not(x) => format!("(NOT {})", go(x)),
+        ExprKind::Binary(l, op, r) => {
+            let symbol = match op {
+                BinaryOp::NotEq => return format!("(NOT ({} = {}))", go(l), go(r)),
+                BinaryOp::Concat => return format!("concat({}, {})", go(l), go(r)),
+                BinaryOp::Or => "OR",
+                BinaryOp::And => "AND",
+                BinaryOp::Eq => "=",
+                BinaryOp::Lt => "<",
+                BinaryOp::LtEq => "<=",
+                BinaryOp::Gt => ">",
+                BinaryOp::GtEq => ">=",
+                BinaryOp::NullSafeEq => "<=>",
+                BinaryOp::Plus => "+",
+                BinaryOp::Minus => "-",
+                BinaryOp::Multiply => "*",
+                BinaryOp::Divide => "/",
+                BinaryOp::Modulo => "%",
+                BinaryOp::IntegerDivide => "div",
+                BinaryOp::BitAnd => "&",
+                BinaryOp::BitOr => "|",
+                BinaryOp::BitXor => "^",
+                BinaryOp::ShiftLeft => "<<",
+                BinaryOp::ShiftRight => ">>",
+                BinaryOp::ShiftRightUnsigned => ">>>",
+                _ => return written(),
+            };
+            format!("({} {symbol} {})", go(l), go(r))
+        }
+        ExprKind::IsNull {
+            expr: x,
+            negated: false,
+        } => format!("({} IS NULL)", go(x)),
+        ExprKind::InList {
+            expr: x,
+            list,
+            negated: false,
+            ..
+        } => format!(
+            "({} IN ({}))",
+            go(x),
+            list.iter().map(go).collect::<Vec<_>>().join(", ")
+        ),
+        ExprKind::Like {
+            expr: x,
+            pattern,
+            escape: None,
+            negated: false,
+            case_insensitive: false,
+        } => format!("{} LIKE {}", go(x), go(pattern)),
+        ExprKind::Between {
+            expr: x,
+            low,
+            high,
+            negated: false,
+            ..
+        } => format!("between({}, {}, {})", go(x), go(low), go(high)),
+        ExprKind::Case {
+            operand: None,
+            branches,
+            else_result,
+        } => {
+            let mut out = "CASE".to_owned();
+            for b in branches {
+                out.push_str(&format!(
+                    " WHEN {} THEN {}",
+                    go(&b.condition),
+                    go(&b.result)
+                ));
+            }
+            if let Some(e) = else_result {
+                out.push_str(&format!(" ELSE {}", go(e)));
+            }
+            out.push_str(" END");
+            out
+        }
+        ExprKind::Function(f) if f.filter.is_none() && f.over.is_none() => {
+            let name = f
+                .name
+                .parts
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            let distinct = if matches!(f.quantifier, Some(SetQuantifier::Distinct)) {
+                "DISTINCT "
+            } else {
+                ""
+            };
+            let args = f
+                .args
+                .iter()
+                .map(|a| go(&a.expr))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{name}({distinct}{args})")
+        }
+        _ => written(),
+    }
+}
+
 /// How an unnamed argument is shown in `ALL_PARAMETERS_MUST_BE_NAMED`: its
 /// text in double quotes, a string literal without its single quotes.
 fn shown_expression(source: &str) -> String {
@@ -373,7 +584,31 @@ impl Session {
     /// carries exactly.
     #[cfg(feature = "unstable-ir")]
     pub fn bind_sql_args(&self, sql: &str, args: &SqlArgs) -> Result<String, KrishivError> {
-        bind_arguments(sql, args, self.query_env().parser)
+        // Spark substitutes `${..}` in the statement before it binds: a marker the substitution
+        // writes is bound, and `render_literal` keeps a value from being substituted.
+        bind_arguments(&self.substituted(sql), args, self.query_env().parser)
+    }
+
+    /// [`Self::bind_sql_args`] over DataFrame columns, as the embedded
+    /// `spark.sql(.., args=..)` passes them: the named values when there are any, else the
+    /// positional ones.
+    ///
+    /// # Errors
+    /// As [`Self::bind_sql_args`].
+    #[cfg(feature = "unstable-ir")]
+    pub fn bind_sql_columns(
+        &self,
+        sql: &str,
+        positional: Vec<Column>,
+        named: Vec<(String, Column)>,
+    ) -> Result<String, KrishivError> {
+        let args = if named.is_empty() {
+            SqlArgs::Positional(positional.into_iter().map(Column::into_ir).collect())
+        } else {
+            let named = named.into_iter();
+            SqlArgs::Named(named.map(|(k, v)| (k, v.into_ir())).collect())
+        };
+        self.bind_sql_args(sql, &args)
     }
 
     /// `sql` with its positional parameter markers (`?`) bound, in order, to the values of row
@@ -507,9 +742,42 @@ pub(crate) fn bind_arguments(
 /// A parameter value as SQL text: a literal, or an `array`, `map` or `struct` constructor over
 /// such values; anything else is Spark's `INVALID_SQL_ARG`.
 fn argument_text(value: &IrExpr, name: &str, escaped: bool) -> Result<String, KrishivError> {
+    let mut out = String::new();
+    write_argument(&mut out, value, name, escaped)?;
+    Ok(out)
+}
+
+/// Appends [`argument_text`] of `value` to `out`, stopping once it passes [`MAX_BOUND_BYTES`].
+/// Each constructor writes its name before its arguments, so the walk is bounded by the text.
+fn write_argument(
+    out: &mut String,
+    value: &IrExpr,
+    name: &str,
+    escaped: bool,
+) -> Result<(), KrishivError> {
     const CONSTRUCTORS: [&str; 5] = ["array", "map", "map_from_arrays", "named_struct", "struct"];
     match &value.node {
-        ExprNode::Literal(l) => render_literal(l, escaped),
+        ExprNode::Literal(l) => out.push_str(&render_literal(l, escaped)?),
+        // `DATE '..'` and the `TIMESTAMP` forms, as an `F.expr` argument holds them.
+        ExprNode::TypedLiteral { kind, value } => {
+            let keyword = match kind {
+                TypedLiteralKind::Date => "DATE",
+                TypedLiteralKind::Timestamp => "TIMESTAMP",
+                TypedLiteralKind::TimestampNtz => "TIMESTAMP_NTZ",
+                TypedLiteralKind::TimestampLtz => "TIMESTAMP_LTZ",
+                TypedLiteralKind::Time => "TIME",
+                _ => {
+                    return Err(InvalidSqlArg {
+                        name: name.to_owned(),
+                    }
+                    .into());
+                }
+            };
+            let text = render_literal(&Literal::String(value.clone()), escaped)?;
+            out.push_str(keyword);
+            out.push(' ');
+            out.push_str(&text);
+        }
         ExprNode::Function(call)
             if call.qualifier.is_empty()
                 && !call.distinct
@@ -517,22 +785,27 @@ fn argument_text(value: &IrExpr, name: &str, escaped: bool) -> Result<String, Kr
                 && call.arg_names.is_empty()
                 && CONSTRUCTORS.contains(&call.name.to_ascii_lowercase().as_str()) =>
         {
-            let args = call
-                .args
-                .iter()
-                .map(|a| argument_text(a, name, escaped))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(format!(
-                "{}({})",
-                call.name.to_ascii_lowercase(),
-                args.join(", ")
-            ))
+            out.push_str(&call.name.to_ascii_lowercase());
+            out.push('(');
+            for (i, a) in call.args.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_argument(out, a, name, escaped)?;
+            }
+            out.push(')');
         }
-        _ => Err(InvalidSqlArg {
-            name: name.to_owned(),
+        _ => {
+            return Err(InvalidSqlArg {
+                name: name.to_owned(),
+            }
+            .into());
         }
-        .into()),
     }
+    if out.len() > MAX_BOUND_BYTES {
+        return Err(too_large());
+    }
+    Ok(())
 }
 
 /// `sql` with each parameter marker replaced by its argument.
@@ -603,11 +876,30 @@ fn bind_spanned(
             }
             .into());
         };
+        // A marker may repeat a name, so the text grows with markers times argument.
+        if out.len().saturating_add(arg.sql.len()) > MAX_BOUND_BYTES {
+            return Err(too_large());
+        }
         spans.push(pad_value(
             &mut out,
             &arg.sql,
             sql.get(m.end..).unwrap_or_default(),
         ));
+        // The padding and the text still to come count too; a marker still to come is at least
+        // nothing, so its own bytes do not.
+        let markers_after: usize = markers
+            .get(ordinal + 1..)
+            .unwrap_or_default()
+            .iter()
+            .map(|n| n.end.saturating_sub(n.start))
+            .sum();
+        let to_come = sql
+            .len()
+            .saturating_sub(m.end)
+            .saturating_sub(markers_after);
+        if out.len().saturating_add(to_come) > MAX_BOUND_BYTES {
+            return Err(too_large());
+        }
         at = m.end;
     }
     out.push_str(sql.get(at..).unwrap_or_default());
@@ -682,9 +974,17 @@ fn render_literal(value: &Literal, escaped_strings: bool) -> Result<String, Kris
                     "a string holding a quote or backslash under spark.sql.parser.escapedStringLiterals",
                 ));
             }
+            if escaped_strings && s.contains("${") {
+                return Err(unsupported(
+                    "a string holding `${` under spark.sql.parser.escapedStringLiterals",
+                ));
+            }
+            // `\u0024` is `$`: the bound text is read again, where `${..}` would be substituted.
             Ok(format!(
                 "'{}'",
-                s.replace('\\', "\\\\").replace('\'', "\\'")
+                s.replace('\\', "\\\\")
+                    .replace('\'', "\\'")
+                    .replace("${", "\\u0024{")
             ))
         }
         Literal::Binary(b) => Ok(format!(
@@ -825,6 +1125,60 @@ mod tests {
 
     fn class(r: Result<String, KrishivError>) -> String {
         r.unwrap_err().error_class().name().to_owned()
+    }
+
+    #[test]
+    fn a_shared_constructor_argument_is_refused_before_its_text_expands() {
+        // 2^40 leaves in 40 nodes: each level holds the one below it twice.
+        let mut value = IrExpr::literal(Literal::Boolean(true));
+        for _ in 0..40 {
+            let mut call = IrExpr::function("array", vec![value]);
+            if let ExprNode::Function(f) = &mut call.node {
+                let child = std::sync::Arc::clone(&f.args[0]);
+                f.args.push(child);
+            }
+            value = call;
+        }
+        assert_eq!(
+            class(argument_text(&value, "a", false)),
+            "KRISHIV_UNSUPPORTED_FEATURE"
+        );
+    }
+
+    #[test]
+    fn a_marker_repeated_past_the_text_limit_is_refused() {
+        let value = "x".repeat(MAX_BOUND_BYTES / 4);
+        let args = [arg(Some("a"), &value, "a")];
+        assert_eq!(
+            class(bind("SELECT :a, :a, :a, :a, :a", &args, true, false)),
+            "KRISHIV_UNSUPPORTED_FEATURE"
+        );
+    }
+
+    #[test]
+    fn the_text_limit_counts_the_text_after_the_last_marker_and_is_exact() {
+        let head = "SELECT ".len();
+        // Exactly at the limit stays valid.
+        let fits = "x".repeat(MAX_BOUND_BYTES - head);
+        assert!(bind("SELECT :a", &[arg(Some("a"), &fits, "a")], true, false).is_ok());
+        // The text after the marker (and the space that keeps the value a token) tips it over.
+        assert_eq!(
+            class(bind(
+                "SELECT :a FROM t",
+                &[arg(Some("a"), &fits, "a")],
+                true,
+                false
+            )),
+            "KRISHIV_UNSUPPORTED_FEATURE"
+        );
+    }
+
+    #[test]
+    fn markers_still_to_come_do_not_count_as_final_text() {
+        // `SELECT <a>, 1` is exactly at the limit; the unresolved `:b` is 2 bytes, its value 1.
+        let a = "x".repeat(MAX_BOUND_BYTES - "SELECT ".len() - ", 1".len());
+        let args = [arg(Some("a"), &a, "a"), arg(Some("b"), "1", "b")];
+        assert!(bind("SELECT :a, :b", &args, true, false).is_ok());
     }
 
     #[cfg(feature = "unstable-ir")]

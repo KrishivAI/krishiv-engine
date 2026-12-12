@@ -31,10 +31,13 @@ env:
   SCCACHE_CACHE_SIZE: 20G
 
 jobs:
-  # A scheduled run that GitHub delayed into the working day exits at once, so it never holds the runners
-  # the PR checks need. A manual run is not guarded. Window: scheduled runs may start 18:00-06:00 UTC.
-  # The window bounds the start only: a run that starts at 05:59 may still run into the morning (up to
-  # its job limit).
+  # GitHub starts scheduled runs late (since 2026-12-08 at 07:45, 06:52 and 10:32 UTC for a 22:23 cron, and
+  # the 12-10 run did not start at all). The guard used to skip every test job of a run that started between
+  # 06:00 and 18:00 UTC, and the run then showed SUCCESS: a lost night nobody saw. A scheduled run now always
+  # goes ahead (the scheduled time is the night it belongs to, not the start clock); one that starts in the
+  # working day says so in an annotation and in the summary. `nightly-result` fails a run in which every
+  # heavy job was skipped. A second cron entry is not added: a run that GitHub did not drop would run
+  # twice, and telling the two apart needs `actions: read` for this job.
   guard:
     if: github.repository == 'KrishivAI/krishiv-engine'
     runs-on: ubuntu-latest
@@ -49,13 +52,15 @@ jobs:
         with:
           egress-policy: audit
       - id: g
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
           hour=$((10#$(date -u +%H)))
+          echo "go=true" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$hour" -ge 6 ] && [ "$hour" -lt 18 ]; then
-            echo "go=false" >> "$GITHUB_OUTPUT"
-            echo "A scheduled run that starts at $hour:xx UTC is outside the night window (18:00-06:00): skipped." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "go=true" >> "$GITHUB_OUTPUT"
+            msg="Scheduled run (cron '$SCHEDULE') started late, at $hour:xx UTC; it runs anyway."
+            echo "::warning::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           fi
   all-features:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
@@ -360,7 +365,7 @@ jobs:
       - name: ICU collation goldens (collations-icu)
         run: "cargo test -p krishiv-testkit --release --locked --features collations-icu --test golden_icu"
       - name: Exact vector top-k at 100k x 768 (P3-T077 design 8.3)
-        run: "cargo test -p krishiv-session --release --locked --test vector_topk top_k_brute_force_at_100k_by_768 -- --ignored"
+        run: "cargo test -p krishiv-session --release --locked --test it vector_topk::top_k_brute_force_at_100k_by_768 -- --ignored"
 
   # Object stores against throw-away emulators (P2-T084): krishiv-io's S3 (MinIO) and Azure (Azurite) round trips,
   # then TPC-H SF1 uploaded to MinIO and read back over `s3a://`, equal to the local answers. The script names and
@@ -588,6 +593,46 @@ jobs:
         env:
           KRISHIV_CONNECT_URL: sc://127.0.0.1:15002
         run: cargo test --locked --manifest-path tests/rust-client/Cargo.toml -- --ignored --skip blocked_ --test-threads=1
+
+  # `krishiv server` as the `flightsql` back end of a query router (QueryFlux): the calls its
+  # generic ADBC adapter makes, with the same driver. The router itself is not run.
+  queryflux-flightsql:
+    if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
+    needs: guard
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: "" # sccache is not installed in this job
+    timeout-minutes: 60
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain
+      - name: protoc
+        run: sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+      - uses: $/.github/actions/setup-uv
+      - name: Build the server
+        run: cargo build --locked -p krishiv-cli --features flight-sql
+      - name: The router's ADBC calls against the server
+        run: |
+          QF_TOKEN="$(openssl rand -hex 24)"
+          export QF_TOKEN
+          warehouse="$RUNNER_TEMP/warehouse"
+          mkdir -p "$warehouse"
+          target/debug/krishiv server --port 0 --connect-port 15002 \
+            --conf krishiv.auth.tokens.ci.secret=env:QF_TOKEN \
+            --conf krishiv.auth.tokens.ci.principal=queryflux \
+            --conf krishiv.auth.tokens.ci.role=admin \
+            --conf "krishiv.io.local.allowedRoots=$warehouse" \
+            --conf "spark.sql.warehouse.dir=$warehouse" > server.log 2>&1 &
+          for _ in $(seq 60); do (echo > /dev/tcp/127.0.0.1/15002) 2>/dev/null && break; sleep 1; done
+          uv run --script tests/scripts/queryflux_flightsql.py --addr 127.0.0.1:15002 --user queryflux --token "$QF_TOKEN" \
+            || { cat server.log; exit 1; }
 
   # Spark's own PySpark Connect tests against `krishiv server` (P3-T030, PR-01/PR-01b). Downloaded
   # test code runs here, in the hosted-runner sandbox only. Each version runs the suite, then the
@@ -894,3 +939,44 @@ jobs:
           cargo xtask docs-rust --check
           cargo xtask docs-config "$RUNNER_TEMP/configuration.md"
           diff -u docs/reference/config/index.md "$RUNNER_TEMP/configuration.md"
+
+  # A lost hosted runner is re-run once by its own workflow (rerun-lost-runners.yml).
+  rerun-lost-runners:
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference, nightly-result]
+    if: failure() && github.run_attempt == 1 && github.repository == 'KrishivAI/krishiv-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # dispatch the re-run workflow
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run rerun-lost-runners.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f run_id="$GITHUB_RUN_ID"
+
+  # A run in which every heavy job was skipped (a guard that said no, a job `if:` that never matched) is red,
+  # never a green run that tested nothing.
+  nightly-result:
+    needs: [guard, all-features, differential, python-rust-coverage, ci, loom, yield-tpch-sf1, serialize-through, object-stores, iceberg-write-conformance, iceberg-roundtrip, delta-roundtrip, golden-profiles, rust-client, queryflux-flightsql, pyspark-suite, connect-proto-upstream, fuzz, asan-kernels, fuzz-kernels, public-api, semver-checks, docs-reference]
+    if: always() && github.repository == 'KrishivAI/krishiv-engine'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - name: Fail when every heavy job was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          ran=$(jq '[to_entries[] | select(.key != "guard") | select(.value.result != "skipped")] | length' <<<"$NEEDS")
+          if [ "$ran" -eq 0 ]; then
+            echo "::error::Every heavy nightly job was skipped: this run tested nothing."
+            echo "Every heavy nightly job was skipped: this run tested nothing." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

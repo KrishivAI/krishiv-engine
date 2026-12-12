@@ -1,0 +1,6 @@
+The inputs in this directory are the SQL statements of the datafusion-spark sqllogictest files, v56.1.0
+(https://github.com/apache/datafusion-spark, Apache License 2.0; the vendored sources and their NOTICE are in
+tests/sqllogictest/datafusion-spark/v56.1.0/), translated to Spark SQL by datafusion-spark's own runner
+(tests/scripts/dfspark/). The results are NOT datafusion-spark's expected values: they were produced by Apache Spark
+4.2.0 itself (tests/scripts/gen_dfspark_goldens.py). Apache, Apache Spark and Apache DataFusion are trademarks of the
+Apache Software Foundation; Krishiv is not affiliated with or endorsed by it.

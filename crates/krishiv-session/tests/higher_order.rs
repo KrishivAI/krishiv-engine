@@ -540,6 +540,29 @@ fn higher_order_output_names_and_types() {
     );
 }
 
+/// `array_sort(arr)` is named with the comparator Spark writes into it (golden
+/// `tests/fixtures/spark-4.2.1/function-matrix/cases/lambda.jsonl`, `SELECT array_sort(array(1, 2))`).
+#[test]
+fn one_argument_array_sort_is_named_with_its_default_comparator() {
+    let s = session();
+    let df = block_on(s.sql("SELECT array_sort(array(1, 2)), array_sort(ys) FROM t")).unwrap();
+    let batches = block_on(df.collect()).unwrap();
+    let comparator = "lambdafunction((IF(((namedlambdavariable() IS NULL) AND (namedlambdavariable() IS NULL)), 0, \
+        (IF((namedlambdavariable() IS NULL), 1, (IF((namedlambdavariable() IS NULL), -1, \
+        (IF((namedlambdavariable() < namedlambdavariable()), -1, \
+        (IF((namedlambdavariable() > namedlambdavariable()), 1, 0)))))))))), \
+        namedlambdavariable(), namedlambdavariable())";
+    let schema = batches[0].schema();
+    assert_eq!(
+        schema.field(0).name(),
+        &format!("array_sort(array(1, 2), {comparator})")
+    );
+    assert_eq!(
+        schema.field(1).name(),
+        &format!("array_sort(ys, {comparator})")
+    );
+}
+
 #[test]
 fn lambda_variables_respect_case_sensitivity() {
     let s = session();
@@ -855,6 +878,25 @@ fn map_filter_keeps_matching_entries() {
             Some("{4 -> 4, 5 -> 5, 6 -> 6}".to_owned()),
         ]
     );
+}
+
+#[test]
+fn transform_keys_stores_a_negative_zero_key_as_zero() {
+    let s = session();
+    assert_eq!(
+        strings(
+            &s,
+            "transform_keys(map(1.0D, 'a'), (k, v) -> k * -0.0D)",
+            ""
+        ),
+        [Some("{0.0 -> a}".to_owned())]
+    );
+    // -0.0 and 0.0 are one key to Spark's map builder.
+    let e = error_at_runtime(
+        &s,
+        "SELECT transform_keys(map(1.0D, 'a', 2.0D, 'b'), (k, v) -> if(k = 1.0D, -0.0D, 0.0D))",
+    );
+    assert_eq!(e.error_class(), ErrorClass::DuplicatedMapKey);
 }
 
 #[test]

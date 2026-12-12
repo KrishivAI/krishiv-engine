@@ -998,10 +998,13 @@ struct Nanvl {
 pub(super) fn nan_vl(
     f: &ResolvedFunction,
     args: Vec<Arc<dyn PhysExpr>>,
-    _input: Input<'_>,
+    input: Input<'_>,
 ) -> Result<Arc<dyn PhysExpr>> {
-    let [a, b] = <[Arc<dyn PhysExpr>; 2]>::try_from(args)
+    let [a, mut b] = <[Arc<dyn PhysExpr>; 2]>::try_from(args)
         .map_err(|_| internal("nanvl without two arguments"))?;
+    if let Some(b_ir) = f.args.get(1) {
+        b = super::narrow::operand(b_ir, input, b);
+    }
     let t = a.data_type();
     if t != b.data_type() || !matches!(t, ArrowType::Float32 | ArrowType::Float64) {
         return Err(internal("nanvl of non-float arguments"));

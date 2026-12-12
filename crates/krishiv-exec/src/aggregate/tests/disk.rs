@@ -985,9 +985,12 @@ async fn a_64_wide_level_0_splits_a_partition_that_does_not_fit() {
     };
     let mut expected: Vec<String> = (0..40_000).map(|k| format!("{k}|4")).collect();
     expected.sort();
-    // 1 MiB: 12 to 15 of the 64 partitions split (smaller limits split
-    // all 64 and take minutes in a debug build).
-    let limit = 1 << 20;
+    // Eight spill headrooms (1 MiB when a headroom was 128 KiB): the
+    // phase runs a second task beside the first only while the pool is
+    // empty (`disk.rs` `roomy`), so tasks share the pool and some of the
+    // 64 partitions split (smaller limits split all 64 and take minutes in
+    // a debug build; a larger one runs the tasks alone, and none splits).
+    let limit = 8 * HEADROOM_FOR_TESTS;
     for layout in [false, true] {
         // The window off: each file's forced writeback and sync at finish
         // would make this test's time the disk's, not the splits'.

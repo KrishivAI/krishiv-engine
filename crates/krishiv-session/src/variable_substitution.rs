@@ -21,7 +21,7 @@ impl crate::Session {
     /// `query` as this session's parser reads it: its `${name}` references replaced from the
     /// session's configuration, unless `spark.sql.variable.substitute` is false (Spark's
     /// `SparkSqlParser` substitutes before it parses). For callers that parse SQL text themselves
-    /// (the golden harness); outside semver, like the rest of `unstable-ir`.
+    /// (the golden harness, the Connect translator); outside semver, like the rest of `unstable-ir`.
     #[cfg(feature = "unstable-ir")]
     #[must_use]
     pub fn substitute_variables(&self, query: &str) -> String {
@@ -31,19 +31,42 @@ impl crate::Session {
     /// `query` with its `${name}` references replaced, unless `spark.sql.variable.substitute` is false.
     pub(crate) fn substituted<'q>(&self, query: &'q str) -> std::borrow::Cow<'q, str> {
         let config = self.state.conf.snapshot();
+        self.substituted_by(&config, query)
+    }
+
+    /// [`Self::substitute_variables`] over the configuration as it is now: the returned function
+    /// reads that one snapshot at every call, so a `conf().set` made later changes none of its
+    /// answers (a query that substitutes in several steps sees one configuration).
+    #[cfg(feature = "unstable-ir")]
+    pub fn variable_substituter(&self) -> impl Fn(&str) -> String + Send + Sync + 'static {
+        self.snapshot_substituter()
+    }
+
+    /// [`Self::variable_substituter`] for the crate's own callers, with no feature gate.
+    pub(crate) fn snapshot_substituter(&self) -> impl Fn(&str) -> String + Send + Sync + 'static {
+        let (session, config) = (self.clone(), self.state.conf.snapshot());
+        move |query| session.substituted_by(&config, query).into_owned()
+    }
+
+    /// `query` substituted from `config`, which is a snapshot of this session's configuration.
+    fn substituted_by<'q>(
+        &self,
+        config: &krishiv_common::config::Config,
+        query: &'q str,
+    ) -> std::borrow::Cow<'q, str> {
         let serving = self.serves_others();
-        if crate::conf::get(&config, "spark.sql.variable.substitute")
+        if crate::conf::get(config, "spark.sql.variable.substitute")
             .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
         {
             crate::variable_substitution::substitute(
                 query,
                 &crate::variable_substitution::Sources {
                     lookup: &|k| {
-                        crate::conf::get(&config, k).filter(|v| {
+                        crate::conf::get(config, k).filter(|v| {
                             !serving || !krishiv_common::redact::is_redacted_setting(k, Some(v))
                         })
                     },
-                    environment: self.reads_environment(&config),
+                    environment: self.reads_environment(config),
                 },
             )
         } else {

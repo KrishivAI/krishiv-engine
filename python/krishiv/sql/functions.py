@@ -133,17 +133,22 @@ column = col
 
 
 def lit(col: Any) -> Column:
-    """A literal (``None``, ``bool``, ``int``, ``float``, ``str``); a Column is returned as is. ``lit(None)`` is
-    an untyped null (Spark's ``void``)."""
+    """A literal (``None``, ``bool``, ``int``, ``float``, ``str``, ``date``, ``datetime``, ``timedelta``,
+    ``Decimal``, ``bytes`` or a ``list`` of these, which is their ``array``); a Column is returned as is.
+    ``lit(None)`` is an untyped null (Spark's ``void``)."""
     return col if isinstance(col, Column) else Column(_literal(col))
 
 
 def expr(str: str) -> Column:
     """Parses the expression string into the column that it represents, as ``pyspark.sql.functions.expr``
-    (names resolve against the DataFrame's columns when the query is analyzed)."""
+    (names resolve against the DataFrame's columns when the query is analyzed). The string is read now, with the
+    active session's parser settings and ``${name}`` substitution; without an active session, with the defaults."""
     if not isinstance(str, _str):
         raise not_expected_type("str", "str", str)
-    return Column(_native.expr(str))
+    from krishiv.sql.session import SparkSession
+
+    session = SparkSession.getActiveSession()
+    return Column(_native.expr(str) if session is None else session._native.expr(str))
 
 
 def call_function(funcName: str, *cols: Any) -> Column:

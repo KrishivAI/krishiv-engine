@@ -321,7 +321,12 @@ pub fn format(pattern: &str, value: Value) -> Result<String, PatternError> {
                 }
                 return Ok(format!("{}∞{}", positive.prefix, positive.suffix));
             }
-            let (neg, abs) = if v < 0.0 { (true, -v) } else { (false, v) };
+            // `-0.0` keeps its sign: Java's DecimalFormat prints `-0.00`.
+            let (neg, abs) = if v.is_sign_negative() {
+                (true, -v)
+            } else {
+                (false, v)
+            };
             let (digits, exp) = shortest_digits(abs);
             (neg, digits, exp, Some(abs))
         }

@@ -280,7 +280,7 @@ fn null_dimension_keys_keep_their_groups() {
             let both = optimized(&t, q, &stats, true, s);
             assert!(
                 coded(&both),
-                "{q} {s:?}: eager did not yield\n{}",
+                "{q} {s:?}: not coded with both rules on\n{}",
                 both.root()
             );
             let rows = sorted(&run(&physical(&t, &both).unwrap()).unwrap());

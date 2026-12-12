@@ -142,6 +142,8 @@ pub(crate) struct SessionState {
     /// Decides when each query may start (E5); the default admits at once.
     pub(crate) admission: Arc<dyn AdmissionController>,
     pub(crate) policy: Arc<dyn AccessPolicy>,
+    /// Whether the session only reads (ON-E1): `policy` is a [`crate::ReadOnlyPolicy`] ([`Session::is_read_only`]).
+    pub(crate) read_only: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -426,6 +428,7 @@ impl SessionBuilder {
             grants: self.grants,
             functions: self.functions,
             admission: self.admission,
+            read_only: false,
         };
         let session = Session::on_runtime(runtime, config, parts);
         if let Some(source) = self.source.as_deref() {
@@ -444,6 +447,7 @@ struct SessionParts {
     grants: Option<Arc<crate::grants::GrantsPolicy>>,
     functions: Option<Arc<dyn FunctionRegistry>>,
     admission: Option<Arc<dyn AdmissionController>>,
+    read_only: bool,
 }
 
 impl Session {
@@ -488,7 +492,8 @@ impl Session {
         self.state.memory.reserved()
     }
 
-    /// The runtime configuration.
+    /// The runtime configuration. A read-only session's (ON-E1) refuses every `set` and `unset`
+    /// with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, as `SET` is refused there.
     ///
     /// ```
     /// let session = krishiv_session::Session::new()?;
@@ -497,7 +502,7 @@ impl Session {
     /// ```
     #[must_use]
     pub fn conf(&self) -> RuntimeConf {
-        RuntimeConf::new(Arc::clone(&self.state.conf))
+        RuntimeConf::of(&self.state)
     }
 
     /// Runs `query` as Spark's `spark.sql` does: parses and analyzes it now
@@ -524,15 +529,23 @@ impl Session {
     }
 
     /// Runs `query` on the calling task as `sql` would, for text the session built from a
-    /// statement it already substituted (`CACHE TABLE t AS query`): `spans` are the substituted
-    /// names in `query`, kept while substituting again leaves the text as it is.
+    /// statement it already substituted (`CACHE TABLE t AS query`): `query` is not substituted again,
+    /// and `spans` are the substituted names in it.
     pub(crate) async fn sql_here_spanned(
         &self,
         query: &str,
         spans: Vec<krishiv_sql::ast::Span>,
     ) -> Result<DataFrame, KrishivError> {
         // Boxed: one more nested future level overflows the compiler's query depth in the binaries.
-        Box::pin(self.sql_here_inner(query, Arc::default(), spans, None, false))
+        let inner = self.sql_here_inner(
+            query,
+            Arc::default(),
+            spans,
+            None,
+            false,
+            Substitution::Done,
+        );
+        Box::pin(inner)
             .await
             .and_then(Ran::into_frame)
             .map(|(df, _)| df)
@@ -799,7 +812,7 @@ impl Session {
     /// for constructs the IR lacks.
     pub fn expr(&self, text: &str) -> Result<Column, KrishivError> {
         let lowered = krishiv_sql::parse_and_lower_named_expression(
-            text,
+            &self.substituted(text),
             &self.parser_options(),
             SourceId(0),
         )
@@ -857,10 +870,15 @@ impl Session {
     /// # Errors
     /// `FAILED_EXECUTE_UDF` (naming `unknown` if there is no name) when the
     /// UDF's `name` panics, is empty, or holds a `.` or a backtick.
+    /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` in a read-only session (ON-E1), as
+    /// `CREATE TEMPORARY FUNCTION` is refused there.
     pub fn register_udf(
         &self,
         udf: impl krishiv_udf_sdk::ScalarUdf,
     ) -> Result<(), krishiv_common::error::KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let udf: Arc<dyn krishiv_udf_sdk::ScalarUdf> = Arc::new(udf);
         let named = || guard_call("unknown", "name", || udf.name().to_owned());
         let done = self.state.udfs.register(Arc::clone(&udf));
@@ -876,6 +894,9 @@ impl Session {
         &self,
         udaf: impl krishiv_udf_sdk::AggregateUdf,
     ) -> Result<(), krishiv_common::error::KrishivError> {
+        if self.state.read_only {
+            return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
+        }
         let udaf: Arc<dyn krishiv_udf_sdk::AggregateUdf> = Arc::new(udaf);
         let named = || guard_call("unknown", "name", || udaf.name().to_owned());
         let done = self.state.udfs.register_aggregate(Arc::clone(&udaf));
@@ -906,6 +927,12 @@ impl Session {
     /// ```
     #[must_use = "whether the view existed"]
     pub fn drop_temp_view(&self, name: &str) -> bool {
+        // ON-E1: a read-only session drops nothing. There is no error to give, so the refusal is
+        // audited and the answer is `false` (servers refuse the call before it reaches here).
+        if self.state.read_only {
+            let _refused = self.refuse_read_only(krishiv_sql::StatementClass::Ddl);
+            return false;
+        }
         if is_global_key(name) {
             return false;
         }
@@ -1073,7 +1100,7 @@ impl Session {
                         }
                     }
                 }
-                let root = root.transform_down(&mut |node| {
+                let root = root.transform_up(&mut |node| {
                     let PlanNode::Read(ReadSource::Table { name, .. }) = &node.node else {
                         return Ok::<_, std::convert::Infallible>(node);
                     };
@@ -1809,7 +1836,7 @@ impl Session {
         // The query's row in `system.queries`, and (when metrics are on) its
         // one metrics fold, both closed by the guard when the stream ends,
         // fails or is dropped.
-        let metrics_on = metrics_enabled(&env.config);
+        let metrics_on = env::metrics_enabled(&env.config);
         if metrics_on {
             self.state.runtime.metrics.query_begin(query.class());
         }
@@ -1959,6 +1986,6 @@ mod definer;
 mod ran;
 mod search_path;
 pub(crate) use ran::{
-    Ran, as_evaluation, as_listed_script_statement, as_script_statement, command_statement,
-    evaluation_failed,
+    Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement,
+    command_statement, evaluation_failed,
 };

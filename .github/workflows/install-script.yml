@@ -5,10 +5,15 @@ name: Install script
 # published to a real release.
 on:
   workflow_dispatch:
+  # Nightly, so the macOS job also runs without the pull request label.
+  schedule:
+    - cron: "41 1 * * *"
   pull_request:
     paths:
       - scripts/install.sh
       - tests/scripts/install_test.sh
+      - scripts/install.ps1
+      - tests/scripts/install_test.ps1
       - .github/workflows/install-script.yml
       - .github/workflows/install-release.yml
 
@@ -36,6 +41,8 @@ jobs:
         run: dash tests/scripts/install_test.sh
       - name: shellcheck
         run: shellcheck scripts/install.sh tests/scripts/install_test.sh
+      - name: Tests (install.ps1, PowerShell)
+        run: pwsh -NoProfile -File tests/scripts/install_test.ps1
   containers:
     name: install script (${{ matrix.image }})
     runs-on: ubuntu-24.04

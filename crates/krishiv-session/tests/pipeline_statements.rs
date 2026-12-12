@@ -3,7 +3,7 @@
 //! DIRECTORY` and unbound parameter markers through `Session::sql`, against a real Spark 4.2.0 run.
 #![cfg(test)]
 
-mod literal_path;
+use crate::literal_path;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_session::Session;

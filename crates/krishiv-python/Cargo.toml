@@ -57,7 +57,7 @@ krishiv-io = { path = "../krishiv-io" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-plan = { path = "../krishiv-plan" }
 krishiv-server = { path = "../krishiv-server", features = ["session"], optional = true }
-krishiv-session = { path = "../krishiv-session" }
+krishiv-session = { path = "../krishiv-session", features = ["unstable-ir"] }
 krishiv-sql = { path = "../krishiv-sql" }
 krishiv-types = { path = "../krishiv-types" }
 futures = { workspace = true, features = ["executor"] }

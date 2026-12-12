@@ -81,7 +81,7 @@ case "$out" in *"releases/download/v0.3.1/"*) [ ! -e "$work/bin-dry" ] && echo "
 # verify (no `attestation` command, as in gh before 2.49, or not logged in) is reported and the checksum stands.
 fakegh() { # dir, exit of "attestation verify --help", exit of "auth status", exit of "attestation verify", help text
   mkdir -p "$1"
-  printf '#!/bin/sh\ncase "$*" in\n  "attestation verify --help") echo "%s"; exit %s ;;\n  "auth status"*) exit %s ;;\n  "attestation verify "*) printf "%%s\\n" "$*" >>"${0%%/*}/verify.args"; echo "fake gh: verify said %s" >&2; exit %s ;;\nesac\nexit 1\n' "${5:---signer-workflow}" "$2" "$3" "$4" "$4" >"$1/gh"
+  printf '#!/bin/sh\ncase "$*" in\n  "attestation verify --help") echo "%s"; exit %s ;;\n  "auth status"*) exit %s ;;\n  "attestation verify "*) printf "%%s\\n" "$*" >>"${0%%/*}/verify.args"; echo "fake gh: verify said %s" >&2; exit %s ;;\nesac\nexit 1\n' "${5:---cert-identity-regex}" "$2" "$3" "$4" "$4" >"$1/gh"
   chmod +x "$1/gh"
 }
 attest() { # name, fake gh dir, expected-exit, expected log text, extra env...
@@ -101,10 +101,45 @@ grep -q 'fake gh: verify said 1' "$work/log-attestation-refused" || { echo "FAIL
 attest attestation-ok "$work/gh-good" 0 'attestation ok'
 attest attestation-old-gh "$work/gh-old" 0 'attestation not checked'
 attest attestation-gh-not-logged-in "$work/gh-anon" 0 'attestation not checked'
-attest attestation-gh-without-signer-flag "$work/gh-noflag" 0 'attestation not checked'
-grep -q -- '--signer-workflow KrishivAI/krishiv-engine/.github/workflows/publish-release-assets.yml' "$work/gh-good/verify.args" \
-  && echo "ok attestation-signer" || { echo "FAIL attestation-signer"; fails=$((fails + 1)); }
-attest attestation-skipped "$work/gh-bad" 0 'checksum ok' KRISHIV_NO_ATTEST=1
+attest attestation-gh-without-identity-flag "$work/gh-noflag" 0 'attestation not checked'
+# The identity gh is told to require: either release workflow of this repository, run from a v* tag.
+id_re=$(sed -n 's/.*--cert-identity-regex \([^ ]*\).*/\1/p' "$work/gh-good/verify.args")
+grep -q -- '--repo KrishivAI/krishiv-engine ' "$work/gh-good/verify.args" \
+  && echo "ok attestation-repo" || { echo "FAIL attestation-repo"; fails=$((fails + 1)); }
+signer() { # expected (accept|refuse), certificate identity
+  got=refuse
+  printf '%s\n' "$2" | grep -Eq -- "${id_re:-no-identity-given}" && got=accept
+  if [ "$got" = "$1" ]; then echo "ok signer-$1 $2"; else echo "FAIL signer: $2 should $1 (regex: $id_re)"; fails=$((fails + 1)); fi
+}
+wf=https://github.com/KrishivAI/krishiv-engine/.github/workflows
+signer accept "$wf/release.yml@refs/tags/v0.3.1"
+signer accept "$wf/publish-release-assets.yml@refs/tags/v0.4.0-rc.1"
+signer refuse "$wf/release.yml@refs/heads/main"
+signer refuse "$wf/release.yml@refs/heads/release/0.3.1"
+signer refuse "$wf/release.yml@refs/tags/nightly"
+signer refuse "$wf/release.yml@refs/tags/v1/../../heads/main"
+signer refuse "$wf/ci.yml@refs/tags/v0.3.1"
+signer refuse "$wf/release.yml.evil.yml@refs/tags/v0.3.1"
+signer refuse "https://github.com/someone/krishiv-engine/.github/workflows/release.yml@refs/tags/v0.3.1"
+signer refuse "https://evil.example/$wf/release.yml@refs/tags/v0.3.1"
+signer refuse "https://githubXcom/KrishivAI/krishiv-engine/.github/workflows/release.yml@refs/tags/v0.3.1"
+attest attestation-skipped "$work/gh-bad" 0 'attestation not checked: KRISHIV_NO_ATTEST=1' KRISHIV_NO_ATTEST=1
+
+# Without `gh` at all, the script says that nothing checked the attestation.
+mkdir -p "$work/nogh"
+for t in sh uname grep cut cat mktemp rm mkdir cp chmod mv awk sha256sum shasum curl wget sysctl; do
+  p=$(command -v "$t" 2>/dev/null) && ln -s "$p" "$work/nogh/$t"
+done
+rc=0; env PATH="$work/nogh" KRISHIV_NO_ATTEST= KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$work/bin-nogh" KRISHIV_CPU_FLAGS="$v3" sh "$script" >"$work/log-nogh" 2>&1 || rc=$?
+if [ "$rc" = 0 ] && grep -q 'attestation not checked: gh' "$work/log-nogh"; then echo "ok attestation-no-gh"; else echo "FAIL attestation-no-gh: exit $rc"; cat "$work/log-nogh"; fails=$((fails + 1)); fi
+
+# The staged file has a name of its own (another run's file is left alone), the installed binary is
+# mode 755 and no staging file stays behind.
+d="$work/bin-stage"; mkdir -p "$d"; printf other >"$d/.krishiv.new"
+rc=0; env KRISHIV_NO_ATTEST=1 KRISHIV_BASE_URL="file://$rel" KRISHIV_INSTALL_DIR="$d" KRISHIV_CPU_FLAGS="$v3" sh "$script" >"$work/log-stage" 2>&1 || rc=$?
+# shellcheck disable=SC2012 # the mode string of one known file
+if [ "$rc" = 0 ] && [ "$(cat "$d/.krishiv.new")" = other ] && [ "$(ls -A "$d" | wc -l | tr -d ' ')" = 2 ] \
+  && [ "$(ls -l "$d/krishiv" | cut -c1-10)" = -rwxr-xr-x ]; then echo "ok staging"; else echo "FAIL staging: exit $rc"; ls -la "$d"; fails=$((fails + 1)); fi
 
 # An Intel Mac takes the x86-64 macOS build; a release without it is refused with what to use instead.
 mkdir -p "$work/intelmac"; printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac\n' >"$work/intelmac/uname"; chmod +x "$work/intelmac/uname"
