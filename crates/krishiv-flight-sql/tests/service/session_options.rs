@@ -366,3 +366,69 @@ async fn metadata_and_session_options_are_refused_while_draining_and_close_is_se
     );
     assert_eq!(h.flight.session_count(), 0);
 }
+
+/// The end of a `do_get` of `sql` on the cookie session: the status that ended it, or `None` if
+/// the stream ran `for_at_least` without one (it is then dropped).
+async fn long_fetch_end(
+    h: &mut Harness,
+    cookie: &str,
+    sql: &str,
+    for_at_least: Duration,
+) -> Option<Status> {
+    let (q, _) = match info(h, OPS, Some(cookie), sql).await {
+        Ok(found) => found,
+        Err(status) => return Some(status),
+    };
+    let started = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut stream = match h.client.do_get(authed(ticket(&q), OPS, Some(cookie))).await {
+            Ok(r) => r.into_inner(),
+            Err(status) => return Some(status),
+        };
+        loop {
+            match stream.message().await {
+                Ok(Some(_)) if started.elapsed() >= for_at_least => return None,
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("the stream finished"),
+                Err(status) => return Some(status),
+            }
+        }
+    })
+    .await
+    .expect("the fetch neither timed out nor ran on")
+}
+
+/// `krishiv.query.maxExecutionTime` set per session through `SetSessionOptions` (AGN1) cancels
+/// that session's next long statement with `KRISHIV_QUERY_TIMEOUT`; set to `0` it is no limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_time_limit_set_as_an_option_cancels_its_statements() {
+    let mut h = start_with(FlightSqlConfig::default(), Setup::default()).await;
+    let (errors, cookie) = set_options(
+        &mut h,
+        None,
+        vec![("krishiv.query.maxExecutionTime", text("200ms"))],
+    )
+    .await;
+    assert!(errors.is_empty(), "{errors:?}");
+    let cookie = cookie.expect("cookie");
+    let long = "SELECT id FROM range(0, 2000000000)";
+    let end = long_fetch_end(&mut h, &cookie, long, Duration::from_secs(60))
+        .await
+        .expect("the limit ended the statement");
+    assert_eq!(end.code(), Code::DeadlineExceeded, "{end:?}");
+    assert_eq!(
+        end.metadata()
+            .get("x-krishiv-error-class")
+            .and_then(|v| v.to_str().ok()),
+        Some("KRISHIV_QUERY_TIMEOUT")
+    );
+    let (errors, _) = set_options(
+        &mut h,
+        Some(&cookie),
+        vec![("krishiv.query.maxExecutionTime", text("0"))],
+    )
+    .await;
+    assert!(errors.is_empty(), "{errors:?}");
+    let end = long_fetch_end(&mut h, &cookie, long, Duration::from_millis(600)).await;
+    assert!(end.is_none(), "a zero limit ended the statement: {end:?}");
+}

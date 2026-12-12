@@ -201,7 +201,7 @@ impl Host {
                         j.broadcasts.fallbacks(),
                     );
                 }
-                Reply::Done(Vec::new()).write(&mut stream).await
+                Reply::done().write(&mut stream).await
             }
             Request::Run {
                 job,
@@ -209,7 +209,10 @@ impl Host {
                 task,
             } => {
                 let reply = match self.run(job, &fragment, &task).await {
-                    Ok(partials) => Reply::Done(partials),
+                    Ok((partials, bytes_read)) => Reply::Done {
+                        partials,
+                        bytes_read,
+                    },
                     Err(e) => Reply::Failed(failure(&e)),
                 };
                 reply.write(&mut stream).await
@@ -243,8 +246,13 @@ impl Host {
     }
 
     /// Runs one map task to its end; its output is committed by then. Its
-    /// exchange's filter partials, encoded.
-    async fn run(&self, job: u64, fragment: &[u8], task: &[u8]) -> Result<Vec<u8>> {
+    /// exchange's filter partials, encoded, and the bytes it read from storage.
+    ///
+    /// The bytes are counted by a budget of the task's own bound to the host's I/O context, which
+    /// the host's tables read through: each read is charged to the newest live task's budget, so
+    /// the reports of one job's tasks add up to what the job read on this host (while one job runs
+    /// here at a time; tasks of two jobs at once would trade bytes between their reports).
+    async fn run(&self, job: u64, fragment: &[u8], task: &[u8]) -> Result<(Vec<u8>, u64)> {
         let plan = krishiv_plan_codec::decode(fragment)
             .map_err(|e| internal(format!("a fragment: {e}")))?;
         let (task, settings) = decode_task(task)?;
@@ -279,6 +287,10 @@ impl Host {
             },
             self.pool.child(&name, self.setup.task_memory()),
         );
+        let reads = krishiv_io::ReadBudget::new(u64::MAX, Box::new(|_| {}));
+        if let Some(io) = self.worker.io() {
+            io.bind_read_budget(&reads);
+        }
         let mut stream = self.runner.execute(node, Arc::clone(&query)).await?;
         let mut outcome = Ok(());
         while let Some(batch) = stream.next().await {
@@ -297,7 +309,10 @@ impl Host {
         query.finished().await;
         outcome?;
         query.error().map_or(Ok(()), Err)?;
-        Ok(encode_partials(&produced(&plan, values.as_ref())))
+        Ok((
+            encode_partials(&produced(&plan, values.as_ref())),
+            reads.used(),
+        ))
     }
 
     async fn fetch(
@@ -390,10 +405,7 @@ mod tests {
                 "{reply:?}"
             );
             // Releasing a job it does not hold is fine.
-            assert_eq!(
-                ask(Request::Release { job: 99 }).await,
-                Reply::Done(Vec::new())
-            );
+            assert_eq!(ask(Request::Release { job: 99 }).await, Reply::done());
             Ok::<(), Box<dyn std::error::Error>>(())
         });
         sim.run().unwrap();

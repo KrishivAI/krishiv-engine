@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Why a query was cancelled, and the statement timeout (design P2-E1 §4):
 //! [`CancelReason`], the error each reason ends the query's stream with,
-//! and [`Deadlines`], one timer task per engine runtime that cancels
-//! queries past `krishiv.query.maxExecutionTime`.
+//! [`Deadlines`], one timer task per engine runtime that cancels
+//! queries past `krishiv.query.maxExecutionTime`, and [`watch_scan_bytes`],
+//! the read budget that cancels a query past `krishiv.query.maxScanBytes`.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -11,8 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use krishiv_common::config::{Config, ConfigValue, QUERY_MAX_SCAN_BYTES};
 use krishiv_common::error::{
-    KrishivError, KrishivQueryKilled, KrishivQueryTimeout, OperationCanceled,
+    KrishivError, KrishivQueryKilled, KrishivQueryScanLimit, KrishivQueryTimeout, OperationCanceled,
 };
 use krishiv_exec::{Executor, QueryContext, TaskHandle, TokioClock, WorkloadClass};
 use krishiv_memory::Clock as _;
@@ -42,6 +44,9 @@ pub enum CancelReason {
     /// The client's session closed ([`Session::close`](crate::Session::close)):
     /// `OPERATION_CANCELED`.
     ClientGone,
+    /// The query read more bytes from storage than `krishiv.query.maxScanBytes`:
+    /// `KRISHIV_QUERY_SCAN_LIMIT`.
+    ScanLimit,
 }
 
 impl CancelReason {
@@ -55,6 +60,7 @@ impl CancelReason {
             Self::Quota => "quota",
             Self::Drain => "drain",
             Self::ClientGone => "client_gone",
+            Self::ScanLimit => "scan_limit",
         }
     }
 
@@ -78,6 +84,14 @@ impl CancelReason {
             Self::Admin => killed("an operator cancelled it"),
             Self::Quota => killed("it exceeded a quota"),
             Self::Drain => killed("the server is shutting down"),
+            // Only a budget knows the bytes ([`watch_scan_bytes`]); a caller naming the reason
+            // without one gets the class with the facts unknown.
+            Self::ScanLimit => KrishivQueryScanLimit {
+                query_id: query_id.to_owned(),
+                bytes_read: "more".to_owned(),
+                limit: "its".to_owned(),
+            }
+            .into(),
         }
     }
 }
@@ -99,7 +113,19 @@ pub(crate) fn apply(
     session: &str,
     id: &str,
 ) -> bool {
-    if !query.cancel_with(reason.error(id, limit)) {
+    apply_error(query, reason, reason.error(id, limit), history, session, id)
+}
+
+/// [`apply`] with the error the query ends with given.
+fn apply_error(
+    query: &QueryContext,
+    reason: CancelReason,
+    error: KrishivError,
+    history: &QueryHistory,
+    session: &str,
+    id: &str,
+) -> bool {
+    if !query.cancel_with(error) {
         return false;
     }
     history.update(session, id, |row| {
@@ -108,6 +134,64 @@ pub(crate) fn apply(
         }
     });
     true
+}
+
+/// `krishiv.query.maxScanBytes` of `config`: `None` when unset or zero (no limit).
+fn scan_limit(config: &Config) -> Option<u64> {
+    config
+        .get(&QUERY_MAX_SCAN_BYTES)
+        .and_then(|v| match v {
+            ConfigValue::Size(n) => Some(*n),
+            _ => None,
+        })
+        .filter(|n| *n > 0)
+}
+
+/// Gives `query` (row `id` of session `session`) the read budget of `krishiv.query.maxScanBytes`
+/// in `config`, when it has one, and binds `io` to it: from now on every byte the query reads
+/// from storage is charged, its own reads through `io` and its remote tasks' through
+/// [`QueryContext::read_budget`], and the first charge past the limit cancels the query with
+/// [`CancelReason::ScanLimit`] (`KRISHIV_QUERY_SCAN_LIMIT`). Holds the query and the history
+/// weakly: the budget lives in the query.
+pub(crate) fn watch_scan_bytes(
+    query: &Arc<QueryContext>,
+    io: &krishiv_io::IoContext,
+    config: &Config,
+    history: &Arc<QueryHistory>,
+    session: &str,
+    id: &str,
+) {
+    let Some(limit) = scan_limit(config) else {
+        return;
+    };
+    let (weak_query, weak_history) = (Arc::downgrade(query), Arc::downgrade(history));
+    let (session, id): (Arc<str>, Arc<str>) = (session.into(), id.into());
+    let budget = krishiv_io::ReadBudget::new(
+        limit,
+        Box::new(move |read| {
+            let (Some(query), Some(history)) = (weak_query.upgrade(), weak_history.upgrade())
+            else {
+                return;
+            };
+            let error = KrishivQueryScanLimit {
+                query_id: id.to_string(),
+                bytes_read: read.to_string(),
+                limit: limit.to_string(),
+            }
+            .into();
+            apply_error(
+                &query,
+                CancelReason::ScanLimit,
+                error,
+                &history,
+                &session,
+                &id,
+            );
+        }),
+    );
+    if query.set_read_budget(Arc::clone(&budget)) {
+        io.bind_read_budget(&budget);
+    }
 }
 
 /// A query's deadline.

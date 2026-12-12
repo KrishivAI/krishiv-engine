@@ -37,6 +37,7 @@ pub mod local_dirs;
 pub mod local_listing;
 mod pace;
 mod query_memory;
+mod read_budget;
 pub mod staging;
 pub mod stores;
 pub mod upload;
@@ -82,6 +83,8 @@ pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
 use self::query_memory::MemorySlot;
 pub use self::query_memory::QueryIoMemory;
+use self::read_budget::BudgetSlot;
+pub use self::read_budget::{OnExceeded, ReadBudget};
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
@@ -634,6 +637,7 @@ impl IoScheduler {
             secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
+            read_budget: Arc::default(),
         }
     }
 
@@ -866,6 +870,8 @@ pub struct IoContext {
     /// The consumer for metadata reads ([`Held`] bytes), shared by the clones of the
     /// context: the session's while a statement is planned, the query's while it runs.
     memory: Arc<MemorySlot>,
+    /// The running queries' read budgets (`krishiv.query.maxScanBytes`), shared by the clones.
+    read_budget: Arc<BudgetSlot>,
 }
 
 /// Secrets resolved once per query: a later request for the same reference
@@ -1012,6 +1018,13 @@ impl IoContext {
     /// can abort a running query of the same session.
     pub fn bind_query_memory(&self, pool: Arc<dyn MemoryPool>) -> QueryIoMemory {
         self.memory.bind(pool)
+    }
+
+    /// Charges every byte this context and the clones sharing it read from storage to `budget`
+    /// (the running query's `krishiv.query.maxScanBytes`) while the budget lives and no newer
+    /// bound one does. Reads before the call are not charged.
+    pub fn bind_read_budget(&self, budget: &Arc<ReadBudget>) {
+        self.read_budget.bind(budget);
     }
 
     /// The pool this context reserves metadata reads from now, when it has one
@@ -1311,6 +1324,7 @@ impl IoContext {
                         return Err(read_failed(&file.display_path(), "short read"));
                     }
                     self.count(|c| &c.bytes_read, bytes.len() as u64);
+                    self.read_budget.charge(bytes.len() as u64);
                     return Ok(bytes);
                 }
                 Ok(Err(e)) => match classify(&e, file) {

@@ -411,3 +411,47 @@ fn the_reserved_queue_time_is_accepted_and_has_no_effect() {
     assert_eq!(settled(&s, "SELECT 41 + 1"), ["finished|-"]);
     assert!(s.conf().set("krishiv.query.maxQueuedTime", "soon").is_err());
 }
+
+/// `krishiv.query.maxExecutionTime = 0` is no limit (AGN1), as an unset key is: a query runs past
+/// any instant a zero limit would have cancelled it at, and so does a session limit set to zero
+/// after a shorter one.
+#[test]
+fn a_zero_execution_time_limit_is_no_limit() {
+    for zero in ["0", "0s", "0ms"] {
+        let s = Session::new().unwrap();
+        s.conf()
+            .set("krishiv.query.maxExecutionTime", "200ms")
+            .unwrap();
+        block_on(
+            block_on(s.sql(&format!("SET krishiv.query.maxExecutionTime = {zero}")))
+                .unwrap()
+                .collect(),
+        )
+        .unwrap();
+        let mut stream = running(&s, QueryOptions::new());
+        std::thread::sleep(Duration::from_millis(400));
+        for _ in 0..3 {
+            assert!(
+                block_on(stream.next()).unwrap().is_ok(),
+                "a zero limit ({zero}) cancelled the query"
+            );
+        }
+        drop(stream);
+        assert_eq!(settled(&s, LONG), ["cancelled|-"], "{zero}");
+    }
+}
+
+/// A zero session limit leaves a statement's own deadline in force.
+#[test]
+fn a_zero_session_limit_keeps_the_statement_deadline() {
+    let s = Session::new().unwrap();
+    s.conf().set("krishiv.query.maxExecutionTime", "0").unwrap();
+    let e = ended_by(
+        &s,
+        LONG,
+        QueryOptions::new().deadline(Duration::from_millis(200)),
+    )
+    .expect("the statement deadline ended it");
+    assert_eq!(e.error_class().name(), "KRISHIV_QUERY_TIMEOUT");
+    assert!(e.to_string().contains("its limit of 200ms "), "{e}");
+}

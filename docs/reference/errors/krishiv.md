@@ -595,6 +595,14 @@ SQLSTATE `HY008`.
 The query <queryId> was stopped by the engine: <reason>.
 ~~~
 
+## KRISHIV_QUERY_SCAN_LIMIT
+
+SQLSTATE `HY008`.
+
+~~~text
+The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, and was cancelled. Raise "krishiv.query.maxScanBytes" (0 is no limit), or make the query read less: filter on partition columns, or select fewer columns.
+~~~
+
 ## KRISHIV_QUERY_TIMEOUT
 
 SQLSTATE `HY008`.

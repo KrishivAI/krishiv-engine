@@ -684,8 +684,8 @@ impl Status {
 
     /// Classifies the query's error: none is success, `OPERATION_CANCELED`
     /// and the cancellations with a reason (`KRISHIV_QUERY_TIMEOUT`,
-    /// `KRISHIV_QUERY_KILLED`) are cancellation, `KRISHIV_INSUFFICIENT_PERMISSIONS` is denial, any
-    /// other class is failure with its name as the `error_class` label.
+    /// `KRISHIV_QUERY_KILLED`, `KRISHIV_QUERY_SCAN_LIMIT`) are cancellation,
+    /// `KRISHIV_INSUFFICIENT_PERMISSIONS` is denial, any other class is failure with its name as the `error_class` label.
     #[must_use]
     pub fn from_error(error: Option<&KrishivError>) -> (Self, Option<String>) {
         let Some(error) = error else {
@@ -693,9 +693,10 @@ impl Status {
         };
         let class = error.error_class().name().to_owned();
         match class.as_str() {
-            "OPERATION_CANCELED" | "KRISHIV_QUERY_TIMEOUT" | "KRISHIV_QUERY_KILLED" => {
-                (Self::Cancelled, None)
-            }
+            "OPERATION_CANCELED"
+            | "KRISHIV_QUERY_TIMEOUT"
+            | "KRISHIV_QUERY_KILLED"
+            | "KRISHIV_QUERY_SCAN_LIMIT" => (Self::Cancelled, None),
             "KRISHIV_INSUFFICIENT_PERMISSIONS" => (Self::Denied, Some(class)),
             _ => (Self::Failed, Some(class)),
         }

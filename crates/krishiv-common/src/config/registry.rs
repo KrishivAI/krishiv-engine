@@ -209,6 +209,7 @@ pub static REGISTRY: &[&ConfigEntry] = &[
     &SYSTEM_QUERY_TEXT_MAX_BYTES,
     &SYSTEM_QUERY_TEXT_LITERALS,
     &QUERY_MAX_EXECUTION_TIME,
+    &QUERY_MAX_SCAN_BYTES,
     &QUERY_MAX_QUEUED_TIME,
     &CACHE_MAX_BYTES,
     &CACHE_DEFAULT_STORAGE_LEVEL,
@@ -889,9 +890,26 @@ pub static QUERY_MAX_EXECUTION_TIME: ConfigEntry = ConfigEntry {
     doc: "The longest a query may run from the start of its execution: past it the query is \
           cancelled and fails with `KRISHIV_QUERY_TIMEOUT`. The limit is read when the query \
           starts. For a SQL script, the whole script is the query: the limit counts from its start. \
-          When unset, queries run without a time limit.",
+          When unset or `0`, queries run without a time limit (a statement's own deadline, \
+          when it has one, still applies).",
     scope: Scope::Session,
     version_added: "0.2.0",
+    spark_alias: None,
+    settable_by: SettableBy::User,
+};
+
+/// The most bytes a query may read from storage before it is cancelled (AGN2).
+pub static QUERY_MAX_SCAN_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.query.maxScanBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(0)),
+    doc: "The most bytes a query may read from storage (files and object stores; not cached \
+          results, in-memory tables or the metadata read while planning): past it the query is \
+          cancelled and fails with `KRISHIV_QUERY_SCAN_LIMIT`. The limit is read when the query \
+          starts and counts the reads of every task, those on other workers included. `0` is no \
+          limit.",
+    scope: Scope::Session,
+    version_added: "0.4.0",
     spark_alias: None,
     settable_by: SettableBy::User,
 };
