@@ -206,6 +206,30 @@ fn an_operators_kill_reaches_any_session_with_krishiv_query_killed() {
 }
 
 #[test]
+fn a_scan_limit_cancel_of_a_query_within_its_limit_is_a_kill_naming_it() {
+    // `CancelReason::ScanLimit` given to a cancel API: with no budget, or one not exceeded, there
+    // are no bytes past a limit to report, so the query is killed, the reason named and recorded.
+    for limit in ["0", "1g"] {
+        let rt = EngineRuntime::builder().build().unwrap();
+        let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();
+        s.conf().set("krishiv.query.maxScanBytes", limit).unwrap();
+        let stream = running(&s, QueryOptions::new());
+        assert!(rt.cancel(&QueryId::parse(OP).unwrap(), CancelReason::ScanLimit));
+        let e = end_error(stream).unwrap_or_else(|| panic!("limit {limit}: no error"));
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_QUERY_KILLED",
+            "limit {limit}: {e}"
+        );
+        assert!(
+            e.to_string().contains("it was stopped for its scan limit"),
+            "limit {limit}: {e}"
+        );
+        assert_eq!(settled(&s, LONG), ["cancelled|scan_limit"], "limit {limit}");
+    }
+}
+
+#[test]
 fn the_first_reason_wins_under_concurrent_cancels() {
     let rt = EngineRuntime::builder().build().unwrap();
     let s = Session::builder().runtime(Arc::clone(&rt)).build().unwrap();

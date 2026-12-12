@@ -509,9 +509,10 @@ fn a_spilling_query_past_its_time_limit_releases_its_memory_and_spill_files() {
         .config("krishiv.memory.limit", "6m")
         .build()
         .unwrap();
-    // Long enough for the sort to spill first on a loaded machine; the sort never ends on its own.
+    // Longer than the wait for its first spill below, so on a loaded machine the limit never
+    // ends the sort before the spill is seen; the sort never ends on its own.
     s.conf()
-        .set("krishiv.query.maxExecutionTime", "10s")
+        .set("krishiv.query.maxExecutionTime", "15s")
         .unwrap();
     let runner = {
         let s = s.clone();

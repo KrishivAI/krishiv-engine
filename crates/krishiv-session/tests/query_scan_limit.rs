@@ -118,3 +118,104 @@ fn a_query_within_its_scan_limit_or_with_none_runs_to_the_end() {
         assert_eq!(got, expected, "limit {limit}");
     }
 }
+
+/// A batch source (the Python Data Source's reader) of about 1 MiB of rows: `table` reads it.
+fn register_source(s: &Session, table: &str) {
+    use std::sync::Arc;
+    let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "k",
+        arrow_schema::DataType::Int64,
+        false,
+    )]));
+    let batch = arrow_array::RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![Arc::new(arrow_array::Int64Array::from_iter_values(
+            0..131_072,
+        ))],
+    )
+    .unwrap();
+    let source: krishiv_session::BatchSource = Arc::new(move || Ok(vec![batch.clone()]));
+    s.register_batch_source(table, table, schema, source)
+        .unwrap();
+}
+
+#[test]
+fn the_rows_a_batch_source_returns_count_toward_the_scan_limit() {
+    // A source is a temporary table: each session registers its own.
+    let s = Session::new().unwrap();
+    register_source(&s, "src");
+    let text = "SELECT count(*), sum(k) FROM src";
+    let limited = s.new_session();
+    register_source(&limited, "src");
+    limited
+        .conf()
+        .set("krishiv.query.maxScanBytes", "256k")
+        .unwrap();
+    let e = block_on(async { limited.sql(text).await?.collect().await }).unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_QUERY_SCAN_LIMIT", "{e}");
+    assert!(
+        outcome(&limited, text).contains(&"cancelled|scan_limit".to_owned()),
+        "{:?}",
+        outcome(&limited, text)
+    );
+
+    // Read once per query, so a self-join reads it twice and a plain scan once: 1 MiB of rows
+    // fits a limit of 3 MiB both ways, and the same rows as an in-memory table are never charged.
+    let roomy = s.new_session();
+    register_source(&roomy, "src");
+    roomy
+        .conf()
+        .set("krishiv.query.maxScanBytes", "3m")
+        .unwrap();
+    for q in [text, "SELECT count(*) FROM src a JOIN src b ON a.k = b.k"] {
+        block_on(async { roomy.sql(q).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{q}: {e}"));
+    }
+    let batches = block_on(async { s.sql("SELECT * FROM src").await?.collect().await }).unwrap();
+    limited
+        .register_batches("held", batches[0].schema(), batches)
+        .unwrap();
+    block_on(async {
+        limited
+            .sql("SELECT count(*) FROM held")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap();
+}
+
+#[test]
+fn two_overlapping_collects_of_one_frame_have_a_limit_each() {
+    // Each execution charges only its own reads: with a limit of 1.5 times what one collect reads,
+    // two collects of one analyzed frame at once both finish (a shared budget would charge one of
+    // them about twice the table).
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let path = table(&s, dir.path());
+    let text = query(&path);
+    let expected = block_on(block_on(s.sql(&text)).unwrap().collect()).unwrap();
+    let full = bytes_read(&s, &text);
+    let other = s.new_session();
+    other
+        .conf()
+        .set("krishiv.query.maxScanBytes", &(full * 3 / 2).to_string())
+        .unwrap();
+    let df = block_on(other.sql(&text)).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                let (df, start) = (df.clone(), &start);
+                scope.spawn(move || {
+                    start.wait();
+                    block_on(df.collect())
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    for got in results {
+        assert_eq!(got.unwrap_or_else(|e| panic!("{e}")), expected);
+    }
+}

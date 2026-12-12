@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A running query's budget of bytes read from storage (`krishiv.query.maxScanBytes`):
-//! [`ReadBudget`], charged by every read through an [`IoContext`](super::IoContext) bound to it
-//! ([`IoContext::bind_read_budget`](super::IoContext::bind_read_budget)) and by whatever else
-//! reports the query's reads (a coordinator summing its tasks' bytes), which trips once past its
-//! limit.
+//! [`ReadBudget`], charged by every read through the query's own fork of an
+//! [`IoContext`](super::IoContext) ([`IoContext::charging`](super::IoContext::charging)) and by
+//! whatever else reports the query's reads (a coordinator summing its tasks' bytes), which trips
+//! once past its limit.
 
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock, Weak};
 
 /// What a budget calls, once, when a charge takes it past its limit: the total read then.
 pub type OnExceeded = Box<dyn Fn(u64) + Send + Sync>;
@@ -78,41 +78,6 @@ impl ReadBudget {
     }
 }
 
-/// The budgets the reads of a context's clones charge. Weak: the query owns its budget, so a
-/// context kept past its query (a cached plan's file tables) charges nothing for it. Several
-/// executions of one analyzed frame may overlap: as with the metadata-read memory, the newest
-/// still alive is charged.
-#[derive(Debug, Default)]
-pub(super) struct BudgetSlot {
-    budgets: RwLock<Vec<Weak<ReadBudget>>>,
-}
-
-impl BudgetSlot {
-    /// Charges `bytes` to the newest live budget, if any.
-    pub(super) fn charge(&self, bytes: u64) {
-        let live = self
-            .budgets
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .rev()
-            .find_map(Weak::upgrade);
-        if let Some(budget) = live {
-            budget.charge(bytes);
-        }
-    }
-
-    /// Binds `budget`: reads charge it while it lives and no newer bound budget is alive.
-    pub(super) fn bind(&self, budget: &Arc<ReadBudget>) {
-        let mut budgets = self
-            .budgets
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        budgets.retain(|w| w.strong_count() > 0);
-        budgets.push(Arc::downgrade(budget));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -158,29 +123,5 @@ mod tests {
         });
         assert_eq!(budget.used(), 8_000);
         assert_eq!(seen.lock().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn a_slot_charges_the_newest_live_budget_and_none_once_they_end() {
-        let slot = BudgetSlot::default();
-        slot.charge(5);
-        let (older, _) = recording(u64::MAX);
-        slot.bind(&older);
-        let (newer, _) = recording(u64::MAX);
-        slot.bind(&newer);
-        slot.charge(7);
-        assert_eq!((older.used(), newer.used()), (0, 7));
-        drop(newer);
-        slot.charge(3);
-        assert_eq!(older.used(), 3);
-        drop(older);
-        slot.charge(1);
-        assert!(
-            slot.budgets
-                .read()
-                .unwrap()
-                .iter()
-                .all(|w| w.upgrade().is_none())
-        );
     }
 }

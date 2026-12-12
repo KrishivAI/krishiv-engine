@@ -83,7 +83,6 @@ pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
 use self::query_memory::MemorySlot;
 pub use self::query_memory::QueryIoMemory;
-use self::read_budget::BudgetSlot;
 pub use self::read_budget::{OnExceeded, ReadBudget};
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
@@ -637,7 +636,7 @@ impl IoScheduler {
             secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
-            read_budget: Arc::default(),
+            read_budget: None,
         }
     }
 
@@ -870,8 +869,9 @@ pub struct IoContext {
     /// The consumer for metadata reads ([`Held`] bytes), shared by the clones of the
     /// context: the session's while a statement is planned, the query's while it runs.
     memory: Arc<MemorySlot>,
-    /// The running queries' read budgets (`krishiv.query.maxScanBytes`), shared by the clones.
-    read_budget: Arc<BudgetSlot>,
+    /// The read budget (`krishiv.query.maxScanBytes`) of the one query execution this context is a
+    /// fork for ([`IoContext::charging`]); `None` on a shared context, which charges nobody.
+    read_budget: Option<Arc<ReadBudget>>,
 }
 
 /// Secrets resolved once per query: a later request for the same reference
@@ -1020,11 +1020,17 @@ impl IoContext {
         self.memory.bind(pool)
     }
 
-    /// Charges every byte this context and the clones sharing it read from storage to `budget`
-    /// (the running query's `krishiv.query.maxScanBytes`) while the budget lives and no newer
-    /// bound one does. Reads before the call are not charged.
-    pub fn bind_read_budget(&self, budget: &Arc<ReadBudget>) {
-        self.read_budget.bind(budget);
+    /// A clone of this context whose reads from storage charge `budget` (one running query
+    /// execution's `krishiv.query.maxScanBytes`) and no other: an operator of that execution reads
+    /// through it, so two executions of one analyzed frame running at once are charged each for
+    /// its own reads. Everything else (counters, caches, memory, secrets) is shared with this
+    /// context. `None` gives a clone that charges nobody.
+    #[must_use]
+    pub fn charging(&self, budget: Option<&Arc<ReadBudget>>) -> IoContext {
+        IoContext {
+            read_budget: budget.cloned(),
+            ..self.clone()
+        }
     }
 
     /// The pool this context reserves metadata reads from now, when it has one
@@ -1324,7 +1330,9 @@ impl IoContext {
                         return Err(read_failed(&file.display_path(), "short read"));
                     }
                     self.count(|c| &c.bytes_read, bytes.len() as u64);
-                    self.read_budget.charge(bytes.len() as u64);
+                    if let Some(budget) = &self.read_budget {
+                        budget.charge(bytes.len() as u64);
+                    }
                     return Ok(bytes);
                 }
                 Ok(Err(e)) => match classify(&e, file) {

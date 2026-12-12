@@ -903,11 +903,14 @@ pub static QUERY_MAX_SCAN_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.query.maxScanBytes",
     value_type: ValueType::Size,
     default: Some(ConfigValue::Size(0)),
-    doc: "The most bytes a query may read from storage (files and object stores; not cached \
-          results, in-memory tables or the metadata read while planning): past it the query is \
-          cancelled and fails with `KRISHIV_QUERY_SCAN_LIMIT`. The limit is read when the query \
-          starts and counts the reads of every task, those on other workers included. `0` is no \
-          limit.",
+    doc: "The most bytes a query may read from storage (files and object stores, and the rows a \
+          Python data source returns, counted by their Arrow size; not cached results, in-memory \
+          tables or the metadata read while planning): past it the query is cancelled and fails \
+          with `KRISHIV_QUERY_SCAN_LIMIT`. The limit is read when the query starts and holds for \
+          that one execution: one DataFrame collected twice at once is two queries with a limit \
+          each, and each statement of a SQL script has its own (unlike \
+          `krishiv.query.maxExecutionTime`, which times the whole script). Reads on this process \
+          count as they happen; a remote task's reads count when the task ends. `0` is no limit.",
     scope: Scope::Session,
     version_added: "0.4.0",
     spark_alias: None,

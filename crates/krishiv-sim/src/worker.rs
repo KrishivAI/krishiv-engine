@@ -288,9 +288,8 @@ impl Host {
             self.pool.child(&name, self.setup.task_memory()),
         );
         let reads = krishiv_io::ReadBudget::new(u64::MAX, Box::new(|_| {}));
-        if let Some(io) = self.worker.io() {
-            io.bind_read_budget(&reads);
-        }
+        // The task's scans charge it: they read through contexts forked for this query.
+        query.set_read_budget(Arc::clone(&reads));
         let mut stream = self.runner.execute(node, Arc::clone(&query)).await?;
         let mut outcome = Ok(());
         while let Some(batch) = stream.next().await {

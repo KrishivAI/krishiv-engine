@@ -1875,7 +1875,6 @@ impl Session {
         // Before any task reads: every byte from here on counts toward `maxScanBytes`.
         crate::cancel::watch_scan_bytes(
             &query,
-            &env.io,
             &env.config,
             &self.state.runtime.history,
             self.state.queries.session_id(),

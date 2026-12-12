@@ -45,7 +45,9 @@ pub enum CancelReason {
     /// `OPERATION_CANCELED`.
     ClientGone,
     /// The query read more bytes from storage than `krishiv.query.maxScanBytes`:
-    /// `KRISHIV_QUERY_SCAN_LIMIT`.
+    /// `KRISHIV_QUERY_SCAN_LIMIT` with the bytes read and the limit. Given to a cancel API for a
+    /// query that has not read past a scan limit, it ends the query with `KRISHIV_QUERY_KILLED`
+    /// ("it was stopped for its scan limit"): there is no excess to report.
     ScanLimit,
 }
 
@@ -84,14 +86,9 @@ impl CancelReason {
             Self::Admin => killed("an operator cancelled it"),
             Self::Quota => killed("it exceeded a quota"),
             Self::Drain => killed("the server is shutting down"),
-            // Only a budget knows the bytes ([`watch_scan_bytes`]); a caller naming the reason
-            // without one gets the class with the facts unknown.
-            Self::ScanLimit => KrishivQueryScanLimit {
-                query_id: query_id.to_owned(),
-                bytes_read: "more".to_owned(),
-                limit: "its".to_owned(),
-            }
-            .into(),
+            // The scan-limit class needs the bytes read past the limit, which only an exceeded
+            // budget knows ([`apply`], [`watch_scan_bytes`]): without one there is none to report.
+            Self::ScanLimit => killed("it was stopped for its scan limit"),
         }
     }
 }
@@ -113,7 +110,23 @@ pub(crate) fn apply(
     session: &str,
     id: &str,
 ) -> bool {
-    apply_error(query, reason, reason.error(id, limit), history, session, id)
+    let error = match (reason, query.read_budget()) {
+        (CancelReason::ScanLimit, Some(budget)) if budget.is_exceeded() => {
+            scan_limit_error(id, budget.used(), budget.limit())
+        }
+        _ => reason.error(id, limit),
+    };
+    apply_error(query, reason, error, history, session, id)
+}
+
+/// `KRISHIV_QUERY_SCAN_LIMIT` for query `id`, which read `read` bytes past its `limit`.
+fn scan_limit_error(id: &str, read: u64, limit: u64) -> KrishivError {
+    KrishivQueryScanLimit {
+        query_id: id.to_owned(),
+        bytes_read: read.to_string(),
+        limit: limit.to_string(),
+    }
+    .into()
 }
 
 /// [`apply`] with the error the query ends with given.
@@ -148,14 +161,15 @@ fn scan_limit(config: &Config) -> Option<u64> {
 }
 
 /// Gives `query` (row `id` of session `session`) the read budget of `krishiv.query.maxScanBytes`
-/// in `config`, when it has one, and binds `io` to it: from now on every byte the query reads
-/// from storage is charged, its own reads through `io` and its remote tasks' through
-/// [`QueryContext::read_budget`], and the first charge past the limit cancels the query with
+/// in `config`, when it has one ([`QueryContext::read_budget`]): its scans read through contexts
+/// forked for this execution (`IoContext::charging`), so every byte this query reads from storage
+/// is charged to it and no other execution's (one analyzed frame collected twice at once is two
+/// budgets), its remote tasks' bytes too as each task ends, and the first charge past the limit
+/// cancels the query with
 /// [`CancelReason::ScanLimit`] (`KRISHIV_QUERY_SCAN_LIMIT`). Holds the query and the history
 /// weakly: the budget lives in the query.
 pub(crate) fn watch_scan_bytes(
     query: &Arc<QueryContext>,
-    io: &krishiv_io::IoContext,
     config: &Config,
     history: &Arc<QueryHistory>,
     session: &str,
@@ -173,12 +187,7 @@ pub(crate) fn watch_scan_bytes(
             else {
                 return;
             };
-            let error = KrishivQueryScanLimit {
-                query_id: id.to_string(),
-                bytes_read: read.to_string(),
-                limit: limit.to_string(),
-            }
-            .into();
+            let error = scan_limit_error(&id, read, limit);
             apply_error(
                 &query,
                 CancelReason::ScanLimit,
@@ -189,9 +198,7 @@ pub(crate) fn watch_scan_bytes(
             );
         }),
     );
-    if query.set_read_budget(Arc::clone(&budget)) {
-        io.bind_read_budget(&budget);
-    }
+    query.set_read_budget(budget);
 }
 
 /// A query's deadline.
