@@ -19,7 +19,12 @@
 //! **Memory.** Each range is copied out of its read (a coalesced read's
 //! buffer is never kept alive by a slice) and reserved with
 //! [`Reservation::try_grow`]; past `cap` bytes, or when the pool refuses,
-//! the range is not kept. Dropping the store returns everything.
+//! the range is not kept. Dropping the store returns everything, and so
+//! does [`HeldReads::clear`], which the query the ranges were read for
+//! calls when it ends ([`IoContext::hold_until_query_end`]), so they never
+//! outlive their statement.
+//!
+//! [`IoContext::hold_until_query_end`]: crate::IoContext::hold_until_query_end
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -42,6 +47,8 @@ struct State {
     files: HashMap<FileRef, Vec<(Range<u64>, Bytes)>>,
     bytes: u64,
     reservation: Reservation,
+    /// Cleared: nothing is kept any more.
+    cleared: bool,
 }
 
 impl HeldReads {
@@ -54,6 +61,7 @@ impl HeldReads {
                 files: HashMap::new(),
                 bytes: 0,
                 reservation,
+                cleared: false,
             }),
         }
     }
@@ -73,6 +81,9 @@ impl HeldReads {
             return false;
         }
         let mut state = self.lock();
+        if state.cleared {
+            return false;
+        }
         if covering(state.files.get(file), &range).is_some() {
             return true;
         }
@@ -104,6 +115,17 @@ impl HeldReads {
         let a = usize::try_from(range.start - held.start).ok()?;
         let b = usize::try_from(range.end - held.start).ok()?;
         Some(bytes.slice(a..b))
+    }
+
+    /// Drops every held range and returns its bytes to the pool; nothing is
+    /// kept afterwards, so a later read of these files fetches them.
+    pub fn clear(&self) {
+        let mut state = self.lock();
+        state.cleared = true;
+        state.files.clear();
+        state.bytes = 0;
+        let size = state.reservation.size();
+        state.reservation.shrink(size);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -167,6 +189,60 @@ mod tests {
         // A range already covered is not kept twice.
         assert!(held.keep(&f, 11..13, &Bytes::from_static(b"12")));
         assert_eq!(held.bytes(), 10);
+    }
+
+    #[test]
+    fn a_cleared_store_returns_its_bytes_and_keeps_nothing() {
+        let (held, pool) = store(1 << 20, 1 << 20);
+        let f = file("v1");
+        assert!(held.keep(&f, 0..4, &Bytes::from_static(b"abcd")));
+        assert_eq!(pool.reserved(), 4);
+        held.clear();
+        assert_eq!(held.bytes(), 0);
+        assert_eq!(pool.reserved(), 0);
+        assert_eq!(held.get(&f, &(0..4)), None);
+        assert!(!held.keep(&f, 0..4, &Bytes::from_static(b"abcd")));
+        assert_eq!(pool.reserved(), 0);
+    }
+
+    /// A query clears the stores handed over before it was bound, never a later planning's.
+    #[test]
+    fn a_query_end_clears_only_what_was_held_before_it_was_bound() {
+        let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
+            quantum: 1,
+            ..MemoryConfig::default()
+        });
+        let io = crate::io::IoScheduler::new(crate::io::IoConfig::default())
+            .context()
+            .with_memory(Arc::clone(&pool));
+        let f = file("v1");
+        let held = |pool: &Arc<dyn MemoryPool>| {
+            let id = pool.register("held", None);
+            let h = Arc::new(HeldReads::new(
+                1 << 20,
+                Reservation::new(Arc::clone(pool), id),
+            ));
+            assert!(h.keep(&f, 0..4, &Bytes::from_static(b"abcd")));
+            h
+        };
+        let before = held(&pool);
+        io.hold_until_query_end(&before);
+        // A clone shares the binding, as the file tables a planner opened do.
+        let clone = io.clone();
+        let query = io.bind_query_memory(Arc::clone(&pool));
+        // Another statement plans while the first runs.
+        let after = held(&pool);
+        clone.hold_until_query_end(&after);
+        drop(query);
+        assert_eq!(before.bytes(), 0, "the first query's store is cleared");
+        assert_eq!(
+            after.bytes(),
+            4,
+            "a later planning's store waits for its own query"
+        );
+        drop(io.bind_query_memory(Arc::clone(&pool)));
+        assert_eq!(after.bytes(), 0);
+        assert_eq!(pool.reserved(), 0);
     }
 
     #[test]

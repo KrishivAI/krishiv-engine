@@ -1014,6 +1014,14 @@ impl IoContext {
         self.memory.bind(pool)
     }
 
+    /// Hands `held`, the ranges a planning read kept for the query's scan, to the next query
+    /// bound to this context or a clone sharing its binding ([`Self::bind_query_memory`]):
+    /// it is cleared when that query ends, so a plan whose scan never takes it (optimized
+    /// away) holds nothing past its statement.
+    pub fn hold_until_query_end(&self, held: &Arc<crate::HeldReads>) {
+        self.memory.hold(held);
+    }
+
     /// The pool this context reserves metadata reads from now, when it has one
     /// ([`Self::with_memory`], [`Self::bind_query_memory`]).
     #[must_use]

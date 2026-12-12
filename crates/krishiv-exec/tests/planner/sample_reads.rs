@@ -42,8 +42,19 @@ fn data_reads(log: &[GetRecord]) -> Vec<Range<u64>> {
         .collect()
 }
 
-#[test]
-fn the_first_scan_takes_what_the_sample_read() {
+/// A table over one Parquet file whose `k` chunk a sample has read (with `hold`, kept for
+/// the scan), and what the sample fetched.
+struct Sampled {
+    _dir: tempfile::TempDir,
+    rt: tokio::runtime::Runtime,
+    fault: Arc<FaultStore>,
+    io: krishiv_io::IoContext,
+    table: Arc<FileTable>,
+    pool: Arc<dyn MemoryPool>,
+    sampled: Vec<Range<u64>>,
+}
+
+fn sampled(hold: bool) -> Sampled {
     let dir = tempfile::tempdir().unwrap();
     let schema = Arc::new(Schema::new(vec![
         Field::new("k", DataType::Utf8, true),
@@ -93,11 +104,14 @@ fn the_first_scan_takes_what_the_sample_read() {
     );
     let format: Arc<dyn FileFormat> = Arc::new(ParquetFormat);
     let options = FormatOptions::defaults(format.options());
-    let io = sched.context();
+    // The sample's held bytes are charged to the context's pool; without one none are kept.
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let io = sched.context().with_memory(Arc::clone(&pool));
+    let opened = io.clone();
     let table = Arc::new(
         rt.block_on(async {
             let config = krishiv_common::config::Config::new();
-            FileTable::open(format, io, schema, vec![file], options, &config, 2).await
+            FileTable::open(format, opened, schema, vec![file], options, &config, 2).await
         })
         .unwrap(),
     );
@@ -110,6 +124,7 @@ fn the_first_scan_takes_what_the_sample_read() {
             SampleOptions {
                 rows: 1_000,
                 timeout: Duration::from_secs(60),
+                hold,
             },
         )
         .await
@@ -117,16 +132,31 @@ fn the_first_scan_takes_what_the_sample_read() {
     .unwrap();
     let sampled = data_reads(&fault.take_get_log());
     assert!(!sampled.is_empty(), "the sample read k's chunk");
+    Sampled {
+        _dir: dir,
+        rt,
+        fault,
+        io,
+        table,
+        pool,
+        sampled,
+    }
+}
 
-    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-    let scan = |table: &FileTable| {
-        let source = table
+impl Sampled {
+    /// A source of the table's scan, as a plan builds one.
+    fn source(&self) -> Arc<dyn Source> {
+        self.table
             .scan()
             .unwrap()
             .build(ScanPushdowns::default())
-            .unwrap();
-        let pool = Arc::clone(&pool);
-        rt.block_on(async move {
+            .unwrap()
+    }
+
+    /// Runs `source` to its end; its rows.
+    fn run(&self, source: Arc<dyn Source>) -> usize {
+        let pool = Arc::clone(&self.pool);
+        self.rt.block_on(async move {
             let runner = QueryRunner::new(TokioExecutor::new(&ExecutorConfig::default()).unwrap());
             let query = QueryContext::new(
                 QueryId(1),
@@ -145,26 +175,98 @@ fn the_first_scan_takes_what_the_sample_read() {
             query.finished().await;
             rows
         })
-    };
-    assert_eq!(scan(&table), ROWS);
-    let first = data_reads(&fault.take_get_log());
-    assert!(!first.is_empty(), "b's chunk is fetched");
-    for a in &first {
-        for s in &sampled {
-            assert!(
-                a.end <= s.start || s.end <= a.start,
-                "{a:?} read again: {s:?}"
-            );
-        }
     }
-    // The held bytes went with the first run: a second fetches k again.
-    assert_eq!(scan(&table), ROWS);
-    let second = data_reads(&fault.take_get_log());
-    assert!(
-        sampled
+
+    /// The data reads since the last call.
+    fn reads(&self) -> Vec<Range<u64>> {
+        data_reads(&self.fault.take_get_log())
+    }
+
+    /// Whether `reads` fetched every range the sample read.
+    fn fetched_all(&self, reads: &[Range<u64>]) -> bool {
+        self.sampled
             .iter()
-            .all(|s| second.iter().any(|a| a.start <= s.start && s.end <= a.end)),
-        "{sampled:?} not read by the second run: {second:?}"
+            .all(|s| reads.iter().any(|a| a.start <= s.start && s.end <= a.end))
+    }
+
+    /// Whether `reads` fetched none of the sample's bytes.
+    fn fetched_none(&self, reads: &[Range<u64>]) -> bool {
+        reads.iter().all(|a| {
+            self.sampled
+                .iter()
+                .all(|s| a.end <= s.start || s.end <= a.start)
+        })
+    }
+}
+
+#[test]
+fn the_first_scan_takes_what_the_sample_read() {
+    let t = sampled(true);
+    assert!(t.pool.reserved() > 0, "the sample's ranges are held");
+    assert_eq!(t.run(t.source()), ROWS);
+    let first = t.reads();
+    assert!(!first.is_empty(), "b's chunk is fetched");
+    assert!(
+        t.fetched_none(&first),
+        "{first:?} read again: {:?}",
+        t.sampled
     );
-    assert_eq!(pool.reserved(), 0);
+    // The held bytes went with the first run: a second fetches k again.
+    assert_eq!(t.run(t.source()), ROWS);
+    let second = t.reads();
+    assert!(
+        t.fetched_all(&second),
+        "{:?} not read by the second run: {second:?}",
+        t.sampled
+    );
+    assert_eq!(t.pool.reserved(), 0);
+}
+
+/// A sample for a plan that is only inspected keeps nothing.
+#[test]
+fn a_sample_not_held_keeps_nothing() {
+    let t = sampled(false);
+    assert_eq!(t.pool.reserved(), 0);
+    assert_eq!(t.run(t.source()), ROWS);
+    let first = t.reads();
+    assert!(t.fetched_all(&first), "{:?} not read: {first:?}", t.sampled);
+}
+
+/// Two sources of one table in one plan (a self-join): the first built is served, the
+/// other fetches everything from the store.
+#[test]
+fn only_the_first_source_built_is_served() {
+    let t = sampled(true);
+    let first = t.source();
+    let second = t.source();
+    assert_eq!(t.run(second), ROWS);
+    let reads = t.reads();
+    assert!(t.fetched_all(&reads), "{:?} not read: {reads:?}", t.sampled);
+    assert_eq!(t.run(first), ROWS);
+    let reads = t.reads();
+    assert!(
+        t.fetched_none(&reads),
+        "{reads:?} read again: {:?}",
+        t.sampled
+    );
+    assert_eq!(t.pool.reserved(), 0);
+}
+
+/// The query a plan runs as clears the held ranges when it ends, even when no source took
+/// them (its scan was optimized away); a later source fetches them.
+#[test]
+fn the_query_end_clears_what_no_source_took() {
+    let t = sampled(true);
+    let query: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let bound = t.io.bind_query_memory(query);
+    assert!(t.pool.reserved() > 0);
+    drop(bound);
+    assert_eq!(
+        t.pool.reserved(),
+        0,
+        "the query's end returned the held bytes"
+    );
+    assert_eq!(t.run(t.source()), ROWS);
+    let reads = t.reads();
+    assert!(t.fetched_all(&reads), "{:?} not read: {reads:?}", t.sampled);
 }

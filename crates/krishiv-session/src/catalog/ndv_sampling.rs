@@ -23,7 +23,14 @@ impl QueryCatalog {
     /// the default estimates and never fails the query. The tables share one
     /// budget, `krishiv.optimizer.ndvSampling.timeout` per query: each gets
     /// what the tables before it left ([`Self::sample_notes`] reports it).
-    pub(super) async fn sample_distinct(&self, plan: &LogicalPlan, scans: &[FileScanOf]) {
+    /// With `hold`, each table keeps the ranges its sample read for its scan
+    /// (`SampleOptions::hold`).
+    pub(super) async fn sample_distinct(
+        &self,
+        plan: &LogicalPlan,
+        scans: &[FileScanOf],
+        hold: bool,
+    ) {
         use krishiv_common::config::{
             NDV_SAMPLING_ENABLED, NDV_SAMPLING_ROWS, NDV_SAMPLING_TIMEOUT,
         };
@@ -48,6 +55,7 @@ impl QueryCatalog {
                 .get(&NDV_SAMPLING_TIMEOUT)
                 .and_then(krishiv_common::config::ConfigValue::as_duration)
                 .unwrap_or_default(),
+            hold,
         };
         let deadline = std::time::Instant::now() + options.timeout;
         let mut compared = std::collections::HashSet::new();

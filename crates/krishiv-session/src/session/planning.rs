@@ -149,7 +149,12 @@ impl Session {
                 Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
             )
         } else {
-            env.catalog.open_files(analyzed.plan.root()).await?;
+            // Only a plan that is run keeps its samples' reads for its scan; its query
+            // clears them when it ends (an inspected or probe plan would hold them for
+            // as long as its analysis lives).
+            env.catalog
+                .open_files(analyzed.plan.root(), !inspected && decisions)
+                .await?;
             Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>
         };
         let stats = ProviderStatistics(Arc::clone(&tables));

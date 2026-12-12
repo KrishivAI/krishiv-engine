@@ -230,7 +230,9 @@ impl FileScan {
     /// Offers the ranges a planning read of these files fetched to the next
     /// source built from this scan or a clone of it: that source reads them
     /// from `held` instead of the store, and drops them when it is dropped
-    /// (its query ended). A later source fetches as usual.
+    /// (its query ended). A later source fetches as usual. The planner hands
+    /// `held` to the query too, which clears it when it ends even if no
+    /// source took it ([`krishiv_io::IoContext::hold_until_query_end`]).
     pub fn offer_held(&self, held: Arc<HeldReads>) {
         *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
     }

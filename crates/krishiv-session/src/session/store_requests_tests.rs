@@ -208,3 +208,72 @@ fn a_sampled_column_chunk_is_read_once_per_statement() {
     let text = format!("{:?}", notes[0].column(0));
     assert!(text.contains("Distinct-Value Samples"), "{text}");
 }
+
+/// A session over a Parquet file whose compared column `k` is sampled when a plan is made
+/// (column chunks outside the footer's tail read), and the file's path.
+fn sampled_table() -> (Session, tempfile::TempDir, String) {
+    let s = Session::builder()
+        .config("krishiv.io.footerReadBytes", "64")
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("t");
+    run(
+        &s,
+        &format!(
+            "INSERT OVERWRITE DIRECTORY '{}' USING parquet \
+             SELECT CAST(id % 5 AS STRING) AS k, id AS v FROM range(0, 1000, 1, 1)",
+            out.display()
+        ),
+    );
+    let file = part_file(&out);
+    (s, dir, file)
+}
+
+/// The bytes the session's pool holds for samples' reads kept for a scan.
+fn held(s: &Session) -> usize {
+    s.state
+        .memory
+        .snapshot()
+        .entries
+        .iter()
+        .filter(|e| e.is_consumer && e.path.ends_with("ndv sample held"))
+        .map(|e| e.reserved)
+        .sum()
+}
+
+fn rows(batches: &[arrow_array::RecordBatch]) -> usize {
+    batches.iter().map(arrow_array::RecordBatch::num_rows).sum()
+}
+
+/// A plan only shown keeps none of its sample's reads: the frame that keeps its analysis holds no
+/// memory, and a later run of the frame still reads its rows.
+#[test]
+fn an_explained_frame_holds_no_sample_reads() {
+    let (s, _dir, file) = sampled_table();
+    let df = block_on(s.sql(&format!(
+        "SELECT k, sum(v) FROM parquet.`{file}` WHERE k = '3' GROUP BY k"
+    )))
+    .unwrap();
+    let text = block_on(df.explain(crate::ExplainMode::Cost)).unwrap();
+    assert!(text.contains("Distinct-Value Samples"), "{text}");
+    assert_eq!(held(&s), 0, "the shown plan held its sample's reads");
+    assert_eq!(rows(&block_on(df.collect()).unwrap()), 1);
+    assert_eq!(held(&s), 0);
+}
+
+/// A frame that ran keeps its analysis but none of its sample's reads: its query took them or
+/// cleared them when it ended. (A scan optimized away after the sample, which no source takes,
+/// is `krishiv-exec`'s `sample_reads::the_query_end_clears_what_no_source_took`.)
+#[test]
+fn a_frame_that_ran_holds_no_sample_reads() {
+    let (s, _dir, file) = sampled_table();
+    let df = block_on(s.sql(&format!(
+        "SELECT k, sum(v) FROM parquet.`{file}` WHERE k = '3' GROUP BY k"
+    )))
+    .unwrap();
+    assert_eq!(rows(&block_on(df.collect()).unwrap()), 1);
+    assert_eq!(held(&s), 0, "held reads outlived the statement");
+    assert_eq!(rows(&block_on(df.collect()).unwrap()), 1);
+    assert_eq!(held(&s), 0);
+}

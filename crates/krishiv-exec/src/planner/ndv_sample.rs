@@ -18,9 +18,12 @@
 //! plans, never results. Samples are cached next to the file-metadata cache
 //! ([`krishiv_io::DistinctSamples`]), keyed by the files' versions.
 //!
-//! The ranges a sample fetched, up to [`HELD_SAMPLE_BYTES`], are offered to
-//! the table's scan ([`krishiv_io::HeldReads`]): the query's run reads them
-//! from memory instead of fetching them again, and drops them when it ends.
+//! For a plan that is run ([`SampleOptions::hold`]), the ranges a sample
+//! fetched, up to [`HELD_SAMPLE_BYTES`], are offered to the table's scan
+//! ([`krishiv_io::HeldReads`]): the query's run reads them from memory
+//! instead of fetching them again. The query clears them when it ends, taken
+//! or not ([`krishiv_io::IoContext::hold_until_query_end`]); a plan only
+//! inspected, or a context without a pool, keeps none.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -56,6 +59,11 @@ pub struct SampleOptions {
     /// (`krishiv.optimizer.ndvSampling.timeout`). Past it the table keeps
     /// its estimates; zero reads nothing.
     pub timeout: Duration,
+    /// Keep the ranges the sample fetched for the table's scan
+    /// ([`FileScan::offer_held`](crate::FileScan::offer_held)): only for a plan that is run, whose query
+    /// clears them when it ends. A plan only inspected (EXPLAIN, estimates)
+    /// keeps none.
+    pub hold: bool,
 }
 
 /// What a table's sample did for some of its columns, as `EXPLAIN COST`
@@ -299,7 +307,7 @@ impl FileTable {
             return Ok(());
         }
         let started = Instant::now();
-        let read = self.read_sample(&files, &missing, options.rows);
+        let read = self.read_sample(&files, &missing, options.rows, options.hold);
         let counters = match tokio::time::timeout(options.timeout, read).await {
             Ok(Ok(counters)) => counters,
             failed => {
@@ -359,14 +367,18 @@ impl FileTable {
         Ok(())
     }
 
-    /// Reads up to `budget` rows of `columns` from `files`, in order. The
-    /// ranges it fetched (up to [`HELD_SAMPLE_BYTES`]) go to the table's
-    /// scan, whose first run reads them from memory instead of the store.
+    /// Reads up to `budget` rows of `columns` from `files`, in order. With
+    /// `hold`, the ranges it fetched (up to [`HELD_SAMPLE_BYTES`]) go to the
+    /// table's scan, whose first run reads them from memory instead of the
+    /// store; the query the plan runs as clears them when it ends
+    /// ([`krishiv_io::IoContext::hold_until_query_end`]). A context without a
+    /// pool keeps none: nothing would bound them.
     async fn read_sample(
         &self,
         files: &[krishiv_io::FileRef],
         columns: &[String],
         budget: u64,
+        hold: bool,
     ) -> Result<Vec<Counter>> {
         let schema = self.table_schema();
         let projection: Vec<ColumnPath> =
@@ -374,10 +386,14 @@ impl FileTable {
         let mut counters: Vec<Counter> = columns.iter().map(|_| Counter::default()).collect();
         // The query's pool, as the footer reads use; a context without one
         // (embedded tests) reads under a pool of its own.
-        let pool: Arc<dyn krishiv_memory::MemoryPool> = match self.io().memory_pool() {
-            Some(p) => p,
-            None => krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default()),
-        };
+        let (pool, hold): (Arc<dyn krishiv_memory::MemoryPool>, bool) =
+            match self.io().memory_pool() {
+                Some(p) => (p, hold),
+                None => (
+                    krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default()),
+                    false,
+                ),
+            };
         // One consumer for the read, one for the bytes kept for the scan;
         // both unregister when dropped.
         let reading = ConsumerHandle::register(Arc::clone(&pool), "ndv sample", None);
@@ -400,8 +416,10 @@ impl FileTable {
                 reading.reservation(),
                 self.scan_options(),
             )
-            .await?
-            .recording_into(Arc::clone(&held));
+            .await?;
+            if hold {
+                stream = stream.recording_into(Arc::clone(&held));
+            }
             while let Some(batch) = stream.next_batch().await? {
                 let rows = batch.num_rows() as u64;
                 for (counter, name) in counters.iter_mut().zip(columns) {
@@ -416,6 +434,7 @@ impl FileTable {
             }
         }
         if held.bytes() > 0 {
+            self.io().hold_until_query_end(&held);
             self.offer_held(held);
         }
         Ok(counters)
