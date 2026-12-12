@@ -268,10 +268,15 @@ impl Catalog<'_> {
         names
     }
 
-    /// The current namespace.
+    /// The current namespace: under a declared catalog its own, parts joined as Spark's
+    /// `currentNamespace.quoted` (`db.inner`; empty after `USE <catalog>`).
     #[must_use]
     pub fn current_database(&self) -> String {
-        self.session.state.catalog.current_namespace()
+        self.session
+            .current_namespace_row()
+            .pop()
+            .flatten()
+            .unwrap_or_default()
     }
 
     /// Makes `name` the current namespace.

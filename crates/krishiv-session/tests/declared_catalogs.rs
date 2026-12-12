@@ -192,7 +192,9 @@ fn declared_catalog_resolves_through_its_factory() {
 fn a_temporary_view_binds_the_declared_catalog_it_was_created_in() {
     let rt = runtime(DeclMode::Server, &LAKE);
     let s = session_as(&rt, None, Role::Admin);
-    run(&s, "USE lake").unwrap();
+    // `USE lake` alone names no namespace (Spark 4.1 with Iceberg shows `''`): `bare` is
+    // `lake.default.bare` under `USE lake.default`.
+    run(&s, "USE lake.default").unwrap();
     run(
         &s,
         "CREATE TEMPORARY VIEW lv AS SELECT x, upper('a') AS u FROM bare",
@@ -408,12 +410,8 @@ fn the_catalog_api_never_lists_embedded_namespaces_as_a_declared_catalogs() {
             "{name}"
         );
     }
-    assert_eq!(
-        class(block_on(async {
-            s.sql("USE NAMESPACE a.b").await?.collect().await
-        })),
-        unsupported
-    );
+    // `USE NAMESPACE a.b` names `lake`.`a`.`b`, which a catalog listing no namespaces takes.
+    block_on(async { s.sql("USE NAMESPACE a.b").await?.collect().await }).unwrap();
     for name in ["default", "lake.db"] {
         assert_eq!(class(block_on(c.get_database(name))), unsupported, "{name}");
         assert_eq!(
@@ -480,11 +478,6 @@ fn sql_namespace_commands_never_answer_for_a_declared_catalog() {
         "CREATE NAMESPACE n1",
         "DROP NAMESPACE n0",
         "ALTER NAMESPACE default SET DBPROPERTIES ('k' = 'v')",
-        "USE NAMESPACE default",
-        "USE default",
-        "USE NAMESPACE a.b",
-        "USE SCHEMA spark_catalog.default",
-        "USE nocat.b",
         "CREATE TABLE t2 (a INT) USING parquet",
         "CREATE TABLE default.t3 (a INT) USING parquet",
         "CREATE VIEW v1 AS SELECT 1 AS a",

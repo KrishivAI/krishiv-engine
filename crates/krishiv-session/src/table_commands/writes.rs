@@ -208,13 +208,30 @@ impl Session {
         let env = self.query_env();
         let replace =
             c.replace_where.is_some() || c.replace_on.is_some() || c.replace_using.is_some();
-        let name = self.table_or_session_view(&c.name, &env)?;
+        // A declared catalog's table (W1 step 2) is written by its own writer.
+        let declared = match target {
+            None => match self.declared_write_parts(&c.name, &env)? {
+                Some(parts) => Some(self.declared_insert_target(&parts).await?),
+                None => None,
+            },
+            Some(_) => None,
+        };
+        if declared.is_some() && (replace || c.partition.is_some()) {
+            return Err(unsupported(
+                "INSERT ... PARTITION or REPLACE into a declared catalog's table",
+            ));
+        }
+        let name = match &declared {
+            Some(d) => d.entry().0,
+            None => self.table_or_session_view(&c.name, &env)?,
+        };
         if replace {
             self.refuse_replace_into_view(&name, &env)?;
         }
-        let (table, delta_name) = match target {
-            Some(target) => target,
-            None => self.insert_target(&c.name, &name, &env).await?,
+        let (table, delta_name) = match (target, &declared) {
+            (_, Some(d)) => (d.entry().1, None),
+            (Some(target), None) => target,
+            (None, None) => self.insert_target(&c.name, &name, &env).await?,
         };
         if replace {
             if c.replace_where.is_some() {
@@ -308,6 +325,7 @@ impl Session {
                 delta_name: delta_name.as_deref(),
                 delta_writer_options: false,
                 sql_options: &options,
+                declared: declared.as_ref(),
             },
         )
         .await
@@ -363,6 +381,7 @@ impl Session {
         // delta-spark overwrites a table the query reads (it reads the snapshot it commits on).
         if overwrite
             && !delta
+            && target.declared.is_none()
             && crate::catalog::reads_stored_table(
                 analysis.analyzed.plan.root(),
                 &name.namespace,
@@ -425,7 +444,12 @@ impl Session {
         let spark_name = target
             .delta_name
             .and_then(|d| d.strip_prefix("delta.`")?.strip_suffix('`'))
-            .map(|root| format!("`delta`.`{}`", root.replace('`', "``")));
+            .map(|root| format!("`delta`.`{}`", root.replace('`', "``")))
+            .or_else(|| {
+                target
+                    .declared
+                    .map(super::declared_writes::DeclaredTarget::quoted)
+            });
         let legacy_store = env
             .config
             .get(&krishiv_common::config::STORE_ASSIGNMENT_POLICY)
@@ -524,6 +548,23 @@ impl Session {
             select.push(checked.alias(&column.name));
         }
         let df = computed.select(select);
+        if let Some(declared) = target.declared {
+            if dry {
+                return Ok(());
+            }
+            let mut options: BTreeMap<String, OptionValue> = target
+                .sql_options
+                .iter()
+                .map(|(k, v)| (k.clone(), OptionValue::from_user(k, v)))
+                .collect();
+            if let Some(writer) = target.options {
+                options.extend(writer.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            return self
+                .write_declared(declared, &df, overwrite, statics, &options)
+                .await
+                .map_err(|e| overflow_in_table_insert(e, &assigned, &output, &assignment));
+        }
         #[cfg(feature = "delta")]
         if delta {
             if dry {
@@ -660,7 +701,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<TableName, KrishivError> {
         let parts = self.writer_parts(table)?;
-        self.refuse_declared_table(&parts)?;
+        self.refuse_declared_ddl(&parts)?;
         TableName::resolve(&parts, &self.namespace_for_stored(&parts, env)?, env)
     }
 
@@ -673,7 +714,7 @@ impl Session {
         }
     }
 
-    fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
+    pub(super) fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
         let parsed = krishiv_sql::parse_multipart_identifier(table, &self.parser_options())
             .map_err(|e| e.error)?;
         Ok(parsed.parts.iter().map(|p| p.value.clone()).collect())
@@ -758,6 +799,14 @@ impl Session {
     ) -> Result<(), KrishivError> {
         use krishiv_io::SaveMode;
         let env = self.query_env();
+        // An append to a declared catalog's table that exists is Spark's `AppendData.byName`.
+        if mode == SaveMode::Append
+            && let Some(declared) = self.writer_declared_target(&spec.table, &env).await?
+        {
+            return self
+                .writer_insert_declared(&declared, df, true, false, &spec.options, &env)
+                .await;
+        }
         let name = self.writer_table_name(&spec.table, &env)?;
         let exists = self
             .state
@@ -1082,13 +1131,13 @@ impl Session {
                     self.admit_query(&analysis.env, false, krishiv_sql::StatementClass::Write)
                         .await?,
                 );
-                let done = async {
+                let done = Box::pin(async {
                     // From the drop on, a cancel waits for the write's query
                     // instead of dropping the statement half-way (`action.rs`).
                     crate::action::commit_point();
                     self.drop_named_table(&name, &env, true).await?;
                     self.exec_write_v2(df, spec, V2Mode::Create, &mut pre).await
-                }
+                })
                 .await;
                 // Not taken by a write (the drop or the create failed first): settle its row. A
                 // statement dropped meanwhile drops `pre`, which closes its row `cancelled`.
@@ -1122,6 +1171,11 @@ impl Session {
     ) -> Result<(), KrishivError> {
         let overwrite = mode == krishiv_io::SaveMode::Overwrite;
         let env = self.query_env();
+        if let Some(declared) = self.writer_declared_target(table, &env).await? {
+            return self
+                .writer_insert_declared(&declared, df, false, overwrite, options, &env)
+                .await;
+        }
         let name = self.writer_insert_target(table, &env)?;
         self.authorize_equivalent(
             &name,
@@ -1152,6 +1206,7 @@ impl Session {
             delta_name: None,
             delta_writer_options: false,
             sql_options: &[],
+            declared: None,
         };
         self.insert_rows(&name, &found, df, &target).await
     }
@@ -1172,6 +1227,14 @@ impl Session {
         pre: &mut Option<Admitted>,
     ) -> Result<(), KrishivError> {
         let env = self.query_env();
+        if mode == V2Mode::Append
+            && let Some(declared) = self.writer_declared_target(&spec.table, &env).await?
+        {
+            // An append ignores the layout the builder was given, as below.
+            return self
+                .writer_insert_declared(&declared, df, true, false, &spec.options, &env)
+                .await;
+        }
         let name = self.writer_table_name(&spec.table, &env)?;
         self.authorize_table_write(&name, mode != V2Mode::Append, &env)
             .await?;
@@ -1190,6 +1253,7 @@ impl Session {
                     delta_name: None,
                     delta_writer_options: true,
                     sql_options: &[],
+                    declared: None,
                 };
                 return self.insert_rows(&name, &table, df, &target).await;
             }

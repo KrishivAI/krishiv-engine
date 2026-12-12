@@ -13,6 +13,9 @@ pub(crate) struct ViewBinding {
     catalog: String,
     /// The current namespace at creation.
     pub(super) namespace: String,
+    /// The namespace of the declared catalog current at creation, as parts (empty for none and
+    /// under `spark_catalog` or `system`).
+    pub(super) declared_namespace: Vec<String>,
     /// The SQL path `SET PATH` had stored at creation; `None` under the default path.
     pub(super) path: Option<Vec<Vec<String>>>,
     /// The bare names of the text that named a temporary table or view, as written. Such a name
@@ -36,11 +39,17 @@ impl ViewBinding {
         catalogs: Vec<String>,
     ) -> Arc<Self> {
         let (current, namespace) = catalog.position_pair();
+        let declared_namespace = if current.eq_ignore_ascii_case(CATALOG) {
+            Vec::new()
+        } else {
+            catalog.position_parts().1
+        };
         let mut temps = BTreeSet::new();
         collect(catalog, plan, case_sensitive, &mut temps);
         Arc::new(Self {
             catalog: current,
             namespace,
+            declared_namespace,
             path: catalog.stored_path().map(|_| catalog.sql_path("")),
             temps,
             catalogs,

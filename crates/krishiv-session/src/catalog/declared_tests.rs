@@ -4,8 +4,8 @@
 //! distributed stages refuse them, and #836 follow-ups N4 (a cache scan under a declared current
 //! catalog) and N5 (`REFRESH TABLE spark_catalog.ns.t`).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType as A, Field, Schema};
@@ -35,7 +35,14 @@ struct Lake {
     refreshes: AtomicUsize,
     nested: bool,
     table_listings: AtomicUsize,
+    /// What the writable table `db.w` (x INT) was given: the write mode and the rows, per write.
+    written: Written,
 }
+
+/// The writes `db.w` committed: each write's mode and rows.
+type Written = Arc<Mutex<Vec<(&'static str, Vec<i32>)>>>;
+
+mod writes;
 
 #[derive(Debug)]
 struct Rows(Arc<AtomicUsize>);
@@ -87,14 +94,14 @@ impl CallerCatalog for Lake {
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
-            if id.namespace != ["db"] || id.name != "t" {
+            if id.namespace != ["db"] || (id.name != "t" && id.name != "w") {
                 return Ok(None);
             }
             let meta = TableMeta {
                 ident: TableIdent {
                     catalog: "lake".to_owned(),
                     namespace: vec!["db".to_owned()],
-                    name: "t".to_owned(),
+                    name: id.name.clone(),
                 },
                 columns: vec![TableColumn::new("x", DataType::Integer, true)],
                 version: Some(TableVersion(7)),
@@ -102,7 +109,11 @@ impl CallerCatalog for Lake {
                 file_metadata: Default::default(),
                 column_comments: Default::default(),
             };
-            let table: Arc<dyn DeclaredTable> = Arc::new(Rows(Arc::clone(&self.opens)));
+            let table: Arc<dyn DeclaredTable> = if id.name == "w" {
+                Arc::new(writes::Writable(Arc::clone(&self.written)))
+            } else {
+                Arc::new(Rows(Arc::clone(&self.opens)))
+            };
             Ok(Some(LoadedDeclared::new(meta, Some(table))))
         })
     }
@@ -556,4 +567,106 @@ fn a_namespace_only_grant_lists_the_namespace_and_no_tables() {
     let ana = grants_session(&rt, &grants, "ana", false);
     assert_eq!(strings(&ana, "SHOW NAMESPACES IN lake", 0), ["ops"]);
     assert!(strings(&ana, "SHOW TABLES IN lake.ops", 1).is_empty());
+}
+
+/// The current position of `s`: `current_catalog()`, `current_schema()` and the row of
+/// `SHOW CURRENT NAMESPACE`.
+fn position(s: &Session) -> [String; 4] {
+    let call = strings(s, "SELECT current_catalog(), current_schema()", 0)
+        .into_iter()
+        .chain(strings(s, "SELECT current_catalog(), current_schema()", 1));
+    let show = strings(s, "SHOW CURRENT NAMESPACE", 0)
+        .into_iter()
+        .chain(strings(s, "SHOW CURRENT NAMESPACE", 1));
+    let all: Vec<String> = call.chain(show).collect();
+    all.try_into().unwrap()
+}
+
+/// `USE` names a declared catalog's namespace (W1 IS-0, design 0.4-commit-protocol §12.2), as
+/// Spark 4.1.4 with Iceberg 1.12 does (probe 2026-12-10): `USE lake` shows no namespace,
+/// `USE lake.a.b` shows `a.b`; under `lake` every part of a `USE` name is one of its namespaces
+/// (`USE db`, `USE NAMESPACE a.b`); a missing one is `SCHEMA_NOT_FOUND` naming every part, and
+/// leaves the position as it was; `USE spark_catalog.default` goes back.
+#[test]
+fn use_names_a_declared_catalogs_namespace() {
+    let lake = Arc::new(Lake {
+        nested: true,
+        ..Lake::default()
+    });
+    let s = session(&lake);
+    let run = |sql: &str| {
+        block_on(async { s.sql(sql).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    };
+    run("USE lake");
+    assert_eq!(position(&s), ["lake", "", "lake", ""]);
+    run("USE lake.a.b");
+    assert_eq!(position(&s), ["lake", "a.b", "lake", "a.b"]);
+    assert_eq!(s.catalog().current_database(), "a.b");
+    run("USE db");
+    assert_eq!(position(&s), ["lake", "db", "lake", "db"]);
+    run("USE NAMESPACE a.b");
+    assert_eq!(position(&s), ["lake", "a.b", "lake", "a.b"]);
+    for (sql, missing) in [
+        ("USE lake.missing", "`lake`.`missing`"),
+        ("USE lake.a.missing", "`lake`.`a`.`missing`"),
+        ("USE nocat.db", "`lake`.`nocat`.`db`"),
+        (
+            "USE SCHEMA spark_catalog.default",
+            "`lake`.`spark_catalog`.`default`",
+        ),
+    ] {
+        let e = block_on(async { s.sql(sql).await?.collect().await }).unwrap_err();
+        assert_eq!(e.error_class().name(), "SCHEMA_NOT_FOUND", "{sql}: {e}");
+        assert!(e.to_string().contains(missing), "{sql}: {e}");
+    }
+    assert_eq!(position(&s), ["lake", "a.b", "lake", "a.b"]);
+    run("USE spark_catalog.default");
+    assert_eq!(
+        position(&s),
+        ["spark_catalog", "default", "spark_catalog", "default"]
+    );
+    // Names bind in the position: a bare name in `lake`.`db`, two parts in `lake` (Spark 4.1:
+    // `SELECT * FROM db.t` under `USE ice.db.inner` reads `ice`.`db`.`t`), a temporary view's
+    // bare name in the namespace it was created in.
+    run("USE lake.db");
+    assert_eq!(xs(&s, "SELECT x FROM t"), [1, 2, 3]);
+    run("CREATE TEMPORARY VIEW tv AS SELECT x FROM t");
+    run("USE lake.a.b");
+    assert_eq!(xs(&s, "SELECT x FROM db.t"), [1, 2, 3]);
+    assert_eq!(xs(&s, "SELECT x FROM tv"), [1, 2, 3]);
+    // `USE` of the current catalog keeps its namespace; only a catalog change resets it
+    // (CatalogManager.setCurrentCatalog; Spark 4.1.4 + Iceberg 1.12 run).
+    run("USE lake");
+    assert_eq!(position(&s), ["lake", "a.b", "lake", "a.b"]);
+    run("USE spark_catalog.default");
+    run("USE lake");
+    assert_eq!(position(&s), ["lake", "", "lake", ""]);
+    assert_eq!(
+        error_class(&s, "SELECT x FROM t"),
+        "TABLE_OR_VIEW_NOT_FOUND"
+    );
+}
+
+/// A namespace the principal may not list is missing to `USE` (ADR 0046 §8: no existence
+/// oracle); one it reaches through a grant is usable.
+#[test]
+fn use_of_a_hidden_declared_namespace_is_schema_not_found() {
+    let lake = Arc::new(Lake::default());
+    let grants = crate::grants::Grants::new(Arc::new(crate::grants::MemoryGrantStore::new()));
+    let rt = lake_runtime(&lake);
+    let root = grants_session(&rt, &grants, "root", true);
+    for statement in [
+        "GRANT USAGE ON CATALOG lake TO user:ana",
+        "GRANT SELECT ON TABLE lake.db.t TO user:ana",
+    ] {
+        block_on(async { root.sql(statement).await?.collect().await })
+            .unwrap_or_else(|e| panic!("{statement}: {e}"));
+    }
+    let ana = grants_session(&rt, &grants, "ana", false);
+    assert_eq!(error_class(&ana, "USE lake.ops"), "SCHEMA_NOT_FOUND");
+    assert_eq!(error_class(&ana, "USE lake.nope"), "SCHEMA_NOT_FOUND");
+    block_on(async { ana.sql("USE lake.db").await?.collect().await }).unwrap();
+    assert_eq!(position(&ana), ["lake", "db", "lake", "db"]);
+    block_on(async { root.sql("USE lake.ops").await?.collect().await }).unwrap();
 }

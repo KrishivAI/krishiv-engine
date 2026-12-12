@@ -16,12 +16,7 @@ impl Session {
             .get(&krishiv_common::config::SQL_DEFAULT_PATH)
             .map(ToString::to_string)
             .unwrap_or_default();
-        let (catalog, namespace) = self.state.catalog.position_pair();
-        let namespace = if crate::system::is_system(&catalog) {
-            Vec::new()
-        } else {
-            vec![namespace]
-        };
+        let (catalog, namespace) = self.state.catalog.position_parts();
         self.state
             .catalog
             .sql_path_in(&default, &catalog, &namespace)
