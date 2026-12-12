@@ -203,7 +203,7 @@ describe("loading the addon", () => {
 
   it("refuses a platform package of another version", () => {
     expect(() => checkVersion("@krishivai/engine-linux-x64-gnu", "0.0.0-test", "0.2.1")).toThrow(
-      /is version 0\.0\.0-test but krishiv is 0\.2\.1/,
+      /is version 0\.0\.0-test but @krishivai\/krishiv is 0\.2\.1/,
     );
     try {
       checkVersion("@krishivai/engine-linux-x64-gnu", "0.0.0-test", "0.2.1");
