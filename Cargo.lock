@@ -3439,6 +3439,7 @@ dependencies = [
  "object_store",
  "parquet 60.2.0",
  "proptest",
+ "quick-xml",
  "rustix",
  "serde_json",
  "snap",

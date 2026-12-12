@@ -57,6 +57,7 @@ mod take;
 pub mod text;
 pub mod text_format;
 mod write;
+pub mod xml;
 
 pub use avro::AvroFormat;
 pub use commit::{DirectoryWrite, SUCCESS_MARKER, SaveMode};
