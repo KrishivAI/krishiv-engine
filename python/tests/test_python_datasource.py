@@ -312,6 +312,70 @@ def test_reregistering_a_name_replaces_the_class(spark: SparkSession) -> None:
     assert rows(spark.read.format("fixed").load()) == [(9, 9)]
 
 
+def _counted(tag: str, rows: int, reads: list[str]) -> type[DataSource]:
+    """A source ``counted`` of ``rows`` rows that notes each read in ``reads``."""
+
+    class Reader(DataSourceReader):
+        def read(self, partition: Any) -> Any:
+            reads.append(tag)
+            return iter([(tag,)] * rows)
+
+    class Counted(DataSource):
+        @classmethod
+        def name(cls) -> str:
+            return "counted"
+
+        def schema(self) -> str:
+            return "t string"
+
+        def reader(self, schema: Any) -> DataSourceReader:
+            return Reader()
+
+    return Counted
+
+
+def test_two_loads_keep_both_cache_entries(spark: SparkSession) -> None:
+    reads: list[str] = []
+    spark.dataSource.register(_counted("a", 2, reads))
+    first = spark.read.format("counted").load()
+    second = spark.read.format("counted").load()
+    for df in (first, second):
+        df.cache()
+        assert df.count() == 2
+    assert len(reads) == 2, "a second load never shares the first one's cached rows"
+    assert (first.count(), second.count()) == (2, 2)
+    assert len(reads) == 2
+
+
+def test_another_class_under_the_name_leaves_earlier_loads_alone(spark: SparkSession) -> None:
+    """Spark 4.2.0, classic: an earlier load, cached, plain or through a view, keeps the old class."""
+    reads: list[str] = []
+    spark.dataSource.register(_counted("old", 2, reads))
+    cached, plain, viewed = (spark.read.format("counted").load() for _ in range(3))
+    cached.cache()
+    viewed.createOrReplaceTempView("v")
+    del viewed
+    assert cached.count() == 2
+    spark.dataSource.register(_counted("new", 3, reads))
+    reads.clear()
+    assert cached.count() == 2
+    assert reads == [], "still served from the cache"
+    assert [plain.count(), spark.table("v").count()] == [2, 2]
+    assert reads == ["old", "old"]
+    assert spark.read.format("counted").load().count() == 3
+    cached.unpersist()
+    assert {row.t for row in cached.collect()} == {"old"}
+
+
+def test_a_load_has_no_name_a_user_sees_or_drops(spark: SparkSession) -> None:
+    reads: list[str] = []
+    spark.dataSource.register(_counted("a", 2, reads))
+    df = spark.read.format("counted").load()
+    assert spark.catalog.listTables() == []
+    assert spark.sql("SHOW TABLES").count() == 0
+    assert df.count() == 2
+
+
 def test_builtin_format_wins_over_a_python_source_of_the_same_name(spark: SparkSession, tmp_path: Path) -> None:
     class Shadow(Fixed):
         @classmethod

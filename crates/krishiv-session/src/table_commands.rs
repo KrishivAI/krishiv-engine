@@ -286,6 +286,12 @@ impl Session {
                 .exists(&name.name, env.analysis.conf.case_sensitive)
     }
 
+    /// Whether `DROP TABLE name` drops a temporary entry: [`Self::temp_entry_of`], but never a Python
+    /// data source's derived name, which the user did not make and cannot drop.
+    pub(crate) fn drops_temp_entry(&self, name: &TableName, env: &QueryEnv) -> bool {
+        self.temp_entry_of(name, env) && !crate::python_sources::is_python_source_name(&name.name)
+    }
+
     /// Whether `name` is a global temporary view (`global_temp.v`) of the session.
     pub(crate) fn global_entry_of(&self, name: &TableName, env: &QueryEnv) -> bool {
         !name.bare
@@ -773,7 +779,10 @@ impl Session {
             return self.empty_frame().await;
         }
         let parts = crate::access::ddl_parts(&d.name, &env)?;
-        if let Some(view) = self.session_view_target(&parts, &env)? {
+        if let Some(view) = self
+            .session_view_target(&parts, &env)?
+            .filter(|view| !crate::python_sources::is_python_source_name(&view.name))
+        {
             self.state.catalog.drop_table(&view.name);
             self.state.cache.forget_table(&view.name);
             return self.empty_frame().await;
@@ -796,7 +805,7 @@ impl Session {
         let Some(name) = self.own_temp_view_name(&parts) else {
             return Err(unsupported("qualified datasource temporary views"));
         };
-        if crate::catalog::is_reserved_view_name(name) {
+        if crate::catalog::is_unwritable_view_name(name) {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
         // The parser rejects IF NOT EXISTS on temporary views, as Spark does.

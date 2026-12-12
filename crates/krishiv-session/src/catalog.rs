@@ -239,10 +239,20 @@ pub(crate) fn is_reserved_view_name(name: &str) -> bool {
     is_hidden_name(name) || is_cache_name(name) || is_global_key(name)
 }
 
+/// Whether a user may not create a temporary table or view `name`: a [reserved](is_reserved_view_name)
+/// name, or a Python data source's derived one. The latter is kept apart because a source's own plan
+/// reads its derived name, which view expansion refuses for the former.
+pub(crate) fn is_unwritable_view_name(name: &str) -> bool {
+    is_reserved_view_name(name) || crate::python_sources::is_python_source_name(name)
+}
+
 /// The temporary tables and views of a session, by lower-case name.
 #[derive(Debug, Default)]
 pub(crate) struct SessionCatalog {
     tables: RwLock<BTreeMap<String, (String, Arc<TempTable>)>>,
+    /// The operations holding each Python data source's derived name, by lower-case name. The count
+    /// and the entry in `tables` change under this lock, which is always taken before that one.
+    sources: std::sync::Mutex<HashMap<String, usize>>,
     epoch: AtomicU64,
     /// Hidden names handed out for snapshot pins (see [`SessionCatalog::put_with_pins`]).
     hidden: AtomicU64,
@@ -1761,6 +1771,8 @@ pub(crate) fn search_path_in(namespace: &str) -> String {
 pub(crate) fn reserved_temp_view_name(name: &str) -> KrishivError {
     let prefix = if is_cache_name(name) {
         crate::cache::CACHE_PREFIX
+    } else if crate::python_sources::is_python_source_name(name) {
+        crate::python_sources::PYTHON_SOURCE_PREFIX
     } else {
         HIDDEN_PREFIX
     };

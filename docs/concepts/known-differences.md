@@ -418,9 +418,9 @@ past the server's size limit fail the session's UDF calls with `KRISHIV_PYTHON_A
 
 ## Python table functions (UDTFs)
 
-A Python UDTF cannot be registered from the `krishiv` Python package or from a Spark Connect client yet: `udtf`,
-`arrow_udtf`, `spark.udtf`, `register_table_function` and the inline UDTF relation raise
-`KRISHIV_UNSUPPORTED_FEATURE`, where Spark runs them. The Rust API (`Session::register_python_udtf`) registers one.
+A Spark Connect client registers and calls Python UDTFs (`spark.udtf.register`, or a `@udtf` object called on columns). The
+embedded `krishiv` Python package has no `udtf`, `arrow_udtf` or `spark.udtf` yet. `df.asTable()` as an argument over
+Connect raises `KRISHIV_UNSUPPORTED_FEATURE`; use SQL's `TABLE(..)`.
 
 Registered Python UDTFs (`@udtf`, `@udtf(useArrow=True)`, `@arrow_udtf`) run on the server's worker pool from SQL (`FROM f(..)`,
 `TABLE(t)` arguments with `PARTITION BY` / `ORDER BY` / `WITH SINGLE PARTITION`, `LATERAL f(..)`), with `analyze` at

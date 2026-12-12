@@ -2,6 +2,7 @@
 //! `SessionCatalog`'s methods: temporary tables and views, the current catalog, namespace and SQL path.
 
 use super::*;
+use crate::python_sources::is_python_source_name;
 
 /// What renaming a temporary entry did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,7 @@ impl SessionCatalog {
     ) -> Self {
         Self {
             tables: RwLock::default(),
+            sources: std::sync::Mutex::default(),
             epoch: AtomicU64::new(0),
             hidden: AtomicU64::new(0),
             global,
@@ -48,6 +50,9 @@ impl SessionCatalog {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         script_results::leave_out(&mut tables);
+        // The operations that hold a source's derived name are this session's; a copied view reads
+        // the source through its own pin.
+        tables.retain(|key, _| !is_python_source_name(key));
         let position = self
             .position
             .read()
@@ -60,6 +65,7 @@ impl SessionCatalog {
             .clone();
         Self {
             tables: RwLock::new(tables),
+            sources: std::sync::Mutex::default(),
             epoch: AtomicU64::new(0),
             hidden: AtomicU64::new(self.hidden.load(Ordering::Acquire)),
             global: Arc::clone(&self.global),
@@ -162,11 +168,51 @@ impl SessionCatalog {
 
     /// Removes `name` (and the snapshot pins it owned that no other live
     /// view still owns); whether it existed. Hidden names are never
-    /// removed this way: dropping one behaves as if it did not exist.
+    /// removed this way: dropping one behaves as if it did not exist. Nor is a Python data source's
+    /// derived name, which goes with its last holder ([`Self::release_source`]).
     pub(crate) fn drop_table(&self, name: &str) -> bool {
-        if is_hidden_name(name) {
+        if is_hidden_name(name) || is_python_source_name(name) {
             return false;
         }
+        self.remove_entry(name)
+    }
+
+    /// Takes a hold on the derived name `name` of a Python data source, putting the entry `table`
+    /// gives when nothing holds it yet: the holders share the first one's entry.
+    pub(crate) fn hold_source(&self, name: &str, table: TempTable) {
+        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = sources.entry(name.to_lowercase()).or_insert(0);
+        *held += 1;
+        if *held == 1 {
+            self.put(name, table);
+        }
+    }
+
+    /// Gives one hold of [`Self::hold_source`] back; the entry goes with the last.
+    pub(crate) fn release_source(&self, name: &str) {
+        let key = name.to_lowercase();
+        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(held) = sources.get_mut(&key) else {
+            return;
+        };
+        *held -= 1;
+        if *held == 0 {
+            sources.remove(&key);
+            self.remove_entry(name);
+        }
+    }
+
+    /// The derived names held now: tests only.
+    #[cfg(test)]
+    pub(crate) fn sources_held(&self) -> usize {
+        self.sources
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Removes the entry `name`, whatever it is; whether it existed.
+    fn remove_entry(&self, name: &str) -> bool {
         let (map, epoch) = self.map_of(name);
         let mut tables = map.write().unwrap_or_else(PoisonError::into_inner);
         let removed = tables.remove(&name.to_lowercase()).is_some();
@@ -179,11 +225,14 @@ impl SessionCatalog {
 
     /// Renames the temporary entry `from` to `to` (`SessionCatalog.renameTempView`): the entry keeps its
     /// definition and pins; nothing changes unless it is [`TempRename::Renamed`]. Hidden names never exist for
-    /// this call.
+    /// this call, nor does a Python data source's derived name.
     pub(crate) fn rename_table(&self, from: &str, to: &str, case_sensitive: bool) -> TempRename {
         // A global view moves within the shared set and a local one within the session's: an entry never
         // crosses between them.
-        if is_hidden_name(from) || is_hidden_name(to) || is_shared_name(from) != is_shared_name(to)
+        if [from, to]
+            .iter()
+            .any(|n| is_hidden_name(n) || is_python_source_name(n))
+            || is_shared_name(from) != is_shared_name(to)
         {
             return TempRename::Missing;
         }
@@ -204,14 +253,15 @@ impl SessionCatalog {
         TempRename::Renamed
     }
 
-    /// The names, as registered, in order, without snapshot pins.
+    /// The names, as registered, in order, without snapshot pins and Python data sources' derived
+    /// names.
     pub(crate) fn names(&self) -> Vec<String> {
         self.tables
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .map(|(n, _)| n.clone())
-            .filter(|n| !n.starts_with(HIDDEN_PREFIX))
+            .filter(|n| !n.starts_with(HIDDEN_PREFIX) && !is_python_source_name(n))
             .collect()
     }
 

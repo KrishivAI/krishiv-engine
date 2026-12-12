@@ -98,6 +98,9 @@ impl Session {
             }
             .into());
         }
+        if crate::python_sources::is_python_source_name(&target.name) {
+            return Err(crate::catalog::reserved_temp_view_name(&target.name));
+        }
         let case_sensitive = env.analysis.conf.case_sensitive;
         match self
             .state

@@ -53,7 +53,7 @@ use object_store::local::LocalFileSystem;
 use crate::admission::{AdmissionController, QueryRequest};
 use crate::cache::RelationCache;
 use crate::catalog::{FileScans, QueryCatalog, QueryCatalogs, SessionCatalog, TempTable};
-use crate::catalog::{is_global_key, is_reserved_view_name, reserved_temp_view_name};
+use crate::catalog::{is_global_key, is_unwritable_view_name, reserved_temp_view_name};
 use crate::column::Column;
 use crate::conf::{self, ConfStore, RuntimeConf};
 use crate::dataframe::{DataFrame, DataFrameReader};
@@ -933,7 +933,7 @@ impl Session {
             let _refused = self.refuse_read_only(krishiv_sql::StatementClass::Ddl);
             return false;
         }
-        if is_global_key(name) {
+        if is_global_key(name) || crate::python_sources::is_python_source_name(name) {
             return false;
         }
         let dropped = self.state.catalog.drop_table(name);

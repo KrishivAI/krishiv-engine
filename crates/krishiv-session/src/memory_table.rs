@@ -354,9 +354,23 @@ impl Session {
         if self.state.read_only {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
-        if crate::catalog::is_reserved_view_name(name) {
+        if crate::catalog::is_unwritable_view_name(name) {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
+        let table = self.source_table(label, schema, source, planner)?;
+        self.state.catalog.put(name, table);
+        self.state.cache.forget_table(name);
+        Ok(())
+    }
+
+    /// The catalog entry of a table of `schema` whose rows `source` gives to each scan.
+    pub(crate) fn source_table(
+        &self,
+        label: &str,
+        schema: SchemaRef,
+        source: BatchSource,
+        planner: Option<Arc<dyn SourcePlanner>>,
+    ) -> Result<TempTable, KrishivError> {
         let columns = schema
             .fields()
             .iter()
@@ -370,23 +384,18 @@ impl Session {
             .collect::<Result<Vec<_>, KrishivError>>()?;
         let declared = Arc::clone(&schema);
         let schema = crate::carrier::canonical_schema(schema);
-        self.state.catalog.put(
-            name,
-            TempTable::Provider {
-                columns,
-                table: Arc::new(SourceTable {
-                    label: label.to_owned(),
-                    schema,
-                    source,
-                    max_bytes: MAX_SOURCE_BYTES,
-                    memory: Arc::clone(&self.state.memory),
-                    declared,
-                    planner,
-                }),
-            },
-        );
-        self.state.cache.forget_table(name);
-        Ok(())
+        Ok(TempTable::Provider {
+            columns,
+            table: Arc::new(SourceTable {
+                label: label.to_owned(),
+                schema,
+                source,
+                max_bytes: MAX_SOURCE_BYTES,
+                memory: Arc::clone(&self.state.memory),
+                declared,
+                planner,
+            }),
+        })
     }
 }
 

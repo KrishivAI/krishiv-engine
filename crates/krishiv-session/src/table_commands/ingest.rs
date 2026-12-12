@@ -17,7 +17,7 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
 use super::row_level::Swept;
-use crate::catalog::{TempTable, is_reserved_view_name, reserved_temp_view_name};
+use crate::catalog::{TempTable, is_unwritable_view_name, reserved_temp_view_name};
 use crate::session::Session;
 use crate::store::CatalogStore as _;
 
@@ -186,7 +186,7 @@ impl Session {
         // The privilege asked is the one of the arm that will run: INSERT for an append to a table
         // that exists, CREATE for a new or replaced one.
         let present = if target.temporary {
-            if is_reserved_view_name(&target.table) {
+            if is_unwritable_view_name(&target.table) {
                 return Err(reserved_temp_view_name(&target.table));
             }
             self.state.catalog.get(&target.table, false).is_some()
