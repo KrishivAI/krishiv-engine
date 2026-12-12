@@ -75,7 +75,7 @@ const KEYWORDS: &[(&str, u8)] = &[
     ("LEFT", R | S),
     ("LIMIT", C),
     // Spark 4.3 keyword (`#currentLike`); a primary only under the 4.3 grammar, an identifier
-    // under 4.2. Not reserved here: the 4.2 fixture has no `LOCALTIME`.
+    // under 4.2. Reserved only under 4.3 with enforced keywords ([`RESERVED_IN_4_3`]).
     ("LOCALTIME", P),
     ("MINUS", C | S),
     ("NATURAL", R | S),
@@ -617,6 +617,10 @@ pub const SQL_KEYWORDS: &[(&str, bool)] = &[
     ("YEARS", false),
     ("ZONE", false),
 ];
+
+/// The one of [`SQL_KEYWORDS_4_3`] that Spark 4.3 reserves (the parser then
+/// refuses it as an identifier under enforced reserved keywords).
+pub(crate) const RESERVED_IN_4_3: &str = "LOCALTIME";
 
 /// Keywords Spark 4.3 adds to `sql_keywords()` (`SqlBaseLexer.g4` at v4.3.0), sorted, with
 /// whether each is reserved under enforced ANSI keywords. Listed only for the 4.3 grammar.
