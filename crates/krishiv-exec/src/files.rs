@@ -54,11 +54,13 @@ use krishiv_io::{
 };
 use krishiv_plan::analyzer::{FileSchemaResolver, SourceKind, TableColumn};
 use krishiv_types::{DataType, StructType};
+use object_store::ObjectMeta;
 use object_store::path::{Path, PathPart};
 
 use crate::error::Result;
 use crate::operators::PathRoots;
 use crate::operators::spark_dir_text;
+use crate::ordered::in_order;
 
 mod inference;
 mod local_url;
@@ -527,67 +529,23 @@ impl FileReads {
         mode.skip_foreign_dirs = known.is_some() && mode.base.is_none() && !mode.recursive;
         mode.skip_all_dirs = mode.skip_foreign_dirs && !partitioned;
         // Spark checks the paths before the format.
-        let mut listed: Vec<(FileRef, Vec<Segment>)> = Vec::new();
+        let mut listed: Vec<Listed> = Vec::new();
         let mut roots: Vec<(StoreId, Path, String)> = Vec::new();
-        for p in paths {
-            let Some(text) = p.as_plain() else {
-                return Err(unsupported("paths with credentials".to_owned()));
-            };
-            // `hf://` has no listing: a directory or a glob is refused with how to name files.
-            krishiv_io::check_hf_file_path(text)?;
-            // On Windows a local path is read in the locator's form before the glob check and the prefix
-            // split: `C:\data\*.csv` lists `C:/data` (a `\` is a separator, not a glob escape), and a
-            // verbatim path (`\\?\C:\x`, what `canonicalize` returns) is no glob, its `?` being part of
-            // the prefix. Cloud URLs keep their text.
-            let local;
-            let text =
-                if cfg!(windows) && scheme(text).is_none_or(|s| s.eq_ignore_ascii_case("file")) {
-                    local = local_text(text);
-                    local.as_str()
-                } else {
-                    text
-                };
-            if krishiv_io::partition::glob::has_glob(text) {
-                // Boxed, as the listing below: these futures sit on the recursion of nested scripts, where a
-                // larger one overflows the stack (`script_nesting_is_bounded_at_the_limit`).
-                // A log that appears while a read lists is not the reader's conflict: list again.
-                let keep = listed.len();
-                let mut tries = 0;
-                let at = loop {
-                    match Box::pin(self.list_glob(text, options, &mode, &mut listed)).await {
-                        Err(e)
-                            if e.error_class() == ErrorClass::KrishivConcurrentCommit
-                                && tries < READ_RELISTS =>
-                        {
-                            tries += 1;
-                            listed.truncate(keep);
-                        }
-                        other => break other?,
-                    }
-                };
-                roots.extend(spark_root(&at));
-                continue;
-            }
-            // The store is instantiated from the plan's option values
-            // (plans stay pure data): the read's `fs.*` options override
-            // the session configuration.
-            let at = self.paths.locate_with_options(text, options)?;
-            let keep = listed.len();
-            let mut tries = 0;
-            loop {
-                match Box::pin(self.list_path(&at, &mode, known.is_some(), &mut listed)).await {
-                    Err(e)
-                        if e.error_class() == ErrorClass::KrishivConcurrentCommit
-                            && tries < READ_RELISTS =>
-                    {
-                        tries += 1;
-                        listed.truncate(keep);
-                    }
-                    other => break other?,
-                }
-            }
-            roots.extend(spark_root(&at));
-        }
+        // The paths are listed at once, each request under the store's own limits; the
+        // first path that fails, in the order given, is the one reported.
+        let catalog = known.is_some();
+        in_order(
+            paths,
+            self.width(),
+            // Boxed: these futures sit on the recursion of nested scripts, where a larger one
+            // overflows the stack (`script_nesting_is_bounded_at_the_limit`).
+            |p| Box::pin(self.list_root(p, options, &mode, catalog)),
+            |(files, root)| {
+                listed.extend(files);
+                roots.extend(root);
+            },
+        )
+        .await?;
         let path_roots = PathRoots::new(roots);
         // By store, then path; of a file reached through overlapping roots the entry with the fewest partition
         // segments (the nearest root's) comes first and is the one kept.
@@ -870,8 +828,92 @@ impl FileReads {
         })
     }
 
-    /// Adds the files `at` names to `out` (none when it is absent and `missing_is_empty`), each with the `name=value`
-    /// directories between `at` and the file.
+    /// How many paths are listed at a time: as many as requests may run.
+    fn width(&self) -> usize {
+        self.io.config().max_concurrent_requests.max(1)
+    }
+
+    /// The files under the path or glob `p` of a read, and the root Spark prints them under.
+    async fn list_root(
+        &self,
+        p: &OptionValue,
+        options: &BTreeMap<String, OptionValue>,
+        mode: &ListMode,
+        missing_is_empty: bool,
+    ) -> Result<(Vec<Listed>, Option<(StoreId, Path, String)>)> {
+        let Some(text) = p.as_plain() else {
+            return Err(unsupported("paths with credentials".to_owned()));
+        };
+        // `hf://` has no listing: a directory or a glob is refused with how to name files.
+        krishiv_io::check_hf_file_path(text)?;
+        // On Windows a local path is read in the locator's form before the glob check and the prefix
+        // split: `C:\data\*.csv` lists `C:/data` (a `\` is a separator, not a glob escape), and a
+        // verbatim path (`\\?\C:\x`, what `canonicalize` returns) is no glob, its `?` being part of
+        // the prefix. Cloud URLs keep their text.
+        let local;
+        let text = if cfg!(windows) && scheme(text).is_none_or(|s| s.eq_ignore_ascii_case("file")) {
+            local = local_text(text);
+            local.as_str()
+        } else {
+            text
+        };
+        // The store is instantiated from the plan's option values
+        // (plans stay pure data): the read's `fs.*` options override
+        // the session configuration.
+        let named = if krishiv_io::partition::glob::has_glob(text) {
+            None
+        } else {
+            Some(self.paths.locate_with_options(text, options)?)
+        };
+        // A log that appears while a read lists is not the reader's conflict: list again.
+        let mut tries = 0;
+        loop {
+            let mut files = Vec::new();
+            let at = match &named {
+                Some(at) => self
+                    .list_path(at, mode, missing_is_empty, &mut files)
+                    .await
+                    .map(|()| at.clone()),
+                None => self.list_glob(text, options, mode, &mut files).await,
+            };
+            match at {
+                Err(e)
+                    if e.error_class() == ErrorClass::KrishivConcurrentCommit
+                        && tries < READ_RELISTS =>
+                {
+                    tries += 1;
+                }
+                other => return Ok((files, spark_root(&other?))),
+            }
+        }
+    }
+
+    /// Adds the file `meta` that a read names itself (not through its directory) to `out`.
+    fn named_file(
+        at: &LocatedPath,
+        mode: &ListMode,
+        meta: &ObjectMeta,
+        out: &mut Vec<Listed>,
+    ) -> Result<()> {
+        if at.path.filename().is_some_and(hidden) {
+            return Ok(());
+        }
+        // The file's own directories above `at` count only with a basePath.
+        let segs = if mode.base.is_some() {
+            let parent = at.path.parts().count().saturating_sub(1);
+            let probe = LocatedPath {
+                store: at.store.clone(),
+                path: Path::from_iter(at.path.parts().take(parent)),
+                display: at.display.clone(),
+            };
+            Self::base_segments(&probe, mode, &[])?
+        } else {
+            Vec::new()
+        };
+        out.push((FileRef::from_meta(at.store.clone(), meta), segs));
+        Ok(())
+    }
+
     /// The files under every path `text` (a Hadoop glob) matches; each match
     /// is a root of its own, as in Spark, so partition discovery starts there.
     async fn list_glob(
@@ -879,7 +921,7 @@ impl FileReads {
         text: &str,
         options: &BTreeMap<String, OptionValue>,
         mode: &ListMode,
-        out: &mut Vec<(FileRef, Vec<Segment>)>,
+        out: &mut Vec<Listed>,
     ) -> Result<LocatedPath> {
         let first = text.find(['*', '?', '[', '{']).unwrap_or(text.len());
         let cut = text[..first].rfind('/').map_or(0, |i| i + 1);
@@ -958,9 +1000,13 @@ impl FileReads {
                 }
                 let names: Vec<&str> = below[..n].iter().map(String::as_str).collect();
                 if glob.matches(&names) {
-                    matched
-                        .entry(below[..n].to_vec())
-                        .or_insert_with(|| Path::from_iter(meta.location.parts().take(base + n)));
+                    let (_, file) = matched.entry(below[..n].to_vec()).or_insert_with(|| {
+                        (Path::from_iter(meta.location.parts().take(base + n)), None)
+                    });
+                    // An object that is also a directory's name is read as the file.
+                    if n == below.len() {
+                        *file = Some(meta.clone());
+                    }
                 }
             }
         }
@@ -993,15 +1039,33 @@ impl FileReads {
             skip_all_dirs: mode.skip_all_dirs,
             ignore_invalid: mode.ignore_invalid,
         };
-        for (names, path) in matched {
+        let mut dirs = Vec::new();
+        for (names, (path, file)) in matched {
             let display = format!("{}/{}", at.display.trim_end_matches('/'), names.join("/"));
             let found = LocatedPath {
                 store: at.store.clone(),
                 path,
                 display,
             };
-            Box::pin(self.list_path(&found, &inner, false, out)).await?;
+            match file {
+                // The listing above already says what a file is: no request for each.
+                Some(meta) => Self::named_file(&found, &inner, &meta, out)?,
+                None => dirs.push(found),
+            }
         }
+        in_order(
+            &dirs,
+            self.width(),
+            |dir| {
+                Box::pin(async {
+                    let mut files = Vec::new();
+                    self.list_path(dir, &inner, false, &mut files).await?;
+                    Ok::<_, KrishivError>(files)
+                })
+            },
+            |files| out.extend(files),
+        )
+        .await?;
         Ok(at)
     }
 
@@ -1159,30 +1223,17 @@ impl FileReads {
         }
     }
 
+    /// Adds the files `at` names to `out` (none when it is absent and `missing_is_empty`), each with the `name=value`
+    /// directories between `at` and the file.
     async fn list_path(
         &self,
         at: &LocatedPath,
         mode: &ListMode,
         missing_is_empty: bool,
-        out: &mut Vec<(FileRef, Vec<Segment>)>,
+        out: &mut Vec<Listed>,
     ) -> Result<()> {
         if let Some(meta) = self.io.head(&at.store, &at.path).await? {
-            if !at.path.filename().is_some_and(hidden) {
-                // The file's own directories above `at` count only with a basePath.
-                let parent = at.path.parts().count().saturating_sub(1);
-                let probe = LocatedPath {
-                    store: at.store.clone(),
-                    path: Path::from_iter(at.path.parts().take(parent)),
-                    display: at.display.clone(),
-                };
-                let segs = if mode.base.is_some() {
-                    Self::base_segments(&probe, mode, &[])?
-                } else {
-                    Vec::new()
-                };
-                out.push((FileRef::from_meta(at.store.clone(), &meta), segs));
-            }
-            return Ok(());
+            return Self::named_file(at, mode, &meta, out);
         }
         // `hf://` cannot be asked whether a directory exists (the store has no listing, and the
         // probe answers 403 with an HTML page): a named file that is not there is not found.
@@ -1483,6 +1534,9 @@ fn sql_type(f: &arrow_schema::Field) -> String {
     format!("\"{sql}\"")
 }
 
+/// A listed file and the `name=value` directories between its root and it.
+type Listed = (FileRef, Vec<Segment>);
+
 /// How a read lists files: `recursiveFileLookup` (every file below the
 /// paths, no partition discovery) and `basePath` (where partition discovery
 /// starts).
@@ -1781,3 +1835,10 @@ fn unsupported(feature: String) -> KrishivError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only runtime plumbing; never runs on a compute worker"
+)]
+mod listing_tests;
