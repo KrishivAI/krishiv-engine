@@ -56,6 +56,8 @@ pub struct FaultStats {
     pub puts: u64,
     /// Recursive listings (`list`), failed ones included.
     pub lists: u64,
+    /// Listings of one directory level (`list_with_delimiter`).
+    pub level_lists: u64,
     /// Multipart uploads started, completed and aborted.
     pub uploads_started: u64,
     /// Multipart uploads completed.
@@ -303,6 +305,7 @@ impl ObjectStore for FaultStore {
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> StoreResult<ListResult> {
+        lock(&self.state).stats.level_lists += 1;
         self.inner.list_with_delimiter(prefix).await
     }
 

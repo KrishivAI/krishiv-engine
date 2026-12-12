@@ -264,6 +264,67 @@ fn a_store_that_lists_whole_has_no_listing_timeout() {
     });
 }
 
+/// On an object store a directory is what lies under it, so only its own listing is asked for:
+/// the parent may hold thousands of other tables. A file system is asked about the parent, the
+/// only place an empty directory shows.
+#[test]
+fn an_object_store_directory_is_found_by_its_own_listing() {
+    rt().block_on(async {
+        let s = setup(IoConfig::default());
+        put(&s, "t/a", 1).await;
+        put(&s, "t2/a", 1).await;
+        let bucket = StoreId::new("s3://b");
+        s.sched
+            .register_store(bucket.clone(), Arc::clone(&s.fault) as Arc<dyn ObjectStore>);
+        for (id, level_lists) in [(&bucket, 0), (&s.id, 4)] {
+            let before = s.fault.stats().level_lists;
+            assert!(s.io.is_directory(id, &Path::from("t")).await.unwrap());
+            assert!(!s.io.is_directory(id, &Path::from("no")).await.unwrap());
+            let listed = s.io.list_directory(id, &Path::from("t")).await.unwrap();
+            assert_eq!(listed.unwrap().len(), 1);
+            let missing = s.io.list_directory(id, &Path::from("no")).await.unwrap();
+            assert!(missing.is_none());
+            assert_eq!(s.fault.stats().level_lists - before, level_lists, "{id}");
+            let root = s.io.list_directory(id, &Path::from("")).await.unwrap();
+            assert_eq!(root.unwrap().len(), 2);
+        }
+        // A failed listing is asked again, as any request is.
+        s.fault.fail_next_lists(1);
+        assert!(!s.io.is_directory(&bucket, &Path::from("no")).await.unwrap());
+        assert_eq!(count(&s.io.counters().retries), 1);
+    });
+}
+
+/// `dir/`, the empty object a console or Hadoop makes for a directory, reaches us as `dir`.
+#[test]
+fn directory_markers_are_not_listed_as_files() {
+    let meta = |name: &str, size| ObjectMeta {
+        location: Path::from(name),
+        last_modified: chrono::DateTime::UNIX_EPOCH,
+        size,
+        e_tag: None,
+        version: None,
+    };
+    let left = |listed: Vec<ObjectMeta>| -> Vec<String> {
+        without_markers(&Path::from("t"), listed)
+            .into_iter()
+            .map(|m| m.location.to_string())
+            .collect()
+    };
+    assert_eq!(left(vec![meta("t", 0)]), [""; 0]);
+    let listed = vec![
+        meta("t", 0),
+        meta("t/empty", 0),
+        meta("t/p=1", 0),
+        meta("t/p=1/q=2", 0),
+        meta("t/p=1/q=2/f", 3),
+        // An object with data that is also a prefix is a file.
+        meta("t/x", 1),
+        meta("t/x/f", 1),
+    ];
+    assert_eq!(left(listed), ["t/empty", "t/p=1/q=2/f", "t/x", "t/x/f"]);
+}
+
 #[test]
 fn a_slow_listing_still_fails_when_told_to() {
     rt().block_on(async {

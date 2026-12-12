@@ -12,6 +12,11 @@ const LATENCY: Duration = Duration::from_millis(20);
 
 /// Reads over a store in memory that holds `files` and counts its requests.
 async fn reads_over(files: &[String]) -> (FileReads, Arc<FaultStore>) {
+    reads_over_store(StoreId::new("file"), files).await
+}
+
+/// [`reads_over`] a store named `id`: a local one or a bucket.
+async fn reads_over_store(id: StoreId, files: &[String]) -> (FileReads, Arc<FaultStore>) {
     let inner = Arc::new(InMemory::new());
     for f in files {
         inner
@@ -22,14 +27,11 @@ async fn reads_over(files: &[String]) -> (FileReads, Arc<FaultStore>) {
     let store = FaultStore::new(inner);
     let config = Config::new();
     let sched = IoScheduler::new(krishiv_io::IoConfig::from_config(&config));
-    sched.register_store(
-        StoreId::new("file"),
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
-    );
+    sched.register_store(id.clone(), Arc::clone(&store) as Arc<dyn ObjectStore>);
     let reads = FileReads::new(
         sched.context(),
         Arc::new(FormatRegistry::with_defaults()),
-        Arc::new(LocalPaths::new(StoreId::new("file"), "/")),
+        Arc::new(LocalPaths::new(id, "/")),
         Arc::new(config),
     );
     (reads, store)
@@ -91,6 +93,23 @@ async fn the_paths_of_a_read_are_listed_at_once() {
         let took = start.elapsed();
         assert!(took < LATENCY * 40, "{paths:?} took {took:?}");
     }
+}
+
+/// What lies beside a table in a bucket is not asked about: neither its name nor its number
+/// changes the requests of a read, and a path that is not there is still not found.
+#[tokio::test]
+async fn a_bucket_read_lists_only_its_own_path() {
+    let mut files = vec!["w/t/f.csv".to_owned()];
+    files.extend((0..50).map(|i| format!("w/t{i}/f.csv")));
+    let (reads, store) = reads_over_store(StoreId::new("s3://b"), &files).await;
+    let one = list(&reads, &["/w/t".to_owned()]).await.unwrap();
+    assert_eq!(one, files[..1]);
+    let stats = store.stats();
+    // The commit log before and after the listing, and the listing itself.
+    assert_eq!((stats.lists, stats.level_lists), (3, 0));
+    let e = list(&reads, &["/w/no".to_owned()]).await.unwrap_err();
+    assert_eq!(e.error_class().name(), "PATH_NOT_FOUND");
+    assert_eq!(store.stats().level_lists, 0);
 }
 
 /// Of several paths that are not there the first one is named, whichever

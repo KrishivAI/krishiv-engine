@@ -1241,16 +1241,19 @@ impl FileReads {
             .display
             .get(..5)
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("hf://"));
-        if hf || !self.io.is_directory(&at.store, &at.path).await? {
-            // A catalog table whose location is not made yet (an external
-            // table's first write makes it) holds no rows.
+        // A catalog table whose location is not made yet (an external
+        // table's first write makes it) holds no rows.
+        let not_found = || {
             if missing_is_empty {
                 return Ok(());
             }
-            return Err(PathNotFound {
+            Err(PathNotFound {
                 path: at.display.clone(),
             }
-            .into());
+            .into())
+        };
+        if hf {
+            return not_found();
         }
         let base = at.path.parts().count();
         // A directory with a commit log shows only the files committed there.
@@ -1271,12 +1274,18 @@ impl FileReads {
             (None, None, None) => self.logged_ancestor(at).await?,
             _ => None,
         };
+        let listed = match Box::pin(self.io.list_directory(&at.store, &at.path)).await? {
+            Some(listed) => listed,
+            // It went after its log was read: the check of the committed files below reports that.
+            None if committed.is_some() => Vec::new(),
+            None => return not_found(),
+        };
         let mut seen = 0;
         let mut seen_inherited = 0;
         let first_out = out.len();
         let mut foreign_dir = false;
         let mut nested_partitions = false;
-        for meta in self.io.list(&at.store, &at.path).await? {
+        for meta in listed {
             let below: Vec<_> = meta.location.parts().skip(base).collect();
             if below.iter().any(|p| hidden(p.as_ref())) {
                 continue;
