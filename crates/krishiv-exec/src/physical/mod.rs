@@ -350,9 +350,7 @@ pub struct ExprEnv {
     /// needs the `legacy_time_parser` codec feature.
     pub legacy_time_parser: bool,
     /// `spark.sql.legacy.timeParserPolicy = EXCEPTION`: `from_json`, `from_csv` and `from_xml`
-    /// raise `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER` on a datetime
-    /// text only the legacy parser reads. A plan calling one of them under it needs the
-    /// `exception_time_parser` codec feature.
+    /// fail on a datetime text only the legacy parser reads (codec feature `exception_time_parser`).
     pub exception_time_parser: bool,
     /// `spark.sql.files.supportSecondOffsetFormat = false` (`krishiv.io.text.secondOffsets`, off
     /// under the 3.5 profile): the default `timestampFormat` of `to_json`, `to_csv` and `to_xml`
