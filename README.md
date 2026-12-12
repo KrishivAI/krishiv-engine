@@ -32,6 +32,10 @@
 the JVM, on a vectorized, Arrow-native engine. It runs in your own process or as a single-node server (`krishiv server`, Spark Connect), and on a cluster as the
 next releases land, with one engine for batch, streaming and always-fresh views.
 
+Krishiv Engine is the engine of **Krishiv Platform: the open lakehouse for humans and agents.** One copy of your
+data in open formats (Delta Lake, Apache Iceberg™), queried by people, apps and AI agents, on one Rust engine that runs
+from a laptop to a cluster. The platform is in development: [krishiv.ai/platform](https://krishiv.ai/platform).
+
 > [!NOTE]
 > **Krishiv 0.3 is out** ([release notes](https://github.com/KrishivAI/krishiv-engine/releases/tag/v0.3.0)): the
 > embedded core plus `krishiv server` (Spark Connect, Arrow Flight SQL, a web console), on
