@@ -3,8 +3,9 @@
 
 //! ORC reader, forked from orc-rust 0.9.0 (see NOTICE). Read-only: Krishiv writes ORC with its own writer (0.5).
 
+#[cfg(test)]
+mod apache_tests;
 pub(crate) mod array_decoder;
-pub(crate) mod bloom_filter;
 mod column;
 pub(crate) mod compression;
 mod encoding;
@@ -14,12 +15,9 @@ mod format;
 mod format_tests;
 mod lzo;
 mod memory;
-pub(crate) mod predicate;
 pub(crate) mod projection;
 pub(crate) mod proto;
 pub(crate) mod reader;
-pub(crate) mod row_group_filter;
-pub(crate) mod row_index;
 pub(crate) mod row_selection;
 pub(crate) mod schema;
 #[cfg(test)]

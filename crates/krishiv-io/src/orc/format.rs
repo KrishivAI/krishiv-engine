@@ -171,6 +171,12 @@ fn spark_type(dt: &ArrowType) -> FormatResult<ArrowType> {
         ArrowType::List(f) => ArrowType::List(spark_field(f)?),
         ArrowType::LargeList(f) => ArrowType::LargeList(spark_field(f)?),
         ArrowType::Map(f, sorted) => ArrowType::Map(spark_field(f)?, *sorted),
+        // Spark 4.2.0 parses the ORC type text and fails on `uniontype<...>` (PARSE_SYNTAX_ERROR).
+        ArrowType::Union(..) => {
+            return Err(FormatError::Other(unsupported(
+                "reading an ORC uniontype column (Spark has no union type)",
+            )));
+        }
         other => other.clone(),
     })
 }

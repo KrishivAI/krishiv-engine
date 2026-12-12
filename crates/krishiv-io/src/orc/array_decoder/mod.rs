@@ -66,7 +66,6 @@ use self::map::MapArrayDecoder;
 use self::string::{new_binary_decoder, new_string_decoder};
 use self::struct_decoder::StructArrayDecoder;
 use self::timestamp::{new_timestamp_decoder, new_timestamp_instant_decoder};
-use self::union::UnionArrayDecoder;
 
 mod decimal;
 mod list;
@@ -74,7 +73,6 @@ mod map;
 mod string;
 mod struct_decoder;
 mod timestamp;
-mod union;
 
 pub(crate) trait ArrayBatchDecoder: Send {
     /// Used as base for decoding ORC columns into Arrow arrays. Provide an input `batch_size`
@@ -543,9 +541,6 @@ pub(crate) fn array_decoder_factory(
                 values_field,
                 stripe,
             )?)
-        }
-        (DataType::Union { .. }, ArrowDataType::Union(fields, _)) => {
-            Box::new(UnionArrayDecoder::new(column, fields.clone(), stripe)?)
         }
         (data_type, field_type) => {
             return MismatchedSchemaSnafu {
