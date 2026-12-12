@@ -831,6 +831,25 @@ impl Resolver<'_> {
                 match &x.node {
                     ExprNode::Resolved(ResolvedExpr::Function(f))
                         if f.kind == FunctionKind::Aggregate => {}
+                    // `window_time(w)` outside the grouping is neither a key nor an aggregate, even where `w` is
+                    // grouped: Spark computes it below the aggregate, as a column of its own.
+                    ExprNode::Resolved(ResolvedExpr::Function(f))
+                        if !global && f.id.name() == "__window_time" =>
+                    {
+                        let args: Vec<String> = f
+                            .args
+                            .iter()
+                            .map(|a| pretty(a, self.ctx.conf.session_zone))
+                            .collect();
+                        let text = format!("window_time({})", args.join(", "));
+                        return Err(AnalysisError::new(
+                            MissingAggregation {
+                                expression: format!("\"{text}\""),
+                                expression_any_value: format!("\"any_value({text})\""),
+                            },
+                            Origin::UNKNOWN,
+                        ));
+                    }
                     ExprNode::Subquery { .. } => {}
                     ExprNode::Resolved(ResolvedExpr::Column(_)) if global => {
                         return Err(AnalysisError::new(MissingGroupBy {}, origin));

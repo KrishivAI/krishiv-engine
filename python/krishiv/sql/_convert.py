@@ -7,11 +7,12 @@ pyarrow is imported lazily: the package works without it, and the actions that n
 from __future__ import annotations
 
 import html
+import importlib
 import math
 import re
 import struct
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from typing import Any
@@ -22,7 +23,11 @@ from krishiv.sql.types import (
     ArrayType,
     CalendarIntervalType,
     DataType,
+    Geography,
+    GeographyType,
+    Geometry,
     MapType,
+    SpatialType,
     StructType,
     YearMonthIntervalType,
 )
@@ -122,10 +127,12 @@ def without_views(table: Any) -> Any:
     return pa.table(columns, schema=schema)
 
 
-def rows_of(table: Any) -> list[Row]:
+def rows_of(table: Any, schema: Callable[[], StructType] | None = None) -> list[Row]:
     """The rows of a pyarrow ``Table`` as ``Row``s, with Spark's Python types (structs as ``Row``, maps as ``dict``)."""
     names = list(table.schema.names)
     columns = [_column_values(table.column(i)) for i in range(table.num_columns)]
+    for i, data_type in spatial_columns(table, schema):
+        columns[i] = [spatial_value(v, data_type) for v in columns[i]]
     if not names:
         # No columns: one empty named Row per row, which prints as `Row()`, as PySpark's.
         return [_create_row([], []) for _ in range(table.num_rows)]
@@ -136,6 +143,74 @@ def rows_of(table: Any) -> list[Row]:
     for row in rows:
         row.__fields__ = names
     return rows
+
+
+def _may_hold_spatial(arrow_type: Any) -> bool:
+    """Whether ``arrow_type`` holds the shape of the engine's geometry carrier, a struct of ``srid``
+    and ``wkb`` (which a user's struct can have too: only the result schema tells them apart)."""
+    import pyarrow as pa
+
+    t = arrow_type
+    if pa.types.is_struct(t):
+        fields = [t.field(i) for i in range(t.num_fields)]
+        return [f.name for f in fields] == ["srid", "wkb"] or any(_may_hold_spatial(f.type) for f in fields)
+    if pa.types.is_map(t):
+        return _may_hold_spatial(t.item_type)
+    if pa.types.is_list(t) or pa.types.is_large_list(t) or pa.types.is_fixed_size_list(t):
+        return _may_hold_spatial(t.value_type)
+    return False
+
+
+def _holds_spatial(data_type: DataType) -> bool:
+    if isinstance(data_type, SpatialType):
+        return True
+    if isinstance(data_type, StructType):
+        return any(_holds_spatial(f.dataType) for f in data_type.fields)
+    if isinstance(data_type, MapType):
+        return _holds_spatial(data_type.valueType)
+    return isinstance(data_type, ArrayType) and _holds_spatial(data_type.elementType)
+
+
+def spatial_columns(table: Any, schema: Callable[[], StructType] | None) -> list[tuple[int, DataType]]:
+    """The positions and types of the columns that hold geometry or geography values. ``schema`` is
+    only asked for when a column's Arrow type can hold one."""
+    if schema is None or not any(_may_hold_spatial(f.type) for f in table.schema):
+        return []
+    return [(i, f.dataType) for i, f in enumerate(schema().fields) if _holds_spatial(f.dataType)]
+
+
+def spatial_value(value: Any, data_type: DataType) -> Any:
+    """``value`` with each geometry or geography carrier inside it as a ``Geometry``/``Geography``."""
+    if value is None or not _holds_spatial(data_type):
+        return value
+    if isinstance(data_type, SpatialType):
+        cls = Geography if isinstance(data_type, GeographyType) else Geometry
+        return cls(bytes(value["wkb"]), value["srid"])
+    if isinstance(data_type, ArrayType):
+        return [spatial_value(v, data_type.elementType) for v in value]
+    if isinstance(data_type, MapType):
+        entries = value.items() if isinstance(value, dict) else value
+        pairs = [(k, spatial_value(v, data_type.valueType)) for k, v in entries]
+        try:
+            return dict(pairs)
+        except TypeError:  # a struct or array key from ``to_pylist``: kept as pairs, which ``cell`` prints
+            return pairs
+    types = [f.dataType for f in data_type.fields]  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]  # only a struct is left
+    if isinstance(value, Row):
+        return _create_row(value.__fields__, [spatial_value(v, t) for v, t in zip(value, types, strict=True)])
+    return {k: spatial_value(v, t) for (k, v), t in zip(value.items(), types, strict=True)}
+
+
+def to_pandas(table: Any, schema: Callable[[], StructType]) -> Any:
+    """``table`` as a ``pandas.DataFrame``, geometry and geography values as Spark's classes."""
+    frame = table.to_pandas()
+    if spatial := spatial_columns(table, schema):
+        pd = importlib.import_module("pandas")  # the caller checked it is installed
+
+        for i, data_type in spatial:
+            values = [spatial_value(v, data_type) for v in table.column(i).to_pylist()]
+            frame.isetitem(i, pd.Series(values, index=frame.index, dtype=object))
+    return frame
 
 
 def _column_values(column: Any) -> list[Any]:
@@ -259,6 +334,8 @@ def cell(value: Any, arrow_type: Any, zone: tzinfo = UTC) -> str:
 
     from krishiv.sql.variant import _json, _Metadata, is_variant_struct
 
+    if isinstance(value, Geometry | Geography):
+        return _java_object_string(value)
     if is_variant_struct(arrow_type):
         out: list[str] = []
         _json(bytes(value["value"]), _Metadata(bytes(value["metadata"])), 0, zone, out)
@@ -267,7 +344,8 @@ def cell(value: Any, arrow_type: Any, zone: tzinfo = UTC) -> str:
         fields = [arrow_type.field(i) for i in range(arrow_type.num_fields)]
         return "{" + ", ".join(cell(value[f.name], f.type, zone) for f in fields) + "}"
     if pa.types.is_map(arrow_type):
-        pairs = (f"{cell(k, arrow_type.key_type, zone)} -> {cell(v, arrow_type.item_type, zone)}" for k, v in value)
+        items = value.items() if isinstance(value, dict) else value  # a dict once spatial values are converted
+        pairs = (f"{cell(k, arrow_type.key_type, zone)} -> {cell(v, arrow_type.item_type, zone)}" for k, v in items)
         return "{" + ", ".join(pairs) + "}"
     if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type) or pa.types.is_fixed_size_list(arrow_type):
         return "[" + ", ".join(cell(v, arrow_type.value_type, zone) for v in value) + "]"
@@ -348,16 +426,43 @@ def _truncate(text: str, limit: int) -> str:
     return text[:limit] if limit < 4 else text[: limit - 3] + "..."
 
 
-def table_cells(table: Any, zone: tzinfo = UTC) -> list[list[str]]:
-    """The cells of a pyarrow ``Table``, as ``show`` prints them, one list per row."""
-    columns = [[cell(v, col.type, zone) for v in col.to_pylist()] for col in table.columns]
+def _java_object_string(value: Geometry | Geography) -> str:
+    """What Spark's ``show`` prints for a geometry or geography value: the Java object string of the stored
+    value, whose hash code is the SQL ``hash`` of its bytes (the SRID, little-endian, then the WKB):
+    Murmur3 x86_32 with seed 42, each byte after the last whole word mixed on its own, sign-extended."""
+    data = struct.pack("<i", value.srid) + value.wkb
+    whole = len(data) - len(data) % 4
+    words = [word for (word,) in struct.iter_unpack("<I", data[:whole])]
+    words += [byte | 0xFFFFFF00 if byte > 127 else byte for byte in data[whole:]]
+    h = 42
+    for word in words:
+        k = _rotate(word * 0xCC9E2D51 & 0xFFFFFFFF, 15) * 0x1B873593 & 0xFFFFFFFF
+        h = (_rotate(h ^ k, 13) * 5 + 0xE6546B64) & 0xFFFFFFFF
+    h ^= len(data)
+    h = (h ^ h >> 16) * 0x85EBCA6B & 0xFFFFFFFF
+    h = (h ^ h >> 13) * 0xC2B2AE35 & 0xFFFFFFFF
+    return f"org.apache.spark.unsafe.types.BinaryView@{h ^ h >> 16:x}"
+
+
+def _rotate(word: int, bits: int) -> int:
+    return (word << bits | word >> (32 - bits)) & 0xFFFFFFFF
+
+
+def table_cells(table: Any, zone: tzinfo = UTC, schema: Callable[[], StructType] | None = None) -> list[list[str]]:
+    """The cells of a pyarrow ``Table``, as ``show`` prints them, one list per row. ``schema`` gives the
+    result types, which alone tell a geometry or geography column from a struct."""
+    values = [col.to_pylist() for col in table.columns]
+    for i, data_type in spatial_columns(table, schema):
+        values[i] = [spatial_value(v, data_type) for v in values[i]]
+    columns = [[cell(v, col.type, zone) for v in vals] for vals, col in zip(values, table.columns, strict=True)]
     if not columns:
         return [[] for _ in range(table.num_rows)]
     return [list(row) for row in zip(*columns, strict=True)]
 
 
 def show_string(names: list[str], rows: list[list[str]], n: int, truncate: bool | int, vertical: bool) -> str:
-    """The text ``DataFrame.show`` prints (``rows`` holds up to ``n + 1`` rows of cell text)."""
+    """``Dataset.showString`` (``rows`` holds up to ``n + 1`` rows of cell text): a complete result ends in a
+    newline, so ``print`` adds an empty line after it; the ``(0 rows)`` and ``only showing`` lines do not."""
     limit = 20 if truncate is True else 0 if truncate is False else int(truncate)
     shown = rows[:n]
     body = [[_truncate(v, limit) for v in row] for row in shown]
@@ -371,8 +476,6 @@ def show_string(names: list[str], rows: list[list[str]], n: int, truncate: bool 
                 f" {_pad(c, name_width, False)} | {_pad(v, value_width, False)} "
                 for c, v in zip(names, row, strict=True)
             )
-        if not body:
-            lines.append("(0 rows)")
     else:
         header = list(names)  # Spark truncates cells, never the header
         widths = [max([3, _width(h)] + [_width(r[i]) for r in body]) for i, h in enumerate(header)]
@@ -383,8 +486,10 @@ def show_string(names: list[str], rows: list[list[str]], n: int, truncate: bool 
             return "|" + "|".join(_pad(t, w, right) for t, w in zip(items, widths, strict=True)) + "|"
 
         lines = [rule, line(header), rule, *[line(r) for r in body], rule]
+    if vertical and not body:
+        return "(0 rows)"
     if len(rows) > n:
-        lines.append(f"only showing top {n} row{'s' if n != 1 else ''}")
+        return "\n".join([*lines, f"only showing top {n} row{'s' if n != 1 else ''}"])
     return "\n".join(lines) + "\n"
 
 

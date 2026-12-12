@@ -245,8 +245,8 @@ class DataFrame:
         except ImportError:
             return None
         rows = _eager_max_rows(self._session)
-        table = self.limit(rows)._shown()._arrow("_repr_html_")
-        cells = _convert.table_cells(table, self._session_zone())
+        shown = self.limit(rows)._shown()
+        cells = _convert.table_cells(shown._arrow("_repr_html_"), self._session_zone(), lambda: shown.schema)
         columns = [(name, type_) for name, type_ in self.dtypes]
         return _convert.repr_html_string(columns, cells)
 
@@ -2074,7 +2074,7 @@ class DataFrame:
             importlib.import_module("pandas")  # pandas itself is optional: only checked here
         except ImportError as e:
             raise ImportError("toPandas needs pandas; install it with `pip install krishiv[pandas]`") from e
-        return _convert.session_local(table, self._session_zone()).to_pandas()
+        return _convert.to_pandas(_convert.session_local(table, self._session_zone()), lambda: self.schema)
 
     def collect(self) -> list[Row]:
         """All result rows (needs pyarrow). As PySpark's Connect client, it refuses a year-month or calendar interval
@@ -2086,7 +2086,7 @@ class DataFrame:
                     errorClass="UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION",
                     messageParameters={"data_type": name},
                 )
-        return _convert.rows_of(table)
+        return _convert.rows_of(table, lambda: self.schema)
 
     def take(self, num: int) -> list[Row]:
         """The first ``num`` rows as a list."""
@@ -2114,10 +2114,9 @@ class DataFrame:
         if not isinstance(truncate, bool | int):
             raise not_expected_type("truncate", "bool or int", truncate)
         rows = min(max(n, 0), _SHOW_MAX)  # Spark's bounds: MAX_ROUNDED_ARRAY_LENGTH - 1
-        cells = _convert.table_cells(self.limit(rows + 1)._shown()._arrow("show"), self._session_zone())
-        print(
-            _convert.show_string(self.columns, cells, rows, truncate, vertical)
-        )  # the text ends in "\n": one empty line, as PySpark
+        shown = self.limit(rows + 1)._shown()
+        cells = _convert.table_cells(shown._arrow("show"), self._session_zone(), lambda: shown.schema)
+        print(_convert.show_string(self.columns, cells, rows, truncate, vertical))
 
     def _shown(self) -> DataFrame:
         """This frame with its interval columns as text, cast by the engine, which knows their fields."""

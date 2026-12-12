@@ -218,6 +218,68 @@ class FractionalType(NumericType)
 
 A fractional type.
 
+## `Geography`
+
+```python
+class Geography(_Spatial)
+```
+
+A GEOGRAPHY value, `pyspark.sql.types.Geography`.
+
+### `fromWKB`
+
+```python
+@classmethod
+def fromWKB(cls, wkb: bytes, srid: int) -> Geography
+```
+
+The geography of `wkb` in `srid`.
+
+## `GeographyType`
+
+```python
+class GeographyType(SpatialType)
+```
+
+GEOGRAPHY values: spatial objects in a geographic coordinate system; `srid` is an integer or `"ANY"`.
+
+### `jsonValue`
+
+```python
+def jsonValue(self) -> str
+```
+
+## `Geometry`
+
+```python
+class Geometry(_Spatial)
+```
+
+A GEOMETRY value, `pyspark.sql.types.Geometry`.
+
+### `fromWKB`
+
+```python
+@classmethod
+def fromWKB(cls, wkb: bytes, srid: int) -> Geometry
+```
+
+The geometry of `wkb` in `srid`.
+
+## `GeometryType`
+
+```python
+class GeometryType(SpatialType)
+```
+
+GEOMETRY values: spatial objects in a Cartesian coordinate system; `srid` is an integer or `"ANY"`.
+
+### `jsonValue`
+
+```python
+def jsonValue(self) -> str
+```
+
 ## `IntegerType`
 
 ```python
@@ -329,6 +391,20 @@ def simpleString(self) -> str
 ```python
 @classmethod
 def typeName(cls) -> str
+```
+
+## `SpatialType`
+
+```python
+class SpatialType(AtomicType)
+```
+
+The base of `GeometryType` and `GeographyType`.
+
+### `simpleString`
+
+```python
+def simpleString(self) -> str
 ```
 
 ## `StringType`

@@ -449,7 +449,16 @@ impl Resolver<'_> {
             .collect();
         // Rendered only if a rule's error quotes an argument.
         let zone = self.ctx.conf.session_zone;
-        let sql = |i: usize| kids.get(i).map(|k| pretty(&k.shown(), zone));
+        // `window_time` of a renamed window column: its rule reads the name the window rules gave.
+        let renamed_window = entry.id.name() == "__window_time"
+            && matches!(kids.first().map(|k| &k.expr.node),
+                Some(ExprNode::Resolved(ResolvedExpr::Column(c))) if self.is_window_attr(c));
+        let sql = |i: usize| {
+            if i == 0 && renamed_window {
+                return Some("window".to_owned());
+            }
+            kids.get(i).map(|k| pretty(&k.shown(), zone))
+        };
         let given: Vec<ArgType> = kids.iter().map(|k| k.ty.clone()).collect();
         let ansi = self.ctx.conf.ansi;
         let loss = self.ctx.conf.decimal_precision_loss;

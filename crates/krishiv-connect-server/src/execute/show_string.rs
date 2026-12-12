@@ -17,7 +17,9 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeatu
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::DataFrame;
+use krishiv_types::DataType as SparkType;
 
 /// The largest row count Spark clamps to (`ByteArrayMethods.MAX_ROUNDED_ARRAY_LENGTH - 1`).
 const MAX_ROWS: i64 = 2_147_483_632 - 1;
@@ -94,6 +96,7 @@ pub(super) async fn render(
     df: &DataFrame,
     request: &Request,
     max_batch_size: usize,
+    profile: SparkProfile,
 ) -> Result<String, KrishivError> {
     let num_rows = i64::from(request.num_rows).clamp(0, MAX_ROWS);
     let schema = df.schema_boxed().await?;
@@ -109,7 +112,7 @@ pub(super) async fn render(
             | DataType::LargeBinary
             | DataType::BinaryView
             | DataType::FixedSizeBinary(_) => format!("{quoted} AS `c{i}`"),
-            dt => format!("{} AS `c{i}`", pretty(&quoted, dt, 0)),
+            _ => format!("{} AS `c{i}`", pretty(&quoted, field, 0)),
         });
     }
     let truncate = usize::try_from(request.truncate).unwrap_or(0);
@@ -166,19 +169,29 @@ pub(super) async fn render(
     Ok(if request.html {
         html_table(&names, &rows, n)
     } else {
-        table(&names, &rows, n, truncate, request.vertical)
+        end_for(table(&names, &rows, n, truncate, request.vertical), profile)
     })
+}
+
+/// Spark 3.5 ends the `only showing` and `(0 rows)` lines of `showString` with a newline; 4.0 on does not.
+/// [`table`] leaves exactly those two endings without one.
+fn end_for(mut text: String, profile: SparkProfile) -> String {
+    if profile < SparkProfile::V4_0 && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text
 }
 
 /// A SQL expression for the pretty string of `expr` (`ToPrettyString`): `NULL` for a null at any depth, a
 /// binary as `[01 02]`, an array `[a, b]`, a struct `{a, b}`, a map `{k -> v}`, anything else its cast.
-fn pretty(expr: &str, dt: &DataType, depth: usize) -> String {
-    let body = match dt {
+fn pretty(expr: &str, field: &Field, depth: usize) -> String {
+    let body = match field.data_type() {
+        _ if is_spatial(field) => spatial_object(expr),
         DataType::List(f) | DataType::LargeList(f) | DataType::FixedSizeList(f, _) => {
             let v = format!("x{depth}");
             format!(
                 "concat('[', concat_ws(', ', transform({expr}, {v} -> {})), ']')",
-                pretty(&v, f.data_type(), depth + 1)
+                pretty(&v, f, depth + 1)
             )
         }
         DataType::Struct(fields) => {
@@ -186,16 +199,17 @@ fn pretty(expr: &str, dt: &DataType, depth: usize) -> String {
                 .iter()
                 .map(|f| {
                     let name = f.name().replace('`', "``");
-                    pretty(&format!("{expr}.`{name}`"), f.data_type(), depth)
+                    pretty(&format!("{expr}.`{name}`"), f, depth)
                 })
                 .collect();
             format!("concat('{{', concat_ws(', ', {}), '}}')", cells.join(", "))
         }
         DataType::Map(entries, _) => {
             let v = format!("x{depth}");
+            let text = Field::new("entry", DataType::Utf8, true);
             let (k, val) = match entries.data_type() {
-                DataType::Struct(f) if f.len() == 2 => (f[0].data_type(), f[1].data_type()),
-                _ => (&DataType::Utf8, &DataType::Utf8),
+                DataType::Struct(f) if f.len() == 2 => (f[0].as_ref(), f[1].as_ref()),
+                _ => (&text, &text),
             };
             format!(
                 "concat('{{', concat_ws(', ', transform(map_entries({expr}), {v} -> concat({}, ' -> ', {}))), '}}')",
@@ -212,6 +226,25 @@ fn pretty(expr: &str, dt: &DataType, depth: usize) -> String {
         _ => format!("CAST({expr} AS STRING)"),
     };
     format!("CASE WHEN {expr} IS NULL THEN 'NULL' ELSE {body} END")
+}
+
+fn is_spatial(field: &Field) -> bool {
+    matches!(
+        SparkType::from_arrow_field(field),
+        Ok(SparkType::Geometry { .. } | SparkType::Geography { .. })
+    )
+}
+
+/// What Spark's `show` prints for a geometry or geography value (4.2.0 and 4.3.0): the Java object string of
+/// the stored value, whose hash code is `hash` of its bytes (the SRID, little-endian, then the WKB).
+fn spatial_object(expr: &str) -> String {
+    let srid: String = [0, 8, 16, 24]
+        .map(|shift| format!("lpad(hex(shiftright(st_srid({expr}), {shift}) & 255), 2, '0')"))
+        .join(", ");
+    format!(
+        "concat('org.apache.spark.unsafe.types.BinaryView@', \
+         lower(hex(hash(concat(unhex(concat({srid})), st_asbinary({expr}))) & 4294967295L)))"
+    )
 }
 
 /// The pretty string of one cell of a column the query produced.
@@ -479,6 +512,22 @@ mod tests {
         let rows = [s(&["1"]), s(&["2"])];
         assert!(table(&s(&["a"]), &rows, 1, 20, false).ends_with("+---+\nonly showing top 1 row"));
         assert!(table(&s(&["a"]), &rows, 2, 20, false).ends_with("+---+\n"));
+    }
+
+    /// Spark 3.5.7 and 4.0.1 / 4.1.0 / 4.2.0 / 4.3.0 runs of `showString`.
+    #[test]
+    fn the_3_5_profile_ends_the_footer_lines_with_a_newline() {
+        let more = table(&s(&["a"]), &[s(&["1"]), s(&["2"])], 1, 20, false);
+        let empty = table(&s(&["a"]), &[], 20, 20, true);
+        let full = table(&s(&["a"]), &[s(&["1"])], 20, 20, false);
+        for text in [&more, &empty] {
+            assert_eq!(
+                end_for(text.clone(), SparkProfile::V3_5),
+                format!("{text}\n")
+            );
+            assert_eq!(&end_for(text.clone(), SparkProfile::V4_0), text);
+        }
+        assert_eq!(end_for(full.clone(), SparkProfile::V3_5), full);
     }
 
     #[test]

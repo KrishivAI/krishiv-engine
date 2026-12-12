@@ -3,8 +3,9 @@
 //! `window(time_column, window_duration, slide_duration, start_time)`, and of `window_time`.
 //!
 //! `window_time(w)` (registered as `__window_time`, which the analyzer renames the calls to: the Spark catalog's `window_time` is an aggregate-kind row) is valid only for a column the window rules produced (Spark marks the attribute with
-//! metadata). The engine cannot mark a column, so it reads the column's name: `window` and `session_window`
-//! (the names the rewrite gives) are windows, any other struct is `_LEGACY_ERROR_TEMP_3101`. A window used
+//! metadata). The rule here reads the column's name: `window` and `session_window` (the names the rewrite
+//! gives) are windows, any other struct is `_LEGACY_ERROR_TEMP_3101`. The analyzer remembers which columns
+//! rename a window and shows them to this rule as `window`. A window used
 //! as the time column of `window(..)` (without `window_time`) is refused the same way.
 
 use krishiv_common::error::{
@@ -19,11 +20,15 @@ use crate::signature::{ArgType, CallTypes, InputBuilder, InputType, Inputs};
 /// The names a window column has when the rewrite made it (`__tw_inner` is the inner window of a nested
 /// `window(window(ts, ..), ..)`).
 fn is_window_column(sql: Option<&str>) -> bool {
-    sql.is_some_and(|s| {
-        ["window", "session_window", "__tw_inner"]
-            .iter()
-            .any(|n| s.eq_ignore_ascii_case(n))
-    })
+    sql.is_some_and(is_window_column_name)
+}
+
+/// Whether a column called `name` holds a window. The analyzer also knows the columns that rename one.
+#[must_use]
+pub fn is_window_column_name(name: &str) -> bool {
+    ["window", "session_window", "__tw_inner"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
 }
 
 /// The type of the time of a window struct `struct<start: T, end: T>` (`T` a timestamp type), if it is one.

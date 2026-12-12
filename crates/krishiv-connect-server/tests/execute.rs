@@ -2423,6 +2423,43 @@ async fn show_string_lays_out_the_first_rows_like_dataset_show() {
     );
 }
 
+/// A geometry or geography value shows as Spark's Java object string, at any depth: the hashes are those
+/// `apache/spark:4.2.0` and `apache/spark:4.3.0` print for these values.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn show_string_prints_spatial_values_as_spark_does() {
+    let w = "X'0101000000000000000000F03F0000000000000040'";
+    let object = |hash: &str| format!("org.apache.spark.unsafe.types.BinaryView@{hash}");
+    let (a, b) = (object("15dc1861"), object("fc4ac8a6"));
+    for (query, cell) in [
+        (format!("SELECT st_geomfromwkb({w}, 4326) AS g"), a.clone()),
+        (format!("SELECT st_geogfromwkb({w}) AS g"), a.clone()),
+        (
+            "SELECT CAST(NULL AS GEOMETRY(4326)) AS g".to_owned(),
+            "NULL".to_owned(),
+        ),
+        (
+            format!("SELECT array(st_geomfromwkb({w}, 3857), NULL) AS g"),
+            format!("[{b}, NULL]"),
+        ),
+        (
+            format!("SELECT named_struct('p', st_geomfromwkb({w}, 4326)) AS g"),
+            format!("{{{a}}}"),
+        ),
+        (
+            format!("SELECT map('k', st_geogfromwkb({w})) AS g"),
+            format!("{{k -> {a}}}"),
+        ),
+    ] {
+        let width = cell.len().max(3);
+        let rule = format!("+{}+\n", "-".repeat(width));
+        assert_eq!(
+            shown(sql(&query), 20, 0, false).await,
+            format!("{rule}|{:<width$}|\n{rule}|{cell:<width$}|\n{rule}", "g"),
+            "{query}"
+        );
+    }
+}
+
 /// Every case of the Spark 4.3.0 `show_string` fixture (`tests/scripts/gen_show_string_goldens.py`, a real
 /// Spark run) answers the same text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

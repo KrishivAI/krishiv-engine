@@ -82,6 +82,19 @@ fn _pressure_epoch() -> u64 {
     krishiv_memory::pressure_epoch()
 }
 
+/// The name Spark's registry gives `srid` (`OGC:CRS84`), `None` for an SRID it does not have or,
+/// with `geographic`, for one that is not geographic.
+#[pyfunction]
+fn _spatial_crs(srid: i32, geographic: bool) -> Option<&'static str> {
+    krishiv_types::Srid::crs(srid, geographic)
+}
+
+/// The SRID a reference system name of Spark's registry stands for.
+#[pyfunction]
+fn _spatial_srid(crs: &str, geographic: bool) -> Option<i32> {
+    krishiv_types::geo::srid_of_crs(Some(crs), geographic).ok()
+}
+
 /// The `krishiv._native` module.
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -98,6 +111,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<stream::ArrowStream>()?;
     m.add_function(wrap_pyfunction!(udf::_udf_pool_shutdown, m)?)?;
     m.add_function(wrap_pyfunction!(_pressure_epoch, m)?)?;
+    m.add_function(wrap_pyfunction!(_spatial_crs, m)?)?;
+    m.add_function(wrap_pyfunction!(_spatial_srid, m)?)?;
     m.add_function(wrap_pyfunction!(udf::runtime::_udf_runner_conf, m)?)?;
     m.add_class::<udf::PyAnonymousUdf>()?;
     m.add_class::<session::PySession>()?;

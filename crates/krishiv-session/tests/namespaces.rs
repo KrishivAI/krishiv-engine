@@ -6,6 +6,7 @@ use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 
 fn session(dir: &std::path::Path) -> Session {
@@ -659,4 +660,116 @@ fn a_missing_schema_is_named_with_its_catalog() {
         }
     }
     block_on(async { s.sql("USE spark_catalog").await?.collect().await }).unwrap();
+}
+
+fn profiled(dir: &std::path::Path, profile: SparkProfile) -> Session {
+    Session::builder()
+        .config("spark.sql.warehouse.dir", dir.to_str().unwrap())
+        .profile(profile)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn catalog_lookups_refuse_a_nested_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    run(&s, "CREATE TABLE t(a INT) USING parquet");
+    let c = s.catalog();
+    // Spark 4.2.0 run: the identifier is every part but a leading `spark_catalog`.
+    for (name, identifier) in [
+        ("a.b.c", "`a`.`b`.`c`"),
+        ("nocat.default.t", "`nocat`.`default`.`t`"),
+        ("spark_catalog.a.b.t", "`a`.`b`.`t`"),
+        ("SPARK_CATALOG.default.t.x", "`default`.`t`.`x`"),
+        ("a.b.c.x.y", "`a`.`b`.`c`.`x`.`y`"),
+        ("global_temp.a.t", "`global_temp`.`a`.`t`"),
+        ("system.session.nope", "`system`.`session`.`nope`"),
+    ] {
+        for e in [
+            block_on(c.table_exists(name)).unwrap_err(),
+            block_on(c.get_table(name)).unwrap_err(),
+            block_on(c.list_columns(name)).unwrap_err(),
+            block_on(c.function_exists(name)).unwrap_err(),
+            block_on(c.get_function(name)).unwrap_err(),
+        ] {
+            assert_eq!(
+                e.error_class().name(),
+                "REQUIRES_SINGLE_PART_NAMESPACE",
+                "{name}: {e}"
+            );
+            assert!(e.to_string().contains(identifier), "{name}: {e}");
+        }
+    }
+    assert!(block_on(c.table_exists("spark_catalog.default.t")).unwrap());
+    assert!(!block_on(c.table_exists("`a.b`.t")).unwrap());
+    assert!(!block_on(c.function_exists("`a.b`.f")).unwrap());
+    assert!(!block_on(c.function_exists("spark_catalog.nodb.f")).unwrap());
+    // The two-argument forms read the database as one part.
+    for db in ["a.b", "spark_catalog.default"] {
+        let name = krishiv_session::spark_catalog::Catalog::qualified(db, "t");
+        assert!(!block_on(c.table_exists(&name)).unwrap(), "{db}");
+    }
+}
+
+#[test]
+fn catalog_lookups_take_session_and_builtin_qualifiers_from_4_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = profiled(dir.path(), SparkProfile::V4_2);
+    run(&s, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a");
+    run(&s, "CREATE TEMPORARY FUNCTION myf() RETURNS INT RETURN 1");
+    let c = s.catalog();
+    for (name, namespace) in [
+        ("session.v", vec!["session"]),
+        ("SYSTEM.SESSION.v", vec!["SYSTEM", "SESSION"]),
+    ] {
+        let t = block_on(c.get_table(name)).unwrap();
+        assert_eq!((t.name.as_str(), t.is_temporary), ("v", true));
+        assert_eq!(t.namespace.unwrap(), namespace);
+        assert_eq!(block_on(c.list_columns(name)).unwrap().len(), 1);
+    }
+    assert!(!block_on(c.table_exists("session.nope")).unwrap());
+    // Spark 4.2.0 names the found function by the first part as written.
+    for (name, first) in [
+        ("builtin.abs", "builtin"),
+        ("BUILTIN.abs", "BUILTIN"),
+        ("system.builtin.abs", "system"),
+        ("session.myf", "session"),
+        ("system.session.myf", "system"),
+    ] {
+        assert_eq!(
+            block_on(c.get_function(name)).unwrap().name,
+            first,
+            "{name}"
+        );
+    }
+    for name in ["session.abs", "builtin.myf", "builtin.nofn", "session.nofn"] {
+        assert!(!block_on(c.function_exists(name)).unwrap(), "{name}");
+    }
+    for name in [
+        "system.builtin.nofn",
+        "system.session.nofn",
+        "system.builtin.myf",
+    ] {
+        let e = block_on(c.function_exists(name)).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "REQUIRES_SINGLE_PART_NAMESPACE",
+            "{name}"
+        );
+    }
+
+    let old = profiled(dir.path(), SparkProfile::V4_1);
+    run(&old, "CREATE TEMPORARY VIEW v AS SELECT 1 AS a");
+    let c = old.catalog();
+    assert!(!block_on(c.table_exists("session.v")).unwrap());
+    assert!(!block_on(c.function_exists("builtin.abs")).unwrap());
+    for e in [
+        block_on(c.table_exists("system.session.v")).unwrap_err(),
+        block_on(c.function_exists("system.builtin.abs")).unwrap_err(),
+    ] {
+        assert_eq!(e.error_class().name(), "REQUIRES_SINGLE_PART_NAMESPACE");
+    }
+    let older = profiled(dir.path(), SparkProfile::V3_5);
+    assert!(!block_on(older.catalog().table_exists("a.b.c")).unwrap());
 }

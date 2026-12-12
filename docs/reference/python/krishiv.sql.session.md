@@ -166,10 +166,8 @@ The databases, filtered by the `|`-separated glob `pattern`.
 def listFunctions(self, dbName: str | None=None, pattern: str | None=None) -> list[Function]
 ```
 
-The functions, filtered by `pattern`.
-
-.. note:: Functions live in no database here; a `dbName` must name an existing database and
-    does not narrow the list.
+The built-in and temporary functions and the stored ones of `dbName` (the current
+database when omitted), filtered by `pattern`.
 
 ### `listTables`
 
