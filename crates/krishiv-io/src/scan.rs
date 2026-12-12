@@ -41,6 +41,7 @@ use krishiv_memory::Reservation;
 
 use crate::error::{Result, internal};
 use crate::format::{Decoder, FileFormat, MetadataNeeds, ScanUnitMetrics, Step};
+use crate::held_reads::HeldReads;
 use crate::io::{ByteRange, FileRef, IoContext};
 use crate::options::FormatOptions;
 use crate::request::ScanRequest;
@@ -245,6 +246,15 @@ pub struct ScanStream {
     mem: Reservation,
     options: ScanOptions,
     ready: Ready,
+    /// The whole file, when its metadata read fetched all of it
+    /// ([`crate::FileMetadata::whole_file`]): ranges come from it, never
+    /// from the store.
+    whole: Option<Bytes>,
+    /// Ranges an earlier read of this file fetched ([`Self::serving_from`]):
+    /// taken from there, never fetched.
+    held: Option<Arc<HeldReads>>,
+    /// Where this stream keeps the ranges it fetches ([`Self::recording_into`]).
+    record: Option<Arc<HeldReads>>,
     in_flight: Option<Pending>,
     /// The last prefetch attempt found nothing to fetch within the budget
     /// and nothing it depends on (the held chunks, the decoder's position)
@@ -324,6 +334,9 @@ impl ScanStream {
             mem,
             options,
             ready: Ready::default(),
+            whole: None,
+            held: None,
+            record: None,
             in_flight: None,
             settled: false,
             done: false,
@@ -364,6 +377,7 @@ impl ScanStream {
             .io
             .read_metadata(format, &self.file, self.options.needs, o)
             .await?;
+        self.whole = meta.whole_file().cloned();
         let file_schema = if format.capabilities(o).self_describing {
             meta.schema()
         } else {
@@ -420,6 +434,23 @@ impl ScanStream {
     pub fn with_gate(mut self, gate: Arc<ScanGate>) -> Self {
         let id = gate.stream_id();
         self.gate = Some((gate, id));
+        self
+    }
+
+    /// The same stream taking the ranges `held` holds of its file from
+    /// there instead of the store (a planning read's bytes, see
+    /// [`HeldReads`]).
+    #[must_use]
+    pub fn serving_from(mut self, held: Arc<HeldReads>) -> Self {
+        self.held = Some(held);
+        self
+    }
+
+    /// The same stream keeping a copy of every range it fetches in `into`,
+    /// within its cap ([`HeldReads`]), for a later stream over the file.
+    #[must_use]
+    pub fn recording_into(mut self, into: Arc<HeldReads>) -> Self {
+        self.record = Some(into);
         self
     }
 
@@ -606,7 +637,7 @@ impl ScanStream {
         let mut out = Vec::with_capacity(ranges.len());
         let mut missing = Vec::new();
         for r in ranges {
-            match self.ready.take(&r) {
+            match self.ready.take(&r).or_else(|| self.local_range(&r)) {
                 Some(b) => out.push((r, b)),
                 None => missing.push(r),
             }
@@ -657,7 +688,28 @@ impl ScanStream {
             self.reads.record(&missing, waiting.elapsed(), took);
             out.extend(missing.into_iter().zip(fetched));
         }
+        // A file the metadata holds whole needs no copy.
+        if let Some(into) = self.record.as_ref().filter(|_| self.whole.is_none()) {
+            for (r, b) in &out {
+                into.keep(&self.file, r.clone(), b);
+            }
+        }
         Ok(out)
+    }
+
+    /// The bytes of `r` without a request: from the whole file the
+    /// metadata holds, or from an earlier read's held ranges.
+    fn local_range(&self, r: &Range<u64>) -> Option<Bytes> {
+        self.whole_range(r)
+            .or_else(|| self.held.as_ref()?.get(&self.file, r))
+    }
+
+    /// The bytes of `r` from the whole file, when the metadata holds it.
+    fn whole_range(&self, r: &Range<u64>) -> Option<Bytes> {
+        let whole = self.whole.as_ref()?;
+        let a = usize::try_from(r.start).ok()?;
+        let b = usize::try_from(r.end).ok()?;
+        (a <= b && b <= whole.len()).then(|| whole.slice(a..b))
     }
 
     /// Prefetched bytes held or in flight.
@@ -704,7 +756,7 @@ impl ScanStream {
             .upcoming(budget)
             .into_iter()
             .filter(|r| r.start < r.end)
-            .filter(|r| !self.ready.holds(r))
+            .filter(|r| !self.ready.holds(r) && self.local_range(r).is_none())
             .collect();
         let bytes: u64 = ranges.iter().map(|r| r.end - r.start).sum();
         if bytes == 0 || bytes > budget {

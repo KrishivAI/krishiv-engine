@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::RecordBatch;
@@ -174,6 +175,10 @@ pub(crate) struct Analysis {
     /// ([`Session::analyze_in_keyed`]); a later action reuses the analysis only when the version
     /// it reads equals this one too.
     pub(crate) policy_version: u64,
+    /// No run has used this analysis yet. The first run of a frame may use an analysis that
+    /// listed files (made moments before by `sql` or the frame's last change), so a statement
+    /// lists each path once; every later run analyzes again, listing them again.
+    pub(crate) unrun: AtomicBool,
 }
 
 /// The schema a client sees of `analyzed`'s output: names, Arrow types and nullability.
@@ -855,19 +860,26 @@ impl DataFrame {
     /// The analysis to run with: the cached one while the configuration, the
     /// temporary tables and the session's functions are unchanged, no cache
     /// invalidation ran since and no files are read (by path or through a file view), else a fresh one,
-    /// which lists them again.
+    /// which lists them again. A run ([`Self::action_analysis`]) also takes, once, an analysis
+    /// that read files but has not run yet.
     pub(crate) async fn analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        self.analysis_with(false).await
+        self.analysis_with(false, false).await
     }
 
     /// [`Self::analysis`] whose read denials write no audit record (P3 PR-14d): the
     /// caller answers a denial with an analysis of its own, which is audited. A success is
     /// the frame's ordinary analysis and is kept as one.
     pub(crate) async fn trial_analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        self.analysis_with(true).await
+        self.analysis_with(true, false).await
     }
 
-    async fn analysis_with(&self, quiet_denials: bool) -> Result<Arc<Analysis>, KrishivError> {
+    /// `run`: the analysis is for a run of the query, which may take an unrun analysis that
+    /// read files ([`Analysis::unrun`]).
+    async fn analysis_with(
+        &self,
+        quiet_denials: bool,
+        run: bool,
+    ) -> Result<Arc<Analysis>, KrishivError> {
         let cached = self
             .analysis
             .lock()
@@ -889,8 +901,6 @@ impl DataFrame {
             _ => None,
         };
         if let Some(a) = cached
-            && !a.analyzed.reads_files
-            && !a.env.catalog.loaded_file_views()
             && !a.env.catalog.has_bound_scans()
             && a.env.conf_version == env.conf_version
             && a.env.catalog_epoch == env.catalog_epoch
@@ -903,6 +913,10 @@ impl DataFrame {
             && a.env.policy_version == env.policy_version
             && a.policy_version == env.policy_version
             && env.catalogs_at(&a.analyzed.context.catalog_epochs)
+            // Files are listed again by every run but the first (taken last, so only a reuse
+            // spends it).
+            && ((!a.analyzed.reads_files && !a.env.catalog.loaded_file_views())
+                || (run && a.unrun.swap(false, Ordering::AcqRel)))
         {
             return Ok(a);
         }
@@ -934,7 +948,7 @@ impl DataFrame {
     /// class. A first analysis that fails is left to the caller, as before:
     /// inside `sql` its refusal handler records it.
     pub(crate) async fn action_analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        let error = match self.analysis().await {
+        let error = match self.analysis_with(false, true).await {
             Ok(a) => return Ok(a),
             Err(error) => error,
         };
@@ -995,6 +1009,7 @@ impl DataFrame {
             env: Arc::new(env),
             analyzed: Arc::new(analyzed),
             policy_version,
+            unrun: AtomicBool::new(true),
         });
         *self.analysis.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&analysis));
         Ok(analysis)
@@ -1033,6 +1048,7 @@ impl DataFrame {
                 env: Arc::new(env),
                 analyzed: Arc::clone(&a.analyzed),
                 policy_version: a.policy_version,
+                unrun: AtomicBool::new(a.unrun.load(Ordering::Acquire)),
             }));
         }
     }

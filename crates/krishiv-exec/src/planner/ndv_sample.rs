@@ -17,6 +17,10 @@
 //! `[d, N]`. The first rows are not a random sample; the count only steers
 //! plans, never results. Samples are cached next to the file-metadata cache
 //! ([`krishiv_io::DistinctSamples`]), keyed by the files' versions.
+//!
+//! The ranges a sample fetched, up to [`HELD_SAMPLE_BYTES`], are offered to
+//! the table's scan ([`krishiv_io::HeldReads`]): the query's run reads them
+//! from memory instead of fetching them again, and drops them when it ends.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -27,16 +31,21 @@ use std::time::{Duration, Instant};
 use arrow_array::{Array, ArrayRef};
 use arrow_row::{RowConverter, SortField};
 use krishiv_io::{
-    ByteRange, CacheKey, ColumnPath, DistinctSample, SampleKey, ScanRequest, ScanStream,
+    ByteRange, CacheKey, ColumnPath, DistinctSample, HeldReads, SampleKey, ScanRequest, ScanStream,
 };
 
 use super::file_table::FileTable;
 use crate::Result;
 use crate::error::internal;
+use krishiv_memory::ConsumerHandle;
 
 /// The most distinct values a sample tracks per column; past it the column
 /// stops counting (its sample is the rows counted until then).
 pub(super) const MAX_TRACKED: usize = 1 << 16;
+
+/// The most bytes of a sample's reads kept for the table's scan; past it
+/// the scan fetches the rest again.
+pub(super) const HELD_SAMPLE_BYTES: u64 = 16 << 20;
 
 /// How much a table sample may read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,7 +359,9 @@ impl FileTable {
         Ok(())
     }
 
-    /// Reads up to `budget` rows of `columns` from `files`, in order.
+    /// Reads up to `budget` rows of `columns` from `files`, in order. The
+    /// ranges it fetched (up to [`HELD_SAMPLE_BYTES`]) go to the table's
+    /// scan, whose first run reads them from memory instead of the store.
     async fn read_sample(
         &self,
         files: &[krishiv_io::FileRef],
@@ -367,6 +378,11 @@ impl FileTable {
             Some(p) => p,
             None => krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default()),
         };
+        // One consumer for the read, one for the bytes kept for the scan;
+        // both unregister when dropped.
+        let reading = ConsumerHandle::register(Arc::clone(&pool), "ndv sample", None);
+        let kept = ConsumerHandle::register(pool, "ndv sample held", None);
+        let held = Arc::new(HeldReads::new(HELD_SAMPLE_BYTES, kept.reservation()));
         let mut left = budget;
         for file in files {
             if left == 0 {
@@ -374,7 +390,6 @@ impl FileTable {
             }
             let mut req = ScanRequest::new(Arc::clone(schema), projection.clone());
             req.limit = Some(left);
-            let id = pool.register("ndv sample", None);
             let mut stream = ScanStream::open(
                 self.io(),
                 self.format().as_ref(),
@@ -382,10 +397,11 @@ impl FileTable {
                 ByteRange::whole(file.size),
                 &req,
                 &self.options(),
-                krishiv_memory::Reservation::new(Arc::clone(&pool), id),
+                reading.reservation(),
                 self.scan_options(),
             )
-            .await?;
+            .await?
+            .recording_into(Arc::clone(&held));
             while let Some(batch) = stream.next_batch().await? {
                 let rows = batch.num_rows() as u64;
                 for (counter, name) in counters.iter_mut().zip(columns) {
@@ -398,6 +414,9 @@ impl FileTable {
                     break;
                 }
             }
+        }
+        if held.bytes() > 0 {
+            self.offer_held(held);
         }
         Ok(counters)
     }

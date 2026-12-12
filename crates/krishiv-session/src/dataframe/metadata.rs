@@ -121,6 +121,8 @@ impl DataFrame {
             env: Arc::new(env),
             analyzed: Arc::new(analyzed),
             policy_version,
+            // Never kept in the frame, so never run.
+            unrun: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 }

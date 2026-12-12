@@ -31,6 +31,8 @@ pub(super) struct Env {
     pub(super) rt: tokio::runtime::Runtime,
     pub(super) io: IoContext,
     store: Arc<InMemory>,
+    /// The scheduler's view of `store`: its log holds every GET and HEAD.
+    pub(super) fault: Arc<crate::io::FaultStore>,
 }
 
 const STORE: &str = "memory://pq";
@@ -41,21 +43,38 @@ impl Env {
     }
 
     fn with_config(config: IoConfig) -> Self {
+        Self::build(config, false)
+    }
+
+    /// As [`Self::new`], with the scheduler's reads on the test's runtime
+    /// (as on the engine's I/O runtime): a prefetch runs whether or not the
+    /// scan awaits it, so a read the scan drops is in the GET log too.
+    pub(super) fn with_io_runtime() -> Self {
+        Self::build(IoConfig::default(), true)
+    }
+
+    fn build(config: IoConfig, io_runtime: bool) -> Self {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
             .build()
             .unwrap();
         let store = Arc::new(InMemory::new());
-        let sched = IoScheduler::new(config);
+        let fault = crate::io::FaultStore::new(Arc::clone(&store) as Arc<dyn ObjectStore>);
+        let sched = if io_runtime {
+            IoScheduler::with_runtime(config, rt.handle().clone())
+        } else {
+            IoScheduler::new(config)
+        };
         sched.register_store(
             StoreId::new(STORE),
-            Arc::clone(&store) as Arc<dyn ObjectStore>,
+            Arc::clone(&fault) as Arc<dyn ObjectStore>,
         );
         Self {
             rt,
             io: sched.context(),
             store,
+            fault,
         }
     }
 
@@ -962,13 +981,14 @@ fn nested_types_read_in_engine_types() {
 #[test]
 fn a_large_footer_takes_a_second_read() {
     let env = Env::with_config(IoConfig {
-        footer_read_bytes: 8,
+        footer_read_bytes: 16,
         ..IoConfig::default()
     });
-    let file = env.put(
-        "f.parquet",
-        write(&[ints("k", 0..10)], WriterProperties::default()),
-    );
+    let good = write(&[ints("k", 0..10)], WriterProperties::default());
+    let footer_len = u64::from(u32::from_le_bytes(
+        good[good.len() - 8..good.len() - 4].try_into().unwrap(),
+    ));
+    let file = env.put("f.parquet", good);
     let o = env.options(&[]);
     let m = env
         .rt
@@ -978,6 +998,14 @@ fn a_large_footer_takes_a_second_read() {
         )
         .unwrap();
     assert_eq!(m.statistics().rows, crate::Precision::Exact(10));
+    // The tail, then the footer's part before it: no third read of the
+    // whole footer (the decoder looks a range up in a single buffer).
+    let c = env.io.counters();
+    assert_eq!(c.requests.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert_eq!(
+        c.bytes_read.load(std::sync::atomic::Ordering::Relaxed),
+        footer_len + 8
+    );
     let mut bytes = write(&[ints("k", 0..10)], WriterProperties::default());
     let n = bytes.len();
     bytes[n - 8..n - 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -1428,7 +1456,13 @@ fn demand_reads_run_on_the_io_runtime() {
         .unwrap();
     let inner = Arc::new(InMemory::new());
     let fault = crate::io::FaultStore::new(Arc::clone(&inner) as Arc<dyn ObjectStore>);
-    let sched = IoScheduler::with_runtime(IoConfig::default(), io_rt.handle().clone());
+    // A tail smaller than the file, so the scan has data ranges to read
+    // (a file inside the tail is served from the metadata's bytes).
+    let config = IoConfig {
+        footer_read_bytes: 1024,
+        ..IoConfig::default()
+    };
+    let sched = IoScheduler::with_runtime(config, io_rt.handle().clone());
     sched.register_store(
         StoreId::new(STORE),
         Arc::clone(&fault) as Arc<dyn ObjectStore>,

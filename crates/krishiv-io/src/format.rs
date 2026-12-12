@@ -237,6 +237,13 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
         let _ = index;
         None
     }
+    /// The whole file, when reading the metadata already fetched all of it
+    /// (a file no larger than the footer's tail read): a scan takes its
+    /// ranges from these bytes instead of the store. Counted in
+    /// [`Self::heap_size`].
+    fn whole_file(&self) -> Option<&bytes::Bytes> {
+        None
+    }
 }
 
 /// Whether files of a format can be read in byte ranges.

@@ -24,6 +24,11 @@ ORDER BY c.name";
 /// A session on `threads` compute threads with `customers` (4 rows) and
 /// `orders` (2,000 rows).
 fn session(threads: usize) -> Session {
+    session_with(threads, &[])
+}
+
+/// As [`session`], with static `configs`.
+fn session_with(threads: usize, configs: &[(&str, &str)]) -> Session {
     let executor = TokioExecutor::new(&ExecutorConfig {
         compute_threads: threads,
         io_threads: 1,
@@ -32,7 +37,11 @@ fn session(threads: usize) -> Session {
         release_when_idle: true,
     })
     .unwrap();
-    let s = Session::builder().executor(executor).build().unwrap();
+    let mut builder = Session::builder().executor(executor);
+    for (k, v) in configs {
+        builder = builder.config(*k, *v);
+    }
+    let s = builder.build().unwrap();
     let customers = Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int64, false),
         Field::new("name", DataType::Utf8, false),
@@ -332,7 +341,9 @@ fn a_file_scan_reports_its_read_costs() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/tpch/q1-lineitem.parquet"
     );
-    let s = session(2);
+    // A footer read smaller than the file: a file inside it is served from
+    // the footer read's bytes, with no scan reads to report.
+    let s = session_with(2, &[("krishiv.io.footerReadBytes", "1024")]);
     block_on(
         s.read()
             .parquet([path])
@@ -371,7 +382,9 @@ fn a_scan_a_limit_stops_early_still_reports_its_reads() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/tpch/q1-lineitem.parquet"
     );
-    let s = session(2);
+    // A footer read smaller than the file: a file inside it is served from
+    // the footer read's bytes, with no scan reads to report.
+    let s = session_with(2, &[("krishiv.io.footerReadBytes", "1024")]);
     block_on(
         s.read()
             .parquet([path])

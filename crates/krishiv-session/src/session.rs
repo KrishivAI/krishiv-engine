@@ -1849,7 +1849,7 @@ impl Session {
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
-                start: QueryStart::capture(&self.state, &env.io),
+                start: QueryStart::capture(&self.state, &env.io, &env.planning),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
                 log_id,
@@ -1959,6 +1959,8 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+mod store_requests_tests;
 #[cfg(test)]
 mod tests;
 

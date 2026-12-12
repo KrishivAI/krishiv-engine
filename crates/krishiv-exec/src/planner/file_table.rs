@@ -281,6 +281,12 @@ impl FileTable {
     }
 
     /// The session's scan settings.
+    /// Offers the ranges a planning read fetched to the table's next scan
+    /// ([`FileScan::offer_held`]).
+    pub(super) fn offer_held(&self, held: Arc<krishiv_io::HeldReads>) {
+        self.scan.offer_held(held);
+    }
+
     pub(super) fn scan_options(&self) -> ScanOptions {
         self.scan_options
     }

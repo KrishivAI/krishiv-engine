@@ -59,9 +59,9 @@ use krishiv_io::split::{
 };
 use krishiv_io::{
     ByteRange, ColumnPath, FileConstants, FileFormat, FileMetadata, FileRef, FormatOptions,
-    IoContext, MetadataCols, PushdownExpr, ROW_INDEX_COLUMN, RowFile, RowLevel, ScanOptions,
-    ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
-    uri_path,
+    HeldReads, IoContext, MetadataCols, PushdownExpr, ROW_INDEX_COLUMN, RowFile, RowLevel,
+    ScanOptions, ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest,
+    TakeStream, uri_path,
 };
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
@@ -183,6 +183,9 @@ pub struct FileScan {
     case_sensitive: bool,
     /// The roots `_metadata.file_path` prints files under.
     roots: PathRoots,
+    /// Ranges a planning read of the files fetched ([`Self::offer_held`]),
+    /// shared by the clones: the first source built takes them.
+    held: Arc<Mutex<Option<Arc<HeldReads>>>>,
 }
 
 impl std::fmt::Debug for FileScan {
@@ -220,7 +223,16 @@ impl FileScan {
             min_morsel_bytes: splits.open_cost_in_bytes,
             case_sensitive: false,
             roots: PathRoots::default(),
+            held: Arc::default(),
         }
+    }
+
+    /// Offers the ranges a planning read of these files fetched to the next
+    /// source built from this scan or a clone of it: that source reads them
+    /// from `held` instead of the store, and drops them when it is dropped
+    /// (its query ended). A later source fetches as usual.
+    pub fn offer_held(&self, held: Arc<HeldReads>) {
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
     }
 
     /// The same scan with table columns matched to file columns by exact
@@ -624,6 +636,9 @@ pub struct FileScanSource {
     /// The key bounds cell a sorted-runs aggregate above reads
     /// ([`ScanPushdowns::sorted_bounds`]), filled by the global state.
     sorted_bounds: Option<super::SortedBoundsTarget>,
+    /// Ranges a planning read fetched, taken from the scan when this source
+    /// was built ([`FileScan::offer_held`]).
+    held: Option<Arc<HeldReads>>,
 }
 
 impl std::fmt::Debug for FileScanSource {
@@ -979,6 +994,11 @@ impl FileScanSource {
             partition_order: p.partition_order,
             roots: scan.roots.clone(),
             sorted_bounds: p.sorted_bounds,
+            held: scan
+                .held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
         })
     }
 
@@ -1346,7 +1366,7 @@ impl FileScanSource {
         } else {
             request
         };
-        let stream = ScanStream::open(
+        let mut stream = ScanStream::open(
             &self.io,
             self.format.as_ref(),
             f,
@@ -1358,6 +1378,9 @@ impl FileScanSource {
         )
         .await?
         .with_gate(Arc::clone(&local.gate));
+        if let Some(held) = &self.held {
+            stream = stream.serving_from(Arc::clone(held));
+        }
         if self
             .opened_files
             .lock()
