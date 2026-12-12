@@ -177,7 +177,7 @@ uv run krishiv-bench remote-filter --s3                        # all engines rea
   reference is DuckDB's validation result (or the counts in `expected.json`); a run that differs is recorded as
   `fail` and never timed. With neither a DuckDB run nor counts the verdict is `unverified`.
 * **Output**: `$KRISHIV_DATA/results/<ts>_remote-filter.json`, written even when a run raises, with per scope and
-  engine: the runs, the median wall time and peak RSS (the cgroup figure when capped, else the process's own
+  engine: the runs, the median wall time, the median CPU time of the timed span (`cpu_s`) with its ratio to DuckDB, and peak RSS (the cgroup figure when capped, else the process's own
   peak), a 95% bootstrap CI of the wall-time ratio to DuckDB, the verdict and timing buckets (`scan_s`/`filter_s`/
   `write_s`, empty unless a per-operator profile is supplied, plus the `total_s` span).
 * **Not covered yet**: reads from a local S3-compatible server in a throw-away container (the spec's remote
@@ -210,7 +210,7 @@ time) and on a perf process (2 runs, only the 2nd attributed; samples are classi
 matching frame from the leaf up and shared per 20 ms bin); DuckDB warm median plus one JSON operator profile (joins split
 build/probe by child rows). Output `$KRISHIV_DATA/results/<ts>_ledger_<suite>_sf<N>.json` and `.md`: the per-query and
 per-bucket tables with a "geomean if this bucket's positive gap were zero" column and the delta against the previous
-ledger of the same suite. `other` has no DuckDB counterpart, so its gap is an upper bound. Runs hold the bench lock.
+ledger of the same suite, and a table of the CPU time per query (the gaps stay wall time). `other` has no DuckDB counterpart, so its gap is an upper bound. Runs hold the bench lock.
 DuckDB runs its own text of a query where one exists (ClickBench q29, `queries/<suite>/duckdb/`), as `abba` does; a
 query whose two engines return different row counts is reported as failed and gets no ratio.
 Against a previous ledger from before this (DuckDB on Krishiv's text), deltas are shown only for queries with one text.
@@ -266,7 +266,7 @@ uv run krishiv-bench trend [--out trend.md] [--last 10]
 ```
 
 Per suite and scale factor: the Krishiv/DuckDB ratio of every query in the last `--last` `abba` results (oldest left), a
-sparkline, and the change from the previous run. `x` is a failed query, `*` a run above the load bound (indicative only).
+sparkline, and the change from the previous run; a row with the geomean of the CPU time ratios once a run recorded one. `x` is a failed query, `*` a run above the load bound (indicative only).
 Reads `$KRISHIV_DATA/results/*_abba_*.json`; other kinds and unreadable files are ignored.
 
 ## Krishiv vs DuckDB, interleaved ABBA (P2-T142)
@@ -636,7 +636,8 @@ RSS for DuckDB, ClickHouse and Spark Connect, so memory an engine already held b
 
 `krishiv-bench report --suite tpch --ladder [result.json ...]` takes results at two or more scale factors (newest per
 scale factor and engine) and flags each query whose engine / `duckdb` ratio grows by more than 1.5x between
-consecutive scale factors; it warns when cold and warm results are mixed. It writes `ladder_<suite>.md`.
+consecutive scale factors; it warns when cold and warm results are mixed. A flagged query shows its CPU time ratio at
+both scale factors, and each engine the geomean CPU ratio per scale factor over the queries that have one at all of them. It writes `ladder_<suite>.md`.
 
 ## Reference cache (`reproduce`, `abba`)
 

@@ -184,6 +184,38 @@ def test_ladder_render_warns_on_mixed_cold_and_warm():
     assert "| q | 10 | 100 |" in md
 
 
+def _with_cpu(result: dict, cpu: dict[str, float]) -> dict:
+    for q, seconds in cpu.items():
+        result["queries"][q]["cpu_seconds_median"] = seconds
+    return result
+
+
+def test_ladder_gives_the_cpu_ratio_over_the_same_queries_at_every_scale():
+    lad = _ladder(
+        _with_cpu(_result("duckdb", 10, {"q1": 1.0, "q2": 1.0}), {"q1": 1.0, "q2": 0.1}),
+        _with_cpu(_result("krishiv", 10, {"q1": 1.0, "q2": 1.0}), {"q1": 2.0, "q2": 0.1}),
+        _with_cpu(_result("duckdb", 100, {"q1": 1.0, "q2": 1.0}), {"q1": 10.0, "q2": 1.0}),
+        _with_cpu(_result("krishiv", 100, {"q1": 3.0, "q2": 3.0}), {"q1": 30.0, "q2": 9.0}),
+    )
+    md = ladder.render_ladder(lad)
+    # q2 used too little CPU at SF 10, so it is out of the geomean at SF 100 too.
+    assert "geomean over the same 1 queries: SF 10 2.00x, SF 100 3.00x." in md
+    assert "| q1 | 10 | 100 | 1.00x | 3.00x | 3.00x | 2.00 | 3.00 |" in md
+    assert "| q2 | 10 | 100 | 1.00x | 3.00x | 3.00x | - | 9.00 |" in md
+
+
+def test_ladder_cpu_line_without_a_common_query_or_without_cpu_readings():
+    lad = _ladder(
+        _with_cpu(_result("duckdb", 10, {"q1": 1.0, "q2": 1.0}), {"q1": 1.0}),
+        _with_cpu(_result("krishiv", 10, {"q1": 1.0, "q2": 1.0}), {"q1": 1.0}),
+        _with_cpu(_result("duckdb", 100, {"q1": 1.0, "q2": 1.0}), {"q2": 1.0}),
+        _with_cpu(_result("krishiv", 100, {"q1": 1.0, "q2": 1.0}), {"q2": 1.0}),
+    )
+    assert "no query has a ratio at every scale factor" in ladder.render_ladder(lad)
+    assert ladder.cpu_section({10.0: lad[10]}, "krishiv") == []
+    assert ladder.cpu_ratios(lad[10], "absent") == {}
+
+
 def test_ladder_needs_two_scales():
     with pytest.raises(SystemExit, match="two or more"):
         ladder.render_ladder(_ladder(_result("duckdb", 1, {"q": 1.0})))
