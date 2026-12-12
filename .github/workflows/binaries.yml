@@ -140,10 +140,14 @@ jobs:
             RUSTFLAGS="$RUSTFLAGS ${PGO_FLAGS:?the PGO profile step did not set PGO_FLAGS}"
           fi
           export RUSTFLAGS
+          # Line tables are kept in the build and split off into the release's `<artifact>.debug` asset
+          # (.github/scripts/split-debug.sh); the shipped binary is stripped as before.
+          export CARGO_PROFILE_DIST_STRIP=none CARGO_PROFILE_DIST_DEBUG=line-tables-only
           # --target as in training: it is part of every crate id the profile is keyed by.
           cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli --features "$RELEASE_FEATURES"
           mkdir -p out
           cp target/x86_64-unknown-linux-gnu/dist/krishiv "out/$ARTIFACT"
+          .github/scripts/split-debug.sh "out/$ARTIFACT"
           ls -l "out/$ARTIFACT"
           # The crates linked into this binary, with their license texts (shipped beside it).
           python3 -I .github/scripts/third_party_notices.py --package krishiv-cli --cargo-args "--features $RELEASE_FEATURES" \
@@ -197,6 +201,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: |
             out/${{ matrix.artifact }}
+            out/${{ matrix.artifact }}.debug
             out/${{ matrix.artifact }}.THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
 
@@ -228,11 +233,15 @@ jobs:
           # The 0.3 feature set makes the fat-LTO link of krishiv-cli outgrow the 4-core, 16 GB arm runner:
           # the job was killed (exit 143) twice about 11 minutes into the link. Thin LTO here only.
           CARGO_PROFILE_DIST_LTO: thin
+          # Line tables are split off into the release's `<artifact>.debug` asset (.github/scripts/split-debug.sh).
+          CARGO_PROFILE_DIST_STRIP: none
+          CARGO_PROFILE_DIST_DEBUG: line-tables-only
         run: |
           free -m
           cargo build --profile dist --locked -p krishiv-cli --features "$RELEASE_FEATURES"
           mkdir -p out
           cp target/dist/krishiv "out/$ARTIFACT"
+          .github/scripts/split-debug.sh "out/$ARTIFACT"
           ls -l "out/$ARTIFACT"
           # The crates linked into this binary, with their license texts (shipped beside it).
           python3 -I .github/scripts/third_party_notices.py --package krishiv-cli --cargo-args "--features $RELEASE_FEATURES" \
@@ -249,6 +258,7 @@ jobs:
           name: krishiv-linux-aarch64
           path: |
             out/krishiv-linux-aarch64
+            out/krishiv-linux-aarch64.debug
             out/krishiv-linux-aarch64.THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
 

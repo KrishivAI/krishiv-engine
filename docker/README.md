@@ -31,6 +31,13 @@ docker buildx build -f docker/Dockerfile -t krishiv:debug \
 docker run --rm -it --entrypoint /busybox/sh krishiv:debug
 ```
 
+Every published tag also exists as a `-debug` tag (`ghcr.io/krishivai/krishiv:<version>-debug`, `:latest-debug`):
+the same image on that base.
+
+Release binaries for Linux (`krishiv-linux-x86_64`, `krishiv-compat-linux-x86_64`, `krishiv-linux-aarch64`) are
+stripped. Their line tables are a separate release asset, `<binary>.debug`: put it beside the binary (gdb, lldb and
+perf find it through the binary's debuglink), or `perf report --symfs`/`addr2line -e <binary>.debug <address>`.
+
 ## Licenses
 
 Krishiv's `LICENSE` and `NOTICE`, and `THIRD-PARTY-NOTICES.txt` (every third-party crate linked into the binary,

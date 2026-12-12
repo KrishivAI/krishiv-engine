@@ -1,0 +1,1 @@
+The Linux release binaries have their line tables as a separate release asset (`krishiv-linux-x86_64.debug`, `krishiv-compat-linux-x86_64.debug`, `krishiv-linux-aarch64.debug`; the binaries stay stripped), and every published image tag has a `-debug` twin with a shell (`ghcr.io/krishivai/krishiv:<version>-debug`).

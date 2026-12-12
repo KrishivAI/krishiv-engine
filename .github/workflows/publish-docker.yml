@@ -6,7 +6,7 @@ name: Publish the Docker image
 #
 # Gates: the `ghcr` environment (required reviewers; `v*` tags only) and the ref check below (a `v*` tag, never main).
 # It pushes ghcr.io/krishivai/krishiv:<version>, :<major.minor> and :latest (a pre-release tag such as v0.3.0-rc1 pushes
-# only :<version>), one multi-arch manifest (linux/amd64 and linux/arm64) built from docker/Dockerfile, each platform on a
+# only :<version>), each also as `-debug` (:<version>-debug, ...: the same image on distroless `debug`, with a shell), one multi-arch manifest (linux/amd64 and linux/arm64) built from docker/Dockerfile, each platform on a
 # native runner (no QEMU), with a BuildKit SBOM and max-mode provenance on every platform image plus a GitHub build-provenance
 # attestation of the manifest (verify with `gh attestation verify oci://ghcr.io/krishivai/krishiv:<version> --repo
 # KrishivAI/krishiv-engine`). Auth is the run's GITHUB_TOKEN with `packages: write`; no secret. After the first push the
@@ -82,8 +82,36 @@ jobs:
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digest-amd64
+          name: digest-main-amd64
           path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+      # The `-debug` variant (a shell, busybox; distroless `debug`): the same build stage (BuildKit's cache on this
+      # builder, so no second fat-LTO link), another runtime base.
+      - name: Build and push the debug variant by digest
+        id: build-debug
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          build-args: |
+            KRISHIV_GIT_SHA=${{ github.sha }}
+            KRISHIV_PGO_CHECK=strict
+            RUNTIME_BASE=base-debug
+          sbom: true
+          provenance: mode=max
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Keep the debug digest
+        env:
+          DIGEST: ${{ steps.build-debug.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests-debug"
+          touch "$RUNNER_TEMP/digests-debug/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-debug-amd64
+          path: ${{ runner.temp }}/digests-debug/*
           if-no-files-found: error
           retention-days: 1
 
@@ -139,8 +167,35 @@ jobs:
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digest-arm64
+          name: digest-main-arm64
           path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+      # The `-debug` variant (a shell, busybox; distroless `debug`): the same build stage (BuildKit's cache on this
+      # builder, so no second fat-LTO link), another runtime base.
+      - name: Build and push the debug variant by digest
+        id: build-debug
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/arm64
+          build-args: |
+            KRISHIV_GIT_SHA=${{ github.sha }}
+            RUNTIME_BASE=base-debug
+          sbom: true
+          provenance: mode=max
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Keep the debug digest
+        env:
+          DIGEST: ${{ steps.build-debug.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests-debug"
+          touch "$RUNNER_TEMP/digests-debug/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-debug-arm64
+          path: ${{ runner.temp }}/digests-debug/*
           if-no-files-found: error
           retention-days: 1
 
@@ -162,8 +217,13 @@ jobs:
           egress-policy: audit
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: digest-*
+          pattern: digest-main-*
           path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: digest-debug-*
+          path: ${{ runner.temp }}/digests-debug
           merge-multiple: true
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -185,6 +245,10 @@ jobs:
             tags="$tags $IMAGE:${version%.*} $IMAGE:latest"
           fi
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          # The debug variant: every tag with `-debug` (":latest-debug", ":0.3-debug", ":0.3.2-debug").
+          debug_tags=""
+          for t in $tags; do debug_tags="$debug_tags $t-debug"; done
+          echo "debug_tags=${debug_tags# }" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Merge the platform images into one manifest list
         id: manifest
@@ -202,9 +266,31 @@ jobs:
           docker buildx imagetools inspect "$first"
           digest="$(docker buildx imagetools inspect "$first" --format '{{json .Manifest}}' | jq -r .digest)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Merge the debug variant's platform images into one manifest list
+        id: manifest-debug
+        working-directory: ${{ runner.temp }}/digests-debug
+        env:
+          TAGS: ${{ steps.tags.outputs.debug_tags }}
+        run: |
+          set -euo pipefail
+          test "$(ls | wc -l)" -eq 2 || { echo "::error::expected an amd64 and an arm64 debug digest"; ls; exit 1; }
+          args=()
+          for t in $TAGS; do args+=(-t "$t"); done
+          # shellcheck disable=SC2046
+          docker buildx imagetools create "${args[@]}" $(printf "$IMAGE@sha256:%s " *)
+          first="${TAGS%% *}"
+          docker buildx imagetools inspect "$first"
+          digest="$(docker buildx imagetools inspect "$first" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Attest build provenance of the manifest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/krishivai/krishiv
           subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+      - name: Attest build provenance of the debug manifest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/krishivai/krishiv
+          subject-digest: ${{ steps.manifest-debug.outputs.digest }}
           push-to-registry: true
