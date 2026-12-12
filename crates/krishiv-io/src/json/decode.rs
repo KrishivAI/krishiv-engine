@@ -284,8 +284,8 @@ impl WholeText {
         })
     }
 
-    /// The bytes [`Self::line`] and the record's raw text (built when the
-    /// line has marks) hold beside `bytes`.
+    /// The bytes [`Self::line`], the record's raw text (built when the line
+    /// has marks) and the value tree parsed from it hold beside `bytes`.
     pub(crate) fn line_size(o: &JsonOptions, bytes: &[u8]) -> usize {
         let named_malformed = o.charset_named
             && match o.charset {
@@ -296,10 +296,15 @@ impl WholeText {
         if named_malformed {
             return Charset::Utf8.decoded_len(bytes);
         }
-        match Self::malformed_size(o, o.charset, bytes) {
-            Some(marked) => marked.saturating_add(Charset::Utf8.decoded_len(bytes)),
-            None => o.charset.decoded_len(bytes),
-        }
+        let (built, text) = match Self::malformed_size(o, o.charset, bytes) {
+            Some(marked) => (marked, Charset::Utf8.decoded_len(bytes)),
+            None => (0, o.charset.decoded_len(bytes)),
+        };
+        built
+            .saturating_add(text)
+            .saturating_add(super::tree_size::tree_size(
+                o.syntax, o.charset, bytes, text,
+            ))
     }
 
     /// A line's `bytes`.
@@ -849,7 +854,7 @@ fn parse_scalar(c: &mut Cur<'_>, text: &str) -> Result<JVal, Reason> {
 }
 
 /// An open container of [`parse_value`]'s explicit stack.
-enum Frame {
+pub(crate) enum Frame {
     /// An object: its start, its members so far and the (keyed) name of the
     /// member whose value is being parsed.
     Object {
@@ -1433,7 +1438,8 @@ impl JsonDecoder {
                         let shown = self.o.mode == Mode::FailFast
                             || self.outs.iter().any(|o| matches!(o, Out::Corrupt));
                         // The decoded text (with the marks of a malformed
-                        // file) and the shown text are reserved before they
+                        // file), the shown text and the value tree parsed
+                        // from the text are reserved before they
                         // are built, beside the bytes: a step without ranges
                         // has the framework ask for them.
                         match planned {
@@ -1452,9 +1458,16 @@ impl JsonDecoder {
                                     } else {
                                         0
                                     };
+                                    let decoded = charset.decoded_len(body);
                                     malformed
-                                        .unwrap_or_else(|| charset.decoded_len(body))
+                                        .unwrap_or(decoded)
                                         .saturating_add(raw)
+                                        .saturating_add(super::tree_size::tree_size(
+                                            self.o.syntax,
+                                            charset,
+                                            body,
+                                            decoded,
+                                        ))
                                 });
                                 if let Some(size) = size.filter(|s| *s > 0) {
                                     *planned = Plan::Asked(size);

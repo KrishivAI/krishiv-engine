@@ -88,7 +88,10 @@ use crate::aggregate::{AggregateExpr, AggregateOutput};
 use crate::error::Result;
 use crate::join::JoinType;
 use crate::operators::{FetchSlot, RowStageSettings, SortKey};
-use crate::planner::{ExplainNode, RowLevelOperation, RowLevelWrite, WriteMode, WriteRequest};
+use crate::planner::{
+    ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
+    TableVersion, WriteMode, WriteRequest,
+};
 use crate::window::{GroupLimitPlan, WindowPlan};
 
 /// A scan of a plan, numbered by the planner.
@@ -1237,6 +1240,24 @@ impl TableWriteRequest {
             Self::RowLevel(r) => &r.table_name,
         }
     }
+
+    /// The table as the planner pinned it.
+    #[must_use]
+    pub fn base(&self) -> &TableBase {
+        match self {
+            Self::Write(w) => &w.base,
+            Self::RowLevel(r) => &r.base,
+        }
+    }
+
+    /// What the statement read from its own target.
+    #[must_use]
+    pub fn read(&self) -> Option<&ReadContext> {
+        match self {
+            Self::Write(w) => w.read.as_ref(),
+            Self::RowLevel(r) => r.read.as_ref(),
+        }
+    }
 }
 
 plan_data!(
@@ -1253,7 +1274,28 @@ plan_data!(
         OverwriteDynamic,
     }
 );
-plan_data!(struct WriteRequest { mode, table_name, input_schema, options, write_id });
+plan_data!(
+    enum TableVersion {
+        Absent,
+        Iceberg { table_uuid, ref_name, snapshot_id },
+        Delta { version },
+    }
+);
+plan_data!(
+    enum Isolation {
+        Serializable,
+        Snapshot,
+    }
+);
+plan_data!(struct TableBase { version, schema_id, spec_id, format_version, metadata_id, isolation });
+plan_data!(
+    enum ReadFiles {
+        Exact(files),
+        Unknown,
+    }
+);
+plan_data!(struct ReadContext { filter, files });
+plan_data!(struct WriteRequest { mode, table_name, input_schema, options, write_id, base, read });
 plan_data!(
     enum RowLevelOperation {
         Delete,
@@ -1261,7 +1303,9 @@ plan_data!(
         Merge,
     }
 );
-plan_data!(struct RowLevelWrite { op, table_name, input_schema, touched, read_filter, options, write_id });
+plan_data!(
+    struct RowLevelWrite { op, table_name, input_schema, touched, read_filter, options, write_id, base, read }
+);
 
 plan_data!(enum PhysNode {
     Scan(scan),

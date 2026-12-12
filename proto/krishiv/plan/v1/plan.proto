@@ -243,6 +243,12 @@ message TableWriteRequest {
   // Plain text only: an inline secret or a URL with credentials fails to encode.
   repeated MapLiteralEntry options = 5;
   optional string write_id = 6;
+  // feature: table_write_base
+  // The table as the planner pinned it; absent: no table yet (`TableVersion` absent).
+  TableBase base = 7;
+  // feature: table_write_base
+  // What the statement read from its own target; absent: no scan of the target.
+  ReadContext read = 8;
 }
 
 // feature: table_write
@@ -269,6 +275,60 @@ message RowLevelWriteRequest {
   // Plain text only, as `TableWriteRequest.options`.
   repeated MapLiteralEntry options = 6;
   optional string write_id = 7;
+  // feature: table_write_base
+  // As `TableWriteRequest.base`, with the isolation level read at planning.
+  TableBase base = 8;
+  // feature: table_write_base
+  // As `TableWriteRequest.read`.
+  ReadContext read = 9;
+}
+
+// feature: table_write_base
+// The table state a write was planned against (commit protocol §4).
+message TableBase {
+  oneof version {
+    IcebergVersion iceberg = 1;
+    DeltaVersion delta = 2;
+  }
+  optional int32 schema_id = 3;
+  optional int32 spec_id = 4;
+  optional uint32 format_version = 5;
+  optional string metadata_id = 6;
+  Isolation isolation = 7;
+}
+
+// feature: table_write_base
+message IcebergVersion {
+  string table_uuid = 1;
+  string ref_name = 2;
+  // Absent: an empty table, or a ref the write creates.
+  optional sint64 snapshot_id = 3;
+}
+
+// feature: table_write_base
+message DeltaVersion {
+  uint64 version = 1;
+}
+
+// feature: table_write_base
+// An Iceberg row-level write's isolation level; unspecified: none read.
+enum Isolation {
+  ISOLATION_UNSPECIFIED = 0;
+  ISOLATION_SERIALIZABLE = 1;
+  ISOLATION_SNAPSHOT = 2;
+}
+
+// feature: table_write_base
+// What a statement read from its own target.
+message ReadContext {
+  // The OR over every scan of the target (an expression table index); absent: some scan
+  // read the whole table.
+  optional uint32 filter = 1;
+  // The union of the file paths every scan read, each once; meaningful only when
+  // `files_known`.
+  repeated string files = 2;
+  // False: the files read are not known, so every file counts as read.
+  bool files_known = 3;
 }
 
 // feature: table_write

@@ -227,7 +227,7 @@ CI fails on commits without a `Signed-off-by` line (`cargo xtask dco`).
 
 ## CI tiers
 
-CI runs in three tiers, so a pull request gets its answer in about 20 minutes:
+CI runs in four tiers, so a pull request gets its answer in about 25 minutes:
 
 - **Pull request:** the fast gates (format, clippy, lint, deny, machete, layering, protos, policy, docs, Python
   quality, which also lints the workflow helpers in `.github/scripts/`) and the tests of the crates you changed plus
@@ -242,10 +242,19 @@ CI runs in three tiers, so a pull request gets its answer in about 20 minutes:
   `crates/krishiv-kernels/` and those four root files only. No other crate has a Miri job, so a pull request elsewhere
   gets no Miri run even if it changes `unsafe` code; a change to the Python package or bindings (or any file under
   `bench/queries/`, which the Python tests read) builds one smoke wheel (abi3, CPython 3.11) and runs the Python
-  tests; a change to the benchmarked paths runs CodSpeed. The build-time and size budgets are measured on the pull
-  request; wheel sizes are measured on `main` every night.
-- **Merge queue:** the whole workspace test suite, the two main wheels (abi3 and free-threaded 3.14t), clippy,
-  docs and layering, so `main` stays green.
+  tests; a pull request labelled `perf` runs CodSpeed on the benchmarked paths. The UI job runs only for `ui/` and
+  the committed UI assets, the proto checks only for the protos, their generators and the crates holding the
+  generated code, and the npm package's job only for `js/` or a Rust change that reaches `crates/krishiv-node`.
+  Diff coverage, the feature-gated test runs and doctests (`test-extra`) and the build-time and size budgets run in
+  the merge queue, not on the pull request: there their required checks (`diff-coverage`, `test`, `budgets`) pass at
+  once. To run them on the pull request, add the `run-full-ci` label and re-run CI. Wheel sizes are measured on
+  `main` every night.
+- **Merge queue:** the whole workspace test suite with `test-extra`, diff coverage of the queued change, the
+  build-time and size budgets (the `budget-approved` and `unsafe-reviewed` labels apply as on the pull request), the
+  two main wheels (abi3 and free-threaded 3.14t) when the wheels can change, clippy, docs and layering, so `main`
+  stays green. A failing gate takes the pull request out of the queue.
+- **Each push to `main`:** CodeQL for every language (`codeql.yml`), CodSpeed, the full wheel matrix and the
+  publish dry run (`main-push.yml`).
 - **Nightly and release branches:** each feature checked on its own (`hack`, `cargo hack check --each-feature`),
   MSRV, all Miri jobs, fuzz builds, every wheel target, `--all-features`, the golden profiles, the PySpark suites,
   compatibility runs and the release dry run. A failed nightly is fixed in one `ci/nightly-fixes-<date>` pull

@@ -53,7 +53,16 @@ impl Session {
 
     /// [`Self::sql`] and whether the statement was a command (not a query).
     pub(crate) async fn sql_kind(&self, query: &str) -> Result<(DataFrame, bool), KrishivError> {
-        self.sql_ran(query, false)
+        self.sql_kind_with(query, super::Substitution::Due).await
+    }
+
+    /// [`Self::sql_kind`] for text whose `${name}` references are already substituted or not.
+    pub(crate) async fn sql_kind_with(
+        &self,
+        query: &str,
+        substitution: super::Substitution,
+    ) -> Result<(DataFrame, bool), KrishivError> {
+        self.sql_ran(query, false, substitution)
             .await
             .and_then(super::Ran::into_frame)
     }
@@ -64,6 +73,7 @@ impl Session {
         &self,
         query: &str,
         queries_only: bool,
+        substitution: super::Substitution,
     ) -> Result<super::Ran, KrishivError> {
         self.check_open()?;
         let (session, text) = (self.clone(), query.to_owned());
@@ -78,7 +88,7 @@ impl Session {
                 let trace = crate::telemetry::QueryTrace::of(seq, &text);
                 let span = trace.prepare_span(&crate::telemetry::Who::of(&session));
                 session
-                    .sql_here_marked(&text, marker, &class, queries_only)
+                    .sql_here_marked(&text, marker, &class, queries_only, substitution)
                     .instrument(span)
                     .await
                     .map(|ran| match ran {

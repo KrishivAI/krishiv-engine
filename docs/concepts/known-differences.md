@@ -28,6 +28,12 @@ The parameters inside an error message follow Spark 4.x, also for a Spark
 (`` `spark_catalog`.`dummy` ``) where Spark 3.5 names it without
 (`` `dummy` ``).
 
+The same holds for the Spark 4.0 and 4.1 profiles where the registry has only the
+newer shape: `REQUIRES_SINGLE_PART_NAMESPACE` for a function such as
+`system.builtin.abs` (a two-part namespace before Spark 4.2) carries the
+parameter `identifier` (`` `system`.`builtin` ``, the namespace only), where
+Spark 3.5, 4.0 and 4.1 carry `namespace` (`` `system`.`builtin` ``).
+
 ## Python UDF errors with an older PySpark client
 
 In server mode a Python UDF worker runs the result checks of Spark 4.2.0 with every client version. Where the
@@ -163,6 +169,15 @@ column with an alias to read it by name.
   Connect). Spark 4.3.0 reports `FAILED_READ_FILE`, saying the file does not exist.
 - Over a stored relation whose timestamps are all NULL, `from_utc_timestamp` and `to_utc_timestamp` with a literal
   zone that does not exist give NULL; Spark refuses the zone.
+
+## Spark internal errors, reproduced by class
+
+Some statements fail in Spark with `INTERNAL_ERROR` (SQLSTATE `XX000`): a read of a metric view with no aggregate,
+`measure()` left outside one, `measure()` of a dimension, a metric view expression over 1,024 characters, and
+`SHOW CREATE TABLE ... AS SERDE` of a metric view. Krishiv fails them with the same class, SQLSTATE and the start of
+Spark's message; the rest of Spark's text (plan dumps, `ExprId` numbers, Java exception text) is not reproduced.
+These errors are not Krishiv bugs: unlike Krishiv's own internal errors, their message is sent to Spark Connect and
+Flight SQL clients, and servers log them as a user's error.
 
 ## JARs, archives and ORC
 
@@ -481,15 +496,23 @@ returning a result:
 - a NULL pivot value for a binary or collated pivot column: Spark 4.2 compares it with the other values in a sorted
   map (and fails), earlier versions look it up in a hash map.
 
-## `spark.sql` with arguments or DataFrames over Spark Connect
+## `spark.sql` with arguments or DataFrames
 
 - A parameter value (`args=`) is written into the SQL text as a literal, so a value that is not a literal or an
   `array`, `map` or `struct` constructor of literals is `INVALID_SQL_ARG`, as in Spark; a constructor's value must be
   of a type a literal's SQL text carries.
-- DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. A command over one (`CREATE VIEW v AS SELECT *
-  FROM {t}`) is refused, where Spark runs it.
-- `spark.sql(args=...)` is not supported by the `krishiv` Python package's embedded session
-  (`NOT_IMPLEMENTED`).
+- DataFrame arguments (`spark.sql("... {t}", t=df)`) work in queries. Over Spark Connect, a command over one
+  (`CREATE TEMPORARY VIEW v AS SELECT * FROM {t}`) is refused, where Spark runs it; the `krishiv` package runs it. A
+  permanent view over one is refused in both (`INVALID_TEMP_OBJ_REFERENCE`: the argument is a temporary view).
+- With `spark.sql.parser.escapedStringLiterals=true`, a string argument that holds `${` is refused
+  (`KRISHIV_UNSUPPORTED_FEATURE`), also for Connect `args=` and `EXECUTE IMMEDIATE ... USING`; Spark accepts it.
+- A typed literal argument is one of `DATE`, `TIMESTAMP`, `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ` or `TIME`; an ANSI
+  year-month or day-time interval (`INTERVAL '3' DAY`) is bound as its SQL text; a calendar interval argument is
+  `INVALID_SQL_ARG`, where Spark binds it.
+- `F.expr("...")` in the embedded `krishiv` package reads the string when it is called, with the `${...}`
+  substitution and parser settings of the active session at that moment; Spark reads it when a query uses the column,
+  with the settings of the session that runs the query. A setting changed in between, or a column built under one
+  session and used in another, gives a different value.
 
 ## `createDataFrame` inputs in Python
 

@@ -86,6 +86,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [A value of a Spark config key that Spark accepts and Krishiv refuses](../concepts/known-differences.md#a-value-of-a-spark-config-key-that-spark-accepts-and-krishiv-refuses) |
 | [Encryption keys in column names](../concepts/known-differences.md#encryption-keys-in-column-names) |
 | [Errors without Spark's position or class](../concepts/known-differences.md#errors-without-sparks-position-or-class) |
+| [Spark internal errors, reproduced by class](../concepts/known-differences.md#spark-internal-errors-reproduced-by-class) |
 | [JARs, archives and ORC](../concepts/known-differences.md#jars-archives-and-orc) |
 | [`DISTRIBUTE BY` under a `LIMIT`, and partition numbers](../concepts/known-differences.md#distribute-by-under-a-limit-and-partition-numbers) |
 | [`repartition(n)`, `coalesce(n)` and the files a write makes](../concepts/known-differences.md#repartitionn-coalescen-and-the-files-a-write-makes) |
@@ -105,7 +106,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [Parquet `VARIANT` annotation settings](../concepts/known-differences.md#parquet-variant-annotation-settings) |
 | [`schema_of_variant` with `spark.sql.caseSensitive=true`](../concepts/known-differences.md#schema_of_variant-with-sparksqlcasesensitivetrue) |
 | [`PIVOT` cases Spark answers from undefined state are refused](../concepts/known-differences.md#pivot-cases-spark-answers-from-undefined-state-are-refused) |
-| [`spark.sql` with arguments or DataFrames over Spark Connect](../concepts/known-differences.md#sparksql-with-arguments-or-dataframes-over-spark-connect) |
+| [`spark.sql` with arguments or DataFrames](../concepts/known-differences.md#sparksql-with-arguments-or-dataframes) |
 | [`createDataFrame` inputs in Python](../concepts/known-differences.md#createdataframe-inputs-in-python) |
 | [SQL functions over `TIME` with `spark.sql.timeType.enabled` off](../concepts/known-differences.md#sql-functions-over-time-with-sparksqltimetypeenabled-off) |
 | [`describe`, `summary`, `freqItems` and sampling in Python](../concepts/known-differences.md#describe-summary-freqitems-and-sampling-in-python) |

@@ -75,15 +75,15 @@ function packageVersion(req: NodeRequire, manifest: string): string | undefined 
 }
 
 /**
- * Refuses a platform package of another version than `krishiv`: the packages are published in lockstep, each
- * platform package stamped with `krishiv`'s version at pack time (js/scripts/npm-packages.mjs). The package
+ * Refuses a platform package of another version than `@krishivai/krishiv`: the packages are published in lockstep, each
+ * platform package stamped with `@krishivai/krishiv`'s version at pack time (js/scripts/npm-packages.mjs). The package
  * version, not the addon's own crate version, is compared: the crates and the npm packages are versioned apart
  * between releases. The `KRISHIV_NATIVE_ENGINE` override (local builds, CI) is not checked: it names a binary on
  * purpose.
  */
 export function checkVersion(pkg: string, got: string | undefined, want: string | undefined): void {
   if (got !== undefined && want !== undefined && got !== want) {
-    throw new KrishivError(`${pkg} is version ${got} but krishiv is ${want}; install the same version of both`, {
+    throw new KrishivError(`${pkg} is version ${got} but @krishivai/krishiv is ${want}; install the same version of both`, {
       errorClass: "KRISHIV_NATIVE_ENGINE_UNAVAILABLE",
     });
   }

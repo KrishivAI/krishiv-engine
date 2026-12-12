@@ -407,20 +407,106 @@ fn ci_policy_wiring() {
         "the wheel legs come from `changes`"
     );
     // Tier 3: nightly and release branches only (a skipped required check passes).
-    for name in ["hack-shard", "release-dry-run", "fuzz-build", "msrv"] {
+    for name in ["hack-shard", "release-dry-run", "msrv"] {
         let condition = "    if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'";
         assert!(
             job(&ci, name).lines().any(|line| line == condition),
             "{name} runs nightly only"
         );
     }
+    // The fuzz build also runs on a pull request and in the merge queue when fuzz/ or a crate it links changes
+    // (nightly 48755805950: it broke on main unseen); the `docs-rust` check follows the same path filter.
+    assert!(
+        job(&ci, "fuzz-build").lines().any(|line| line
+            == "    if: needs.changes.outputs.rust == 'true' && (needs.changes.outputs.fuzz == 'true' || (github.event_name != 'pull_request' && github.event_name != 'merge_group'))"),
+        "fuzz-build runs nightly, or when its paths change"
+    );
+    assert!(
+        job(&ci, "docs-rust").lines().any(|line| line
+            == "    if: needs.changes.outputs.docsref == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')"),
+        "docs-rust runs on a pull request or in the merge queue, when its paths change"
+    );
+    assert!(
+        job(&ci, "docs-rust").contains("cargo xtask docs-rust --check"),
+        "docs-rust checks the generated pages"
+    );
+    // The fuzz path filter lists every `krishiv-*` crate the fuzz workspace resolves, and every crate a target
+    // includes by `#[path]` (review of #1256).
+    let filter = ci
+        .lines()
+        .find(|line| line.contains("grep -qE '^(fuzz/|crates/krishiv-("))
+        .expect("the fuzz path filter");
+    let fuzz_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz");
+    let lock = std::fs::read_to_string(fuzz_root.join("Cargo.lock")).expect("fuzz/Cargo.lock");
+    for name in lock
+        .lines()
+        .filter_map(|l| l.strip_prefix("name = \"krishiv-")?.strip_suffix('"'))
+        .filter(|n| *n != "fuzz")
+    {
+        let listed = filter.contains(&format!("|{name}|"))
+            || filter.contains(&format!("({name}|"))
+            || filter.contains(&format!("|{name})"));
+        assert!(
+            listed,
+            "the fuzz filter lacks krishiv-{name} (fuzz/Cargo.lock links it)"
+        );
+    }
+    for entry in std::fs::read_dir(fuzz_root.join("fuzz_targets")).expect("fuzz targets") {
+        let text = std::fs::read_to_string(entry.expect("entry").path()).expect("target source");
+        for line in text
+            .lines()
+            .filter(|l| l.contains("#[path = \"../../crates/"))
+        {
+            let path = line
+                .split("../../")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .expect("path");
+            let krate = path
+                .split('/')
+                .nth(1)
+                .expect("crate")
+                .trim_start_matches("krishiv-");
+            let listed = filter.contains(&format!("|{krate}|"))
+                || filter.contains(&format!("({krate}|"))
+                || filter.contains(&format!("|{krate})"))
+                || filter.contains(&path.replace('.', "\\."));
+            assert!(listed, "the fuzz filter lacks the included file {path}");
+        }
+    }
     // The required `hack` check passes a skipped partition only on a pull request or in the merge queue.
     let hack = job(&ci, "hack");
     for needle in [
-        "    needs: [changes, hack-shard]\n",
+        "    needs: [changes, hack-shard, fuzz-build, docs-rust]\n",
+        // A docs-only change under docs/reference/rust/ has rust=false but runs docs-rust, so `hack` must run too.
+        "    if: always() && (needs.changes.outputs.rust == 'true' || needs.changes.outputs.docsref == 'true')\n",
+        "FUZZ: ${{ needs.fuzz-build.result }}",
+        "DOCS: ${{ needs.docs-rust.result }}",
         "[ \"$RESULT\" = success ] || { [ \"$RESULT\" = skipped ] && { [ \"$EVENT\" = pull_request ] || [ \"$EVENT\" = merge_group ]; }; }",
     ] {
         assert!(hack.contains(needle), "hack lacks {needle:?}");
+    }
+    // The rejecting loop itself, run for each result: success and skipped pass; failure and cancelled fail.
+    let reject = "for r in \"$FUZZ\" \"$DOCS\"; do [ \"$r\" != failure ] && [ \"$r\" != cancelled ] || exit 1; done";
+    assert!(
+        hack.contains(reject),
+        "hack lacks the loop rejecting failed fuzz-build and docs-rust results"
+    );
+    for (result, passes) in [
+        ("success", true),
+        ("skipped", true),
+        ("failure", false),
+        ("cancelled", false),
+    ] {
+        for (fuzz, docs) in [(result, "success"), ("success", result)] {
+            let status = std::process::Command::new("bash")
+                .args(["-c", reject])
+                .env("FUZZ", fuzz)
+                .env("DOCS", docs)
+                .status()
+                .expect("bash runs");
+            assert_eq!(status.success(), passes, "FUZZ={fuzz} DOCS={docs}");
+        }
     }
     // The fuzz targets are built by their own job.
     let fuzz_build = job(&ci, "fuzz-build");
@@ -501,10 +587,105 @@ fn ci_policy_wiring() {
         .find(|l| l.starts_with("    if: "))
         .unwrap_or_default()
         .to_owned();
+    // CI split (owner 2026-12-10), tier B: the wheels run on a pull request and in the merge queue only when
+    // the wheels can change; `changes.python` is computed for both events (nightly sets it).
     assert!(
         !wheels_if.contains("merge_group")
-            && wheels_if.contains("github.event_name != 'pull_request'"),
-        "the wheels run in the merge queue: {wheels_if}"
+            && wheels_if.contains("needs.changes.outputs.python == 'true'"),
+        "the wheels run when the wheels can change: {wheels_if}"
+    );
+    assert!(
+        changes.contains("if { [ \"$EVENT\" = \"pull_request\" ] || [ \"$EVENT\" = \"merge_group\" ]; } && ! git diff"),
+        "changes.python is path-scoped in the merge queue too"
+    );
+    // Tier B: the UI and proto checks follow their paths.
+    for (name, output) in [
+        ("ui", "ui"),
+        ("connect-protos", "protos"),
+        ("plan-protos", "protos"),
+        ("admin-protos", "protos"),
+    ] {
+        let condition = format!("needs.changes.outputs.{output} == 'true'");
+        assert!(
+            job(&ci, name)
+                .lines()
+                .any(|l| l.starts_with("    if: ") && l.contains(&condition)),
+            "{name} is path-scoped on {output}"
+        );
+    }
+    // Tier C: test-extra, budgets-measure and the budgets gate run in the merge queue and with the
+    // `run-full-ci` label; on any other pull request each reports its check at once (every step after the
+    // pass-through is guarded by `changes.full`).
+    assert!(
+        changes.contains(
+            "full=$(gh api \"repos/$REPO/issues/$PR/labels\" --jq 'any(.[]; .name == \"run-full-ci\")')"
+        ) && changes.contains("      full: ${{ steps.full.outputs.full }}\n"),
+        "changes lacks the `full` output"
+    );
+    for name in ["test-extra", "budgets-measure", "budgets"] {
+        let body = job(&ci, name);
+        let steps: Vec<&str> = body.split("\n      - ").skip(1).collect();
+        assert!(
+            steps.len() > 2
+                && steps[1].contains(
+                    "name: CI split pass-through\n        if: needs.changes.outputs.full != 'true'"
+                ),
+            "{name}: the step after the runner hardening is the pass-through"
+        );
+        for step in &steps[2..] {
+            assert!(
+                step.contains("needs.changes.outputs.full == 'true'"),
+                "{name}: a step is not guarded by `changes.full`: {step}"
+            );
+        }
+    }
+    // A queue entry whose base script ignores EVENT is not judged (bootstrap of the CI split).
+    assert!(
+        job(&ci, "budgets").contains(
+            "if [ \"$EVENT\" = merge_group ] && ! grep -qF 'EVENT:-pull_request' .github/scripts/budgets-measurement.sh; then"
+        ) && read(".github/scripts/budgets-measurement.sh").contains("event=${EVENT:-pull_request}"),
+        "the budgets gate passes a queue entry whose base cannot find a merge_group measurement"
+    );
+    for name in ["budgets-measure", "budgets", "gates-ready"] {
+        assert!(
+            job(&ci, name)
+                .lines()
+                .any(|l| l.starts_with("    if: ") && l.contains("merge_group")),
+            "{name} runs in the merge queue"
+        );
+    }
+    let coverage_job = read(".github/workflows/coverage.yml");
+    let diff_steps: Vec<&str> = coverage_job.split("\n      - ").skip(1).collect();
+    assert!(
+        diff_steps.len() > 2
+            && diff_steps[1].contains("id: split")
+            && diff_steps[1].contains(".name == \"run-full-ci\""),
+        "diff-coverage decides the CI split first"
+    );
+    for step in &diff_steps[2..] {
+        assert!(
+            step.contains("if: steps.split.outputs.full == 'true'")
+                || step.contains("if: steps.changes.")
+                || step.contains("if: steps.scope.")
+                || step.contains("&& steps.scope."),
+            "diff-coverage: a step runs without the CI split decision: {step}"
+        );
+    }
+    // Tier D: CodeQL and the full wheel matrix with the publish dry run on each push to main (and nightly).
+    let codeql = read(".github/workflows/codeql.yml");
+    assert!(
+        codeql.contains("  push:\n    branches: [main]\n  schedule:")
+            && !codeql.contains("pull_request"),
+        "codeql.yml runs on main and nightly, never on a pull request"
+    );
+    let main_push = read(".github/workflows/main-push.yml");
+    assert!(
+        main_push.contains("  push:\n    branches: [main]\n")
+            && main_push.contains("    uses: $/.github/workflows/wheels.yml\n")
+            && main_push.contains("      - run: .github/scripts/publish-dry-run.sh\n")
+            && !main_push.contains("pull_request")
+            && !main_push.contains("merge_group"),
+        "main-push.yml builds the wheel matrix and runs the publish dry run on main only"
     );
     // The nightly and the push run must not cancel each other, and a nightly failure is reported.
     assert!(
@@ -573,9 +754,9 @@ fn ci_policy_wiring() {
     }
     assert!(
         ci.contains(
-            "if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'"
+            "if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.rust == 'true'"
         ),
-        "budgets-measure is for pull requests"
+        "budgets-measure is for pull requests and the merge queue (CI split, tier C)"
     );
     // Main measurement: every commit, never cancelled, 90 days.
     let main_measure = read(".github/workflows/main-measure.yml");
@@ -674,10 +855,30 @@ fn ci_policy_wiring() {
             "{job} has one checkout"
         );
         let checkout = body.find("actions/checkout@").unwrap();
-        let first_run = body.find("run:").unwrap();
-        assert!(checkout < first_run);
+        // Before the checkout only shell that runs no repository file: the CI split pass-through and, in
+        // `budgets`, the step naming the pull request judged (its base is the event's base or the queue's).
+        let before = &body[..checkout];
         assert!(
-            body[checkout..first_run].contains("ref: ${{ github.event.pull_request.base.sha }}"),
+            !before.contains("cargo ")
+                && !before.contains(".github/scripts")
+                && !before.contains("./"),
+            "{job} runs repository code before its checkout"
+        );
+        let first_run = checkout + body[checkout..].find("run:").unwrap();
+        let base_ref = if job == "budgets" {
+            assert!(
+                before.contains("QUEUE_BASE: ${{ github.event.merge_group.base_sha }}")
+                    && before.contains("PR_BASE: ${{ github.event.pull_request.base.sha }}")
+                    && before.contains("echo \"base=$QUEUE_BASE\"")
+                    && before.contains("echo \"base=$PR_BASE\""),
+                "budgets judges against the event's base commit"
+            );
+            "ref: ${{ steps.ctx.outputs.base }}"
+        } else {
+            "ref: ${{ github.event.pull_request.base.sha }}"
+        };
+        assert!(
+            body[checkout..first_run].contains(base_ref),
             "{job} must check out the base commit, not the pull request"
         );
         assert!(
