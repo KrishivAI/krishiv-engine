@@ -43,6 +43,7 @@ pub mod parquet;
 pub mod protobuf;
 mod registry;
 
+mod held_reads;
 pub mod key_bounds;
 pub mod partition;
 mod request;
@@ -103,6 +104,7 @@ pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
 
 pub use constants::{FileConstants, scalar_column};
+pub use held_reads::HeldReads;
 pub use name_mapping::{MappedField, NameMapping};
 pub use partition::{
     DEFAULT_PARTITION, check_partition_column,

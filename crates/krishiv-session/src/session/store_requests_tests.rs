@@ -153,3 +153,58 @@ fn bytes_read_counts_the_reads_before_the_run() {
     .value(0);
     assert_eq!(u64::try_from(read).unwrap(), served);
 }
+
+/// The bounded ranges of the GETs in `log`, in order.
+fn ranges(log: &[GetRecord]) -> Vec<std::ops::Range<u64>> {
+    log.iter()
+        .filter_map(|r| match &r.range {
+            Some(object_store::GetRange::Bounded(b)) if !r.head => Some(b.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The distinct-value sample of a compared column reads its column chunk while the statement is planned;
+/// the scan takes those bytes instead of reading the chunk again.
+#[test]
+fn a_sampled_column_chunk_is_read_once_per_statement() {
+    // A footer read smaller than the file, so the column chunks are not inside the tail read.
+    let s = Session::builder()
+        .config("krishiv.io.footerReadBytes", "64")
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("t");
+    run(
+        &s,
+        &format!(
+            "INSERT OVERWRITE DIRECTORY '{}' USING parquet \
+             SELECT CAST(id % 5 AS STRING) AS k, id AS v FROM range(0, 1000, 1, 1)",
+            out.display()
+        ),
+    );
+    let file = part_file(&out);
+    let store = counted(&s);
+    let sql = format!("SELECT k, sum(v) FROM parquet.`{file}` WHERE k = '3' GROUP BY k");
+    let rows = block_on(async { s.sql(&sql).await?.collect().await }).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(arrow_array::RecordBatch::num_rows)
+            .sum::<usize>(),
+        1
+    );
+    let read = ranges(&store.take_get_log());
+    for (i, a) in read.iter().enumerate() {
+        for b in &read[i + 1..] {
+            assert!(
+                a.end <= b.start || b.end <= a.start,
+                "{a:?} and {b:?} overlap: {read:?}"
+            );
+        }
+    }
+    // The sample was taken (else the test proves nothing): EXPLAIN COST names it.
+    let notes =
+        block_on(async { s.sql(&format!("EXPLAIN COST {sql}")).await?.collect().await }).unwrap();
+    let text = format!("{:?}", notes[0].column(0));
+    assert!(text.contains("Distinct-Value Samples"), "{text}");
+}
