@@ -634,8 +634,9 @@ fn queries_under_a_declared_catalog_never_read_embedded_views_or_functions() {
         assert!(text.contains("`lake`"), "{sql}: {text}");
     }
     assert_eq!(schema_of(&s, "SELECT * FROM db.t").unwrap(), ["x"]);
-    // No write statement reaches a declared catalog's table in 0.3 (docs/guides/lakehouse-tables.md says so): it is
-    // refused naming the catalog (SK3 E5), whatever its `option.write`, and nothing of the embedded catalog changes.
+    // This catalog's tables cannot be written (docs/guides/lakehouse-tables.md): an insert is refused naming the
+    // catalog (SK3 E5), a row-level statement with Spark's refusal of a table without the capability, and nothing
+    // of the embedded catalog changes.
     for (sql, expected) in [
         (
             "INSERT INTO lake.db.t VALUES (1)",
@@ -647,12 +648,15 @@ fn queries_under_a_declared_catalog_never_read_embedded_views_or_functions() {
         ),
         (
             "DELETE FROM lake.db.t WHERE x = 1",
-            "KRISHIV_UNSUPPORTED_FEATURE",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
         ),
-        ("UPDATE lake.db.t SET x = 2", "KRISHIV_UNSUPPORTED_FEATURE"),
+        (
+            "UPDATE lake.db.t SET x = 2",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        ),
         (
             "MERGE INTO lake.db.t USING default.e ON x = a WHEN MATCHED THEN DELETE",
-            "KRISHIV_UNSUPPORTED_FEATURE",
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
         ),
     ] {
         // `error` panics when the statement succeeds; the class says which refusal it is.

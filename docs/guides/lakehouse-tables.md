@@ -60,11 +60,14 @@ Iceberg is in the Docker image and, from 0.3.1, in the Python wheel (the 0.3.0 w
 declared REST catalog: there is no `read.format("iceberg").load(path)` on a metadata file, so there is no local-file
 example. To try it, point a declared catalog at an Iceberg REST catalog you run. Reads cover position deletes, deletion vectors and equality deletes.
 
-Writing Iceberg tables is not available from SQL or the DataFrame API in 0.3: `INSERT`, `CREATE TABLE ... USING
-iceberg` and the other writes do not reach the Iceberg writer yet. The session does not route a write statement to a
-declared catalog's table in 0.3, so every Iceberg table is read-only. `INSERT INTO lake.ns.t` (and any other
-command on `lake.ns.t`) is refused with `KRISHIV_UNSUPPORTED_FEATURE` naming the catalog `lake`. Use Spark, or write the
-table as Delta or Parquet.
+Writing Iceberg tables needs a declared catalog with `krishiv.catalog.<name>.option.write = true`; without it every
+table of the catalog is read-only. With it, `INSERT INTO`, `INSERT OVERWRITE`, `DataFrame.writeTo(...).append()`,
+`insertInto` and append-mode `saveAsTable` write through the catalog, and `DELETE` and `UPDATE` rewrite the data files
+they touch (copy-on-write). A `DELETE` whose condition selects whole data files (by partition or by column
+statistics) removes them without rewriting anything, as Spark does. Not yet available: `CREATE TABLE ... USING
+iceberg`, `REPLACE` and overwrite-mode DataFrame writes, and `MERGE INTO` an Iceberg table (refused with
+`KRISHIV_UNSUPPORTED_FEATURE`). On a read-only catalog `INSERT` is refused with `KRISHIV_UNSUPPORTED_FEATURE` naming
+the catalog, and `DELETE`, `UPDATE` and `MERGE` with Spark's `UNSUPPORTED_FEATURE.TABLE_OPERATION`.
 
 ## Declare a catalog
 
