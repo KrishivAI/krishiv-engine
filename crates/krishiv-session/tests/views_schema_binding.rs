@@ -730,6 +730,8 @@ fn a_qualified_window_column_of_an_evolution_view_forwards_like_the_bare_one() {
     );
     let bare = rows(&s, "SELECT CAST(window(w, '1 hour') AS STRING) FROM pv");
     let qualified = rows(&s, "SELECT CAST(window(pv.w, '1 hour') AS STRING) FROM pv");
-    assert_eq!(bare.len(), 1);
+    // Spark 4.2.0 (UTC, real run): both forms return the one window of the 10:15 row. The exact value is pinned so
+    // a regression shared by both forms (a null or shifted window) fails; the equality keeps them in step.
+    assert_eq!(bare, ["{2024-01-01 10:00:00, 2024-01-01 11:00:00}"]);
     assert_eq!(qualified, bare);
 }
