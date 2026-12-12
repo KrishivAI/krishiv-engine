@@ -2273,6 +2273,21 @@ async fn sql_reads_the_data_frames_it_is_given() {
         run(&server, answer).await.expect("runs"),
         strings(&[&["3"]])
     );
+    // As Spark 4.2.0 (a run of `transformWithRelations`): the reference replaces a client view
+    // of its alias and the name is gone afterwards.
+    sql_command(
+        &server,
+        parameterised("CREATE TEMP VIEW frame_0 AS SELECT 7 AS id", &[], &[]),
+    )
+    .await
+    .expect("creates");
+    sql_command(&server, referencing("SELECT * FROM frame_0", &[]))
+        .await
+        .expect("analyzes");
+    let status = run(&server, sql("SELECT id FROM frame_0"))
+        .await
+        .expect_err("dropped");
+    assert_eq!(error_class(&status), "TABLE_OR_VIEW_NOT_FOUND");
     // Its errors surface at `sql()`, as Spark's do.
     let status = sql_command(&server, referencing("SELECT nope FROM frame_0", &[]))
         .await

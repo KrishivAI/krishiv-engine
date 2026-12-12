@@ -234,6 +234,24 @@ impl Drop for Views<'_> {
     }
 }
 
+/// Drops the views a query's `WithRelations` aliases name. Spark 4.2.0 (`transformWithRelations`)
+/// registers each reference as a temporary view under its alias for the analysis and drops it
+/// after, so a client view of that name is replaced and then gone (probed on Spark 4.2.0:
+/// `v` read `0..4` before, `TABLE_OR_VIEW_NOT_FOUND` after). Krishiv reads the references as
+/// `WITH` definitions and never touches the views, so the drop is made here.
+pub(super) fn drop_reference_views(session: &Session, command: &pb::SqlCommand) {
+    let Some(RelType::WithRelations(w)) = command.input.as_ref().and_then(|r| r.rel_type.as_ref())
+    else {
+        return;
+    };
+    for reference in &w.references {
+        if let Some(RelType::SubqueryAlias(a)) = &reference.rel_type {
+            // `false` when no view had the name.
+            let _ = session.drop_temp_view(&a.alias);
+        }
+    }
+}
+
 /// Runs a command with DataFrame arguments (`spark.sql("INSERT INTO t SELECT * FROM {d}", d=df)`),
 /// or `None` when the statement is a query (or not a shape this handles), which the caller
 /// analyzes and answers as it is. As Spark 4.2.0 does: each argument is a temporary view under
