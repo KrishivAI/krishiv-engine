@@ -1146,6 +1146,36 @@ fn formatted_explain_names_the_cache_scan_node_as_spark_does() {
     assert!(!text.contains("__krishiv_cache"), "{text}");
 }
 
+/// Spark 4.2.0: a cache shows in `EXPLAIN` before its first action, by `CACHE LAZY TABLE` or
+/// `cache()`, in every mode; explaining fills nothing and the next action runs the cached plan.
+#[test]
+fn explain_shows_a_cache_before_its_first_action() {
+    use krishiv_session::ExplainMode;
+    let s = int_session(vec![1, 2]);
+    run_sql(
+        &s,
+        "CACHE LAZY TABLE c AS SELECT CAST(id AS DECIMAL(10, 2)) a, make_interval(0, 1) i \
+         FROM range(5)",
+    );
+    let df = block_on(s.sql("SELECT * FROM c")).unwrap();
+    for mode in [
+        ExplainMode::Simple,
+        ExplainMode::Formatted,
+        ExplainMode::Cost,
+    ] {
+        let text = block_on(df.explain(mode)).unwrap();
+        assert!(text.contains("Scan In-memory table c"), "{text}");
+        assert!(text.contains("InMemoryRelation"), "{text}");
+        assert!(!text.contains("__krishiv"), "{text}");
+    }
+    assert_eq!(block_on(df.count()).unwrap(), 5);
+
+    let frame = s.table("t").cache();
+    let text = block_on(frame.explain(ExplainMode::Simple)).unwrap();
+    assert!(text.contains("InMemoryTableScan"), "{text}");
+    assert_eq!(block_on(frame.count()).unwrap(), 2);
+}
+
 /// The first line of `section` that holds `needle`.
 fn line_with<'a>(section: &'a str, needle: &str, text: &str) -> &'a str {
     section
@@ -1416,4 +1446,149 @@ fn explain_keeps_a_join_over_cached_scans() {
             assert_eq!(count("InMemoryRelation"), expected, "{read}: {text}");
         }
     }
+}
+
+/// Spark 4.2.0: `EXPLAIN FORMATTED` ends an `InMemoryRelation`'s arguments with the order the
+/// cached plan's rows are in, where it has one.
+#[test]
+fn formatted_explain_lists_a_cached_plans_ordering() {
+    let s = int_session(vec![1, 2]);
+    let run = |sql: &str| block_on(block_on(s.sql(sql)).unwrap().collect()).unwrap();
+    run(
+        "CREATE TEMPORARY VIEW src AS SELECT c0 AS a, c0 + 1 AS b FROM \
+         (SELECT * FROM t AS t(c0))",
+    );
+    let cases: [(&str, &str); 16] = [
+        (
+            "SELECT a, b FROM src ORDER BY a DESC, b",
+            "a DESC NULLS LAST, b ASC NULLS FIRST",
+        ),
+        (
+            "SELECT a FROM src ORDER BY a NULLS LAST",
+            "a ASC NULLS LAST",
+        ),
+        (
+            "SELECT a FROM (SELECT a, b FROM src ORDER BY a, b)",
+            "a ASC NULLS FIRST",
+        ),
+        ("SELECT b FROM (SELECT a, b FROM src ORDER BY a, b)", ""),
+        (
+            "SELECT a AS z, a AS w FROM (SELECT a FROM src ORDER BY a)",
+            "w ASC NULLS FIRST",
+        ),
+        (
+            "SELECT a, a AS z FROM (SELECT a FROM src ORDER BY a) WHERE a > 0",
+            "z ASC NULLS FIRST",
+        ),
+        ("SELECT a FROM src SORT BY a", "a ASC NULLS FIRST"),
+        (
+            "SELECT a FROM src ORDER BY 1 + 0 > 0, a",
+            "a ASC NULLS FIRST",
+        ),
+        (
+            "WITH q AS (SELECT a FROM src ORDER BY a) SELECT * FROM q",
+            "a ASC NULLS FIRST",
+        ),
+        ("SELECT * FROM range(3)", "id ASC NULLS FIRST"),
+        (
+            "SELECT id AS k, id + 1 AS m FROM range(3, 0, -1)",
+            "k DESC NULLS LAST",
+        ),
+        ("SELECT a FROM src ORDER BY a LIMIT 1", ""),
+        // `Offset` is an `OrderPreservingUnaryNode`; `LIMIT .. OFFSET` goes through `GlobalLimit`.
+        ("SELECT a FROM src ORDER BY a OFFSET 1", "a ASC NULLS FIRST"),
+        ("SELECT a FROM src ORDER BY a LIMIT 5 OFFSET 1", ""),
+        (
+            "SELECT a, count(*) FROM (SELECT a FROM src ORDER BY a) GROUP BY a",
+            "",
+        ),
+        ("SELECT a FROM src", ""),
+    ];
+    for (i, (query, expected)) in cases.iter().enumerate() {
+        run(&format!("CACHE TABLE c{i} AS {query}"));
+        let df = block_on(s.sql(&format!("SELECT * FROM c{i}"))).unwrap();
+        let text = block_on(df.explain(krishiv_session::ExplainMode::Formatted)).unwrap();
+        let (_, arguments) = text
+            .split_once(") InMemoryRelation\nArguments: ")
+            .expect(&text);
+        let line = arguments.lines().next().unwrap();
+        let (_, keys) = line.split_once("1 replicas)").expect(&text);
+        let mut shown = keys.to_owned();
+        while let Some(at) = shown.find('#') {
+            let digits = shown[at + 1..]
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(shown.len() - at - 1);
+            shown.replace_range(at..=at + digits, "");
+        }
+        let expected = match *expected {
+            "" => String::new(),
+            keys => format!(", [{keys}]"),
+        };
+        assert_eq!(shown, expected, "{query}\n{text}");
+        let simple = block_on(df.explain(krishiv_session::ExplainMode::Simple)).unwrap();
+        let relation = line_with(&simple, "InMemoryRelation [", &simple);
+        assert!(relation.ends_with("1 replicas)"), "{simple}");
+        run(&format!("UNCACHE TABLE c{i}"));
+    }
+}
+
+/// Spark's `InMemoryRelation.computeStats` reads the cached plan's statistics until the cache
+/// holds data: `EXPLAIN COST` shows the same relation estimate before and after the first action.
+#[test]
+fn an_unfilled_cache_reports_its_plans_row_estimate() {
+    let s = int_session(vec![1, 2, 3]);
+    run_sql(&s, "CACHE LAZY TABLE small AS SELECT * FROM t");
+    let cost = |s: &Session| {
+        let df = block_on(s.sql("SELECT * FROM small")).unwrap();
+        block_on(df.explain(krishiv_session::ExplainMode::Cost)).unwrap()
+    };
+    let before = cost(&s);
+    assert!(before.contains("rowCount=3"), "{before}");
+    run_sql(&s, "SELECT count(*) FROM small");
+    let after = cost(&s);
+    assert!(after.contains("rowCount=3"), "{after}");
+}
+
+/// An unfilled cache over a source without statistics prints the same default `rowCount` as a
+/// plain scan of it, and the join `EXPLAIN` plans is the same before and after the first action
+/// (the provider's statistics are asserted by the unit test in `cache.rs`).
+#[test]
+fn an_unfilled_cache_over_a_source_without_statistics_explains_as_a_plain_scan() {
+    let s = int_session(vec![1, 2, 3]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.csv");
+    std::fs::write(&path, "id\n1\n2\n3\n").unwrap();
+    run_sql(
+        &s,
+        &format!(
+            "CREATE TEMPORARY VIEW f USING csv OPTIONS (path '{}', header 'true', inferSchema 'true')",
+            path.display()
+        ),
+    );
+    run_sql(&s, "CACHE LAZY TABLE c AS SELECT * FROM f");
+    let explain = |s: &Session, sql: &str, mode| {
+        let df = block_on(s.sql(sql)).unwrap();
+        block_on(df.explain(mode)).unwrap()
+    };
+    let join = "SELECT * FROM t JOIN c ON t.id = c.id";
+    let joins = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| l.contains("Join"))
+            .map(|l| {
+                let l = l.split('#').next().unwrap_or(l);
+                l.trim_start_matches([' ', '+', '-', ':']).to_owned()
+            })
+            .collect()
+    };
+    // `EXPLAIN COST` prints the default guess for any source without statistics, a plain scan
+    // of the file included; the cache must print the same guess, not a measured count.
+    let cost = explain(&s, "SELECT * FROM c", krishiv_session::ExplainMode::Cost);
+    let plain = explain(&s, "SELECT * FROM f", krishiv_session::ExplainMode::Cost);
+    let count = |text: &str| text.split("rowCount=").nth(1).map(|t| t[..8].to_owned());
+    assert_eq!(count(&cost), count(&plain), "{cost}\n{plain}");
+    let before = joins(&explain(&s, join, krishiv_session::ExplainMode::Simple));
+    run_sql(&s, "SELECT count(*) FROM c");
+    let after = joins(&explain(&s, join, krishiv_session::ExplainMode::Simple));
+    assert!(!before.is_empty(), "{before:?}");
+    assert_eq!(before, after);
 }

@@ -97,8 +97,11 @@ impl Checker<'_> {
                     ..
                 } = &*entry
             {
-                let key = view.to_lowercase();
-                if self.stack.iter().any(|v| v.to_lowercase() == key) {
+                if self
+                    .stack
+                    .iter()
+                    .any(|v| same_name(v, &view, self.case_sensitive))
+                {
                     return Err(recursive_view(self.target, &self.stack));
                 }
                 self.stack.push(view);

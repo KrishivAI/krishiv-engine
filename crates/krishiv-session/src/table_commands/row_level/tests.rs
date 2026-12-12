@@ -352,6 +352,7 @@ fn put_table(
                 output,
             }),
         },
+        false,
     );
     let name = "t".to_owned();
     (session, name)
@@ -1812,6 +1813,7 @@ mod merge {
                 ],
                 table: Arc::new(src),
             },
+            false,
         );
         let update = || {
             vec![clause(

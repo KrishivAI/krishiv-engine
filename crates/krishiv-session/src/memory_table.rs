@@ -370,6 +370,7 @@ impl Session {
             .collect::<Result<Vec<_>, KrishivError>>()?;
         let declared = Arc::clone(&schema);
         let schema = crate::carrier::canonical_schema(schema);
+        let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         self.state.catalog.put(
             name,
             TempTable::Provider {
@@ -384,8 +385,9 @@ impl Session {
                     planner,
                 }),
             },
+            case_sensitive,
         );
-        self.state.cache.forget_table(name);
+        self.state.cache.forget_view(name, case_sensitive);
         Ok(())
     }
 }

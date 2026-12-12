@@ -66,7 +66,7 @@ class StorageLevel:
     DISK_ONLY: StorageLevel
     #: No memory, twice (accepted as ``MEMORY_ONLY``).
     DISK_ONLY_2: StorageLevel
-    #: Off-heap (accepted as ``MEMORY_ONLY``).
+    #: Disk, memory and off-heap (accepted as ``MEMORY_AND_DISK``).
     OFF_HEAP: StorageLevel
 
 
@@ -82,5 +82,5 @@ StorageLevel.MEMORY_AND_DISK_2 = StorageLevel(True, True, False, True, 2)
 StorageLevel.DISK_ONLY = StorageLevel(True, False, False, False)
 #: No memory, twice (accepted as ``MEMORY_ONLY``).
 StorageLevel.DISK_ONLY_2 = StorageLevel(True, False, False, False, 2)
-#: Off-heap (accepted as ``MEMORY_ONLY``).
-StorageLevel.OFF_HEAP = StorageLevel(False, False, True, False)
+#: Disk, memory and off-heap (accepted as ``MEMORY_AND_DISK``).
+StorageLevel.OFF_HEAP = StorageLevel(True, True, True, False)

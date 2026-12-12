@@ -57,6 +57,7 @@ mod ndv_sampling;
 mod scans;
 mod script_results;
 mod session_catalog;
+pub(crate) use session_catalog::key_of;
 mod temp_binding;
 pub(crate) use temp_binding::ViewBinding;
 mod temp_reads;

@@ -147,7 +147,7 @@ def test_storage_level_repr_str_and_equality() -> None:
     assert repr(level) == "StorageLevel(True, True, False, True, 2)"
     assert str(level) == "Disk Memory Deserialized 2x Replicated"
     assert str(StorageLevel.MEMORY_ONLY) == "Memory Deserialized 1x Replicated"
-    assert str(StorageLevel.OFF_HEAP) == "OffHeap Serialized 1x Replicated"
+    assert str(StorageLevel.OFF_HEAP) == "Disk Memory OffHeap Serialized 1x Replicated"
     assert str(StorageLevel(False, False, False, False)) == "Serialized 1x Replicated"
     assert level == StorageLevel(True, True, False, True, 2)
     assert level != StorageLevel.MEMORY_AND_DISK
