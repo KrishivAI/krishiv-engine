@@ -368,24 +368,83 @@ pub(crate) struct CreatedTables(std::collections::VecDeque<(RelationKey, Slot)>)
 /// A relation's `plan_id` and the hash of its content.
 type RelationKey = (i64, u64);
 
-/// Whether a relation was created, behind the lock held across its create.
-type Slot = Arc<tokio::sync::Mutex<bool>>;
+/// Where a relation's create stands, and the waiters to wake when it changes.
+#[derive(Debug, Default)]
+struct SlotState {
+    state: std::sync::Mutex<Phase>,
+    changed: tokio::sync::Notify,
+}
+
+type Slot = Arc<SlotState>;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Not created; no create is running.
+    #[default]
+    Idle,
+    /// One execution is creating it.
+    Running,
+    /// Created.
+    Done,
+}
+
+impl SlotState {
+    fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
+        // A poisoned lock only means a holder panicked; the phase is a plain value.
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Held by the execution that creates; dropping it without `finish` (a failure or a cancelled
+/// request) returns the slot to `Idle` and wakes the waiters, so one of them creates.
+struct Creating<'a>(Option<&'a SlotState>);
+
+impl Creating<'_> {
+    fn finish(mut self) {
+        if let Some(slot) = self.0.take() {
+            *slot.phase() = Phase::Done;
+            slot.changed.notify_waiters();
+        }
+    }
+}
+
+impl Drop for Creating<'_> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.take() {
+            *slot.phase() = Phase::Idle;
+            slot.changed.notify_waiters();
+        }
+    }
+}
 
 impl CreatedTables {
     /// The most relations remembered.
     const LIMIT: usize = 1024;
 
-    /// The slot of one relation: made if new. A slot says whether the relation was created.
-    fn slot(&mut self, key: RelationKey) -> Slot {
+    /// The slot of one relation: made if new. At the limit the oldest slot nobody holds is
+    /// forgotten (one a create still holds is never evicted, or its resend would create twice);
+    /// when every slot is held the new relation is refused.
+    fn slot(&mut self, key: RelationKey) -> Result<Slot, KrishivError> {
         if let Some((_, slot)) = self.0.iter().find(|(k, _)| *k == key) {
-            return Arc::clone(slot);
+            return Ok(Arc::clone(slot));
         }
         if self.0.len() == Self::LIMIT {
-            self.0.pop_front();
+            let idle = self
+                .0
+                .iter()
+                .position(|(_, slot)| Arc::strong_count(slot) == 1)
+                .ok_or_else(|| krishiv_common::error::KrishivUnsupportedFeature {
+                    feature: "more than 1024 createTable relations running at once in one \
+                                  session"
+                        .to_owned(),
+                })?;
+            self.0.remove(idle);
         }
         let slot = Arc::default();
         self.0.push_back((key, Arc::clone(&slot)));
-        slot
+        Ok(slot)
     }
 }
 
@@ -408,10 +467,11 @@ fn content_hash(call: &CreateTable) -> u64 {
 /// call; a client that keeps the result sends the same relation (same `plan_id`, same content) again
 /// with every action, and Spark's plan cache serves its translation without creating again, whether
 /// or not the table still exists. So only a relation this session has not run is created. The
-/// session-wide list is locked only to find the relation's slot; the slot's own lock is held across
-/// the create, so two executions of one relation create once (the second waits and then sees it
-/// done) while other relations go on, and a failed create leaves the slot open for a retry. The
-/// relation the plan reads is the table itself (`translate/relation.rs`), read lazily.
+/// session-wide list is locked only to find the relation's slot; the slot's phase says a create is
+/// running, so two executions of one relation create once (the second waits and then sees it
+/// done) while other relations go on, and a failed create leaves the slot open for a retry. The slot
+/// holds a phase under a short lock, never a lock across the create; a slot a create holds is not
+/// evicted. The relation the plan reads is the table itself (`translate/relation.rs`), read lazily.
 async fn create_table(
     session: &Session,
     created: &tokio::sync::Mutex<CreatedTables>,
@@ -420,13 +480,27 @@ async fn create_table(
     let Some(id) = call.plan_id else {
         return run_create(session, call).await;
     };
-    let slot = created.lock().await.slot((id, content_hash(&call)));
-    let mut done = slot.lock().await;
-    if *done {
-        return Ok(());
+    let slot = created.lock().await.slot((id, content_hash(&call)))?;
+    loop {
+        // No lock is held across an await: the phase is read and set under a short std lock; a
+        // waiter is registered before the lock is released, so a wake-up is never missed.
+        let waiting = {
+            let mut phase = slot.phase();
+            match *phase {
+                Phase::Done => return Ok(()),
+                Phase::Idle => {
+                    *phase = Phase::Running;
+                    None
+                }
+                Phase::Running => Some(slot.changed.notified()),
+            }
+        };
+        let Some(waiting) = waiting else { break };
+        waiting.await;
     }
+    let creating = Creating(Some(&slot));
     run_create(session, call).await?;
-    *done = true;
+    creating.finish();
     Ok(())
 }
 

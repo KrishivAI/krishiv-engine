@@ -28,7 +28,7 @@ const SHOW_DROPPED: &[CommandColumn] = &[
     CommandColumn::new("name"),
     CommandColumn::new("kind"),
     CommandColumn::new("dropped_at"),
-    CommandColumn::new("dropped_by"),
+    CommandColumn::nullable("dropped_by"),
 ];
 
 fn kind_of(kind: DroppedKind) -> Kind {
@@ -199,8 +199,13 @@ impl Session {
             // `IN catalog` of schemas.
             (Some(scope), _) => {
                 let parts = crate::access::ddl_parts(scope, env)?;
-                let name = parts.last().cloned().unwrap_or_default();
-                if env.analysis.catalogs.catalog(&name).is_none() {
+                // Only a catalog's own name: a longer name was authorized as a namespace, and
+                // listing another catalog's schemas under it would read what it did not cover.
+                let name = match parts.as_slice() {
+                    [only] => only.clone(),
+                    _ => parts.join("."),
+                };
+                if parts.len() != 1 || env.analysis.catalogs.catalog(&name).is_none() {
                     return Err(krishiv_common::error::CatalogNotFound {
                         catalog_name: krishiv_common::names::to_sql_id(&name)?,
                         config: format!("\"spark.sql.catalog.{name}\""),

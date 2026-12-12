@@ -1313,7 +1313,7 @@ impl<'s> Parser<'s> {
         {
             let save = self.pos;
             self.pos += 1;
-            if let Some(found) = self.describe_history_rest(start) {
+            if let Some(found) = self.describe_history_rest(start)? {
                 return Ok(found);
             }
             self.pos = save;
@@ -1331,21 +1331,27 @@ impl<'s> Parser<'s> {
 
     /// What follows `DESCRIBE HISTORY`: the table and an optional `LIMIT n`, only when nothing else
     /// follows in the statement; `None` leaves the cursor for the caller to restore.
-    fn describe_history_rest(&mut self, start: usize) -> Option<DescribeKind> {
-        let table = self.ddl_name().ok()?;
+    fn describe_history_rest(&mut self, start: usize) -> PR<Option<DescribeKind>> {
+        let Ok(table) = self.ddl_name() else {
+            return Ok(None);
+        };
         let limit = if self.eat_kw("LIMIT") {
-            Some(Box::new(self.expr().ok()?))
+            match self.expr() {
+                Ok(expr) => Some(Box::new(expr)),
+                Err(fatal @ Fail::Fatal(_)) => return Err(fatal),
+                Err(_) => return Ok(None),
+            }
         } else {
             None
         };
         if !self.item_end_at(0) {
-            return None;
+            return Ok(None);
         }
-        Some(DescribeKind::History {
+        Ok(Some(DescribeKind::History {
             table,
             limit,
             span: self.span_from(start),
-        })
+        }))
     }
 
     /// `[EXTENDED|FORMATTED] table [PARTITION ...] [column] [AS JSON]`.

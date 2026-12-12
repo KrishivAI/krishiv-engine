@@ -200,6 +200,19 @@ fn a_catalog_that_keeps_dropped_objects_lists_and_restores_them() {
     assert_eq!(at.value(0), 1_796_990_400_000_000);
     assert_eq!(column("dropped_by"), "ada");
 
+    // A drop nobody is recorded for lists with a NULL `dropped_by`.
+    bin.dropped.lock().unwrap().push(DroppedObject {
+        id: "d2".to_owned(),
+        kind: DroppedKind::Table,
+        name: vec!["s".to_owned(), "u".to_owned()],
+        dropped_at_micros: 0,
+        dropped_by: None,
+    });
+    let df = block_on(s.sql("SHOW TABLES DROPPED IN bin.s")).unwrap();
+    let batches = block_on(df.collect()).unwrap();
+    let by = batches[0].column_by_name("dropped_by").unwrap();
+    assert_eq!(by.null_count(), 1);
+
     // Another schema lists nothing.
     let df = block_on(s.sql("SHOW TABLES DROPPED IN bin.other")).unwrap();
     assert!(
@@ -305,6 +318,9 @@ fn routing_follows_the_catalog_resolution_of_the_access_check() {
     assert!(e.to_string().contains("spark_catalog"), "{e}");
     // `IN` of schemas names a catalog.
     let e = refusal(&s, "SHOW SCHEMAS DROPPED IN nocat");
+    assert_eq!(e.error_class(), ErrorClass::CatalogNotFound, "{e}");
+    // A namespace is not a catalog: it was authorized as one and lists nothing of another's.
+    let e = refusal(&s, "SHOW SCHEMAS DROPPED IN other.bin");
     assert_eq!(e.error_class(), ErrorClass::CatalogNotFound, "{e}");
     // Unqualified names, and `WITH ID` alone, follow the current catalog.
     block_on(s.sql("USE bin")).unwrap();
