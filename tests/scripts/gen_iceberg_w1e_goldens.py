@@ -74,6 +74,8 @@ def held_race(spark, out: str, name: str, props: str, seed: list[str], held: str
     overlapped = th.is_alive()
     open(release, "a").close()
     th.join()
+    for f in (marker, release):
+        os.remove(f)
     if not overlapped:
         raise RuntimeError(f"{name}: the other statement did not finish while the held one was running")
     result["rows"] = record(spark.newSession(), f"SELECT * FROM {t}")["rows"]

@@ -58,7 +58,6 @@ def main() -> None:
         .config("spark.sql.catalog.o.type", "hadoop")
         .config("spark.sql.catalog.o.warehouse", "file:" + os.path.join(out, "wh"))
         .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.sql.shuffle.partitions", "2")
         .getOrCreate()
     )
     spark.sql("CREATE NAMESPACE IF NOT EXISTS o.db")

@@ -91,6 +91,8 @@ def race(spark, isolation: str, out: str) -> dict:
     overlapped = th.is_alive()  # the DELETE has not returned although the INSERT has
     open(release, "a").close()
     th.join()
+    for f in (marker, release):
+        os.remove(f)
     if not overlapped:
         raise RuntimeError(f"race {isolation}: the INSERT did not commit while the DELETE was running")
     result["append_committed_during_delete"] = True

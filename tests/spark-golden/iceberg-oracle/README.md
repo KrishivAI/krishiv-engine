@@ -3,10 +3,12 @@
 Recorded from real Spark 4.1.0 + `iceberg-spark-runtime-4.1_2.13:1.12.0` (hadoop catalog, `file:` warehouse) by
 `tests/scripts/iceberg_oracle_goldens.sh <out-dir>`; the runner pins the layout
 (`--master local[4]`, `spark.default.parallelism`, `spark.sql.leafNodeDefaultParallelism` and `spark.sql.shuffle.partitions` = 1,
-so one data file per write and the same file counts on any host). Not yet re-recorded under Spark 4.2
+so one task per write and the same file counts on any host). Not yet re-recorded under Spark 4.2
 (needs the 4.2 Iceberg runtime artifact). Run-specific values are masked (`<varies>`, `<uuid>`, `<id>`, `<ts>`,
 `<warehouse>`, `<part>-<task>-<uuid>` for data-file names). A Java error PySpark does not convert is recorded by its
-Java class, condition, SQLSTATE and first message line, never as the Py4J wrapper text.
+Java class, condition, SQLSTATE and first message line, never as the Py4J wrapper text. Compare `class` and `sqlstate`; treat `message` as a prefix (only its first line is kept,
+and a converted Spark error has no SQLSTATE suffix while a Java `getMessage()` does). Binary bounds (`lower_bounds`,
+`upper_bounds`) are `0x` + lower-case hex (a path bound is `<varies>`).
 
 - `summaries.json`: snapshot operation and summary per statement (CTAS, INSERT, INSERT OVERWRITE, DELETE, UPDATE,
   MERGE) for v2/v3 x copy-on-write/merge-on-read x partitioned/unpartitioned, plus `v4_create` (Iceberg accepts v4;

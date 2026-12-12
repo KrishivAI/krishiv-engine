@@ -8,7 +8,7 @@ session predates later commits) and take "the snapshots a write added" by id-set
 
 import contextlib
 
-from pyspark.errors import PySparkException
+from pyspark.errors import AnalysisException, PySparkException
 
 COUNTER_KEYS = (
     "added-records",
@@ -55,7 +55,7 @@ def snapshots(spark, table: str) -> list[dict]:
 def snapshot_ids(spark, table: str) -> set:
     try:
         return {s["id"] for s in snapshots(spark, table)}
-    except Exception:  # the table does not exist yet
+    except AnalysisException:  # the table does not exist yet (any other failure must surface)
         return set()
 
 

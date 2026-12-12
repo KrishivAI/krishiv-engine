@@ -61,6 +61,7 @@ VOLATILE_KEYS = {
 # Column names (metadata tables) that hold paths or sizes; masked wholesale.
 VOLATILE_COLUMNS = {
     "file_path",
+    "delete_file_path",
     "path",
     "manifest_path",
     "file",
@@ -86,6 +87,11 @@ def jsonable(v):
         return [jsonable(x) for x in v]
     if hasattr(v, "asDict"):
         return {k: jsonable(x) for k, x in v.asDict().items()}
+    if isinstance(v, (bytes, bytearray)):
+        b = bytes(v)
+        if b.startswith(b"file:"):  # a delete file's bound on its file_path column: the host path
+            return VARIES
+        return "0x" + b.hex()  # lower/upper bounds: hex, not a Python bytes repr ("0x" keeps scrub off the digits)
     return str(v)
 
 
@@ -240,6 +246,11 @@ def metadata_tables(spark, out: str) -> None:
     spark.sql(f"ALTER TABLE {t} ADD PARTITION FIELD bucket(4, id)")  # spec evolution
     spark.sql(f"INSERT INTO {t} VALUES (6, 3, 'f')")
     spark.sql(f"INSERT OVERWRITE {t} SELECT id, x, name FROM {t} WHERE x <> 3")
+    # The overwrite replaced every data file and dropped the first delete file with them: write a
+    # live one last, so delete_files, position_deletes and the partitions delete counters are not recorded empty.
+    # Two rows of one file, one deleted: a delete matching a whole file drops the file instead.
+    spark.sql(f"INSERT INTO {t} VALUES (7, 2, 'g'), (7, 2, 'h')")
+    spark.sql(f"DELETE FROM {t} WHERE name = 'g'")
     result: dict = {}
     for m in METADATA_TABLES:
         full = f"{t}.{m}"
@@ -255,6 +266,9 @@ def metadata_tables(spark, out: str) -> None:
             result[m] = {"describe": desc, "schema": struct, "rows": rows}
         except Exception as e:
             result[m] = {"error": error_record(e)}
+    for m in ("delete_files", "position_deletes"):
+        if not result[m].get("rows"):
+            raise RuntimeError(f"{m} recorded no rows: {str(result[m])[:600]}")
     write(out, "metadata-tables.json", result)
 
 
