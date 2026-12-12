@@ -513,10 +513,10 @@ pub struct CatalogDeps {
     pub max_exchanges_per_minute: usize,
     /// `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`.
     pub max_distinct_exchanges_per_minute: usize,
-    /// In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories a
-    /// declared catalog with `storage = allowed-prefixes` may name `file://` locations under
-    /// (ADR 0046 §3a). Empty in embedded mode, when unset, or when a root is invalid (the
-    /// runtime refuses that at startup): a remote catalog's `file://` location is then refused.
+    /// In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories under
+    /// which a declared catalog with `storage = allowed-prefixes` may name `file://` locations.
+    /// Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that
+    /// at startup): a remote catalog's `file://` location is then refused.
     pub local_roots: Vec<std::path::PathBuf>,
 }
 

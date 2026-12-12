@@ -13,7 +13,7 @@ results get large or the process lives longer than one script.
 act on as it arrives, use `df.stream()`. It is an async iterable of Arrow `RecordBatch` values:
 
 ```js
-import { Session } from "krishiv";
+import { Session } from "@krishivai/krishiv";
 
 const spark = await Session.builder().getOrCreate();
 let rows = 0;
