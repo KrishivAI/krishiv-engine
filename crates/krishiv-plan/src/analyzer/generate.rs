@@ -9,6 +9,7 @@
 //! input's attributes followed by them.
 
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use krishiv_common::error::{
@@ -20,7 +21,7 @@ use krishiv_common::error::{
 use krishiv_types::DataType;
 
 use super::AnalysisError;
-use super::bind::unsupported;
+use super::bind::{is_builtin_qualifier, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{Bound, Cx, pretty};
@@ -769,11 +770,83 @@ impl ExtractedGenerator {
     }
 }
 
+/// Whether an unresolved builtin generator call (unqualified, `builtin.` or
+/// `system.builtin.`) sits anywhere below `e` (not `e` itself). A temporary
+/// function of the same name does not shadow the built-in (Spark 4.2.0).
+fn holds_generator_call(e: &Arc<Expr>, profile: super::SparkProfile) -> bool {
+    let mut seen: crate::walk::PtrSet<*const ()> = crate::walk::PtrSet::default();
+    let mut stack = Vec::new();
+    e.for_each_child(&mut |c| stack.push(Arc::clone(c)));
+    while let Some(x) = stack.pop() {
+        if !seen.insert(Arc::as_ptr(&x).cast::<()>()) {
+            continue;
+        }
+        if let ExprNode::Function(f) = &x.node
+            && (f.qualifier.is_empty() || is_builtin_qualifier(&f.qualifier, profile))
+            && (is_generator_name(&f.name)
+                || f.name.eq_ignore_ascii_case("json_tuple")
+                || f.name.eq_ignore_ascii_case("stack"))
+        {
+            return true;
+        }
+        x.for_each_child(&mut |c| stack.push(Arc::clone(c)));
+    }
+    false
+}
+
+/// `e` with `builtin.` and `system.builtin.` dropped from its calls: Spark
+/// prints a built-in by its bare name.
+fn unqualify_builtins(e: &Arc<Expr>, profile: super::SparkProfile) -> Arc<Expr> {
+    let Ok(out) = Arc::clone(e).transform_up::<Infallible>(&mut |mut x| {
+        if matches!(&x.node, ExprNode::Function(f) if is_builtin_qualifier(&f.qualifier, profile))
+            && let ExprNode::Function(f) = &mut Arc::make_mut(&mut x).node
+        {
+            f.qualifier.clear();
+        }
+        Ok(x)
+    });
+    out
+}
+
 fn generator_kind(name: &str) -> Option<(GeneratorKind, bool)> {
     GeneratorKind::of_name(name)
 }
 
 impl Resolver<'_> {
+    /// Spark's `ExtractGenerator` runs before type checking: a select item
+    /// with a generator inside another expression reports the nesting, not
+    /// the type error the enclosing expression raised while binding.
+    pub(super) fn nesting_before_typing(
+        &self,
+        item: &Arc<Expr>,
+        err: AnalysisError,
+    ) -> AnalysisError {
+        // Consecutive aliases (`.alias("x").alias("y")`) wrap one expression.
+        let mut inner = item;
+        while let ExprNode::Alias { expr, .. } | ExprNode::MultiAlias { expr, .. } = &inner.node {
+            inner = expr;
+        }
+        if !err
+            .error
+            .error_class()
+            .name()
+            .starts_with("DATATYPE_MISMATCH")
+            || !holds_generator_call(inner, self.ctx.profile)
+        {
+            return err;
+        }
+        let zone = self.ctx.conf.session_zone;
+        AnalysisError::new(
+            UnsupportedGeneratorNestedInExpressions {
+                expression: format!(
+                    "\"{}\"",
+                    pretty(&unqualify_builtins(inner, self.ctx.profile), zone)
+                ),
+            },
+            inner.origin,
+        )
+    }
+
     /// Replaces the one top-level generator of `items` by its argument. A
     /// generator inside another expression is
     /// `UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS`; the generators other
