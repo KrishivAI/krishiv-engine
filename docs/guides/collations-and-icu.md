@@ -40,7 +40,8 @@ With ICU on:
 
 ## Things to know
 
-- A collated operand of `decode` is refused.
+- `decode(expr, search, result, ...)` compares `expr` with each `search` by collation and takes the collation of its
+  results.
 - A lookup in a map with a collated key whose lookup key has another collation (`map(collate('k', 'UTF8_LCASE'), v)['K']`,
   the lookup key a plain string) is refused. A lookup key of the same collation
   (`map(collate('k', 'UTF8_LCASE'), v)[collate('K', 'UTF8_LCASE')]`) works.

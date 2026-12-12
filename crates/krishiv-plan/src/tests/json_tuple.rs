@@ -187,10 +187,30 @@ fn two_generators_are_unsupported() {
 }
 
 #[test]
+fn nested_generator_wins_over_the_parents_type_error() {
+    // `abs` refuses `json_tuple`'s struct; Spark 4.2.0 reports the nesting.
+    let nested = f("abs", vec![call(vec![c("j"), s("a")])]);
+    let aliased = nested.clone().alias("x");
+    for item in [nested, aliased] {
+        let (class, params) = class_and_params(&analyze(vec![item]));
+        assert_eq!(class, "UNSUPPORTED_GENERATOR.NESTED_IN_EXPRESSIONS");
+        assert_eq!(
+            params,
+            [(
+                "expression".to_owned(),
+                "\"abs(json_tuple(j, a))\"".to_owned()
+            )]
+        );
+    }
+    // Without a generator the type error stays.
+    let (class, _) = class_and_params(&analyze(vec![f("abs", vec![f("array", vec![int(1)])])]));
+    assert!(class.starts_with("DATATYPE_MISMATCH"), "{class}");
+}
+
+#[test]
 fn nested_generator_raises_nested_in_expressions() {
     // `if` takes any branch type, so the nested generator survives typing
-    // to the generator check (a wrongly-typed parent like `concat` fails
-    // typing first, as there is no lazy generator extraction here).
+    // to the generator check.
     let nested = f(
         "if",
         vec![

@@ -79,8 +79,8 @@ use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::plan::compressed_operation::OpType as CompressedOpType;
 use krishiv_connect::translate::{
     Built, CachedRemoteIds, Command as RunCommand, LocalRelations, LocalRequest, TranslateConf,
-    UdfHost as TranslateHost, cached_remote_table, cached_request, command_not_supported,
-    translate_command, translate_relation_with,
+    UdfHost as TranslateHost, Variables, cached_remote_table, cached_request,
+    command_not_supported, translate_command, translate_relation_with,
 };
 use krishiv_connect::wire;
 use krishiv_memory::ConsumerHandle;
@@ -757,7 +757,14 @@ enum Executed {
 
 /// The session's `spark.sql.sources.default` for translation.
 fn translate_conf(session: &krishiv_session::Session) -> TranslateConf {
+    translate_conf_with(session, Variables::new(session.variable_substituter()))
+}
+
+/// [`translate_conf`] substituting `${name}` with `variables`, which a request that translates
+/// in several steps shares (one configuration snapshot: [`Memo`]).
+fn translate_conf_with(session: &krishiv_session::Session, variables: Variables) -> TranslateConf {
     TranslateConf {
+        variables,
         default_data_source: session
             .conf()
             .get("spark.sql.sources.default")
@@ -930,7 +937,7 @@ pub(crate) async fn request_plan(
     limits: &ExecuteLimits,
     options: &QueryOptions,
 ) -> Result<Requested, KrishivError> {
-    prepared_plan(entry, plan, limits, options, Memo::default()).await
+    prepared_plan(entry, plan, limits, options, Memo::new(entry.session())).await
 }
 
 /// [`request_plan`] for a request that answers only the plan's schema: `describe` and
@@ -946,7 +953,7 @@ pub(crate) async fn request_schema_plan(
 ) -> Result<Requested, KrishivError> {
     let memo = Memo {
         schema_only: true,
-        ..Memo::default()
+        ..Memo::new(entry.session())
     };
     prepared_plan(entry, plan, limits, options, memo).await
 }
@@ -1069,7 +1076,6 @@ fn deep<R: Send>(f: impl FnOnce() -> R + Send) -> Result<R, KrishivError> {
 
 /// What one pre-pass has computed so far, so that a chain of requests asks each once, not once
 /// per translation of every enclosing one.
-#[derive(Default)]
 struct Memo {
     /// How many requests of the pre-pass are being answered inside one another.
     depth: usize,
@@ -1080,6 +1086,22 @@ struct Memo {
     pivots: std::collections::HashMap<Vec<u8>, Vec<krishiv_plan::Literal>>,
     /// The rows of `describe`, `summary` and `crosstab`, by the encoded input and the call.
     statistics: std::collections::HashMap<(Vec<u8>, String), arrow_array::RecordBatch>,
+    /// The `${name}` substitution of the whole request, over the configuration as the request
+    /// began: a pivot's values query and the final translation of its input read the same
+    /// settings, so a `conf().set` between them cannot make the values and the aggregates differ.
+    variables: Variables,
+}
+
+impl Memo {
+    fn new(session: &krishiv_session::Session) -> Self {
+        Self {
+            depth: 0,
+            schema_only: false,
+            pivots: std::collections::HashMap::new(),
+            statistics: std::collections::HashMap::new(),
+            variables: Variables::new(session.variable_substituter()),
+        }
+    }
 }
 
 /// The plan translated, with its local relations (`createDataFrame`) built by an async pre-pass, as
@@ -1099,7 +1121,7 @@ async fn translate_locals(
         decompressed,
         udfs,
         options,
-        &mut Memo::default(),
+        &mut Memo::new(entry.session()),
     )
     .await
 }
@@ -1113,7 +1135,7 @@ async fn translate_locals_memo(
     options: &QueryOptions,
     memo: &mut Memo,
 ) -> Result<(Translated, Vec<String>), KrishivError> {
-    let translate = translate_conf(entry.session());
+    let translate = translate_conf_with(entry.session(), memo.variables.clone());
     let cached = translate.cached_remote.clone();
     let collecting = LocalRelations::collecting();
     let first = TranslateConf {

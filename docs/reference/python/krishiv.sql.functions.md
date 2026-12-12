@@ -1207,7 +1207,8 @@ def expr(str: str) -> Column
 ```
 
 Parses the expression string into the column that it represents, as `pyspark.sql.functions.expr`
-(names resolve against the DataFrame's columns when the query is analyzed).
+(names resolve against the DataFrame's columns when the query is analyzed). The string is read now, with the
+active session's parser settings and `${name}` substitution; without an active session, with the defaults.
 
 ### `extract`
 

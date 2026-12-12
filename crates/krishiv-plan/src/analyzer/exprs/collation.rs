@@ -545,6 +545,27 @@ fn collated_rewrite(name: &str, n: usize, c: Collation) -> Option<Option<Rewrite
     Some(Some(Rewrite { name: kernel, args }))
 }
 
+/// A type that a string compared with it is cast to.
+fn meets_by_cast(t: Option<&DataType>) -> bool {
+    matches!(
+        t,
+        Some(
+            DataType::Boolean
+                | DataType::Byte
+                | DataType::Short
+                | DataType::Integer
+                | DataType::Long
+                | DataType::Float
+                | DataType::Double
+                | DataType::Decimal(_)
+                | DataType::Binary
+                | DataType::Date
+                | DataType::Timestamp
+                | DataType::TimestampNtz
+        )
+    )
+}
+
 /// A copy of the `i`-th argument of the call `e` (a name for error messages).
 fn arg_of(e: &Expr, i: usize) -> Expr {
     match &e.node {
@@ -687,7 +708,11 @@ impl Resolver<'_> {
         {
             return self.expr_node_inner(e, kids, in_agg, window_fn, cx);
         }
+        // The CASE-like `decode` is lowered to a `CASE` over `<=>`, which applies the collation
+        // rules to its comparisons and results itself (`decode_case`). The name is enough: a call
+        // qualified to a session UDF returned above, and built-ins win for unqualified names.
         if f.distinct
+            || (name == "decode" && n >= 3)
             || COMPARING.contains(&name.as_str())
             || INSPECTS.contains(&name.as_str())
             || !kids[..n].iter().any(|k| {
@@ -846,17 +871,6 @@ impl Resolver<'_> {
         if let Some(c) = chosen
             && !c.is_utf8_binary()
         {
-            if name == "decode" && n >= 3 {
-                // The CASE-like `decode(expr, search, result, ...)` is not the charset decoder
-                // of the binary-result list: Spark types it by its result positions
-                // (`string collate UTF8_LCASE` for `decode(1, 1, 'a', 'b' COLLATE utf8_lcase)`)
-                // and compares `expr` with each `search` by collation. Until it is lowered to a
-                // CASE here, a collated operand is refused rather than typed and matched as bytes.
-                return Err(unsupported(
-                    "decode over a collated string".to_owned(),
-                    e.origin,
-                ));
-            }
             if DEPENDS.contains(&name.as_str()) {
                 match collated_rewrite(&name, n, c) {
                     Some(rw) => rewrite = rw,
@@ -1126,14 +1140,32 @@ impl Resolver<'_> {
                 .compare_keys(e, kids, n, |_| t.clone(), None, in_agg, window_fn, cx)
                 .map(Some);
         }
-        // The keys are for string-to-string comparisons. Against a timestamp, a number or a binary
-        // the other operand is cast to the string's type, and a lowered or trimmed key would be
-        // cast instead of the text (`ts = '2020-01-01T10:00:00' COLLATE UTF8_LCASE`): those stay
-        // with the execution guard. An untyped or void operand is no obstacle.
+        // The keys are for string-to-string comparisons. An untyped or void operand is no obstacle.
         if !kids[..n]
             .iter()
             .all(|k| is_void(k) || is_string(k.ty.data_type.as_ref()))
         {
+            // Against a number, a date or the like Spark casts the string to the other type, and
+            // the collation takes no part: the plain string is compared. `in` and `between` over
+            // such a mix stay with the execution guard.
+            if matches!(name, "==" | "<=>" | "<" | "<=" | ">" | ">=")
+                && n == 2
+                && kids[..n]
+                    .iter()
+                    .any(|k| meets_by_cast(k.ty.data_type.as_ref()))
+            {
+                let mut plain = Vec::with_capacity(n);
+                for k in &kids[..n] {
+                    plain.push(if is_collated(k.ty.data_type.as_ref()) {
+                        self.plain_string(k, e.origin, cx)?
+                    } else {
+                        k.clone()
+                    });
+                }
+                return self
+                    .expr_node_inner(e, &plain, in_agg, window_fn, cx)
+                    .map(Some);
+            }
             return Ok(None);
         }
         // `x BETWEEN lo AND hi` is `x >= lo AND x <= hi` to Spark, each half coerced on its own.

@@ -584,6 +584,8 @@ mod sql_commands;
 mod sql_function_lateral;
 #[path = "sql_functions.rs"]
 mod sql_functions;
+#[path = "sql_over.rs"]
+mod sql_over;
 #[path = "sql_path.rs"]
 mod sql_path;
 #[path = "sql_query.rs"]
