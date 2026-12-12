@@ -40,7 +40,7 @@ use crate::text::today_in;
 /// A record whose map caught `timeParserPolicy=EXCEPTION`'s upgrade error
 /// from inside a struct or list value is read a second time, as Spark's
 /// converters read it over one parser ([`super::super::cursor`]): its
-/// values come from a JSON text [`rewrite`] writes from what they read.
+/// values come from a JSON text `rewrite` writes from what they read.
 pub fn read_json(
     json: &StringArray,
     target: &ArrowType,
