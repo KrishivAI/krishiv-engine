@@ -1,0 +1,1 @@
+Python data sources: a `DataSourceWriter.write` that does not return a `WriterCommitMessage` fails the write, a `commit` that raises is followed by `abort`, and an `abort` that raises no longer hides the first error, as in Spark.

@@ -660,6 +660,131 @@ def test_write_failure_calls_abort_and_raises(spark: SparkSession) -> None:
     assert not any(k == "commit" for k, _ in Log.events)
 
 
+class Faulty(DataSource):
+    """A writer with one fault, chosen by options. The expected results of the tests over it are Spark 4.2.0's."""
+
+    @classmethod
+    def name(cls) -> str:
+        return "faulty"
+
+    def writer(self, schema: Any, overwrite: bool) -> DataSourceWriter:
+        options = self.options
+
+        class W(DataSourceWriter):
+            def write(self, iterator: Any) -> Any:
+                n = len(list(iterator))
+                if "write" in options:
+                    raise ValueError("write boom")
+                return {"none": None, "int": 7}.get(options.get("returns", ""), Msg(n))
+
+            def commit(self, messages: list[Any]) -> None:
+                Log.events.append(("commit", [m.n for m in messages]))
+                if "commit" in options:
+                    raise ValueError("commit boom")
+
+            def abort(self, messages: list[Any]) -> None:
+                Log.events.append(("abort", [getattr(m, "n", m) for m in messages]))
+                if "abort" in options:
+                    raise ValueError("abort boom")
+
+        return W()
+
+
+def faulty_write(spark: SparkSession, **options: str) -> PySparkException:
+    Log.events = []
+    spark.dataSource.register(Faulty)
+    with pytest.raises(PySparkException) as e:
+        spark.range(4).write.format("faulty").options(**options).mode("append").save()
+    return e.value
+
+
+@pytest.mark.parametrize(("returns", "actual"), [("none", "NoneType"), ("int", "int")])
+def test_write_must_return_a_commit_message(spark: SparkSession, returns: str, actual: str) -> None:
+    error = faulty_write(spark, returns=returns)
+    assert isinstance(error, PythonException)
+    assert error.getCondition() == "PYTHON_EXCEPTION"
+    expected = "[DATA_SOURCE_TYPE_MISMATCH] Expected 'WriterCommitMessage' as the return type of the `write` method"
+    assert f"{expected}, but got {actual}." in str(error)
+    assert Log.events == [("abort", [None])]
+
+
+def test_a_failed_commit_is_aborted_with_its_messages(spark: SparkSession) -> None:
+    error = faulty_write(spark, commit="1")
+    assert isinstance(error, AnalysisException)
+    assert error.getCondition() == "PYTHON_DATA_SOURCE_ERROR"
+    params = error.getMessageParameters()
+    assert params is not None
+    assert (params["action"], params["type"]) == ("commit or abort", "write")
+    assert "commit boom" in params["msg"]
+    assert Log.events == [("commit", [4]), ("abort", [4])]
+
+
+@pytest.mark.parametrize("first", ["write", "commit"])
+def test_a_failed_abort_keeps_the_first_error_as_the_cause(spark: SparkSession, first: str) -> None:
+    error = faulty_write(spark, **{first: "1", "abort": "1"})
+    assert error.getCondition() == "_LEGACY_ERROR_TEMP_2070"
+    assert str(error) == "Writing job failed."
+    assert f"{first} boom" in str(error.__cause__)
+    assert "abort boom" in "".join(error.__cause__.__notes__)  # ty: ignore[unresolved-attribute]
+
+
+def test_a_constructor_that_raises_fails_the_step_it_runs_in(spark: SparkSession) -> None:
+    class Ctor(DataSource):
+        def __init__(self, options: dict[str, str]) -> None:
+            raise ValueError("ctor boom")
+
+    spark.dataSource.register(Ctor)
+    with pytest.raises(AnalysisException) as e:
+        spark.range(1).write.format("Ctor").mode("append").save()
+    params = e.value.getMessageParameters()
+    assert params is not None
+    assert (params["action"], params["type"]) == ("initialize", "writer")
+    with pytest.raises(AnalysisException) as e:
+        spark.read.format("Ctor").load()
+    params = e.value.getMessageParameters()
+    assert params is not None
+    assert (params["action"], params["type"]) == ("create", "instance")
+
+
+def test_name_must_be_a_classmethod_once_the_source_is_used(spark: SparkSession) -> None:
+    class Static(DataSource):
+        @staticmethod
+        def name() -> str:  # ty: ignore[invalid-method-override]
+            return "static"
+
+        def schema(self) -> str:
+            return "a int"
+
+    spark.dataSource.register(Static)  # registers, as in Spark
+    uses = {
+        ("create", "instance"): lambda: spark.read.format("static").load(),
+        ("initialize", "writer"): lambda: spark.range(1).write.format("static").mode("append").save(),
+    }
+    for step, use in uses.items():
+        with pytest.raises(AnalysisException) as e:
+            use()
+        params = e.value.getMessageParameters()
+        assert params is not None
+        assert (params["action"], params["type"]) == step
+        assert "Expected 'name()' method to be a classmethod, but got 'function'." in params["msg"]
+
+
+def test_what_name_raises_at_registration_reaches_the_caller(spark: SparkSession) -> None:
+    class Raises(DataSource):
+        @classmethod
+        def name(cls) -> str:
+            raise ValueError("name boom")
+
+    class Instance(DataSource):
+        def name(self) -> str:  # ty: ignore[invalid-method-override]
+            return "instance"
+
+    with pytest.raises(ValueError, match="name boom"):
+        spark.dataSource.register(Raises)
+    with pytest.raises(TypeError, match="missing 1 required positional argument: 'self'"):
+        spark.dataSource.register(Instance)
+
+
 @pytest.mark.parametrize("mode", ["error", "errorifexists", "ignore"])
 def test_write_modes_error_and_ignore_are_refused(spark: SparkSession, mode: str) -> None:
     spark.dataSource.register(Sink)
