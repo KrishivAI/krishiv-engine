@@ -9,7 +9,7 @@
 //!
 //! Pins are best effort. Their bytes are reserved from the runtime's memory
 //! root, as a consumer outside any query (it is never asked to spill and never
-//! aborted), and all pins together take at most [`PIN_SHARE`] of its limit.
+//! aborted), and all pins together take at most an eighth of its limit.
 //! What does not fit is not pinned: it is read again, as without pins.
 
 use std::sync::Arc;
