@@ -23,8 +23,9 @@
 set -eu
 
 REPO="KrishivAI/krishiv-engine"
-# Only the workflow that uploads the release files may have attested them.
-SIGNER="$REPO/.github/workflows/publish-release-assets.yml"
+# Who may have attested a release file: one of the two release workflows of this repository, run from a v* tag
+# (the v0.3.1 files were attested by release.yml, later releases attest in publish-release-assets.yml).
+SIGNER_ID="^https://github\.com/$REPO/\.github/workflows/(release|publish-release-assets)\.yml@refs/tags/v[0-9][0-9A-Za-z.+_-]*\$"
 
 say() { printf '%s\n' "krishiv-install: $*" >&2; }
 die() { say "error: $*"; exit 1; }
@@ -80,14 +81,14 @@ is_musl() {
 }
 
 # Verifies the build attestation with `gh`. A `gh` that cannot verify at all (no `attestation` command
-# or no `--signer-workflow` flag (an older gh), or not logged in) is reported and the checksum stands; a check that runs and fails refuses.
+# or no `--cert-identity-regex` flag (an older gh), or not logged in) is reported and the checksum stands; a check that runs and fails refuses.
 check_attestation() { # file name
-  if ! help=$(gh attestation verify --help 2>&1) || ! printf '%s' "$help" | grep -q -- '--signer-workflow'; then
+  if ! help=$(gh attestation verify --help 2>&1) || ! printf '%s' "$help" | grep -q -- '--cert-identity-regex'; then
     say "attestation not checked: this gh cannot verify it (upgrade the GitHub CLI)"
   elif ! gh auth status --hostname github.com >/dev/null 2>&1; then
     say "attestation not checked: gh is not logged in (gh auth login)"
   else
-    if ! why=$(gh attestation verify "$1" --repo "$REPO" --signer-workflow "$SIGNER" 2>&1); then
+    if ! why=$(gh attestation verify "$1" --repo "$REPO" --cert-identity-regex "$SIGNER_ID" 2>&1); then
       printf '%s\n' "$why" >&2
       die "build attestation check failed for $2; nothing installed (set KRISHIV_NO_ATTEST=1 to skip it)"
     fi

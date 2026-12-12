@@ -381,10 +381,20 @@ impl Resolver<'_> {
             .zip(typed.casts)
             .map(|(k, to)| self.implicit_cast(k, to))
             .collect();
+        // After the implicit casts, as Spark's: a legacy string-to-number cast can yield NULL.
+        // Only for the null-intolerant comparisons, and only for a nullability a cast itself introduces.
+        let nullable = typed.nullable
+            || (matches!(
+                op,
+                Builtin::Eq | Builtin::Lt | Builtin::LtEq | Builtin::Gt | Builtin::GtEq
+            ) && kids
+                .iter()
+                .zip(&cast)
+                .any(|(k, c)| c.ty.nullable && !k.ty.nullable));
         let expr = call(
             cast.iter().map(|k| Arc::clone(&k.expr)).collect(),
             typed.data_type.clone(),
-            typed.nullable,
+            nullable,
         );
         let mut lateral: Vec<AttrId> = Vec::new();
         for id in kids.iter().flat_map(|k| k.lateral.iter()) {
@@ -395,7 +405,7 @@ impl Resolver<'_> {
         Ok(Bound {
             shown: shown_call(&expr, kids, &cast),
             expr,
-            ty: arg_type(typed.data_type, typed.nullable),
+            ty: arg_type(typed.data_type, nullable),
             agg: kids.iter().find_map(|k| k.agg),
             win: kids.iter().find_map(|k| k.win),
             outer: kids.iter().filter_map(|k| k.outer).min(),
