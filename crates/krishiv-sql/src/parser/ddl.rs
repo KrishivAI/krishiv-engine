@@ -1311,12 +1311,13 @@ impl<'s> Parser<'s> {
                 || (self.opts.double_quoted_identifiers
                     && matches!(self.kind(1), Some(TokenKind::DoubleQuoted))))
         {
-            let save = self.pos;
+            let at = self.checkpoint();
             self.pos += 1;
             if let Some(found) = self.describe_history_rest(start)? {
+                self.commit(at);
                 return Ok(found);
             }
-            self.pos = save;
+            self.restore(at);
         }
         if self.query_starts() {
             let query_start = self.start();
@@ -1332,8 +1333,10 @@ impl<'s> Parser<'s> {
     /// What follows `DESCRIBE HISTORY`: the table and an optional `LIMIT n`, only when nothing else
     /// follows in the statement; `None` leaves the cursor for the caller to restore.
     fn describe_history_rest(&mut self, start: usize) -> PR<Option<DescribeKind>> {
-        let Ok(table) = self.ddl_name() else {
-            return Ok(None);
+        let table = match self.ddl_name() {
+            Ok(table) => table,
+            Err(fatal @ Fail::Fatal(_)) => return Err(fatal),
+            Err(_) => return Ok(None),
         };
         let limit = if self.eat_kw("LIMIT") {
             match self.expr() {

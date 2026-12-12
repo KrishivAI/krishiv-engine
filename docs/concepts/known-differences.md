@@ -1371,3 +1371,7 @@ current schema, as Databricks does.
 `DESCRIBE history c` is the history of the table `c`, where Spark describes the column `c` of the table `history`
 (`DESCRIBE history`, `DESCRIBE history PARTITION (..)`, `DESCRIBE EXTENDED history AS JSON` and `DESCRIBE history.t` still
 describe the table). `DESCRIBE HISTORY '<path>'` (Delta's path form) is a syntax error.
+
+`Catalog.createTable` over Spark Connect answers a lazy read of the table by the name given. A client that keeps the
+result and runs it again after a `USE` that changes the current schema reads the table of that name in the new schema;
+Spark keeps the table it created.

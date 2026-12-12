@@ -450,3 +450,88 @@ fn an_undrop_moves_the_catalog_epoch() {
         )]
     );
 }
+
+/// Allows everything and records each `Create` check's securable.
+struct Recording(Mutex<Vec<String>>);
+
+impl krishiv_plan::analyzer::AccessPolicy for Recording {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(0)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_plan::analyzer::Principal,
+        securable: &'a krishiv_plan::analyzer::Securable,
+        privilege: krishiv_plan::analyzer::Privilege,
+    ) -> BoxFuture<'a, Result<krishiv_plan::analyzer::AccessDecision, KrishivError>> {
+        if privilege == krishiv_plan::analyzer::Privilege::Create {
+            self.0.lock().unwrap().push(format!("{securable:?}"));
+        }
+        Box::pin(std::future::ready(Ok(
+            krishiv_plan::analyzer::AccessDecision::Allow,
+        )))
+    }
+}
+
+fn dropped(kind: DroppedKind, name: &[&str], id: &str) -> DroppedObject {
+    DroppedObject {
+        id: id.to_owned(),
+        kind,
+        name: name.iter().map(|p| (*p).to_owned()).collect(),
+        dropped_at_micros: 0,
+        dropped_by: None,
+    }
+}
+
+/// `UNDROP SCHEMA WITH ID` may restore any schema of the current catalog, so it asks `CREATE` on
+/// the catalog, not on the current schema; a table by id asks it on the current namespace and
+/// restores only a table of exactly that namespace, not one of a schema below it.
+#[test]
+fn an_undrop_by_id_alone_is_checked_where_the_id_may_restore() {
+    let bin = Arc::new(Bin::default());
+    {
+        let mut all = bin.dropped.lock().unwrap();
+        all.push(dropped(DroppedKind::Table, &["default", "t"], "direct"));
+        all.push(dropped(
+            DroppedKind::Table,
+            &["default", "sub", "t"],
+            "nested",
+        ));
+        all.push(dropped(DroppedKind::Schema, &["x"], "sch"));
+    }
+    let policy = Arc::new(Recording(Mutex::new(Vec::new())));
+    let rt = EngineRuntime::builder()
+        .catalogs(
+            CatalogSetup::new(DeclMode::Embedded)
+                .factory(Arc::new(BinFactory(Arc::clone(&bin))))
+                .setting("krishiv.catalog.bin.type", "memory"),
+        )
+        .build()
+        .unwrap();
+    let s = Session::builder()
+        .runtime(rt)
+        .access_policy(Arc::clone(&policy) as _)
+        .build()
+        .unwrap();
+    block_on(s.sql("USE bin")).unwrap();
+
+    policy.0.lock().unwrap().clear();
+    block_on(s.sql("UNDROP SCHEMA WITH ID 'sch'")).unwrap();
+    let checked = policy.0.lock().unwrap().clone();
+    assert!(
+        checked.iter().any(|c| c.contains("Namespace([\"bin\"])")),
+        "{checked:?}"
+    );
+    assert!(kept(&bin, DroppedKind::Schema, &[], Some("sch")));
+
+    let e = refusal(&s, "UNDROP TABLE WITH ID 'nested'");
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    block_on(s.sql("UNDROP TABLE WITH ID 'direct'")).unwrap();
+    assert!(kept(&bin, DroppedKind::Table, &[], Some("direct")));
+    assert!(!kept(&bin, DroppedKind::Table, &[], Some("nested")));
+
+    // The named form is held to the same listing: an id of another table is refused.
+    let e = refusal(&s, "UNDROP TABLE bin.default.u WITH ID 'direct'");
+    assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+}

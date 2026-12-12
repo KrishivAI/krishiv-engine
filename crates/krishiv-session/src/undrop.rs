@@ -157,20 +157,46 @@ impl Session {
         };
         let found = soft_delete(env, &catalog, &statement)?;
         if let Some(sd) = found.as_soft_delete() {
-            // `WITH ID` alone: the catalog restores an object into the parent it was dropped from,
-            // which may not be the namespace the statement was authorized for (`CREATE` on the
-            // current one). Restore only an id the authorized scope lists.
-            if name.is_empty() {
-                let scope = match u.kind {
-                    DroppedKind::Table => env.analysis.catalogs.current_namespace().to_vec(),
-                    DroppedKind::Schema | DroppedKind::Catalog => Vec::new(),
+            // A catalog that restores by id may restore into a parent other than the one the
+            // statement was authorized for (`CREATE` on the named parent, the current namespace
+            // or, for a schema by id alone, the current catalog). Restore only an id the
+            // authorized parent lists directly: a table of that exact namespace, a schema of the
+            // catalog.
+            if let Some(id) = u.id.as_deref() {
+                let (scope, depth) = match (u.kind, name.split_last()) {
+                    (DroppedKind::Table | DroppedKind::Schema, Some((_, parent))) => {
+                        (parent.to_vec(), name.len())
+                    }
+                    (DroppedKind::Table, None) => {
+                        let ns = env.analysis.catalogs.current_namespace().to_vec();
+                        let depth = ns.len() + 1;
+                        (ns, depth)
+                    }
+                    (DroppedKind::Schema, None) | (DroppedKind::Catalog, _) => (Vec::new(), 0),
                 };
                 let listed = sd.list_dropped(kind_of(u.kind), &scope).await?;
-                if !u
-                    .id
-                    .as_deref()
-                    .is_some_and(|id| listed.iter().any(|o| o.id == id))
-                {
+                let direct = |o: &&DroppedObject| match u.kind {
+                    DroppedKind::Table => {
+                        o.name.len() == depth
+                            && o.name
+                                .iter()
+                                .zip(&scope)
+                                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                            && (name.is_empty()
+                                || o.name.last().is_some_and(|n| {
+                                    name.last().is_some_and(|m| n.eq_ignore_ascii_case(m))
+                                }))
+                    }
+                    DroppedKind::Schema if !name.is_empty() => {
+                        o.name.len() == depth
+                            && o.name
+                                .iter()
+                                .zip(&name)
+                                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                    }
+                    DroppedKind::Schema | DroppedKind::Catalog => true,
+                };
+                if !listed.iter().filter(direct).any(|o| o.id == id) {
                     return Err(not_listed(&u.id, &catalog, &scope));
                 }
             }

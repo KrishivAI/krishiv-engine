@@ -581,3 +581,71 @@ pub(super) async fn run(
     }
     session.local_relation(Some(&data), None).await
 }
+
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test blocks on its own current-thread runtime"
+)]
+mod slot_tests {
+    use super::*;
+
+    #[test]
+    fn one_relation_has_one_slot() {
+        let mut t = CreatedTables::default();
+        let a = t.slot((1, 7)).unwrap();
+        let b = t.slot((1, 7)).unwrap();
+        let c = t.slot((1, 8)).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &c));
+    }
+
+    #[test]
+    fn a_dropped_creating_guard_hands_the_slot_over_and_finish_ends_it() {
+        let slot: Slot = Arc::default();
+        *slot.phase() = Phase::Running;
+        drop(Creating(Some(&slot)));
+        assert_eq!(*slot.phase(), Phase::Idle);
+        *slot.phase() = Phase::Running;
+        Creating(Some(&slot)).finish();
+        assert_eq!(*slot.phase(), Phase::Done);
+    }
+
+    #[test]
+    fn a_waiter_wakes_when_the_creating_execution_is_cancelled() {
+        let slot: Slot = Arc::default();
+        *slot.phase() = Phase::Running;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let waiting = slot.changed.notified();
+            tokio::pin!(waiting);
+            waiting.as_mut().enable();
+            drop(Creating(Some(&slot)));
+            tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+                .await
+                .unwrap();
+        });
+        assert_eq!(*slot.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn the_limit_forgets_the_oldest_idle_slot_and_never_a_held_one() {
+        let mut t = CreatedTables::default();
+        let held: Vec<Slot> = (0..CreatedTables::LIMIT as i64)
+            .map(|i| t.slot((i, 0)).unwrap())
+            .collect();
+        // Every slot is held: a new relation is refused.
+        assert!(t.slot((-1, 0)).is_err());
+        // Releasing the second one lets it go; the first, still held, stays.
+        let mut held = held.into_iter();
+        let first = held.next().unwrap();
+        drop(held.next());
+        let fresh = t.slot((-1, 0)).unwrap();
+        assert!(Arc::ptr_eq(&t.slot((0, 0)).unwrap(), &first));
+        assert!(Arc::ptr_eq(&t.slot((-1, 0)).unwrap(), &fresh));
+        assert_eq!(t.0.len(), CreatedTables::LIMIT);
+    }
+}

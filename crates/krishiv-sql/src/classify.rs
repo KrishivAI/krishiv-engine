@@ -655,12 +655,14 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
         Statement::DropTable(d) => vec![t(O::Table(&d.name), Drop)],
         // Bringing an object back creates it again: the privilege `CREATE` on what holds it; a
         // catalog is an administrator's act (`MANAGE` on the cluster). `WITH ID` alone names no
-        // object: it restores into the current namespace.
+        // object: a table restores into the current namespace, a schema into the current catalog
+        // (`CREATE` on the catalog, which the id may name any schema of).
         Statement::Undrop(u) => vec![match (u.kind, &u.name) {
             (DroppedKind::Catalog, _) => t(O::Cluster, Manage),
             (DroppedKind::Table, Some(name)) => t(O::ParentOf(name), Create),
             (DroppedKind::Schema, Some(name)) => t(O::ParentOfNamespace(name), Create),
-            (_, None) => t(O::CurrentNamespace, Create),
+            (DroppedKind::Table, None) => t(O::CurrentNamespace, Create),
+            (DroppedKind::Schema, None) => t(O::CurrentCatalog, Create),
         }],
         // A browse of the scope: the namespace (tables; the current one without `IN`), the catalog
         // (schemas) or the current catalog.
