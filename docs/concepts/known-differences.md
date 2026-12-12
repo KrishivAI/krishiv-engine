@@ -388,6 +388,14 @@ that keeps state across its iterator (a running total, a call count) sees other 
 operator also reads all its input and keeps all its output before the next operator reads any, so a `LIMIT` above
 it does not stop it early.
 
+## Python UDF calls over Spark Connect
+
+A Python UDF called with keyword arguments (`f(b=df.x, a=df.y)`) fails with `KRISHIV_UNSUPPORTED_FEATURE`; Spark passes
+them by name. Pass the arguments by position. A Python table function takes keyword arguments as in Spark.
+
+A grouped-aggregate UDF with `Iterator` hints over a window fails with `KRISHIV_UNSUPPORTED_FEATURE`. Spark 4.2.0 cannot
+run it either and fails with `INTERNAL_ERROR`.
+
 ## Python artifacts in server mode
 
 The Spark Connect server does not hand a session's Python artifacts to its UDF workers yet: pyfiles and archives a

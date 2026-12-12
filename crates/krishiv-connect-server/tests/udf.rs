@@ -1247,6 +1247,177 @@ async fn admin_runs_each_cogrouped_map_kind() {
     }
 }
 
+/// `f` as [`udf`] makes it, called as `eval_type`.
+fn udf_of_type(
+    python: &Path,
+    body: &str,
+    eval_type: i32,
+    args: Vec<pb::Expression>,
+) -> pb::CommonInlineUserDefinedFunction {
+    let mut f = udf(Some(python), "f", body, long(), args);
+    if let Some(Function::PythonUdf(p)) = &mut f.function {
+        p.eval_type = eval_type;
+    }
+    f
+}
+
+/// `sql(LEFT).groupBy("k").agg(<aggregates>)`.
+fn grouped_by_k(aggregates: Vec<pb::Expression>) -> pb::Plan {
+    root(relation(RelType::Aggregate(Box::new(pb::Aggregate {
+        input: Some(Box::new(sql_relation(LEFT))),
+        group_type: pb::aggregate::GroupType::Groupby as i32,
+        grouping_expressions: vec![col("k")],
+        aggregate_expressions: aggregates,
+        pivot: None,
+        grouping_sets: Vec::new(),
+    }))))
+}
+
+const PANDAS_SUM: &str = "def f(v):\n    return int(v.sum())";
+
+/// A grouped-aggregate `pandas_udf` / `arrow_udf`, plain and iterator forms (R1-D-21).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_runs_each_grouped_aggregate_kind() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let cases = [
+        (202, PANDAS_SUM),
+        (217, "def f(it):\n    return sum(int(v.sum()) for v in it)"),
+        (
+            252,
+            "import pyarrow.compute as pc\ndef f(v):\n    return pc.sum(v).as_py()",
+        ),
+        (
+            254,
+            "import pyarrow.compute as pc\ndef f(it):\n    return sum(pc.sum(v).as_py() for v in it)",
+        ),
+    ];
+    for (eval_type, body) in cases {
+        let f = || call(udf_of_type(&py, body, eval_type, vec![col("v")]));
+        let responses = execute(&run.channel, grouped_by_k(vec![alias(f(), "s")]), ADMIN)
+            .await
+            .unwrap_or_else(|s| panic!("{eval_type} runs on the session's workers: {s:?}"));
+        assert_eq!(long_pairs(&responses), [(0, 6), (1, 9)], "{eval_type}");
+        // A bare select of it is a global aggregate, as Spark's `PythonUDAF`.
+        let global = execute(
+            &run.channel,
+            select(4, call(udf_of_type(&py, body, eval_type, vec![id()]))),
+            ADMIN,
+        )
+        .await
+        .unwrap_or_else(|s| panic!("{eval_type} without a grouping: {s:?}"));
+        assert_eq!(longs(&global), [Some(6)], "{eval_type}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_grouped_aggregate_runs_in_sql_group_by_and_over_a_window() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let mut f = udf_of_type(&py, PANDAS_SUM, 202, Vec::new());
+    f.function_name = "py_sum".to_owned();
+    execute(&run.channel, register(f), ADMIN)
+        .await
+        .expect("registers");
+    let grouped = format!("SELECT k, py_sum(v) AS s FROM ({LEFT}) GROUP BY k");
+    let responses = execute(&run.channel, sql(&grouped), ADMIN)
+        .await
+        .expect("runs in GROUP BY");
+    assert_eq!(long_pairs(&responses), [(0, 6), (1, 9)]);
+    let windowed = format!("SELECT v, py_sum(v) OVER (PARTITION BY k) AS s FROM ({LEFT})");
+    let responses = execute(&run.channel, sql(&windowed), ADMIN)
+        .await
+        .expect("runs over a window");
+    assert_eq!(
+        long_pairs(&responses),
+        [(0, 6), (1, 9), (2, 6), (3, 9), (4, 6), (5, 9)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_python_aggregate_beside_a_builtin_one_is_refused_as_spark_refuses_it() {
+    let run = start(None).await;
+    let mut f = udf(None, "f", PANDAS_SUM, long(), vec![col("v")]);
+    if let Some(Function::PythonUdf(p)) = &mut f.function {
+        p.eval_type = 202;
+    }
+    let count = expr(ExprType::UnresolvedFunction(
+        pb::expression::UnresolvedFunction {
+            function_name: "count".to_owned(),
+            arguments: vec![col("v")],
+            ..Default::default()
+        },
+    ));
+    let s = execute(
+        &run.channel,
+        grouped_by_k(vec![alias(call(f), "s"), alias(count, "n")]),
+        ADMIN,
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(error_class(&s), "INVALID_PANDAS_UDF_PLACEMENT", "{s:?}");
+    assert!(
+        info(&s).metadata["classes"].contains("org.apache.spark.sql.AnalysisException"),
+        "{s:?}"
+    );
+    assert_eq!(run.pool.live_workers(), 0);
+}
+
+/// Spark 4.2.0 refuses every grouped-aggregate Python UDF in a pivot (`checkValidAggregateExpression`), also
+/// below another expression.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_python_aggregate_in_a_pivot_is_refused_as_spark_refuses_it() {
+    let run = start(None).await;
+    for eval_type in [202, 217, 252, 254] {
+        let mut f = udf(None, "py_sum", PANDAS_SUM, long(), Vec::new());
+        if let Some(Function::PythonUdf(p)) = &mut f.function {
+            p.eval_type = eval_type;
+        }
+        execute(&run.channel, register(f), ADMIN)
+            .await
+            .expect("registers");
+        for aggregate in ["py_sum(v)", "py_sum(v) + 1"] {
+            let query = format!(
+                "SELECT * FROM (SELECT k, v, v AS w FROM ({LEFT})) PIVOT ({aggregate} FOR w IN (0, 1))"
+            );
+            let s = execute(&run.channel, sql(&query), ADMIN)
+                .await
+                .expect_err("refused");
+            assert_eq!(
+                error_class(&s),
+                "UNSUPPORTED_FEATURE.PANDAS_UDAF_IN_PIVOT",
+                "{eval_type} {aggregate}: {s:?}"
+            );
+            assert!(
+                info(&s).metadata["classes"].contains("org.apache.spark.sql.AnalysisException"),
+                "{s:?}"
+            );
+        }
+    }
+    assert_eq!(run.pool.live_workers(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admin_runs_each_scalar_iterator_kind() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    for (eval_type, body) in [
+        (204, "def f(it):\n    for v in it:\n        yield v + 1"),
+        (
+            251,
+            "import pyarrow.compute as pc\ndef f(it):\n    for v in it:\n        yield pc.add(v, 1)",
+        ),
+    ] {
+        let f = udf_of_type(&py, body, eval_type, vec![id()]);
+        let responses = execute(&run.channel, select(3, call(f)), ADMIN)
+            .await
+            .unwrap_or_else(|s| panic!("{eval_type} runs on the session's workers: {s:?}"));
+        let mut got = longs(&responses);
+        got.sort_unstable();
+        assert_eq!(got, [Some(1), Some(2), Some(3)], "{eval_type}");
+    }
+}
+
 async fn semantic_hash(channel: &Channel, plan: pb::Plan) -> i32 {
     let request = pb::AnalyzePlanRequest {
         session_id: SESSION.to_owned(),

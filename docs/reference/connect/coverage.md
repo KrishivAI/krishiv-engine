@@ -96,7 +96,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 | 12 | unresolved_extract_value | missing |  | Field | P3-T012 | 2 |
 | 13 | update_fields | missing |  | UpdateFields | P3-T012 | 2 |
 | 14 | unresolved_named_lambda_variable | done |  | Column read by the lambda's binding (CONNECT_INVALID_PLAN.UNRESOLVED_NAMED_LAMBDA_VARIABLE_REQUIRES_NAME_PART without a name) | P3-T012 | 2 |
-| 15 | common_inline_user_defined_function | partial | scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250, additional_includes | Function over the session's encoded name of an unregistered Python UDF (PythonUdf), its payload registered with the session's UDF workers; Usage on System(udf) before any worker starts | P3-T014 | 6 |
+| 15 | common_inline_user_defined_function | partial | scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250 (scalar), 204/251 (scalar iterator) and 202/217/252/254 (grouped aggregate), additional_includes | Function over the session's encoded name of an unregistered Python UDF (PythonUdf), its payload registered with the session's UDF workers; Usage on System(udf) before any worker starts | P3-T014 | 6 |
 | 16 | call_function | done |  | Function (as #3, by name) | P3-T012 | 1 |
 | 17 | named_argument_expression | partial | outside a function call's arguments | FunctionCall.arg_names | P3-T012 | 1 |
 | 19 | merge_action | missing |  | MERGE actions for merge_into_table_command (T023, T021, T027) | P3-T023 | 11 |
@@ -111,7 +111,7 @@ Every arm of the `oneof` fields the Connect translator dispatches on, for the ve
 
 | # | Arm | Status | Refused fields | IR target | Task | Group |
 |---:|---|---|---|---|---|---:|
-| 1 | register_function | partial | scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250, additional_includes | Session::register_python_udf plus the payload on the session's UDF workers (translate_command; run by the server) | P3-T014 | 6 |
+| 1 | register_function | partial | scalar_scala_udf and java_udf (56K00: no JVM code; T081), Python eval types other than 100/101/200/250 (scalar), 204/251 (scalar iterator) and 202/217/252/254 (grouped aggregate), additional_includes | Session::register_python_udf plus the payload on the session's UDF workers (translate_command; run by the server) | P3-T014 | 6 |
 | 2 | write_operation | partial | clustering_columns, with_schema_evolution | krishiv-session's DataFrameWriter (write_to_with: save; write_table_with: saveAsTable, insertInto), the facade's path; save() without a path takes the path option (_LEGACY_ERROR_TEMP_2050 without one); run by the server after the Write class check | P3-T012 | 11 |
 | 3 | create_dataframe_view | done |  | DataFrame::create_temp_view, create_or_replace_temp_view and the global forms (the server runs it: `execute/write_command.rs` `create_view`) | P3-T012 | 4 |
 | 4 | write_operation_v2 | partial | with_schema_evolution, partition transforms (partitioning_columns other than a column), overwrite_condition (overwrite is refused by the session) | krishiv-session's DataFrameWriterV2 (write_to_table_with), the facade's path; run by the server after the Write class check | P3-T012 | 11 |

@@ -13,18 +13,20 @@
 //! same host for the reference the relation node runs. A `register_function` command is
 //! read by [`translate_command`] for the server to run.
 //!
-//! Supported: the scalar eval types `SQL_BATCHED_UDF` (100, run on the Arrow-batched path as the
-//! embedded runtime does), `SQL_ARROW_BATCHED_UDF` (101), `SQL_SCALAR_PANDAS_UDF` (200) and
-//! `SQL_SCALAR_ARROW_UDF` (250). Refused with `KRISHIV_UNSUPPORTED_FEATURE`: other eval types (iterator and
-//! aggregate UDFs) and `additional_includes` (the 4.3.0 client never sets it; archives are PR-26c). A Scala
-//! or Java function answers Spark's `INVALID_ONE_OF_FIELD_NOT_SUPPORTED` naming the case of
+//! Supported: the eval types of a call in an expression. Scalar: `SQL_BATCHED_UDF` (100, run on the
+//! Arrow-batched path as the embedded runtime does), `SQL_ARROW_BATCHED_UDF` (101), `SQL_SCALAR_PANDAS_UDF`
+//! (200) and `SQL_SCALAR_ARROW_UDF` (250); scalar iterator: 204 and 251; grouped aggregate: 202 and 252
+//! (also over a window), 217 and 254 (an aggregate to the analyzer, `python_udfs::entry_of`). Refused with
+//! `KRISHIV_UNSUPPORTED_FEATURE`: every other eval type (a relation's, a window's own, a table function's)
+//! and `additional_includes` (the 4.3.0 client never sets it; archives are PR-26c). A Scala or Java function
+//! answers Spark's `INVALID_ONE_OF_FIELD_NOT_SUPPORTED` naming the case of
 //! `CommonInlineUserDefinedFunction.function` (Krishiv runs no JVM code), an unset one
 //! `INVALID_ONE_OF_FIELD_NOT_SET`. `is_distinct` is ignored, as Spark ignores it for every function that is
 //! not an aggregate.
 
 use std::fmt;
 
-use krishiv_plan::PythonEvalType;
+use krishiv_plan::{PythonEvalType, PythonUdfKind};
 use krishiv_types::DataType;
 
 use super::Result;
@@ -46,8 +48,8 @@ pub struct PythonUdf {
     pub name: String,
     /// `deterministic`.
     pub deterministic: bool,
-    /// Spark's eval type as sent (100, 101, 200 or 250 for a call; a relation kind for a relation): what
-    /// the worker is told.
+    /// Spark's eval type as sent (a call's, see the module; a relation kind for a relation): what the
+    /// worker is told.
     pub eval_type: i32,
     /// The eval type the plan carries: [`SQL_BATCHED_UDF`] runs on the Arrow-batched path.
     pub plan_eval_type: PythonEvalType,
@@ -63,7 +65,7 @@ impl PythonUdf {
     /// The UDF a stored row describes (`return_type` is a Spark catalog string), as a `register_function` of it would.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for an eval type the pool does not run as a scalar UDF; the DDL parser's
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for an eval type the pool does not run in an expression; the DDL parser's
     /// (or, for a `{` or `"` start, the JSON reader's) error for a return type that does not parse.
     pub fn from_stored(
         name: String,
@@ -77,7 +79,7 @@ impl PythonUdf {
             name,
             deterministic,
             eval_type,
-            plan_eval_type: scalar_eval_type(eval_type)?,
+            plan_eval_type: call_eval_type(eval_type)?,
             return_type: if return_type.starts_with(['{', '"']) {
                 // The catalog stores the lossless Spark JSON: field names, nullability and UDT identity.
                 krishiv_types::DataType::from_canonical_json(return_type)?
@@ -264,7 +266,7 @@ pub fn translate_command(
 ///
 /// # Errors
 /// `INVALID_ONE_OF_FIELD_NOT_SUPPORTED` for a Scala or Java function, `INVALID_ONE_OF_FIELD_NOT_SET` for none,
-/// `KRISHIV_UNSUPPORTED_FEATURE` for an eval type other than 100, 101, 200 and 250 or for
+/// `KRISHIV_UNSUPPORTED_FEATURE` for an eval type no expression calls (see the module) or for
 /// `additional_includes`, and the errors of the return type's translation.
 pub fn python_udf(
     fun: &pb::CommonInlineUserDefinedFunction,
@@ -285,7 +287,7 @@ pub fn python_udf(
             "additional Python includes",
         ));
     }
-    let plan_eval_type = scalar_eval_type(udf.eval_type)?;
+    let plan_eval_type = call_eval_type(udf.eval_type)?;
     let return_type = super::udtf::transform_data_type(
         udf.output_type.as_ref().unwrap_or(&pb::DataType::default()),
         opts,
@@ -301,13 +303,20 @@ pub fn python_udf(
     })
 }
 
-/// The plan's eval type for a scalar eval type the pool runs.
-fn scalar_eval_type(code: i32) -> Result<PythonEvalType> {
+/// The plan's eval type for an eval type a call in an expression can have.
+fn call_eval_type(code: i32) -> Result<PythonEvalType> {
     if code == SQL_BATCHED_UDF {
         return Ok(PythonEvalType::ArrowBatched);
     }
     match PythonEvalType::from_code(code) {
-        Some(t) if t.is_scalar() => Ok(t),
+        Some(t)
+            if matches!(
+                t.kind(),
+                PythonUdfKind::Scalar | PythonUdfKind::ScalarIter | PythonUdfKind::GroupedAgg
+            ) =>
+        {
+            Ok(t)
+        }
         _ => Err(unsupported(format!(
             "Python UDFs of eval type {code} over Spark Connect (spark.connect.PythonUDF.eval_type)"
         ))),

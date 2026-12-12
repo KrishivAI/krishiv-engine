@@ -1,0 +1,1 @@
+Grouped-aggregate and scalar-iterator `pandas_udf` / `arrow_udf` over Spark Connect (eval types 202, 217, 252, 254, 204, 251), inline and through `spark.udf.register`: in `groupBy().agg(...)`, a global `agg`, SQL `GROUP BY` and, for the non-iterator aggregates, over a window. A Python aggregate in a pivot is refused with `UNSUPPORTED_FEATURE.PANDAS_UDAF_IN_PIVOT`, as in Spark.

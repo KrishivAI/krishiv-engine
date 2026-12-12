@@ -105,12 +105,18 @@ fn without_a_host_an_inline_udf_is_refused() {
 }
 
 #[test]
-fn the_scalar_eval_types_are_supported_and_100_runs_arrow_batched() {
+fn the_eval_types_of_a_call_are_supported_and_100_runs_arrow_batched() {
     for (code, plan) in [
         (100, PythonEvalType::ArrowBatched),
         (101, PythonEvalType::ArrowBatched),
         (200, PythonEvalType::ScalarPandas),
         (250, PythonEvalType::ScalarArrow),
+        (204, PythonEvalType::ScalarPandasIter),
+        (251, PythonEvalType::ScalarArrowIter),
+        (202, PythonEvalType::GroupedAggPandas),
+        (217, PythonEvalType::GroupedAggPandasIter),
+        (252, PythonEvalType::GroupedAggArrow),
+        (254, PythonEvalType::GroupedAggArrowIter),
     ] {
         let udf = python_udf(
             &inline(Some(Function::PythonUdf(python(code))), Vec::new()),
@@ -119,7 +125,7 @@ fn the_scalar_eval_types_are_supported_and_100_runs_arrow_batched() {
         .unwrap_or_else(|e| panic!("{code}: {e}"));
         assert_eq!((udf.eval_type, udf.plan_eval_type), (code, plan));
     }
-    for code in [0, 99, 202, 204, 205, 251, 300, 1000] {
+    for code in [0, 99, 201, 203, 205, 206, 253, 300, 1000] {
         let e = fails(python_udf(
             &inline(Some(Function::PythonUdf(python(code))), Vec::new()),
             &krishiv_sql::ParserOptions::default(),

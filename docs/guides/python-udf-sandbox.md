@@ -20,9 +20,9 @@ Each worker belongs to one client session and one principal. The server never ru
 starts only when a UDF needs one, is reused for the next call of the same session, and stops after
 `krishiv.python.worker.idleTimeout` without use or when the session ends.
 
-The server runs scalar Python UDFs (`udf`, `pandas_udf`, `arrow_udf`) and the `mapInPandas` and `applyInPandas`
-families and Python table functions (UDTFs) in workers. Over Spark Connect, grouped-aggregate `pandas_udf`s are
-refused with `KRISHIV_UNSUPPORTED_FEATURE` for now.
+The server runs scalar Python UDFs (`udf`, `pandas_udf`, `arrow_udf`, also the iterator forms), grouped-aggregate
+`pandas_udf`s and `arrow_udf`s, the `mapInPandas` and `applyInPandas` families and Python table functions (UDTFs) in
+workers.
 
 ## Requirements
 

@@ -267,6 +267,12 @@ pub(crate) fn exception_classes(
         ("MALFORMED_RECORD_IN_PARSING", SPARK_EXCEPTION),
         ("SCALAR_SUBQUERY_TOO_MANY_ROWS", SPARK_EXCEPTION),
         ("STAR_GROUP_BY_POS", ANALYSIS_EXCEPTION),
+        // The two refusals of a Python aggregate (0A000), seen on a Spark 4.2.0 Connect server.
+        ("INVALID_PANDAS_UDF_PLACEMENT", ANALYSIS_EXCEPTION),
+        (
+            "UNSUPPORTED_FEATURE.PANDAS_UDAF_IN_PIVOT",
+            ANALYSIS_EXCEPTION,
+        ),
         ("UNSUPPORTED_TIME_TYPE", ANALYSIS_EXCEPTION),
         ("WINDOW_FUNCTION_FRAME_NOT_ORDERED", ANALYSIS_EXCEPTION),
         // `StatFunctions.summary` throws a `SparkIllegalArgumentException`.
