@@ -63,7 +63,9 @@ pub use data::{PlanData, assert_plan_data};
 #[cfg(test)]
 mod shared_tests;
 
+mod plan_walks;
 mod union_columns;
+use plan_walks::{check_shared_reads, next_exchange_id};
 pub(crate) use union_columns::{same_columns, union_mismatch};
 
 #[cfg(test)]
@@ -1956,23 +1958,6 @@ impl fmt::Display for PhysicalPlan {
     }
 }
 
-/// An exchange id no exchange of `root` or `shared` uses.
-fn next_exchange_id(root: &PhysNode, shared: &[SharedPlan]) -> ExchangeId {
-    let mut next = 0_u64;
-    let mut stack: Vec<&PhysNode> = std::iter::once(root)
-        .chain(shared.iter().map(|s| &s.plan))
-        .collect();
-    while let Some(n) = stack.pop() {
-        match n {
-            PhysNode::Exchange(e) => next = next.max(e.id.0.saturating_add(1)),
-            PhysNode::ExchangeSource { id, .. } => next = next.max(id.0.saturating_add(1)),
-            _ => {}
-        }
-        stack.extend(n.children());
-    }
-    ExchangeId(next)
-}
-
 /// The node [`PhysicalPlan::explain_all`] prints above a plan with shared
 /// plans.
 pub(crate) const WITH_SHARED: &str = "WithShared";
@@ -1981,21 +1966,4 @@ pub(crate) const SHARED_PLAN: &str = "SharedPlan";
 
 fn shared_explain(id: SharedId, body: ExplainNode) -> ExplainNode {
     ExplainNode::new(SHARED_PLAN, format!("#{}", id.0), vec![body])
-}
-
-/// Every [`PhysNode::SharedRead`] under `node` reads a plan in `known`.
-fn check_shared_reads(node: &PhysNode, known: &std::collections::HashSet<SharedId>) -> Result<()> {
-    let mut stack = vec![node];
-    while let Some(n) = stack.pop() {
-        if let PhysNode::SharedRead { id, .. } = n
-            && !known.contains(id)
-        {
-            return Err(crate::error::internal(format!(
-                "a read of shared plan {}, which is not listed before it",
-                id.0
-            )));
-        }
-        stack.extend(n.children());
-    }
-    Ok(())
 }
