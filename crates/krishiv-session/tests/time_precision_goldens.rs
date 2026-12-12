@@ -44,19 +44,6 @@ const KNOWN_GAPS: &[(&str, &str, &str)] = &[
         "ts9_without",
         "[PARSE_SYNTAX_ERROR] Syntax error at or near 'WITHOUT'.",
     ),
-    // SQL-41: `instr` and `locate` name their collated literal as Spark since #986; the `=` of a column
-    // given a collation still loses its `collate` in the name. The case stays in the fixture (the
-    // generator records every case of the run), so it is pinned here until that is fixed.
-    (
-        "4.2.0",
-        "eq_collated",
-        "names [\"(collate(name, UTF8_LCASE) = APPLE)\"]",
-    ),
-    (
-        "4.3.0",
-        "eq_collated",
-        "names [\"(collate(name, UTF8_LCASE) = APPLE)\"]",
-    ),
     // Spark 4.2 parses a precision past `Int` with `Integer.parseInt` and fails outside its error
     // classes (`NumberFormatException: For input string`); Krishiv raises its own class.
     (

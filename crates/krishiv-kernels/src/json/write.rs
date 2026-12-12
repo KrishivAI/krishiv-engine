@@ -59,6 +59,8 @@ pub fn write_json(
     let ctx = Ctx {
         out: &out,
         zone,
+        pretty: opts.pretty,
+        escape_non_ascii: opts.escape_non_ascii,
         depth: std::cell::Cell::new(0),
     };
     let mut strs = Vec::with_capacity(values.len());
@@ -81,7 +83,6 @@ fn internal(message: String) -> KrishivError {
 }
 
 /// The compiled output patterns of one call.
-#[derive(Clone)]
 struct Output {
     /// `dateFormat`, or Spark's default.
     date: DateTimePattern,
@@ -96,10 +97,6 @@ struct Output {
     /// `ignoreNullFields` (Spark's default): struct fields that are `NULL`
     /// are not written (maps and arrays still write `null`).
     ignore_null_fields: bool,
-    /// `pretty`.
-    pretty: bool,
-    /// `writeNonAsciiCharacterAsCodePoint`.
-    escape_non_ascii: bool,
 }
 
 impl Output {
@@ -122,8 +119,6 @@ impl Output {
             time: opts.time_output.clone(),
             sort_keys: opts.sort_keys,
             ignore_null_fields: opts.ignore_null_fields,
-            pretty: opts.pretty,
-            escape_non_ascii: opts.escape_non_ascii,
         })
     }
 }
@@ -132,6 +127,10 @@ impl Output {
 struct Ctx<'a> {
     out: &'a Output,
     zone: &'a dyn TimeZoneRules,
+    /// `pretty`.
+    pretty: bool,
+    /// `writeNonAsciiCharacterAsCodePoint`.
+    escape_non_ascii: bool,
     /// The object levels open around the value being written (`pretty`).
     depth: std::cell::Cell<usize>,
 }
@@ -139,7 +138,7 @@ struct Ctx<'a> {
 impl Ctx<'_> {
     /// A quoted string, its non-ASCII characters escaped when asked.
     fn quote(&self, s: &str, text: &mut String) {
-        if self.out.escape_non_ascii {
+        if self.escape_non_ascii {
             text.push('"');
             for c in s.chars() {
                 if u32::from(c) > 0x7F {
@@ -411,7 +410,7 @@ fn write_list(
     ctx: &Ctx<'_>,
 ) -> Result<(), KrishivError> {
     let (offsets, values) = list_rows(col, row)?;
-    let pretty = ctx.out.pretty;
+    let pretty = ctx.pretty;
     text.push('[');
     if pretty {
         text.push(' ');
@@ -470,7 +469,7 @@ fn write_struct(
     ctx: &Ctx<'_>,
 ) -> Result<(), KrishivError> {
     let st = col.as_struct();
-    let (pretty, depth) = (ctx.out.pretty, ctx.depth.get());
+    let (pretty, depth) = (ctx.pretty, ctx.depth.get());
     text.push('{');
     let mut fields: Vec<(String, ArrayRef)> = st
         .columns()
@@ -541,7 +540,7 @@ fn write_map(
     let values = entries.column(1);
     // Keys render first (a struct key renders as the array of its values),
     // then sort by the rendered key with `sortKeys`.
-    let (pretty, depth) = (ctx.out.pretty, ctx.depth.get());
+    let (pretty, depth) = (ctx.pretty, ctx.depth.get());
     let mut rendered: Vec<(String, String)> = Vec::with_capacity(end.saturating_sub(start));
     ctx.depth.set(depth.saturating_add(1));
     for index in start..end {
@@ -591,14 +590,11 @@ fn write_key(
         // A key that is not text is Spark's `toString` of it: no layout and no escaping of its
         // own (the field name's escaping, applied once by the caller, covers it).
         _ => {
-            let plain = Output {
+            let plain_ctx = Ctx {
+                out: ctx.out,
+                zone: ctx.zone,
                 pretty: false,
                 escape_non_ascii: false,
-                ..ctx.out.clone()
-            };
-            let plain_ctx = Ctx {
-                out: &plain,
-                zone: ctx.zone,
                 depth: std::cell::Cell::new(0),
             };
             write_to_string(keys, index, text, &plain_ctx)
