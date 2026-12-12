@@ -1456,7 +1456,13 @@ fn demand_reads_run_on_the_io_runtime() {
         .unwrap();
     let inner = Arc::new(InMemory::new());
     let fault = crate::io::FaultStore::new(Arc::clone(&inner) as Arc<dyn ObjectStore>);
-    let sched = IoScheduler::with_runtime(IoConfig::default(), io_rt.handle().clone());
+    // A tail smaller than the file, so the scan has data ranges to read
+    // (a file inside the tail is served from the metadata's bytes).
+    let config = IoConfig {
+        footer_read_bytes: 1024,
+        ..IoConfig::default()
+    };
+    let sched = IoScheduler::with_runtime(config, io_rt.handle().clone());
     sched.register_store(
         StoreId::new(STORE),
         Arc::clone(&fault) as Arc<dyn ObjectStore>,

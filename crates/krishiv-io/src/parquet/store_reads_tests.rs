@@ -412,3 +412,77 @@ fn a_malformed_page_after_a_held_dictionary_page_fails_the_scan() {
     );
     assert!(decoder.step().is_err(), "a poisoned decoder steps on");
 }
+
+/// A file no larger than the footer's tail read is read once: the tail
+/// covers the whole file, and the scan takes its column chunks from those
+/// bytes (the metadata keeps them) instead of fetching them again. A later
+/// statement, served from the metadata cache, reads nothing.
+#[test]
+fn a_file_inside_the_tail_read_is_read_once() {
+    let env = Env::with_io_runtime();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("s", DataType::Utf8, true),
+        Field::new("b", DataType::Utf8, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(StringArray::from_iter(
+                (0..200).map(|i| Some(if i % 10 == 0 { "x" } else { "y" })),
+            )) as ArrayRef,
+            Arc::new(StringArray::from_iter(
+                (0..200).map(|i| Some(format!("body {i}"))),
+            )),
+        ],
+    )
+    .unwrap();
+    let f = env.put(
+        "small.parquet",
+        write(&[batch], WriterProperties::default()),
+    );
+    let o = env.options(&[]);
+    assert!(f.size < 64 << 10, "{} bytes is not a small file", f.size);
+    for run in 0..2 {
+        env.fault.take_get_log();
+        let meta = env
+            .rt
+            .block_on(
+                env.io
+                    .read_metadata(&ParquetFormat, &f, MetadataNeeds::default(), &o),
+            )
+            .unwrap();
+        let mut req = ScanRequest::new(
+            meta.schema(),
+            vec![ColumnPath::new("s"), ColumnPath::new("b")],
+        );
+        req.predicate = Some(PushdownExpr::cmp(
+            ColumnPath::new("s"),
+            CmpOp::Eq,
+            ScalarValue::Utf8("x".to_owned()),
+        ));
+        let rows: usize = env
+            .scan(&f, &req, &o)
+            .unwrap()
+            .iter()
+            .map(|b| {
+                b.column(0)
+                    .as_string_view()
+                    .iter()
+                    .filter(|v| *v == Some("x"))
+                    .count()
+            })
+            .sum();
+        assert_eq!(rows, 20, "run {run}");
+        env.rt
+            .block_on(async { tokio::time::sleep(std::time::Duration::from_millis(200)).await });
+        let log = env.fault.take_get_log();
+        let reads = data_reads(&log);
+        if run == 0 {
+            assert_eq!(reads.len(), 1, "run {run}: {log:?}");
+            assert_eq!(reads[0], 0..f.size, "run {run}: {log:?}");
+        } else {
+            assert!(reads.is_empty(), "run {run}: {log:?}");
+        }
+        assert!(log.iter().all(|r| !r.head), "run {run}: {log:?}");
+    }
+}

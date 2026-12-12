@@ -537,8 +537,12 @@ fn a_file_changed_between_listing_and_reading_fails() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     write_parquet(&dir.path().join("a.parquet"), 200, 100);
+    // A footer read smaller than the file, so the scan reads column chunks
+    // under the listed version (a file inside the tail read is served from
+    // the bytes that read fetched: `a_file_inside_the_tail_read_keeps_its_listed_version`).
     let session = Session::builder()
         .config("spark.sql.files.maxPartitionBytes", "4096")
+        .config("krishiv.io.footerReadBytes", "64")
         .build()
         .unwrap();
     let df = session.read().parquet([dir.path().to_str().unwrap()]);
@@ -560,6 +564,35 @@ fn a_file_changed_between_listing_and_reading_fails() {
         ErrorClass::KrishivFileChangedDuringRead,
         "{e}"
     );
+}
+
+/// A file no larger than the footer's tail read is read whole when its
+/// metadata is, under the listed version: a later change of the file does
+/// not mix versions, the task returns the listed rows.
+#[test]
+fn a_file_inside_the_tail_read_keeps_its_listed_version() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_parquet(&dir.path().join("a.parquet"), 200, 100);
+    let session = Session::builder().build().unwrap();
+    let df = session.read().parquet([dir.path().to_str().unwrap()]);
+    let analysis = rt.block_on(df.analysis()).unwrap();
+    let (_, physical) = rt
+        .block_on(session.physical(&analysis.analyzed, &analysis.env))
+        .unwrap();
+    let specs = analysis.env.catalog.task_specs(&physical, 1, 1).unwrap();
+    assert_eq!(specs.len(), 1);
+    write_parquet(&dir.path().join("a.parquet"), 10, 100);
+    let rows: usize = rt
+        .block_on(session.run_task(&physical, &analysis.env, &specs[0]))
+        .unwrap()
+        .iter()
+        .map(arrow_array::RecordBatch::num_rows)
+        .sum();
+    assert_eq!(rows, 200);
 }
 
 /// The `id` values of `sql` over `session`, sorted.

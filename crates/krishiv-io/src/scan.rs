@@ -245,6 +245,10 @@ pub struct ScanStream {
     mem: Reservation,
     options: ScanOptions,
     ready: Ready,
+    /// The whole file, when its metadata read fetched all of it
+    /// ([`crate::FileMetadata::whole_file`]): ranges come from it, never
+    /// from the store.
+    whole: Option<Bytes>,
     in_flight: Option<Pending>,
     /// The last prefetch attempt found nothing to fetch within the budget
     /// and nothing it depends on (the held chunks, the decoder's position)
@@ -324,6 +328,7 @@ impl ScanStream {
             mem,
             options,
             ready: Ready::default(),
+            whole: None,
             in_flight: None,
             settled: false,
             done: false,
@@ -364,6 +369,7 @@ impl ScanStream {
             .io
             .read_metadata(format, &self.file, self.options.needs, o)
             .await?;
+        self.whole = meta.whole_file().cloned();
         let file_schema = if format.capabilities(o).self_describing {
             meta.schema()
         } else {
@@ -606,7 +612,7 @@ impl ScanStream {
         let mut out = Vec::with_capacity(ranges.len());
         let mut missing = Vec::new();
         for r in ranges {
-            match self.ready.take(&r) {
+            match self.ready.take(&r).or_else(|| self.whole_range(&r)) {
                 Some(b) => out.push((r, b)),
                 None => missing.push(r),
             }
@@ -660,6 +666,14 @@ impl ScanStream {
         Ok(out)
     }
 
+    /// The bytes of `r` from the whole file, when the metadata holds it.
+    fn whole_range(&self, r: &Range<u64>) -> Option<Bytes> {
+        let whole = self.whole.as_ref()?;
+        let a = usize::try_from(r.start).ok()?;
+        let b = usize::try_from(r.end).ok()?;
+        (a <= b && b <= whole.len()).then(|| whole.slice(a..b))
+    }
+
     /// Prefetched bytes held or in flight.
     fn prefetched(&self) -> u64 {
         self.ready.bytes + self.in_flight.as_ref().map_or(0, |(n, ..)| *n)
@@ -704,7 +718,7 @@ impl ScanStream {
             .upcoming(budget)
             .into_iter()
             .filter(|r| r.start < r.end)
-            .filter(|r| !self.ready.holds(r))
+            .filter(|r| !self.ready.holds(r) && self.whole_range(r).is_none())
             .collect();
         let bytes: u64 = ranges.iter().map(|r| r.end - r.start).sum();
         if bytes == 0 || bytes > budget {

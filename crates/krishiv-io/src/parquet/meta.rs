@@ -107,6 +107,19 @@ pub struct ParquetMetadata {
     pub(crate) footer_nanos: bool,
     statistics: FileStatistics,
     heap: usize,
+    /// The whole file, when the footer's tail read covered it: the scan
+    /// takes its column chunks from these bytes instead of reading them
+    /// again (counted in `heap`, so the cache's byte bound covers them).
+    whole_file: Option<bytes::Bytes>,
+}
+
+impl ParquetMetadata {
+    /// Keeps `bytes`, the whole file, for the scan.
+    fn with_whole_file(mut self, bytes: bytes::Bytes) -> Self {
+        self.heap = self.heap.saturating_add(bytes.len());
+        self.whole_file = Some(bytes);
+        self
+    }
 }
 
 impl FileMetadata for ParquetMetadata {
@@ -128,6 +141,10 @@ impl FileMetadata for ParquetMetadata {
 
     fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
         self.row_groups.get(index).map(|g| &g.statistics)
+    }
+
+    fn whole_file(&self) -> Option<&bytes::Bytes> {
+        self.whole_file.as_ref()
     }
 }
 
@@ -218,6 +235,9 @@ pub(crate) async fn read(
     decoder
         .push_range(tail.start..file.size, tail.bytes.clone())
         .map_err(footer_error)?;
+    // A tail from byte 0 is the whole file (`get_tail` never reads past it).
+    let whole =
+        (tail.start == 0 && tail.bytes.len() as u64 == file.size).then(|| tail.bytes.clone());
     drop(tail);
     let meta = loop {
         let step = super::contain("reading the footer", FormatError::CorruptFooter, || {
@@ -243,7 +263,11 @@ pub(crate) async fn read(
             }
         }
     };
-    describe(&Arc::new(meta), file.size, options)
+    let described = describe(&Arc::new(meta), file.size, options)?;
+    Ok(match whole {
+        Some(bytes) => described.with_whole_file(bytes),
+        None => described,
+    })
 }
 
 /// Checks `meta` (of a `size`-byte file) and describes it for the framework.
@@ -390,6 +414,7 @@ fn describe_checked(
         footer_nanos,
         statistics,
         heap,
+        whole_file: None,
     })
 }
 
