@@ -136,7 +136,7 @@ whose finalize commits an `OverwriteFiles` (the touched files and their DVs remo
 change commits an `overwrite` snapshot) validated on every rebase from S0 with the read filter (`RowLevelWrite::read_filter_pushdown`,
 none: every row): `serializable` (default of `write.{delete,update,merge}.isolation-level`) added data files and new
 deletes for the replaced files, `snapshot` the deletes only; on v3 the rows must carry `_row_id` and
-`_last_updated_sequence_number` (else `KRISHIV_UNSUPPORTED_FEATURE`); `SparkMergeCardinality`, no output rows; tests
+`_last_updated_sequence_number` (else `KRISHIV_UNSUPPORTED_FEATURE`); `SparkMergeCardinality`, no output rows; the metadata-only DELETE (commit protocol §3, W1 step 1): `can_delete_where` as Spark's `SparkTable.canDeleteWhere` (the filter converts and every pinned data file the scan's filter keeps is taken whole, `plan::strict` `RowFilter::deletes_whole`: strict partition projection or strict metrics over the whole predicate, no residual), `delete_where` a `DeleteFiles` (`Removals::streaming_delete`: operation `delete`, no validation, removals decided on every attempt's head, a file matched in part `KRISHIV_ICEBERG_COMMIT_CONFLICT` 40001 with Java's text, an always-false filter commits nothing), tests `delete_where_tests.rs`; tests
 `cow_tests.rs` (the session planner's find and rewrite queries driven by hand over `sink_tests`' catalog: DELETE on
 unpartitioned and partitioned v2, UPDATE, MERGE, v3 lineage kept, an empty DELETE, a DV and an old position delete removed
 with their file, a foreign append under both levels, a foreign removal, `rebase_after_foreign_manifest_merge`, a cancelled

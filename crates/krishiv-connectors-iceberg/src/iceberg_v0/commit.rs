@@ -119,6 +119,9 @@ use super::validate::{Validation, validate};
 /// The check named by a conflict whose overwrite found a file to remove no
 /// longer live (Java's `failMissingDeletePaths`).
 pub(crate) const CHECK_MISSING: &str = "files to delete";
+/// The check of a metadata-only DELETE whose row filter matches a file a
+/// concurrent commit added only in part.
+pub(crate) const CHECK_PARTIAL: &str = "files matched in part";
 
 /// Java's `TableProperties.COMMIT_NUM_RETRIES`.
 const COMMIT_NUM_RETRIES: &str = "commit.retry.num-retries";
@@ -500,6 +503,17 @@ impl Loop<'_> {
                 // A data file the row filter matches in part (Java's
                 // `ValidationException` at `apply`).
                 Err(FilterError::Partial { filter, file }) => {
+                    // A metadata-only DELETE proved every matching file
+                    // whole at planning: only a concurrent commit adds one
+                    // matched in part, so a re-run (which rewrites) succeeds
+                    // (commit protocol §3).
+                    if new.removals.as_ref().is_some_and(|r| r.streaming_delete) {
+                        return Err(self.conflict(
+                            &current,
+                            CHECK_PARTIAL,
+                            FilterError::partial_text(&filter, &file),
+                        ));
+                    }
                     return Err(End::Partial { filter, file });
                 }
                 Err(FilterError::Error(e)) => return Err(End::Error(e)),

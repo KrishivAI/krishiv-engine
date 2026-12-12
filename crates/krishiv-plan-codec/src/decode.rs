@@ -41,6 +41,7 @@ use crate::decode_sketch::ThetaKind;
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::proto as pb;
+use crate::write_base::{decode_base, decode_read};
 use crate::{EPOCH, FORMAT_VERSION, Limits};
 use krishiv_exec::aggregate::KllType;
 
@@ -781,6 +782,8 @@ impl Decoder {
                     WriteRequest::new(mode, w.table_name.clone(), schema_from(&w.input_schema)?);
                 request.options = options(&w.options);
                 request.write_id.clone_from(&w.write_id);
+                request.base = decode_base(w.base.as_ref())?;
+                request.read = decode_read(w.read.as_ref(), |i| self.expr_ref(i))?;
                 TableWriteRequest::Write(request)
             }
             Request::RowLevel(r) => {
@@ -798,6 +801,8 @@ impl Decoder {
                 );
                 request.options = options(&r.options);
                 request.write_id.clone_from(&r.write_id);
+                request.base = decode_base(r.base.as_ref())?;
+                request.read = decode_read(r.read.as_ref(), |i| self.expr_ref(i))?;
                 TableWriteRequest::RowLevel(request)
             }
         };
