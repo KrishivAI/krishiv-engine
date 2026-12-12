@@ -1,0 +1,531 @@
+[
+  {
+    "name": "zero_row_writes_unpartitioned",
+    "statements": [
+      {
+        "new_snapshots": 0,
+        "ok": true,
+        "snapshots": [],
+        "sql": "CREATE TABLE o.db.z_unpartitioned (id INT, p STRING, v STRING) USING iceberg "
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "0"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_unpartitioned SELECT * FROM o.db.z_unpartitioned WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "2",
+            "operation": "append",
+            "total-records": "2"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_unpartitioned VALUES (1,'a','x'),(2,'b','y')"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "2"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_unpartitioned SELECT * FROM o.db.z_unpartitioned WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "2"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_unpartitioned SELECT 9, 'z', 'q' WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "deleted-data-files": "1",
+            "deleted-records": "2",
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
+        "sql": "INSERT OVERWRITE o.db.z_unpartitioned SELECT * FROM o.db.z_unpartitioned WHERE false"
+      },
+      {
+        "ok": true,
+        "rows": [],
+        "sql": "SELECT * FROM o.db.z_unpartitioned"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ],
+        "sql": "INSERT OVERWRITE o.db.z_unpartitioned SELECT 3, 'c', 'w'"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 3, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "sql": "SELECT * FROM o.db.z_unpartitioned"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "delete",
+            "total-records": "1"
+          }
+        ],
+        "sql": "DELETE FROM o.db.z_unpartitioned WHERE id = 99"
+      },
+      {
+        "new_snapshots": 0,
+        "ok": true,
+        "snapshots": [],
+        "sql": "DELETE FROM o.db.z_unpartitioned WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ],
+        "sql": "UPDATE o.db.z_unpartitioned SET v = 'n' WHERE id = 99"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ],
+        "sql": "MERGE INTO o.db.z_unpartitioned t USING (SELECT * FROM o.db.z_unpartitioned WHERE false) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ],
+        "sql": "MERGE INTO o.db.z_unpartitioned t USING (SELECT 77 AS id, 'a' AS p, 'v' AS v) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = s.v"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 3, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "sql": "SELECT * FROM o.db.z_unpartitioned"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
+        "sql": "DELETE FROM o.db.z_unpartitioned WHERE id = 3"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
+        "sql": "INSERT OVERWRITE o.db.z_unpartitioned SELECT * FROM o.db.z_unpartitioned WHERE false"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"n\": 0}"
+        ],
+        "sql": "SELECT count(*) AS n FROM o.db.z_unpartitioned"
+      }
+    ]
+  },
+  {
+    "name": "zero_row_ctas_rtas_unpartitioned",
+    "statements": [
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "0"
+          }
+        ],
+        "sql": "CREATE TABLE o.db.zc_unpartitioned USING iceberg  AS SELECT * FROM o.db.z_unpartitioned WHERE false"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"n\": 0}"
+        ],
+        "sql": "SELECT count(*) AS n FROM o.db.zc_unpartitioned"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
+        "sql": "CREATE OR REPLACE TABLE o.db.zc_unpartitioned USING iceberg  AS SELECT 5 AS id, 'a' AS p, 'x' AS v WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
+        "sql": "REPLACE TABLE o.db.zc_unpartitioned USING iceberg  AS SELECT * FROM o.db.z_unpartitioned WHERE false"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"n\": 0}"
+        ],
+        "sql": "SELECT count(*) AS n FROM o.db.zc_unpartitioned"
+      }
+    ]
+  },
+  {
+    "name": "zero_row_writes_partitioned",
+    "statements": [
+      {
+        "new_snapshots": 0,
+        "ok": true,
+        "snapshots": [],
+        "sql": "CREATE TABLE o.db.z_partitioned (id INT, p STRING, v STRING) USING iceberg PARTITIONED BY (p)"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "0"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_partitioned SELECT * FROM o.db.z_partitioned WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "added-data-files": "2",
+            "added-records": "2",
+            "operation": "append",
+            "total-records": "2"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_partitioned VALUES (1,'a','x'),(2,'b','y')"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "2"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_partitioned SELECT * FROM o.db.z_partitioned WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "2"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_partitioned SELECT 9, 'z', 'q' WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "deleted-data-files": "2",
+            "deleted-records": "2",
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
+        "sql": "INSERT OVERWRITE o.db.z_partitioned SELECT * FROM o.db.z_partitioned WHERE false"
+      },
+      {
+        "ok": true,
+        "rows": [],
+        "sql": "SELECT * FROM o.db.z_partitioned"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ],
+        "sql": "INSERT OVERWRITE o.db.z_partitioned SELECT 3, 'c', 'w'"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 3, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "sql": "SELECT * FROM o.db.z_partitioned"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "delete",
+            "total-records": "1"
+          }
+        ],
+        "sql": "DELETE FROM o.db.z_partitioned WHERE id = 99"
+      },
+      {
+        "new_snapshots": 0,
+        "ok": true,
+        "snapshots": [],
+        "sql": "DELETE FROM o.db.z_partitioned WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ],
+        "sql": "UPDATE o.db.z_partitioned SET v = 'n' WHERE id = 99"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ],
+        "sql": "MERGE INTO o.db.z_partitioned t USING (SELECT * FROM o.db.z_partitioned WHERE false) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT *"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ],
+        "sql": "MERGE INTO o.db.z_partitioned t USING (SELECT 77 AS id, 'a' AS p, 'v' AS v) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = s.v"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 3, \"p\": \"c\", \"v\": \"w\"}"
+        ],
+        "sql": "SELECT * FROM o.db.z_partitioned"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "deleted-data-files": "1",
+            "deleted-records": "1",
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
+        "sql": "DELETE FROM o.db.z_partitioned WHERE id = 3"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
+        "sql": "INSERT OVERWRITE o.db.z_partitioned SELECT * FROM o.db.z_partitioned WHERE false"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"n\": 0}"
+        ],
+        "sql": "SELECT count(*) AS n FROM o.db.z_partitioned"
+      }
+    ]
+  },
+  {
+    "name": "zero_row_ctas_rtas_partitioned",
+    "statements": [
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "0"
+          }
+        ],
+        "sql": "CREATE TABLE o.db.zc_partitioned USING iceberg PARTITIONED BY (p) AS SELECT * FROM o.db.z_partitioned WHERE false"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"n\": 0}"
+        ],
+        "sql": "SELECT count(*) AS n FROM o.db.zc_partitioned"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
+        "sql": "CREATE OR REPLACE TABLE o.db.zc_partitioned USING iceberg PARTITIONED BY (p) AS SELECT 5 AS id, 'a' AS p, 'x' AS v WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "delete",
+            "total-records": "0"
+          }
+        ],
+        "sql": "REPLACE TABLE o.db.zc_partitioned USING iceberg PARTITIONED BY (p) AS SELECT * FROM o.db.z_partitioned WHERE false"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"n\": 0}"
+        ],
+        "sql": "SELECT count(*) AS n FROM o.db.zc_partitioned"
+      }
+    ]
+  },
+  {
+    "name": "zero_row_write_to_branch",
+    "statements": [
+      {
+        "new_snapshots": 0,
+        "ok": true,
+        "snapshots": [],
+        "sql": "CREATE TABLE o.db.z_branch (id INT) USING iceberg"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "operation": "append",
+            "total-records": "1"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_branch VALUES (1)"
+      },
+      {
+        "new_snapshots": 0,
+        "ok": true,
+        "snapshots": [],
+        "sql": "ALTER TABLE o.db.z_branch CREATE BRANCH b1"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "1"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_branch.branch_b1 SELECT * FROM o.db.z_branch WHERE false"
+      },
+      {
+        "new_snapshots": 1,
+        "ok": true,
+        "snapshots": [
+          {
+            "operation": "append",
+            "total-records": "1"
+          }
+        ],
+        "sql": "INSERT INTO o.db.z_branch.branch_b1 SELECT 2 WHERE false"
+      },
+      {
+        "ok": true,
+        "rows": [
+          "{\"id\": 1}"
+        ],
+        "sql": "SELECT * FROM o.db.z_branch.branch_b1"
+      }
+    ]
+  }
+]
