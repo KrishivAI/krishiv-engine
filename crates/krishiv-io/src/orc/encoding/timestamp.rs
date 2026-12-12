@@ -35,6 +35,8 @@ use crate::orc::{
 use arrow_schema::TimeUnit;
 #[cfg(test)]
 use bytes::Bytes;
+use krishiv_kernels::cast::TimeZoneRules;
+use krishiv_kernels::datetime::ZoneRef;
 
 const NANOSECONDS_IN_SECOND: i64 = 1_000_000_000;
 
@@ -135,6 +137,8 @@ impl<T: ArrowTimestampType> EstimateMemory for TimestampEncoder<T> {
 
 pub(crate) struct TimestampDecoder<T: ArrowTimestampType> {
     base_from_epoch: i64,
+    /// Krishiv: the stripe's writer zone, whose wall clock the values keep (see [`decode`]).
+    writer_tz: Option<ZoneRef>,
     data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     _marker: PhantomData<T>,
@@ -143,11 +147,13 @@ pub(crate) struct TimestampDecoder<T: ArrowTimestampType> {
 impl<T: ArrowTimestampType> TimestampDecoder<T> {
     pub(crate) fn new(
         base_from_epoch: i64,
+        writer_tz: Option<ZoneRef>,
         data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
         secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     ) -> Self {
         Self {
             base_from_epoch,
+            writer_tz,
             data,
             secondary,
             _marker: PhantomData,
@@ -171,8 +177,12 @@ impl<T: ArrowTimestampType> PrimitiveValueDecoder<T::Native> for TimestampDecode
         for (index, (&seconds_since_orc_base, &nanoseconds)) in
             data.iter().zip(secondary.iter()).enumerate()
         {
-            out[index] =
-                decode_timestamp::<T>(self.base_from_epoch, seconds_since_orc_base, nanoseconds)?;
+            out[index] = decode_timestamp::<T>(
+                self.base_from_epoch,
+                self.writer_tz.as_ref(),
+                seconds_since_orc_base,
+                nanoseconds,
+            )?;
         }
         Ok(())
     }
@@ -183,6 +193,7 @@ impl<T: ArrowTimestampType> PrimitiveValueDecoder<T::Native> for TimestampDecode
 /// raw nanoseconds without restricting it to the Arrow TimestampNanosecond range.
 pub(crate) struct TimestampNanosecondAsDecimalDecoder {
     base_from_epoch: i64,
+    writer_tz: Option<ZoneRef>,
     data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
 }
@@ -190,11 +201,13 @@ pub(crate) struct TimestampNanosecondAsDecimalDecoder {
 impl TimestampNanosecondAsDecimalDecoder {
     pub(crate) fn new(
         base_from_epoch: i64,
+        writer_tz: Option<ZoneRef>,
         data: Box<dyn PrimitiveValueDecoder<i64> + Send>,
         secondary: Box<dyn PrimitiveValueDecoder<i64> + Send>,
     ) -> Self {
         Self {
             base_from_epoch,
+            writer_tz,
             data,
             secondary,
         }
@@ -217,14 +230,30 @@ impl PrimitiveValueDecoder<i128> for TimestampNanosecondAsDecimalDecoder {
         for (index, (&seconds_since_orc_base, &nanoseconds)) in
             data.iter().zip(secondary.iter()).enumerate()
         {
-            out[index] =
-                decode_timestamp_as_i128(self.base_from_epoch, seconds_since_orc_base, nanoseconds);
+            out[index] = decode_timestamp_as_i128(
+                self.base_from_epoch,
+                self.writer_tz.as_ref(),
+                seconds_since_orc_base,
+                nanoseconds,
+            );
         }
         Ok(())
     }
 }
 
-fn decode(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> (i128, i64, u64) {
+/// Nanoseconds since the epoch of one stored value, with its seconds and nanoseconds for errors.
+///
+/// Krishiv: `base + seconds` is the instant the writer stored. With a writer zone, Spark 4.2.0
+/// reads the writer's wall clock in the reader's JVM default zone (ORC Java's `TimestampTreeReader`
+/// adds the writer zone's `java.util.TimeZone` offset at that instant and subtracts the JVM
+/// zone's); Krishiv stands in UTC for the JVM zone, so the value is the instant plus the writer
+/// zone's offset there (goldens: `tests/fixtures/orc/spark-4.2.0/spark.json`, read on a UTC JVM).
+fn decode(
+    base: i64,
+    writer_tz: Option<&ZoneRef>,
+    seconds_since_orc_base: i64,
+    nanoseconds: i64,
+) -> (i128, i64, u64) {
     let data = seconds_since_orc_base;
     // TODO: is this a safe cast?
     let mut nanoseconds = nanoseconds.cast_unsigned();
@@ -249,8 +278,14 @@ fn decode(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> (i128, i6
     // of timestamps
     // The timestamp may overflow i64 as ORC encodes them as a pair of (seconds, nanoseconds)
     // while we encode them as a single i64 of nanoseconds in Arrow.
-    let nanoseconds_since_epoch =
+    let mut nanoseconds_since_epoch =
         (i128::from(seconds) * i128::from(NANOSECONDS_IN_SECOND)) + i128::from(nanoseconds);
+    if let Some(zone) = writer_tz {
+        let at = nanoseconds_since_epoch.div_euclid(i128::from(NANOSECONDS_IN_SECOND));
+        let at = i64::try_from(at).unwrap_or(if at < 0 { i64::MIN } else { i64::MAX });
+        nanoseconds_since_epoch +=
+            i128::from(zone.legacy_offset_at_utc(at)) * i128::from(NANOSECONDS_IN_SECOND);
+    }
     // Returning seconds & nanoseconds only for error message
     // TODO: does the error message really need those details? Can simplify by removing.
     (nanoseconds_since_epoch, seconds, nanoseconds)
@@ -258,11 +293,12 @@ fn decode(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> (i128, i6
 
 fn decode_timestamp<T: ArrowTimestampType>(
     base: i64,
+    writer_tz: Option<&ZoneRef>,
     seconds_since_orc_base: i64,
     nanoseconds: i64,
 ) -> Result<i64> {
     let (nanoseconds_since_epoch, seconds, nanoseconds) =
-        decode(base, seconds_since_orc_base, nanoseconds);
+        decode(base, writer_tz, seconds_since_orc_base, nanoseconds);
 
     let nanoseconds_in_timeunit = match T::UNIT {
         TimeUnit::Second => 1_000_000_000,
@@ -297,8 +333,14 @@ fn decode_timestamp<T: ArrowTimestampType>(
     Ok(num_since_epoch)
 }
 
-fn decode_timestamp_as_i128(base: i64, seconds_since_orc_base: i64, nanoseconds: i64) -> i128 {
-    let (nanoseconds_since_epoch, _, _) = decode(base, seconds_since_orc_base, nanoseconds);
+fn decode_timestamp_as_i128(
+    base: i64,
+    writer_tz: Option<&ZoneRef>,
+    seconds_since_orc_base: i64,
+    nanoseconds: i64,
+) -> i128 {
+    let (nanoseconds_since_epoch, _, _) =
+        decode(base, writer_tz, seconds_since_orc_base, nanoseconds);
     nanoseconds_since_epoch
 }
 
@@ -342,7 +384,7 @@ mod tests {
         let secondary = Box::new(RleV2Decoder::<i64, _, UnsignedEncoding>::new(Cursor::new(
             secondary,
         )));
-        let mut decoder = TimestampDecoder::<T>::new(ORC_EPOCH_SECONDS, data, secondary);
+        let mut decoder = TimestampDecoder::<T>::new(ORC_EPOCH_SECONDS, None, data, secondary);
         let mut actual = vec![0; values.len()];
         decoder.decode(&mut actual).unwrap();
         assert_eq!(values, actual);

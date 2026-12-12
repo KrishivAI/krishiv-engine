@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The ORC reader against Spark 4.2.0's own files and reads (`tests/fixtures/orc/spark-4.2.0/`,
-//! written by `tests/scripts/gen_orc_spark.py` with writer zone America/Los_Angeles): every codec
-//! Spark writes reads to the values Spark reads, TIMESTAMP as the instant, TIMESTAMP_NTZ (the
-//! `spark.sql.catalyst.type` attribute) as the wall clock, CHAR/VARCHAR as stored strings.
+//! written by `tests/scripts/gen_orc_spark.py` with writer zone America/Los_Angeles, read by Spark
+//! on a UTC JVM): every codec Spark writes reads to the values Spark reads, TIMESTAMP as the
+//! writer's wall clock in UTC (Krishiv's stand-in for Spark's JVM default zone), TIMESTAMP_NTZ
+//! (the `spark.sql.catalyst.type` attribute) as the wall clock, CHAR/VARCHAR as stored strings.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -235,6 +236,25 @@ fn spark_types_of_the_file() {
     assert_eq!(ty("vc"), DataType::Utf8View);
     assert_eq!(ty("dec_s"), DataType::Decimal64(10, 3));
     assert_eq!(ty("dec_l"), DataType::Decimal128(38, 2));
+}
+
+#[test]
+fn an_unknown_writer_zone_reads_as_gmt() {
+    // ORC Java's `TimeZone.getTimeZone` gives GMT for an unknown id; Spark reads on.
+    let g = golden();
+    let want = g["probes"]["bad_writer_tz"]["rows"].as_array().unwrap();
+    let env = Env::new();
+    let b = read_all(&env, "bad_writer_tz", fixture!("bad_writer_tz.orc"));
+    let ts = b
+        .column_by_name("ts")
+        .unwrap()
+        .as_primitive::<TimestampMicrosecondType>();
+    for row in want {
+        let i = usize::try_from(row[0].as_i64().unwrap()).unwrap();
+        let micros: i64 = row[1].as_str().unwrap().parse().unwrap();
+        assert_eq!(ts.value(i), micros, "row {i}");
+    }
+    assert_eq!(want.len(), 2);
 }
 
 #[test]

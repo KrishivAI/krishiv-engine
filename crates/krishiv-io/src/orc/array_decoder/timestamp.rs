@@ -53,7 +53,6 @@ use super::{
 };
 use crate::orc::error::UnsupportedTypeVariantSnafu;
 
-const NANOSECONDS_IN_SECOND: i128 = 1_000_000_000;
 const NANOSECOND_DIGITS: i8 = 9;
 
 /// Seconds from ORC epoch of 1 January 2015, which serves as the 0
@@ -64,6 +63,7 @@ fn get_inner_timestamp_decoder<T: ArrowTimestampType + Send>(
     column: &Column,
     stripe: &Stripe,
     seconds_since_unix_epoch: i64,
+    writer_tz: Option<ZoneRef>,
 ) -> PrimitiveArrayDecoder<T> {
     let data = stripe.stream_map().get(column, Kind::Data);
     let data = get_signed_int_decoder(data, column.rle_version());
@@ -75,6 +75,7 @@ fn get_inner_timestamp_decoder<T: ArrowTimestampType + Send>(
 
     let iter = Box::new(TimestampDecoder::<T>::new(
         seconds_since_unix_epoch,
+        writer_tz,
         data,
         secondary,
     ));
@@ -86,13 +87,14 @@ fn get_timestamp_decoder<T: ArrowTimestampType + Send>(
     stripe: &Stripe,
     seconds_since_unix_epoch: i64,
 ) -> Box<dyn ArrayBatchDecoder> {
-    // Krishiv: Spark reads an ORC TIMESTAMP as the instant of the writer's wall time in the
-    // writer zone, which the base (the ORC epoch in that zone) already gives; orc-rust shifted it
-    // back to the wall time here (goldens: `tests/fixtures/orc/spark-4.2.0/`, `spark_tests.rs`).
+    // Krishiv: Spark reads an ORC TIMESTAMP as the writer's wall clock in the JVM default zone,
+    // for which Krishiv stands in UTC; the decoder adds the writer zone's offset to the stored
+    // instant (`encoding::timestamp::decode`; goldens `tests/fixtures/orc/spark-4.2.0/`).
     Box::new(get_inner_timestamp_decoder::<T>(
         column,
         stripe,
         seconds_since_unix_epoch,
+        stripe.writer_tz(),
     ))
 }
 
@@ -101,8 +103,12 @@ fn get_timestamp_instant_decoder<T: ArrowTimestampType + Send>(
     stripe: &Stripe,
 ) -> Box<dyn ArrayBatchDecoder> {
     // TIMESTAMP_INSTANT is encoded as UTC so we don't check writer timezone in stripe
-    let inner =
-        get_inner_timestamp_decoder::<T>(column, stripe, ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH);
+    let inner = get_inner_timestamp_decoder::<T>(
+        column,
+        stripe,
+        ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH,
+        None,
+    );
     Box::new(TimestampInstantArrayDecoder(inner))
 }
 
@@ -120,12 +126,13 @@ fn decimal128_decoder(
 
     let present = PresentDecoder::from_stripe(stripe, column);
 
-    let iter = TimestampNanosecondAsDecimalDecoder::new(seconds_since_unix_epoch, data, secondary);
-
-    let iter: Box<dyn PrimitiveValueDecoder<i128> + Send> = match writer_tz {
-        None => Box::new(iter),
-        Some(writer_tz) => Box::new(TimestampNanosecondAsDecimalWithTzDecoder(iter, writer_tz)),
-    };
+    let iter: Box<dyn PrimitiveValueDecoder<i128> + Send> =
+        Box::new(TimestampNanosecondAsDecimalDecoder::new(
+            seconds_since_unix_epoch,
+            writer_tz,
+            data,
+            secondary,
+        ));
 
     DecimalArrayDecoder::new(
         Decimal128Type::MAX_PRECISION,
@@ -269,31 +276,5 @@ impl<T: ArrowTimestampType> ArrayBatchDecoder for TimestampInstantArrayDecoder<T
 
     fn skip_values(&mut self, n: usize, parent_present: Option<&NullBuffer>) -> Result<()> {
         self.0.skip_values(n, parent_present)
-    }
-}
-
-struct TimestampNanosecondAsDecimalWithTzDecoder(TimestampNanosecondAsDecimalDecoder, ZoneRef);
-
-impl TimestampNanosecondAsDecimalWithTzDecoder {
-    fn next_inner(&self, ts: i128) -> i128 {
-        let seconds = ts.div_euclid(NANOSECONDS_IN_SECOND);
-        let seconds =
-            i64::try_from(seconds).unwrap_or(if seconds < 0 { i64::MIN } else { i64::MAX });
-        ts + i128::from(offset_seconds(&self.1, seconds)) * NANOSECONDS_IN_SECOND
-    }
-}
-
-impl PrimitiveValueDecoder<i128> for TimestampNanosecondAsDecimalWithTzDecoder {
-    fn skip(&mut self, n: usize) -> Result<()> {
-        self.0.skip(n)?;
-        Ok(())
-    }
-
-    fn decode(&mut self, out: &mut [i128]) -> Result<()> {
-        self.0.decode(out)?;
-        for x in out.iter_mut() {
-            *x = self.next_inner(*x);
-        }
-        Ok(())
     }
 }

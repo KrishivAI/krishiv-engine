@@ -170,19 +170,13 @@ impl Stripe {
             stream_offset += length;
         }
 
-        // Krishiv: an unknown zone is an error, not a panic.
+        // Krishiv: ORC Java resolves the name with `java.util.TimeZone.getTimeZone`, which
+        // gives GMT for an id it does not know, so Spark 4.2.0 reads such a stripe as one with no
+        // writer zone (probe `bad_writer_tz` in `tests/fixtures/orc/spark-4.2.0/spark.json`).
         let tz = footer
             .writer_timezone
             .as_deref()
-            .map(|zone| {
-                resolve_zone(zone).map_err(|_| {
-                    OutOfSpecSnafu {
-                        msg: format!("unknown writer time zone {zone:?}"),
-                    }
-                    .build()
-                })
-            })
-            .transpose()?;
+            .and_then(|zone| resolve_zone(zone).ok());
 
         Ok(Self {
             columns,

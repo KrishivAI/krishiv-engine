@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The ORC reader against Apache ORC's example files and the rows Apache ORC's own tools print
 //! for them (`tests/fixtures/orc/apache-orc/`, `expected/*.jsn.gz`, one JSON object per row).
-//! Spark 4.2.0 reads these files to the same values (README): timestamps are the writer's
-//! America/Los_Angeles wall clock, which the instant we read shows in that zone.
+//! Spark 4.2.0 on a UTC JVM reads these files to the same values (README): a timestamp is the
+//! writer's wall clock (America/Los_Angeles in the examples that record a zone) read in UTC.
 
 use std::io::Read as _;
 use std::sync::Arc;

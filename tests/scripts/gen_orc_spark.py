@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Spark-written ORC fixtures and what Spark reads from them (F7).
 
-Run with Spark 4.2.0's spark-submit::
+Run with Spark 4.2.0's spark-submit, in two passes::
 
-    spark-submit --driver-java-options -Duser.timezone=America/Los_Angeles gen_orc_spark.py OUT
+    spark-submit --driver-java-options -Duser.timezone=America/Los_Angeles gen_orc_spark.py write OUT
+    spark-submit --driver-java-options -Duser.timezone=UTC gen_orc_spark.py read OUT
 
 ORC Java records the JVM default zone as each stripe's writer time zone,
-so the option gives the files a writer zone other than UTC. Writes
+so the first pass gives the files a writer zone other than UTC. It writes
 ``OUT/<codec>.orc`` (one file per codec Spark writes, same rows, session
-time zone America/Los_Angeles), probe files and
+time zone America/Los_Angeles) and the probe files.
+
+Spark reads an ORC TIMESTAMP as the writer's wall clock in the reader's
+JVM default zone (ORC Java's reader shifts by the writer zone's offset
+minus the JVM zone's; the session zone takes no part). Krishiv stands in
+UTC for the JVM zone, so the second pass reads on a UTC JVM and writes
 ``OUT/spark.json``: the schema Spark reads, every column's values as
 Spark reads them under session time zone UTC (timestamps as epoch
 microseconds), and the outcome of each probe (value or error condition).
@@ -22,7 +28,9 @@ import sys
 
 from pyspark.sql import SparkSession
 
-out = sys.argv[1]
+mode, out = sys.argv[1], sys.argv[2]
+if mode not in ("write", "read"):
+    sys.exit("usage: gen_orc_spark.py write|read OUT")
 tmp = os.path.join(out, "_tmp")
 spark = (
     SparkSession.builder.master("local[1]")
@@ -31,6 +39,9 @@ spark = (
     .getOrCreate()
 )
 spark.sparkContext.setLogLevel("OFF")
+jvm_zone = spark.sparkContext._jvm.java.util.TimeZone.getDefault().getID()
+if jvm_zone != {"write": "America/Los_Angeles", "read": "UTC"}[mode]:
+    sys.exit(f"{mode}: wrong JVM zone {jvm_zone}; see the module doc")
 
 ROWS = 64
 df = spark.sql(f"""
@@ -72,22 +83,25 @@ def condition(e):
 
 
 CODECS = ["none", "zlib", "snappy", "lzo", "lz4", "zstd"]
-for codec in CODECS:
-    write_one(df, codec, compression=codec)
+if mode == "write":
+    for codec in CODECS:
+        write_one(df, codec, compression=codec)
 
-# Probe (d): an unknown writer time zone. The `none` file's stripe footers
-# hold the zone name uncompressed; a same-length rename keeps every length.
-with open(os.path.join(out, "none.orc"), "rb") as fh:
-    raw = fh.read()
-if b"America/Los_Angeles" not in raw:
-    sys.exit("run with --driver-java-options -Duser.timezone=America/Los_Angeles")
-with open(os.path.join(out, "bad_writer_tz.orc"), "wb") as fh:
-    fh.write(raw.replace(b"America/Los_Angeles", b"America/Nowhere_Zzz"))
-# Probe (f): a zero-byte file and a truncated file.
-with open(os.path.join(out, "empty.orc"), "wb"):
-    pass
-with open(os.path.join(out, "truncated.orc"), "wb") as fh:
-    fh.write(raw[: len(raw) // 2])
+    # Probe (d): an unknown writer time zone. The `none` file's stripe footers
+    # hold the zone name uncompressed; a same-length rename keeps every length.
+    with open(os.path.join(out, "none.orc"), "rb") as fh:
+        raw = fh.read()
+    if b"America/Los_Angeles" not in raw:
+        sys.exit("run with --driver-java-options -Duser.timezone=America/Los_Angeles")
+    with open(os.path.join(out, "bad_writer_tz.orc"), "wb") as fh:
+        fh.write(raw.replace(b"America/Los_Angeles", b"America/Nowhere_Zzz"))
+    # Probe (f): a zero-byte file and a truncated file.
+    with open(os.path.join(out, "empty.orc"), "wb"):
+        pass
+    with open(os.path.join(out, "truncated.orc"), "wb") as fh:
+        fh.write(raw[: len(raw) // 2])
+    spark.stop()
+    sys.exit(0)
 
 spark.conf.set("spark.sql.session.timeZone", "UTC")
 
@@ -111,7 +125,15 @@ def values(path):
 
 
 schema, cols = values(os.path.join(out, "zstd.orc"))
-result = {"spark": spark.version, "rows": ROWS, "schema": schema, "columns": cols, "codecs": {}, "probes": {}}
+result = {
+    "spark": spark.version,
+    "jvm_zone": jvm_zone,
+    "rows": ROWS,
+    "schema": schema,
+    "columns": cols,
+    "codecs": {},
+    "probes": {},
+}
 for codec in CODECS:
     result["codecs"][codec] = values(os.path.join(out, codec + ".orc"))[1] == cols
 

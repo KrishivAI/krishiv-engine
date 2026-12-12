@@ -20,8 +20,9 @@ Files from the `examples/` directory of [Apache ORC](https://github.com/apache/o
 | `orc_split_elim_new.orc` | `9aaa431c77b0a385a5dcac3e4e8660f3b58440dc15af4436c861e57eb60068a0` | bigint, string, double, decimal(16,6), timestamps around 1970 |
 
 `expected/` holds, unchanged, Apache ORC's printed rows of eight of them (`examples/expected/*.jsn.gz`),
-from commit `b16842897e23167e63bd52f87b5297ca05739e69`. Spark 4.2.0 reads the same values (timestamps as
-the America/Los_Angeles wall clock), checked by hand with `spark.read.orc` on 2026-12-12.
+from commit `b16842897e23167e63bd52f87b5297ca05739e69`. Spark 4.2.0 on a UTC JVM reads the same values (a
+timestamp as the writer's wall clock read in UTC: `testDate1900` row 0 is `unix_micros` -2198229903900000),
+checked by hand with `spark.read.orc` on 2026-12-12.
 
 Read by `crates/krishiv-io/src/orc/format_tests.rs` and `apache_tests.rs`. Spark-written files and their goldens come from a
 Spark run (F7 goldens step), not from here.
