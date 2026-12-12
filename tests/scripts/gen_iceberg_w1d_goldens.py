@@ -21,33 +21,49 @@ from pyspark.sql import SparkSession
 from iceberg_golden_common import error_record, new_snapshots, snapshot_ids
 
 CAT = "o"
+ORDERED = re.compile(r"\s*(DESCRIBE|SHOW CREATE TABLE|SHOW TBLPROPERTIES)\b", re.I)
+GONE = re.compile(r"\s*(DROP|ALTER TABLE \S+ RENAME)\b", re.I)
 
 
 def q(sql: str) -> str:
     """Statements are written against catalog ``o``; rewrite them for the catalog being recorded."""
-    return re.sub(r"\bo\b(?=\.|$)", CAT, sql)
+    return re.sub(r"(?<![/\w])o\b(?=\.|$)", CAT, sql)
+
+
+def mask_owner(d: dict) -> dict:
+    """The recording host's OS user is in DESCRIBE's Owner row: mask it."""
+    if d.get("info_name") == "Owner":
+        return {**d, "info_value": "<user>"}
+    if d.get("col_name") == "Owner":
+        return {**d, "data_type": "<user>"}
+    return d
 
 
 def run(spark, sql: str, table: str | None = None) -> dict:
     """Run one statement; with ``table`` record the snapshots it added and the table's rows afterwards."""
     sql, table = q(sql), q(table) if table else None
-    before = snapshot_ids(spark, table) if table else set()
+    same = CAT == "m"  # InMemoryCatalog is empty in a new session
+    before = snapshot_ids(spark, table, same) if table else set()
     out: dict = {"sql": sql}
     try:
         res = spark.sql(sql).collect()
         out["ok"] = True
         if not table and res:
-            out["result"] = sorted(json.dumps(r.asDict(recursive=True), sort_keys=True, default=str) for r in res)
+            rows = [json.dumps(mask_owner(r.asDict(recursive=True)), sort_keys=True, default=str) for r in res]
+            # Spark fixes the row order of DESCRIBE and SHOW CREATE TABLE / TBLPROPERTIES; the others are sorted
+            out["result"] = rows if ORDERED.match(sql) else sorted(rows)
     except Exception as e:
         return {**out, "ok": False, "error": error_record(e)}
     if table:
         try:
-            out["snapshots"] = new_snapshots(spark, table, before)
-            fresh = spark.newSession()
+            out["snapshots"] = new_snapshots(spark, table, before, same)
+            fresh = spark if same else spark.newSession()
             out["rows"] = sorted(
                 json.dumps(r.asDict(recursive=True), sort_keys=True, default=str) for r in fresh.table(table).collect()
             )
-        except Exception as e:  # the statement removed or moved the table
+        except Exception as e:
+            if not GONE.match(sql):  # only a DROP or RENAME may leave the table unreadable
+                raise RuntimeError(f"read after {sql!r} failed: {e}") from e
             out["after"] = error_record(e)
     return out
 
@@ -169,16 +185,18 @@ def ddl_cases(spark, wh: str) -> list:
     # whether the data directory survives DROP vs DROP PURGE (Hadoop catalog)
     spark.sql(q("DROP TABLE o.db.df1"))
     spark.sql(q("DROP TABLE o.db.df2 PURGE"))
-    cases.append(
-        {
-            "name": f"{CAT}:drop_files_survive",
-            "table_dir_after_drop": os.path.isdir(os.path.join(wh, "db", "df1")),
-            "table_dir_after_drop_purge": os.path.isdir(os.path.join(wh, "db", "df2")),
-            "data_files_after_drop": sorted(
-                f for _, _, fs in os.walk(os.path.join(wh, "db", "df1", "data")) for f in fs if f.endswith(".parquet")
-            ).__len__(),
-        }
-    )
+    # InMemoryCatalog keeps its files off disk (and never deletes on a non-purge drop): only the Hadoop catalog is recorded
+    if CAT == "o":
+        cases.append(
+            {
+                "name": f"{CAT}:drop_files_survive",
+                "table_dir_after_drop": os.path.isdir(os.path.join(wh, "db", "df1")),
+                "table_dir_after_drop_purge": os.path.isdir(os.path.join(wh, "db", "df2")),
+                "data_files_after_drop": sum(
+                    f.endswith(".parquet") for _, _, fs in os.walk(os.path.join(wh, "db", "df1", "data")) for f in fs
+                ),
+            }
+        )
 
     spark.sql(q("CREATE TABLE o.db.rn1 (id INT) USING iceberg"))
     spark.sql(q("INSERT INTO o.db.rn1 VALUES (1)"))
@@ -192,9 +210,10 @@ def ddl_cases(spark, wh: str) -> list:
             "ALTER TABLE o.db.rn1 RENAME TO db.rn2",
             "ALTER TABLE o.db.nope RENAME TO db.x",
             "ALTER TABLE o.db.rn1 RENAME TO db.rn1",
-            "ALTER TABLE o.db.rn1 RENAME TO n2.rn1",
             "ALTER TABLE o.db.rn1 RENAME TO nonexistent.rn1",
             ("ALTER TABLE o.db.rn1 RENAME TO db.rn1c", "o.db.rn1c"),
+            "ALTER TABLE o.db.rn1c RENAME TO n2.rn1",
+            "SELECT * FROM o.n2.rn1",
             "SELECT * FROM o.db.rn1",
             "SHOW TABLES IN o.db",
             "SHOW TABLES IN o.n2",

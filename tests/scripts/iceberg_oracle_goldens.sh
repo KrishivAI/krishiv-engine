@@ -10,12 +10,12 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd -P)"
 IMAGE="${SPARK_IMAGE:-apache/spark:4.1.0}"
 RT="${ICEBERG_RT:-org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0}"
-rm -rf "$OUT/wh"
+rm -rf "$OUT/wh" "$OUT/wh-m"
 # <out> is mounted at the same path: Iceberg metadata holds absolute paths.
 docker run --rm --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -v "$OUT:$OUT" -v /etc/passwd:/etc/passwd:ro \
     -v "$PWD/tests/scripts:/scripts:ro" --entrypoint /opt/spark/bin/spark-submit "$IMAGE" \
     --master "local[4]" --packages "$RT" --conf spark.jars.ivy=/tmp/ivy \
     --conf spark.default.parallelism=1 --conf spark.sql.leafNodeDefaultParallelism=1 --conf spark.sql.shuffle.partitions=1 \
     /scripts/"${GEN:-gen_iceberg_oracle_goldens.py}" "$OUT"
-if [ -z "${KEEP_WAREHOUSE:-}" ]; then rm -rf "$OUT/wh"; fi
+if [ -z "${KEEP_WAREHOUSE:-}" ]; then rm -rf "$OUT/wh" "$OUT/wh-m"; fi
 echo "recorded into $OUT (GEN=${GEN:-gen_iceberg_oracle_goldens.py})"

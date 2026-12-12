@@ -23,7 +23,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.UnsupportedOperationException",
           "message": "Cannot create namespace n1: metadata is not supported",
           "sqlstate": null
         },
@@ -43,7 +43,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.UnsupportedOperationException",
           "message": "Cannot set namespace properties n1 : setProperties is not supported",
           "sqlstate": null
         },
@@ -226,7 +226,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.IllegalArgumentException",
           "message": "Cannot set a custom location for a path-based table. Expected file:<warehouse>/db/cp but got file:<warehouse>/custom/cp",
           "sqlstate": null
         },
@@ -266,7 +266,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.UnsupportedOperationException",
           "message": "Transform is not supported: nope(id)",
           "sqlstate": null
         },
@@ -286,7 +286,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.IllegalArgumentException",
           "message": "Unsupported format version: v9 (supported: v4)",
           "sqlstate": null
         },
@@ -497,7 +497,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.UnsupportedOperationException",
           "message": "Cannot rename Hadoop tables",
           "sqlstate": null
         },
@@ -507,7 +507,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.UnsupportedOperationException",
           "message": "Cannot rename Hadoop tables",
           "sqlstate": null
         },
@@ -527,7 +527,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.UnsupportedOperationException",
           "message": "Cannot rename Hadoop tables",
           "sqlstate": null
         },
@@ -537,17 +537,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
-          "message": "Cannot rename Hadoop tables",
-          "sqlstate": null
-        },
-        "ok": false,
-        "sql": "ALTER TABLE o.db.rn1 RENAME TO n2.rn1"
-      },
-      {
-        "error": {
-          "class": null,
-          "java_class": null,
+          "java_class": "java.lang.UnsupportedOperationException",
           "message": "Cannot rename Hadoop tables",
           "sqlstate": null
         },
@@ -557,12 +547,32 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.UnsupportedOperationException",
           "message": "Cannot rename Hadoop tables",
           "sqlstate": null
         },
         "ok": false,
         "sql": "ALTER TABLE o.db.rn1 RENAME TO db.rn1c"
+      },
+      {
+        "error": {
+          "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "java_class": null,
+          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `o`.`db`.`rn1c` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42P01"
+        },
+        "ok": false,
+        "sql": "ALTER TABLE o.db.rn1c RENAME TO n2.rn1"
+      },
+      {
+        "error": {
+          "class": "TABLE_OR_VIEW_NOT_FOUND",
+          "java_class": null,
+          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `o`.`n2`.`rn1` cannot be found. Verify the spelling and correctness of the schema and catalog.",
+          "sqlstate": "42P01"
+        },
+        "ok": false,
+        "sql": "SELECT * FROM o.n2.rn1"
       },
       {
         "ok": true,
@@ -621,9 +631,9 @@
         "ok": true,
         "result": [
           "{\"info_name\": \"Catalog Name\", \"info_value\": \"m\"}",
-          "{\"info_name\": \"Comment\", \"info_value\": \"c\"}",
           "{\"info_name\": \"Namespace Name\", \"info_value\": \"n1\"}",
-          "{\"info_name\": \"Owner\", \"info_value\": \"krishiv\"}",
+          "{\"info_name\": \"Comment\", \"info_value\": \"c\"}",
+          "{\"info_name\": \"Owner\", \"info_value\": \"<user>\"}",
           "{\"info_name\": \"Properties\", \"info_value\": \"((k,v))\"}"
         ],
         "sql": "DESCRIBE NAMESPACE EXTENDED m.n1"
@@ -636,9 +646,9 @@
         "ok": true,
         "result": [
           "{\"info_name\": \"Catalog Name\", \"info_value\": \"m\"}",
-          "{\"info_name\": \"Comment\", \"info_value\": \"c\"}",
           "{\"info_name\": \"Namespace Name\", \"info_value\": \"n1\"}",
-          "{\"info_name\": \"Owner\", \"info_value\": \"krishiv\"}",
+          "{\"info_name\": \"Comment\", \"info_value\": \"c\"}",
+          "{\"info_name\": \"Owner\", \"info_value\": \"<user>\"}",
           "{\"info_name\": \"Properties\", \"info_value\": \"((k,v), (k2,v2))\"}"
         ],
         "sql": "DESCRIBE NAMESPACE EXTENDED m.n1"
@@ -744,23 +754,24 @@
         "sql": "CREATE TABLE IF NOT EXISTS m.db.c1 (id INT, v STRING, extra INT) USING iceberg"
       },
       {
-        "after": {
-          "class": "TABLE_OR_VIEW_NOT_FOUND",
-          "java_class": null,
-          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `m`.`db`.`c1`.`snapshots` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-          "sqlstate": "42P01"
-        },
         "ok": true,
+        "rows": [],
+        "snapshots": [],
         "sql": "CREATE TABLE IF NOT EXISTS m.db.c1 USING iceberg AS SELECT 1 AS id, 'x' AS v"
       },
       {
-        "after": {
-          "class": "TABLE_OR_VIEW_NOT_FOUND",
-          "java_class": null,
-          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `m`.`db`.`c2`.`snapshots` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-          "sqlstate": "42P01"
-        },
         "ok": true,
+        "rows": [
+          "{\"id\": 1, \"v\": \"x\"}"
+        ],
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "operation": "append",
+            "total-records": "1"
+          }
+        ],
         "sql": "CREATE TABLE m.db.c2 USING iceberg AS SELECT 1 AS id, 'x' AS v"
       },
       {
@@ -813,33 +824,33 @@
       {
         "ok": true,
         "result": [
+          "{\"col_name\": \"id\", \"comment\": null, \"data_type\": \"int\"}",
+          "{\"col_name\": \"ts\", \"comment\": null, \"data_type\": \"timestamp\"}",
+          "{\"col_name\": \"p\", \"comment\": null, \"data_type\": \"string\"}",
+          "{\"col_name\": \"v\", \"comment\": \"col comment\", \"data_type\": \"string\"}",
           "{\"col_name\": \"\", \"comment\": \"\", \"data_type\": \"\"}",
-          "{\"col_name\": \"\", \"comment\": \"\", \"data_type\": \"\"}",
-          "{\"col_name\": \"\", \"comment\": \"\", \"data_type\": \"\"}",
-          "{\"col_name\": \"# Detailed Table Information\", \"comment\": \"\", \"data_type\": \"\"}",
-          "{\"col_name\": \"# Metadata Columns\", \"comment\": \"\", \"data_type\": \"\"}",
           "{\"col_name\": \"# Partitioning\", \"comment\": \"\", \"data_type\": \"\"}",
-          "{\"col_name\": \"Comment\", \"comment\": \"\", \"data_type\": \"tbl comment\"}",
-          "{\"col_name\": \"Location\", \"comment\": \"\", \"data_type\": \"file:<warehouse>-m/custom/cp\"}",
-          "{\"col_name\": \"Name\", \"comment\": \"\", \"data_type\": \"m.db.cp\"}",
-          "{\"col_name\": \"Owner\", \"comment\": \"\", \"data_type\": \"krishiv\"}",
           "{\"col_name\": \"Part 0\", \"comment\": \"\", \"data_type\": \"bucket(4, id)\"}",
           "{\"col_name\": \"Part 1\", \"comment\": \"\", \"data_type\": \"days(ts)\"}",
           "{\"col_name\": \"Part 2\", \"comment\": \"\", \"data_type\": \"truncate(2, p)\"}",
-          "{\"col_name\": \"Provider\", \"comment\": \"\", \"data_type\": \"iceberg\"}",
-          "{\"col_name\": \"Statistics\", \"comment\": null, \"data_type\": \"0 bytes, 0 rows\"}",
-          "{\"col_name\": \"Table Properties\", \"comment\": \"\", \"data_type\": \"[current-snapshot-id=none,format=iceberg/orc,format-version=2,k=v,write.format.default=orc,write.parquet.compression-codec=zstd]\"}",
-          "{\"col_name\": \"Table_type\", \"comment\": \"\", \"data_type\": \"EXTERNAL\"}",
-          "{\"col_name\": \"Type\", \"comment\": \"\", \"data_type\": \"MANAGED\"}",
-          "{\"col_name\": \"_deleted\", \"comment\": \"\", \"data_type\": \"boolean\"}",
-          "{\"col_name\": \"_file\", \"comment\": \"\", \"data_type\": \"string\"}",
-          "{\"col_name\": \"_partition\", \"comment\": \"\", \"data_type\": \"struct<id_bucket:int,ts_day:date,p_trunc:string>\"}",
-          "{\"col_name\": \"_pos\", \"comment\": \"\", \"data_type\": \"bigint\"}",
+          "{\"col_name\": \"\", \"comment\": \"\", \"data_type\": \"\"}",
+          "{\"col_name\": \"# Metadata Columns\", \"comment\": \"\", \"data_type\": \"\"}",
           "{\"col_name\": \"_spec_id\", \"comment\": \"\", \"data_type\": \"int\"}",
-          "{\"col_name\": \"id\", \"comment\": null, \"data_type\": \"int\"}",
-          "{\"col_name\": \"p\", \"comment\": null, \"data_type\": \"string\"}",
-          "{\"col_name\": \"ts\", \"comment\": null, \"data_type\": \"timestamp\"}",
-          "{\"col_name\": \"v\", \"comment\": \"col comment\", \"data_type\": \"string\"}"
+          "{\"col_name\": \"_partition\", \"comment\": \"\", \"data_type\": \"struct<id_bucket:int,ts_day:date,p_trunc:string>\"}",
+          "{\"col_name\": \"_file\", \"comment\": \"\", \"data_type\": \"string\"}",
+          "{\"col_name\": \"_pos\", \"comment\": \"\", \"data_type\": \"bigint\"}",
+          "{\"col_name\": \"_deleted\", \"comment\": \"\", \"data_type\": \"boolean\"}",
+          "{\"col_name\": \"\", \"comment\": \"\", \"data_type\": \"\"}",
+          "{\"col_name\": \"# Detailed Table Information\", \"comment\": \"\", \"data_type\": \"\"}",
+          "{\"col_name\": \"Name\", \"comment\": \"\", \"data_type\": \"m.db.cp\"}",
+          "{\"col_name\": \"Type\", \"comment\": \"\", \"data_type\": \"MANAGED\"}",
+          "{\"col_name\": \"Comment\", \"comment\": \"\", \"data_type\": \"tbl comment\"}",
+          "{\"col_name\": \"Location\", \"comment\": \"\", \"data_type\": \"file:<warehouse>-m/custom/cp\"}",
+          "{\"col_name\": \"Provider\", \"comment\": \"\", \"data_type\": \"iceberg\"}",
+          "{\"col_name\": \"Owner\", \"comment\": \"\", \"data_type\": \"<user>\"}",
+          "{\"col_name\": \"Table_type\", \"comment\": \"\", \"data_type\": \"EXTERNAL\"}",
+          "{\"col_name\": \"Table Properties\", \"comment\": \"\", \"data_type\": \"[current-snapshot-id=none,format=iceberg/orc,format-version=2,k=v,write.format.default=orc,write.parquet.compression-codec=zstd]\"}",
+          "{\"col_name\": \"Statistics\", \"comment\": null, \"data_type\": \"0 bytes, 0 rows\"}"
         ],
         "sql": "DESCRIBE EXTENDED m.db.cp"
       },
@@ -865,7 +876,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.UnsupportedOperationException",
           "message": "Transform is not supported: nope(id)",
           "sqlstate": null
         },
@@ -885,7 +896,7 @@
       {
         "error": {
           "class": null,
-          "java_class": null,
+          "java_class": "java.lang.IllegalArgumentException",
           "message": "Unsupported format version: v9 (supported: v4)",
           "sqlstate": null
         },
@@ -918,53 +929,60 @@
         "sql": "REPLACE TABLE m.db.r1 USING iceberg AS SELECT 1 AS id"
       },
       {
-        "after": {
-          "class": "TABLE_OR_VIEW_NOT_FOUND",
-          "java_class": null,
-          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `m`.`db`.`r1`.`snapshots` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-          "sqlstate": "42P01"
-        },
         "ok": true,
+        "rows": [],
+        "snapshots": [],
         "sql": "CREATE OR REPLACE TABLE m.db.r1 (id INT, v STRING) USING iceberg"
       },
       {
-        "after": {
-          "class": "TABLE_OR_VIEW_NOT_FOUND",
-          "java_class": null,
-          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `m`.`db`.`r1`.`snapshots` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-          "sqlstate": "42P01"
-        },
         "ok": true,
+        "rows": [
+          "{\"id\": 1, \"v\": \"a\"}"
+        ],
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "operation": "append",
+            "total-records": "1"
+          }
+        ],
         "sql": "INSERT INTO m.db.r1 VALUES (1, 'a')"
       },
       {
-        "after": {
-          "class": "TABLE_OR_VIEW_NOT_FOUND",
-          "java_class": null,
-          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `m`.`db`.`r1`.`snapshots` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-          "sqlstate": "42P01"
-        },
         "ok": true,
+        "rows": [
+          "{\"id\": 2, \"v\": \"b\"}"
+        ],
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ],
         "sql": "CREATE OR REPLACE TABLE m.db.r1 USING iceberg AS SELECT 2 AS id, 'b' AS v"
       },
       {
-        "after": {
-          "class": "TABLE_OR_VIEW_NOT_FOUND",
-          "java_class": null,
-          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `m`.`db`.`r1`.`snapshots` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-          "sqlstate": "42P01"
-        },
         "ok": true,
+        "rows": [],
+        "snapshots": [],
         "sql": "REPLACE TABLE m.db.r1 (id INT, v STRING, w INT) USING iceberg PARTITIONED BY (id)"
       },
       {
-        "after": {
-          "class": "TABLE_OR_VIEW_NOT_FOUND",
-          "java_class": null,
-          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `m`.`db`.`r1`.`snapshots` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-          "sqlstate": "42P01"
-        },
         "ok": true,
+        "rows": [
+          "{\"id\": 3, \"v\": \"c\", \"w\": 4}"
+        ],
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "operation": "overwrite",
+            "total-records": "1"
+          }
+        ],
         "sql": "REPLACE TABLE m.db.r1 USING iceberg AS SELECT 3 AS id, 'c' AS v, 4 AS w"
       },
       {
@@ -1079,12 +1097,6 @@
     ]
   },
   {
-    "data_files_after_drop": 0,
-    "name": "m:drop_files_survive",
-    "table_dir_after_drop": false,
-    "table_dir_after_drop_purge": false
-  },
-  {
     "name": "m:rename",
     "steps": [
       {
@@ -1122,28 +1134,40 @@
         "sql": "ALTER TABLE m.db.rn1 RENAME TO db.rn1"
       },
       {
-        "ok": true,
-        "sql": "ALTER TABLE m.db.rn1 RENAME TO n2.rn1"
-      },
-      {
         "error": {
-          "class": "TABLE_OR_VIEW_NOT_FOUND",
-          "java_class": null,
-          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `m`.`db`.`rn1` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-          "sqlstate": "42P01"
+          "class": null,
+          "java_class": "org.apache.iceberg.exceptions.NoSuchNamespaceException",
+          "message": "Cannot rename db.rn1 to nonexistent.rn1. Namespace does not exist: nonexistent",
+          "sqlstate": null
         },
         "ok": false,
         "sql": "ALTER TABLE m.db.rn1 RENAME TO nonexistent.rn1"
       },
       {
-        "error": {
-          "class": "TABLE_OR_VIEW_NOT_FOUND",
-          "java_class": null,
-          "message": "[TABLE_OR_VIEW_NOT_FOUND] The table or view `m`.`db`.`rn1` cannot be found. Verify the spelling and correctness of the schema and catalog.",
-          "sqlstate": "42P01"
-        },
-        "ok": false,
+        "ok": true,
+        "rows": [
+          "{\"id\": 1}"
+        ],
+        "snapshots": [
+          {
+            "added-data-files": "1",
+            "added-records": "1",
+            "operation": "append",
+            "total-records": "1"
+          }
+        ],
         "sql": "ALTER TABLE m.db.rn1 RENAME TO db.rn1c"
+      },
+      {
+        "ok": true,
+        "sql": "ALTER TABLE m.db.rn1c RENAME TO n2.rn1"
+      },
+      {
+        "ok": true,
+        "result": [
+          "{\"id\": 1}"
+        ],
+        "sql": "SELECT * FROM m.n2.rn1"
       },
       {
         "error": {

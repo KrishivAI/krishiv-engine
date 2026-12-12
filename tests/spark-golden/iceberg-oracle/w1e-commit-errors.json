@@ -152,7 +152,7 @@
     "other_result": {
       "ok": true,
       "rows": [
-        "{\"added_data_files_count\": 1, \"failed_data_files_count\": 0, \"removed_delete_files_count\": 0, \"rewritten_bytes_count\": 1670, \"rewritten_data_files_count\": 2}"
+        "{\"added_data_files_count\": 1, \"failed_data_files_count\": 0, \"removed_delete_files_count\": 0, \"rewritten_bytes_count\": \"<varies>\", \"rewritten_data_files_count\": 2}"
       ],
       "sql": "CALL o.system.rewrite_data_files(table => 'db.delete_vs_rewrite_data_files', options => map('min-input-files','2'))"
     },

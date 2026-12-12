@@ -29,7 +29,12 @@ def record(spark, sql: str) -> dict:
     try:
         df = spark.sql(sql)
         if df.columns and sql.lstrip().upper().startswith(("SELECT", "WITH", "CALL")):
-            rows = sorted(json.dumps(r.asDict(recursive=True), sort_keys=True, default=str) for r in df.collect())
+            # a Parquet byte size depends on the writer build, not on Spark's behaviour
+            masked = [
+                {**d, **{k: "<varies>" for k in d if k.endswith("_bytes_count")}}
+                for d in (r.asDict(recursive=True) for r in df.collect())
+            ]
+            rows = sorted(json.dumps(d, sort_keys=True, default=str) for d in masked)
             return {"sql": sql, "ok": True, "rows": rows}
         return {"sql": sql, "ok": True}
     except Exception as e:
@@ -122,6 +127,8 @@ def retries_exhausted(spark) -> dict:
         }
     )
     rows = record(spark.newSession(), f"SELECT count(*) AS n FROM {t}")["rows"]
+    if all(o["ok"] for o in outcomes):
+        raise RuntimeError("commit_retries_exhausted: the appenders never collided; rerun on a busier host")
     return {
         "name": "commit_retries_exhausted",
         "props": "commit.retry.num-retries=0",
