@@ -214,7 +214,7 @@ pub(crate) const WRITE_SLICE: usize = 64 << 10;
 
 /// The smallest slice [`spill_parts`] and an idle build's spill write in
 /// when their rows and the pool cannot fund a [`WRITE_SLICE`] write's
-/// scratch: about 100 KiB of scratch, most of it the writer's buffer.
+/// scratch (`SpillWriter::scratch_bound` of the slice, most of it the writer's buffer).
 pub(crate) const MIN_WRITE_SLICE: usize = 8 << 10;
 
 /// The largest slice, halving from [`WRITE_SLICE`] to [`MIN_WRITE_SLICE`],
