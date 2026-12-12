@@ -1041,3 +1041,55 @@ fn the_converters_read_on_after_the_parser_moved() {
         }
     }
 }
+
+/// The `badRecord` of a `FAILFAST` `from_json` whose record raised an upgrade error the moved parser
+/// rewrote: the row a `PERMISSIVE` read returns, as on every other `FAILFAST` path. `t` is first in
+/// the schema and raises in place. Spark 4.3.0 run (Fable review 462b14280, finding 1).
+#[test]
+fn a_rewritten_failfast_names_the_partial_row() {
+    let s = session(SparkProfile::V4_2, Some("EXCEPTION"));
+    let bad = r#""32/01/2020""#;
+    let goodbefore = format!(r#"{{"x":7,"m":{{"a":{{"d":{bad}}}}},"t":{bad}}}"#);
+    let cases = [
+        (
+            "skippedfirst",
+            format!(r#"{{"m":{{"a":{{"d":{bad}}}}},"t":{bad}}}"#),
+            "t date, m map<string,struct<d: date>>",
+            "[null,null]".to_owned(),
+        ),
+        (
+            "goodbefore",
+            goodbefore.clone(),
+            "t date, x int, m map<string,struct<d: date>>",
+            "[null,7,null]".to_owned(),
+        ),
+        (
+            "corruptcol",
+            goodbefore.clone(),
+            "t date, x int, m map<string,struct<d: date>>, _corrupt_record string",
+            format!("[null,7,null,{goodbefore}]"),
+        ),
+    ];
+    for (name, line, schema, want) in cases {
+        let sql = format!(
+            "SELECT from_json('{line}', '{schema}', map('dateFormat', 'dd/MM/yyyy', 'mode', 'FAILFAST'))"
+        );
+        let error = block_on(async { s.sql(&sql).await?.collect().await })
+            .err()
+            .unwrap_or_else(|| panic!("{name}: no error"));
+        assert!(
+            error.to_string().contains("MALFORMED_RECORD_IN_PARSING"),
+            "{name}: {error}"
+        );
+        let bad_record = error
+            .message_parameters()
+            .iter()
+            .find(|(k, _)| *k == "badRecord")
+            .map(|(_, v)| v.clone());
+        assert_eq!(
+            bad_record.as_deref(),
+            Some(want.as_str()),
+            "{name}: {error}"
+        );
+    }
+}
