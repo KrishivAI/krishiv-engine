@@ -69,7 +69,8 @@ Paths are relative to this crate.
   never share an id; `cap_key` drops it); both factories build a read-only session
   (`Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile`); `read_only::allows`, first
   in `enforce`, refuses every `Check` but `Plan`, `OwnSession` and `Unsupported` with the same class (writes, side
-  effects, client code, privilege checks); the session refuses non-read SQL, `Config` set/unset and temporary views
+  effects, client code, privilege checks); the session refuses non-read SQL (but for a top-level `USE`, also what
+  `SetCurrentCatalog` and `SetCurrentDatabase` run), `Config` set/unset and temporary views
   itself; `AuthLayer` stamps `x-krishiv-read-only: applied` (`read_only::APPLIED`) on every response to a request whose
   header was applied (stream, reply and refusal), the client's fail-closed confirmation (an engine without ON-E1 ignores
   the header); `tests/read_only.rs` (`a_read_only_response_confirms_the_header_was_applied`, and the Flight SQL one);
