@@ -6,16 +6,17 @@ Engine row RACE-1, run by sonnet-14. Engine commit `6f0d3b62a` (main, 2026-12-12
 
 **Two parts, and the second one fails.**
 
-1. **Krishiv readers: no duplicates, no mixed or partial results.** In 240 racing runs (local filesystem and
-   MinIO/S3, protocols `AUTO` and `LOG`, five race shapes) Krishiv always read exactly the outcome the writers'
+1. **Krishiv readers: no duplicates, no mixed or partial results.** In 480 racing runs (local filesystem and
+   MinIO/S3, protocols `AUTO` and `LOG`, six scenarios, 20 runs each) Krishiv always read exactly the outcome the writers'
    return codes explain. The loser of an overwrite race failed with `KRISHIV_CONCURRENT_COMMIT` (SQLSTATE 40001)
-   in 219 of 240 runs. In the other 21 the writers did not overlap, so both returned ok in order. The control
+   in 399 of 480 runs. In the other 81 nothing conflicted: 80 are S3b (the overwrite finishes first and the append
+   commits after it) and one S1s run had the writers in sequence. The control
    `NONE` (Spark's plain commit) gave duplicate, mixed or partial results as expected.
 2. **The directory is not safe for any reader that ignores `_krishiv_log/`, Spark included. This is a bug.**
    An overwrite that loses the race returns an error but **leaves all the files it wrote in the directory**.
    Those files are in no log entry, so Krishiv hides them, but Spark lists them. In the retry scenario (the
    LinkedIn case: a retry starts while the first run is still writing) **Spark 4.2.0 read 40,000 rows for
-   20,000 distinct ids in 80 of 80 runs** (`AUTO` and `LOG`, local and S3). The orphans stay until the next
+   20,000 distinct ids in 160 of 160 runs** (`AUTO` and `LOG`, local and S3). The orphans stay until the next
    successful overwrite sweeps them (checked: 23 files before, 11 after).
 
 So the docs' claim (the commit log stops two writers taking one version, and Krishiv readers see only
