@@ -36,6 +36,7 @@ pub mod local_dirs;
 #[cfg(unix)]
 pub mod local_listing;
 mod pace;
+pub mod pins;
 mod query_memory;
 pub mod staging;
 pub mod stores;
@@ -80,6 +81,7 @@ pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
+pub use self::pins::MetadataPins;
 use self::query_memory::MemorySlot;
 pub use self::query_memory::QueryIoMemory;
 pub use self::staging::{StagingDoomed, StagingSweep};
@@ -426,6 +428,8 @@ pub struct IoScheduler {
     /// The stores that can delete the upload-staging files they hide from listings.
     sweepers: RwLock<HashMap<StoreId, Arc<dyn staging::StagingSweep>>>,
     cache: MetadataCache,
+    /// Bytes of metadata pinned for scans ([`pins`]).
+    pinned: pins::PinnedBytes,
     /// The distinct-value samples the planner took of file columns (P2-T164 U6).
     distinct_samples: DistinctSamples,
     /// The key facts the planner counted of file tables (design P2b A5).
@@ -497,6 +501,7 @@ impl IoScheduler {
         Arc::new(Self {
             block_cache,
             cache: MetadataCache::new(config.metadata_cache_bytes),
+            pinned: pins::PinnedBytes::default(),
             distinct_samples: DistinctSamples::default(),
             key_facts: KeyFacts::default(),
             inferred: InferredSchemas::default(),

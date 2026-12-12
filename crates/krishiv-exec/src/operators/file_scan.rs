@@ -59,9 +59,9 @@ use krishiv_io::split::{
 };
 use krishiv_io::{
     ByteRange, ColumnPath, FileConstants, FileFormat, FileMetadata, FileRef, FormatOptions,
-    IoContext, MetadataCols, PushdownExpr, ROW_INDEX_COLUMN, RowFile, RowLevel, ScanOptions,
-    ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest, TakeStream,
-    uri_path,
+    IoContext, MetadataCols, MetadataPins, PushdownExpr, ROW_INDEX_COLUMN, RowFile, RowLevel,
+    ScanOptions, ScanRequest, ScanStream, ScanUnitMetrics, SchemaMapper, StoreId, TakeRequest,
+    TakeStream, uri_path,
 };
 use krishiv_memory::ConsumerHandle;
 use krishiv_types::batch::Batch;
@@ -183,6 +183,8 @@ pub struct FileScan {
     case_sensitive: bool,
     /// The roots `_metadata.file_path` prints files under.
     roots: PathRoots,
+    /// The footers the table was opened with, kept for this scan's reads.
+    pins: Option<Arc<MetadataPins>>,
 }
 
 impl std::fmt::Debug for FileScan {
@@ -220,6 +222,7 @@ impl FileScan {
             min_morsel_bytes: splits.open_cost_in_bytes,
             case_sensitive: false,
             roots: PathRoots::default(),
+            pins: None,
         }
     }
 
@@ -228,6 +231,14 @@ impl FileScan {
     #[must_use]
     pub fn with_case_sensitive(mut self, case_sensitive: bool) -> Self {
         self.case_sensitive = case_sensitive;
+        self
+    }
+
+    /// The same scan keeping `pins`, its files' metadata as the planner read
+    /// it, until the scan and every source built from it are gone.
+    #[must_use]
+    pub fn with_metadata_pins(mut self, pins: MetadataPins) -> Self {
+        self.pins = (!pins.is_empty()).then(|| Arc::new(pins));
         self
     }
 
@@ -624,6 +635,8 @@ pub struct FileScanSource {
     /// The key bounds cell a sorted-runs aggregate above reads
     /// ([`ScanPushdowns::sorted_bounds`]), filled by the global state.
     sorted_bounds: Option<super::SortedBoundsTarget>,
+    /// Held, never read: the cache serves the scan these footers.
+    _pins: Option<Arc<MetadataPins>>,
 }
 
 impl std::fmt::Debug for FileScanSource {
@@ -978,6 +991,7 @@ impl FileScanSource {
             row_id: p.row_id,
             partition_order: p.partition_order,
             roots: scan.roots.clone(),
+            _pins: scan.pins.clone(),
             sorted_bounds: p.sorted_bounds,
         })
     }

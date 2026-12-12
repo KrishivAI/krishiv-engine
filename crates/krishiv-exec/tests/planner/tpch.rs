@@ -91,8 +91,21 @@ pub(crate) fn parquet_files_with(
     settings: &[(&str, &str)],
     rt: &tokio::runtime::Runtime,
 ) -> Tpch {
+    parquet_files_io(dir, sources, ansi, settings, IoConfig::default(), rt).0
+}
+
+/// As [`parquet_files_with`], over a store read as `io_config` says; also
+/// returns the context the tables read through, with its counters.
+pub(crate) fn parquet_files_io(
+    dir: &Path,
+    sources: &[(&str, Vec<String>)],
+    ansi: bool,
+    settings: &[(&str, &str)],
+    io_config: IoConfig,
+    rt: &tokio::runtime::Runtime,
+) -> (Tpch, krishiv_io::IoContext) {
     let store = Arc::new(LocalFileSystem::new_with_prefix(dir).unwrap());
-    let sched = IoScheduler::new(IoConfig::default());
+    let sched = IoScheduler::new(io_config);
     let id = StoreId::new("file://");
     sched.register_store(id.clone(), Arc::clone(&store) as Arc<dyn ObjectStore>);
     let io = sched.context();
@@ -170,11 +183,12 @@ pub(crate) fn parquet_files_with(
         ansi,
         ..ResolutionConf::default()
     };
-    Tpch {
+    let tables = Tpch {
         ctx: context(catalog, conf),
         tables: Arc::new(tables),
         config: Arc::new(config),
-    }
+    };
+    (tables, io)
 }
 
 /// How a test plan orders its joins.

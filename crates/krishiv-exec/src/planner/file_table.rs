@@ -106,6 +106,9 @@ impl FileTable {
         let mut units = Some(0_u64);
         let mut file_rows = Vec::with_capacity(files.len());
         let mut kept = Vec::with_capacity(files.len());
+        // The scan reads the same footers: keep them for it, or a table
+        // whose footers outgrow the metadata cache reads them twice.
+        let mut pins = io.metadata_pins();
         in_order(&files, width, |f| {
             let read = io.read_metadata(format.as_ref(), f, MetadataNeeds::default(), &options);
             let path = f.display_path();
@@ -122,6 +125,7 @@ impl FileTable {
         }, |meta| {
             kept.push(meta.is_some());
             let Some(meta) = meta else { return };
+            pins.pin(&meta);
             let s = meta.statistics();
             known &= s.rows.exact().is_some();
             file_rows.push(s.rows.exact().copied());
@@ -164,7 +168,8 @@ impl FileTable {
             config
                 .get_unregistered("spark.sql.caseSensitive")
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
-        );
+        )
+        .with_metadata_pins(pins);
         Ok(Self {
             scan,
             statistics,

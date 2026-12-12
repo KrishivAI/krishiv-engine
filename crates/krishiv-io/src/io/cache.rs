@@ -29,8 +29,9 @@
 //! none), and an invalidation drops the reference as it drops entries.
 //! Sharing needs overlapping readers: a scan whose splits of one file run
 //! one after another with nothing else holding the footer reads it again
-//! per split (pinning it for the scan's lifetime is the follow-up). A
-//! cache of limit `0` is disabled and holds nothing either.
+//! per split. A cache of limit `0` is disabled and holds nothing either.
+//! An entry evicted while someone holds it is kept the same way: a table
+//! pins the footers it was opened with for its scan ([`super::pins`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -107,7 +108,14 @@ struct Lru {
     /// Metadata too large to cache, while its readers still hold it
     /// (module docs, "Held entries").
     held: HashMap<CacheKey, Weak<dyn FileMetadata>>,
+    /// The size of `held` at which the next insert drops dead references:
+    /// twice what the last sweep left, so a sweep's cost is spread over the
+    /// inserts since (a scan of many files evicts one entry per file).
+    sweep_at: usize,
 }
+
+/// The least [`Lru::sweep_at`].
+const MIN_SWEEP: usize = 64;
 
 impl Lru {
     fn remove(&mut self, key: &CacheKey) {
@@ -123,15 +131,32 @@ impl Lru {
     /// Keeps a weak reference to `meta`, too large to cache, for the
     /// readers that come while it is held; drops references nobody holds.
     fn hold(&mut self, key: CacheKey, meta: &Arc<dyn FileMetadata>) {
-        self.held.retain(|_, w| w.strong_count() > 0);
+        if self.held.len() >= self.sweep_at.max(MIN_SWEEP) {
+            self.sweep();
+        }
         self.held.insert(key, Arc::downgrade(meta));
+    }
+
+    /// Drops the references nobody holds.
+    fn sweep(&mut self) {
+        self.held.retain(|_, w| w.strong_count() > 0);
+        self.sweep_at = self.held.len() * 2;
     }
 
     fn evict_oldest(&mut self) -> bool {
         let Some((_, victim)) = self.order.first_key_value().map(|(t, k)| (*t, k.clone())) else {
             return false;
         };
+        // Still in use: later readers take it from its holders.
+        let used = self
+            .map
+            .get(&victim)
+            .filter(|e| Arc::strong_count(&e.meta) > 1)
+            .map(|e| Arc::clone(&e.meta));
         self.remove(&victim);
+        if let Some(meta) = used {
+            self.hold(victim, &meta);
+        }
         self.evictions += 1;
         true
     }
@@ -356,6 +381,11 @@ impl MetadataCache {
         lru.order.insert(tick, key.clone());
         lru.held.remove(&key);
         lru.map.insert(key, Entry { meta, bytes, tick });
+    }
+
+    /// Drops the references to metadata nobody holds any more.
+    pub(crate) fn sweep_held(&self) {
+        self.lock().sweep();
     }
 
     /// Drops every entry of `path` in `store` (`REFRESH`).
