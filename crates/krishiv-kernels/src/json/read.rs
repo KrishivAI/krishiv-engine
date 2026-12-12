@@ -58,11 +58,12 @@ use krishiv_types::{DataType as SparkType, DayTimeField, YearMonthField};
 
 use super::JsonOptions;
 use super::base64;
+use super::compact::{json_number_text, render_compact_value};
 use super::options::ParseMode;
 use super::parse::{Error as ParseError, Lexer, RawKey, RawStr, Token, non_numeric_value};
 use crate::cast::TimeZoneRules;
 use crate::text::{
-    java_double_string, java_parse_double, spark_string_to_date, spark_string_to_timestamp,
+    java_parse_double, spark_string_to_date, spark_string_to_timestamp,
     spark_string_to_timestamp_ntz, timestamp_nanos_of, timestamp_string_sub_micros, today_in,
 };
 
@@ -229,7 +230,7 @@ fn append_malformed(out: &mut Builder) -> Result<(), Fault> {
 }
 
 /// What reading one value can report.
-enum Fault {
+pub(super) enum Fault {
     /// A conversion failure with nothing appended: the enclosing array, map
     /// or row is `NULL` (a struct field catches it and is `NULL` instead).
     Poison,
@@ -260,7 +261,7 @@ impl From<Poison> for Fault {
 }
 
 /// A conversion failure (maps to [`Fault::Poison`]).
-struct Poison;
+pub(super) struct Poison;
 
 /// Unreachable states (a kernel called with a type it does not read).
 fn internal(message: String) -> Fault {
@@ -911,147 +912,6 @@ fn append_key(keys: &mut Builder, key: Key) {
         _ => {}
     }
 }
-
-/// One JSON value at the cursor as compact JSON text (for a `STRING`
-/// field holding a nested value): numbers as [`push_json_number`] writes
-/// them, booleans as written, strings re-quoted, arrays and objects without whitespace, `null` as
-/// `null`. Past [`super::parse::MAX_JSON_DEPTH`] (Jackson's default, 1000)
-/// is a conversion failure.
-fn render_compact_value(
-    lexer: &mut Lexer<'_>,
-    text: &mut String,
-    depth: usize,
-) -> Result<(), Fault> {
-    super::parse::on_own_stack(depth, || render_compact_value_here(lexer, text, depth))
-}
-
-/// [`render_compact_value`] on the current stack.
-fn render_compact_value_here(
-    lexer: &mut Lexer<'_>,
-    text: &mut String,
-    depth: usize,
-) -> Result<(), Fault> {
-    if depth > super::parse::MAX_JSON_DEPTH {
-        return Err(Poison.into());
-    }
-    let deeper = depth.saturating_add(1);
-    match lexer.next()? {
-        Some(Token::Null) => text.push_str("null"),
-        Some(Token::Bool(true)) => text.push_str("true"),
-        Some(Token::Bool(false)) => text.push_str("false"),
-        Some(Token::Num(raw, is_float)) => push_json_number(raw, is_float, text),
-        Some(Token::Str(raw)) => {
-            let s = lexer.unescape(raw).ok_or(Poison)?;
-            super::write::push_quoted(&s, text);
-        }
-        Some(Token::OpenBracket) => render_compact_array(lexer, text, deeper)?,
-        Some(Token::OpenBrace) => render_compact_object(lexer, text, deeper)?,
-        None | Some(_) => return Err(Poison.into()),
-    }
-    Ok(())
-}
-
-/// Appends the JSON number `raw` as Jackson's generator writes it back: a
-/// fraction or exponent is a double's Java text (`1e2` is `100.0`), the
-/// infinities and `NaN` are quoted, and an integer keeps its digits without
-/// leading zeros (`-0` is `0`).
-#[inline(never)]
-pub fn push_json_number(raw: &str, is_float: bool, text: &mut String) {
-    text.push_str(&json_number_text(raw, is_float));
-}
-
-/// [`push_json_number`]'s text of `raw`, borrowed when it is `raw` itself (an
-/// integer without leading zeros, a float Java cannot parse): a string column
-/// over numbers builds no text per value.
-fn json_number_text(raw: &str, is_float: bool) -> Cow<'_, str> {
-    if is_float {
-        return match non_numeric_value(raw).or_else(|| java_parse_double(raw)) {
-            Some(v) if v.is_finite() => Cow::Owned(java_double_string(v)),
-            Some(v) => {
-                let mut quoted = String::new();
-                super::write::push_quoted(&java_double_string(v), &mut quoted);
-                Cow::Owned(quoted)
-            }
-            None => Cow::Borrowed(raw),
-        };
-    }
-    let digits = raw.strip_prefix('-').unwrap_or(raw);
-    match digits.trim_start_matches('0') {
-        "" => Cow::Borrowed("0"),
-        trimmed if trimmed.len() == digits.len() => Cow::Borrowed(raw),
-        trimmed if raw.starts_with('-') => Cow::Owned(format!("-{trimmed}")),
-        trimmed => Cow::Borrowed(trimmed),
-    }
-}
-
-/// The rest of a JSON array after its `[`, rendered compactly into `text`, nested `deeper` deep. Its
-/// own function so that [`render_compact_value`]'s frame stays small: the walk recurses up to
-/// `MAX_JSON_DEPTH` (1000) deep and must fit a 2 MiB thread stack, also in sanitizer and debug builds.
-#[inline(never)]
-fn render_compact_array(
-    lexer: &mut Lexer<'_>,
-    text: &mut String,
-    deeper: usize,
-) -> Result<(), Fault> {
-    text.push('[');
-    if lexer.eat(Token::CloseBracket)? {
-        text.push(']');
-        return Ok(());
-    }
-    loop {
-        render_compact_value(lexer, text, deeper)?;
-        lexer.skip_trivia()?;
-        if lexer.eat(Token::Comma)? {
-            text.push(',');
-            continue;
-        }
-        if lexer.eat(Token::CloseBracket)? {
-            break;
-        }
-        return Err(Poison.into());
-    }
-    text.push(']');
-    Ok(())
-}
-
-/// The rest of a JSON object after its `{` (see [`render_compact_array`]).
-#[inline(never)]
-fn render_compact_object(
-    lexer: &mut Lexer<'_>,
-    text: &mut String,
-    deeper: usize,
-) -> Result<(), Fault> {
-    text.push('{');
-    if lexer.eat_byte(b'}')? {
-        text.push('}');
-        return Ok(());
-    }
-    loop {
-        let key = match lexer.raw_key()? {
-            RawKey::Quoted(raw) => lexer.unescape(raw).ok_or(Poison)?,
-            RawKey::Bare(word) => word.to_owned(),
-        };
-        lexer.skip_trivia()?;
-        if !lexer.eat(Token::Colon)? {
-            return Err(Poison.into());
-        }
-        super::write::push_quoted(&key, text);
-        text.push(':');
-        render_compact_value(lexer, text, deeper)?;
-        lexer.skip_trivia()?;
-        if lexer.eat(Token::Comma)? {
-            text.push(',');
-            continue;
-        }
-        if lexer.eat(Token::CloseBrace)? {
-            break;
-        }
-        return Err(Poison.into());
-    }
-    text.push('}');
-    Ok(())
-}
-
 /// One scalar token into `out`.
 fn read_scalar_token(lexer: &mut Lexer<'_>, out: &mut Scalar, ctx: &Ctx<'_>) -> Result<(), Fault> {
     match lexer.next()? {
@@ -1369,7 +1229,7 @@ fn f32_from_f64(v: f64) -> f32 {
 }
 
 /// One JSON number into `out`: a `STRING` field accepts any number as
-/// its JSON text ([`push_json_number`], as Spark does); a float into an integral stays `NULL`,
+/// its JSON text ([`super::compact::push_json_number`], as Spark does); a float into an integral stays `NULL`,
 /// as does a string like `"1"` into an integral.
 fn read_number(text: &str, is_float: bool, out: &mut Scalar) -> Result<(), Fault> {
     if is_float {

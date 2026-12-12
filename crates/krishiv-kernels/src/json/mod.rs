@@ -32,6 +32,7 @@
 //! the JSON data source.
 
 mod base64;
+mod compact;
 pub mod decimal;
 mod infer;
 mod options;
@@ -42,11 +43,12 @@ mod row_text;
 mod table;
 mod write;
 
+pub use compact::push_json_number;
 pub use infer::{InferSession, infer_json, infer_json_with};
 pub use options::{DEFAULT_CORRUPT_COLUMN, JsonOptions, ParseMode, check_locale};
 pub use parse::LONE_SURROGATE;
 pub use path::{get_json_object, json_array_length, json_object_keys};
-pub use read::{push_json_number, read_json};
+pub use read::read_json;
 pub use table::{json_table_exists, json_table_rows, json_table_value};
 pub use write::write_json;
 
