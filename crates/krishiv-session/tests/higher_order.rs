@@ -881,6 +881,25 @@ fn map_filter_keeps_matching_entries() {
 }
 
 #[test]
+fn transform_keys_stores_a_negative_zero_key_as_zero() {
+    let s = session();
+    assert_eq!(
+        strings(
+            &s,
+            "transform_keys(map(1.0D, 'a'), (k, v) -> k * -0.0D)",
+            ""
+        ),
+        [Some("{0.0 -> a}".to_owned())]
+    );
+    // -0.0 and 0.0 are one key to Spark's map builder.
+    let e = error_at_runtime(
+        &s,
+        "SELECT transform_keys(map(1.0D, 'a', 2.0D, 'b'), (k, v) -> if(k = 1.0D, -0.0D, 0.0D))",
+    );
+    assert_eq!(e.error_class(), ErrorClass::DuplicatedMapKey);
+}
+
+#[test]
 fn transform_keys_rebuilds_keys() {
     let s = nested_maps();
     assert_eq!(

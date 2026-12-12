@@ -20,6 +20,7 @@ use krishiv_io::{ColumnPath, FilterId};
 use krishiv_plan::Expr;
 use krishiv_types::batch::Batch;
 
+use super::table_base::{ReadContext, TableBase, TableVersion};
 use crate::context::TaskContext;
 use crate::error::Result;
 use crate::operator::{GlobalState, LocalState, Sink, Source};
@@ -143,10 +144,17 @@ pub struct RowLevelWrite {
     pub options: BTreeMap<String, String>,
     /// The idempotency key of the commit.
     pub write_id: Option<String>,
+    /// The table as the planner pinned it, with the isolation level read at planning
+    /// (commit protocol §4).
+    pub base: TableBase,
+    /// What the statement read from its own target at the base; `None`: no scan of the
+    /// target, so no conflict validation.
+    pub read: Option<ReadContext>,
 }
 
 impl RowLevelWrite {
-    /// A rewrite of `touched` in `table_name` by `op`, with no options and no write id.
+    /// A rewrite of `touched` in `table_name` by `op`, with no options, no write id, an
+    /// [`TableVersion::Absent`] base (set by [`Self::with_base`]) and no read context.
     #[must_use]
     pub fn new(
         op: RowLevelOperation,
@@ -163,7 +171,23 @@ impl RowLevelWrite {
             read_filter,
             options: BTreeMap::new(),
             write_id: None,
+            base: TableBase::new(TableVersion::Absent),
+            read: None,
         }
+    }
+
+    /// This rewrite against `base`.
+    #[must_use]
+    pub fn with_base(mut self, base: TableBase) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// This rewrite with what the statement read of its target.
+    #[must_use]
+    pub fn with_read(mut self, read: Option<ReadContext>) -> Self {
+        self.read = read;
+        self
     }
 }
 
@@ -365,6 +389,41 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     fn merge_on_read(&self, condition: Option<&Expr>, qualifier: Option<&str>) -> bool {
         let _ = (condition, qualifier);
         false
+    }
+
+    /// Whether a `DELETE` whose condition is `filter` (translated exactly, Spark semantics) can
+    /// be committed from metadata alone, removing whole files of the pinned snapshot without
+    /// reading a row (Spark's `SupportsDeleteV2.canDeleteWhere`, asked at planning). A filter
+    /// the table cannot take whole answers `false`, so the statement rewrites instead. The
+    /// default is `false`.
+    ///
+    /// # Errors
+    /// Errors reading the pinned snapshot's file list.
+    fn can_delete_where(&self, filter: &krishiv_io::PushdownExpr) -> Result<bool> {
+        let _ = filter;
+        Ok(false)
+    }
+
+    /// The sink of a metadata-only `DELETE` of the rows matching `filter` (Spark's
+    /// `SupportsDeleteV2.deleteWhere`), chosen when [`can_delete_where`](Self::can_delete_where)
+    /// said yes. The sink takes no rows; its finalize commits with `request.write_id` as the
+    /// idempotency key (`request.touched` is empty and `request.base` names the base). Each
+    /// commit attempt decides the removed files on the table's head, so a file a concurrent
+    /// commit added is removed too when the filter selects it whole, and the commit fails as a
+    /// conflict when the filter matches it only in part.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE` unless the table overrides it.
+    fn delete_where(
+        &self,
+        request: &RowLevelWrite,
+        filter: &krishiv_io::PushdownExpr,
+    ) -> Result<Arc<dyn Sink>> {
+        let _ = (request, filter);
+        Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "a metadata-only DELETE of this table".to_owned(),
+        }
+        .into())
     }
 
     /// The statement's result rows from its counts; `None` gives an empty result, as Spark does
@@ -912,5 +971,28 @@ mod tests {
         // The rewrite's marker column follows the row id columns.
         assert_ne!(ROW_WRITE_COLUMN, ROW_FILE_COLUMN);
         assert!(MERGE_ON_READ_OPTION.starts_with("__krishiv_"));
+    }
+
+    #[test]
+    fn a_table_without_metadata_deletes_rewrites_instead() {
+        use krishiv_common::error::ErrorClass;
+        let table = Caps(RowLevelCapabilities::copy_on_write(
+            CardinalityRule::SparkMergeCardinality,
+        ));
+        let filter = krishiv_io::PushdownExpr::IsNull(ColumnPath::new("a"));
+        // Spark's default `canDeleteWhere` answer: the statement rewrites.
+        assert!(!table.can_delete_where(&filter).expect("no error"));
+        let request = RowLevelWrite::new(
+            RowLevelOperation::Delete,
+            "t",
+            table_schema(),
+            Vec::new(),
+            None,
+        );
+        let err = table
+            .delete_where(&request, &filter)
+            .err()
+            .expect("refused");
+        assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
     }
 }

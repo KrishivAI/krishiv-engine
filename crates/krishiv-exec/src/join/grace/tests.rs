@@ -485,6 +485,71 @@ async fn an_unfundable_spill_is_declined() {
     assert_eq!(root.reserved(), 0);
 }
 
+/// Rows that cannot fund a full slice's scratch, in a pool with no room
+/// for the rest, are still spilled in smaller slices whose scratch they
+/// fund themselves, rather than declined. Three grace builds sharing a
+/// small limit each hold less than a full slice's scratch, so a declined
+/// spill there freed nothing and an arbitrated request failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn rows_below_a_full_slice_spill_in_smaller_slices() {
+    const LIMIT: usize = 4 << 20;
+    let root = TreePool::new(&MemoryConfig {
+        limit: Some(LIMIT),
+        quantum: 1,
+        spill_scratch_reserve: 0,
+        resident_guard: true,
+        ..MemoryConfig::default()
+    });
+    let query = QueryContext::new(
+        QueryId(1),
+        WorkloadClass::Interactive,
+        ExecConfig::default(),
+        root.child("q", None),
+    );
+    let exec = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let ctx = TaskContext::new(query, exec, SpillOwner::new(), OperatorId(1), "build");
+    let dir = TempDir::new("grace-small-slice");
+    let manager = SpillManager::open(&SpillConfig {
+        dir: dir.0.clone(),
+        ..SpillConfig::default()
+    })
+    .unwrap();
+    let scope = manager.scope().unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, false)]));
+    let rows = Batch::new(
+        RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from_iter_values(0..20_000))],
+        )
+        .unwrap(),
+    );
+    let mut parts = vec![Part::with_memory(ctx.consumer().reservation())];
+    reserve_chunks(&mut parts, &[(0, rows.clone())]).unwrap();
+    parts[0].chunks.push(rows);
+    let held = parts[0].bytes();
+    assert!(held < SPILL_SCRATCH, "{held}");
+    assert!(
+        held >= SpillWriter::scratch_bound(MIN_WRITE_SLICE),
+        "{held}"
+    );
+    let other: Arc<dyn MemoryPool> = root.child("other", None);
+    let id = other.register("filler", None);
+    let mut filler = krishiv_memory::Reservation::new(Arc::clone(&other), id);
+    filler.try_grow(LIMIT - root.reserved()).unwrap();
+    let (freed, written) = spill_parts(&mut parts, &[0], &schema, &scope, &ctx, false)
+        .await
+        .unwrap();
+    assert_eq!((freed, parts[0].files.len()), (held, 1));
+    assert!(parts[0].chunks.is_empty());
+    assert!(written > 0);
+    assert_eq!(ctx.consumer().consumer().credit(), 0);
+    // Nothing beyond the rows' own bytes came from the pool.
+    assert_eq!(root.reserved(), LIMIT - held);
+    drop(filler);
+    drop(parts);
+    assert_eq!(root.reserved(), 0);
+}
+
 /// With the pool's spill-scratch floor, a spill of a pool that ordinary
 /// reservations filled is funded from the floor instead of declined,
 /// and the floor is free again afterwards.
@@ -691,4 +756,109 @@ async fn a_load_holds_its_table_seat_until_it_gives_the_task_back() {
 #[test]
 fn spills_write_at_least_the_scratch_they_need() {
     assert!(choose(&[Part::default()], 0, 1).is_empty());
+}
+
+/// The widest slice whose scratch the rows plus the free pool fund, down
+/// to [`MIN_WRITE_SLICE`], and nothing when not even that fits; a refused
+/// try leaves nothing taken from the pool.
+#[test]
+fn fund_slice_narrows_the_slice_to_what_the_rows_and_pool_fund() {
+    let bound = SpillWriter::scratch_bound;
+    assert!(bound(MIN_WRITE_SLICE) < bound(WRITE_SLICE / 2));
+    assert_eq!(bound(WRITE_SLICE), SPILL_SCRATCH);
+    let case = |free: usize, held: usize| {
+        let root = TreePool::new(&MemoryConfig {
+            limit: Some(free),
+            quantum: 1,
+            spill_scratch_reserve: 0,
+            ..MemoryConfig::default()
+        });
+        let pool: Arc<dyn MemoryPool> = root.child("q", None);
+        let id = pool.register("build", None);
+        let mut topup = Reservation::new(Arc::clone(&pool), id).for_spill_scratch();
+        let slice = fund_slice(&mut topup, held);
+        match slice {
+            Some(s) => assert_eq!(topup.size(), bound(s).saturating_sub(held), "slice {s}"),
+            None => assert_eq!((topup.size(), root.reserved()), (0, 0)),
+        }
+        slice
+    };
+    // The 64 KiB slice when the rows or the pool fund it.
+    assert_eq!(case(SPILL_SCRATCH, 0), Some(WRITE_SLICE));
+    assert_eq!(case(0, SPILL_SCRATCH), Some(WRITE_SLICE));
+    // The flaky test's numbers: about 225 KiB of rows, 84 KiB free.
+    let held = 225 << 10;
+    assert!(held + (84 << 10) < SPILL_SCRATCH);
+    assert_eq!(case(84 << 10, held), Some(WRITE_SLICE / 2));
+    // Rows that fund the narrowest slice only, then not even that.
+    assert_eq!(case(0, bound(MIN_WRITE_SLICE)), Some(MIN_WRITE_SLICE));
+    assert_eq!(case(0, bound(MIN_WRITE_SLICE) - 1), None);
+}
+
+/// A spill that must write with nothing funded writes [`MIN_WRITE_SLICE`]
+/// slices, whose writes need the least from the pool: with room for an
+/// 8 KiB slice's write but not for the chunk's as one frame, it succeeds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn an_unfunded_must_spill_writes_the_narrowest_slices() {
+    const LIMIT: usize = 4 << 20;
+    const ROWS: i64 = 10_000;
+    let root = TreePool::new(&MemoryConfig {
+        limit: Some(LIMIT),
+        quantum: 1,
+        spill_scratch_reserve: 0,
+        resident_guard: true,
+        ..MemoryConfig::default()
+    });
+    let query = QueryContext::new(
+        QueryId(1),
+        WorkloadClass::Interactive,
+        ExecConfig::default(),
+        root.child("q", None),
+    );
+    let exec = TokioExecutor::new(&ExecutorConfig::default()).unwrap();
+    let ctx = TaskContext::new(query, exec, SpillOwner::new(), OperatorId(1), "build");
+    let dir = TempDir::new("grace-must-slice");
+    let manager = SpillManager::open(&SpillConfig {
+        dir: dir.0.clone(),
+        codec: krishiv_memory::SpillCodec::None,
+        ..SpillConfig::default()
+    })
+    .unwrap();
+    let scope = manager.scope().unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, false)]));
+    let rows = Batch::new(
+        RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int64Array::from_iter_values(0..ROWS))],
+        )
+        .unwrap(),
+    );
+    let mut parts = vec![Part::with_memory(ctx.consumer().reservation())];
+    reserve_chunks(&mut parts, &[(0, rows.clone())]).unwrap();
+    parts[0].chunks.push(rows);
+    let held = parts[0].bytes();
+    // An uncompressed write takes twice its frame plus the 64 KiB buffer:
+    // the rows (80 KB, more than a 64 KiB slice) and 12 KiB more cover an
+    // 8 KiB slice's write (80 KiB) but not a 64 KiB one's (192 KiB), and
+    // not the bound `fund_slice` asks for even an 8 KiB slice.
+    let room = held + (12 << 10);
+    assert!(
+        held > WRITE_SLICE && room < SpillWriter::scratch_bound(MIN_WRITE_SLICE),
+        "nothing is funded: held {held}, room {room}"
+    );
+    let free = room - held;
+    let other: Arc<dyn MemoryPool> = root.child("other", None);
+    let id = other.register("filler", None);
+    let mut filler = krishiv_memory::Reservation::new(Arc::clone(&other), id);
+    filler.try_grow(LIMIT - root.reserved() - free).unwrap();
+    let (freed, written) = spill_parts(&mut parts, &[0], &schema, &scope, &ctx, true)
+        .await
+        .unwrap();
+    assert_eq!((freed, parts[0].files.len()), (held, 1));
+    assert!(parts[0].chunks.is_empty());
+    assert!(written > 0);
+    assert_eq!(ctx.consumer().consumer().credit(), 0);
+    drop(filler);
+    drop(parts);
+    assert_eq!(root.reserved(), 0);
 }

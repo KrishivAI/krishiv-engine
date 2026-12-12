@@ -150,7 +150,7 @@ impl Translator<'_> {
                 // `parser.parseExpression` at translation). Spans index no registered source, as
                 // for the DataFrame API.
                 let parsed = krishiv_sql::parse_and_lower_named_expression(
-                    &x.expression,
+                    &self.conf.variables.apply(&x.expression),
                     &self.conf.parser,
                     krishiv_plan::SourceId(u32::MAX),
                 )

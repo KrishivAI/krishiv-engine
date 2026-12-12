@@ -234,6 +234,8 @@ mod explain_graph;
 mod explain_ids;
 #[path = "file_bool_options.rs"]
 mod file_bool_options;
+#[path = "from_corrupt_badrecord.rs"]
+mod from_corrupt_badrecord;
 #[path = "from_corrupt_goldens.rs"]
 mod from_corrupt_goldens;
 #[path = "full_outer_join.rs"]
@@ -540,6 +542,8 @@ mod session_time_zone;
 mod session_variables;
 #[path = "set_redaction.rs"]
 mod set_redaction;
+#[path = "sharp_edge_goldens.rs"]
+mod sharp_edge_goldens;
 #[path = "short_circuit_operands.rs"]
 mod short_circuit_operands;
 #[path = "show_as_json.rs"]
@@ -580,6 +584,8 @@ mod sql_commands;
 mod sql_function_lateral;
 #[path = "sql_functions.rs"]
 mod sql_functions;
+#[path = "sql_over.rs"]
+mod sql_over;
 #[path = "sql_path.rs"]
 mod sql_path;
 #[path = "sql_query.rs"]
