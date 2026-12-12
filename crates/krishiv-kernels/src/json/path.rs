@@ -32,27 +32,48 @@ use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType as ArrowType, Field};
 use krishiv_common::error::KrishivError;
 
-use super::parse::{Error as ParseError, Lexer, LexerFlags, RawKey, RawStr, Token};
+use super::parse::{
+    Error as ParseError, Lexer, LexerFlags, RawKey, RawStr, Token, no_thread_error, on_own_stack,
+    per_row,
+};
 use super::write::{push_quoted, push_quoted_escaping_surrogates};
 
 /// Looks `path` up in each row's JSON text.
-pub fn get_json_object(json: &StringArray, path: &StringArray) -> ArrayRef {
+///
+/// # Errors
+/// `INTERNAL_ERROR` when a deeply nested row cannot start the thread it is read on.
+pub fn get_json_object(json: &StringArray, path: &StringArray) -> Result<ArrayRef, KrishivError> {
     let flags = LexerFlags::path_functions();
     let mut out = Vec::with_capacity(json.len());
     for i in 0..json.len() {
-        let value = if json.is_null(i) || path.is_null(i) {
+        let steps = if json.is_null(i) || path.is_null(i) {
             None
         } else {
             parse_path(path.value(i))
-                .and_then(|steps| lookup(Lexer::new(json.value(i), flags), &steps))
+        };
+        let value = match steps {
+            None => None,
+            Some(steps) => {
+                let text = json.value(i);
+                match per_row(text, || {
+                    lookup(Lexer::new(text, flags), &steps).ok_or(ParseError::Malformed)
+                }) {
+                    Ok(v) => Some(v),
+                    Err(ParseError::NoThread) => return Err(no_thread_error()),
+                    Err(ParseError::Malformed | ParseError::TooDeep) => None,
+                }
+            }
         };
         out.push(value);
     }
-    Arc::new(StringArray::from(out))
+    Ok(Arc::new(StringArray::from(out)))
 }
 
 /// The length of each row's top-level JSON array (`NULL` otherwise).
-pub fn json_array_length(json: &StringArray) -> ArrayRef {
+///
+/// # Errors
+/// `INTERNAL_ERROR` when a deeply nested row cannot start the thread it is read on.
+pub fn json_array_length(json: &StringArray) -> Result<ArrayRef, KrishivError> {
     let flags = LexerFlags::path_functions();
     let mut out = Int32Builder::new();
     for i in 0..json.len() {
@@ -60,13 +81,14 @@ pub fn json_array_length(json: &StringArray) -> ArrayRef {
             out.append_null();
             continue;
         }
-        let mut lexer = Lexer::new(json.value(i), flags);
-        match array_length(&mut lexer) {
+        let text = json.value(i);
+        match per_row(text, || array_length(&mut Lexer::new(text, flags))) {
             Ok(n) => out.append_value(n),
-            Err(_) => out.append_null(),
+            Err(ParseError::NoThread) => return Err(no_thread_error()),
+            Err(ParseError::Malformed | ParseError::TooDeep) => out.append_null(),
         }
     }
-    Arc::new(out.finish())
+    Ok(Arc::new(out.finish()))
 }
 
 /// The keys of each row's top-level JSON object (`NULL` otherwise).
@@ -85,8 +107,8 @@ pub fn json_object_keys(json: &StringArray) -> Result<ArrayRef, KrishivError> {
             valid.push(false);
             continue;
         }
-        let mut lexer = Lexer::new(json.value(i), flags);
-        match object_keys(&mut lexer) {
+        let text = json.value(i);
+        match per_row(text, || object_keys(&mut Lexer::new(text, flags))) {
             Ok(keys) => {
                 for key in keys {
                     items.append_value(&key);
@@ -97,7 +119,8 @@ pub fn json_object_keys(json: &StringArray) -> Result<ArrayRef, KrishivError> {
                 offsets.push(next);
                 valid.push(true);
             }
-            Err(_) => {
+            Err(ParseError::NoThread) => return Err(no_thread_error()),
+            Err(ParseError::Malformed | ParseError::TooDeep) => {
                 let last = offsets.last().copied().ok_or_else(|| InternalError {
                     message: "a JSON object-keys column without a base offset".to_owned(),
                 })?;
@@ -287,6 +310,17 @@ fn lookup(mut lexer: Lexer<'_>, steps: &[Step]) -> Option<String> {
 /// Reads the value at the cursor (`depth` containers deep), writing what
 /// `steps` selects in it to `out`; whether anything matched.
 fn evaluate(
+    lexer: &mut Lexer<'_>,
+    out: &mut Generator,
+    style: Style,
+    steps: &[Step],
+    depth: usize,
+) -> Result<bool, ParseError> {
+    on_own_stack(depth, || evaluate_here(lexer, out, style, steps, depth))
+}
+
+/// [`evaluate`] on the current stack.
+fn evaluate_here(
     lexer: &mut Lexer<'_>,
     out: &mut Generator,
     style: Style,
@@ -490,6 +524,16 @@ fn copy(
     utf8: bool,
     depth: usize,
 ) -> Result<(), ParseError> {
+    on_own_stack(depth, || copy_here(lexer, text, utf8, depth))
+}
+
+/// [`copy`] on the current stack.
+fn copy_here(
+    lexer: &mut Lexer<'_>,
+    text: &mut String,
+    utf8: bool,
+    depth: usize,
+) -> Result<(), ParseError> {
     if depth > super::parse::MAX_JSON_DEPTH {
         return Err(ParseError::TooDeep);
     }
@@ -619,6 +663,11 @@ pub(super) enum Owned {
 
 /// The value at the cursor, materialized, nested `depth` deep.
 pub(super) fn capture(lexer: &mut Lexer<'_>, depth: usize) -> Result<Owned, ParseError> {
+    on_own_stack(depth, || capture_here(lexer, depth))
+}
+
+/// [`capture`] on the current stack.
+fn capture_here(lexer: &mut Lexer<'_>, depth: usize) -> Result<Owned, ParseError> {
     if depth > super::parse::MAX_JSON_DEPTH {
         return Err(ParseError::TooDeep);
     }

@@ -8,6 +8,7 @@ use krishiv_exec::SourceFilter;
 use krishiv_session::{PlannedRead, Session, SourcePlanner};
 use pyo3::prelude::*;
 
+use crate::column::PyColumn;
 use crate::dataframe::{OwnedTable, PyDataFrame};
 use crate::errors::{block_on, block_on_sql, to_py};
 use crate::stream::ArrowStream;
@@ -177,6 +178,29 @@ impl PySession {
         Ok(session)
     }
 
+    /// A new session on this session's engine (`SparkSession.newSession`): its own configuration
+    /// (the options this session was built with), temporary views and UDFs; the engine's
+    /// catalog, warehouse and the principal's global temporary views are shared, as in Spark.
+    fn new_session(&self, py: Python<'_>) -> Self {
+        let inner = self.inner.new_session();
+        inner.set_client_info(
+            krishiv_session::Transport::Embedded,
+            Some("krishiv-python"),
+            None,
+            None,
+        );
+        let live = std::sync::Arc::new(inner.clone());
+        crate::errors::register_session(&live);
+        let session = Self {
+            inner,
+            live,
+            udfs: std::sync::Arc::default(),
+        };
+        // As `new`: every session holds its UDF runtime from the start.
+        let _ = session.udf_runtime(py);
+        session
+    }
+
     /// A handle of this session whose frames carry the request tags `tags`
     /// (`SparkSession.addTag`): it shares the session's state and UDF runtime.
     fn tagged(&self, py: Python<'_>, tags: Vec<String>) -> PyResult<Self> {
@@ -210,11 +234,74 @@ impl PySession {
         }
     }
 
+    /// `text` as a SQL expression under this session's parser options, its `${name}`s
+    /// substituted from this session's settings (`F.expr` of the active session).
+    fn expr(&self, py: Python<'_>, text: &str) -> PyResult<PyColumn> {
+        let column = self.inner.expr(text).map_err(|e| to_py(py, &e))?;
+        Ok(PyColumn::wrap(column))
+    }
+
     /// Runs the SQL query `query` through analysis; its DataFrame.
-    fn sql(&self, py: Python<'_>, query: &str) -> PyResult<PyDataFrame> {
+    ///
+    /// With `substituted`, `query` is text `bind_sql` already substituted `${name}` in, so it is
+    /// not substituted again (substitution is not idempotent).
+    #[pyo3(signature = (query, substituted = false))]
+    fn sql(&self, py: Python<'_>, query: &str, substituted: bool) -> PyResult<PyDataFrame> {
         let (session, owned) = (self.inner.clone(), query.to_owned());
-        let inner = block_on_sql(py, query, async move { session.sql_boxed(&owned).await })?;
+        let inner = block_on_sql(py, query, async move {
+            if substituted {
+                session.sql_substituted_boxed(&owned).await
+            } else {
+                session.sql_boxed(&owned).await
+            }
+        })?;
         Ok(PyDataFrame::new(inner))
+    }
+
+    /// `query`, whose text reads each of `frames` by its name (`spark.sql(.., t=df)`; the
+    /// caller holds them as temporary views while this runs); its DataFrame.
+    #[pyo3(signature = (query, frames, substituted = false))]
+    fn sql_over(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        frames: Vec<(String, Bound<'_, PyDataFrame>)>,
+        substituted: bool,
+    ) -> PyResult<PyDataFrame> {
+        // The result reads the session tables the frames own, so it holds them too.
+        let owned_tables: Vec<_> = frames
+            .iter()
+            .flat_map(|(_, f)| f.get().owned.iter().cloned())
+            .collect();
+        let frames = frames.into_iter();
+        let frames: Vec<_> = frames.map(|(n, f)| (n, f.get().inner.clone())).collect();
+        let (session, owned) = (self.inner.clone(), query.to_owned());
+        let inner = block_on_sql(py, query, async move {
+            if substituted {
+                session.sql_over_substituted(&owned, &frames).await
+            } else {
+                session.sql_over(&owned, &frames).await
+            }
+        })?;
+        let mut frame = PyDataFrame::new(inner);
+        frame.owned = owned_tables;
+        Ok(frame)
+    }
+
+    /// `query` with its parameter markers bound to the `positional` or `named` values
+    /// (`spark.sql(.., args=..)`): the text to run.
+    fn bind_sql(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        positional: Vec<PyColumn>,
+        named: Vec<(String, PyColumn)>,
+    ) -> PyResult<String> {
+        let positional = positional.into_iter().map(|c| c.inner).collect();
+        let named = named.into_iter().map(|(k, v)| (k, v.inner)).collect();
+        self.inner
+            .bind_sql_columns(query, positional, named)
+            .map_err(|e| to_py(py, &e))
     }
 
     /// Registers a Python UDF (P2-T059): `wrapper` takes one

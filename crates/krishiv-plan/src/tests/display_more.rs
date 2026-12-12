@@ -78,6 +78,7 @@ fn every_relation_prints_its_fields() {
                 input: t(),
                 grouping: Grouping::Rollup(vec![col("a")]),
                 aggregates: vec![col("b")],
+                unsorted_map_keys_from: None,
             },
             "Aggregate ROLLUP [a], [b]",
         ),
@@ -86,6 +87,7 @@ fn every_relation_prints_its_fields() {
                 input: t(),
                 grouping: Grouping::Cube(vec![col("a"), col("b")]),
                 aggregates: vec![],
+                unsorted_map_keys_from: None,
             },
             "Aggregate CUBE [a, b], []",
         ),
@@ -97,6 +99,7 @@ fn every_relation_prints_its_fields() {
                     sets: vec![vec![col("a")], vec![]],
                 },
                 aggregates: vec![col("a")],
+                unsorted_map_keys_from: None,
             },
             "Aggregate [a, b] GROUPING SETS ((a), ()), [a]",
         ),
@@ -202,6 +205,7 @@ fn every_expression_form_prints() {
         ),
         (
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "sum".to_owned(),
                 qualifier: Vec::new(),
@@ -271,6 +275,7 @@ fn shared_subqueries_print_once() {
         LogicalPlan::table(["u"]),
     ));
     let both = Expr::new(ExprNode::Function(FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: Builtin::And.name().to_owned(),
         qualifier: Vec::new(),

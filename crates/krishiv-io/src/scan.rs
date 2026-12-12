@@ -369,6 +369,11 @@ impl ScanStream {
         } else {
             std::sync::Arc::clone(&req.table_schema)
         };
+        // Before the mapper's own type checks, as Spark converts the schema
+        // before it compares column types.
+        format
+            .check_read(meta.as_ref(), req, o)
+            .map_err(|e| e.into_error(&path))?;
         let mapper = SchemaMapper::new(req, file_schema, &path)?;
         let file_req = mapper.file_request(req);
         if file_req.projection.is_empty() {
@@ -597,12 +602,24 @@ impl ScanStream {
         // asked for before anything is fetched.
         let incoming = ranges.iter().map(|r| r.end - r.start).sum();
         self.grow_share(incoming).await?;
+        let no_ranges = ranges.is_empty();
         let mut out = Vec::with_capacity(ranges.len());
         let mut missing = Vec::new();
         for r in ranges {
             match self.ready.take(&r) {
                 Some(b) => out.push((r, b)),
                 None => missing.push(r),
+            }
+        }
+        if no_ranges && self.gate.is_none() {
+            // A step without ranges reserves what the decoder reports it
+            // will build (`Decoder::buffered_bytes`), which a gate's share
+            // covers otherwise.
+            let grow = usize::try_from(self.held_bytes())
+                .unwrap_or(usize::MAX)
+                .saturating_sub(self.mem.size());
+            if grow > 0 {
+                self.mem.grow(grow).await?;
             }
         }
         if !missing.is_empty() {

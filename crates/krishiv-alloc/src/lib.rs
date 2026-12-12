@@ -51,6 +51,8 @@
 
 #[cfg(feature = "heap-stats")]
 pub mod heap;
+#[cfg(target_os = "linux")]
+pub mod remap;
 
 use std::ffi::{CStr, c_int, c_long};
 
@@ -322,6 +324,14 @@ mod init {
             }
             None => effective().is_some_and(super::container::default_is_generous),
         };
+        // The mapped blocks of `remap` follow mimalloc's huge-page switch:
+        // the user's `MIMALLOC_ALLOW_THP` when set, else the policy (on
+        // unless memory-bound).
+        let thp = with_var(c"MIMALLOC_ALLOW_THP", |v| v.and_then(super::thp_choice));
+        super::HUGE_MAPPINGS.store(
+            thp.unwrap_or(generous),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if generous {
             return keep_freed_c_memory();
         }
@@ -405,6 +415,34 @@ static BOUNDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// for memory about to be returned, which costs spills, not a kill.
 pub fn bounded() -> bool {
     BOUNDED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set by the constructor: whether `remap`'s mapped blocks are offered huge
+/// pages. On (the default where no constructor runs) unless the process runs
+/// memory-bound; a `MIMALLOC_ALLOW_THP` the user set decides instead, as it
+/// does for mimalloc's own memory.
+static HUGE_MAPPINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether blocks the global allocator maps itself (`remap`) are offered huge
+/// pages: `MIMALLOC_ALLOW_THP` when the user set it, else `!bounded()`.
+pub fn huge_mappings() -> bool {
+    HUGE_MAPPINGS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A `MIMALLOC_ALLOW_THP` value as mimalloc reads a boolean option: `1`,
+/// `true`, `on`, `yes` (any case) or a non-zero number is on; `0`, `false`,
+/// `off`, `no` or zero is off; anything else is ignored (`None`), as mimalloc
+/// ignores it.
+pub fn thp_choice(value: &[u8]) -> Option<bool> {
+    let is = |w: &[u8]| value.eq_ignore_ascii_case(w);
+    if is(b"true") || is(b"on") || is(b"yes") {
+        return Some(true);
+    }
+    if is(b"false") || is(b"off") || is(b"no") {
+        return Some(false);
+    }
+    let text = std::str::from_utf8(value).ok()?;
+    text.trim_start().parse::<i64>().ok().map(|n| n != 0)
 }
 
 /// Returns the calling thread's freed memory to the OS: the pressure
@@ -572,6 +610,7 @@ mod tests {
             // the constructor ran before it (not only that the option is set).
             println!("OPTIONS {:?} THP {}", read(), thp_enabled());
             println!("MAPPED {}", a_mib_is_mapped());
+            println!("HUGEMAP {}", huge_mappings());
         }
     }
 
@@ -723,6 +762,47 @@ mod tests {
             ),
             "(10, 0, 64) THP 0"
         );
+    }
+
+    /// The mapped blocks' huge pages follow a `MIMALLOC_ALLOW_THP` the user
+    /// set, under a tight limit and a generous one alike (review of #1110);
+    /// without it, they are on unless memory-bound.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn mapped_huge_pages_follow_the_users_thp_switch() {
+        let hugemap = |arg: Option<&str>, env: &[(&str, &str)]| report(arg, env, "HUGEMAP ");
+        let tight = Some("krishiv.memory.limit=1g");
+        // Scenario A: huge pages off, no limit or a generous one.
+        assert_eq!(hugemap(None, &[("MIMALLOC_ALLOW_THP", "0")]), "false");
+        assert_eq!(
+            hugemap(
+                Some("krishiv.memory.limit=24g"),
+                &[("MIMALLOC_ALLOW_THP", "off")]
+            ),
+            "false"
+        );
+        // Scenario B: huge pages on under a tight limit.
+        assert_eq!(hugemap(tight, &[("MIMALLOC_ALLOW_THP", "1")]), "true");
+        assert_eq!(hugemap(tight, &[("MIMALLOC_ALLOW_THP", "Yes")]), "true");
+        // Not set, or a value mimalloc ignores: the policy decides.
+        assert_eq!(hugemap(tight, &[]), "false");
+        assert_eq!(hugemap(tight, &[("MIMALLOC_ALLOW_THP", "maybe")]), "false");
+        let generous = given_keeps_defaults(24 << 30).to_string();
+        assert_eq!(hugemap(Some("krishiv.memory.limit=24g"), &[]), generous);
+    }
+
+    #[test]
+    fn thp_values_parse_as_mimalloc_reads_them() {
+        for on in ["1", "TRUE", "true", "On", "yes", "2", " 7", "+1"] {
+            assert_eq!(thp_choice(on.as_bytes()), Some(true), "{on}");
+        }
+        for off in ["0", "FALSE", "off", "No", "00", "-0"] {
+            assert_eq!(thp_choice(off.as_bytes()), Some(false), "{off}");
+        }
+        assert_eq!(thp_choice(b"\xff"), None);
+        for bad in ["maybe", "1 ", "1x"] {
+            assert_eq!(thp_choice(bad.as_bytes()), None, "{bad}");
+        }
     }
 
     /// A generous limit leaves mimalloc's defaults, huge pages included,

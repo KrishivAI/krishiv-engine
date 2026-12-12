@@ -52,3 +52,50 @@ fn a_nondeterministic_argument_is_evaluated_once() {
     let want = [["1", "a", "1"], ["2", "", "2"]].map(|r| r.map(str::to_owned));
     assert_eq!(got, want);
 }
+
+/// An argument that is not an array is `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` naming its position
+/// (Spark 4.3.0 runs; the same with `WITH ORDINALITY`).
+#[test]
+fn an_argument_that_is_not_an_array_is_a_type_mismatch() {
+    let s = Session::builder().build().expect("session");
+    for (sql, expr, index, input, ty) in [
+        (
+            "select * from unnest(1)",
+            "\"unnest(1)\"",
+            "first",
+            "\"1\"",
+            "\"INT\"",
+        ),
+        (
+            "select * from unnest(array(1), 'a')",
+            "\"unnest(array(1), a)\"",
+            "second",
+            "\"a\"",
+            "\"STRING\"",
+        ),
+        (
+            "select * from unnest(array(1), 'a') with ordinality",
+            "\"unnest(array(1), a)\"",
+            "second",
+            "\"a\"",
+            "\"STRING\"",
+        ),
+    ] {
+        let err = block_on(s.sql(sql)).expect_err(sql);
+        assert_eq!(
+            err.error_class().name(),
+            "DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE",
+            "{sql}: {err}"
+        );
+        let params: std::collections::BTreeMap<&str, &str> = err
+            .message_parameters()
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+        assert_eq!(params.get("sqlExpr"), Some(&expr), "{sql}: {params:?}");
+        assert_eq!(params.get("paramIndex"), Some(&index), "{sql}");
+        assert_eq!(params.get("inputSql"), Some(&input), "{sql}");
+        assert_eq!(params.get("inputType"), Some(&ty), "{sql}");
+        assert_eq!(params.get("requiredType"), Some(&"\"ARRAY\""), "{sql}");
+    }
+}

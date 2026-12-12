@@ -163,6 +163,7 @@ class DataFrame:
 
     @property
     def sparkSession(self) -> SparkSession:
+        """The session that created this DataFrame."""
         return self._session
 
     # Analysis (no execution).
@@ -175,10 +176,12 @@ class DataFrame:
 
     @property
     def columns(self) -> list[str]:
+        """The column names, in order."""
         return [name for name, _, _ in self._df.schema()]
 
     @property
     def dtypes(self) -> list[tuple[str, str]]:
+        """The ``(name, type)`` pair of each column, the type as its SQL name."""
         return [(name, type_) for name, type_, _ in self._df.schema()]
 
     def printSchema(self, level: int | None = None) -> None:
@@ -1677,7 +1680,8 @@ class DataFrame:
 
         .. note:: Embedded Krishiv runs on one node: the rows never change and
             ``spark_partition_id`` is not available. One partition shapes a write (one output
-            file); other counts and the columns are accepted and ignored.
+            file); other counts and the columns are accepted and set nothing, but a later
+            ``repartition`` ends an earlier request for one partition.
 
         Parameters
         ----------
@@ -1704,9 +1708,9 @@ class DataFrame:
                 raise not_expected_type("cols", "Column or str", c)
         if isinstance(numPartitions, int):
             _check_partitions(numPartitions)
-            if numPartitions == 1:
-                return self.hint("REPARTITION", 1)
-        return self._new(self._df)
+            return self.hint("REPARTITION", int(numPartitions))
+        # By columns only: no count, so the output is no longer asked to be one partition.
+        return self.hint("REPARTITION")
 
     def coalesce(self, numPartitions: int) -> DataFrame:
         """Returns a new :class:`DataFrame` with exactly ``numPartitions`` partitions.
@@ -2383,15 +2387,15 @@ class DataFrame:
 
     @property
     def writeStream(self) -> Any:
-        """Not available: streaming writes are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming writes are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("DataFrame.writeStream (streaming)")
 
     def withWatermark(self, eventTime: str, delayThreshold: str) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.withWatermark (streaming)")
 
     def dropDuplicatesWithinWatermark(self, subset: list[str] | None = None) -> DataFrame:
-        """Not available: streaming is not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming is not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented("DataFrame.dropDuplicatesWithinWatermark (streaming)")
 
     @property

@@ -4,7 +4,7 @@
 //! count the dimension's key once, so `PayloadAboveAggregate` fires; a
 //! repeated key never fires it; the answers equal the rule off.
 #![cfg(test)]
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 
 use arrow_array::Array as _;

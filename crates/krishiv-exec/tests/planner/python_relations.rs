@@ -43,10 +43,12 @@ enum Mode {
     /// first two columns) when the frames lead with the bounds, else the
     /// partition's rows; all at the partition's end.
     FrameRows,
+    /// A grouped map yielding one running row count per frame.
+    Running,
 }
 
 #[derive(Debug, Default)]
-struct Runtime {
+pub(super) struct Runtime {
     /// Every frame: `B<side>:<rows>`, `G`, `E`.
     log: Arc<std::sync::Mutex<Vec<String>>>,
     /// Each task's own frames.
@@ -82,6 +84,7 @@ impl UdfRuntime for Runtime {
             "burst" => Mode::Burst,
             "iterplus" => Mode::PlusOne,
             "framerows" => Mode::FrameRows,
+            "running" => Mode::Running,
             _ => Mode::Count,
         };
         assert_eq!(spec.input_names.len(), spec.input_types.len(), "{spec:?}");
@@ -263,6 +266,10 @@ impl UdfTask for Task {
                             }
                         }
                         Mode::Count => {}
+                        Mode::Running => {
+                            let b = self.count(s.rows);
+                            s.out.push_back(b);
+                        }
                         Mode::PlusOne => {
                             let a = batch
                                 .column(0)
@@ -311,6 +318,9 @@ impl UdfTask for Task {
                         .unwrap();
                         s.out.push_back(b);
                     }
+                    if self.mode == Mode::Running {
+                        s.rows = 0;
+                    }
                     if self.mode == Mode::Count {
                         let n = std::mem::take(&mut s.rows);
                         let b = self.count(n);
@@ -346,7 +356,7 @@ impl UdfTask for Task {
     }
 }
 
-fn udf(name: &str, eval_type: PythonEvalType) -> PythonUdfRef {
+pub(super) fn udf(name: &str, eval_type: PythonEvalType) -> PythonUdfRef {
     PythonUdfRef {
         name: name.to_owned(),
         version: 1,
@@ -356,13 +366,13 @@ fn udf(name: &str, eval_type: PythonEvalType) -> PythonUdfRef {
     }
 }
 
-fn col(c: &BoundColumn) -> Arc<Expr> {
+pub(super) fn col(c: &BoundColumn) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
         c.clone(),
     ))))
 }
 
-fn bound(id: u64, name: &str, data_type: DataType) -> BoundColumn {
+pub(super) fn bound(id: u64, name: &str, data_type: DataType) -> BoundColumn {
     BoundColumn {
         id: AttrId(id),
         name: name.to_owned(),
@@ -372,7 +382,7 @@ fn bound(id: u64, name: &str, data_type: DataType) -> BoundColumn {
 }
 
 /// The analyzed `sql` and its columns.
-fn input(env: &Env, sql: &str) -> (Arc<LogicalPlan>, Vec<BoundColumn>) {
+pub(super) fn input(env: &Env, sql: &str) -> (Arc<LogicalPlan>, Vec<BoundColumn>) {
     let plan = env.analyze(sql);
     let root = Arc::clone(plan.root());
     let cols = root.resolved_output().unwrap();
@@ -385,7 +395,7 @@ fn counted() -> Vec<BoundColumn> {
 }
 
 /// `node` planned and run with `runtime` (none: no runtime).
-fn run_with(
+pub(super) fn run_with(
     env: &Env,
     node: LogicalPlan,
     runtime: Option<Arc<Runtime>>,
@@ -757,7 +767,7 @@ fn udaf_named(name: &str, arg: &BoundColumn) -> Arc<Expr> {
     ))))
 }
 
-fn alias(e: Arc<Expr>, id: u64, name: &str) -> Arc<Expr> {
+pub(super) fn alias(e: Arc<Expr>, id: u64, name: &str) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Alias {
         expr: e,
         output: bound(id, name, DataType::Long),
@@ -772,6 +782,7 @@ fn a_python_aggregate_yields_one_row_per_group() {
         input,
         grouping: Grouping::GroupBy(vec![col(&cols[0])]),
         aggregates: vec![col(&cols[0]), alias(udaf(&cols[1]), 950, "n")],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -797,6 +808,7 @@ fn a_python_aggregate_groups_a_collated_key_by_its_collation() {
         input,
         grouping: Grouping::GroupBy(vec![col(&cols[0])]),
         aggregates: vec![col(&cols[0]), alias(udaf(&cols[1]), 950, "n")],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -810,7 +822,7 @@ fn a_python_aggregate_groups_a_collated_key_by_its_collation() {
 }
 
 /// A scalar Python UDF call `plus1(arg)`.
-fn plus1(arg: Arc<Expr>) -> Arc<Expr> {
+pub(super) fn plus1(arg: Arc<Expr>) -> Arc<Expr> {
     Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
         ResolvedFunction {
             id: udf("plus1", PythonEvalType::ScalarArrow).function_id(),
@@ -855,6 +867,7 @@ fn a_scalar_python_call_in_a_python_aggregates_argument_runs_below_it() {
             col(&cols[0]),
             alias(udaf_of(plus1(col(&cols[1]))), 950, "n"),
         ],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -874,6 +887,7 @@ fn a_scalar_python_call_in_a_python_aggregates_key_runs_below_it() {
         input,
         grouping: Grouping::GroupBy(vec![Arc::clone(&key)]),
         aggregates: vec![alias(key, 949, "k"), alias(udaf(&cols[0]), 950, "n")],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -893,6 +907,7 @@ fn a_scalar_python_call_over_a_python_aggregate_runs_above_it() {
         input,
         grouping: Grouping::GroupBy(vec![col(&cols[0])]),
         aggregates: vec![col(&cols[0]), alias(plus1(udaf(&cols[1])), 950, "n")],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -917,6 +932,7 @@ fn a_keyless_python_aggregate_over_no_rows_yields_no_row() {
         input,
         grouping: Grouping::GroupBy(Vec::new()),
         aggregates: vec![alias(udaf(&cols[1]), 950, "n")],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::clone(&rt))).unwrap();
     assert!(lines(&out).is_empty(), "{:?}", lines(&out));
@@ -936,6 +952,7 @@ fn two_python_aggregates_pair_their_values_per_key() {
             alias(udaf(&cols[1]), 950, "n"),
             alias(udaf_named("slow_count", &cols[0]), 951, "m"),
         ],
+        unsorted_map_keys_from: None,
     });
     let out = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap();
     let rows = lines(&out);
@@ -1028,6 +1045,7 @@ fn a_python_aggregate_beside_a_builtin_is_refused() {
         input,
         grouping,
         aggregates,
+        unsorted_map_keys_from: _,
     } = &root.node
     else {
         panic!("{root}")
@@ -1039,6 +1057,7 @@ fn a_python_aggregate_beside_a_builtin_is_refused() {
         input: Arc::clone(input),
         grouping: grouping.clone(),
         aggregates,
+        unsorted_map_keys_from: None,
     });
     // Raised at physical planning, as Spark does (`SparkStrategies`): the
     // plan itself is valid and optimizes.
@@ -1084,6 +1103,7 @@ fn a_python_aggregate_with_distinct_filter_or_within_group_is_refused() {
             input: Arc::clone(&input),
             grouping: Grouping::GroupBy(vec![col(&cols[0])]),
             aggregates: vec![col(&cols[0]), alias(call, 950, "n")],
+            unsorted_map_keys_from: None,
         });
         let err = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap_err();
         assert_eq!(
@@ -1540,4 +1560,24 @@ fn an_iterator_grouped_aggregate_over_a_window_is_refused() {
         "{err}"
     );
     assert!(err.to_string().contains("254 over a window"), "{err}");
+}
+
+/// A cogroup whose sides group on keys of different types is refused: the
+/// analyzer adds no cast, and the two branches share one layout per key.
+#[test]
+fn a_cogroup_on_keys_of_different_types_is_refused() {
+    let env = env();
+    let (left, lc) = input(&env, "SELECT a, b FROM t");
+    let (right, rc) = input(&env, "SELECT s, a FROM t");
+    let node = LogicalPlan::new(PlanNode::CoGroupMap {
+        left,
+        right,
+        left_keys: vec![col(&lc[0])],
+        right_keys: vec![col(&rc[0])],
+        udf: udf("count", PythonEvalType::CogroupedMapArrow),
+        output: counted(),
+    });
+    let err = run_with(&env, node, Some(Arc::new(Runtime::default()))).unwrap_err();
+    assert_eq!(err.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    assert!(err.to_string().contains("keys of different types"), "{err}");
 }

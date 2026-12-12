@@ -21,6 +21,7 @@ use crate::cancel::CancellationToken;
 use crate::error::{Result, cancelled};
 use crate::executor::{Executor, WorkloadClass, run_blocking};
 use crate::metrics::{PipelineMetrics, QueryMemory, QueryMetrics};
+use crate::morsel::Lane;
 use crate::operator::GlobalState;
 use crate::sync::{AtomicBool, AtomicUsize, Event, Mutex, Ordering, lock};
 
@@ -870,6 +871,9 @@ pub struct TaskContext {
     memory: OnceLock<MemoryHandle>,
     dependency: Option<GlobalState>,
     second_dependency: Option<GlobalState>,
+    /// A sink's: an operator of its pipeline (group) has a flush phase, so
+    /// every driver waits at that operator's barrier before its `combine`.
+    flush_below: bool,
     /// The driver's scheduler-assigned globally unique partition id within
     /// its pipeline group (Spark's partition index for the partition the
     /// driver computes). Stateful functions own one value stream per
@@ -879,7 +883,7 @@ pub struct TaskContext {
     /// batches. The first driver of a group reads partition 0.
     partition: u32,
     /// `(lane, lanes)` of a logical-partition driver (T094 G1), else `None`.
-    lane: Option<(usize, usize)>,
+    lane: Option<Lane>,
     /// The first partition id of the driver's pipeline-group member (the
     /// offset of a `UNION ALL` child).
     partition_base: u32,
@@ -925,6 +929,7 @@ impl TaskContext {
             memory: OnceLock::new(),
             dependency: None,
             second_dependency: None,
+            flush_below: false,
             partition: 0,
             lane: None,
             partition_base: 0,
@@ -935,15 +940,16 @@ impl TaskContext {
 
     /// The same context for the driver of lane `lane` out of `lanes`.
     #[must_use]
-    pub(crate) fn with_lane(mut self, lane: Option<(usize, usize)>) -> Self {
+    pub(crate) fn with_lane(mut self, lane: Option<Lane>) -> Self {
         self.lane = lane;
         self
     }
 
-    /// `(lane, lanes)` when this driver is one of the logical partitions of
-    /// `krishiv.deterministicOrder` (T094 G1): a source then claims only the
-    /// morsels dealt to its lane ([`MorselCursor::claim_strided`](crate::MorselCursor::claim_strided)).
-    pub fn lane(&self) -> Option<(usize, usize)> {
+    /// This driver's [`Lane`](crate::Lane) when it is one of the logical
+    /// partitions of its pipeline (`krishiv.deterministicOrder`, T094 G1, or
+    /// a sink that keeps source order): a source then claims only the morsels
+    /// dealt to it ([`MorselCursor::claim_for`](crate::MorselCursor::claim_for)).
+    pub fn lane(&self) -> Option<Lane> {
         self.lane
     }
 
@@ -1003,6 +1009,21 @@ impl TaskContext {
     /// breaker's state adopts it (`aggregate/distinct.rs` `KeyFeed`).
     pub fn dependency(&self) -> Option<&GlobalState> {
         self.dependency.as_ref()
+    }
+
+    pub(crate) fn with_flush_below(mut self, flush_below: bool) -> Self {
+        self.flush_below = flush_below;
+        self
+    }
+
+    /// For a sink (in `Sink::global_state`): whether an operator of its
+    /// pipeline (of any member, for a fan-in) has a flush phase
+    /// ([`Operator::needs_flush`](crate::Operator::needs_flush)). Each
+    /// driver then waits at that operator's barrier for every other driver
+    /// before its `combine`: a sink whose driver waits in `sink` for what
+    /// another driver holds until it combines would hang them both.
+    pub fn flush_below(&self) -> bool {
+        self.flush_below
     }
 
     pub(crate) fn with_second_dependency(mut self, state: GlobalState) -> Self {

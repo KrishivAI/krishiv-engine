@@ -266,9 +266,18 @@ fn dataframe_references_to_a_repeated_column() -> R {
         Ok(out)
     };
     assert_eq!(rows(&df.select([df.col("x")]))?, ["1", "5"]);
+    // The union's own reference resolves; one to an input below it does not (Spark
+    // Connect treats `Union` as a leaf when it resolves a DataFrame reference; Spark 4.2.0
+    // Connect run, nightly 2026-12-05 row 3).
+    let union = df.union(&other);
+    assert_eq!(rows(&union.select([union.col("x")]))?, ["1", "5", "7"]);
+    let below = block_on(union.select([df.col("x")]).collect());
     assert_eq!(
-        rows(&df.union(&other).select([df.col("x")]))?,
-        ["1", "5", "7"]
+        below
+            .err()
+            .map(|e| e.error_class().name().to_owned())
+            .as_deref(),
+        Some("CANNOT_RESOLVE_DATAFRAME_COLUMN")
     );
     let joined = df.alias("a").cross_join(&df.alias("b"));
     assert_eq!(

@@ -220,7 +220,8 @@ pub(super) fn concat(args: Vec<Arc<dyn PhysExpr>>, nullable: bool) -> Result<Arc
         }));
     }
     let binary = !args.is_empty() && args.iter().all(|a| is_binary(a.data_type()));
-    if args.is_empty() || !(binary || args.iter().all(|a| is_string(a.data_type()))) {
+    // `concat()` has no argument and is the empty string (Spark 4.2.0 and 4.3.0 runs).
+    if !(binary || args.iter().all(|a| is_string(a.data_type()))) {
         return Err(unsupported("concat of non-string values"));
     }
     Ok(Arc::new(Concat {
@@ -326,6 +327,10 @@ impl PhysExpr for Concat {
     }
 
     fn eval(&self, batch: &RecordBatch, partition: u32) -> Result<Value> {
+        if self.args.is_empty() {
+            let empty: ArrayRef = Arc::new(arrow_array::StringViewArray::from(vec![""]));
+            return Ok(Value::Scalar(empty));
+        }
         let values = self
             .args
             .iter()

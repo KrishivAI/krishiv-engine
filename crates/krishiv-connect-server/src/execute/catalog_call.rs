@@ -269,6 +269,12 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
             // client reads no rows from it.
             nothing()
         }
+        // ON-E1: `Catalog::drop_temp_view` answers `false` in a read-only session (it has no error
+        // to give); refused here, as `drop_global_temp_view` refuses, so the client never reads a
+        // successful "did not exist" from a refused drop.
+        CatalogCall::DropTempView(_) if session.is_read_only() => {
+            Err(session.refuse_read_only(krishiv_session::StatementClass::Ddl))?
+        }
         CatalogCall::DropTempView(view) => one_bool(c.drop_temp_view(&view)),
         CatalogCall::DropGlobalTempView(view) => one_bool(c.drop_global_temp_view(&view).await?),
         CatalogCall::RecoverPartitions(table) => {
@@ -281,9 +287,8 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
             match level {
                 Some(level) => {
                     // A missing or forbidden table fails this request, as `CACHE TABLE` does.
-                    c.check_cache_target(&table).await?;
-                    // The frame holds the cache entry; the level is the client's.
-                    let _held = session.table(&table).persist(storage_level_of(&level));
+                    // The cache goes by the table's name; the level is the client's.
+                    let _held = c.cache_table_at(&table, storage_level_of(&level)).await?;
                 }
                 None => c.cache_table(&table).await?,
             }

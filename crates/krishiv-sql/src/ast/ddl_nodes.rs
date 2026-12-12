@@ -50,8 +50,11 @@ pub enum ColumnName {
 /// [(elements)] [USING provider] [clauses] [AS query]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CreateTable {
-    /// `OR REPLACE`.
+    /// `OR REPLACE` (also set for `REPLACE TABLE`).
     pub or_replace: bool,
+    /// Written as `REPLACE TABLE` (no `CREATE OR`): a missing table is an
+    /// error (`TABLE_OR_VIEW_NOT_FOUND`) instead of being created.
+    pub replace_only: bool,
     /// `TEMPORARY` (`TEMP`).
     pub temporary: bool,
     /// `EXTERNAL`.
@@ -784,8 +787,9 @@ pub struct AlterTable {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AlterTableAction {
-    /// `ADD [COLUMN|COLUMNS] ...`.
-    AddColumns(Vec<ColumnDef>),
+    /// `ADD [COLUMN|COLUMNS] ...`: the columns, and per column its `FIRST` / `AFTER name` (`First` or
+    /// `After` only; the lists are as long as one another).
+    AddColumns(Vec<ColumnDef>, Vec<Option<ChangeColumnAction>>),
     /// `DROP [COLUMN|COLUMNS] ...`.
     DropColumns(Vec<ColumnName>),
     /// `RENAME [COLUMN] from TO to`.

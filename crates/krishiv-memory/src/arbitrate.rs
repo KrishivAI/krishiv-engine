@@ -41,7 +41,12 @@
 //!    will release its memory, unless its driver waits in a round of its
 //!    own; a requester or member registered without a driver
 //!    ([`crate::SpillOwner::signal`]) never waits this way. The consumer's
-//!    whole use counts, as for a write.
+//!    whole use counts, as for a write. A breaker's finalize in progress
+//!    ([`crate::ConsumerHandle::finishing`]: a hash join build making its
+//!    tables, unspillable until they become an idle finished output) counts
+//!    the same way, unless its driver waits in a round; when the round wakes
+//!    after waiting for one, it goes back to phase 2 and asks for spills
+//!    again, since the memory became spillable rather than free.
 //!    Otherwise abort the query furthest above its fair share. The requester's own query fails the request with
 //!    `UNABLE_TO_ACQUIRE_MEMORY` and its other tasks see
 //!    `KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY`; another victim is aborted and
@@ -269,20 +274,25 @@ struct Plan {
     /// chunk). A driver waiting in a round of its own is left out: its
     /// member may need that round's memory before it frees anything.
     holding: usize,
+    /// Bytes of other drivers' consumers with a finalize in progress
+    /// ([`crate::ConsumerHandle::finishing`]): about to become spillable.
+    finishing: usize,
 }
 
 impl Plan {
     /// Pending releases, unsettled grants, spill writes in progress and
-    /// holding cohort members cover `shortfall`, and some of it is grants,
+    /// holding cohort members and finalizes in progress cover `shortfall`,
+    /// and some of it is grants, finalizes,
     /// writes or members (a wait for pending releases alone is the abort
     /// phase's own).
     fn covered_by_releases(&self, shortfall: usize) -> bool {
-        (self.credit > 0 || self.writing > 0 || self.holding > 0)
+        (self.credit > 0 || self.writing > 0 || self.holding > 0 || self.finishing > 0)
             && self
                 .pending
                 .saturating_add(self.credit)
                 .saturating_add(self.writing)
                 .saturating_add(self.holding)
+                .saturating_add(self.finishing)
                 >= shortfall
     }
     /// Releases of already-aborted queries alone cover `shortfall`.
@@ -363,13 +373,14 @@ impl Round {
             let spillable = c.spillable().map(|s| s.spillable_bytes());
             let _ = write!(
                 held,
-                "[{} used={} spillable={spillable:?} unsettled={} waiting={} writing={} holding={}] ",
+                "[{} used={} spillable={spillable:?} unsettled={} waiting={} writing={} holding={} finishing={}] ",
                 c.name(),
                 c.used(),
                 c.unsettled(),
                 c.waiting.load(Ordering::Acquire),
                 c.writing(),
                 c.cohort_holding(),
+                c.finishing(),
             );
         }
         tracing::debug!(
@@ -466,10 +477,27 @@ impl Round {
             }
             _ => 0,
         };
+        // A finalize ends without help, unless its driver waits in a round
+        // (it may need that round's memory first). Counted once: not as a
+        // write or a holding seat too.
+        let finishing: usize = consumers
+            .iter()
+            .filter(|(c, n)| {
+                c.id != me.id
+                    && !(c.owner.is_some() && c.owner == me.owner)
+                    && c.finishing()
+                    && !c.writing()
+                    && !c.cohort_holding()
+                    && !c.waiting.load(Ordering::Acquire)
+                    && !aborted(n)
+            })
+            .map(|(c, _)| c.used())
+            .sum();
         Plan {
             credit,
             writing,
             holding,
+            finishing,
             fair_share: binding.limit().unwrap_or(usize::MAX) / active,
             pending: groups
                 .iter()
@@ -492,52 +520,9 @@ impl Round {
             c.trim(&n);
         }
 
-        // 2. Spill what pending releases do not cover. Bytes a spill frees
-        // return to the pool, where other consumers' fast path may take
-        // them before this request does: while spills keep freeing memory,
-        // ask again rather than escalate (a bounded number of times).
-        for _ in 0..MAX_SPILL_PASSES {
-            let (binding, need) = match self.step(slot)? {
-                Step::Short(b, need) => (b, need),
-                s => return Ok(s),
-            };
-            let consumers = self.consumers_within(&binding);
-            let plan = self.plan(&binding, &consumers);
-            let shortfall = binding
-                .shortfall(need, self.class())
-                .saturating_sub(plan.pending);
-            let tickets = self.request_spills(&consumers, &plan, shortfall, false);
-            if tickets.is_empty() {
-                break;
-            }
-            let all: Vec<SpillTicket> = tickets.iter().map(|(t, ..)| t.clone()).collect();
-            let deadline = shared.clock.now() + shared.spill_wait_timeout;
-            if let Waited::Step(s) = self.wait(slot, deadline, tickets, Until::Tickets).await? {
-                return Ok(s);
-            }
-            if all.iter().filter_map(SpillTicket::try_get).sum::<usize>() == 0 {
-                break;
-            }
-        }
-
-        // A pass ends when spills freed nothing, which can come before the
-        // last-resort victims were reached: ask them now, before failing or
-        // aborting anything.
-        let (binding, need) = match self.step(slot)? {
-            Step::Short(b, need) => (b, need),
-            s => return Ok(s),
-        };
-        let consumers = self.consumers_within(&binding);
-        let plan = self.plan(&binding, &consumers);
-        let shortfall = binding
-            .shortfall(need, self.class())
-            .saturating_sub(plan.pending);
-        let tickets = self.request_spills(&consumers, &plan, shortfall, true);
-        if !tickets.is_empty() {
-            let deadline = shared.clock.now() + shared.spill_wait_timeout;
-            if let Waited::Step(s) = self.wait(slot, deadline, tickets, Until::Tickets).await? {
-                return Ok(s);
-            }
+        // 2. Spill what pending releases do not cover.
+        if let Some(s) = self.spill_phase(slot).await? {
+            return Ok(s);
         }
 
         // Spilling is exhausted. The resident-set guard's cut only makes
@@ -574,6 +559,20 @@ impl Round {
                     Waited::TicketsDone => continue,
                 }
             }
+            // Another driver's finalize ends with its memory spillable:
+            // wait for it, then ask for spills again.
+            if plan.finishing > 0 && plan.covered_by_releases(shortfall) {
+                match self.wait(slot, deadline, Vec::new(), Until::Change).await? {
+                    Waited::Step(s) => return Ok(s),
+                    Waited::Deadline => return Err(self.exhausted(&binding)),
+                    Waited::TicketsDone => {
+                        if let Some(s) = self.spill_phase(slot).await? {
+                            return Ok(s);
+                        }
+                        continue;
+                    }
+                }
+            }
             // Other drivers' grants are about to be used or returned, or
             // their spill writes about to free memory: wait for them,
             // re-planning on every change, rather than fail or abort while
@@ -600,6 +599,61 @@ impl Round {
                 return Err(self.exhausted(&binding));
             }
         }
+    }
+
+    /// Phase 2: spills of other consumers, as many passes as free memory,
+    /// then the last-resort ones. `Some` once the request is decided.
+    async fn spill_phase(&self, slot: &Arc<Node>) -> Result<Option<Step>, MemoryError> {
+        let shared = Arc::clone(&self.node.shared);
+        // Spill what pending releases do not cover. Bytes a spill frees
+        // return to the pool, where other consumers' fast path may take
+        // them before this request does: while spills keep freeing memory,
+        // ask again rather than escalate (a bounded number of times).
+        for _ in 0..MAX_SPILL_PASSES {
+            let (binding, need) = match self.step(slot)? {
+                Step::Short(b, need) => (b, need),
+                s => return Ok(Some(s)),
+            };
+            let consumers = self.consumers_within(&binding);
+            let plan = self.plan(&binding, &consumers);
+            let shortfall = binding
+                .shortfall(need, self.class())
+                .saturating_sub(plan.pending);
+            let tickets = self.request_spills(&consumers, &plan, shortfall, false);
+            if tickets.is_empty() {
+                break;
+            }
+            let all: Vec<SpillTicket> = tickets.iter().map(|(t, ..)| t.clone()).collect();
+            let deadline = shared.clock.now() + shared.spill_wait_timeout;
+            if let Waited::Step(s) = self.wait(slot, deadline, tickets, Until::Tickets).await? {
+                return Ok(Some(s));
+            }
+            if all.iter().filter_map(SpillTicket::try_get).sum::<usize>() == 0 {
+                break;
+            }
+        }
+
+        // A pass ends when spills freed nothing, which can come before the
+        // last-resort victims were reached: ask them now, before failing or
+        // aborting anything.
+        let (binding, need) = match self.step(slot)? {
+            Step::Short(b, need) => (b, need),
+            s => return Ok(Some(s)),
+        };
+        let consumers = self.consumers_within(&binding);
+        let plan = self.plan(&binding, &consumers);
+        let shortfall = binding
+            .shortfall(need, self.class())
+            .saturating_sub(plan.pending);
+        let tickets = self.request_spills(&consumers, &plan, shortfall, true);
+        if !tickets.is_empty() {
+            let deadline = shared.clock.now() + shared.spill_wait_timeout;
+            if let Waited::Step(s) = self.wait(slot, deadline, tickets, Until::Tickets).await? {
+                return Ok(Some(s));
+            }
+        }
+
+        Ok(None)
     }
 
     /// The query of the lowest priority, then the furthest above its fair share, that is not

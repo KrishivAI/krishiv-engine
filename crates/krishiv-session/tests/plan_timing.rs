@@ -2,7 +2,7 @@
 //! Planning cost of the 22 TPC-H queries over the SF1 files in `KRISHIV_TPCH_SF1` (P3-T073's "planning is
 //! unchanged" A/B): each query is analyzed, optimized and physically planned `KRISHIV_PLAN_RUNS` times
 //! (default 1000) through `explain`, never executed. Run the same file on two builds and compare the
-//! lines: `cargo nextest run -p krishiv-session --test plan_timing --run-ignored only --no-capture`.
+//! lines: `cargo nextest run -p krishiv-session --test it -E 'test(/^plan_timing::/)' --run-ignored only --no-capture`.
 
 use std::time::{Duration, Instant};
 

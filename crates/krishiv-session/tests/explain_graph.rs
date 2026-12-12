@@ -3,7 +3,7 @@
 //! and the profile DAG, and the `DataFrame` formats that select them.
 #![cfg(test)]
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

@@ -27,6 +27,7 @@ use rustix::process::{Pid, PidfdFlags, Resource, getrlimit};
 use crate::WORKER_SUBCOMMAND;
 use crate::artifacts::{self, ArtifactSet, Failure};
 use crate::calls::{CallThreads, Job, Refused};
+use crate::inspection::Inspection;
 use crate::interpreter::{Interpreter, choose};
 use crate::package::{self, BootstrapLimits};
 use crate::worker::{Started, Worker, kill_via};
@@ -82,6 +83,11 @@ pub struct PoolConfig {
     /// The most bytes one session's artifacts take once copied and unpacked (pyfiles and archives,
     /// [`crate::SessionUdfs::set_artifacts`]); more is `KRISHIV_PYTHON_ARTIFACT_REFUSED`.
     pub artifact_limit: u64,
+    /// The workers' `TZ`: the server's own `TZ` by default, as a PySpark worker inherits the JVM's environment.
+    /// Python renders a `TIMESTAMP` argument as a naive `datetime` in this zone (Spark 4.2.0 does the same with
+    /// the executor's zone, whatever `spark.sql.session.timeZone` says); `None` leaves it to the host's
+    /// `/etc/localtime`.
+    pub time_zone: Option<OsString>,
 }
 
 /// [`PoolConfig::artifact_limit`]'s default: 1 GiB.
@@ -139,6 +145,7 @@ impl PoolConfig {
             launcher: Launcher::default(),
             capabilities: None,
             artifact_limit: DEFAULT_ARTIFACT_LIMIT,
+            time_zone: std::env::var_os("TZ"),
         };
         if pool.tenant_memory_limit_ignored() {
             tracing::warn!(
@@ -229,9 +236,8 @@ pub(crate) struct Inner {
     state: Mutex<State>,
     freed: Condvar,
     config: PoolConfig,
-    interpreters: Vec<Interpreter>,
-    /// Why every call is refused, when the pool cannot run workers at all.
-    refusal: Option<KrishivError>,
+    /// The interpreters and the pool's refusal, found on a thread of their own (the server listens first).
+    inspection: Arc<Inspection>,
     /// Declared before `root`: dropping it makes its directories writable, so `root` can then be removed.
     package: package::Package,
     fd_limit: u64,
@@ -338,16 +344,22 @@ pub struct Pool {
 impl std::fmt::Debug for Pool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Pool")
-            .field("interpreters", &self.inner.interpreters.len())
+            .field(
+                "interpreters",
+                &self.inner.inspection.get().map_or_else(
+                    || "pending".to_owned(),
+                    |i| i.interpreters.len().to_string(),
+                ),
+            )
             .field("sandbox", &self.inner.config.sandbox)
             .finish_non_exhaustive()
     }
 }
 
 impl Pool {
-    /// Starts the pool: records the interpreters, writes the worker package, starts the spawner thread and
-    /// checks the sandbox. Runs at server startup, so the interpreters' inspection (one run each) does not
-    /// delay a query.
+    /// Starts the pool: writes the worker package, starts the spawner thread, checks the sandbox and starts
+    /// the interpreters' inspection (one run each) on a thread of its own, so it delays neither the server's
+    /// listeners nor, once it ended, a query. The first worker start waits for it.
     ///
     /// A pool that cannot run workers (no usable interpreter, or the sandbox on and the kernel unable to
     /// enforce it) still starts: its calls fail with the reason, which the startup log also gives.
@@ -361,37 +373,12 @@ impl Pool {
             .map_err(|e| internal(format!("cannot make the UDF worker directory: {e}")))?;
         let package = package::extract(&root.path().join("package"))
             .map_err(|e| internal(format!("cannot write the UDF worker package: {e}")))?;
-        let mut interpreters = Vec::new();
-        let mut rejected = Vec::new();
-        for exe in &config.executables {
-            match Interpreter::inspect(exe) {
-                Ok(i) => match i.unusable_reason() {
-                    None => {
-                        if let Some(why) = i.old_pyarrow_warning() {
-                            tracing::warn!("Python UDF worker interpreter: {why}");
-                        }
-                        interpreters.push(i);
-                    }
-                    Some(why) => rejected.push(why),
-                },
-                Err(why) => rejected.push(why),
-            }
-        }
-        for why in &rejected {
-            tracing::warn!("Python UDF worker interpreter not used: {why}");
-        }
-        let mut refusal = interpreters.is_empty().then(|| {
-            internal(format!(
-                "no usable Python interpreter for UDF workers (\"krishiv.python.worker.executables\"): {}",
-                if rejected.is_empty() { "none listed".to_owned() } else { rejected.join("; ") }
-            ))
-        });
+        let mut sandbox_refusal = None;
         if config.sandbox {
             let caps = config.capabilities.unwrap_or_else(probe);
             let spec = SandboxSpec::new("/", root.path());
             if let Err(e) = caps.require(&spec) {
-                tracing::warn!("Python UDFs are refused: {e}");
-                refusal.get_or_insert_with(|| KrishivError::from(&e));
+                sandbox_refusal = Some(KrishivError::from(&e));
             }
         } else {
             tracing::warn!(
@@ -399,6 +386,7 @@ impl Pool {
                  resource limits, a clean environment and closed descriptors apply"
             );
         }
+        let inspection = Inspection::start(config.executables.clone(), sandbox_refusal)?;
         let fd_limit = getrlimit(Resource::Nofile).current.unwrap_or(1 << 20);
         let (sender, requests) = mpsc::channel::<SpawnRequest>();
         // The trampoline's parent-death signal follows the thread that started it, so every worker is
@@ -421,8 +409,7 @@ impl Pool {
             state: Mutex::new(State::default()),
             freed: Condvar::new(),
             config,
-            interpreters,
-            refusal,
+            inspection,
             package,
             fd_limit,
             spawner: Mutex::new(sender),
@@ -433,14 +420,15 @@ impl Pool {
         Ok(Pool { inner })
     }
 
-    /// The usable interpreters, in the listed order.
+    /// The usable interpreters, in the listed order. Waits for their inspection to end.
     pub fn interpreters(&self) -> &[Interpreter] {
-        &self.inner.interpreters
+        &self.inner.inspection.wait().interpreters
     }
 
     /// Why this pool refuses every call, if it does (no usable interpreter, or the sandbox unavailable).
+    /// Waits for the interpreters' inspection to end.
     pub fn refusal(&self) -> Option<&KrishivError> {
-        self.inner.refusal.as_ref()
+        self.inner.inspection.wait().refusal.as_ref()
     }
 
     /// The largest result a worker may return, in bytes: what it can write at all (its `RLIMIT_FSIZE`
@@ -583,13 +571,16 @@ impl Pool {
         artifacts: &ArtifactSet,
         watch: &dyn CallWatch,
     ) -> Result<Lease, KrishivError> {
-        if let Some(refusal) = &self.inner.refusal {
+        let Some(inspected) = self.inner.inspection.wait_until(&|| watch.cancelled()) else {
+            return Err(OperationCanceled {}.into());
+        };
+        if let Some(refusal) = &inspected.refusal {
             return Err(refusal.clone());
         }
         if let Some(refused) = artifacts.refused() {
             return Err(refused.clone());
         }
-        let Some((index, interpreter)) = choose(&self.inner.interpreters, python_ver) else {
+        let Some((index, interpreter)) = choose(&inspected.interpreters, python_ver) else {
             return Err(internal(
                 "no usable Python interpreter for UDF workers".to_owned(),
             ));
@@ -763,12 +754,15 @@ impl Pool {
         tenant_memory: Option<u64>,
     ) -> Command {
         let inner = &self.inner;
-        let env: Vec<(OsString, OsString)> = vec![
+        let config = &inner.config;
+        let mut env: Vec<(OsString, OsString)> = vec![
             ("HOME".into(), dir.as_os_str().to_owned()),
             ("TMPDIR".into(), dir.as_os_str().to_owned()),
             ("LC_ALL".into(), "C.UTF-8".into()),
         ];
-        let config = &inner.config;
+        if let Some(zone) = &config.time_zone {
+            env.push(("TZ".into(), zone.clone()));
+        }
         let mut limits = Limits::default();
         limits.address_space = match (config.memory_limit, tenant_memory) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -1048,6 +1042,14 @@ impl Drop for Released {
     }
 }
 
+impl Drop for Inner {
+    /// Ends the interpreters' inspection with the pool: its process would otherwise run on, with no deadline
+    /// once the process that kept it exits (review of a6b73985c).
+    fn drop(&mut self) {
+        self.inspection.stop();
+    }
+}
+
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1226,6 +1228,112 @@ fn internal(message: String) -> KrishivError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An interpreter that answers its inspection only after `release` exists, then fails it. It writes its
+    /// process id to `dir/pid` first (whole, then renamed).
+    fn slow_interpreter(dir: &Path, release: &Path) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = dir.join("python3");
+        let pid = dir.join("pid");
+        let script = format!(
+            "#!/bin/sh\necho $$ > '{pid}.part' && mv '{pid}.part' '{pid}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho broken >&2\nexit 3\n",
+            release.display(),
+            pid = pid.display()
+        );
+        std::fs::write(&exe, script).expect("script");
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        exe.display().to_string()
+    }
+
+    struct Never;
+    impl CallWatch for Never {
+        fn cancelled(&self) -> bool {
+            false
+        }
+        fn starting(&self, _pidfd: &Arc<OwnedFd>) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn dropping_the_pool_ends_its_inspection_and_the_interpreters_process() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config = PoolConfig {
+            // Never released: the inspection would run to its 60 s timeout.
+            executables: vec![slow_interpreter(dir.path(), &dir.path().join("release"))],
+            sandbox: false,
+            ..PoolConfig::default()
+        };
+        let pool = Pool::new(config).expect("pool");
+        let pid_file = dir.path().join("pid");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !pid_file.exists() {
+            assert!(Instant::now() < deadline, "the interpreter never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("pid")
+            .trim()
+            .parse()
+            .expect("number");
+        assert!(format!("{pool:?}").contains("pending"), "{pool:?}");
+        let started = Instant::now();
+        drop(pool);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the drop waited for the inspection's timeout"
+        );
+        assert!(
+            crate::interpreter::tests::gone(pid),
+            "the inspection's process {pid} outlived the pool"
+        );
+    }
+
+    #[test]
+    fn the_pool_starts_before_its_interpreters_answer_and_a_call_waits_for_them() {
+        let dir = tempfile::tempdir().expect("dir");
+        let release = dir.path().join("release");
+        let config = PoolConfig {
+            executables: vec![slow_interpreter(dir.path(), &release)],
+            sandbox: false,
+            ..PoolConfig::default()
+        };
+        let pool = Pool::new(config).expect("pool");
+        assert!(
+            pool.inner.inspection.get().is_none(),
+            "Pool::new waited for the interpreter"
+        );
+        let owner = Owner {
+            principal: "ana".to_owned(),
+            session: "s1".to_owned(),
+            tenant: None,
+            capped: false,
+        };
+        let call = {
+            let pool = pool.clone();
+            std::thread::spawn(move || {
+                pool.checkout(
+                    &owner,
+                    "3.12",
+                    &ArtifactSet::new(Vec::new(), Vec::new()),
+                    &Never,
+                )
+                .map(drop)
+            })
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !call.is_finished(),
+            "the call did not wait for the inspection"
+        );
+        std::fs::write(&release, b"").expect("release");
+        let why = call.join().expect("call").expect_err("refused").to_string();
+        assert!(
+            why.contains("no usable Python interpreter") && why.contains("broken"),
+            "{why}"
+        );
+        assert!(pool.interpreters().is_empty());
+    }
 
     #[test]
     fn a_snapshot_counts_each_owners_idle_workers_over_all_its_keys() {

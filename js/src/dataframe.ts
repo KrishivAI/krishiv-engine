@@ -6,22 +6,25 @@ import { collectTable, toObjects, type ObjectOptions, type Row } from "./result.
 // Always backtick-quoted, so reserved words (`select`, `order`) work as column names.
 const q = (name: string): string => "`" + name.replaceAll("`", "``") + "`";
 
+/** What a comparison or arithmetic method takes: a column, or a value used as a literal. */
+export type Operand = Column | string | number | boolean | bigint | null;
+
 /** A SQL expression. Built with `col`, `lit` and the functions; combine with the methods. */
 export class Column {
   constructor(readonly sql: string) {}
-  private bin(op: string, other: Column | string | number | boolean | bigint | null): Column {
+  private bin(op: string, other: Operand): Column {
     return new Column(`(${this.sql} ${op} ${lit(other).sql})`);
   }
-  eq(o: Parameters<Column["bin"]>[1]) { return this.bin("=", o); }
-  ne(o: Parameters<Column["bin"]>[1]) { return this.bin("<>", o); }
-  gt(o: Parameters<Column["bin"]>[1]) { return this.bin(">", o); }
-  ge(o: Parameters<Column["bin"]>[1]) { return this.bin(">=", o); }
-  lt(o: Parameters<Column["bin"]>[1]) { return this.bin("<", o); }
-  le(o: Parameters<Column["bin"]>[1]) { return this.bin("<=", o); }
-  plus(o: Parameters<Column["bin"]>[1]) { return this.bin("+", o); }
-  minus(o: Parameters<Column["bin"]>[1]) { return this.bin("-", o); }
-  times(o: Parameters<Column["bin"]>[1]) { return this.bin("*", o); }
-  divide(o: Parameters<Column["bin"]>[1]) { return this.bin("/", o); }
+  eq(o: Operand) { return this.bin("=", o); }
+  ne(o: Operand) { return this.bin("<>", o); }
+  gt(o: Operand) { return this.bin(">", o); }
+  ge(o: Operand) { return this.bin(">=", o); }
+  lt(o: Operand) { return this.bin("<", o); }
+  le(o: Operand) { return this.bin("<=", o); }
+  plus(o: Operand) { return this.bin("+", o); }
+  minus(o: Operand) { return this.bin("-", o); }
+  times(o: Operand) { return this.bin("*", o); }
+  divide(o: Operand) { return this.bin("/", o); }
   and(o: Column) { return this.bin("AND", o); }
   or(o: Column) { return this.bin("OR", o); }
   not() { return new Column(`(NOT ${this.sql})`); }
@@ -53,13 +56,14 @@ const fn = (name: string) => (c: Column | string) => new Column(`${name}(${typeo
 export const sum = fn("SUM"), avg = fn("AVG"), min = fn("MIN"), max = fn("MAX");
 export const count = (c: Column | string = "*") => new Column(`COUNT(${typeof c === "string" ? col(c).sql : c.sql})`);
 
-type Cols = (Column | string)[];
+export type Cols = (Column | string)[];
 const sql = (c: Column | string): string => (typeof c === "string" ? col(c).sql : c.sql);
 
 let aliasSeq = 0;
 
 /** A lazy query. Builds SQL text, so it runs on every backend; nothing runs until an action. */
 export class DataFrame {
+  /** @internal use `Session.sql` or `Session.read` */
   constructor(private readonly backend: Backend, private readonly text: string) {}
 
   /** The SQL this DataFrame stands for. */
@@ -120,6 +124,7 @@ export class DataFrame {
 }
 
 export class GroupedData {
+  /** @internal use `DataFrame.groupBy` */
   constructor(private readonly df: DataFrame, private readonly keys: string[]) {}
   agg(...aggs: Column[]): DataFrame { return this.df.grouped(this.keys, aggs); }
   count(): DataFrame { return this.agg(count().alias("count")); }

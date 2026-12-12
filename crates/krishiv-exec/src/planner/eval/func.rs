@@ -257,6 +257,25 @@ pub(super) fn compile(
         )))?;
         return Ok(on_carrier(Arc::new(null), f.data_type.to_arrow()));
     }
+    // `equal_null` over arrays and structs is `<=>` (CR-11): the kernel binding
+    // reads scalar columns only, the comparison evaluator also compares nested values.
+    if name.eq_ignore_ascii_case("equal_null")
+        && let [l, r] = args.as_slice()
+        && matches!(
+            (l.data_type(), r.data_type()),
+            (
+                ArrowType::List(_) | ArrowType::Struct(_),
+                ArrowType::List(_) | ArrowType::Struct(_) | ArrowType::Null
+            ) | (ArrowType::Null, ArrowType::List(_) | ArrowType::Struct(_))
+        )
+    {
+        return super::logic::compare(
+            krishiv_plan::Builtin::EqNullSafe,
+            Arc::clone(l),
+            Arc::clone(r),
+            input.env,
+        );
+    }
     let args = wide_args(args);
     let bind_args = f
         .args

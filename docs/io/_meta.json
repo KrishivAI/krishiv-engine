@@ -1,0 +1,8 @@
+{
+  "index": "Reading and writing files",
+  "parquet": "Parquet",
+  "csv": "CSV",
+  "json": "JSON",
+  "avro": "Avro",
+  "text": "Text"
+}

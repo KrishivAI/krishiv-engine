@@ -196,15 +196,15 @@ pub enum FrameBound {
     RangeInt(i128),
     /// `RANGE` only: as `RangeInt`, for a float key (the bits of the `f64`).
     RangeFloat(u64),
-    /// `RANGE` only: a year-month interval bound over a date or timestamp
-    /// key: the key moved by this many calendar months (negative: before it;
-    /// a descending order moves the other way), in the session zone for a
-    /// `TIMESTAMP`.
+    /// `RANGE` only: a year-month interval bound over a date, timestamp or
+    /// year-month interval key: the key moved by this many months (negative:
+    /// before it; a descending order moves the other way), by the calendar of
+    /// the session zone for a `TIMESTAMP`.
     RangeMonths(i32),
     /// `RANGE` only: a day-time interval bound over a `TIMESTAMP` or `TIMESTAMP_NTZ` key, in microseconds
     /// (negative: before it; a descending order moves the other way): whole days on the session zone's clock for a
     /// `TIMESTAMP`, the remainder below a day as elapsed time. (A `DATE` key takes the interval as whole days in a
-    /// `RangeInt`.)
+    /// `RangeInt`.) Over a day-time interval key the microseconds are added.
     RangeDayTime(i64),
 }
 
@@ -388,6 +388,8 @@ impl WindowFunctionPlan {
                 | DataType::Int64
                 | DataType::Date32
                 | DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                | DataType::Duration(arrow_schema::TimeUnit::Microsecond)
+                | DataType::Interval(arrow_schema::IntervalUnit::YearMonth)
                 | DataType::Decimal64(..)
                 | DataType::Decimal128(..)
         );
@@ -397,11 +399,14 @@ impl WindowFunctionPlan {
                 FrameBound::RangeFloat(_) => float,
                 FrameBound::RangeMonths(_) => matches!(
                     input.field(key.column).data_type(),
-                    DataType::Date32 | DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                    DataType::Date32
+                        | DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                        | DataType::Interval(arrow_schema::IntervalUnit::YearMonth)
                 ),
                 FrameBound::RangeDayTime(_) => matches!(
                     input.field(key.column).data_type(),
                     DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, _)
+                        | DataType::Duration(arrow_schema::TimeUnit::Microsecond)
                 ),
                 _ => true,
             };
@@ -462,6 +467,10 @@ pub struct Window {
     partitions: AtomicU64,
     rows: AtomicU64,
     counters: Arc<spill::Counters>,
+    /// The first function whose frame runs over a growing state (`collect_list`, `mode`, `listagg`): it
+    /// snapshots a copy per row, quadratic in the partition, which no per-partition headroom covers, so a
+    /// partition with it is never evaluated from its own file. Fixed per plan, found once.
+    growing: Option<usize>,
 }
 
 /// What evaluating a window takes, shared with the steps that run on the
@@ -475,9 +484,8 @@ struct Env {
     /// `spark.sql.ansi.enabled`: overflow raises instead of wrapping or
     /// becoming NULL.
     ansi: bool,
-    /// `spark.sql.legacy.statisticalAggregate`: the sample moment aggregates give NaN instead of NULL where Spark
-    /// divides by zero.
-    legacy: bool,
+    /// The moment aggregates' session rules (`spark.sql.legacy.statisticalAggregate` and the Spark line).
+    moments: crate::aggregate::MomentRules,
     /// The session time zone, for a year-month `RANGE` bound over a `TIMESTAMP` key.
     zone: krishiv_kernels::datetime::ZoneRef,
     /// The session's aggregate UDFs, for window frames of one (ADR 0045).
@@ -676,6 +684,16 @@ impl Window {
             let (t, nullable) = f.output()?;
             fields.push(Field::new(&f.name, t, nullable));
         }
+        let mut growing = None;
+        for (i, f) in plan.functions.iter().enumerate() {
+            // A frame `shape` refuses is not growing here: its error stays the evaluation's, as before.
+            if let WindowFunction::Aggregate(a) = &f.function
+                && f.shape().is_ok_and(|s| eval::snapshots_grow(a, s))
+            {
+                growing = Some(i);
+                break;
+            }
+        }
         let encoder = |keys: &[SortKey]| {
             (!keys.is_empty())
                 .then(|| KeyEncoder::new(&input, keys))
@@ -689,7 +707,7 @@ impl Window {
                 input,
                 plan,
                 ansi,
-                legacy: false,
+                moments: Default::default(),
                 zone,
                 udafs: None,
             }),
@@ -697,6 +715,7 @@ impl Window {
             partitions: AtomicU64::new(0),
             rows: AtomicU64::new(0),
             counters: Arc::default(),
+            growing,
         })
     }
 
@@ -726,7 +745,7 @@ impl Window {
             ));
         };
         e.udafs = udafs;
-        e.legacy = env.legacy_statistical_aggregate;
+        e.moments = crate::aggregate::MomentRules::of(env);
         Ok(me)
     }
 
@@ -749,8 +768,15 @@ impl Window {
     /// flags against the rows before it, and what evaluating its rows
     /// holds ([`eval::cost`], exact for its rows, partitions and peer
     /// groups). `ingest`: the rows are the operator's input (counted in its
-    /// metrics), not spilled rows read back in the flush phase.
-    fn append(&self, l: &mut Local, batch: RecordBatch, ingest: bool) -> Result<Result<(), usize>> {
+    /// metrics), not spilled rows read back in the flush phase. Bytes
+    /// `admit` refuses are refused as the pool would refuse them.
+    fn append(
+        &self,
+        l: &mut Local,
+        batch: RecordBatch,
+        ingest: bool,
+        admit: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<Result<(), usize>> {
         let n = batch.num_rows();
         let flags = |enc: &Option<Arc<KeyEncoder>>,
                      prev: &Option<OwnedRow>|
@@ -791,7 +817,7 @@ impl Window {
             .get_array_memory_size()
             .saturating_add(2 * n)
             .saturating_add(eval::cost(&env.plan, n, parts, peers, snapshot_bytes)?);
-        if l.reservation.try_grow(cost).is_err() {
+        if !admit(cost) || l.reservation.try_grow(cost).is_err() {
             return Ok(Err(cost));
         }
         l.open_len = open_len;
@@ -877,7 +903,7 @@ impl Window {
                 &self.env.plan,
                 &unit,
                 self.env.ansi,
-                self.env.legacy,
+                self.env.moments,
                 &self.env.zone,
                 self.env.udafs.as_ref(),
                 Some(&mut l.reservation),
@@ -1029,7 +1055,7 @@ impl Operator for Window {
         // After a refused flush the driver passes the same batch again: it
         // is appended already.
         if !l.flush_due
-            && let Err(bytes) = self.append(l, input.data().clone(), true)?
+            && let Err(bytes) = self.append(l, input.data().clone(), true, &mut |_| true)?
         {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }

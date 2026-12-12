@@ -363,14 +363,15 @@ pub(super) fn loop_limits(
 /// The input columns `exprs` read, or `None` when one of them may read its input any other
 /// way than by a resolved column (a subquery, whose correlated columns hide in its own plan; an
 /// unresolved name or star; a window; an aggregate's state input), so nothing can be dropped.
-pub(super) fn columns_read<'e>(
+pub(in crate::planner) fn columns_read<'e>(
     exprs: impl IntoIterator<Item = &'e Expr>,
 ) -> Option<HashSet<AttrId>> {
     let mut out = HashSet::new();
     let mut stack: Vec<&Expr> = exprs.into_iter().collect();
     while let Some(e) = stack.pop() {
         match &e.node {
-            ExprNode::Resolved(ResolvedExpr::Column(c)) => {
+            // A lambda variable is a column of the batch a body is compiled against.
+            ExprNode::Resolved(ResolvedExpr::Column(c) | ResolvedExpr::LambdaVar(c)) => {
                 out.insert(c.id);
             }
             ExprNode::Resolved(ResolvedExpr::StateInput { .. })

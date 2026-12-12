@@ -10,7 +10,7 @@ Returns the intersected TupleSketch compact binary representation.
 `child` should be a binary TupleSketch representation created with a double type summary.
 `mode` is the aggregation mode for numeric summaries during intersection (sum, min, max, alwaysone). Default is sum.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -41,7 +41,7 @@ tuple_intersection_agg_double(child, mode)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

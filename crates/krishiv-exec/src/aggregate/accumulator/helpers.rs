@@ -471,6 +471,34 @@ pub(super) fn byte_values(a: &ArrayRef) -> Result<Vec<&[u8]>> {
     })
 }
 
+/// The array objects a nested value taken from `a` owns on its own (the
+/// array and its children's, without buffers), once per row of `a`: what a
+/// nested `first`/`last`/`max_by` may keep beyond the value bytes.
+///
+/// An empty array of `a`'s type measures the objects alone: a zero-length
+/// slice of `a` would keep (and count) the parent's offset and child buffers.
+pub(super) fn nested_overhead(a: &ArrayRef) -> usize {
+    arrow_array::new_empty_array(a.data_type())
+        .get_array_memory_size()
+        .saturating_mul(a.len())
+}
+
+/// The allocation floor of the buffers a nested value taken from `a` owns,
+/// once per row of `a`: a one-row `take` allocates each of its buffers (the
+/// validity bitmaps included) apart, and Arrow rounds every allocation up to
+/// 64 bytes. Each buffer counts 128 bytes: the 64-byte floor, plus the
+/// rounding of a buffer longer than that and its offsets' extra entry, past
+/// the lengths [`value_bytes`] counts. Independent of the payload.
+pub(super) fn nested_buffer_floor(a: &ArrayRef) -> usize {
+    fn buffers(d: &arrow_data::ArrayData) -> usize {
+        // Its validity bitmap, its own buffers and its children's.
+        1 + d.buffers().len() + d.child_data().iter().map(buffers).sum::<usize>()
+    }
+    buffers(&arrow_array::new_empty_array(a.data_type()).to_data())
+        .saturating_mul(128)
+        .saturating_mul(a.len())
+}
+
 /// An upper bound of the bytes `min`/`max` may keep from `a`: the lengths
 /// of its values (not the buffers it shares with other arrays).
 pub(super) fn value_bytes(a: &ArrayRef) -> usize {
@@ -491,6 +519,33 @@ pub(super) fn value_bytes(a: &ArrayRef) -> usize {
         DataType::BinaryView => views(a.as_binary_view().views()),
         _ => a.get_buffer_memory_size(),
     }
+}
+
+/// An upper bound of the buffer bytes a one-row array of type `t` holds beyond its values' bytes:
+/// every level's validity, offsets (or views) and values buffers, each at least one 64-byte
+/// allocation.
+pub(super) fn one_row_overhead(t: &DataType) -> usize {
+    const BUFFER: usize = 64;
+    let children: usize = match t {
+        DataType::List(f)
+        | DataType::LargeList(f)
+        | DataType::ListView(f)
+        | DataType::LargeListView(f)
+        | DataType::FixedSizeList(f, _)
+        | DataType::Map(f, _) => one_row_overhead(f.data_type()),
+        DataType::Struct(fs) => fs.iter().map(|f| one_row_overhead(f.data_type())).sum(),
+        DataType::Union(fs, _) => fs
+            .iter()
+            .map(|(_, f)| one_row_overhead(f.data_type()))
+            .sum(),
+        DataType::Dictionary(k, v) => one_row_overhead(k) + one_row_overhead(v),
+        DataType::RunEndEncoded(r, v) => {
+            one_row_overhead(r.data_type()) + one_row_overhead(v.data_type())
+        }
+        _ => 0,
+    };
+    // Validity, offsets or views, values; a view array's compacted data buffer.
+    4 * BUFFER + children
 }
 
 /// Spark ordering of doubles: NaN is the largest and equals itself; `-0.0`

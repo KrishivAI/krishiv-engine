@@ -3,16 +3,19 @@
 //! value conversions for the scalar types, over the CSV column builders
 //! (structs, arrays and maps are `super::nested`).
 
+use std::fmt::Write as _;
+
 use arrow_schema::Field;
 use krishiv_common::error::KrishivError;
+use krishiv_kernels::json::push_json_number;
 use krishiv_kernels::text::{
     java_parse_decimal, java_parse_double, java_parse_float, java_parse_integral,
 };
 
-use super::decode::JVal;
+use super::decode::{JVal, Lone};
 use crate::csv::convert::{Conv, Kind, Val, interval_of_text};
 use crate::error::unsupported;
-use crate::text::{Datetimes, spark_type_name};
+use crate::text::{Datetimes, Parsed, spark_type_name};
 use krishiv_common::error::{
     CannotParseJsonField, EmptyJsonFieldValue, MalformedRecordInParsingCannotParseStringAsDatatype,
 };
@@ -31,12 +34,39 @@ pub(crate) fn kind_of(f: &Field) -> Result<Kind, KrishivError> {
     })
 }
 
+/// How a string column reads a value that is neither a string nor null
+/// (Spark 4.3.0, run: `2026-12-02-s4-r-3-json-text-probe.scala`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NonString {
+    /// Its text as written.
+    Exact,
+    /// Jackson's text of it (an `encoding` is named, or
+    /// [`JsonOptions::exact_strings`](super::options::JsonOptions) is off).
+    Compact,
+    /// Not at all: the value is malformed (a UTF-16 or UTF-32 file that was
+    /// detected, where Spark cannot take the text from the file's bytes).
+    Malformed,
+}
+
 /// Converts the fields of records.
 pub(crate) struct JsonConverter<'a> {
     pub dt: &'a Datetimes,
     /// `allowNonNumericNumbers`: `"NaN"`, `"Infinity"` and the like read as
     /// floating point values.
     pub non_numeric: bool,
+    /// How a string column reads what is not a string.
+    pub text: NonString,
+    /// Member names are keyed ([`super::options::Syntax::keyed_names`]).
+    pub keyed_names: bool,
+}
+
+/// The texts a datetime parse of the string `s` reads (`pat`: its text for a
+/// user's pattern when it holds a lone surrogate).
+fn parsed<'a>(s: &'a str, lone: &'a Option<Box<Lone>>) -> Parsed<'a> {
+    Parsed {
+        text: s,
+        pattern: lone.as_ref().map_or(s, |l| &l.pattern),
+    }
 }
 
 /// Jackson's token type of a value, for conversion errors.
@@ -47,7 +77,7 @@ fn token_type(v: &JVal) -> &'static str {
         JVal::Bool(false) => "VALUE_FALSE",
         JVal::Num(_, false) => "VALUE_NUMBER_INT",
         JVal::Num(_, true) => "VALUE_NUMBER_FLOAT",
-        JVal::Str(_) => "VALUE_STRING",
+        JVal::Str(_, _) | JVal::Broken(_) => "VALUE_STRING",
         JVal::Object(..) => "START_OBJECT",
         JVal::Array(..) => "START_ARRAY",
     }
@@ -60,7 +90,7 @@ impl JsonConverter<'_> {
     /// its own JSON tokens (a boolean only `true`/`false`, an integer only an
     /// integral number, a float a number or a non-numeric string, a date,
     /// timestamp, binary or interval only a string), and a string column
-    /// reads any value, a non-string one as its exact text.
+    /// reads any value, a non-string one as `NonString` says.
     ///
     /// # Errors
     /// [`Conv::Malformed`] for a value of the right token that is not a value
@@ -81,20 +111,31 @@ impl JsonConverter<'_> {
         let bad = || Conv::Malformed;
         Ok(match (kind, v) {
             (_, JVal::Null) | (Kind::Null, _) => Val::Null,
-            (Kind::Str, JVal::Str(s)) => Val::Text(s.clone()),
+            (Kind::Str, JVal::Str(s, _)) => Val::Text(s.clone()),
+            (Kind::Str, JVal::Broken(_)) => return Err(bad()),
+            (Kind::Str, _) if self.text == NonString::Malformed => return Err(bad()),
+            (Kind::Str, _) if self.text == NonString::Compact => {
+                let mut text = String::new();
+                push_compact(v, self.keyed_names, &mut text);
+                Val::Text(text)
+            }
             (Kind::Str, JVal::Bool(b)) => Val::Text(b.to_string()),
             (Kind::Str, JVal::Num(t, _)) => Val::Text(t.clone()),
             (Kind::Str, JVal::Object(_, span) | JVal::Array(_, span)) => {
                 Val::Text(span.text(record).to_owned())
             }
-            (Kind::Bin, JVal::Str(s)) => Val::Bytes(decode_base64(s).ok_or_else(bad)?),
+            (Kind::Bin, JVal::Str(s, _)) => Val::Bytes(decode_base64(s).ok_or_else(bad)?),
             (Kind::Bool, JVal::Bool(b)) => Val::Bool(*b),
             (Kind::Int(bits), JVal::Num(t, false)) => {
                 Val::I64(java_parse_integral(t, *bits).ok_or_else(bad)?)
             }
-            (Kind::F32, JVal::Num(t, _)) => Val::F32(java_parse_float(t).ok_or_else(bad)?),
-            (Kind::F64, JVal::Num(t, _)) => Val::F64(java_parse_double(t).ok_or_else(bad)?),
-            (Kind::F32, JVal::Str(s)) if !s.is_empty() => {
+            (Kind::F32, JVal::Num(t, _)) => {
+                Val::F32(java_parse_float(java_number(t)).ok_or_else(bad)?)
+            }
+            (Kind::F64, JVal::Num(t, _)) => {
+                Val::F64(java_parse_double(java_number(t)).ok_or_else(bad)?)
+            }
+            (Kind::F32, JVal::Str(s, _)) if !s.is_empty() => {
                 let v = self
                     .non_numeric_value(s)
                     .ok_or_else(|| not_a_float(record, name, s, target))?;
@@ -107,7 +148,7 @@ impl JsonConverter<'_> {
                     f32::NEG_INFINITY
                 })
             }
-            (Kind::F64, JVal::Str(s)) if !s.is_empty() => Val::F64(
+            (Kind::F64, JVal::Str(s, _)) if !s.is_empty() => Val::F64(
                 self.non_numeric_value(s)
                     .ok_or_else(|| not_a_float(record, name, s, target))?,
             ),
@@ -115,15 +156,15 @@ impl JsonConverter<'_> {
                 let sc = u8::try_from(*sc).map_err(|_| bad())?;
                 Val::I128(java_parse_decimal(t, *p, sc).ok_or_else(bad)?)
             }
-            (Kind::Decimal(p, sc), JVal::Str(s)) if !s.is_empty() => {
+            (Kind::Decimal(p, sc), JVal::Str(s, _)) if !s.is_empty() => {
                 let sc = u8::try_from(*sc).map_err(|_| bad())?;
                 Val::I128(java_parse_decimal(s, *p, sc).ok_or_else(bad)?)
             }
-            (Kind::Date, JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(i64::from(self.dt.parse_date(s)?.ok_or_else(bad)?))
-            }
-            (Kind::Timestamp, JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_timestamp(s)?.ok_or_else(bad)?)
+            (Kind::Date, JVal::Str(s, pat)) if !s.is_empty() => Val::I64(i64::from(
+                self.dt.parse_date(parsed(s, pat))?.ok_or_else(bad)?,
+            )),
+            (Kind::Timestamp, JVal::Str(s, pat)) if !s.is_empty() => {
+                Val::I64(self.dt.parse_timestamp(parsed(s, pat))?.ok_or_else(bad)?)
             }
             // An integral number is seconds since the epoch (Spark's
             // `getLongValue * 1000000L` wraps on overflow).
@@ -132,23 +173,29 @@ impl JsonConverter<'_> {
                     .ok_or_else(bad)?
                     .wrapping_mul(1_000_000),
             ),
-            (Kind::TimestampNtz, JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_ntz(s)?.ok_or_else(bad)?)
+            (Kind::TimestampNtz, JVal::Str(s, pat)) if !s.is_empty() => {
+                Val::I64(self.dt.parse_ntz(parsed(s, pat))?.ok_or_else(bad)?)
             }
             // Only a string: the nanosecond types take no epoch-seconds number (Spark 4.3).
-            (Kind::TimestampNanos(p), JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_timestamp_nanos(s, *p)?.ok_or_else(bad)?)
-            }
-            (Kind::TimestampNtzNanos(p), JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_ntz_nanos(s, *p)?.ok_or_else(bad)?)
-            }
+            (Kind::TimestampNanos(p), JVal::Str(s, pat)) if !s.is_empty() => Val::I64(
+                self.dt
+                    .parse_timestamp_nanos(parsed(s, pat), *p)?
+                    .ok_or_else(bad)?,
+            ),
+            (Kind::TimestampNtzNanos(p), JVal::Str(s, pat)) if !s.is_empty() => Val::I64(
+                self.dt
+                    .parse_ntz_nanos(parsed(s, pat), *p)?
+                    .ok_or_else(bad)?,
+            ),
             // A `TIME` reads only a string, as `CAST(text AS TIME)` (Spark 4.3.0).
-            (Kind::Time, JVal::Str(s)) if !s.is_empty() => {
-                Val::I64(self.dt.parse_time(s)?.ok_or_else(bad)?)
+            (Kind::Time, JVal::Str(s, pat)) if !s.is_empty() => {
+                Val::I64(self.dt.parse_time(parsed(s, pat))?.ok_or_else(bad)?)
             }
-            (Kind::YearMonth(..) | Kind::DayTime(..), JVal::Str(s)) => interval_of_text(kind, s)?,
+            (Kind::YearMonth(..) | Kind::DayTime(..), JVal::Str(s, _)) => {
+                interval_of_text(kind, s)?
+            }
             // An empty string is not a value of a non-string type.
-            (_, JVal::Str(s)) if s.is_empty() => {
+            (_, JVal::Str(s, _)) if s.is_empty() => {
                 let e: KrishivError = EmptyJsonFieldValue {
                     data_type: format!("\"{}\"", target.to_uppercase()),
                 }
@@ -198,13 +245,93 @@ fn not_a_float(record: &str, name: &str, s: &str, target: &str) -> Conv {
     )
 }
 
+/// A number token as Java's parsers read it: Jackson's `+INF` and `-INF` are
+/// infinities.
+fn java_number(t: &str) -> &str {
+    match t {
+        "+INF" => "Infinity",
+        "-INF" => "-Infinity",
+        t => t,
+    }
+}
+
+/// Appends `v` as Jackson's generator writes it: no white space, numbers as
+/// Java prints them, characters above U+FFFF escaped; member names are
+/// keyed when `keyed`.
+fn push_compact(v: &JVal, keyed: bool, out: &mut String) {
+    match v {
+        JVal::Null | JVal::Broken(_) => out.push_str("null"),
+        JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        JVal::Num(t, is_float) => push_json_number(t, *is_float, out),
+        JVal::Str(s, lone) => push_string(s, lone.as_ref().map_or(&[], |l| &l.units), false, out),
+        JVal::Object(fields, ..) => {
+            out.push('{');
+            for (i, (name, v)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_string(name, &[], keyed, out);
+                out.push(':');
+                push_compact(v, keyed, out);
+            }
+            out.push('}');
+        }
+        JVal::Array(items, _) => {
+            out.push('[');
+            for (i, v) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_compact(v, keyed, out);
+            }
+            out.push(']');
+        }
+    }
+}
+
+/// Appends `s` quoted, escaped as Jackson's generator does: the `?` at
+/// each offset of `lone` is that lone surrogate, which it escapes too, and
+/// so is each lone surrogate of a member name when `keyed_name`
+/// ([`super::decode::lone_unit`]).
+fn push_string(s: &str, lone: &[(usize, u32)], keyed_name: bool, out: &mut String) {
+    out.push('"');
+    let mut lone = lone.iter().peekable();
+    for (at, c) in s.char_indices() {
+        let unit = lone
+            .next_if(|(l, _)| *l == at)
+            .map(|(_, u)| *u)
+            .or_else(|| super::decode::lone_unit(c, keyed_name));
+        if let Some(unit) = unit {
+            let _ = write!(out, "\\u{unit:04X}");
+            continue;
+        }
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0'..' ' | '\u{10000}'.. => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    let _ = write!(out, "\\u{unit:04X}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
 /// A value as text, for conversion errors.
 fn scalar_text(v: &JVal, record: &str) -> String {
     match v {
         JVal::Null => "null".to_owned(),
+        JVal::Broken(_) => String::new(),
         JVal::Bool(b) => b.to_string(),
         JVal::Num(t, _) => t.clone(),
-        JVal::Str(s) => s.clone(),
+        JVal::Str(s, _) => s.clone(),
         JVal::Object(_, span) | JVal::Array(_, span) => span.text(record).to_owned(),
     }
 }

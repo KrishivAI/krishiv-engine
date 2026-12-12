@@ -129,14 +129,18 @@ impl BucketTarget {
             .iter()
             .map(|c| format!("`{}`", c.replace('`', "``")))
             .collect();
-        df.select_expr([
-            "*".to_owned(),
-            format!(
-                "pmod(hash({}), {}) AS `{name}`",
-                quoted.join(", "),
-                self.buckets
-            ),
-        ])
+        // Generated from the column names: a name such as `${x}` is not a variable reference.
+        df.select_expr_substituting(
+            [
+                "*".to_owned(),
+                format!(
+                    "pmod(hash({}), {}) AS `{name}`",
+                    quoted.join(", "),
+                    self.buckets
+                ),
+            ],
+            false,
+        )
     }
 }
 
@@ -152,6 +156,14 @@ pub(crate) struct WriteTarget {
     /// stored: an option equal to one of them is not asked about again (P3-T067b).
     pub(crate) table_options: BTreeMap<String, OptionValue>,
     pub(crate) partition_by: Vec<String>,
+    /// Duplicate column names are not refused (csv of `INSERT OVERWRITE DIRECTORY`).
+    pub(crate) skip_duplicate_check: bool,
+    /// The partition directory a static `INSERT OVERWRITE ... PARTITION` replaces.
+    pub(crate) replace_under: Option<String>,
+    /// Whether an overwrite of a partitioned table replaces only the partitions it writes, when the statement
+    /// already decided it (`INSERT OVERWRITE` of a catalog table): the write then never decides it again from
+    /// another configuration snapshot or from options it was not given. `None`: decided from `options`.
+    pub(crate) overwrite_dynamic: Option<bool>,
 }
 
 /// A fresh job id naming a write's files (`part-00000-<id>-c000...`), in

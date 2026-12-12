@@ -3,7 +3,7 @@
 //! permanent catalog through `Session::sql`: what the tables read back, the
 //! files they leave, and Spark's error classes.
 #![cfg(test)]
-mod literal_path;
+use crate::literal_path;
 use literal_path::sql_path;
 
 use arrow_array::Array;
@@ -785,7 +785,7 @@ fn existing_locations_and_names() {
     assert_eq!(col0(&s, "SELECT CAST(a AS STRING) FROM q"), ["1"]);
     assert_eq!(
         class(&s, "TRUNCATE TABLE q PARTITION (a = 1)"),
-        "KRISHIV_UNSUPPORTED_FEATURE"
+        "_LEGACY_ERROR_TEMP_1267"
     );
     let loc = dir.path().join("ext2");
     run(

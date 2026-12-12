@@ -115,6 +115,7 @@ fn shared_subexpressions_in_rewrites() {
     let twice = |name: &str| {
         let x = Arc::new(c(name));
         Expr::new(ExprNode::Function(crate::FunctionCall {
+            sql_operator: None,
             within_group: Vec::new(),
             name: "+".to_owned(),
             qualifier: Vec::new(),
@@ -280,6 +281,90 @@ fn one_snapshot_per_table_per_query() {
     let a = run(plan, &ctx).unwrap();
     assert_eq!(a.pins.values().map(|v| v.0).collect::<Vec<_>>(), [1]);
     assert_eq!(a.plan.root().to_string().matches("@ version 1").count(), 2);
+}
+
+/// A call SQL operator syntax builds (`FunctionCall::sql_operator`), as lowering writes it.
+fn sql_op(name: &str, pretty: &str, args: Vec<Expr>) -> Expr {
+    let mut e = f(name, args);
+    if let ExprNode::Function(call) = &mut e.node {
+        call.sql_operator = Some(pretty.to_owned());
+    }
+    e
+}
+
+/// #1196 (Spark 4.2.0 runs, SQL and Spark Connect): a star operand of SQL operator syntax is
+/// `INVALID_USAGE_OF_STAR_OR_REGEX` naming the innermost such expression, without a query context; the same
+/// operator called as a function (Connect's unresolved `>`) takes the star's columns and fails its arity.
+#[test]
+fn stars_under_operators_fail_as_spark_does() {
+    let ctx = ctx();
+    let one = || Expr::literal(Literal::Long(1));
+    let err = |plan: LogicalPlan| run(plan, &ctx).expect_err("analysis fails");
+    let message = |e: &AnalysisError| e.error.to_string();
+
+    // Connect `col("*") > 1`: the function `>` over every column of `t` and the literal.
+    let width = run(LogicalPlan::table(["t"]), &ctx).unwrap().output.len();
+    let e = err(LogicalPlan::table(["t"]).filter(f(">", vec![star(), one()])));
+    assert_eq!(
+        e.error.error_class(),
+        ErrorClass::WrongNumArgsWithoutSuggestion
+    );
+    let words = format!(
+        "The `>` requires 2 parameters but the actual number is {}.",
+        width + 1
+    );
+    assert!(message(&e).contains(&words), "{}", message(&e));
+    let e = err(LogicalPlan::table(["t"]).filter(f("not", vec![star()])));
+    assert!(
+        message(&e).contains("The `not` requires 1 parameters"),
+        "{}",
+        message(&e)
+    );
+
+    // SQL `* > 1`, also under a function call and through a shared subtree.
+    let gt = || sql_op(">", "greaterthan", vec![star(), one()]);
+    let shared = Arc::new(gt());
+    let mut both = f("and", Vec::new());
+    if let ExprNode::Function(call) = &mut both.node {
+        call.args = vec![Arc::clone(&shared), shared];
+    }
+    for condition in [gt(), f("coalesce", vec![gt()]), both] {
+        let e = err(LogicalPlan::table(["t"]).filter(condition));
+        assert_eq!(e.error.error_class(), ErrorClass::InvalidUsageOfStarOrRegex);
+        assert!(
+            message(&e).contains("in expression `greaterthan`."),
+            "{}",
+            message(&e)
+        );
+        assert_eq!(e.origin, crate::Origin::UNKNOWN);
+    }
+    // The innermost operator is named: `-(* + 1)` names `add`.
+    let neg = sql_op(
+        "-",
+        "unaryminus",
+        vec![sql_op("+", "add", vec![star(), one()])],
+    );
+    let e = err(LogicalPlan::table(["t"]).filter(neg));
+    assert!(
+        message(&e).contains("in expression `add`."),
+        "{}",
+        message(&e)
+    );
+    // A function's star argument expands first: `coalesce(*) > 1` is no misuse.
+    let ok = sql_op(">", "greaterthan", vec![f("coalesce", vec![star()]), one()]);
+    run(LogicalPlan::table(["t"]).filter(ok), &ctx).unwrap();
+    // `IN` expands a star in its list; a star value is left for the operator's error.
+    let listed = sql_op("in", "in", vec![c("a"), star()]);
+    run(LogicalPlan::table(["t"]).filter(listed), &ctx).unwrap();
+    let valued = sql_op("in", "in", vec![star(), one()]);
+    let e = err(LogicalPlan::table(["t"]).filter(valued.clone()));
+    assert!(message(&e).contains("'*' in Filter."), "{}", message(&e));
+    let e = err(LogicalPlan::table(["t"]).filter(sql_op("not", "not", vec![valued])));
+    assert!(
+        message(&e).contains("in expression `not`."),
+        "{}",
+        message(&e)
+    );
 }
 
 #[test]
@@ -624,6 +709,7 @@ fn typed_literals_resolve_with_the_session_zone() {
 fn conditional_with_filter_names_the_filter_once() {
     let ctx = ctx();
     let call = Expr::new(ExprNode::Function(crate::FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: "nvl".to_owned(),
         qualifier: Vec::new(),
@@ -1164,6 +1250,7 @@ fn natural_join_uses_common_columns_in_left_order() {
 fn a_shared_operand_of_a_deciding_and_is_walked_once() {
     let shared = (0..30).fold(Arc::new(Expr::from(Literal::Boolean(true))), |e, _| {
         Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+            sql_operator: None,
             name: "and".to_owned(),
             qualifier: Vec::new(),
             args: vec![Arc::clone(&e), e],

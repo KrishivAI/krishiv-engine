@@ -319,6 +319,7 @@ impl Display for NodeLine<'_> {
             PlanNode::Aggregate {
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
                 ..
             } => {
                 f.write_str("Aggregate ")?;
@@ -334,7 +335,11 @@ impl Display for NodeLine<'_> {
                         f.write_str(")")?;
                     }
                 }
-                write!(f, ", [{}]", List(aggregates))
+                write!(f, ", [{}]", List(aggregates))?;
+                match unsorted_map_keys_from {
+                    Some(n) => write!(f, ", map keys from {n} unsorted"),
+                    None => Ok(()),
+                }
             }
             PlanNode::Join {
                 kind, condition, ..
@@ -1018,6 +1023,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             distinct,
             filter,
             within_group,
+            sql_operator: _,
         }) => {
             let qualified = crate::function::shown_call_name(&Name(qualifier).to_string(), name);
             call(

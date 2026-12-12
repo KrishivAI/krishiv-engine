@@ -72,10 +72,14 @@ mod mor_sink_tests;
 mod mor_tests;
 // The fixtures name `file:/wh/...`, a rooted path that on Windows is on the working drive, not under the fixture directory.
 #[cfg(test)]
+mod delete_where_tests;
+#[cfg(test)]
 #[cfg(unix)]
 mod oracle_tests;
 #[cfg(test)]
 mod overwrite_tests;
+#[cfg(test)]
+mod procedure_golden_tests;
 #[cfg(test)]
 mod provider_tests;
 #[cfg(test)]
@@ -84,6 +88,8 @@ mod puffin_stats_tests;
 mod rest_commit_tests;
 #[cfg(test)]
 mod rewrite_group_tests;
+#[cfg(test)]
+mod rewrite_manifests_tests;
 #[cfg(test)]
 mod rolling_tests;
 #[cfg(test)]

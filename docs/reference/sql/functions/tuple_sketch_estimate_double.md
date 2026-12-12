@@ -10,7 +10,7 @@ Returns the estimated number of unique values
 given the binary representation of a Datasketches TupleSketch. The sketch's
 summary type must be a double.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -41,7 +41,7 @@ tuple_sketch_estimate_double(child)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

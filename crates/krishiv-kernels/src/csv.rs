@@ -58,6 +58,8 @@ pub enum Eol {
     Default,
     /// This separator outside quotes.
     Custom(String),
+    /// A text's first line ending ([`Tokenizer::for_text`]).
+    Detected(Newline),
 }
 
 /// A record that cannot be tokenized at all.
@@ -171,6 +173,7 @@ impl Tokenizer {
         comment: Option<char>,
     ) -> Option<Record<'t>> {
         loop {
+            pos = self.skip_bare_lfs(text, pos);
             let rest = text.get(pos..).filter(|r| !r.is_empty())?;
             let mut c = Cursor { text, pos };
             let empty = self.eol_len(&c);
@@ -189,6 +192,7 @@ impl Tokenizer {
             let raw = &text[pos..end];
             let raw = match &self.s.eol {
                 Eol::Custom(sep) => raw.strip_suffix(sep.as_str()).unwrap_or(raw),
+                Eol::Detected(n) => raw.strip_suffix(n.as_str()).unwrap_or(raw),
                 _ => raw.trim_end_matches(['\r', '\n']),
             };
             return Some((raw, res, end));
@@ -208,6 +212,7 @@ impl Tokenizer {
                 [b'\r' | b'\n', ..] => 1,
                 _ => 0,
             },
+            Eol::Detected(n) => n.len_at(c.rest()),
             Eol::Custom(sep) => {
                 if c.rest().starts_with(sep.as_str()) {
                     sep.len()
@@ -392,6 +397,7 @@ impl Tokenizer {
             Eol::EndOfText => Some(memchr::memchr(sep, rest).unwrap_or(rest.len())),
             Eol::Default => Some(memchr::memchr3(sep, b'\r', b'\n', rest).unwrap_or(rest.len())),
             Eol::Custom(_) => None,
+            Eol::Detected(n) => Some(n.value_len(sep, rest)),
         }
     }
 
@@ -536,12 +542,8 @@ impl Tokenizer {
                     if x == q || is_esc(x) || (slow && Some(x) == esc_esc) {
                         break;
                     }
-                    if x == '\r' && self.s.eol == Eol::Default {
+                    if self.quoted_line_break(c) {
                         v.push('\n');
-                        c.bump();
-                        if c.peek() == Some('\n') {
-                            c.bump();
-                        }
                         continue;
                     }
                     v.push(x);
@@ -599,13 +601,13 @@ impl Tokenizer {
         }
         let mut white = String::new();
         while let Some(x) = c.peek() {
-            if x > ' ' || self.at_sep(c) || self.at_eol(c) {
+            if x > ' ' || self.ends_quoted(c) {
                 break;
             }
             white.push(x);
             c.bump();
         }
-        if white.is_empty() || self.at_sep(c) || self.at_eol(c) {
+        if white.is_empty() || self.ends_quoted(c) {
             self.check_len(&v)?;
             if skipped {
                 return Ok((None, false));
@@ -1988,6 +1990,9 @@ pub fn struct_to_csv(
     }
     Ok(out.finish())
 }
+
+mod newline;
+pub use newline::Newline;
 
 #[cfg(test)]
 mod tests;

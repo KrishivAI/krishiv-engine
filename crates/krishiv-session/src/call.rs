@@ -124,9 +124,10 @@ impl Session {
                 }
             });
         }
-        let ctx = ProcedureContext {
-            catalog: catalog.clone(),
-        };
+        let ctx = ProcedureContext::new(
+            catalog.clone(),
+            Some(std::sync::Arc::clone(&self.state.memory)),
+        );
         let target = loaded
             .table(&args)
             .filter(|_| loaded.modifies_table())

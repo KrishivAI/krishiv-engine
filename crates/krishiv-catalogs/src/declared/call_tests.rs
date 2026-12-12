@@ -279,12 +279,6 @@ fn expire_snapshots_refusals() {
         "CALL lake.system.expire_snapshots(table => 'db.t', max_concurrent_deletes => 0)",
     );
     assert!(e.to_string().contains("max_concurrent_deletes"), "{e}");
-    let e = call(&s, "CALL lake.system.rewrite_manifests(table => 'db.t')");
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
-    );
 }
 
 /// Binding as a Spark 4.1.0 + Iceberg 1.12.0 run binds (review of #983): an unknown name
@@ -606,11 +600,10 @@ fn array_arguments_and_the_current_catalog() {
         &s,
         "CALL lake.system.rewrite_manifests(table => 'db.missing', sort_by => array('a', 'b'))",
     );
-    // Bound (a `Utf8View` list once was an internal error); `rewrite_manifests` itself is not in
-    // this build yet.
+    // Bound (a `Utf8View` list once was an internal error), so the call reaches the table.
     assert_eq!(
         e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
+        ErrorClass::KrishivIcebergProcedureTableNotFound,
         "{e}"
     );
     let e = call(

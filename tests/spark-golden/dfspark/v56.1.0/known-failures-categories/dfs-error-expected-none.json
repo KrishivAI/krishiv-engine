@@ -1,0 +1,14 @@
+{
+  "category": "dfs-error-expected-none",
+  "format_version": 1,
+  "kind": "bug",
+  "owner": "DFS-2 (sarathi-4)",
+  "rules": [
+    {
+      "detail": "no error",
+      "file": "(array_position|array_remove|make_interval|stack|abs|encode|greatest|least)$",
+      "order": 9010
+    }
+  ],
+  "summary": "Spark raises an analysis error, Krishiv returns rows (array_position, array_remove, make_interval, stack, abs, encode, greatest, least): the analyzer type checks of DFS-2."
+}

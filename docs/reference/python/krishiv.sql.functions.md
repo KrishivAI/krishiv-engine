@@ -1207,7 +1207,8 @@ def expr(str: str) -> Column
 ```
 
 Parses the expression string into the column that it represents, as `pyspark.sql.functions.expr`
-(names resolve against the DataFrame's columns when the query is analyzed).
+(names resolve against the DataFrame's columns when the query is analyzed). The string is read now, with the
+active session's parser settings and `${name}` substitution; without an active session, with the defaults.
 
 ### `extract`
 
@@ -1927,8 +1928,9 @@ Not available: DISTINCT aggregates have no Column builder yet.
 def lit(col: Any) -> Column
 ```
 
-A literal (`None`, `bool`, `int`, `float`, `str`); a Column is returned as is. `lit(None)` is
-an untyped null (Spark's `void`).
+A literal (`None`, `bool`, `int`, `float`, `str`, `date`, `datetime`, `timedelta`,
+`Decimal`, `bytes` or a `list` of these, which is their `array`); a Column is returned as is.
+`lit(None)` is an untyped null (Spark's `void`).
 
 ### `ln`
 

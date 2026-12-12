@@ -12,6 +12,7 @@ publish = false
 krishiv-common = { path = "../crates/krishiv-common" }
 krishiv-exec = { path = "../crates/krishiv-exec" }
 krishiv-functions = { path = "../crates/krishiv-functions" }
+krishiv-io = { path = "../crates/krishiv-io" }
 krishiv-plan = { path = "../crates/krishiv-plan" }
 prost = { workspace = true, features = ["derive", "std"] }
 prost-types = { workspace = true, features = ["std"] }

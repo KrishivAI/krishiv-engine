@@ -36,6 +36,7 @@ use crate::error::{CodecError, Result};
 use crate::features::arrow_type_is_nested;
 use crate::features::{Feature, legacy_level, plan_features};
 use crate::proto as pb;
+use crate::write_base::{encode_base, encode_read};
 use crate::{EPOCH, FORMAT_VERSION};
 
 /// Encodes `plan` as `krishiv.plan.v1` bytes. Deterministic: the same plan
@@ -593,6 +594,14 @@ impl Encoder {
     }
 
     fn aggregate(&self, input: &PhysNode, plan: &AggregatePlan) -> Result<pb::AggregateNode> {
+        if plan
+            .unsorted_map_keys_from
+            .is_some_and(|k| k > plan.group_by.len())
+        {
+            return Err(CodecError::Unsupported(
+                "an aggregate whose map-order boundary is past its keys".to_owned(),
+            ));
+        }
         Ok(pb::AggregateNode {
             input: self.node_index(input)?,
             group_by: indexes(&plan.group_by),
@@ -602,11 +611,13 @@ impl Encoder {
                 .map(|a| aggregate_expr(a, &self.nested))
                 .collect::<Result<_>>()?,
             distinct: plan.distinct.clone(),
+            unsorted_map_keys_from: plan.unsorted_map_keys_from.map(|k| k as u64),
             output: match plan.output {
                 AggregateOutput::Final => pb::AggregateOutput::Final,
                 AggregateOutput::Partial => pb::AggregateOutput::Partial,
             } as i32,
             unique_keys: plan.unique_keys,
+            sorted_key: plan.sorted_key.map(|k| k as u64),
         })
     }
 
@@ -716,6 +727,14 @@ impl Encoder {
                     allow_exact: a.allow_exact,
                     distance: self.residual(a.distance.as_ref())?,
                     distance_on_every_pair: a.distance_on_every_pair,
+                    sort: a.sort.map(|s| pb::AsOfSortColumns {
+                        left: s.left as u64,
+                        right: s.right as u64,
+                        monotone: s.monotone,
+                    }),
+                    left_cast: self.residual(a.left_cast.as_ref())?,
+                    right_cast: self.residual(a.right_cast.as_ref())?,
+                    local_zone: a.local_zone.clone(),
                 }),
             },
         })
@@ -784,6 +803,8 @@ impl Encoder {
                     input_schema: flagged_schema_bytes(&w.input_schema, &self.nested),
                     options: options(&w.options)?,
                     write_id: w.write_id.clone(),
+                    base: encode_base(&w.base)?,
+                    read: encode_read(w.read.as_ref(), |f| self.expr(f))?,
                 })
             }
             TableWriteRequest::RowLevel(r) => Request::RowLevel(pb::RowLevelWriteRequest {
@@ -804,6 +825,8 @@ impl Encoder {
                 read_filter: r.read_filter.as_ref().map(|f| self.expr(f)).transpose()?,
                 options: options(&r.options)?,
                 write_id: r.write_id.clone(),
+                base: encode_base(&r.base)?,
+                read: encode_read(r.read.as_ref(), |f| self.expr(f))?,
             }),
         };
         Ok(pb::TableWriteNode {

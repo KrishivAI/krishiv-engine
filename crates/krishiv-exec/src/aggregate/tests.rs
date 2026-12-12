@@ -270,7 +270,8 @@ fn spec(s: &SchemaRef, group_by: Vec<usize>, aggregates: Vec<AggregateExpr>) -> 
         ansi: true,
         spill: None,
         require_unit_weights: false,
-        legacy_statistical: false,
+        moments: Default::default(),
+        unsorted_map_keys_from: usize::MAX,
         udafs: None,
     }
 }
@@ -398,7 +399,7 @@ fn two_phase_of(
 ) -> (Arc<dyn ExecNode>, Arc<PartialAggregate>) {
     first.output = AggregateOutput::Partial;
     let mut second = second_phase(&first, spill);
-    second.legacy_statistical = first.legacy_statistical;
+    second.moments = first.moments;
     second.ansi = first.ansi;
     let partial = PartialAggregate::new(first, policy, Some(7)).unwrap();
     let plan = node(PartialNode::new(input, Arc::clone(&partial)), second);
@@ -441,7 +442,7 @@ fn oracle(keys: &[Option<i8>], xs: &[Option<i32>]) -> Vec<String> {
 }
 
 /// The spill headroom a spillable table keeps reserved (`sink::HEADROOM`).
-const HEADROOM_FOR_TESTS: usize = 128 << 10;
+const HEADROOM_FOR_TESTS: usize = krishiv_memory::SpillWriter::scratch_bound((64 << 10) / 3);
 
 /// Sinks `b` through `drivers` local states, combines, optionally asks
 /// `spill_global`, finalizes and reads the source side.
@@ -556,6 +557,7 @@ mod merged_partial;
 mod misc;
 mod output_filter;
 mod simple;
+mod sorted_runs;
 mod spill_writers;
 mod structs;
 
@@ -956,9 +958,13 @@ fn moment_oracle(b: &[Vec<ArrayRef>], keys: i64, keyed: bool, legacy: bool) -> M
     let mut accs: Vec<Accumulator> = moment_aggs()
         .iter()
         .map(|a| {
-            let mut acc = Accumulator::new(a, true)
-                .unwrap()
-                .legacy_statistical(legacy);
+            let mut acc =
+                Accumulator::new(a, true)
+                    .unwrap()
+                    .moment_rules(crate::aggregate::MomentRules {
+                        legacy_nan: legacy,
+                        spark_4_3: false,
+                    });
             acc.resize(groups);
             acc
         })

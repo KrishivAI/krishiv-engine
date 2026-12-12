@@ -2,6 +2,7 @@
   "index": "Reference",
   "sql": "SQL",
   "python": "Python",
+  "javascript": "JavaScript",
   "rust": "Rust",
   "config": "Configuration",
   "errors": "Error classes",
@@ -11,6 +12,7 @@
   "query-profile-v1.schema": "Query profile schema",
   "result-cache": "Result cache",
   "python-package": "Python package",
+  "packaging": "Packaging matrix",
   "rust-udfs": "Rust UDFs",
   "admin-api": "Admin API",
   "system-tables": "System tables"

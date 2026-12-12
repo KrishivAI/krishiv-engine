@@ -390,6 +390,15 @@ fn quantile_error_parameters_follow_spark() -> R {
         param(&err, "funcName").as_deref(),
         Some("`approx_count_distinct`")
     );
+    // A negative `relativeSD` fails the same way, grouped or over a window.
+    for sql in [
+        "SELECT approx_count_distinct(v, -1.0) FROM VALUES (1) t(v)",
+        "SELECT approx_count_distinct(v, -0.0001) OVER () FROM VALUES (1) t(v)",
+        "SELECT approx_count_distinct(v, -0D) FROM VALUES (1) t(v)",
+    ] {
+        let err = block_on(s.sql(sql)).expect_err(sql);
+        assert_eq!(err.error_class().name(), "FAILED_FUNCTION_CALL", "{sql}");
+    }
     Ok(())
 }
 
@@ -419,6 +428,56 @@ fn percentile_over_running_and_sliding_frames() -> R {
             .and_then(|df| block_on(df.collect()))
             .unwrap_err();
         assert!(err.to_string().contains("sliding frame"), "{frame}: {err}");
+    }
+    Ok(())
+}
+
+/// `approx_count_distinct` over nested values and calendar intervals, with the
+/// answers of a Spark 4.3.0 run: a NULL field or element leaves the hash as it
+/// is (so `[1, NULL]` and `[NULL, 1]` count once), a NULL struct is skipped,
+/// and `-0.0` inside a struct is `0.0`.
+#[test]
+fn approx_count_distinct_hashes_nested_values_as_spark() -> R {
+    let s = Session::new()?;
+    let ab = "FROM VALUES (1,'x'),(1,'x'),(2,NULL),(NULL,NULL),(3,'y') t(a,b)";
+    for (sql, want) in [
+        (
+            format!("SELECT approx_count_distinct(named_struct('a',a,'b',b)) {ab}"),
+            "4",
+        ),
+        (format!("SELECT approx_count_distinct(array(a)) {ab}"), "4"),
+        (format!("SELECT approx_count_distinct(struct(a)) {ab}"), "4"),
+        (
+            "SELECT approx_count_distinct(array(a,b)) \
+             FROM VALUES (1,2),(2,1),(1,NULL),(NULL,1),(1,2) t(a,b)"
+                .to_owned(),
+            "3",
+        ),
+        (
+            "SELECT approx_count_distinct(CAST(NULL AS struct<a:int>))".to_owned(),
+            "0",
+        ),
+        ("SELECT approx_count_distinct(array())".to_owned(), "1"),
+        (
+            "SELECT approx_count_distinct(named_struct('d', CAST(d AS DOUBLE))) \
+             FROM VALUES ('0.0'),('-0.0'),('NaN') t(d)"
+                .to_owned(),
+            "2",
+        ),
+        ("SELECT approx_count_distinct(map(1,2))".to_owned(), "1"),
+        (
+            "SELECT approx_count_distinct(make_interval(1,2,3,a)) FROM VALUES (1),(2),(2) t(a)"
+                .to_owned(),
+            "2",
+        ),
+        (
+            "SELECT approx_count_distinct(struct(make_interval(1,2,3,a))) \
+             FROM VALUES (1),(2),(2) t(a)"
+                .to_owned(),
+            "2",
+        ),
+    ] {
+        assert_eq!(shown(&s, &sql)?, vec![want], "{sql}");
     }
     Ok(())
 }

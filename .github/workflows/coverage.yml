@@ -2,10 +2,12 @@ name: Coverage
 
 # Diff coverage is a merge gate: at least 90% of the executable lines a PR
 # adds must run under the test suite (`diff-coverage` is a required check).
-# The workflow runs on every PR so the required check always reports; when a
-# PR changes nothing Rust-relevant it passes without building. Codecov upload
-# stays informational (codecov.yml). The full line+branch run is the nightly
-# `coverage` job in nightly.yml.
+# CI split (owner 2026-12-10, tier C): the gate builds and runs in the merge
+# queue (the queue entry's base and head) and on a PR labelled `run-full-ci`;
+# on any other PR the same required check reports at once as a pass-through.
+# When the change is not Rust-relevant it passes without building. Codecov upload
+# stays informational (codecov.yml). The full line+branch run is
+# coverage-main.yml.
 #
 # The Rust run tests only the packages the PR touches plus the packages that
 # depend on them (`cargo xtask coverage-scope`, from the changed paths and the
@@ -46,9 +48,10 @@ env:
 
 jobs:
   diff-coverage:
-    # Pull requests only: the diff gate was enforced on the PR; a merge-group
-    # run reports this job as skipped, which satisfies the required check.
-    if: github.event_name == 'pull_request' && github.event.pull_request.draft != true
+    # CI split (owner 2026-12-10, tier C): the gate builds and runs in the merge queue, and on a pull request
+    # labelled `run-full-ci` (add the label, then re-run). A plain pull request reports the same required check
+    # at once as a pass-through: the `split` step below decides, and every later step is guarded by it.
+    if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.draft != true)
     runs-on: ubuntu-latest
     # A PR that touches krishiv-session tests most of the workspace (its dependents): #869's
     # runs took 39, 56 and 59 minutes, and two more were cancelled at the old 60-minute limit,
@@ -59,38 +62,76 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      # The `run-full-ci` label (CI split).
+      pull-requests: read
+    env:
+      # The pull request's base and head, or the merge-queue entry's (its base and the queued merge commit).
+      BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha }}
     steps:
       - name: Harden the runner (audit egress)
         uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
         with:
           egress-policy: audit
+      # The label is read from the API, so re-running the check after adding it is enough.
+      - name: CI split (full run in the merge queue or with the run-full-ci label)
+        id: split
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          FULL=true
+          if [ "$EVENT" = pull_request ]; then
+            FULL=$(gh api "repos/$REPO/issues/$PR/labels" --jq 'any(.[]; .name == "run-full-ci")')
+          fi
+          echo "full=$FULL" >> "$GITHUB_OUTPUT"
+          if [ "$FULL" != true ]; then
+            echo "diff-coverage runs in the merge queue (CI split, tier C); add the run-full-ci label and re-run to run it here." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       # First step, before the checkout: the runner's disk filled during the job (#947's own run,
       # 2026-11-21 15:06 UTC: "No space left on device" writing the runner's diag log), and an instrumented
       # build of a wide change (many dependent packages) needs most of what is free (2026-11-04: ENOSPC at
       # the link with 41 GB free after the first cleanup). Drop the preinstalled toolchains and container
       # images this job never uses (about 25-30 GB). No third-party action.
       - name: Free runner disk
+        if: steps.split.outputs.full == 'true'
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
             /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" \
             /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium \
-            /opt/microsoft /opt/az /usr/lib/google-cloud-sdk /usr/lib/mono /usr/local/julia* /usr/local/graalvm
+            /opt/microsoft /opt/az /usr/lib/google-cloud-sdk /usr/lib/mono /usr/local/julia* /usr/local/graalvm \
+            /opt/hostedtoolcache/Java_* /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy
           if command -v docker > /dev/null; then sudo docker image prune --all --force > /dev/null || true; fi
-          df -h /
+          # 2026-12-06/07 (#1135 job 146281069720, #1170 job 146271822930): a wide PR's whole-workspace run
+          # filled / again (100%, ENOSPC in a test's build and in the runner's own log). As coverage-main.yml
+          # does since #1189: drop the swap file and SDKs no step uses, and put the instrumented build on /mnt
+          # when that is its own, roomier filesystem (xtask reads CARGO_LLVM_COV_TARGET_DIR).
+          sudo swapoff -a || true
+          sudo rm -rf /mnt/swapfile /swapfile /opt/hostedtoolcache/node /usr/local/lib/node_modules /opt/google \
+            /usr/lib/firefox /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/miniconda /opt/pipx \
+            /usr/local/share/vcpkg /usr/local/lib/heroku
+          df -h / /mnt 2> /dev/null || df -h /
+          if [ -d /mnt ] && [ "$(stat -c %d /mnt)" != "$(stat -c %d /)" ] \
+            && [ "$(df --output=avail /mnt | tail -1)" -gt "$(df --output=avail / | tail -1)" ]; then
+            sudo mkdir -p /mnt/llvm-cov-target && sudo chown "$(id -u):$(id -g)" /mnt/llvm-cov-target
+            echo "CARGO_LLVM_COV_TARGET_DIR=/mnt/llvm-cov-target" >> "$GITHUB_ENV"
+          fi
       # Check out the PR head, not the merge commit: the diff's line numbers
       # (base...head) must match the tree that produces the LCOV report.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.split.outputs.full == 'true'
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.HEAD_SHA }}
           fetch-depth: 0
           persist-credentials: false
       # Same Rust-relevance rule as CI's `changes` job, without building xtask.
       - name: Rust-relevant changes?
         id: changes
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        if: steps.split.outputs.full == 'true'
         run: |
           rust=false
           bench=false
@@ -132,9 +173,6 @@ jobs:
       - name: Coverage scope (touched packages and their dependents)
         id: scope
         if: steps.changes.outputs.rust == 'true'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: cargo xtask coverage-scope --base "$BASE_SHA" --head "$HEAD_SHA"
       # The benchmark harness tests need no built extension: plain pytest under
       # coverage.py, writing an lcov tracefile with paths relative to bench/.
@@ -188,15 +226,9 @@ jobs:
           df -h /
       - name: Diff coverage (gate at 90% of added lines)
         if: steps.scope.outputs.rust == 'true'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: cargo xtask diff-coverage --base "$BASE_SHA" --head "$HEAD_SHA" --fail-under 90
       - name: Diff coverage, bench/ Python (gate at 90% of added lines)
         if: steps.changes.outputs.bench == 'true' && !cancelled() && steps.benchcov.outcome == 'success'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # Unmapped paths match no added line, so the gate would pass vacuously.
           grep -Eq "^SF:(src/krishiv_bench/|$GITHUB_WORKSPACE/bench/src/krishiv_bench/)" "$RUNNER_TEMP/bench.lcov" \
@@ -208,9 +240,10 @@ jobs:
         if: always() && steps.scope.outputs.rust == 'true'
         run: |
           df -h /
-          du -sh target/llvm-cov-target 2> /dev/null || true
-          du -sh target/llvm-cov-target/debug/deps 2> /dev/null || true
-          find target/llvm-cov-target -maxdepth 1 -name '*.profraw' -printf '%s\n' 2> /dev/null \
+          b="${CARGO_LLVM_COV_TARGET_DIR:-target/llvm-cov-target}"
+          df -h "$b" 2> /dev/null || true
+          du -sh "$b" "$b/debug/deps" 2> /dev/null || true
+          find "$b" -maxdepth 1 -name '*.profraw' -printf '%s\n' 2> /dev/null \
             | awk '{ n++; s += $1 } END { printf "profraw: %d files, %.1f GB\n", n, s / 1e9 }'
       - name: Upload to Codecov (informational)
         # Only a whole-workspace run uploads: a partial run would replace the carried-forward flag.
@@ -219,13 +252,14 @@ jobs:
         with:
           files: target/coverage/lcov.info
           flags: rust,pr
-          use_oidc: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          use_oidc: ${{ github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository }}
           fail_ci_if_error: false
       # Last step, before the post-job cache save: drop the pooled profiles and the
       # instrumented build, so that save (and the runner's own log upload) has disk.
       - name: Free coverage artifacts
         if: always() && steps.scope.outputs.rust == 'true'
         run: |
-          find target/llvm-cov-target -maxdepth 1 -name '*.profraw' -delete 2> /dev/null || true
-          rm -rf target/llvm-cov-target
+          b="${CARGO_LLVM_COV_TARGET_DIR:-target/llvm-cov-target}"
+          find "$b" -maxdepth 1 -name '*.profraw' -delete 2> /dev/null || true
+          rm -rf "$b"
           df -h /

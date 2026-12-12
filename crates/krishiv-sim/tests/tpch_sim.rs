@@ -1286,18 +1286,37 @@ fn tight(seed: u64, limit: usize) -> Tightened {
 /// interleaving is fixed (it spills alike under every seed: 56 files at
 /// 4 MiB, 76 at 2 MiB), so two limits vary its pressure; the seed varies
 /// the cluster's message timing and with it how much the root stage spills.
+fn a_spilling_aggregate_matches(seed: u64, limit: usize) {
+    let Tightened {
+        want,
+        local,
+        cluster,
+    } = tight(seed, limit);
+    assert!(local.1 > 0, "seed {seed}: one worker spilled nothing");
+    assert!(cluster.1 > 0, "seed {seed}: the cluster spilled nothing");
+    assert_eq!(local.0.len(), want.len(), "seed {seed}: one worker");
+    assert!(local.0 == want, "seed {seed}: one worker's rows differ");
+    assert!(cluster.0 == want, "seed {seed}: the cluster's rows differ");
+}
+
+// One test per case: in a debug build at SF 0.1 a case takes minutes, and one test over all four
+// held a whole CI shard for them in turn.
 #[test]
-fn a_spilling_aggregate_matches_under_every_seed() {
-    for (seed, limit) in [(0, 4 << 20), (1, 2 << 20), (2, 4 << 20), (3, 2 << 20)] {
-        let Tightened {
-            want,
-            local,
-            cluster,
-        } = tight(seed, limit);
-        assert!(local.1 > 0, "seed {seed}: one worker spilled nothing");
-        assert!(cluster.1 > 0, "seed {seed}: the cluster spilled nothing");
-        assert_eq!(local.0.len(), want.len(), "seed {seed}: one worker");
-        assert!(local.0 == want, "seed {seed}: one worker's rows differ");
-        assert!(cluster.0 == want, "seed {seed}: the cluster's rows differ");
-    }
+fn a_spilling_aggregate_matches_under_seed_0_at_4_mib() {
+    a_spilling_aggregate_matches(0, 4 << 20);
+}
+
+#[test]
+fn a_spilling_aggregate_matches_under_seed_1_at_2_mib() {
+    a_spilling_aggregate_matches(1, 2 << 20);
+}
+
+#[test]
+fn a_spilling_aggregate_matches_under_seed_2_at_4_mib() {
+    a_spilling_aggregate_matches(2, 4 << 20);
+}
+
+#[test]
+fn a_spilling_aggregate_matches_under_seed_3_at_2_mib() {
+    a_spilling_aggregate_matches(3, 2 << 20);
 }

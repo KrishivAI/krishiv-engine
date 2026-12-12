@@ -1602,10 +1602,16 @@ fn s3_store(
     if let Some(clients) = clients {
         builder = builder.with_http_connector(clients.clone());
     }
+    let failed = |e: object_store::Error| store_failed(&url.display, 1, &e.to_string());
+    if provider.is_none() && instance_role::applies(&builder) {
+        let role =
+            instance_role::InstanceRole::new(&builder, &url.bucket, clients).map_err(failed)?;
+        builder = builder.with_credentials(Arc::new(role));
+    }
     let store = builder
         .build()
         .map(|s| Arc::new(s) as Arc<dyn ObjectStore>)
-        .map_err(|e| store_failed(&url.display, 1, &e.to_string()))?;
+        .map_err(failed)?;
     Ok(refreshing(store, provider.as_ref()))
 }
 
@@ -1666,5 +1672,7 @@ fn gcs_store(
 
 #[cfg(feature = "cloud")]
 mod azure;
+#[cfg(feature = "cloud")]
+mod instance_role;
 #[cfg(test)]
 mod tests;

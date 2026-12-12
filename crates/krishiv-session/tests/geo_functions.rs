@@ -55,6 +55,20 @@ fn the_constructors_type_their_result() {
     assert_eq!(text("typeof(ST_Srid(NULL))"), "int");
 }
 
+/// A string argument is its bytes (Spark 4.3.0 run); another type is refused.
+#[test]
+fn the_constructors_read_a_string_as_wkb_bytes() {
+    for call in ["ST_GeomFromWKB('x')", "ST_GeogFromWKB('x')"] {
+        let e = error(&format!("ST_AsBinary({call})"));
+        assert!(e.contains("WKB_PARSE_ERROR"), "{call}: {e}");
+    }
+    let e = error("ST_AsBinary(ST_GeomFromWKB(1))");
+    assert!(
+        e.contains("DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE") && e.contains("\"BINARY\""),
+        "{e}"
+    );
+}
+
 #[test]
 fn srid_and_binary_round_trip() {
     assert_eq!(text(&format!("ST_Srid(ST_GeomFromWKB({POINT}))")), "0");

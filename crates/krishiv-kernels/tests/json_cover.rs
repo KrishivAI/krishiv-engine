@@ -591,15 +591,16 @@ fn escapes_numbers_and_literals() {
         let out = read(&[Some(bad)], &t, &opts);
         assert!(unreadable(&out, 0), "{bad}");
     }
-    for bad in [
-        "{\"a\":\"\\uD834\"}",
-        "{\"a\":\"\\uD834\\u0041\"}",
-        "{\"a\":\"\\uDC00\"}",
+    // A lone surrogate reads as `?` (Spark 3.5.9, 4.2.0 and 4.3.0 runs).
+    for (lone, want) in [
+        ("{\"a\":\"\\uD834\"}", "?"),
+        ("{\"a\":\"\\uD834\\u0041\"}", "?A"),
+        ("{\"a\":\"\\uDC00\"}", "?"),
     ] {
-        let out = read(&[Some(bad)], &t, &opts);
+        let out = read(&[Some(lone)], &t, &opts);
         let st = out.as_any().downcast_ref::<StructArray>().unwrap();
-        assert!(!st.is_null(0), "{bad}");
-        assert!(st.column(0).is_null(0), "{bad}");
+        assert!(!st.is_null(0), "{lone}");
+        assert_eq!(st.column(0).as_string_view().value(0), want, "{lone}");
     }
     // Numbers: bad int, trailing dot, bad frac, bad exp, leading zero.
     // Lexically bad numbers fail the whole row (span splitting fails).
@@ -636,7 +637,7 @@ fn escapes_numbers_and_literals() {
 fn path_wildcards_indexes_quoted_and_bad_paths() {
     // A wildcard over an array renders its matches as a JSON array.
     let json = strs(&[Some("[1,2,3]")]);
-    let got = get_json_object(&json, &strs(&[Some("$[*]")]));
+    let got = get_json_object(&json, &strs(&[Some("$[*]")])).unwrap();
     assert_eq!(
         got.as_string::<i32>()
             .iter()
@@ -646,7 +647,7 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
     );
     // Wildcard over array with field step: 3 matches.
     let json = strs(&[Some("[{\"a\":1},{\"a\":2},{\"a\":3}]")]);
-    let got = get_json_object(&json, &strs(&[Some("$[*].a")]));
+    let got = get_json_object(&json, &strs(&[Some("$[*].a")])).unwrap();
     assert_eq!(
         got.as_string::<i32>()
             .iter()
@@ -656,7 +657,7 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
     );
     // Index then wildcard.
     let json = strs(&[Some("{\"a\":[10,20,30]}")]);
-    let got = get_json_object(&json, &strs(&[Some("$.a[*]")]));
+    let got = get_json_object(&json, &strs(&[Some("$.a[*]")])).unwrap();
     assert_eq!(
         got.as_string::<i32>()
             .iter()
@@ -671,7 +672,7 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
         ("$['c\\d']", Some("2")),
         ("$[\"a.b\"]", None),
     ] {
-        let got = get_json_object(&json, &strs(&[Some(p)]));
+        let got = get_json_object(&json, &strs(&[Some(p)])).unwrap();
         assert_eq!(
             got.as_string::<i32>().iter().collect::<Vec<_>>(),
             [want],
@@ -689,7 +690,7 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
         ("{\"a\":null}", "$.a"),
         ("not json", "$.a"),
     ] {
-        let got = get_json_object(&strs(&[Some(j)]), &strs(&[Some(p)]));
+        let got = get_json_object(&strs(&[Some(j)]), &strs(&[Some(p)])).unwrap();
         assert_eq!(
             got.as_string::<i32>()
                 .iter()
@@ -704,7 +705,7 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
     for p in [
         "a", "$.", "$[", "$[]", "$[x]", "$['a'", "$.a]", "$[*x]", "$[1x]",
     ] {
-        let got = get_json_object(&strs(&[Some("{\"a\":1}")]), &strs(&[Some(p)]));
+        let got = get_json_object(&strs(&[Some("{\"a\":1}")]), &strs(&[Some(p)])).unwrap();
         assert_eq!(
             got.as_string::<i32>()
                 .iter()
@@ -715,7 +716,7 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
         );
     }
     // Root selects the whole compact value; strings come back bare.
-    let got = get_json_object(&strs(&[Some("{\"a\":[1,2]}")]), &strs(&[Some("$")]));
+    let got = get_json_object(&strs(&[Some("{\"a\":[1,2]}")]), &strs(&[Some("$")])).unwrap();
     assert_eq!(
         got.as_string::<i32>()
             .iter()
@@ -723,7 +724,7 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
             .collect::<Vec<_>>(),
         [Some("{\"a\":[1,2]}".to_owned())]
     );
-    let got = get_json_object(&strs(&[Some("\"hi\"")]), &strs(&[Some("$")]));
+    let got = get_json_object(&strs(&[Some("\"hi\"")]), &strs(&[Some("$")])).unwrap();
     assert_eq!(
         got.as_string::<i32>()
             .iter()
@@ -735,7 +736,8 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
     let got = get_json_object(
         &strs(&[None, Some("{\"a\":true}")]),
         &strs(&[Some("$.a"), None]),
-    );
+    )
+    .unwrap();
     assert_eq!(
         got.as_string::<i32>()
             .iter()
@@ -746,7 +748,8 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
     let got = get_json_object(
         &strs(&[Some("{\"a\":true,\"b\":1.5}")]),
         &strs(&[Some("$.a")]),
-    );
+    )
+    .unwrap();
     assert_eq!(
         got.as_string::<i32>()
             .iter()
@@ -758,7 +761,8 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
     let got = get_json_object(
         &strs(&[Some("{\"a\":{\"x\":[1,true,null]}}")]),
         &strs(&[Some("$.a")]),
-    );
+    )
+    .unwrap();
     assert_eq!(
         got.as_string::<i32>()
             .iter()
@@ -772,6 +776,7 @@ fn path_wildcards_indexes_quoted_and_bad_paths() {
 fn path_renders_numbers_like_jackson_and_takes_first_match() {
     let one = |json: &str, path: &str| {
         get_json_object(&strs(&[Some(json)]), &strs(&[Some(path)]))
+            .unwrap()
             .as_string::<i32>()
             .iter()
             .map(|s| s.map(str::to_owned))
@@ -809,7 +814,8 @@ fn structural_queries_edges() {
         Some("[1,]"),
         Some("[1 2]"),
         None,
-    ]));
+    ]))
+    .unwrap();
     assert_eq!(
         out.as_primitive::<Int32Type>().iter().collect::<Vec<_>>(),
         [Some(0), Some(1), Some(2), None, None, None, None, None]

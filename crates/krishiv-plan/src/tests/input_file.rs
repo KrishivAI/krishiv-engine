@@ -366,3 +366,65 @@ fn a_cte_reference_counts_its_definition() {
     let p = bound(with(x().project(vec![ifn()])));
     assert_eq!(shape(&p), (true, false));
 }
+
+/// A `WITH` below a join counts its query's sources with its definitions in scope, and a
+/// CTE read on both sides of a self-join gives the call on either side its own file scan.
+#[test]
+fn a_nested_with_counts_its_query_and_a_self_join_of_a_cte_binds_each_side() {
+    let with = |input: LogicalPlan| {
+        LogicalPlan::new(PlanNode::WithCte {
+            input: Arc::new(input),
+            ctes: vec![crate::Cte {
+                name: "x".to_owned(),
+                plan: Arc::new(read("/a")),
+            }],
+        })
+    };
+    let x = || LogicalPlan::table(["x"]);
+    assert_eq!(
+        class(
+            read("/b")
+                .join(with(x()), JoinKind::Inner, on_id())
+                .project(vec![ifn()])
+        ),
+        Some(ErrorClass::MultiSourcesUnsupportedForExpression)
+    );
+    for call_on_left in [true, false] {
+        let called = || x().project(vec![c("id"), ifn().alias("f")]);
+        let (l, r) = if call_on_left {
+            (called(), x())
+        } else {
+            (x(), called())
+        };
+        let p = bound(with(
+            l.join(r, JoinKind::Inner, on_id()).project(vec![c("f")]),
+        ));
+        assert_eq!(shape(&p), (true, false), "{call_on_left}: {}", p.root());
+    }
+}
+
+/// A resolver that does not implement user schemas refuses a read with one: the
+/// trait's default, never a guess from the files.
+#[test]
+fn a_user_schema_is_refused_by_a_resolver_without_one() {
+    let plan = LogicalPlan::new(PlanNode::Read(ReadSource::Files {
+        format: "parquet".to_owned(),
+        paths: vec![OptionValue::from_user("path", "/a")],
+        options: BTreeMap::new(),
+        schema: Some(krishiv_types::StructType::new([
+            krishiv_types::StructField::new("id", DataType::Integer, true),
+        ])),
+    }));
+    let err = analyze(plan).unwrap_err();
+    assert_eq!(
+        err.error.error_class(),
+        ErrorClass::KrishivUnsupportedFeature
+    );
+    assert!(
+        err.error
+            .to_string()
+            .contains("a user schema on a read by path"),
+        "{}",
+        err.error
+    );
+}

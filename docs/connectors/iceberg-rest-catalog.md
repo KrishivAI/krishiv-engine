@@ -1,0 +1,51 @@
+---
+description: "Declare an Iceberg REST catalog: every setting, authentication modes, delegation and limits."
+---
+
+# Iceberg REST catalog
+
+**Source: yes (read-only catalog). Sink: no.** **Artifacts:** the Docker image; the Python wheel from 0.3.1 (on the session builder); in a
+server built with the `catalog-iceberg-rest` feature. The 0.3.0 release binary has it.
+
+A catalog is declared by settings: startup settings in server mode, the session builder in an embedded session. The same keys under
+Spark's `spark.sql.catalog.<name>` prefix are accepted. Declaring never connects: a catalog that is down does not stop the server.
+
+```python
+from krishiv.sql import SparkSession
+
+spark = (
+    SparkSession.builder
+    .config("krishiv.catalog.lake.type", "iceberg-rest")
+    .config("krishiv.catalog.lake.uri", "https://catalog.example.com/api/catalog")
+    .config("krishiv.catalog.lake.warehouse", "analytics")
+    .config("krishiv.catalog.lake.storage", "allowed-prefixes")
+    .config("krishiv.catalog.lake.auth", "token")
+    .config("krishiv.catalog.lake.token", "env:LAKE_TOKEN")
+    .config("krishiv.catalog.default", "lake")
+    .create()
+)
+spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
+```
+
+| Key (`krishiv.catalog.<name>.`) | Default | Meaning |
+|---|---|---|
+| `type` | required | `iceberg-rest` (`hive`, `unity`, `glue`, `sqlite`, `memory` are recognised and not served; see [Hive](hive-metastore.md), [Unity](unity-catalog.md)) |
+| `uri`, `warehouse` | required, none | the endpoint and the warehouse |
+| `auth` | `none` | `none`, `token`, `client-credentials` or `delegated` |
+| `token`, `clientSecret` | none | a secret by reference: `env:NAME` or `file:/path`, never the value |
+| `clientId`, `tokenEndpoint`, `scope`, `audience` | none | `client-credentials` needs `clientId`, `clientSecret`, `tokenEndpoint` |
+| `delegation` | `exchange` | with `auth = delegated`: `exchange` (RFC 8693, needs `tokenEndpoint` and `audience`) or `forward` (the caller's own token; needs `audience`) |
+| `actorToken` | `client-credentials` | for `exchange`: how the server authenticates as the actor |
+| `storage` | `vended` | `vended`: reads use the credentials the catalog hands out; a table the catalog gives no vended credential for, and a file outside the vended prefixes, are refused |
+| `tenants` | every tenant | the tenants that may use the catalog |
+| `allowInsecure` | `false` | allows an `http://` uri; server mode only |
+| `allowConfigKeys` | none | catalog-supplied config keys that may be applied (for example `s3.endpoint`) |
+| `option.prefix` | none | not supported: declaring it fails; the REST path prefix comes from the catalog's `/v1/config` |
+| `option.write` | `false` | declared, but no write statement reaches an Iceberg table in 0.3 |
+
+`krishiv.catalog.default` names the catalog used for unqualified names. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and `maxColumns`
+bound one request, one piece of metadata and one schema. With `auth = delegated` every request carries the calling user's identity, so the
+catalog decides what that user may see. `delegation` and `vended` are reserved names, not catalogs.
+
+**Limits.** Every location a catalog returns is checked against the allowed prefixes before anything is read; a table outside them fails with
+`KRISHIV_CATALOG_LOCATION_REFUSED`.

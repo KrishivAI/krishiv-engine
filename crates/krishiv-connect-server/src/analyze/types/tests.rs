@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use krishiv_types::{ArrayType, DataType, DecimalType, MapType, Metadata, StructField, StructType};
 
+use krishiv_common::names::NameRule::{Spark4, Spark35};
+
 use super::{json_to_ddl, parse_datatype_string, to_ddl, tree_string};
 
 fn schema() -> StructType {
@@ -90,7 +92,7 @@ fn to_ddl_quotes_names_and_keeps_not_null_default_and_comment() {
         )),
     ]);
     assert_eq!(
-        to_ddl(&s),
+        to_ddl(&s, Spark4),
         "id BIGINT NOT NULL,`my col` STRING COMMENT 'it\\'s \\\\ here',n INT DEFAULT 42"
     );
 }
@@ -98,10 +100,13 @@ fn to_ddl_quotes_names_and_keeps_not_null_default_and_comment() {
 #[test]
 fn json_to_ddl_needs_a_struct() {
     let json = r#"{"type":"struct","fields":[{"name":"a","type":"integer","nullable":true,"metadata":{}},{"name":"b","type":{"type":"array","elementType":"string","containsNull":true},"nullable":false,"metadata":{}}]}"#;
-    assert_eq!(json_to_ddl(json).unwrap(), "a INT,b ARRAY<STRING> NOT NULL");
-    let e = json_to_ddl("\"integer\"").unwrap_err();
+    assert_eq!(
+        json_to_ddl(json, Spark4).unwrap(),
+        "a INT,b ARRAY<STRING> NOT NULL"
+    );
+    let e = json_to_ddl("\"integer\"", Spark4).unwrap_err();
     assert_eq!(e.error_class().name(), "INVALID_SCHEMA.NON_STRUCT_TYPE");
-    let e = json_to_ddl("{").unwrap_err();
+    let e = json_to_ddl("{", Spark4).unwrap_err();
     assert_eq!(e.error_class().name(), "INVALID_JSON_DATA_TYPE");
 }
 
@@ -146,4 +151,12 @@ fn parse_datatype_string_tries_schema_type_then_struct() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn to_ddl_leaves_a_leading_digit_bare_only_under_spark_3_5() {
+    let inner = StructType::new([StructField::new("2b", DataType::Integer, true)]);
+    let s = StructType::new([StructField::new("1a", DataType::Struct(inner), true)]);
+    assert_eq!(to_ddl(&s, Spark35), "1a STRUCT<2b: INT>");
+    assert_eq!(to_ddl(&s, Spark4), "`1a` STRUCT<`2b`: INT>");
 }

@@ -252,11 +252,13 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
     let aggregate_node = || PhysNode::Aggregate {
         input: Box::new(inventory::scan()),
         aggregate: AggregatePlan {
+            unsorted_map_keys_from: None,
             group_by: Vec::new(),
             aggregates: vec![moment()],
             distinct: vec![false],
             output: AggregateOutput::Final,
             unique_keys: false,
+            sorted_key: None,
         },
     };
     let legacy = || {
@@ -356,6 +358,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
         PhysNode::Aggregate {
             input: Box::new(inventory::scan()),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: Vec::new(),
                 aggregates: vec![AggregateExpr::new(
                     AggregateFunction::Sum,
@@ -366,6 +369,7 @@ fn legacy_statistical_aggregate_needs_a_moment_aggregate() {
                 distinct: vec![false],
                 output: AggregateOutput::Final,
                 unique_keys: false,
+                sorted_key: None,
             },
         },
         legacy(),
@@ -1002,6 +1006,129 @@ fn a_reader_without_as_of_join_refuses_an_as_of_merge() {
         }
     );
     assert_eq!(Feature::AsOfJoin.kind(), FeatureKind::Semantic);
+}
+
+/// The map-order boundary of a `DISTINCT` aggregate's phases is `distinct_map_order`: a
+/// reader without it would sort the argument's maps, so it refuses the plan.
+#[test]
+fn a_reader_without_distinct_map_order_refuses_the_boundary() {
+    let (_, plan) = cases()
+        .into_iter()
+        .find(|(n, _)| n == "distinct_map_order")
+        .unwrap();
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::DistinctMapOrder), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::DistinctMapOrder)
+        .collect();
+    let reader = ReaderFeatures::only(known);
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &reader).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["distinct_map_order".to_owned()]
+        }
+    );
+    assert_eq!(Feature::DistinctMapOrder.kind(), FeatureKind::Semantic);
+}
+
+/// An as-of join whose inputs sort by their operands as written (`AsOfMergeSpec::sort`) needs
+/// `as_of_join_sort_operands`: a reader without it would sort by the compared values and could
+/// pick another row (design unit 0). A plain as-of join does not list it.
+#[test]
+fn a_reader_without_sort_operands_refuses_an_as_of_join_that_sorts_by_them() {
+    let case = |name: &str| {
+        cases()
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .1
+    };
+    assert!(!plan_features(&case("as_of_join")).contains(&Feature::AsOfJoinSortOperands));
+    let plan = case("as_of_join_sort_operands");
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::AsOfJoinSortOperands), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::AsOfJoinSortOperands)
+        .chain([Feature::SortMergeJoin])
+        .collect();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &ReaderFeatures::only(known)).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["as_of_join_sort_operands".to_owned()]
+        }
+    );
+    assert_eq!(Feature::AsOfJoinSortOperands.kind(), FeatureKind::Semantic);
+}
+
+/// A forward as-of join that descends through local times (`AsOfMergeSpec::local_zone`) needs
+/// `as_of_join_local_descent`: a reader without it would take the first passing row. A plain
+/// as-of join does not list it.
+#[test]
+fn a_reader_without_local_descent_refuses_an_as_of_join_that_descends() {
+    let case = |name: &str| {
+        cases()
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .1
+    };
+    assert!(!plan_features(&case("as_of_join")).contains(&Feature::AsOfJoinLocalDescent));
+    let plan = case("as_of_join_local_descent");
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::AsOfJoinLocalDescent), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::AsOfJoinLocalDescent)
+        .chain([Feature::SortMergeJoin])
+        .collect();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &ReaderFeatures::only(known)).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["as_of_join_local_descent".to_owned()]
+        }
+    );
+    assert_eq!(Feature::AsOfJoinLocalDescent.kind(), FeatureKind::Semantic);
+}
+
+/// A Connect as-of join that checks its matches' local times (`AsOfMergeSpec::local_zone` with
+/// `distance_on_every_pair`) needs `as_of_join_local_check`, not the SQL form's descent: a reader
+/// without it would return the nearest instant where Spark's `min_by` takes another row.
+#[test]
+fn a_reader_without_local_check_refuses_a_connect_as_of_join_that_checks() {
+    let plan = cases()
+        .into_iter()
+        .find(|(n, _)| n == "as_of_join_local_check")
+        .expect("case")
+        .1;
+    let used = plan_features(&plan);
+    assert!(used.contains(&Feature::AsOfJoinLocalCheck), "{used:?}");
+    assert!(!used.contains(&Feature::AsOfJoinLocalDescent), "{used:?}");
+    let bytes = encode(&plan).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), plan);
+    let known: Vec<Feature> = used
+        .iter()
+        .copied()
+        .filter(|f| *f != Feature::AsOfJoinLocalCheck)
+        .chain([Feature::SortMergeJoin, Feature::AsOfJoinLocalDescent])
+        .collect();
+    assert_eq!(
+        decode_with(&bytes, &Limits::default(), &ReaderFeatures::only(known)).unwrap_err(),
+        CodecError::UnsupportedFeatures {
+            missing: vec!["as_of_join_local_check".to_owned()]
+        }
+    );
+    assert_eq!(Feature::AsOfJoinLocalCheck.kind(), FeatureKind::Semantic);
 }
 
 /// The features an as-of join's distance expression uses are named in the header: a distance
@@ -1834,11 +1961,13 @@ fn a_nested_type_only_in_an_arrow_field_needs_the_feature() {
         plan_of(PhysNode::Aggregate {
             input: Box::new(PhysNode::OneRow),
             aggregate: AggregatePlan {
+                unsorted_map_keys_from: None,
                 group_by: Vec::new(),
                 distinct: vec![false],
                 aggregates: vec![aggregate],
                 output: krishiv_exec::aggregate::AggregateOutput::Partial,
                 unique_keys: false,
+                sorted_key: None,
             },
         }),
         // The plan's output schema.
@@ -3104,6 +3233,53 @@ fn a_table_write_to_a_declared_schema_source_lists_the_schema_features() {
         "{missing:?}"
     );
     assert!(decode(&bytes).is_ok());
+}
+
+/// A write's pinned base and read context need `table_write_base` (semantic: without them a
+/// worker would commit against the head with no conflict check); an unpinned write lists none.
+#[test]
+fn a_pinned_table_write_needs_its_feature() {
+    assert_eq!(Feature::TableWriteBase.kind(), FeatureKind::Semantic);
+    assert_eq!(
+        feature_of(Construct::TableWriteBase),
+        Some(Feature::TableWriteBase)
+    );
+    for name in ["table_write_base_iceberg", "table_write_base_delta"] {
+        let features = message(name).features;
+        assert!(
+            features.contains(&"table_write_base".to_owned()),
+            "{name}: {features:?}"
+        );
+        let root = cases().into_iter().find(|(n, _)| n == name).unwrap().1;
+        let bytes = encode(&root).unwrap();
+        let err = decode_with(
+            &bytes,
+            &Limits::default(),
+            &ReaderFeatures::only(
+                Feature::ALL
+                    .iter()
+                    .copied()
+                    .filter(|f| *f != Feature::TableWriteBase),
+            ),
+        )
+        .unwrap_err();
+        let CodecError::UnsupportedFeatures { missing } = err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(missing, vec!["table_write_base".to_owned()]);
+        assert_eq!(decode(&bytes).unwrap(), root);
+    }
+    for name in [
+        "table_write",
+        "table_write_by_filter",
+        "table_write_row_level",
+    ] {
+        let features = message(name).features;
+        assert!(
+            !features.contains(&"table_write_base".to_owned()),
+            "{name}: {features:?}"
+        );
+    }
 }
 
 #[test]

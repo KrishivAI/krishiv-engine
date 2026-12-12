@@ -1612,3 +1612,32 @@ fn nanosecond_timestamps_follow_the_precision() {
     assert!(!ltz.is_valid_storage(&ntz.to_arrow()));
     assert!(DataType::timestamp_ltz(10).is_err());
 }
+
+/// A default collation reaches a plain `STRING` inside a map's key and value and a struct's
+/// fields, keeping nullability; a string that names a collation keeps its own.
+#[test]
+fn a_default_collation_reaches_strings_inside_maps_and_structs() {
+    use crate::Collation;
+    let lcase = DataType::collated_string(Collation::UTF8_LCASE);
+    let unicode = DataType::collated_string(Collation::parse("UNICODE").unwrap());
+    let map: DataType = MapType::new(DataType::String, unicode.clone(), false).into();
+    assert_eq!(
+        map.with_default_collation(Collation::UTF8_LCASE),
+        MapType::new(lcase.clone(), unicode, false).into()
+    );
+    let st: DataType = StructType::new(vec![
+        StructField::new("a", DataType::String, false),
+        StructField::new("b", ArrayType::new(DataType::String, true).into(), true),
+        StructField::new("c", DataType::Long, true),
+    ])
+    .into();
+    assert_eq!(
+        st.with_default_collation(Collation::UTF8_LCASE),
+        StructType::new(vec![
+            StructField::new("a", lcase.clone(), false),
+            StructField::new("b", ArrayType::new(lcase, true).into(), true),
+            StructField::new("c", DataType::Long, true),
+        ])
+        .into()
+    );
+}

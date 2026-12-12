@@ -91,7 +91,7 @@ impl Graph {
             PlanNode::Project { input, exprs } if placeholder(input, exprs, req) => {
                 child(input, Some(Attrs::default()));
             }
-            PlanNode::Project { input, exprs } => child(input, Some(refs(&keep(exprs, req)))),
+            PlanNode::Project { input, exprs } => child(input, Some(refs(&kept_exprs(exprs, req)))),
             PlanNode::Aggregate {
                 input, aggregates, ..
             } => {
@@ -302,11 +302,7 @@ impl Rewrite<'_> {
                 narrow_as(input, &Attrs::default(), rebuilt.origin)
             }
             PlanNode::Project { input, exprs } => {
-                let kept = if has_required_cse(exprs, req) {
-                    exprs.clone()
-                } else {
-                    keep(exprs, req)
-                };
+                let kept = kept_exprs(exprs, req);
                 if kept.len() == exprs.len() {
                     rebuilt
                 } else {
@@ -341,6 +337,7 @@ impl Rewrite<'_> {
                 input,
                 grouping,
                 aggregates,
+                unsorted_map_keys_from,
             } => {
                 // As for projections below: when a common-subexpression
                 // projection sits below, CSE may have orphaned an output
@@ -358,6 +355,7 @@ impl Rewrite<'_> {
                     input: narrow(input, &need),
                     grouping: grouping.clone(),
                     aggregates,
+                    unsorted_map_keys_from: *unsorted_map_keys_from,
                 };
                 replace(&rebuilt, node)
             }
@@ -547,6 +545,16 @@ fn has_required_cse(exprs: &[Arc<Expr>], req: &Attrs) -> bool {
         }
         _ => false,
     })
+}
+
+/// The entries a projection keeps, which are what it reads of its input: all of them when a
+/// common-subexpression column of it is required, else those read above.
+fn kept_exprs(exprs: &[Arc<Expr>], req: &Attrs) -> Vec<Arc<Expr>> {
+    if has_required_cse(exprs, req) {
+        exprs.to_vec()
+    } else {
+        keep(exprs, req)
+    }
 }
 
 /// Whether a projection is read for its row count alone: nothing above reads

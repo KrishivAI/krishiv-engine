@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// Packs the npm packages of `krishiv` (design/node-engine-napi.md; publish-js.yml). Nothing is published here.
+// Packs the npm packages of `@krishivai/krishiv` (design/node-engine-napi.md; publish-js.yml). Nothing is published here.
 //
 //   node scripts/npm-packages.mjs platform <platform> <krishiv.node> <out dir>
 //       packs `@krishivai/engine-<platform>` (js/npm/<platform>) with the given addon binary and the
 //       THIRD-PARTY-NOTICES.txt beside it (.github/scripts/third_party_notices.py for krishiv-node)
 //   node scripts/npm-packages.mjs main <out dir>
-//       packs `krishiv` itself (run `npm run build` first), its optionalDependencies naming every platform package
+//       packs `@krishivai/krishiv` itself (run `npm run build` first), its optionalDependencies naming every platform package
 //
 // The version of every package is the one of js/package.json (kept by `cargo xtask release-bump`): the platform
 // manifests carry 0.0.0 and are stamped here, so the packages always go out in lockstep, which the loader checks.

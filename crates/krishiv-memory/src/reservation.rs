@@ -260,6 +260,33 @@ impl Reservation {
         }
     }
 
+    /// Moves all of `other`, a reservation of the same consumer and the same
+    /// kind (equal `to_credit`, `scratch` and `unguarded` flags, as two plain
+    /// reservations have), into this one without touching the pool: for
+    /// state that joins other state (pending runs moved into a hash table
+    /// that a spill then writes). Bytes of another kind would be released
+    /// as this reservation's kind is, so a mixed pair is a caller's bug
+    /// (checked in debug builds).
+    ///
+    /// # Errors
+    /// [`MemoryError::UnknownConsumer`] if `other` belongs to another
+    /// consumer; this reservation is unchanged and `other` is dropped
+    /// (its bytes released).
+    pub fn absorb(&mut self, mut other: Reservation) -> Result<(), MemoryError> {
+        if other.id != self.id {
+            return Err(MemoryError::UnknownConsumer { id: other.id });
+        }
+        debug_assert!(
+            other.to_credit == self.to_credit
+                && other.scratch == self.scratch
+                && other.unguarded == self.unguarded,
+            "absorb joins reservations of one kind"
+        );
+        self.bytes += other.bytes;
+        other.bytes = 0;
+        Ok(())
+    }
+
     /// Re-charges this reservation to `to` (a consumer of the same pool),
     /// for state handed over to another operator instance (a breaker's
     /// combined tables): the pool's total is unchanged, and `to`'s spill

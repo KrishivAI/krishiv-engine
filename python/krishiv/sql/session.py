@@ -22,6 +22,7 @@ from krishiv.errors import (
 )
 from krishiv.sql import _rowconv
 from krishiv.sql.catalog import CatalogMetadata, Column, Database, Function, Table
+from krishiv.sql.column import _operand
 from krishiv.sql.conf import RuntimeConfig, _warn_if_cluster_setting
 from krishiv.sql.dataframe import DataFrame
 from krishiv.sql.readwriter import DataFrameReader
@@ -261,13 +262,60 @@ class SparkSession:
         """
         return Catalog(self)
 
-    def sql(self, sqlQuery: str, args: Any = None, **kwargs: Any) -> DataFrame:
-        """Parses and analyzes ``sqlQuery`` now."""
+    def sql(self, sqlQuery: str, args: dict[str, Any] | list[Any] | None = None, **kwargs: Any) -> DataFrame:
+        """Parses and analyzes ``sqlQuery`` now.
+
+        ``args`` binds parameter markers: a ``dict`` the named ones (``:name``), a ``list`` the positional ones
+        (``?``). Each value is a literal, or a Column of literals and ``array``/``map``/``struct`` calls.
+        Keyword arguments fill the replacement fields of the text first: a DataFrame (a temporary view for
+        this call), a plain column (its name), a ``str`` (a quoted literal), any other value as ``str.format``
+        writes it.
+
+        Examples
+        --------
+        >>> spark.sql("select :a + id as x from {t}", args={"a": 10}, t=spark.range(2)).show()
+        +---+
+        |  x|
+        +---+
+        | 10|
+        | 11|
+        +---+
+        """
         if not isinstance(sqlQuery, str):
             raise not_expected_type("sqlQuery", "str", sqlQuery)
-        if args is not None or kwargs:
-            raise not_implemented("sql with parameters")
-        return DataFrame(self._native.sql(sqlQuery), self)
+        if not kwargs:
+            # Text `args=` bound is already substituted: native substitution must not run on it again.
+            return DataFrame(self._native.sql(self._bound_text(sqlQuery, args), bool(args)), self)
+        from krishiv.sql._formatter import SQLStringFormatter
+
+        formatter = SQLStringFormatter(self)
+        try:
+            text = self._bound_text(formatter.format(sqlQuery, **kwargs), args)
+            frames = [(name, frame._df) for frame, name in formatter.views]
+            substituted = bool(args)
+            native = self._native.sql_over(text, frames, substituted) if frames else self._native.sql(text, substituted)
+            return DataFrame(native, self)
+        finally:
+            formatter.clear()
+
+    def _bound_text(self, text: str, args: Any) -> str:
+        """``text`` with its parameter markers bound to ``args``."""
+        if args is not None and not isinstance(args, dict | list):
+            raise PySparkTypeError(
+                errorClass="INVALID_TYPE", messageParameters={"arg_name": "args", "arg_type": type(args).__name__}
+            )
+        if not args:
+            return text
+        named: list[tuple[str, Any]] = []
+        positional: list[Any] = []
+        if isinstance(args, dict):
+            for key, value in args.items():
+                if not isinstance(key, str):
+                    raise not_expected_type("args key", "str", key)
+                named.append((key, _operand(value)))
+        else:
+            positional = [_operand(value) for value in args]
+        return self._native.bind_sql(text, positional, named)
 
     def table(self, tableName: str) -> DataFrame:
         return DataFrame(self._native.table(tableName), self)
@@ -498,15 +546,15 @@ class SparkSession:
         by_position: bool = True,
         infer_ntz: bool = False,
         instants: frozenset[int] = frozenset(),
-        ambiguous: str = "earliest",
+        ambiguous: str = "raise",
     ) -> DataFrame:
         """A DataFrame of an Arrow table: its columns taken as Spark types (see
         :func:`krishiv.sql._rowconv.normalize_arrow_table`), then renamed by a list of
         names or cast to an explicit schema, whose fields name the columns by position unless
         ``by_position`` is off (then pyarrow refuses names that differ). Naive timestamps are inferred as
         ``timestamp_ntz`` with ``infer_ntz`` (except in the columns at ``instants``) or with
-        ``spark.sql.timestampType=TIMESTAMP_NTZ``. A naive wall time that occurs twice in the session zone is the
-        ``ambiguous`` one (``earliest`` or ``latest``)."""
+        ``spark.sql.timestampType=TIMESTAMP_NTZ``. A naive wall time that the session zone skips raises; one that
+        occurs twice raises too unless ``ambiguous`` is ``latest``."""
         ntz = infer_ntz or self._prefers_ntz()
         targets: list[DataType | None] = [TimestampType() if i in instants else None for i in range(table.num_columns)]
         if schema is not None and not isinstance(schema, list | tuple):
@@ -627,8 +675,10 @@ class SparkSession:
     def newSession(self) -> SparkSession:
         """A new session with separate SQL configuration and temporary views,
         as ``pyspark.sql.SparkSession.newSession``: it starts from the options
-        this session was built with, not from later ``conf.set`` changes."""
-        return SparkSession(_native.Session(list(self._config)), self._config)
+        this session was built with, not from later ``conf.set`` changes, and
+        shares this session's engine: its catalog, warehouse and global
+        temporary views."""
+        return SparkSession(self._native.new_session(), self._config)
 
     def _create_from_rows(
         self, data: list[Any], schema: list[Any] | tuple[Any, ...] | None, verify: bool = True
@@ -716,12 +766,12 @@ class SparkSession:
 
     @property
     def readStream(self) -> Any:
-        """Not available: streaming reads are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming reads are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("SparkSession.readStream (streaming)")
 
     @property
     def streams(self) -> Any:
-        """Not available: streaming queries are not part of 0.2 (``NOT_IMPLEMENTED``)."""
+        """Not available: streaming queries are not part of 0.3 (``NOT_IMPLEMENTED``)."""
         raise not_implemented_attribute("SparkSession.streams (streaming)")
 
     @property

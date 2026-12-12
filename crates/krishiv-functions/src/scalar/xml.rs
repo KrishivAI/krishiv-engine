@@ -99,6 +99,8 @@ struct Opts {
     indent: Option<String>,
     /// `schema_of_xml`: infer types from the text (default) or read strings.
     infer_schema: bool,
+    /// `schema_of_xml`: a time text infers `TIME(6)` (`spark.sql.timeType.enabled`, Spark 4.3 on).
+    time_type: bool,
     /// `schema_of_xml`: infer decimals for numbers with a fraction.
     prefers_decimal: bool,
     /// `schema_of_xml`: ignore attributes (an element with attributes and a text is its text).
@@ -125,6 +127,7 @@ impl Opts {
             ignore_surrounding_spaces: true,
             indent: None,
             infer_schema: true,
+            time_type: false,
             prefers_decimal: false,
             exclude_attribute: false,
             ignore_namespace: false,
@@ -1352,6 +1355,7 @@ enum T {
     Long,
     Double,
     Decimal(u32, u32),
+    Time,
     Date,
     Timestamp,
     Bool,
@@ -1360,8 +1364,8 @@ enum T {
     Struct(Vec<(String, T)>),
 }
 
-/// The type of a text, by Spark's ladder: long, double (finite), date,
-/// timestamp, boolean, else string.
+/// The type of a text, by Spark's ladder: long, double (finite), time (under
+/// [`Opts::time_type`]), date, timestamp, boolean, else string.
 fn infer_leaf(raw: &str, o: &Opts) -> T {
     let text = if o.ignore_surrounding_spaces {
         raw.trim()
@@ -1394,6 +1398,9 @@ fn infer_leaf(raw: &str, o: &Opts) -> T {
         }
         return T::Double;
     }
+    if o.time_type && is_time(text, o) {
+        return T::Time;
+    }
     let date = match &o.date {
         Some(p) => p.parse_date(text).ok().flatten().is_some(),
         None => DateTimePattern::new("yyyy-MM-dd", Purpose::Parse)
@@ -1422,6 +1429,15 @@ fn infer_leaf(raw: &str, o: &Opts) -> T {
         return T::Bool;
     }
     T::Str
+}
+
+/// Whether `text` reads as a time under the `timeFormat` option, else the default time grammar
+/// (Spark's `XmlInferSchema.isTime`: a failure of any kind is no time).
+fn is_time(text: &str, o: &Opts) -> bool {
+    match &o.time {
+        Some(p) => p.parse_time_of_day_nanos(text).ok().flatten().is_some(),
+        None => krishiv_kernels::cast::parse_time_nanos(text).is_some(),
+    }
 }
 
 /// `(precision, scale)` of a plain decimal text (`1.5`, `-.25`, an integer beyond `long`), else `None`.
@@ -1562,6 +1578,7 @@ fn ddl(t: &T) -> String {
         T::Long => "BIGINT".to_owned(),
         T::Double => "DOUBLE".to_owned(),
         T::Decimal(p, s) => format!("DECIMAL({p},{s})"),
+        T::Time => "TIME(6)".to_owned(),
         T::Date => "DATE".to_owned(),
         T::Timestamp => "TIMESTAMP".to_owned(),
         T::Bool => "BOOLEAN".to_owned(),
@@ -1581,13 +1598,19 @@ fn ddl(t: &T) -> String {
 /// The DDL `schema_of_xml(xml[, options])` returns (Spark's
 /// `StructType.sql`): the document read as one record, fields sorted by
 /// name, `STRUCT<_corrupt_record: STRING>` for text that is not a document.
+/// With `time_type` a time text is a `TIME(6)`.
 ///
 /// # Errors
 /// `PARSE_MODE_UNSUPPORTED` for `DROPMALFORMED`, `KRISHIV_UNSUPPORTED_FEATURE`
 /// for an option this module does not implement, and the pattern errors of
 /// `dateFormat` and `timestampFormat`.
-pub fn schema_of_xml_ddl(xml: &str, pairs: &[(String, String)]) -> Result<String, KrishivError> {
-    let opts = Opts::parse(pairs, "schema_of_xml", false)?;
+pub fn schema_of_xml_ddl(
+    xml: &str,
+    pairs: &[(String, String)],
+    time_type: bool,
+) -> Result<String, KrishivError> {
+    let mut opts = Opts::parse(pairs, "schema_of_xml", false)?;
+    opts.time_type = time_type;
     Ok(match parse_document(xml) {
         Some(root) => ddl(&infer_elem(&root, &opts, true)),
         None => "STRUCT<_corrupt_record: STRING>".to_owned(),

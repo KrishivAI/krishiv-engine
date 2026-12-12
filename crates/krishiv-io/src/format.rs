@@ -137,6 +137,24 @@ pub trait FileFormat: Send + Sync + 'static {
         o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>>;
 
+    /// Refuses a read the format cannot do as `req` (table-level: the
+    /// table's names and types) asks, before anything is decoded: Parquet
+    /// refuses a non-variant read of a group annotated `VARIANT`, as Spark
+    /// 4.1 and later do. The default accepts every read.
+    ///
+    /// # Errors
+    /// The refusal ([`FormatError::Failed`] for Spark's
+    /// `FAILED_READ_FILE.NO_HINT`).
+    fn check_read(
+        &self,
+        m: &dyn FileMetadata,
+        req: &ScanRequest,
+        o: &FormatOptions,
+    ) -> FormatResult<()> {
+        let _ = (m, req, o);
+        Ok(())
+    }
+
     /// An encoder for one file of `schema`. Formats that cannot write return
     /// `KRISHIV_UNSUPPORTED_FEATURE`. Async only for key resolution, as
     /// [`Self::open`].
@@ -211,6 +229,12 @@ pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     }
     /// How many units (row groups) the file has, when the footer says.
     fn unit_count(&self) -> Option<u64> {
+        None
+    }
+    /// The statistics of unit `index` (a row group), when the format keeps
+    /// them per unit; exact values only, as pruning reads them.
+    fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
+        let _ = index;
         None
     }
 }
@@ -338,7 +362,10 @@ pub struct UnitPlan {
 #[non_exhaustive]
 pub enum Step {
     /// Push these byte ranges (absolute file offsets), then step again. A
-    /// step without the push returns the same ranges.
+    /// step without the push returns the same ranges. An empty list asks the
+    /// driver to reserve what [`Decoder::buffered_bytes`] now reports (bytes
+    /// the decoder is about to build), then call `push(Vec::new())` and step
+    /// again: the decoder keeps asking until that push.
     NeedData(Vec<Range<u64>>),
     /// One batch in the file-level output schema.
     Batch(RecordBatch),
@@ -405,7 +432,8 @@ pub trait Decoder: Send {
         Vec::new()
     }
 
-    /// Bytes pushed and not yet released (the framework reserves them).
+    /// Bytes pushed and not yet released (the framework reserves them),
+    /// including bytes announced before an empty [`Step::NeedData`].
     fn buffered_bytes(&self) -> usize;
 
     /// What the unit being decoded holds beyond

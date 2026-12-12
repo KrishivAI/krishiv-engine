@@ -982,3 +982,572 @@ async fn a_sliding_frame_folds_from_the_file_on_a_full_pool() {
         "the frames folded from the file"
     );
 }
+
+/// `approx_count_distinct` and `percentile_approx` at a coarse accuracy.
+fn sketch_aggregates() -> [WindowFunction; 2] {
+    [
+        agg(AggregateFunction::ApproxCountDistinct { p: 4 }, Some(3)),
+        agg(
+            AggregateFunction::PercentileApprox {
+                percentages: vec![0.25, 0.5],
+                array: true,
+                accuracy: 20,
+            },
+            Some(3),
+        ),
+    ]
+}
+
+/// The sketches over a partition on disk give what they give in memory:
+/// running frames (`ROWS`, and `RANGE` over repeated keys) folded batch by
+/// batch with snapshot slots reused, a frame from the start reaching past the
+/// current row (`Prefix`), and a sliding frame folded from the file.
+#[tokio::test]
+async fn sketch_frames_of_a_partition_on_disk_match_memory() {
+    use FrameBound::{CurrentRow, Offset, UnboundedPreceding};
+    let rows = skewed_rows(3_000);
+    let spills = Spills {
+        every: 1,
+        slack: Some(256 << 10),
+    };
+    for frame in [
+        WindowFrame::running(FrameUnits::Rows),
+        WindowFrame::running(FrameUnits::Range),
+        between(FrameUnits::Rows, UnboundedPreceding, CurrentRow),
+        between(FrameUnits::Rows, UnboundedPreceding, Offset(3)),
+        between(FrameUnits::Rows, Offset(-2), Offset(3)),
+    ] {
+        let window = plan(
+            sketch_aggregates()
+                .into_iter()
+                .map(|f| (f, frame))
+                .collect(),
+            true,
+        );
+        let (spilled, external) = compare_spilling(&rows, 250, &window, spills).await;
+        assert!(spilled > 0, "{frame:?}");
+        assert!(external >= 1, "{frame:?}");
+    }
+}
+
+/// The cost of a sketch window counts its states: each partition of an
+/// `approx_count_distinct(v, 0.01)` holds `m` registers, whole or running.
+#[test]
+fn a_sketch_window_costs_its_registers() {
+    let p = crate::aggregate::precision_for(0.01).unwrap();
+    let m = 1_usize << p;
+    let (rows, parts) = (100_000, 50_000);
+    for frame in [
+        WindowFrame::whole(FrameUnits::Rows),
+        WindowFrame::running(FrameUnits::Rows),
+        WindowFrame::running(FrameUnits::Range),
+        between(
+            FrameUnits::Rows,
+            FrameBound::UnboundedPreceding,
+            FrameBound::Offset(3),
+        ),
+    ] {
+        let window = plan(
+            vec![(
+                agg(AggregateFunction::ApproxCountDistinct { p }, Some(3)),
+                frame,
+            )],
+            true,
+        );
+        let cost = super::super::eval::cost(&window, rows, parts, rows, 0).unwrap();
+        assert!(cost >= parts * m, "{frame:?}: {cost} < {}", parts * m);
+    }
+    // A block of an in-order fold: its frames' registers.
+    let window = plan(
+        vec![(
+            agg(AggregateFunction::ApproxCountDistinct { p }, Some(3)),
+            between(
+                FrameUnits::Rows,
+                FrameBound::Offset(-2),
+                FrameBound::Offset(3),
+            ),
+        )],
+        true,
+    );
+    let cost = super::super::eval::cost(&window, rows, parts, rows, 0).unwrap();
+    assert!(cost >= 256 * m, "{cost}");
+    // A summary per value folded.
+    let window = plan(
+        vec![(
+            sketch_aggregates()[1].clone(),
+            WindowFrame::whole(FrameUnits::Rows),
+        )],
+        true,
+    );
+    let cost = super::super::eval::cost(&window, rows, 1, rows, 0).unwrap();
+    assert!(cost >= rows * 40, "{cost}");
+}
+
+/// A sketch folded across a partition on disk (a running frame, a frame
+/// from the start, the whole partition) charges its state as it grows, as an
+/// exact percentile's does: the HyperLogLog registers its groups allocate
+/// (not `m` per snapshot slot) and the summary of the values folded; and the
+/// partition's opening headroom counts a frame from the start's fold.
+#[tokio::test]
+async fn sketch_folds_on_disk_charge_their_state() {
+    use super::super::disk::Shed;
+    use super::super::stream::Fold;
+    use arrow_array::Int64Array;
+    let (root, ctx) = task(64 << 20);
+    let consumer = Arc::clone(ctx.consumer().consumer());
+    let rows = 5_000;
+    let values: ArrayRef = Arc::new(Int64Array::from_iter_values(0..rows));
+    let rows = usize::try_from(rows).unwrap();
+    for f in sketch_aggregates() {
+        let WindowFunction::Aggregate(a) = &f else {
+            panic!("an aggregate");
+        };
+        let mut fold = Fold::new(a, false, Default::default(), None)
+            .unwrap()
+            .charged(a, &consumer, false);
+        let snap: Vec<bool> = (0..rows).map(|i| i % 7 == 0).collect();
+        fold.fold(&[Arc::clone(&values)], None, rows, &snap, &mut Shed::none())
+            .unwrap();
+        let Fold::Rows { acc, charge } = &fold else {
+            panic!("a sketch folds through its accumulator");
+        };
+        assert!(charge.is_some(), "{f:?} is charged");
+        let held = acc.held_bytes();
+        assert!(held > 0);
+        assert!(
+            root.reserved() >= held,
+            "{f:?}: {} < {held}",
+            root.reserved()
+        );
+        if matches!(a.function, AggregateFunction::ApproxCountDistinct { .. }) {
+            // The live group's registers; the 715 snapshot groups take none
+            // (`size` counts `m = 16` bytes for each).
+            assert!(acc.size() - held >= 714 * 16, "{held} vs {}", acc.size());
+        }
+        drop(fold);
+        assert_eq!(root.reserved(), 0, "{f:?}: the charge goes with the fold");
+        let window = plan(
+            vec![(
+                f.clone(),
+                between(
+                    FrameUnits::Rows,
+                    FrameBound::UnboundedPreceding,
+                    FrameBound::Offset(3),
+                ),
+            )],
+            true,
+        );
+        let op = Window::new(schema(), window, true, None).unwrap();
+        let opened = super::super::disk::opened(&op.env, 0).unwrap();
+        assert_eq!(
+            opened,
+            Fold::opened_bytes(a, &op.env).unwrap(),
+            "{f:?}: the prefix fold opens from the headroom"
+        );
+    }
+}
+
+/// An in-order fold's summaries are bounded by the rows and the accuracy,
+/// not by the frame: a `RANGE` sliding `percentile_approx` over 300 rows
+/// costs what 256 groups of 300 entries hold (not a summary's bound per
+/// group, about a gigabyte), while at an accuracy where nothing merges a
+/// frame of 100,000 rows costs an entry per value.
+#[test]
+fn an_in_order_summary_costs_its_rows_at_its_accuracy() {
+    let percentile = |accuracy| {
+        agg(
+            AggregateFunction::PercentileApprox {
+                percentages: vec![0.5],
+                array: false,
+                accuracy,
+            },
+            Some(3),
+        )
+    };
+    let sliding = between(
+        FrameUnits::Range,
+        FrameBound::RangeInt(-5),
+        FrameBound::RangeInt(5),
+    );
+    // One summary entry as `Accumulator::window_sketch_bytes` charges it:
+    // `2 * size_of::<f64>() + 2 * size_of::<quantile::Stat>()` (a `Stat` is
+    // 24 bytes: a value, `g` and `delta`).
+    let entry = 2 * 8 + 2 * 24;
+    let window = plan(vec![(percentile(10_000), sliding)], true);
+    let cost = super::super::eval::cost(&window, 300, 1, 300, 0).unwrap();
+    assert!(cost >= 256 * 300 * entry, "{cost}");
+    assert!(cost < 4 * 256 * 300 * entry, "{cost}");
+    let window = plan(vec![(percentile(1_000_000), sliding)], true);
+    let rows = 100_000;
+    let cost = super::super::eval::cost(&window, rows, 1, rows, 0).unwrap();
+    assert!(cost >= 256 * rows * entry, "{cost}");
+}
+
+/// The costs of a unit's batches cover the unit's cost for an in-order
+/// sketch whatever the batch size, below a block's 256 rows too: each batch
+/// is charged a whole block's summaries, so many small batches of a wide
+/// frame reserve no less than the block the evaluation holds.
+#[test]
+fn in_order_sketch_batch_costs_cover_their_unit() {
+    let percentile = agg(
+        AggregateFunction::PercentileApprox {
+            percentages: vec![0.5],
+            array: false,
+            accuracy: 10_000,
+        },
+        Some(3),
+    );
+    let frames = [
+        between(
+            FrameUnits::Range,
+            FrameBound::RangeInt(-100_000),
+            FrameBound::RangeInt(100_000),
+        ),
+        between(
+            FrameUnits::Rows,
+            FrameBound::Offset(-100_000),
+            FrameBound::Offset(100_000),
+        ),
+    ];
+    for frame in frames {
+        let window = plan(vec![(percentile.clone(), frame)], true);
+        let cost = |rows| super::super::eval::cost(&window, rows, 1, rows, 0).unwrap();
+        for unit in [300_usize, 50_000] {
+            let whole = cost(unit);
+            for batch in [1_usize, 8, 100] {
+                let sum = (unit / batch) * cost(batch)
+                    + if unit % batch == 0 {
+                        0
+                    } else {
+                        cost(unit % batch)
+                    };
+                assert!(sum >= whole, "unit {unit}, batch {batch}: {sum} < {whole}");
+            }
+        }
+    }
+}
+
+/// Feeds `input` to `local`, spilling on every refusal and after every `every` batches (0: only on a refusal),
+/// then ends the input.
+#[expect(
+    clippy::panic,
+    reason = "a test helper: an unexpected operator output fails the test"
+)]
+async fn ingest(
+    op: &Window,
+    local: &mut crate::operator::LocalState,
+    ctx: &TaskContext,
+    input: &[Batch],
+    every: usize,
+) -> Vec<Batch> {
+    let mut got = Vec::new();
+    for (k, b) in input.iter().enumerate() {
+        loop {
+            match op.execute(b, local).unwrap() {
+                OperatorOutput::NeedMoreInput(o) => {
+                    got.extend(o);
+                    break;
+                }
+                OperatorOutput::HaveMoreOutput(o) => got.push(o),
+                OperatorOutput::NeedMemory { bytes } => {
+                    assert!(op.spill(local, bytes, ctx).await.unwrap() > 0);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        if every > 0 && (k + 1) % every == 0 {
+            op.spill(local, 1, ctx).await.unwrap();
+        }
+    }
+    while let Some(b) = op.finish(local).unwrap() {
+        got.push(b);
+    }
+    op.end_input(local, ctx).await.unwrap();
+    got
+}
+
+/// One flush step of `local` into `got`, granting what the pool grants on `NeedMemory`; `true` when done.
+async fn flush_step(
+    op: &Window,
+    local: &mut crate::operator::LocalState,
+    ctx: &TaskContext,
+    got: &mut Vec<Batch>,
+) -> crate::Result<bool> {
+    match op.flush(local, ctx).await? {
+        crate::operator::FlushOutput::Batch(b) => got.push(b),
+        crate::operator::FlushOutput::Continue => {}
+        crate::operator::FlushOutput::NeedMemory { bytes } => {
+            let mut r = ctx.consumer().reservation();
+            if r.try_grow(bytes).is_ok() {
+                r.shrink_to_credit(bytes);
+            }
+        }
+        crate::operator::FlushOutput::Done => return Ok(true),
+    }
+    Ok(false)
+}
+
+/// The window's partitions evaluated from their own files so far.
+fn external(op: &Window) -> u64 {
+    op.counters
+        .external
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Rows read back in the flush phase cannot spill, so one driver's flush phase leaves a quarter of the pool's limit
+/// to the operators after the window: a partition that would take more is evaluated from its own file. Before, the
+/// flush phase buffered rows until the pool refused them, and the aggregate above another window driver was refused
+/// its first batch (`krishiv-session` `udaf` `window_partitions_read_back_from_disk_keep_the_udaf_results`, flaky).
+#[tokio::test]
+async fn one_flushing_driver_leaves_a_quarter_of_the_pool_free() {
+    let limit = 8 << 20;
+    let rows: Vec<Row> = (0..40_000)
+        .map(|i| (Some(0), Some(i), i, Some(i % 1_000)))
+        .collect();
+    let input: Vec<Batch> = rows.chunks(1_000).map(batch).collect();
+    let window = plan(functions(), true);
+    let plain = Window::new(schema(), window.clone(), true, None).unwrap();
+    let (_r, plain_ctx) = task(1 << 30);
+    let want = outputs(
+        &drive(&plain, &plain_ctx, &input).unwrap(),
+        window.functions.len(),
+    );
+    let (_dir, scope) = spill_scope();
+    let op = Window::new(schema(), window.clone(), true, Some(scope)).unwrap();
+    let (root, ctx) = task(limit);
+    let mut local = op.local_state(&ctx).unwrap();
+    let mut got = ingest(&op, &mut local, &ctx, &input, 0).await;
+    let mut peak = 0;
+    while !flush_step(&op, &mut local, &ctx, &mut got).await.unwrap() {
+        peak = peak.max(root.reserved());
+    }
+    assert!(
+        external(&op) > 0,
+        "the partition was evaluated from its own file"
+    );
+    assert!(
+        peak <= limit - limit / 4,
+        "the flush phase held {peak} of {limit} bytes"
+    );
+    assert_eq!(outputs(&got, window.functions.len()), want);
+    drop((got, local));
+    ctx.consumer().consumer().release_credit();
+    drop(ctx);
+    assert_eq!(root.reserved(), 0, "the query pool is empty at the end");
+}
+
+/// The window's drivers in their flush phase share the three quarters: two drivers of one window on one pool,
+/// flushing in turn, together leave a quarter of the limit free (review of db82e9f60, finding 1: each driver took
+/// three quarters of its own).
+#[tokio::test]
+async fn flushing_drivers_together_leave_a_quarter_of_the_pool_free() {
+    let limit = 8 << 20;
+    let inputs: Vec<Vec<Batch>> = (0..2_i64)
+        .map(|p| {
+            let rows: Vec<Row> = (0..30_000)
+                .map(|i| (Some(p), Some(i), p * 100_000 + i, Some(i % 1_000)))
+                .collect();
+            rows.chunks(1_000).map(batch).collect()
+        })
+        .collect();
+    let window = plan(functions(), true);
+    let plain = Window::new(schema(), window.clone(), true, None).unwrap();
+    let (_r, plain_ctx) = task(1 << 30);
+    let want: Vec<Vec<String>> = inputs
+        .iter()
+        .map(|input| {
+            outputs(
+                &drive(&plain, &plain_ctx, input).unwrap(),
+                window.functions.len(),
+            )
+        })
+        .collect();
+    let (_dir, scope) = spill_scope();
+    let op = Window::new(schema(), window.clone(), true, Some(scope)).unwrap();
+    let (root, first) = task(limit);
+    let second = TaskContext::new(
+        Arc::clone(first.query()),
+        TokioExecutor::deterministic(1).unwrap(),
+        SpillOwner::new(),
+        OperatorId(0),
+        "window",
+    );
+    let ctxs = [first, second];
+    let mut locals: Vec<crate::operator::LocalState> =
+        ctxs.iter().map(|c| op.local_state(c).unwrap()).collect();
+    let mut got = [Vec::new(), Vec::new()];
+    for d in 0..2 {
+        // Every batch spills, so the drivers' rows are on disk when the flush phase starts.
+        got[d] = ingest(&op, &mut locals[d], &ctxs[d], &inputs[d], 1).await;
+    }
+    let (mut done, mut peak) = ([false, false], 0);
+    while !(done[0] && done[1]) {
+        for d in 0..2 {
+            if !done[d] {
+                done[d] = flush_step(&op, &mut locals[d], &ctxs[d], &mut got[d])
+                    .await
+                    .unwrap();
+                peak = peak.max(root.reserved());
+            }
+        }
+    }
+    assert!(
+        external(&op) > 0,
+        "a partition was evaluated from its own file"
+    );
+    assert!(
+        peak <= limit - limit / 4,
+        "the flush phase of two drivers held {peak} of {limit} bytes"
+    );
+    for d in 0..2 {
+        assert_eq!(outputs(&got[d], window.functions.len()), want[d]);
+    }
+    drop((got, locals));
+    for c in &ctxs {
+        c.consumer().consumer().release_credit();
+    }
+    drop(ctxs);
+    assert_eq!(root.reserved(), 0, "the query pool is empty at the end");
+}
+
+/// A driver that enters its flush phase after another one read back rows does not get a share of its own: what
+/// the first holds is counted, so the two together still leave a quarter of the limit free (review of 55958cf89,
+/// finding 1: the divisor rose after the first driver had taken three quarters).
+#[tokio::test]
+async fn a_driver_flushing_later_counts_what_the_first_holds() {
+    let limit = 8 << 20;
+    let inputs: Vec<Vec<Batch>> = (0..2_i64)
+        .map(|p| {
+            let rows: Vec<Row> = (0..40_000)
+                .map(|i| (Some(p), Some(i), p * 100_000 + i, Some(i % 1_000)))
+                .collect();
+            rows.chunks(1_000).map(batch).collect()
+        })
+        .collect();
+    let window = plan(functions(), true);
+    let plain = Window::new(schema(), window.clone(), true, None).unwrap();
+    let (_r, plain_ctx) = task(1 << 30);
+    let want: Vec<Vec<String>> = inputs
+        .iter()
+        .map(|input| {
+            outputs(
+                &drive(&plain, &plain_ctx, input).unwrap(),
+                window.functions.len(),
+            )
+        })
+        .collect();
+    let (_dir, scope) = spill_scope();
+    let op = Window::new(schema(), window.clone(), true, Some(scope)).unwrap();
+    let (root, first) = task(limit);
+    let second = TaskContext::new(
+        Arc::clone(first.query()),
+        TokioExecutor::deterministic(1).unwrap(),
+        SpillOwner::new(),
+        OperatorId(0),
+        "window",
+    );
+    let ctxs = [first, second];
+    let mut locals: Vec<crate::operator::LocalState> =
+        ctxs.iter().map(|c| op.local_state(c).unwrap()).collect();
+    let mut got = [Vec::new(), Vec::new()];
+    // Driver 0 alone: its input ends and it reads back until it holds more than half of the limit.
+    got[0] = ingest(&op, &mut locals[0], &ctxs[0], &inputs[0], 1).await;
+    let mut done = [false, false];
+    let mut peak = 0;
+    while root.reserved() <= limit / 2 {
+        done[0] = flush_step(&op, &mut locals[0], &ctxs[0], &mut got[0])
+            .await
+            .unwrap();
+        peak = peak.max(root.reserved());
+        assert!(!done[0], "driver 0 read back more than half of the limit");
+    }
+    // Then driver 1's input ends. Driver 0 keeps what it holds (the operator above it takes its time, so it is not
+    // stepped) while driver 1 reads back: driver 1's room is what is left under three quarters, so it goes to its
+    // file rather than take the pool past them.
+    got[1] = ingest(&op, &mut locals[1], &ctxs[1], &inputs[1], 1).await;
+    let before = external(&op);
+    while !done[1] && external(&op) == before {
+        done[1] = flush_step(&op, &mut locals[1], &ctxs[1], &mut got[1])
+            .await
+            .unwrap();
+        peak = peak.max(root.reserved());
+    }
+    // Then both finish.
+    while !(done[0] && done[1]) {
+        for d in 0..2 {
+            if !done[d] {
+                done[d] = flush_step(&op, &mut locals[d], &ctxs[d], &mut got[d])
+                    .await
+                    .unwrap();
+                peak = peak.max(root.reserved());
+            }
+        }
+    }
+    assert!(
+        external(&op) > 0,
+        "a partition was evaluated from its own file"
+    );
+    assert!(
+        peak <= limit - limit / 4,
+        "the flush phases of two drivers held {peak} of {limit} bytes"
+    );
+    for d in 0..2 {
+        assert_eq!(outputs(&got[d], window.functions.len()), want[d]);
+    }
+    drop((got, locals));
+    for c in &ctxs {
+        c.consumer().consumer().release_credit();
+    }
+    drop(ctxs);
+    assert_eq!(root.reserved(), 0, "the query pool is empty at the end");
+}
+
+/// A running `collect_list` cannot be evaluated from a file, so the flush phase's bound does not apply to it: a
+/// spilled partition whose read-back takes between three quarters of the limit and the limit is evaluated in memory,
+/// as the pool grants it (review of db82e9f60, finding 2: the bound sent it to its file, which refuses it).
+#[tokio::test]
+async fn a_growing_state_reads_back_past_three_quarters_of_the_limit() {
+    let running = WindowFrame::running(FrameUnits::Rows);
+    let window = plan(
+        vec![(agg(AggregateFunction::CollectList, Some(3)), running)],
+        true,
+    );
+    let rows: Vec<Row> = (0..1_500).map(|i| (Some(0), Some(i), i, Some(i))).collect();
+    let input: Vec<Batch> = rows.chunks(250).map(batch).collect();
+    let plain = Window::new(schema(), window.clone(), true, None).unwrap();
+    let (_r, plain_ctx) = task(1 << 30);
+    let want = outputs(&drive(&plain, &plain_ctx, &input).unwrap(), 1);
+    // What the flush phase holds for this partition, without a bound to meet.
+    let flush_peak = |limit: usize| {
+        let input = input.clone();
+        let window = window.clone();
+        async move {
+            let (_dir, scope) = spill_scope();
+            let op = Window::new(schema(), window, true, Some(scope)).unwrap();
+            let (root, ctx) = task(limit);
+            let mut local = op.local_state(&ctx).unwrap();
+            let mut got = ingest(&op, &mut local, &ctx, &input, 1).await;
+            let mut peak = 0;
+            let mut result = Ok(());
+            loop {
+                match flush_step(&op, &mut local, &ctx, &mut got).await {
+                    Ok(true) => break,
+                    Ok(false) => peak = peak.max(root.reserved()),
+                    Err(e) => {
+                        result = Err(e);
+                        break;
+                    }
+                }
+            }
+            (result.map(|()| outputs(&got, 1)), peak, external(&op))
+        }
+    };
+    let (out, need, _) = flush_peak(1 << 30).await;
+    assert_eq!(out.unwrap(), want);
+    // The partition's read-back is past three quarters of this limit and within it.
+    let limit = need + need / 5;
+    assert!(need > limit - limit / 4 && need <= limit);
+    let (out, _, external) = flush_peak(limit).await;
+    assert_eq!(out.unwrap(), want, "the partition is evaluated in memory");
+    assert_eq!(external, 0, "no partition was evaluated from its own file");
+}

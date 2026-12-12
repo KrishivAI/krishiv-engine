@@ -1131,6 +1131,53 @@ async fn a_local_relation_is_collected() {
     assert_eq!(rows(&again).num_rows(), 3);
 }
 
+/// An Arrow IPC stream of `(a: Int64, a: Utf8)`: a repeated column name, as `createDataFrame` allows.
+fn repeated_name_ipc() -> Vec<u8> {
+    use arrow_array::{Int64Array, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("a", DataType::Int64, true),
+        Field::new("a", DataType::Utf8, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int64Array::from(vec![1])),
+            Arc::new(StringArray::from(vec![Some("x")])),
+        ],
+    )
+    .expect("batch");
+    let mut out = Vec::new();
+    {
+        let mut w = arrow_ipc::writer::StreamWriter::try_new(&mut out, &schema).expect("writer");
+        w.write(&batch).expect("write");
+        w.finish().expect("finish");
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_relation_with_a_repeated_column_name_keeps_both_columns() {
+    let run = start().await;
+    let r = collect(
+        &run.channel,
+        request(root(local(Some(repeated_name_ipc()), None))),
+    )
+    .await
+    .expect("runs");
+    let got = rows(&r);
+    assert_eq!(got.num_rows(), 1);
+    assert_eq!(got.num_columns(), 2);
+    assert_eq!(
+        got.schema().field(0).data_type(),
+        &arrow_schema::DataType::Int64
+    );
+    assert_eq!(
+        got.schema().field(1).data_type(),
+        &arrow_schema::DataType::Utf8
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_relation_applies_its_schema_eagerly() {
     let run = start().await;
@@ -2512,4 +2559,48 @@ async fn a_3_5_client_gets_the_3_5_ansi_default_through_execute_plan() {
         .await
         .expect_err("4.1 raises");
     assert_eq!(error_class(&e), "DIVIDE_BY_ZERO");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_root_sql_relation_runs_a_command_once_and_streams_its_rows() {
+    let run = start().await;
+    // Spark 4.2.0 ExecutePlan of a root `sql`: a command runs once, at execute time.
+    let r = collect(
+        &run.channel,
+        request(root(sql("CREATE TEMPORARY VIEW root_v AS SELECT 7 AS n"))),
+    )
+    .await
+    .expect("a command as a root relation runs");
+    assert!(batches(&r).iter().all(|b| b.row_count == 0), "{r:?}");
+    // SHOW TABLES answers (namespace, tableName, isTemporary) rows, not a parse error.
+    let r = collect(&run.channel, request(root(sql("SHOW TABLES"))))
+        .await
+        .expect("runs");
+    let rows: Vec<RecordBatch> = batches(&r).iter().flat_map(|b| read_ipc(&b.data)).collect();
+    let names: Vec<_> = rows[0]
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
+    assert_eq!(names, ["namespace", "tableName", "isTemporary"]);
+    assert_eq!(
+        rows.iter().map(RecordBatch::num_rows).sum::<usize>(),
+        1,
+        "{rows:?}"
+    );
+    // SHOW NAMESPACES, and a plain query still runs as a query.
+    let r = collect(&run.channel, request(root(sql("SHOW NAMESPACES"))))
+        .await
+        .expect("runs");
+    assert!(!batches(&r).is_empty(), "{r:?}");
+    let r = collect(&run.channel, request(root(sql("SELECT 1 AS a"))))
+        .await
+        .expect("runs");
+    assert_eq!(batches(&r).iter().map(|b| b.row_count).sum::<i64>(), 1);
+    // A parse error stays PARSE_SYNTAX_ERROR.
+    let e = collect(&run.channel, request(root(sql("SELEC 1"))))
+        .await
+        .unwrap_err();
+    assert_eq!(error_class(&e), "PARSE_SYNTAX_ERROR");
 }

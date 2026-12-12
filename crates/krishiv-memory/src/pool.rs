@@ -349,6 +349,12 @@ impl Consumer {
         self.credit.as_ref().is_some_and(|c| c.holding())
     }
 
+    /// Whether a finalize of the consumer is in progress
+    /// ([`crate::ConsumerHandle::finishing`]).
+    pub(crate) fn finishing(&self) -> bool {
+        self.credit.as_ref().is_some_and(|c| c.finishing())
+    }
+
     /// The name the consumer registered with.
     pub(crate) fn name(&self) -> &str {
         &self.name

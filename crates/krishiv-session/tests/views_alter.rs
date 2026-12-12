@@ -6,6 +6,7 @@ use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType as ArrowType;
 use futures::executor::block_on;
+use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::Session;
 
 fn session(dir: &std::path::Path) -> Session {
@@ -190,7 +191,7 @@ fn alter_view() {
     run(&s, "ALTER VIEW v SET TBLPROPERTIES ('k' = 'v')");
     assert_eq!(
         class(&s, "ALTER VIEW t AS SELECT 1"),
-        "EXPECT_VIEW_NOT_TABLE.USE_ALTER_TABLE"
+        "EXPECT_VIEW_NOT_TABLE.NO_ALTERNATIVE"
     );
     assert_eq!(
         class(&s, "ALTER VIEW nope AS SELECT 1"),
@@ -201,10 +202,9 @@ fn alter_view() {
         class(&s, "ALTER VIEW v AS SELECT * FROM tv"),
         "INVALID_TEMP_OBJ_REFERENCE"
     );
-    assert_eq!(
-        class(&s, "ALTER VIEW v RENAME TO v2"),
-        "KRISHIV_UNSUPPORTED_FEATURE"
-    );
+    run(&s, "ALTER VIEW v RENAME TO v2");
+    assert_eq!(col0(&s, "SELECT CAST(a AS STRING) FROM v2"), ["2"]);
+    assert_eq!(class(&s, "SELECT * FROM v"), "TABLE_OR_VIEW_NOT_FOUND");
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn rename_moves_a_managed_table() {
     // A table never changes namespace.
     assert_eq!(
         class(&s, "ALTER TABLE u RENAME TO d.w"),
-        "_LEGACY_ERROR_TEMP_1073"
+        "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH"
     );
     assert!(dir.path().join("u").is_dir());
     run(&s, "CREATE TABLE x (a INT)");
@@ -275,7 +275,7 @@ fn rename_moves_a_managed_table() {
     );
     assert_eq!(
         class(&s, "ALTER TABLE u RENAME TO nodb.y"),
-        "SCHEMA_NOT_FOUND"
+        "RENAME_TABLE_SOURCE_DESTINATION_DATABASE_MISMATCH"
     );
     // A bare target stays in the source's namespace, whatever is current.
     run(&s, "CREATE TABLE d.m (a INT)");
@@ -356,4 +356,22 @@ fn a_dropped_namespace_is_left_even_when_a_directory_cannot_go() {
     run(&s, "USE gone");
     run(&s, "DROP DATABASE gone");
     assert_eq!(col0(&s, "SELECT current_database()"), ["default"]);
+}
+
+#[test]
+fn a_temp_view_rename_refuses_a_new_name_with_a_database() {
+    for (profile, expected) in [
+        (SparkProfile::V3_5, "_LEGACY_ERROR_TEMP_1074"),
+        (SparkProfile::V4_3, "RENAME_TEMP_VIEW_WITH_DATABASE"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Session::builder()
+            .profile(profile)
+            .config("spark.sql.warehouse.dir", dir.path().to_str().unwrap())
+            .build()
+            .unwrap();
+        run(&s, "CREATE TEMPORARY VIEW tv AS SELECT 1 AS a");
+        assert_eq!(class(&s, "ALTER VIEW tv RENAME TO default.x"), expected);
+        assert_eq!(col0(&s, "SELECT CAST(a AS STRING) FROM tv"), ["1"]);
+    }
 }

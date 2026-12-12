@@ -58,6 +58,7 @@ impl Parser<'_> {
         if let Some((at, sym, how)) = self.matched
             && at == self.far
             && self.extra != Some(at)
+            && self.no_recovery != Some(at)
             && self.missing.is_none_or(|(m, _)| m != at)
         {
             let fits = |edited: Vec<Token>, past: usize| {

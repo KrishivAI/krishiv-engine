@@ -589,12 +589,16 @@ fn create_full_view_errors() {
         e.error.message_parameters(),
         [("tableIdent", "`db`.`v`".to_owned())]
     );
-    // `session` and `system.session` are a temporary view's own.
-    assert!(matches!(
-        checked("CREATE TEMPORARY VIEW session.v AS SELECT 1"),
-        ast::Statement::CreatePermanentView(_)
-    ));
-    checked("CREATE TEMPORARY VIEW system.session.v AS SELECT 1");
+    // `session` and `system.session` are a temporary view's own: it reads as the one-part view.
+    for sql in [
+        "CREATE TEMPORARY VIEW session.v AS SELECT 1",
+        "CREATE TEMPORARY VIEW system.session.v AS SELECT 1",
+    ] {
+        assert!(
+            matches!(checked(sql), ast::Statement::CreateView(v) if v.name.value == "v"),
+            "{sql}"
+        );
+    }
     checked("CREATE TEMPORARY VIEW session.v USING parquet");
     // `OR REPLACE` with `IF NOT EXISTS` fails on every view, naming the
     // view as written, before the query is checked.
@@ -1937,6 +1941,19 @@ fn time_travel_suffix_errors_point_at_spark_s_fragments() {
     let e = err("SELECT * FROM t@20190129003758000 VERSION AS OF 2");
     assert_eq!(e.error.error_class(), ErrorClass::MultipleTimeTravelSpec);
     assert_eq!((e.span.start, e.span.end), (34, 49));
+    // Each release's own text.
+    assert!(e.error.to_string().contains("in more than one of"));
+    let v4_2 = ParserOptions {
+        spark_4_3: false,
+        ..ParserOptions::default()
+    };
+    let e =
+        parse_statement("SELECT * FROM t@20190129003758000 VERSION AS OF 2", &v4_2).unwrap_err();
+    assert!(
+        e.error
+            .to_string()
+            .contains("in both the time travel clause and options")
+    );
     let e = err("SELECT * FROM t@123");
     assert_eq!(
         e.error.error_class(),

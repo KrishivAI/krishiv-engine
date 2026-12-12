@@ -28,6 +28,7 @@ use std::str::FromStr;
 
 use jiff::Timestamp;
 use jiff::tz::{Offset, TimeZone};
+use krishiv_types::{DayTimeField, YearMonthField};
 
 /// The session time zone of `SQLQueryTestSuite` (its test JVM runs in this zone).
 pub const SUITE_TIME_ZONE: &str = "America/Los_Angeles";
@@ -336,9 +337,9 @@ pub enum Cell {
     Timestamp(i64),
     /// TIMESTAMP_NTZ as microseconds of local time since the epoch.
     TimestampNtz(i64),
-    /// INTERVAL YEAR TO MONTH (any fields) as months.
+    /// INTERVAL YEAR TO MONTH (any fields) as months, no finer than the type's end field.
     YearMonth(i32),
-    /// INTERVAL DAY TO SECOND (any fields) as microseconds.
+    /// INTERVAL DAY TO SECOND (any fields) as microseconds, no finer than the type's end field.
     DayTime(i64),
     /// INTERVAL (calendar): months, days and microseconds.
     Calendar {
@@ -513,6 +514,27 @@ fn zone_offset(zone: &TimeZone, secs: i64) -> i64 {
         secs
     };
     Timestamp::from_second(folded).map_or(0, |ts| i64::from(zone.to_offset(ts).seconds()))
+}
+
+/// `months` as Spark prints them for an interval ending at `end`: `HiveResult` drops what is finer
+/// than the end field, toward zero, while the value itself keeps it (`cast(1.5 as interval year)`
+/// prints `1-0` and holds 18 months).
+pub(super) fn year_month_to_field(months: i32, end: YearMonthField) -> i32 {
+    match end {
+        YearMonthField::Year => months / 12 * 12,
+        YearMonthField::Month => months,
+    }
+}
+
+/// [`year_month_to_field`] for a day-time interval.
+pub(super) fn day_time_to_field(micros: i64, end: DayTimeField) -> i64 {
+    let unit: i64 = match end {
+        DayTimeField::Day => 86_400_000_000,
+        DayTimeField::Hour => 3_600_000_000,
+        DayTimeField::Minute => 60_000_000,
+        DayTimeField::Second => 1,
+    };
+    micros / unit * unit
 }
 
 /// Hive-style year-month interval: `y-m`, with a leading `-` when negative.
@@ -832,6 +854,15 @@ mod tests {
         assert_eq!(one(&Cell::YearMonth(i32::MIN)), "-178956970-8");
         assert_eq!(one(&Cell::DayTime(-1)), "-0 00:00:00.000001000");
         assert_eq!(one(&Cell::DayTime(93_784_005_000)), "1 02:03:04.005000000");
+        // Spark 4.2.0 `spark-sql`: `cast(-80.654321BD as interval minute)` and
+        // `cast(-0.5BD as interval minute)`, `cast(-2.75BD as interval year)`.
+        let minutes = |us| Cell::DayTime(day_time_to_field(us, DayTimeField::Minute));
+        assert_eq!(one(&minutes(-4_839_259_260)), "-0 01:20:00.000000000");
+        assert_eq!(one(&minutes(-30_000_000)), "0 00:00:00.000000000");
+        let days = Cell::DayTime(day_time_to_field(129_600_000_000, DayTimeField::Day));
+        assert_eq!(one(&days), "1 00:00:00.000000000");
+        let years = Cell::YearMonth(year_month_to_field(-33, YearMonthField::Year));
+        assert_eq!(one(&years), "-2-0");
         let cal = |months, days, micros| {
             one(&Cell::Calendar {
                 months,

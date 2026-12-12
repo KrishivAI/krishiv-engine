@@ -177,6 +177,7 @@ fn pushdowns(req: &ScanRequest) -> ScanPushdowns {
         metadata: req.metadata_cols,
         row_id: false,
         partition_order: false,
+        sorted_bounds: None,
     }
 }
 

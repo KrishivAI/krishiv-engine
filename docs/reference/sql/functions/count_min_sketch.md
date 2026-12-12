@@ -11,7 +11,7 @@ confidence and seed. The result is an array of bytes, which can be deserialized 
 `CountMinSketch` before usage. Count-min sketch is a probabilistic data structure used for
 cardinality estimation using sub-linear space.
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 3.5 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 3.5 and later.
 
 ## Syntax
 
@@ -42,7 +42,7 @@ count_min_sketch(col, eps, confidence, seed)
 ## Version history
 
 - Added in Spark 2.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

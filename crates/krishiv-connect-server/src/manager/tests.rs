@@ -7,9 +7,11 @@ use krishiv_session::Session;
 use krishiv_session::auth::{Authenticated, Method, Role};
 
 use super::{SessionLimits, SessionManager};
+use crate::artifacts::{ArtifactLimits, ArtifactStore};
 
 const ID: &str = "8f0e4c55-5ad0-4d1e-9a3c-3a1b0b2c7d10";
 const ID2: &str = "1d6a3c1e-77b2-4c55-8d0f-0a6c2e9b4f21";
+const ID3: &str = "2b1c6e0a-0f3d-4f7e-9a51-7c6d5e4f3a21";
 
 fn user(name: &str) -> Authenticated {
     Authenticated::new(
@@ -394,6 +396,46 @@ fn sessions_are_bound_without_groups() {
         .expect("same owner, other groups");
     assert!(Arc::ptr_eq(&a, &b));
     assert_eq!(m.counts().live, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#[tokio::test] blocks on its own runtime"
+)]
+async fn a_clone_counts_against_an_impersonated_principals_cap() {
+    // The cap is per principal without the act-as groups, which are part of the owner: a
+    // clone must count under the same key as a create, and its release give back that slot.
+    let m = manager(SessionLimits {
+        max_sessions_per_principal: 2,
+        ..SessionLimits::default()
+    });
+    let store = Arc::new(ArtifactStore::new(ArtifactLimits::default()));
+    let mut front = with_groups(alice(), &["etl"]);
+    front.principal.delegated_by = Some("gateway".to_owned());
+    let source = m.get_or_create(&front, ID, None, "u").expect("create");
+    m.clone_session(&store, &front, &source, ID2)
+        .await
+        .expect("the second slot");
+    let e = m.get_or_create(&front, ID3, None, "u").unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("krishiv.connect.maxSessionsPerPrincipal"),
+        "the clone fills the cap: {e}"
+    );
+    let e = m
+        .clone_session(&store, &front, &source, ID3)
+        .await
+        .unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_SESSION_LIMIT");
+    // Releasing the clone frees exactly its own slot.
+    m.release(&front, ID2, false);
+    m.get_or_create(&front, ID3, None, "u")
+        .expect("one slot free");
+    let e = m
+        .get_or_create(&front, "3c2d7f1b-1a4e-4a8f-8b62-8d7e6f5a4b32", None, "u")
+        .unwrap_err();
+    assert_eq!(class(&e), "KRISHIV_SESSION_LIMIT");
 }
 
 #[test]

@@ -60,7 +60,8 @@ Vectorised compute kernels (SIMD) with Spark semantics, Spark-observable Murmur3
   their elements, structs their fields, maps each key then value). A column is resolved to a `Col` plan once, rows only match on the variant. The
   analyzer's MAP rejection (`DATATYPE_MISMATCH.HASH_MAP_TYPE` without `spark.sql.legacy.allowHashOnMapType`) is the caller's check.
   A calendar interval (the `krishiv_types::calendar` struct carrier) hashes microseconds, then months, and skips days, as Spark's
-  codegen path does. Unsupported types (dictionary, 256-bit decimal, time of day, a raw month-day-nano interval) are `KRISHIV_UNSUPPORTED_FEATURE`.
+  codegen path does before 4.3; `hash_interpreted`/`xxhash64_interpreted` hash the days between the two (the `hash`/`xxhash64`
+  functions under the 4.3 profile, and `approx_count_distinct` on every version). Unsupported types (dictionary, 256-bit decimal, time of day, a raw month-day-nano interval) are `KRISHIV_UNSUPPORTED_FEATURE`.
   `hash/routing.rs` (P2-T175) is not a Spark function: the engine's seedless routing hash `H_kg` version 1 (XXH64 seed 0 of
   the normalized little-endian key bytes, folded over several columns from `FOLD_INIT`; carrier-independent: dictionary,
   view, offset and narrow-decimal carriers hash as their values), key groups (top 12 bits) and key-group-range
@@ -81,7 +82,7 @@ Vectorised compute kernels (SIMD) with Spark semantics, Spark-observable Murmur3
   trimming are assumed, unverified against a Spark run), `trunc`/`date_trunc` (`TruncUnit`:
   Spark's unit names and aliases; an hour or a day is assumed to keep the start's offset in a DST overlap, the date levels start the local
   day), `months_between` (31-day months, whole months for equal or last days; the time of day in whole seconds counted from the
-  instant the local day starts is matrix-pinned in UTC and assumed across DST), `make_date` (`DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION` with the `java.time` message under
+  instant the local day starts is matrix-pinned in UTC and assumed across DST), `make_date` (`DATETIME_FIELD_OUT_OF_BOUNDS.WITH_SUGGESTION` (`.WITHOUT_SUGGESTION` from 4.3) with the `java.time` message under
   ANSI, NULL without) and the zone conversions `from_utc_timestamp`/`to_utc_timestamp`/`convert_timezone` (`Zones`: one zone, or
   one per row with `None` for a NULL zone; `DATETIME_OVERFLOW` under ANSI, NULL without, like `next_day`'s bad name and
   `make_date`'s bad field). `last_day`/`next_day` int-wrap at the range ends is assumed, unverified against a Spark run

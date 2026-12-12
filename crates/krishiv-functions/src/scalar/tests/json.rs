@@ -853,3 +853,41 @@ fn schema_of_json_deep_nesting_is_null() {
     let out = f.invoke(&[col(&json)], json.len()).unwrap();
     assert_eq!(text(&out), owned(&[None]));
 }
+
+/// As Spark 4.3.0: the mode name is not trimmed (` FAILFAST` is PERMISSIVE), and a lone surrogate in a
+/// string value reads as `?`.
+#[test]
+fn from_json_keeps_the_mode_text_and_replaces_lone_surrogates() {
+    let json = strs(&[Some("{")]);
+    let schema = strs(&[Some("n STRING")]);
+    let mode = opts(&[("mode", " FAILFAST")]);
+    let f = bind_scalar(
+        "from_json",
+        &[
+            json.data_type().clone().into(),
+            schema_arg_of(&schema),
+            BindArg::Literal(Arc::clone(&mode)),
+        ],
+        &BindOptions::new(),
+    )
+    .unwrap();
+    let out = f
+        .invoke(&[col(&json), lit(&schema), lit(&mode)], 1)
+        .expect("a malformed record is not an error in PERMISSIVE");
+    let st = out.as_any().downcast_ref::<StructArray>().unwrap();
+    assert!(st.column(0).is_null(0));
+
+    let out = run_with_schema(
+        "from_json",
+        &[
+            Some("{\"n\":\"\\ud800\"}"),
+            Some("{\"n\":\"a\\udc00b\"}"),
+            Some("{\"n\":\"\\ud800\\ud83d\\ude00\"}"),
+        ],
+        "n STRING",
+    );
+    let st = out.as_any().downcast_ref::<StructArray>().unwrap();
+    let n = st.column(0).as_string_view();
+    let got: Vec<Option<&str>> = n.iter().collect();
+    assert_eq!(got, [Some("?"), Some("a?b"), Some("?\u{1f600}")]);
+}

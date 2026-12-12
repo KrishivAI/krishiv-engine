@@ -73,6 +73,15 @@ fn windows_inputs(c: &CallTypes<'_>) -> Vec<InputType> {
     ]
 }
 
+/// The time of `__session_time`: Spark's `SessionWindow` takes a timestamp type and casts a string or a date.
+fn session_time(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
+    let t = match c.data_type(0) {
+        Some(DataType::TimestampNtz) => DataType::TimestampNtz,
+        _ => DataType::Timestamp,
+    };
+    Ok(ArgType::new(t, true))
+}
+
 /// `array<struct<start: T, end: T>>` for the time column's type `T` (`timestamp` or `timestamp_ntz`):
 /// NULL for a NULL time.
 fn windows(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
@@ -122,6 +131,14 @@ pub(super) fn specs() -> Vec<Spec> {
         &Inputs::Built(InputBuilder(windows_inputs)),
         windows,
     );
+    out.extend(scalar(
+        &["__session_time"],
+        &Inputs::Expects(vec![InputType::OneOf(vec![
+            DataType::Timestamp,
+            DataType::TimestampNtz,
+        ])]),
+        session_time,
+    ));
     out.extend(scalar(
         &["__window_time"],
         &Inputs::Expects(vec![InputType::Any]),

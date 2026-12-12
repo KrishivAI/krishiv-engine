@@ -243,6 +243,12 @@ message TableWriteRequest {
   // Plain text only: an inline secret or a URL with credentials fails to encode.
   repeated MapLiteralEntry options = 5;
   optional string write_id = 6;
+  // feature: table_write_base
+  // The table as the planner pinned it; absent: no table yet (`TableVersion` absent).
+  TableBase base = 7;
+  // feature: table_write_base
+  // What the statement read from its own target; absent: no scan of the target.
+  ReadContext read = 8;
 }
 
 // feature: table_write
@@ -269,6 +275,60 @@ message RowLevelWriteRequest {
   // Plain text only, as `TableWriteRequest.options`.
   repeated MapLiteralEntry options = 6;
   optional string write_id = 7;
+  // feature: table_write_base
+  // As `TableWriteRequest.base`, with the isolation level read at planning.
+  TableBase base = 8;
+  // feature: table_write_base
+  // As `TableWriteRequest.read`.
+  ReadContext read = 9;
+}
+
+// feature: table_write_base
+// The table state a write was planned against (commit protocol §4).
+message TableBase {
+  oneof version {
+    IcebergVersion iceberg = 1;
+    DeltaVersion delta = 2;
+  }
+  optional int32 schema_id = 3;
+  optional int32 spec_id = 4;
+  optional uint32 format_version = 5;
+  optional string metadata_id = 6;
+  Isolation isolation = 7;
+}
+
+// feature: table_write_base
+message IcebergVersion {
+  string table_uuid = 1;
+  string ref_name = 2;
+  // Absent: an empty table, or a ref the write creates.
+  optional sint64 snapshot_id = 3;
+}
+
+// feature: table_write_base
+message DeltaVersion {
+  uint64 version = 1;
+}
+
+// feature: table_write_base
+// An Iceberg row-level write's isolation level; unspecified: none read.
+enum Isolation {
+  ISOLATION_UNSPECIFIED = 0;
+  ISOLATION_SERIALIZABLE = 1;
+  ISOLATION_SNAPSHOT = 2;
+}
+
+// feature: table_write_base
+// What a statement read from its own target.
+message ReadContext {
+  // The OR over every scan of the target (an expression table index); absent: some scan
+  // read the whole table.
+  optional uint32 filter = 1;
+  // The union of the file paths every scan read, each once; meaningful only when
+  // `files_known`.
+  repeated string files = 2;
+  // False: the files read are not known, so every file counts as read.
+  bool files_known = 3;
 }
 
 // feature: table_write
@@ -785,6 +845,15 @@ message AggregateNode {
   // F-C2b); only a hash aggregate breaker runs such a plan.
   // feature: finalize_state
   bool unique_keys = 6;
+  // ignorable: the input column of the one grouping key that may run as
+  // sorted runs (a hint; the scan proves it at run time, and a reader that
+  // skips it runs the hash aggregate with the same result).
+  optional uint64 sorted_key = 7;
+  // The grouping columns from this position of `group_by` on keep their map
+  // entry order: the distinct arguments of a DISTINCT aggregate's phases.
+  // Absent sorts every key's maps.
+  // feature: distinct_map_order
+  optional uint64 unsorted_map_keys_from = 8;
 }
 
 enum AggregateOutput {
@@ -1162,6 +1231,38 @@ message AsOfMerge {
   // feature: as_of_join
   // The distance counts on every passing pair, in both directions (Spark's Connect form).
   bool distance_on_every_pair = 6;
+  // feature: as_of_join_sort_operands
+  // The columns the inputs sort by when they are not the as-of columns.
+  optional AsOfSortColumns sort = 7;
+  // feature: as_of_join_sort_operands
+  // Out of sort order: the left value's ANSI cast, raised on a left row whose try-mode value failed
+  // when it meets its first right row.
+  optional Residual left_cast = 8;
+  // feature: as_of_join_sort_operands
+  // Out of sort order: the right value's ANSI cast, raised on a right row whose try-mode value
+  // failed when the scan reaches it with a left row open.
+  optional Residual right_cast = 9;
+  // feature: as_of_join_local_descent
+  // Forward on TIMESTAMP values in a session time zone whose local time runs backwards: the zone's
+  // id. A left row moves on from its first passing right row while the next passing row's local
+  // date-time is strictly smaller (Spark 4.3.0's forward scan by `R - L` over local date-times).
+  // With `distance_on_every_pair` (the Connect form, either direction; feature
+  // as_of_join_local_check) the merge instead raises on a match an instant beyond a DST fallback
+  // could undercut, where Spark's `min_by` ranks by local date-times.
+  optional string local_zone = 10;
+}
+
+// feature: as_of_join_sort_operands
+// The columns an as-of join's inputs sort by: Spark sorts by the operands before the comparison's
+// coercion, and the merge compares the coerced as-of columns.
+message AsOfSortColumns {
+  // feature: as_of_join_sort_operands
+  uint64 left = 1;
+  // feature: as_of_join_sort_operands
+  uint64 right = 2;
+  // feature: as_of_join_sort_operands
+  // The as-of columns are in this sort's order (each an order-keeping cast of its sort column).
+  bool monotone = 3;
 }
 
 // feature: as_of_join

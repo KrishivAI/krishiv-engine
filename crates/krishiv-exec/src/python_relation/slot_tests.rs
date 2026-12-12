@@ -1987,3 +1987,5 @@ impl ScalarExpr for RowOf {
         Ok(Arc::new(arrow_array::StructArray::from(batch.clone())))
     }
 }
+
+mod barrier;

@@ -6,6 +6,20 @@ use std::sync::Arc;
 
 use crate::sync::{AtomicUsize, Event, Mutex, Ordering, lock};
 
+/// A driver's place among the logical partitions of its pipeline: which
+/// morsels it may claim ([`MorselCursor::claim_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lane {
+    /// This lane, below `count`.
+    pub index: usize,
+    /// The pipeline's lanes.
+    pub count: usize,
+    /// A block of consecutive claim ordinals ([`MorselCursor::claim_block`];
+    /// a sink that [keeps source order](crate::Sink::keeps_source_order)),
+    /// else every `count`-th ([`MorselCursor::claim_strided`]).
+    pub contiguous: bool,
+}
+
 /// Hands out morsel indices `0..len` to drivers, each exactly once: one
 /// atomic increment per claim, so drivers balance load by pulling. Seeded,
 /// the order is a fixed permutation (deterministic test mode).
@@ -72,19 +86,38 @@ impl MorselCursor {
 }
 
 impl MorselCursor {
+    /// The `j`-th claim of lane `lane` out of `lanes` when each lane owns one
+    /// block of consecutive claim ordinals, `lane * len / lanes` up to the
+    /// next lane's start: lane order is then claim order, which strided lanes
+    /// give only while there are no more morsels than lanes. `None` once the
+    /// block is used up (or `lanes` is zero).
+    pub fn claim_block(&self, lane: usize, lanes: usize, j: usize) -> Option<(u64, usize)> {
+        if lane >= lanes {
+            return None;
+        }
+        // `u128`: `lane * len` cannot overflow.
+        let start = |k: usize| {
+            usize::try_from(k as u128 * self.len as u128 / lanes as u128).unwrap_or(self.len)
+        };
+        let i = j.checked_add(start(lane))?;
+        if i >= start(lane + 1) {
+            return None;
+        }
+        Some((i as u64, self.order.as_ref().map_or(i, |o| o[i])))
+    }
+
     /// The next claim of a driver: from the shared sequence, or, for a
-    /// logical-partition driver (`lane` is `(lane, lanes)`, see
-    /// [`claim_strided`](Self::claim_strided)), from its own lane, with `taken`
+    /// logical-partition driver, from its own [`Lane`], with `taken`
     /// counting the claims it made.
-    pub fn claim_for(
-        &self,
-        lane: Option<(usize, usize)>,
-        taken: &mut usize,
-    ) -> Option<(u64, usize)> {
-        let Some((lane, lanes)) = lane else {
+    pub fn claim_for(&self, lane: Option<Lane>, taken: &mut usize) -> Option<(u64, usize)> {
+        let Some(l) = lane else {
             return self.claim_ordered();
         };
-        let got = self.claim_strided(lane, lanes, *taken)?;
+        let got = if l.contiguous {
+            self.claim_block(l.index, l.count, *taken)?
+        } else {
+            self.claim_strided(l.index, l.count, *taken)?
+        };
         *taken += 1;
         Some(got)
     }

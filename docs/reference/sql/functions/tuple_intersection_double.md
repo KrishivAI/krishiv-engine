@@ -10,7 +10,7 @@ Intersects two binary representations of Datasketches
 TupleSketch objects with double summary data type using a TupleSketch Intersection object.
 Users can set mode to 'sum', 'min', 'max', or 'alwaysone' (defaults to 'sum').
 
-**Applies to:** Krishiv 0.2.0 and above. Spark: 4.2 and later.
+**Applies to:** Krishiv 0.3.1 and above. Spark: 4.2 and later.
 
 ## Syntax
 
@@ -41,7 +41,7 @@ tuple_intersection_double(tupleSketch1, tupleSketch2, mode)
 ## Version history
 
 - Added in Spark 4.2.0.
-- Added in Krishiv 0.2.0.
+- Added in Krishiv 0.3.1.
 
 ## Related
 

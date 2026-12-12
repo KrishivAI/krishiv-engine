@@ -16,7 +16,7 @@ from krishiv.errors import (
     PySparkNotImplementedError,
     PySparkRuntimeError,
     PySparkTypeError,
-    SparkRuntimeException,
+    PythonException,
 )
 from krishiv.sql import SparkSession, datasource
 from krishiv.sql.datasource import (
@@ -652,7 +652,7 @@ def test_write_failure_calls_abort_and_raises(spark: SparkSession) -> None:
     Log.events = []
     spark.dataSource.register(Sink)
     df = spark.range(2).selectExpr("cast(id as int) as a")
-    with pytest.raises(SparkRuntimeException) as e:
+    with pytest.raises(PythonException) as e:
         df.write.format("sink").option("fail", "1").mode("append").save()
     assert e.value.getCondition() == "PYTHON_EXCEPTION"
     assert "write failed" in str(e.value)

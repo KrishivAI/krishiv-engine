@@ -57,7 +57,7 @@ impl AggCore {
             })
             .collect::<Result<_>>()?;
         let types: Vec<_> = fields.iter().map(|f| f.data_type().clone()).collect();
-        let encoder = KeyEncoder::new(&types)?;
+        let encoder = KeyEncoder::new(&types)?.sorting_maps_before(spec.unsorted_map_keys_from);
         // Every key gets a validity bit: batches may hold NULLs in a field
         // the spec's schema declares non-nullable (the arrow-row path
         // accepts them), and the row path must do what it does.
@@ -102,7 +102,7 @@ impl AggCore {
             let acc = UdfAcc::new(call, self.spec.udafs.as_ref(), self.spec.ansi)?;
             return Accumulator::udf(a, acc);
         }
-        Ok(Accumulator::new(a, self.spec.ansi)?.legacy_statistical(self.spec.legacy_statistical))
+        Ok(Accumulator::new(a, self.spec.ansi)?.moment_rules(self.spec.moments))
     }
 
     /// Row indices of a state batch per spill partition at `level` (level 0
@@ -462,6 +462,23 @@ pub(crate) enum TablePrepared {
 }
 
 impl Table {
+    /// The hash [`record_exchange`](Self::record_exchange) reports for each
+    /// row of `keys` (the grouping key columns): what this table would
+    /// store for them, so groups kept out of it (committed sorted runs)
+    /// count in a fused aggregate's exchange report as its own do.
+    pub(crate) fn key_hashes(&self, keys: &[ArrayRef], n: usize) -> Result<Vec<u64>> {
+        Ok(match self {
+            Self::Keys(t) if t.core.keys() == 0 => vec![0; n],
+            Self::Keys(t) => t
+                .core
+                .encode(keys, n)?
+                .iter()
+                .map(|r| t.seed.hash(r))
+                .collect(),
+            Self::Rows(t) => t.key_hashes(keys)?,
+        })
+    }
+
     /// Widens a narrow row table that is due to (`early`: while its input
     /// is still being folded, see [`RowTable::wants_widen_early`]), if
     /// `reserve` grants the bytes it needs while it runs (returned to the
@@ -485,6 +502,15 @@ impl Table {
             return Ok(Some(rows));
         }
         Ok(None)
+    }
+
+    /// Frees a row table's direct-path scratch (`RowTable::release_direct`);
+    /// `true` when it freed something.
+    pub(crate) fn release_direct(&self) -> bool {
+        match self {
+            Self::Keys(_) => false,
+            Self::Rows(t) => t.release_direct(),
+        }
     }
 
     pub(crate) fn not_worth_spilling(&self) -> bool {

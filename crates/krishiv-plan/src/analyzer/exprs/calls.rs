@@ -165,6 +165,53 @@ enum ClockPrecision {
     Nanos(u8),
 }
 
+/// Spark's `NamedParametersSupport.splitAndCheckNamedArguments`: positional arguments come first, then named ones; a
+/// positional argument after a named one, and a name given twice (compared as the session resolves names), are errors.
+pub(in crate::analyzer) fn check_argument_order(
+    parts: &[String],
+    names: &[Option<String>],
+    case_sensitive: bool,
+    origin: Origin,
+) -> Result<(), AnalysisError> {
+    let routine = || quoted(parts);
+    let param = |name: &str| quoted(std::slice::from_ref(&name.to_owned()));
+    let Some(first) = names.iter().position(Option::is_some) else {
+        return Ok(());
+    };
+    let mut seen: Vec<&str> = Vec::new();
+    for (i, name) in names.iter().enumerate().skip(first) {
+        match name {
+            None => {
+                let prev = i
+                    .checked_sub(1)
+                    .and_then(|j| names.get(j))
+                    .and_then(Option::as_deref)
+                    .unwrap_or_default();
+                return Err(AnalysisError::new(
+                    UnexpectedPositionalArgument {
+                        routine_name: routine(),
+                        parameter_name: param(prev),
+                    },
+                    origin,
+                ));
+            }
+            Some(name) => {
+                if seen.iter().any(|s| same(s, name, case_sensitive)) {
+                    return Err(AnalysisError::new(
+                        DuplicateRoutineParameterAssignmentDoubleNamedArgumentReference {
+                            routine_name: routine(),
+                            parameter_name: param(name),
+                        },
+                        origin,
+                    ));
+                }
+                seen.push(name);
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Resolver<'_> {
     /// The origin Spark's `time_bucket` builder writes: 1970-01-01 00:00:00 in the session zone for a `TIMESTAMP` (or anything that
     /// is not a `TIMESTAMP_NTZ`), the epoch for a `TIMESTAMP_NTZ`.
@@ -416,8 +463,18 @@ impl Resolver<'_> {
             .with_case_sensitive(self.ctx.conf.case_sensitive)
             .with_concat_binary_as_string(self.ctx.conf.concat_binary_as_string);
         let coerced: Vec<Arg<'_>> = kids.iter().map(arg_of).collect();
-        let casts = coerce::inputs(&entry.inputs, &coerced, &call)
-            .map_err(|m| self.mismatch(m, e, kids, entry.id.name(), e.origin))?;
+        let casts = coerce::inputs(&entry.inputs, &coerced, &call).map_err(|m| {
+            // `nullif` and `nullifzero` fail on the comparison Spark rewrites them to.
+            match super::conditionals::nullif_comparison(
+                entry.id.name(),
+                kids,
+                self.nullif_shares(),
+                e.origin,
+            ) {
+                Some(eq) => self.mismatch(m, &eq, kids, "==", e.origin),
+                None => self.mismatch(m, e, kids, entry.id.name(), e.origin),
+            }
+        })?;
         // `try_add('x', 1)` casts its arguments in TRY mode: NULL, not an error.
         let try_casts = matches!(entry.inputs, Inputs::TryOperator(_));
         let call_kids: Vec<Bound> = kids
@@ -787,7 +844,7 @@ impl Resolver<'_> {
                     }
                 },
             };
-            krishiv_functions::scalar::schema_of_xml_ddl(&csv, &pairs)
+            krishiv_functions::scalar::schema_of_xml_ddl(&csv, &pairs, self.infers_time())
                 .map_err(|err| AnalysisError::new(err, e.origin))?
         } else {
             // Options other than a map literal keep the call (the signature
@@ -804,10 +861,16 @@ impl Resolver<'_> {
         Ok(())
     }
 
+    /// Whether schema inference over a JSON or XML text knows `TIME`: `spark.sql.timeType.enabled`
+    /// under the 4.3 profile (Spark 4.2.1 runs infer no `TIME` with it on:
+    /// `tests/fixtures/spark-4.2.1/{time-text-profiles,xml-time-infer}.json`).
+    fn infers_time(&self) -> bool {
+        self.ctx.conf.time_type && self.ctx.profile >= crate::analyzer::SparkProfile::V4_3
+    }
+
     /// The DDL `schema_of_json(json, options)` folds to, under the session
     /// settings Spark's `JsonInferSchema` reads from `SQLConf`: the `TIME`
-    /// gate (inference knows `TIME` only under the 4.3 profile, Spark 4.2.1
-    /// run in `tests/fixtures/spark-4.2.1/time-text-profiles.json`), the
+    /// gate ([`Self::infers_time`]), the
     /// default timestamp type, the parser policy and the zone (the options'
     /// `timeZone`, else the session's).
     fn json_ddl(
@@ -837,7 +900,7 @@ impl Resolver<'_> {
             .and_then(|d| i64::try_from(d.as_micros()).ok())
             .unwrap_or(0);
         let session = krishiv_kernels::json::InferSession {
-            time_type: conf.time_type && self.ctx.profile >= crate::analyzer::SparkProfile::V4_3,
+            time_type: self.infers_time(),
             default_ntz: conf.timestamp_ntz,
             zone,
             today: krishiv_kernels::text::today_in(now, zone),
@@ -847,6 +910,7 @@ impl Resolver<'_> {
             pairs,
             conf.legacy_time_parser,
             &session,
+            self.ctx.profile.name_rule(),
         )
     }
 
@@ -1055,42 +1119,7 @@ impl Resolver<'_> {
         let cs = self.ctx.conf.case_sensitive;
         let routine = || quoted(parts);
         let param = |name: &str| quoted(std::slice::from_ref(&name.to_owned()));
-        // Spark's split: positional arguments first, then named ones; a
-        // positional argument after a named one, and a twice-named
-        // parameter, are errors.
-        let mut seen: Vec<&str> = Vec::new();
-        if let Some(first) = f.arg_names.iter().position(Option::is_some) {
-            for (i, name) in f.arg_names.iter().enumerate().skip(first) {
-                match name {
-                    None => {
-                        let prev = i
-                            .checked_sub(1)
-                            .and_then(|j| f.arg_names.get(j))
-                            .and_then(Option::as_deref)
-                            .unwrap_or_default();
-                        return Err(AnalysisError::new(
-                            UnexpectedPositionalArgument {
-                                routine_name: routine(),
-                                parameter_name: param(prev),
-                            },
-                            origin,
-                        ));
-                    }
-                    Some(name) => {
-                        if seen.iter().any(|s| same(s, name, cs)) {
-                            return Err(AnalysisError::new(
-                                DuplicateRoutineParameterAssignmentDoubleNamedArgumentReference {
-                                    routine_name: routine(),
-                                    parameter_name: param(name),
-                                },
-                                origin,
-                            ));
-                        }
-                        seen.push(name);
-                    }
-                }
-            }
-        }
+        check_argument_order(parts, &f.arg_names, cs, origin)?;
         let positional = f
             .arg_names
             .iter()
@@ -1098,7 +1127,7 @@ impl Resolver<'_> {
             .unwrap_or(kids.len());
         // Unrecognized names, and names that are both positional (by their
         // position) and named, are errors.
-        for name in &seen {
+        for name in f.arg_names.iter().flatten() {
             if !signature.iter().any(|p| same(p.name, name, cs)) {
                 return Err(AnalysisError::new(
                     UnrecognizedParameterName {

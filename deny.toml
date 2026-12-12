@@ -31,7 +31,7 @@ ignore = [
     # (krishiv-testkit), and with all features also through console-subscriber
     # behind krishiv-exec's `tokio-console`. Unmaintained, not a vulnerability.
     # Revisit when those drop it and krishiv-store moves to a maintained parser.
-    { id = "RUSTSEC-2026-0542", reason = "unmaintained; through krishiv-store (cloud), object_store 0.14, sqllogictest 0.29 and console-subscriber; no safe upgrade" },
+    { id = "RUSTSEC-2026-0542", reason = "unmaintained; through krishiv-store (cloud), object_store 0.14, sqllogictest 0.29 and console-subscriber; no safe upgrade; review by 2027-01-31, replace with jiff after 0.3.1" },
 ]
 
 [licenses]

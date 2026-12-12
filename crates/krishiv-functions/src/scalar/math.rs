@@ -370,6 +370,8 @@ fn extremum(t: &DataType, kind: Extremum, n: usize) -> Option<Binding> {
             let refs: Vec<_> = cols.iter().collect();
             Ok(Arc::new(math::extremum_bytes(kind, &refs)?) as ArrayRef)
         }),
+        // Untyped NULLs only: the result is the `void` NULL.
+        DataType::Null => Binding::new(DataType::Null, |x: &Inputs<'_>| x.column(0)),
         DataType::Struct(_) | DataType::List(_) => {
             Binding::new(t.clone(), move |x: &Inputs<'_>| {
                 let cols = (0..n).map(|i| x.column(i)).collect::<Result<Vec<_>, _>>()?;

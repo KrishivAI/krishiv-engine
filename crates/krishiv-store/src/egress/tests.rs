@@ -384,3 +384,31 @@ fn every_refused_form_refused_at_startup_and_request_time() {
     .scope::<_, &str>([]);
     assert!(allow.check_endpoint("http://[::ffff:127.1]/").is_ok());
 }
+
+#[derive(Debug)]
+struct Wrapped(&'static str, Box<dyn std::error::Error + Send + Sync>);
+
+impl std::fmt::Display for Wrapped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Wrapped {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.1.as_ref())
+    }
+}
+
+#[test]
+fn a_refusal_is_found_in_the_chain_and_inside_an_io_error() {
+    let refusal = EgressRefusal::PrivateAddress;
+    assert_eq!(EgressRefusal::find_in(&refusal), Some(refusal));
+    let direct = Wrapped("dns error", Box::new(refusal));
+    assert_eq!(EgressRefusal::find_in(&direct), Some(refusal));
+    // `io::Error::source` skips the error it wraps.
+    let in_io = Wrapped("dns error", Box::new(std::io::Error::other(refusal)));
+    assert_eq!(EgressRefusal::find_in(&in_io), Some(refusal));
+    let none = Wrapped("dns error", Box::new(std::io::Error::other("refused")));
+    assert_eq!(EgressRefusal::find_in(&none), None);
+}

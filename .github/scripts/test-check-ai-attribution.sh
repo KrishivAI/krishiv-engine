@@ -113,7 +113,10 @@ echo "ok: clean PR title and body accepted"
 # The commit-msg hook wiring: a commit with an AI trailer is refused by git itself.
 hooks="$tmp/hooks"
 mkdir -p "$tmp/w/.githooks" "$tmp/w/.github/scripts"
-cp "$hook" "$tmp/w/.githooks/commit-msg"
+cp "$hook" "$(dirname "$hook")/check-identity.sh" "$tmp/w/.githooks/"
+# the identity check runs in the same hook: allow the addresses this test uses
+printf '%s\n' t@example.com jane@example.com ops@example.com x@example.com 44522021+techgopal@users.noreply.github.com > "$tmp/allowed-emails.txt"
+export KRISHIV_ALLOWED_EMAILS_FILE="$tmp/allowed-emails.txt"
 cp "$script" "$tmp/w/.github/scripts/"
 git config core.hooksPath .githooks
 echo 5 >> f && git add f

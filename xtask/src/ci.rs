@@ -189,9 +189,11 @@ pub fn measure_numstat(raw: &str) -> Result<SizeReport, String> {
 }
 
 /// Whether a PR touching `paths` needs the Rust jobs. Docs-, bench- and
-/// plan-only PRs skip them (P2-T145). CI config, agent config and hooks are
-/// policy-tested by xtask, so they always run the Rust jobs. The root
-/// `README.md` runs them too: CI executes its Quickstart (P2-T147).
+/// plan-only PRs skip them (P2-T145), except the bench files Rust tests read
+/// (`coverage::is_shared_test_input`: `bench/queries/`, `bench/src/`). CI
+/// config, agent config and hooks are policy-tested by xtask, so they always
+/// run the Rust jobs. The root `README.md` runs them too: CI executes its
+/// Quickstart (P2-T147).
 #[must_use]
 pub fn rust_relevant<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
     paths.into_iter().any(|p| {
@@ -199,7 +201,7 @@ pub fn rust_relevant<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
         if p.is_empty() {
             return false;
         }
-        if p == "README.md" {
+        if p == "README.md" || crate::coverage::is_shared_test_input(p) {
             return true;
         }
         if [".github/", ".claude/", ".githooks/"]

@@ -552,13 +552,6 @@ const ERRORS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Window percentile aggregates are not supported here (Spark evaluates them
-/// over the frame): they are refused, not evaluated.
-const REFUSED: &[&str] = &[
-    "SELECT percentile_approx(v, 0.5) OVER () FROM VALUES (1),(2),(3),(4),(5),(CAST(NULL AS INT)),(7),(8),(9),(10) t(v)",
-    "SELECT approx_count_distinct(v) OVER () FROM VALUES (1),(2),(3),(4),(5),(CAST(NULL AS INT)),(7),(8),(9),(10) t(v)",
-];
-
 #[test]
 fn rows_match_spark() {
     let s = Session::new().unwrap();
@@ -605,19 +598,6 @@ fn error_classes_match_spark() {
         wrong.len(),
         wrong.join("\n")
     );
-}
-
-#[test]
-fn window_percentiles_are_refused() {
-    let s = Session::new().unwrap();
-    for sql in REFUSED {
-        let err = rows(&s, sql).expect_err(sql);
-        assert_eq!(
-            err.error_class().name(),
-            "KRISHIV_UNSUPPORTED_FEATURE",
-            "{sql}"
-        );
-    }
 }
 
 /// The approximate percentiles over inputs big enough to compress and merge

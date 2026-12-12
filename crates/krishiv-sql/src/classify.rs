@@ -680,7 +680,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
                 AlterTableAction::AddPartition { parts, .. } => {
                     out.extend(parts.iter().flat_map(|p| location(&p.location)));
                 }
-                AlterTableAction::AddColumns(_)
+                AlterTableAction::AddColumns(..)
                 | AlterTableAction::DropColumns(_)
                 | AlterTableAction::RenameColumn { .. }
                 | AlterTableAction::ChangeColumn { .. }

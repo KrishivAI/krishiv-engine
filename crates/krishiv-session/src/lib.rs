@@ -113,6 +113,8 @@ mod session;
 mod sessions;
 pub mod spark_catalog;
 mod sql_functions;
+#[cfg(feature = "unstable-ir")]
+mod sql_over;
 mod sql_path;
 mod store;
 mod store_catalog;
@@ -130,8 +132,8 @@ mod view_session_refs;
 mod window;
 
 pub use access::{
-    IntersectionPolicy, PathPrefixPolicy, READ_ONLY_PRIVILEGES, ReadOnlyPolicy, StatementContext,
-    StatementInfo, SystemOnlyPolicy,
+    AnalysisStage, IntersectionPolicy, PathPrefixPolicy, READ_ONLY_PRIVILEGES, ReadOnlyPolicy,
+    StageWatch, StatementContext, StatementInfo, SystemOnlyPolicy,
 };
 pub use admin_groups::{ResourceGroupDocument, ResourceGroupInfo};
 pub use admin_view::{QueryInfo, SessionInfo};
@@ -185,6 +187,7 @@ pub use runtime::{EngineRuntime, EngineRuntimeBuilder};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};
+pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
 /// Native Rust scalar UDFs: the [`ScalarUdf`] trait and its boundary types,
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;

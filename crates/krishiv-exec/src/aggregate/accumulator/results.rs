@@ -351,6 +351,36 @@ pub(super) fn compact_views(a: ArrayRef) -> ArrayRef {
                 Err(_) => a,
             }
         }
+        DataType::FixedSizeList(field, size) => {
+            let l = a.as_fixed_size_list();
+            let values = compact_views(Arc::clone(l.values()));
+            // The length-aware form: `try_new` takes a width-0 list with no
+            // null buffer as zero rows, whatever its length.
+            match arrow_array::FixedSizeListArray::try_new_with_length(
+                Arc::clone(field),
+                *size,
+                values,
+                l.nulls().cloned(),
+                l.len(),
+            ) {
+                Ok(compacted) => Arc::new(compacted),
+                Err(_) => a,
+            }
+        }
+        DataType::Map(field, sorted) => {
+            let m = a.as_map();
+            let entries: ArrayRef = compact_views(Arc::new(m.entries().clone()));
+            match arrow_array::MapArray::try_new(
+                Arc::clone(field),
+                m.offsets().clone(),
+                entries.as_struct().clone(),
+                m.nulls().cloned(),
+                *sorted,
+            ) {
+                Ok(compacted) => Arc::new(compacted),
+                Err(_) => a,
+            }
+        }
         _ => a,
     }
 }
@@ -363,19 +393,13 @@ pub(super) fn compact_views(a: ArrayRef) -> ArrayRef {
 /// does). The winner of each group then meets the group's current extremum
 /// in one more comparison, and each group that improved takes its winning
 /// row once.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the accumulator's fields travel together"
-)]
 pub(super) fn struct_extremum_batch(
     a: &ArrayRef,
     groups: &[u32],
     valid: &dyn Fn(usize) -> bool,
     order: CompareKind,
-    values: &mut [Option<ArrayRef>],
-    bytes: &mut [usize],
+    rows: &mut super::rows::Rows<'_>,
     set: &mut [bool],
-    heap: &mut usize,
     kernels: &KernelCtx,
 ) -> Result<()> {
     let wins = |candidate: &ArrayRef, current: &ArrayRef| -> Result<Vec<bool>> {
@@ -454,7 +478,7 @@ pub(super) fn struct_extremum_batch(
     let winners: Vec<u32> = candidates.iter().map(|(_, row)| *row).collect();
     let winner_rows = take_rows(&winners)?;
     let held: Vec<usize> = (0..candidates.len())
-        .filter(|k| values[candidates[*k].0 as usize].is_some())
+        .filter(|k| rows.values[candidates[*k].0 as usize].is_some())
         .collect();
     let mut improves = vec![true; candidates.len()];
     if !held.is_empty() {
@@ -470,7 +494,7 @@ pub(super) fn struct_extremum_batch(
         .map_err(|e| internal(e.to_string()))?;
         let currents: Vec<ArrayRef> = held
             .iter()
-            .filter_map(|k| values[candidates[*k].0 as usize].clone())
+            .filter_map(|k| rows.values[candidates[*k].0 as usize].clone())
             .collect();
         let refs: Vec<&dyn Array> = currents.iter().map(AsRef::as_ref).collect();
         let current = arrow_select::concat::concat(&refs).map_err(|e| internal(e.to_string()))?;
@@ -486,9 +510,7 @@ pub(super) fn struct_extremum_batch(
         let g = *g as usize;
         let taken = compact_views(take_rows(&[*row])?);
         let size = taken.get_buffer_memory_size();
-        *heap = heap.saturating_sub(bytes[g]) + size;
-        bytes[g] = size;
-        values[g] = Some(taken);
+        rows.put(g, Some(taken), size);
         set[g] = true;
     }
     Ok(())

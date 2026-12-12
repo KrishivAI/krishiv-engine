@@ -406,7 +406,8 @@ fn scan_failure(e: KrishivError) -> KrishivError {
     let Some((_, path)) = e.message_parameters().iter().find(|(k, _)| *k == "path") else {
         return e;
     };
-    KrishivError::from(FailedReadFileNoHint { path: path.clone() }).with_cause(e)
+    let path = krishiv_io::scan_path(path).into_owned();
+    KrishivError::from(FailedReadFileNoHint { path }).with_cause(e)
 }
 
 /// The statistics of two files together.
