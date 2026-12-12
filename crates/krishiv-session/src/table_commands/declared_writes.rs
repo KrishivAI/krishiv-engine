@@ -348,7 +348,7 @@ impl Session {
     ///
     /// # Errors
     /// A name that does not parse.
-    pub(super) fn writer_declared_parts(
+    pub(crate) fn writer_declared_parts(
         &self,
         table: &str,
         env: &QueryEnv,
