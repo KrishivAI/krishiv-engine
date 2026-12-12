@@ -1,0 +1,720 @@
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/AUTO/19","spark":"run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/LOG/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/11","spark":"run1=20000rows/20000distinct run2=3333rows/3333distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/12","spark":"run1=10001rows/10001distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1s_two_overwrites_seeded/NONE/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/AUTO/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/LOG/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/01","spark":"run1=11666rows/11666distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/04","spark":"run1=10000rows/10000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/11","spark":"run1=20000rows/20000distinct run2=16667rows/16667distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/12","spark":"run1=8332rows/8332distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S1_two_overwrites_fresh/NONE/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/00","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/01","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/02","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/03","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/04","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/05","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/06","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/07","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/08","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/09","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/10","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/11","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/12","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/13","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/14","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/15","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/16","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/17","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/18","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/AUTO/19","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/00","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/01","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/02","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/03","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/04","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/05","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/06","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/07","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/08","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/09","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/10","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/11","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/12","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/13","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/14","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/15","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/16","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/17","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/18","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/LOG/19","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/00","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/01","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/02","spark":"run1=21667rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/03","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/04","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/05","spark":"run1=21667rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/06","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/07","spark":"run1=21667rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/08","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/09","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/10","spark":"run1=21667rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/11","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/12","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/13","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/14","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/15","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/16","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/17","spark":"run1=21667rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/18","spark":"run1=21667rows/20000distinct"}
+{"dir":"local/S2_retry_fresh/NONE/19","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/00","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/01","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/02","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/03","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/04","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/05","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/06","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/07","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/08","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/09","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/10","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/11","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/12","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/13","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/14","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/15","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/16","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/17","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/18","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/AUTO/19","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/00","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/01","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/02","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/03","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/04","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/05","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/06","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/07","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/08","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/09","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/10","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/11","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/12","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/13","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/14","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/15","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/16","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/17","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/18","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/LOG/19","spark":"run1=40000rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/00","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/01","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/02","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/03","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/04","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/05","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/06","spark":"run1=21667rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/07","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/08","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/09","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/10","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/11","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/12","spark":"run1=21667rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/13","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/14","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/15","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/16","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/17","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/18","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S2s_retry_seeded/NONE/19","spark":"run1=21666rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/AUTO/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/LOG/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/00","spark":"run1=20000rows/20000distinct run2=1667rows/1667distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/01","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/02","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/03","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/04","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/05","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/06","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/07","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/08","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/09","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/10","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/11","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/12","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/13","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/14","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/15","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/16","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/17","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/18","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3b_append_vs_overwrite/NONE/19","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/00","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/01","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/02","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/03","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/04","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/05","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/06","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/07","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/08","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/09","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/10","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/11","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/12","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/13","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/14","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/15","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/16","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/17","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/18","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/AUTO/19","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/00","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/01","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/02","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/03","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/04","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/05","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/06","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/07","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/08","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/09","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/10","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/11","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/12","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/13","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/14","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/15","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/16","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/17","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/18","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/LOG/19","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"local/S3_overwrite_vs_append/NONE/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/AUTO/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/LOG/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1s_two_overwrites_seeded/NONE/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/AUTO/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/LOG/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S1_two_overwrites_fresh/NONE/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/00","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/01","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/02","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/03","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/04","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/05","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/06","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/07","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/08","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/09","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/10","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/11","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/12","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/13","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/14","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/15","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/16","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/17","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/18","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/AUTO/19","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/00","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/01","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/02","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/03","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/04","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/05","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/06","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/07","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/08","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/09","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/10","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/11","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/12","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/13","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/14","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/15","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/16","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/17","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/18","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/LOG/19","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/00","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/01","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/02","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/03","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/04","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/05","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/06","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/07","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/08","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/09","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/10","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/11","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/12","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/13","spark":"run1=21667rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/14","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/15","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/16","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/17","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/18","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2_retry_fresh/NONE/19","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/00","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/01","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/02","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/03","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/04","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/05","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/06","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/07","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/08","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/09","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/10","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/11","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/12","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/13","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/14","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/15","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/16","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/17","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/18","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/AUTO/19","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/00","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/01","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/02","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/03","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/04","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/05","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/06","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/07","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/08","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/09","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/10","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/11","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/12","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/13","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/14","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/15","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/16","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/17","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/18","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/LOG/19","spark":"run1=40000rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/00","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/01","spark":"run1=21667rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/02","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/03","spark":"run1=21667rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/04","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/05","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/06","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/07","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/08","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/09","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/10","spark":"run1=21667rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/11","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/12","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/13","spark":"run1=21667rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/14","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/15","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/16","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/17","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/18","spark":"run1=21666rows/20000distinct"}
+{"dir":"s3/S2s_retry_seeded/NONE/19","spark":"run1=21667rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/AUTO/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/LOG/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/00","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/01","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/02","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/03","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/04","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/05","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/06","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/07","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/08","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/09","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/10","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/11","spark":"run1=20000rows/20000distinct run2=1667rows/1667distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/12","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/13","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/14","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/15","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/16","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/17","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/18","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3b_append_vs_overwrite/NONE/19","spark":"run1=20000rows/20000distinct run2=1666rows/1666distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/00","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/01","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/02","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/03","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/04","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/05","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/06","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/07","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/08","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/09","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/10","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/11","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/12","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/13","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/14","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/15","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/16","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/17","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/18","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/AUTO/19","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/00","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/01","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/02","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/03","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/04","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/05","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/06","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/07","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/08","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/09","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/10","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/11","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/12","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/13","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/14","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/15","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/16","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/17","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/18","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/LOG/19","spark":"run0=500rows/500distinct run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/00","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/01","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/02","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/03","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/04","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/05","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/06","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/07","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/08","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/09","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/10","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/11","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/12","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/13","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/14","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/15","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/16","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/17","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/18","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
+{"dir":"s3/S3_overwrite_vs_append/NONE/19","spark":"run1=20000rows/20000distinct run2=20000rows/20000distinct"}
