@@ -1783,6 +1783,8 @@ impl Session {
         detailed: bool,
         admitted: Option<Admitted>,
     ) -> Result<(RecordBatchStream, Arc<QueryContext>, String), KrishivError> {
+        // A refused or cancelled admission clears what planning held for the scans.
+        let held = env.io.clear_held_unless_bound();
         self.check_open()?;
         // The history row and the permit first (unless the caller took them already, before it
         // changed anything): the row's id names the query's memory pool, so
@@ -1861,6 +1863,7 @@ impl Session {
             }),
             None,
         );
+        held.bound();
         // Closed after `check_open`: the pending fold cancels the query
         // and records it as it drops.
         self.attach(&query, &row_id, &env.config)?;

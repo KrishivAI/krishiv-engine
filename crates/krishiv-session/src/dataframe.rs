@@ -905,17 +905,12 @@ impl DataFrame {
             )),
             _ => None,
         };
-        let analysis = match context {
+        match context {
             Some(context) => {
-                Box::pin(context.scope(self.analyzed_in_with_text(env, text.as_deref()))).await
+                Box::pin(context.scope(self.analyzed_in_for(env, text.as_deref(), run))).await
             }
-            None => self.analyzed_in_with_text(env, text.as_deref()).await,
-        }?;
-        // A fresh analysis made for a run is that run's: the next run lists files again.
-        if run {
-            analysis.unrun.store(false, Ordering::Release);
+            None => self.analyzed_in_for(env, text.as_deref(), run).await,
         }
-        Ok(analysis)
     }
 
     /// [`Self::analysis`] for an action that runs the query: a re-analysis
@@ -960,6 +955,18 @@ impl DataFrame {
         env: QueryEnv,
         text: Option<&krishiv_common::redact::RedactedSql>,
     ) -> Result<Arc<Analysis>, KrishivError> {
+        self.analyzed_in_for(env, text, false).await
+    }
+
+    /// As [`Self::analyzed_in_with_text`]. With `run` the analysis is made for a run and is that
+    /// run's alone: it is kept as already spent, so no other run, not even one that starts at
+    /// once, takes its file listing.
+    async fn analyzed_in_for(
+        &self,
+        env: QueryEnv,
+        text: Option<&krishiv_common::redact::RedactedSql>,
+        run: bool,
+    ) -> Result<Arc<Analysis>, KrishivError> {
         if let Some(e) = &self.invalid {
             return Err(e.clone());
         }
@@ -985,7 +992,7 @@ impl DataFrame {
             env: Arc::new(env),
             analyzed: Arc::new(analyzed),
             policy_version,
-            unrun: AtomicBool::new(true),
+            unrun: AtomicBool::new(!run),
         });
         *self.analysis.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&analysis));
         Ok(analysis)

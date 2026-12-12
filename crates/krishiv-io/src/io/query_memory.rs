@@ -100,15 +100,19 @@ impl MemorySlot {
         })
     }
 
+    /// The number the next store handed over gets: every earlier one has a lower number.
+    fn next_held(&self) -> u64 {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next
+    }
+
     /// Binds `pool` as a running query's; reads charge it while the returned handle lives (and
     /// no newer bound query is alive).
     pub(super) fn bind(self: &Arc<Self>, pool: Arc<dyn MemoryPool>) -> QueryIoMemory {
         let handle = ConsumerHandle::register(pool, CONSUMER, None);
-        let upto = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .next;
+        let upto = self.next_held();
         let mut queries = self
             .queries
             .write()
@@ -138,6 +142,41 @@ pub struct QueryIoMemory {
     slot: Arc<MemorySlot>,
     /// The stores handed over before the bind ([`MemorySlot::hold`]) are this query's.
     upto: u64,
+}
+
+/// Clears the ranges planning held ([`IoContext::hold_until_query_end`]) when a run ends before
+/// its query is bound ([`IoContext::clear_held_unless_bound`]): dropped without [`Self::bound`],
+/// by an error or by a cancelled future, it clears every store handed over until then.
+///
+/// [`IoContext::hold_until_query_end`]: super::IoContext::hold_until_query_end
+/// [`IoContext::clear_held_unless_bound`]: super::IoContext::clear_held_unless_bound
+#[derive(Debug)]
+#[must_use = "dropping it clears the held ranges"]
+pub struct HeldUntilBound {
+    /// `None` once the next owner has the stores.
+    slot: Option<Arc<MemorySlot>>,
+}
+
+impl HeldUntilBound {
+    pub(super) fn over(slot: &Arc<MemorySlot>) -> Self {
+        Self {
+            slot: Some(Arc::clone(slot)),
+        }
+    }
+
+    /// The stores have their next owner (the bound query, or the run the plan was made for):
+    /// nothing is cleared here.
+    pub fn bound(mut self) {
+        self.slot = None;
+    }
+}
+
+impl Drop for HeldUntilBound {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            slot.clear_held(slot.next_held());
+        }
+    }
 }
 
 impl Drop for QueryIoMemory {

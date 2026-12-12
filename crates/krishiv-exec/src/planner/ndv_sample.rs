@@ -59,8 +59,8 @@ pub struct SampleOptions {
     /// (`krishiv.optimizer.ndvSampling.timeout`). Past it the table keeps
     /// its estimates; zero reads nothing.
     pub timeout: Duration,
-    /// Keep the ranges the sample fetched for the table's scan
-    /// ([`FileScan::offer_held`](crate::FileScan::offer_held)): only for a plan that is run, whose query
+    /// Return the ranges the sample fetched, for the table's scan
+    /// ([`FileTable::hold_for_scan`]): only for a plan that is run, whose query
     /// clears them when it ends. A plan only inspected (EXPLAIN, estimates)
     /// keeps none.
     pub hold: bool,
@@ -230,11 +230,19 @@ impl FileTable {
     /// estimates. What happened is kept for
     /// [`sample_outcomes`](Self::sample_outcomes).
     ///
+    /// With [`SampleOptions::hold`], the ranges it fetched, for [`Self::hold_for_scan`]. They are
+    /// returned, not handed over here: a planning that is cancelled while a task of its own
+    /// samples drops them with the task's result.
+    ///
     /// # Errors
     /// Read errors of the sampled files.
-    pub async fn sample_distinct(&self, columns: &[String], options: SampleOptions) -> Result<()> {
+    pub async fn sample_distinct(
+        &self,
+        columns: &[String],
+        options: SampleOptions,
+    ) -> Result<Option<Arc<HeldReads>>> {
         let Some(stats) = self.base_statistics() else {
-            return Ok(());
+            return Ok(None);
         };
         let wanted: Vec<&String> = columns
             .iter()
@@ -246,7 +254,7 @@ impl FileTable {
             })
             .collect();
         if wanted.is_empty() || options.rows == 0 {
-            return Ok(());
+            return Ok(None);
         }
         // The files the budget reaches, by their footers' row counts.
         let mut files = Vec::new();
@@ -296,7 +304,7 @@ impl FileTable {
             }
         }
         if missing.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         if options.timeout.is_zero() {
             // Nothing recorded in the cache: a later query with time samples.
@@ -304,12 +312,12 @@ impl FileTable {
                 columns: missing,
                 result: SampleResult::NoTime,
             });
-            return Ok(());
+            return Ok(None);
         }
         let started = Instant::now();
         let read = self.read_sample(&files, &missing, options.rows, options.hold);
-        let counters = match tokio::time::timeout(options.timeout, read).await {
-            Ok(Ok(counters)) => counters,
+        let (counters, held) = match tokio::time::timeout(options.timeout, read).await {
+            Ok(Ok(read)) => read,
             failed => {
                 // Recorded, so later queries over the same files do not pay
                 // for it again (unless given more time).
@@ -341,7 +349,7 @@ impl FileTable {
                                 after: options.timeout,
                             },
                         });
-                        Ok(())
+                        Ok(None)
                     }
                 };
             }
@@ -364,22 +372,27 @@ impl FileTable {
                 took,
             },
         });
-        Ok(())
+        Ok(held)
+    }
+
+    /// Gives `held`, the ranges a sample of this table kept ([`Self::sample_distinct`]), to the
+    /// table's scan, whose first run reads them from memory instead of the store; the query the
+    /// plan runs as clears them when it ends ([`krishiv_io::IoContext::hold_until_query_end`]).
+    pub fn hold_for_scan(&self, held: Arc<HeldReads>) {
+        self.io().hold_until_query_end(&held);
+        self.offer_held(held);
     }
 
     /// Reads up to `budget` rows of `columns` from `files`, in order. With
-    /// `hold`, the ranges it fetched (up to [`HELD_SAMPLE_BYTES`]) go to the
-    /// table's scan, whose first run reads them from memory instead of the
-    /// store; the query the plan runs as clears them when it ends
-    /// ([`krishiv_io::IoContext::hold_until_query_end`]). A context without a
-    /// pool keeps none: nothing would bound them.
+    /// `hold`, also the ranges it fetched (up to [`HELD_SAMPLE_BYTES`]). A
+    /// context without a pool keeps none: nothing would bound them.
     async fn read_sample(
         &self,
         files: &[krishiv_io::FileRef],
         columns: &[String],
         budget: u64,
         hold: bool,
-    ) -> Result<Vec<Counter>> {
+    ) -> Result<(Vec<Counter>, Option<Arc<HeldReads>>)> {
         let schema = self.table_schema();
         let projection: Vec<ColumnPath> =
             columns.iter().map(|c| ColumnPath::new(c.clone())).collect();
@@ -433,11 +446,8 @@ impl FileTable {
                 }
             }
         }
-        if held.bytes() > 0 {
-            self.io().hold_until_query_end(&held);
-            self.offer_held(held);
-        }
-        Ok(counters)
+        let held = (held.bytes() > 0).then_some(held);
+        Ok((counters, held))
     }
 }
 

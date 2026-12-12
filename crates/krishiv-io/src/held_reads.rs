@@ -245,6 +245,43 @@ mod tests {
         assert_eq!(pool.reserved(), 0);
     }
 
+    /// A run that ends before its bind clears what its planning held; one that binds leaves the
+    /// stores to its query.
+    #[test]
+    fn a_run_that_never_binds_clears_what_was_held() {
+        let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
+            quantum: 1,
+            ..MemoryConfig::default()
+        });
+        let io = crate::io::IoScheduler::new(crate::io::IoConfig::default())
+            .context()
+            .with_memory(Arc::clone(&pool));
+        let f = file("v1");
+        let held = || {
+            let id = pool.register("held", None);
+            let h = Arc::new(HeldReads::new(
+                1 << 20,
+                Reservation::new(Arc::clone(&pool), id),
+            ));
+            assert!(h.keep(&f, 0..4, &Bytes::from_static(b"abcd")));
+            io.hold_until_query_end(&h);
+            h
+        };
+        let guard = io.clear_held_unless_bound();
+        let dropped = held();
+        drop(guard);
+        assert_eq!(dropped.bytes(), 0, "the ended run's store is cleared");
+
+        let guard = io.clear_held_unless_bound();
+        let kept = held();
+        let query = io.bind_query_memory(Arc::clone(&pool));
+        guard.bound();
+        assert_eq!(kept.bytes(), 4, "the query has the store now");
+        drop(query);
+        assert_eq!(kept.bytes(), 0);
+        assert_eq!(pool.reserved(), 0);
+    }
+
     #[test]
     fn the_cap_and_the_pool_bound_what_is_kept() {
         let (held, pool) = store(15, 1 << 20);

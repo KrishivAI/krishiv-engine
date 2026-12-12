@@ -141,6 +141,8 @@ impl Session {
             }
             None => analyzed,
         };
+        // A planning that fails or is cancelled clears the samples' reads it kept.
+        let held = env.io.clear_held_unless_bound();
         let tables = if withheld {
             env.catalog
                 .open_files_unsampled(analyzed.plan.root())
@@ -239,6 +241,8 @@ impl Session {
         if !inspected {
             env.planning.add(began.elapsed());
         }
+        // The run's from here (`Session::start_query` guards them up to its query's bind).
+        held.bound();
         Ok((optimized, physical, steps))
     }
 }

@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
+use arrow_array::cast::AsArray;
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use krishiv_exec::planner::{FileTable, SampleOptions, TableProvider};
@@ -43,6 +44,27 @@ fn data_reads(log: &[GetRecord]) -> Vec<Range<u64>> {
         .collect()
 }
 
+/// Row `i`'s `k`.
+fn key(i: usize) -> String {
+    format!("k{}", i % 5)
+}
+
+/// Row `i`'s `b`: it does not compress, so the file is larger than the footer's tail read.
+fn body(i: usize) -> String {
+    let h = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    format!("{h:x}{:x}{:x}", h.rotate_left(17), h.rotate_left(41))
+}
+
+/// The values of string column `name`.
+fn strings(batch: &RecordBatch, name: &str) -> Vec<String> {
+    let column = batch.column_by_name(name).unwrap();
+    let values: Vec<Option<&str>> = match column.as_string_view_opt() {
+        Some(views) => views.iter().collect(),
+        None => column.as_string::<i32>().iter().collect(),
+    };
+    values.into_iter().map(|v| v.unwrap().to_owned()).collect()
+}
+
 /// A table over one Parquet file whose `k` chunk a sample has read (with `hold`, kept for
 /// the scan), and what the sample fetched.
 struct Sampled {
@@ -61,16 +83,8 @@ fn sampled(hold: bool) -> Sampled {
         Field::new("k", DataType::Utf8, true),
         Field::new("b", DataType::Utf8, true),
     ]));
-    let k = (0..ROWS).map(|i| Some(format!("k{}", i % 5)));
-    // Bodies that do not compress, so the file is larger than the footer's tail read.
-    let b = (0..ROWS).map(|i| {
-        let h = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        Some(format!(
-            "{h:x}{:x}{:x}",
-            h.rotate_left(17),
-            h.rotate_left(41)
-        ))
-    });
+    let k = (0..ROWS).map(|i| Some(key(i)));
+    let b = (0..ROWS).map(|i| Some(body(i)));
     let batch = RecordBatch::try_new(
         Arc::clone(&schema),
         vec![
@@ -119,18 +133,23 @@ fn sampled(hold: bool) -> Sampled {
 
     fault.take_get_log();
     let t = Arc::clone(&table);
-    rt.block_on(async move {
-        t.sample_distinct(
-            &["k".to_owned()],
-            SampleOptions {
-                rows: 1_000,
-                timeout: Duration::from_secs(60),
-                hold,
-            },
-        )
-        .await
-    })
-    .unwrap();
+    let held = rt
+        .block_on(async move {
+            t.sample_distinct(
+                &["k".to_owned()],
+                SampleOptions {
+                    rows: 1_000,
+                    timeout: Duration::from_secs(60),
+                    hold,
+                },
+            )
+            .await
+        })
+        .unwrap();
+    assert_eq!(held.is_some(), hold);
+    if let Some(held) = held {
+        table.hold_for_scan(held);
+    }
     let sampled = data_reads(&fault.take_get_log());
     assert!(!sampled.is_empty(), "the sample read k's chunk");
     Sampled {
@@ -154,10 +173,10 @@ impl Sampled {
             .unwrap()
     }
 
-    /// Runs `source` to its end; its rows.
-    fn run(&self, source: Arc<dyn Source>) -> usize {
+    /// Runs `source` to its end and checks that it returned exactly the file's rows.
+    fn run(&self, source: Arc<dyn Source>) {
         let pool = Arc::clone(&self.pool);
-        self.rt.block_on(async move {
+        let mut rows = self.rt.block_on(async move {
             let runner = QueryRunner::new(TokioExecutor::new(&ExecutorConfig::default()).unwrap());
             let query = QueryContext::new(
                 QueryId(1),
@@ -169,13 +188,23 @@ impl Sampled {
                 .execute(Arc::new(Leaf(source)), Arc::clone(&query))
                 .await
                 .unwrap();
-            let mut rows = 0;
+            let mut rows = Vec::new();
             while let Some(b) = futures::StreamExt::next(&mut stream).await {
-                rows += b.unwrap().into_parts().0.num_rows();
+                let batch = b.unwrap().into_parts().0;
+                let k = strings(&batch, "k");
+                rows.extend(k.into_iter().zip(strings(&batch, "b")));
             }
             query.finished().await;
             rows
-        })
+        });
+        rows.sort_unstable();
+        let mut expected: Vec<_> = (0..ROWS).map(|i| (key(i), body(i))).collect();
+        expected.sort_unstable();
+        assert!(
+            rows == expected,
+            "{} rows, not the file's {ROWS}",
+            rows.len()
+        );
     }
 
     /// The data reads since the last call.
@@ -204,7 +233,7 @@ impl Sampled {
 fn the_first_scan_takes_what_the_sample_read() {
     let t = sampled(true);
     assert!(t.pool.reserved() > 0, "the sample's ranges are held");
-    assert_eq!(t.run(t.source()), ROWS);
+    t.run(t.source());
     let first = t.reads();
     assert!(!first.is_empty(), "b's chunk is fetched");
     assert!(
@@ -213,7 +242,7 @@ fn the_first_scan_takes_what_the_sample_read() {
         t.sampled
     );
     // The held bytes went with the first run: a second fetches k again.
-    assert_eq!(t.run(t.source()), ROWS);
+    t.run(t.source());
     let second = t.reads();
     assert!(
         t.fetched_all(&second),
@@ -228,7 +257,7 @@ fn the_first_scan_takes_what_the_sample_read() {
 fn a_sample_not_held_keeps_nothing() {
     let t = sampled(false);
     assert_eq!(t.pool.reserved(), 0);
-    assert_eq!(t.run(t.source()), ROWS);
+    t.run(t.source());
     let first = t.reads();
     assert!(t.fetched_all(&first), "{:?} not read: {first:?}", t.sampled);
 }
@@ -240,10 +269,10 @@ fn only_the_first_source_built_is_served() {
     let t = sampled(true);
     let first = t.source();
     let second = t.source();
-    assert_eq!(t.run(second), ROWS);
+    t.run(second);
     let reads = t.reads();
     assert!(t.fetched_all(&reads), "{:?} not read: {reads:?}", t.sampled);
-    assert_eq!(t.run(first), ROWS);
+    t.run(first);
     let reads = t.reads();
     assert!(
         t.fetched_none(&reads),
@@ -267,7 +296,7 @@ fn the_query_end_clears_what_no_source_took() {
         0,
         "the query's end returned the held bytes"
     );
-    assert_eq!(t.run(t.source()), ROWS);
+    t.run(t.source());
     let reads = t.reads();
     assert!(t.fetched_all(&reads), "{:?} not read: {reads:?}", t.sampled);
 }

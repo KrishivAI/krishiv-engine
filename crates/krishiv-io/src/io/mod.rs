@@ -81,7 +81,7 @@ pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
 use self::pace::{Direction, Pacer};
 use self::query_memory::MemorySlot;
-pub use self::query_memory::QueryIoMemory;
+pub use self::query_memory::{HeldUntilBound, QueryIoMemory};
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
@@ -1017,12 +1017,19 @@ impl IoContext {
     /// Hands `held`, the ranges a planning read kept for the query's scan, to the next query
     /// bound to this context or a clone sharing its binding ([`Self::bind_query_memory`]):
     /// it is cleared when that query ends, so a plan whose scan never takes it (optimized
-    /// away) holds nothing past its statement. A run that fails after planning and before its
-    /// bind (an admission refusal, say) clears nothing: the ranges stay charged to the pool
-    /// they were read on until the next query bound here ends (at most the sample's budget per
-    /// table).
+    /// away) holds nothing past its statement. A run that can end before its bind guards them
+    /// with [`Self::clear_held_unless_bound`].
     pub fn hold_until_query_end(&self, held: &Arc<crate::HeldReads>) {
         self.memory.hold(held);
+    }
+
+    /// Guards the ranges handed over on this context ([`Self::hold_until_query_end`]) while no
+    /// query is bound: unless [`HeldUntilBound::bound`] is called, dropping the guard clears
+    /// them, so a planning or an admission that fails or is cancelled leaves none. Executions
+    /// of one analyzed frame share the context: one that ends early also clears what an
+    /// overlapping one holds, whose scan then reads those ranges from the store.
+    pub fn clear_held_unless_bound(&self) -> HeldUntilBound {
+        HeldUntilBound::over(&self.memory)
     }
 
     /// The pool this context reserves metadata reads from now, when it has one

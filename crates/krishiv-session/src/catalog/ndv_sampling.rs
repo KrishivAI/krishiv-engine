@@ -105,12 +105,17 @@ impl QueryCatalog {
                 continue;
             };
             options.timeout = deadline.saturating_duration_since(std::time::Instant::now());
+            let sampling = Arc::clone(&table);
             let sampled = run_on(&self.scans.runtime, async move {
-                table.sample_distinct(&names, options).await
+                sampling.sample_distinct(&names, options).await
             })
             .await;
-            if let Err(e) = sampled {
-                tracing::debug!("distinct-value sample skipped: {e}");
+            match sampled {
+                // Handed over here, in the planning's own future: the sample's task may still end
+                // after a cancelled planning cleared what it held.
+                Ok(Some(held)) => table.hold_for_scan(held),
+                Ok(None) => {}
+                Err(e) => tracing::debug!("distinct-value sample skipped: {e}"),
             }
         }
     }

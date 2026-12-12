@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use futures::FutureExt;
 use futures::executor::block_on;
 use krishiv_io::io::{FaultStore, GetRecord};
 use krishiv_io::{SettledLocalFileSystem, StoreId};
@@ -227,7 +228,12 @@ fn a_sampled_column_chunk_is_read_once_per_statement() {
 /// A session over a Parquet file whose compared column `k` is sampled when a plan is made
 /// (column chunks outside the footer's tail read), and the file's path.
 fn sampled_table() -> (Session, tempfile::TempDir, String) {
-    let s = Session::builder()
+    sampled_table_in(Session::builder())
+}
+
+/// As [`sampled_table`], in the session `builder` builds.
+fn sampled_table_in(builder: crate::SessionBuilder) -> (Session, tempfile::TempDir, String) {
+    let s = builder
         .config("krishiv.io.footerReadBytes", "64")
         .build()
         .unwrap();
@@ -289,6 +295,110 @@ fn a_frame_that_ran_holds_no_sample_reads() {
     .unwrap();
     assert_eq!(rows(&block_on(df.collect()).unwrap()), 1);
     assert_eq!(held(&s), 0, "held reads outlived the statement");
+    assert_eq!(rows(&block_on(df.collect()).unwrap()), 1);
+    assert_eq!(held(&s), 0);
+}
+
+/// Refuses every query while `refuse` is set, and never answers while `wait` is.
+#[derive(Debug, Default)]
+struct Gate {
+    refuse: std::sync::atomic::AtomicBool,
+    wait: std::sync::atomic::AtomicBool,
+}
+
+impl crate::AdmissionController for Gate {
+    fn admit<'a>(
+        &'a self,
+        _: &'a crate::QueryRequest,
+    ) -> futures::future::BoxFuture<'a, Result<crate::Permit, krishiv_common::error::KrishivError>>
+    {
+        Box::pin(async move {
+            if self.wait.load(std::sync::atomic::Ordering::SeqCst) {
+                futures::future::pending::<()>().await;
+            }
+            if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(krishiv_common::error::InternalError {
+                    message: "refused".to_owned(),
+                }
+                .into());
+            }
+            Ok(crate::Permit::unlimited())
+        })
+    }
+}
+
+/// Waits until `done`, at most ten seconds.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < end, "never: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// A run whose admission is refused, or cancelled while it waits, leaves none of its planning's
+/// sample reads held, though its frame is kept.
+#[test]
+fn a_run_that_is_not_admitted_holds_no_sample_reads() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let gate = Arc::new(Gate::default());
+    let (s, dir, file) = sampled_table_in(
+        Session::builder()
+            .admission_controller(Arc::clone(&gate) as Arc<dyn crate::AdmissionController>),
+    );
+    let df = block_on(s.sql(&format!(
+        "SELECT k, sum(v) FROM parquet.`{file}` WHERE k = '3' GROUP BY k"
+    )))
+    .unwrap();
+    gate.refuse.store(true, SeqCst);
+    block_on(df.collect()).unwrap_err();
+    assert_eq!(held(&s), 0, "a refused run held its sample's reads");
+    gate.refuse.store(false, SeqCst);
+
+    // Another file: the first's sample is cached, so it reads nothing again.
+    let other = dir.path().join("other.parquet");
+    std::fs::copy(&file, &other).unwrap();
+    gate.wait.store(true, SeqCst);
+    let df = block_on(s.sql(&format!(
+        "SELECT k, sum(v) FROM parquet.`{}` WHERE k = '3' GROUP BY k",
+        other.display()
+    )))
+    .unwrap();
+    let mut run = Box::pin(df.collect());
+    wait_until("the planning holds its sample's reads", || {
+        assert!((&mut run).now_or_never().is_none(), "the run waits");
+        held(&s) > 0
+    });
+    drop(run);
+    wait_until("the cancelled run lets them go", || held(&s) == 0);
+    gate.wait.store(false, SeqCst);
+    assert_eq!(rows(&block_on(df.collect()).unwrap()), 1);
+    assert_eq!(held(&s), 0);
+}
+
+/// A planning cancelled while it samples its second table holds nothing of the first's.
+#[test]
+fn a_cancelled_planning_holds_no_sample_reads() {
+    let (s, dir, file) = sampled_table();
+    let other = dir.path().join("other.parquet");
+    std::fs::copy(&file, &other).unwrap();
+    let store = counted(&s);
+    let df = block_on(s.sql(&format!(
+        "SELECT count(*) FROM parquet.`{file}` a JOIN parquet.`{}` b ON a.v = b.v \
+         WHERE a.k = '3' AND b.k = '3'",
+        other.display()
+    )))
+    .unwrap();
+    // Long enough for the first table's hold to be seen before the second's sample ends.
+    store.set_latency(std::time::Duration::from_millis(200));
+    let mut run = Box::pin(df.collect());
+    wait_until("the first table's reads are held", || {
+        assert!((&mut run).now_or_never().is_none(), "the run goes on");
+        held(&s) > 0
+    });
+    drop(run);
+    wait_until("the cancelled planning lets them go", || held(&s) == 0);
+    store.set_latency(std::time::Duration::ZERO);
     assert_eq!(rows(&block_on(df.collect()).unwrap()), 1);
     assert_eq!(held(&s), 0);
 }
