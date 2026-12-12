@@ -1148,14 +1148,7 @@
         "rows": [
           "{\"id\": 1}"
         ],
-        "snapshots": [
-          {
-            "added-data-files": "1",
-            "added-records": "1",
-            "operation": "append",
-            "total-records": "1"
-          }
-        ],
+        "snapshots": [],
         "sql": "ALTER TABLE m.db.rn1 RENAME TO db.rn1c"
       },
       {

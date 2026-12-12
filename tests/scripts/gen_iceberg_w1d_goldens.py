@@ -43,7 +43,9 @@ def run(spark, sql: str, table: str | None = None) -> dict:
     """Run one statement; with ``table`` record the snapshots it added and the table's rows afterwards."""
     sql, table = q(sql), q(table) if table else None
     same = CAT == "m"  # InMemoryCatalog is empty in a new session
-    before = snapshot_ids(spark, table, same) if table else set()
+    # A RENAME commits no snapshot: take `before` from the source table, read `snapshots` and `rows` from the target
+    rn = re.match(r"\s*ALTER TABLE (\S+) RENAME\b", sql, re.I)
+    before = snapshot_ids(spark, rn.group(1) if rn else table, same) if table else set()
     out: dict = {"sql": sql}
     try:
         res = spark.sql(sql).collect()
