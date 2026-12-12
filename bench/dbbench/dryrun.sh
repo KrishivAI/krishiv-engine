@@ -121,7 +121,7 @@ one() {
   # The launcher removes a solution's .ret only when it starts that solution, and the checkout outlives this run:
   # a .ret of an earlier run must not stand in for a solution that never started.
   rm -f "$board/run.lock" "$board"/out/run_*_"${task}"_"${name}".ret
-  box "${DBB_RUN_MEMORY:-16g}" ./run.sh 2>&1 | grep -E '^(start|finish|# Bench)|error|Error|timed out|Killed' || true
+  box "${DBB_RUN_MEMORY:-16g}" bash -c "$sampled_run" 2>&1 | grep -E '^(start|finish|# Bench)|error|Error|timed out|Killed' || true
   for s in "${solutions[@]}"; do
     if [[ $(cat "$board/out/run_${s}_${task}_${name}.ret" 2>/dev/null) != 0 ]]; then
       echo "FAILED: $s $task $name (see $board/out/run_${s}_${task}_${name}.err)"
@@ -131,6 +131,27 @@ one() {
   [[ -n ${DBB_DATA_DIR:-} ]] || rm -f "$board"/data/*_"${rows}"_*.csv
   rm -rf "$board"/mount/*
 }
+
+# run.sh with the container's CPU counter beside it: "<epoch seconds> <usage in microseconds>" five times a second in
+# cpu.samples of the checkout. dbbench_samebox cuts each question's window out of it. The solutions' scripts stay as
+# they are, and the loop waits on a pipe nobody writes to, so it starts no process. Without cgroup v2: no samples.
+# shellcheck disable=SC2016  # expanded by the bash in the container
+sampled_run='
+stat=/sys/fs/cgroup/cpu.stat
+sample() {
+  local LC_ALL=C key usage
+  exec 9<> <(:)
+  while read -r key usage <"$stat"; do
+    echo "$EPOCHREALTIME $usage"
+    read -r -t 0.2 -u 9 || true
+  done
+}
+pid=
+if [[ -r $stat ]]; then sample >>cpu.samples 2>/dev/null & pid=$!; fi
+status=0
+./run.sh || status=$?
+[[ -z $pid ]] || kill "$pid"
+exit "$status"'
 
 failed=0
 for task in "${tasks[@]}"; do

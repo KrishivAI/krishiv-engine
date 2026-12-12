@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from krishiv_bench import dbbench_samebox as sb
@@ -140,3 +141,57 @@ def test_report_options_and_empty(tmp_path: Path, capsys) -> None:
     assert f"| {Q[0]} | absent |" in text
     ok = {("krishiv", "join", DATA): sb.Script("1", 0.0, 5.0, "0")}
     assert f"| {Q[0]} | absent |" in sb.render({}, ok, {})
+
+
+def test_cpu_between_interpolates_and_refuses_gaps() -> None:
+    samples = [(0.0, 0.0), (1.0, 4.0), (2.0, 4.0), (10.0, 1.0), (11.0, 2.0)]
+    assert sb.cpu_between(samples, 0.5, 1.5) == 2.0
+    assert sb.cpu_between(samples, 1.0, 5.0) is None  # the gap between two containers
+    assert sb.cpu_between(samples, -1.0, 1.5) is None
+    assert sb.cpu_between(samples, 1.5, 12.0) is None
+    assert sb.cpu_between(samples, 0.5, 10.5) is None  # the counter started again: less than before
+    assert sb.cpu_between([(0.0, 5.0), (1.0, 1.0)], 0.2, 0.8) is None
+
+
+def test_cpu_per_question_from_the_samples(tmp_path: Path, capsys) -> None:
+    checkout = _checkout(tmp_path)
+    rows = []
+    # Run 1 of a question ends 0.5 s (the check) before its stamp, so krishiv's q1 ran from 101.5 to 105.5.
+    rows += [("7", 106.0, Q[0], "krishiv", 1, 4.0, 1.0, 0.5, "FALSE", "c6id.4xlarge")]
+    rows += [("7", 110.0, Q[0], "krishiv", 2, 3.0, 1.0, 0.5, "FALSE", "c6id.4xlarge")]
+    rows += [("7", 206.0, Q[0], "duckdb", 1, 2.0, 1.0, 0.5, "FALSE", "c6id.4xlarge")]
+    rows += [("7", 210.0, Q[0], "duckdb", 2, 1.0, 1.0, 0.5, "FALSE", "c6id.4xlarge")]
+    _time(checkout / "time.csv", rows)
+    # 2 busy cores while krishiv ran, 3 in duckdb's container, whose counter starts at 0; one line cut short.
+    lines = [f"{100 + i}.000000 {2_000_000 * i}" for i in range(12)]
+    lines += [f"{200 + i}.000000 {3_000_000 * i}" for i in range(12)]
+    (checkout / "cpu.samples").write_text("\n".join([*lines, "212.0"]))
+    assert sb.main(["--checkout", str(checkout)]) == 0
+    text = capsys.readouterr().out
+    assert "| question | duckdb | krishiv |" in text
+    assert f"| {Q[0]} | 6.00 / 3.00 | 8.00 / 6.00 |" in text
+    assert "CPU time krishiv / duckdb, first-run sums over 1 questions: 8.0 s / 6.0 s = 1.33." in text
+    # Without samples the report has no CPU section.
+    (checkout / "cpu.samples").unlink()
+    assert sb.main(["--checkout", str(checkout)]) == 0
+    assert "CPU" not in capsys.readouterr().out
+
+
+def test_dry_run_samples_the_cpu_counter(tmp_path: Path) -> None:
+    """The shell the dry run starts in the container, run here with a counter file in place of the cgroup's."""
+    script = (Path(__file__).resolve().parents[1] / "dbbench" / "dryrun.sh").read_text()
+    body = script.split("sampled_run='", 1)[1].split("\n\nfailed=0", 1)[0].rstrip("'")
+    counter = tmp_path / "cpu.stat"
+    counter.write_text("usage_usec 1500000\nuser_usec 1\n")
+    (tmp_path / "run.sh").write_text("#!/bin/sh\nsleep 1\nexit 3\n")
+    (tmp_path / "run.sh").chmod(0o755)
+    body = body.replace("/sys/fs/cgroup/cpu.stat", str(counter))
+    done = subprocess.run(["bash", "-c", body], cwd=tmp_path, check=False, timeout=30)
+    assert done.returncode == 3  # run.sh's own
+    samples = sb.read_samples(tmp_path / "cpu.samples")
+    assert len(samples) >= 2
+    assert {used for _, used in samples} == {1.5}
+    counter.unlink()
+    (tmp_path / "cpu.samples").unlink()
+    assert subprocess.run(["bash", "-c", body], cwd=tmp_path, check=False, timeout=30).returncode == 3
+    assert not (tmp_path / "cpu.samples").exists()

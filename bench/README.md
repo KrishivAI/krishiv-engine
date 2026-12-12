@@ -808,6 +808,12 @@ finished, and `here / published` is each solution's first-run sum on this box ov
 machine label (the newest published batch): factors that are about equal across solutions mean the box ranks them as
 the published machine does. The report does not compare answers; `dbbench_report --check` does.
 
+**CPU time**: the dry run reads the container's CPU counter (`cpu.stat`, cgroup v2) five times a second into
+`db-benchmark/cpu.samples`; the solutions' scripts stay unchanged. A row of `time.csv` is stamped right after its
+check, so the report knows when each question ran and takes the counter's difference over that window, first and
+second run, for every solution alike. A window's ends are exact to about 0.2 s, so short questions are rough; the
+ratio to DuckDB and Polars is of the first-run sums and needs 2 s of CPU on both sides.
+
 ## ClickBench under a small memory cap, quick form (`clickbench_quick`)
 ClickBench's small machines are c6a.large (2 vCPUs, 4 GiB) and t3a.small (2 vCPUs, 2 GiB). The run that predicts the
 board is the board's own script in a guest of that shape; this is the form for iterating on one box. It takes any
@@ -869,7 +875,7 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
   each entry before its run and takes it out after (wget then answers "already fully retrieved"). Kept per entry:
   `<entry>.log` (the driver's output), `<entry>.err`, `<entry>.result.csv`; `samebox.log` has the checkout's commit,
   CPUs, memory and the load before and after each entry.
-* **Answers**: the driver discards what a query prints, so after an entry's run each query runs once more and its text
+* **Answers**: the driver discards what a query prints, so after an entry's run each query runs again and its text
   is kept in `answers/<entry>/qNN.txt` (`q00`..`q42`, the page's `Q0`..`Q42`, as in the report and in
   `clickbench_quick`; `CB_ANSWERS=0` skips this). An entry whose `benchmark.sh` sets
   `BENCH_DURABLE=no` (polars) has lost its data file by then, so this pass needs `CB_HITS` and runs `./load` again.
@@ -883,6 +889,13 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
   integers; `differs` under `LIMIT` with ties can be two right answers. Our entry prints only its row count, so
   against it every verdict is `rows` at best. The readers are tested on the output of the Python packages
   (`tests/fixtures/clickbench_answers/`), not yet on the clients' own output.
+* **CPU time**: the same pass reads the busy time of the whole machine (`/proc/stat`: user, nice, system, irq,
+  softirq) right before and after `./query`, so client and server both count and every entry is measured alike. Each
+  query runs twice there: cold, after a page-cache drop (the server is not restarted, unlike in the driver's runs),
+  which is the run whose text is kept, and hot, right after. `answers/<entry>/cpu.tsv` has the seconds; the report
+  has the sums, the ratio to the base entry (geometric mean over queries with 0.2 s or more on both sides) and every
+  query. The machine's own background is in the numbers: it is measured for `CB_IDLE_SECONDS` (default 5) before each
+  entry's queries and shown as busy cores, so run on a quiet, dedicated box.
 * **Report** (`samebox.md`, by `krishiv_bench.clickbench_samebox`, standard library only): cold (try 1) and hot (the
   smaller of tries 2 and 3, none unless both finished) per query and entry; per entry the finished counts, sums over
   the queries every entry finished, load time, data size, startup time; the ratio to `CB_BASE` (default

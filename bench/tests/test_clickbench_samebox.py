@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from krishiv_bench import clickbench_samebox as sb
+from krishiv_bench.resources import MIN_CPU_RATIO_S
 
 LOG = """bench: starting
 Load time: 12.500
@@ -158,6 +159,23 @@ def test_main_clean_run_and_no_logs(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert sb.main(["--checkout", str(checkout), "--out", str(tmp_path), "--machine", "m"]) == 2
 
 
+def test_cpu_sums_ratios_and_background() -> None:
+    assert sb.MIN_CPU_S == MIN_CPU_RATIO_S  # repeated there because the module is standard library only
+    base = sb.parse_cpu("idle\t0.50\t5\nq00\t2.00\t1.00\nq01\t4.00\t0.10\nq02\t1.00\t1.00\nnoise\nq\t1\t2\n")
+    ours = sb.parse_cpu("q00\t4.00\t3.00\nq01\t2.00\t0.40\nq02\t-\t-\n")
+    assert base.idle_cores == pytest.approx(0.1)
+    assert ours.idle_cores is None
+    assert ours.queries == {0: [4.0, 3.0], 1: [2.0, 0.4], 2: [None, None]}
+    assert sb.cpu_ratio(ours, base, "cold", 3) == (pytest.approx(1.0), 2)  # sqrt(2 * 0.5); q02 failed
+    assert sb.cpu_ratio(ours, base, "hot", 3) == (pytest.approx(3.0), 1)  # q01: the base is below 0.2 s
+    assert sb.cpu_ratio(ours, None, "cold", 3) == (None, 0)
+    text = "\n".join(sb.cpu_lines({"base": base, "ours": ours}, "base", 3))
+    assert "| base | 6.00 | 1.10 | 1.000 | 3 | 1.000 | 2 | 0.10 |" in text
+    assert "| ours | 6.00 | 3.40 | 1.000 | 2 | 3.000 | 1 | - |" in text
+    assert "| q01 | 4.00 / 0.10 | 2.00 / 0.40 |" in text
+    assert "| q02 | 1.00 / 1.00 | - / - |" in text
+
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "clickbench_samebox.sh"
 
 
@@ -203,7 +221,7 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
     hits = tmp_path / "hits.parquet"
     hits.write_text("data")
     fake.mkdir()
-    (fake / "sudo").write_text("#!/bin/sh\nexit 0\n")
+    (fake / "sudo").write_text(f"#!/bin/sh\necho \"$*\" >>'{tmp_path}/sudo.log'\n")
     (fake / "sudo").chmod(stat.S_IRWXU)
     env = {
         **os.environ,
@@ -213,6 +231,7 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
         "CB_PUBLISHED_MACHINE": "",
         "CB_MACHINE": "test-box",
         "CB_HITS": str(hits),
+        "CB_IDLE_SECONDS": "1",
     }
     done = subprocess.run(
         ["bash", str(SCRIPT), str(checkout), str(out), "duckdb-parquet", "polars", "krishiv", "absent"],
@@ -227,6 +246,14 @@ def test_script_runs_the_entries_and_writes_the_report(tmp_path: Path) -> None:
     assert not (out / "answers" / "krishiv" / "q01.txt").exists()  # a failed query leaves no file
     assert (out / "answers" / "krishiv" / "q02.txt").read_text() == "SELECT 3;\n"  # not q03: blank lines take no number
     assert (out / "answers" / "polars" / "q01.txt").read_text() == "SELECT 2;\n"
+    cpu = [line.split("\t") for line in (out / "answers" / "krishiv" / "cpu.tsv").read_text().splitlines()]
+    assert [row[0] for row in cpu] == ["idle", "q00", "q01", "q02"]
+    assert cpu[2] == ["q01", "-", "-"]  # the failed query has no CPU time
+    assert float(cpu[0][1]) >= 0
+    assert all(float(x) >= 0 for row in (cpu[1], cpu[3]) for x in row[1:])
+    assert "## CPU time" in report
+    # One cache drop before each query's first run: 2 + 2 + 3 queries.
+    assert (tmp_path / "sudo.log").read_text().count("drop_caches") == 7
     assert not list(checkout.glob("*/hits.parquet"))  # the data file is taken out of each entry again
     assert hits.read_text() == "data"
     log = (out / "samebox.log").read_text()

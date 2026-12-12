@@ -21,6 +21,9 @@ writes no JSON. This module reads those logs and prints:
 * calibration: each entry's times here against its newest published file for one machine
   (``<entry>/results/<date>/<machine>.json``), as the same shifted geometric mean. Factors that are about equal
   across entries mean this box ranks them as the published machine does;
+* with ``--answers``, CPU seconds per query, cold and hot, and their ratio to the base entry, when the script left
+  ``<out>/answers/<entry>/cpu.tsv``: the busy time of the whole machine around one ``./query``, so client and
+  server both count. They come from that pass, not from the driver's runs the wall times come from;
 * with ``--answers``, each entry's kept answers against the base entry's, query by query: values where both
   entries print every row, row counts otherwise (``krishiv_bench.clickbench_answers`` has the readers, the
   verdict words and what a comparison cannot see).
@@ -51,6 +54,10 @@ SHIFT = 0.01
 MISSING_PENALTY = 2.0
 MISSING_SECONDS = 300.0
 
+# The kernel counts CPU in ticks of 10 ms and the rest of the machine adds a little: a ratio needs this much on both
+# sides (``resources.MIN_CPU_RATIO_S``; this module imports only the standard library, so it is repeated here).
+MIN_CPU_S = 0.2
+
 DEFAULT_ENTRIES = "duckdb-parquet,polars,datafusion,spark,krishiv"
 METRICS = ("cold", "hot")
 
@@ -72,6 +79,75 @@ class Run:
 
     result: list[Tries] = field(default_factory=list)
     values: dict[str, float | None] = field(default_factory=dict)
+
+
+@dataclass
+class Cpu:
+    """CPU seconds of one entry's answers pass: ``[cold, hot]`` by query, and the machine's busy cores at idle."""
+
+    queries: dict[int, Tries] = field(default_factory=dict)
+    idle_cores: float | None = None
+
+    def seconds(self, metric: str, q: int) -> float | None:
+        """The CPU seconds of query ``q`` for ``cold`` or ``hot``."""
+        tries = self.queries.get(q)
+        return None if tries is None else tries[METRICS.index(metric)]
+
+
+def parse_cpu(text: str) -> Cpu:
+    """``cpu.tsv``: ``qNN <cold> <hot>`` lines (``-`` for a failed run), and ``idle <busy seconds> <seconds>``."""
+    cpu = Cpu()
+    for line in text.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        first, second = _value(parts[1]), _value(parts[2])
+        if parts[0] == "idle":
+            cpu.idle_cores = first / second if first is not None and second else None
+        elif parts[0][:1] == "q" and parts[0][1:].isdigit():
+            cpu.queries[int(parts[0][1:])] = [first, second]
+    return cpu
+
+
+def cpu_ratio(ours: Cpu, base: Cpu | None, metric: str, n: int) -> tuple[float | None, int]:
+    """Geometric mean of ``ours / base`` over the queries with ``MIN_CPU_S`` on both sides, and how many those are."""
+    logs = []
+    for q in range(n) if base is not None else ():
+        a, b = ours.seconds(metric, q), base.seconds(metric, q) if base is not None else None
+        if a is not None and b is not None and min(a, b) >= MIN_CPU_S:
+            logs.append(math.log(a / b))
+    return (math.exp(sum(logs) / len(logs)) if logs else None), len(logs)
+
+
+def cpu_lines(cpus: dict[str, Cpu], base: str, n: int) -> list[str]:
+    """The CPU section: per entry the sums and the ratio to ``base``, then every query."""
+    names = list(cpus)
+    common = {m: [q for q in range(n) if all(cpus[x].seconds(m, q) is not None for x in names)] for m in METRICS}
+    rows = []
+    for name in names:
+        cells = [name]
+        for m in METRICS:
+            cells.append(_s(sum(cpus[name].seconds(m, q) or 0.0 for q in common[m]) if common[m] else None, 2))
+        for m in METRICS:
+            value, used = cpu_ratio(cpus[name], cpus.get(base), m, n)
+            cells += [_s(value), str(used)]
+        rows.append([*cells, _s(cpus[name].idle_cores, 2)])
+    head = ["entry", "cold CPU sum (s)", "hot CPU sum (s)", f"cold / {base}", "queries", f"hot / {base}", "queries"]
+    lines = ["## CPU time", "", *_table([*head, "busy cores at idle"], rows), ""]
+    lines.append(
+        "Busy time of the whole machine (user + system) around one `./query`, client start included. Not the driver's "
+        "runs: a separate pass, cold = after a page-cache drop with the server left running, hot = the run right "
+        f"after it. Sums are over the queries every entry here finished (cold {len(common['cold'])}, hot "
+        f"{len(common['hot'])}); a ratio is the geometric mean over the queries with {MIN_CPU_S:g} s or more on both "
+        "sides. `busy cores at idle` was measured with the entry started and no query running; it is in the numbers."
+    )
+    lines += ["", "### CPU per query (cold / hot seconds)", ""]
+    rows = [
+        [clickbench_answers.query_label(q)]
+        + [f"{_s(cpus[x].seconds('cold', q), 2)} / {_s(cpus[x].seconds('hot', q), 2)}" for x in names]
+        for q in range(n)
+    ]
+    return [*lines, *_table(["query", *names], rows), ""]
 
 
 def _value(text: str) -> float | None:
@@ -195,6 +271,7 @@ def render(
     machine: str,
     published: dict[str, tuple[str, list[Tries]]] | None = None,
     answers: dict[str, list[str]] | None = None,
+    cpus: dict[str, Cpu] | None = None,
 ) -> str:
     """The Markdown report of one same-box run."""
     names = list(runs)
@@ -280,6 +357,9 @@ def render(
     lines += _table(["query", *names], rows)
     lines.append("")
 
+    if cpus:
+        lines += cpu_lines(cpus, base, n)
+
     if answers is not None:
         lines.append(f"## Answers (each entry against {base})")
         lines.append("")
@@ -330,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
 
     runs: dict[str, Run] = {}
     published: dict[str, tuple[str, list[Tries]]] = {}
+    cpus: dict[str, Cpu] = {}
     missing = []
     for name in [e for e in a.entries.split(",") if e]:
         log = a.out / f"{name}.log"
@@ -337,6 +418,9 @@ def main(argv: list[str] | None = None) -> int:
             missing.append(name)
             continue
         runs[name] = parse_log(log.read_text(errors="replace"))
+        cpu_file = a.out / "answers" / name / "cpu.tsv"
+        if a.answers and cpu_file.is_file():
+            cpus[name] = parse_cpu(cpu_file.read_text())
         template = a.checkout / name / "template.json"
         base_fields = json.loads(template.read_text()) if template.is_file() else {"system": name}
         record = board_json(base_fields, runs[name], a.machine, a.date)
@@ -350,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     n = max(len(r.result) for r in runs.values())
     answers = clickbench_answers.compare(a.out, list(runs), a.base, n) if a.answers and a.base in runs else None
-    print(render(runs, a.base, a.machine, published if a.published_machine else None, answers))
+    print(render(runs, a.base, a.machine, published if a.published_machine else None, answers, cpus))
     if missing:
         print("No log (not run): " + ", ".join(missing) + ".")
     failed = bool(missing) or any(t is None for r in runs.values() for tries in r.result for t in tries)

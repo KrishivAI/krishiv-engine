@@ -20,8 +20,12 @@
 #   CB_MACHINE            label of this box in the JSONs and the report (default: samebox)
 #   CB_PUBLISHED_MACHINE  published files to calibrate against (default: c6a.4xlarge; empty: no calibration)
 #   CB_BASE               entry the ratios are taken against (default: duckdb-parquet)
-#   CB_ANSWERS            1 (default): after an entry's run, each query once more with its text kept in
-#                         <out dir>/answers/<entry>/qNN.txt (the board's driver discards it); 0: skip
+#   CB_ANSWERS            1 (default): after an entry's run, each query twice more, the first run's text kept in
+#                         <out dir>/answers/<entry>/qNN.txt (the board's driver discards it); 0: skip.
+#                         The same pass measures CPU time per query (cpu.tsv beside the texts): the busy time of
+#                         the whole machine around ./query, cold (after a cache drop) and hot (the next run)
+#   CB_IDLE_SECONDS       seconds the machine's busy time is read for with the entry started and no query running,
+#                         before its answers pass (default: 5; 0: skip). The report shows it, nothing is subtracted
 #   CB_MAX_LOAD           highest 1-minute load to start at (default: 2)
 #   CB_HITS               a complete hits.parquet (the board's "athena" single file). The board's download script
 #                         runs wget --continue in each entry's own directory, so without this every entry
@@ -104,12 +108,25 @@ note() { echo "$(date -Is) $* load=$(cut -d' ' -f1-3 /proc/loadavg)" >>"$log"; }
 note "start checkout=$(git -C "$checkout" rev-parse HEAD 2>/dev/null || echo unknown) machine=$machine" \
   "cpus=$(nproc) mem_kb=$(awk '/^MemTotal/ { print $2 }' /proc/meminfo) entries=\"${entries[*]}\""
 
-# Each query once more, with its text kept. The entry is started and stopped as the driver does it. An entry with
+# CPU ticks this machine has been busy since boot: user, nice, system, irq and softirq of every CPU. Not idle, not
+# waiting for a disk, and not "steal" (a guest's CPU that its host gave to others). The board's driver is not ours to
+# change and some entries answer from a server, so the machine is measured, not a process. Reading forks nothing.
+busy_ticks() {
+  local _ user nice system idle iowait irq softirq
+  read -r _ user nice system idle iowait irq softirq _ </proc/stat
+  busy=$((user + nice + system + irq + softirq))
+}
+hertz=$(getconf CLK_TCK)
+seconds() { awk -v t="$1" -v hz="$hertz" 'BEGIN { printf "%.2f", t / hz }'; }
+
+# Each query twice more: the first run, after a cache drop, keeps its text; the CPU time of both goes to cpu.tsv
+# (query, cold, hot; "-" for a run that failed). The entry is started and stopped as the driver does it. An entry with
 # BENCH_DURABLE=no keeps its data in the server's memory and the driver removes its data file at the end, so the
 # file is put back (CB_HITS) and ./load runs again, as the driver does before each of that entry's queries.
 answers() {
-  local entry=$1 dir="$out/answers/$1" n=0 query waited=0
+  local entry=$1 dir="$out/answers/$1" n=0 query waited=0 busy before cold hot pause=${CB_IDLE_SECONDS:-5}
   mkdir -p "$dir"
+  rm -f "$dir/cpu.tsv"
   place_hits
   ./start >/dev/null 2>&1 || true
   until ./check >/dev/null 2>&1; do
@@ -123,12 +140,36 @@ answers() {
   if grep -Eq '^(export )?BENCH_DURABLE=no' benchmark.sh; then
     ./load >/dev/null 2>&1 || note "answers entry=$entry load failed"
   fi
+  if [ "$pause" -gt 0 ]; then
+    busy_ticks
+    before=$busy
+    sleep "$pause"
+    busy_ticks
+    printf 'idle\t%s\t%s\n' "$(seconds $((busy - before)))" "$pause" >"$dir/cpu.tsv"
+  fi
   while IFS= read -r query || [ -n "$query" ]; do
     # The driver skips blank lines, so they take no number here either.
     [ -z "$query" ] && continue
     local file
     file=$(printf '%s/q%02d.txt' "$dir" "$n")
-    printf '%s\n' "$query" | ./query >"$file" 2>/dev/null || rm -f "$file"
+    cold=- hot=-
+    sync
+    echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null || note "answers entry=$entry cache not dropped"
+    busy_ticks
+    before=$busy
+    if printf '%s\n' "$query" | ./query >"$file" 2>/dev/null; then
+      busy_ticks
+      cold=$(seconds $((busy - before)))
+      busy_ticks
+      before=$busy
+      if printf '%s\n' "$query" | ./query >/dev/null 2>&1; then
+        busy_ticks
+        hot=$(seconds $((busy - before)))
+      fi
+    else
+      rm -f "$file"
+    fi
+    printf 'q%02d\t%s\t%s\n' "$n" "$cold" "$hot" >>"$dir/cpu.tsv"
     n=$((n + 1))
   done <"${BENCH_QUERIES_FILE:-queries.sql}"
   ./stop >/dev/null 2>&1 || true
