@@ -4,5 +4,6 @@
   "csv": "CSV",
   "json": "JSON",
   "avro": "Avro",
-  "text": "Text"
+  "text": "Text",
+  "orc": "ORC"
 }

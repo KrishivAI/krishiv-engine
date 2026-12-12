@@ -219,3 +219,33 @@ fn a_zero_byte_text_source_file_adds_no_row() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// ORC, as Spark 4.2.0 reads `tests/fixtures/orc/spark-4.2.0` (`spark.json` probes `empty` and
+/// `empty_next_to_good`): a zero-byte file beside a good one is skipped, one alone gives
+/// `UNABLE_TO_INFER_SCHEMA`.
+#[test]
+fn a_zero_byte_orc_file_is_read_as_spark_reads_it() {
+    let good =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/orc/spark-4.2.0/none.orc");
+    let mut wrong = Vec::new();
+    for (name, files, want) in [
+        ("empty first", [false, true], "64 rows"),
+        ("good first", [true, false], "64 rows"),
+        ("only empty", [false, false], "UNABLE_TO_INFER_SCHEMA"),
+    ] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for (file, is_good) in ["a.orc", "b.orc"].into_iter().zip(files) {
+            let target = dir.path().join(file);
+            if is_good {
+                std::fs::copy(&good, target).expect("copy the fixture");
+            } else {
+                std::fs::write(target, b"").expect("write the empty file");
+            }
+        }
+        let got = outcome(ids(SparkProfile::V4_2, "orc", dir.path(), "", ""));
+        if got != want {
+            wrong.push(format!("{name}: {got}, Spark: {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

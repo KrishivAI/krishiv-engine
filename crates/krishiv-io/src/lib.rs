@@ -39,6 +39,11 @@ pub mod json;
 mod local_path;
 mod name_mapping;
 mod options;
+#[expect(
+    dead_code,
+    reason = "F7 port: the ORC reader is wired into FileFormat in the next commit"
+)]
+mod orc;
 pub mod parquet;
 pub mod protobuf;
 mod registry;

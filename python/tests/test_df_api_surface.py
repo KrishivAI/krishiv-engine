@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import gc
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -333,15 +334,15 @@ def test_reader_table_and_text(spark: SparkSession, df, tmp_path) -> None:
     assert spark.read.text(str(path), wholetext=True).collect() == [Row(value="one\ntwo\n")]
 
 
-def test_orc_and_unsupported_readers_and_writers(spark: SparkSession, df, tmp_path) -> None:
+def test_orc_reads_and_unsupported_writers(spark: SparkSession, df, tmp_path) -> None:
     # S2-3: a named refusal (whatever the path), not an AttributeError.
     refused = r"KRISHIV_UNSUPPORTED_FEATURE.*orc"
     with pytest.raises(errors.UnsupportedOperationException, match=refused):
         df.write.orc(str(tmp_path / "o"))
-    with pytest.raises(errors.UnsupportedOperationException, match=refused):
-        spark.read.orc(str(tmp_path / "o"))
-    with pytest.raises(errors.UnsupportedOperationException, match=refused):
-        spark.read.format("orc").load(str(tmp_path))
+    # ORC reads (F7): the Spark 4.2.0 fixture file has 64 rows.
+    orc = Path(__file__).resolve().parents[2] / "tests/fixtures/orc/spark-4.2.0/zstd.orc"
+    assert spark.read.orc(str(orc)).count() == 64
+    assert spark.read.format("orc").load(str(orc)).count() == 64
     with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
         df.write.xml(str(tmp_path / "x"))
     with pytest.raises(errors.UnsupportedOperationException, match="KRISHIV_UNSUPPORTED_FEATURE"):
