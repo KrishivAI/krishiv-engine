@@ -45,11 +45,14 @@ def resource_fields(meas: list[Measure], times: list[float]) -> dict:
 def evict_page_cache(root: Path) -> dict:
     """Ask the kernel to drop the cached pages of every file under ``root`` (``POSIX_FADV_DONTNEED``; no root needed).
 
+    ``root`` may also be one file (a link to it is followed).
+
     Returns ``{"files": n, "bytes": total size}`` of the files it advised. Dirty pages stay cached, so the files
     must have been written back (a generated dataset has been, long since). An unreadable file is skipped.
     """
     files = size = 0
-    for dirpath, _, names in os.walk(root):
+    walk = [(str(root.parent), [], [root.name])] if root.is_file() else os.walk(root)
+    for dirpath, _, names in walk:
         for name in names:
             path = Path(dirpath, name)
             with contextlib.suppress(OSError):

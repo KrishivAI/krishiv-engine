@@ -121,6 +121,14 @@ def test_evict_page_cache_runs_for_real_and_skips_missing_roots(tmp_path: Path):
     assert resources.evict_page_cache(tmp_path / "missing") == {"files": 0, "bytes": 0}
 
 
+def test_evict_page_cache_takes_one_file_and_follows_a_link(tmp_path: Path):
+    (tmp_path / "hits.parquet").write_bytes(b"z" * 10)
+    (tmp_path / "other").write_bytes(b"z" * 7)
+    (tmp_path / "link").symlink_to(tmp_path / "hits.parquet")
+    assert resources.evict_page_cache(tmp_path / "hits.parquet") == {"files": 1, "bytes": 10}
+    assert resources.evict_page_cache(tmp_path / "link") == {"files": 1, "bytes": 10}
+
+
 def _result(engine: str, sf: float, p50: dict[str, float], cold: bool = False, started: str = "2026-11-05") -> dict:
     return {
         "suite": "tpch",
