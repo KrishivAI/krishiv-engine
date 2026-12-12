@@ -943,6 +943,101 @@ fn the_admin_v1_surface_is_served_behind_the_guard() {
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
 }
 
+/// Unpadded base64url.
+fn b64url(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut acc = 0u32;
+        for (i, b) in chunk.iter().enumerate() {
+            acc |= u32::from(*b) << (16 - 8 * i);
+        }
+        for i in 0..=chunk.len() {
+            out.push(char::from(A[((acc >> (18 - 6 * i)) & 63) as usize]));
+        }
+    }
+    out
+}
+
+/// An ES256 access token of `issuer` for `sub` in `groups`, signed by `key` under the id `k1`.
+fn oidc_token(
+    key: &aws_lc_rs::signature::EcdsaKeyPair,
+    issuer: &str,
+    sub: &str,
+    groups: &[&str],
+) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let header = serde_json::json!({"alg": "ES256", "typ": "JWT", "kid": "k1"});
+    let claims = serde_json::json!({
+        "iss": issuer, "aud": "krishiv", "sub": sub, "groups": groups, "iat": now, "exp": now + 120,
+    });
+    let input = format!(
+        "{}.{}",
+        b64url(header.to_string().as_bytes()),
+        b64url(claims.to_string().as_bytes())
+    );
+    let sig = key
+        .sign(&aws_lc_rs::rand::SystemRandom::new(), input.as_bytes())
+        .expect("sign");
+    format!("{input}.{}", b64url(sig.as_ref()))
+}
+
+/// The `server` feature carries OIDC: the server starts with the settings, fetches the issuer's
+/// keys and takes the role from the token's groups.
+#[test]
+fn an_oidc_token_signs_in() {
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
+    let generate = || EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).expect("key");
+    let (key, other) = (generate(), generate());
+    // An uncompressed point: 0x04, x, y.
+    let (x, y) = key.public_key().as_ref()[1..].split_at(32);
+    let keys = serde_json::json!({"keys": [{
+        "kty": "EC", "crv": "P-256", "kid": "k1", "use": "sig", "alg": "ES256",
+        "x": b64url(x), "y": b64url(y),
+    }]})
+    .to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the issuer");
+    let issuer = format!("http://{}/", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{keys}",
+                keys.len()
+            );
+        }
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start_with(
+        dir.path(),
+        &[
+            format!("krishiv.auth.oidc.issuer={issuer}"),
+            "krishiv.auth.oidc.audience=krishiv".to_owned(),
+            format!("krishiv.auth.oidc.jwksUri={issuer}jwks"),
+            "krishiv.auth.oidc.algorithms=ES256".to_owned(),
+            "krishiv.auth.oidc.roles.viewer=analysts".to_owned(),
+            "krishiv.auth.oidc.allowInsecureIssuer=true".to_owned(),
+        ],
+    );
+    let status = |token: Option<&str>| {
+        let answer = http_get_as(&server.admin, "/metrics", token);
+        answer.lines().next().unwrap_or_default().to_owned()
+    };
+    let analyst = oidc_token(&key, &issuer, "ana", &["analysts"]);
+    assert_eq!(status(Some(&analyst)), "HTTP/1.1 200 OK");
+    let no_role = oidc_token(&key, &issuer, "bo", &["visitors"]);
+    assert_eq!(status(Some(&no_role)), "HTTP/1.1 403 Forbidden");
+    let forged = oidc_token(&other, &issuer, "ana", &["analysts"]);
+    assert_eq!(status(Some(&forged)), "HTTP/1.1 401 Unauthorized");
+    assert_eq!(status(None), "HTTP/1.1 401 Unauthorized");
+}
+
 #[cfg(unix)]
 #[test]
 fn tokens_on_a_public_address_need_tls() {
