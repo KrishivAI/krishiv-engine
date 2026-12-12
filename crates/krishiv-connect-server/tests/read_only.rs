@@ -702,12 +702,6 @@ async fn catalog_calls_that_change_state_are_refused() {
             }),
         ),
         (
-            "setCurrentDatabase",
-            pb::catalog::CatType::SetCurrentDatabase(pb::SetCurrentDatabase {
-                db_name: "default".to_owned(),
-            }),
-        ),
-        (
             "cacheTable",
             pb::catalog::CatType::CacheTable(pb::CacheTable {
                 table_name: "range10".to_owned(),
@@ -731,6 +725,75 @@ async fn catalog_calls_that_change_state_are_refused() {
         error_class(&status),
         "TABLE_OR_VIEW_NOT_FOUND",
         "{status:?}"
+    );
+}
+
+/// The session's own position is the one thing it may change, by SQL (as a command and as a relation)
+/// and by the catalog calls; a schema that does not exist answers as ever, and `SET` stays refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_current_catalog_and_schema_can_be_changed() {
+    let run = start().await;
+    execute_in(&run, WRITABLE, sql_command("CREATE DATABASE sales"), None)
+        .await
+        .expect("the writable session makes the schema");
+    let database = |db: &str| {
+        catalog(pb::catalog::CatType::SetCurrentDatabase(
+            pb::SetCurrentDatabase {
+                db_name: db.to_owned(),
+            },
+        ))
+    };
+    let to_catalog = |name: &str| {
+        catalog(pb::catalog::CatType::SetCurrentCatalog(
+            pb::SetCurrentCatalog {
+                catalog_name: name.to_owned(),
+            },
+        ))
+    };
+    // A read that fails unless the session is where it should be.
+    let there = async |what: &str, position: &str| {
+        let check = format!(
+            "SELECT assert_true(concat(current_catalog(), '.', current_schema()) = '{position}')"
+        );
+        execute(&run, sql_root(&check), Some("true"))
+            .await
+            .unwrap_or_else(|e| panic!("{what}: not at {position}: {e:?}"));
+    };
+    for (what, plan) in [
+        ("USE, a command", sql_command("USE sales")),
+        ("USE, a relation", sql_root("USE SCHEMA sales")),
+        ("USE catalog.schema", sql_command("USE spark_catalog.sales")),
+        ("setCurrentDatabase", database("sales")),
+    ] {
+        execute(&run, plan, Some("true"))
+            .await
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        there(what, "spark_catalog.sales").await;
+        execute(&run, sql_command("USE default"), Some("true"))
+            .await
+            .expect("back");
+        there(what, "spark_catalog.default").await;
+    }
+    execute(&run, to_catalog("spark_catalog"), Some("true"))
+        .await
+        .expect("setCurrentCatalog");
+    for (what, plan, class) in [
+        ("a missing schema", database("gone"), "SCHEMA_NOT_FOUND"),
+        ("a missing catalog", to_catalog("gone"), "CATALOG_NOT_FOUND"),
+    ] {
+        let status = execute(&run, plan, Some("true")).await.expect_err(what);
+        assert_eq!(error_class(&status), class, "{what}: {status:?}");
+    }
+    let set = execute(&run, sql_command("SET a.b=1"), Some("true")).await;
+    let message = set
+        .as_ref()
+        .err()
+        .map(|s| s.message().to_owned())
+        .unwrap_or_default();
+    refused(set, "SET");
+    assert!(
+        message.contains("A read-only session runs read statements only"),
+        "{message}"
     );
 }
 

@@ -91,8 +91,9 @@ Paths are relative to this crate.
   flag is part of `SessionOwner`, so a cookie or prepared handle made with it is unknown to the same caller without it
   (and the reverse); read statements and prepared reads run; every statement that is not a `READ` (as a statement, an
   update or a prepared statement or update) and reads by path are refused with
-  `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`; `SetSessionOptions` succeeds as the protocol says and names every option
-  in `errors` as `ERROR` (`catalog`/`schema` too, `use_error`), which carries no class: the class is in the audit
+  `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`, except a top-level `USE`; `SetSessionOptions` succeeds as the protocol says,
+  takes `catalog` and `schema` (the session's own position) and names every setting in `errors` as `ERROR`, which
+  carries no class: the class is in the audit
   record and the log (`tests/service/read_only.rs`); each refusal leaves one `krishiv::audit` record
   (the session's and Connect's shared refusal, `Session::refuse_read_only`: krishiv-session `tests/access_audit.rs`,
   krishiv-connect-server `tests/read_only.rs` `each_connect_read_only_refusal_leaves_one_audit_record`)
