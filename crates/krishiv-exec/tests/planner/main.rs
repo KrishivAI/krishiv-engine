@@ -46,6 +46,7 @@ mod residual_bounds;
 mod rollup_chain;
 mod rule_differential;
 mod runtime_filters;
+mod sample_reads;
 mod scan_instance;
 mod scan_row_drop;
 mod semantics;

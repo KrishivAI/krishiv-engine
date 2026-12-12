@@ -486,3 +486,89 @@ fn a_file_inside_the_tail_read_is_read_once() {
         assert!(log.iter().all(|r| !r.head), "run {run}: {log:?}");
     }
 }
+
+/// A planning read of `s` (the first rows only, as a distinct-value sample
+/// reads) keeps what it fetched; a later scan of `s` and `b` takes `s`'s
+/// chunk from there and fetches only `b`'s. A scan over another version of
+/// the file is not served.
+#[test]
+fn a_scan_takes_the_ranges_an_earlier_read_kept() {
+    use crate::io::ByteRange;
+    use crate::{HeldReads, ScanOptions, ScanStream};
+    let env = Env::with_io_runtime();
+    let (f, o) = file(&env, Shape::Spread);
+    let pool: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+    let reservation = || {
+        let id = pool.register("scan", None);
+        krishiv_memory::Reservation::new(Arc::clone(&pool), id)
+    };
+    let held = Arc::new(HeldReads::new(16 << 20, reservation()));
+    let meta = env
+        .rt
+        .block_on(
+            env.io
+                .read_metadata(&ParquetFormat, &f, MetadataNeeds::default(), &o),
+        )
+        .unwrap();
+    let read = |file: &FileRef, columns: &[&str], limit: Option<u64>, serve: bool, keep: bool| {
+        let mut req = ScanRequest::new(
+            meta.schema(),
+            columns.iter().map(|c| ColumnPath::new(*c)).collect(),
+        );
+        req.limit = limit;
+        env.rt.block_on(async {
+            let mut s = ScanStream::open(
+                &env.io,
+                &ParquetFormat,
+                file.clone(),
+                ByteRange::whole(file.size),
+                &req,
+                &o,
+                reservation(),
+                ScanOptions::default(),
+            )
+            .await
+            .unwrap();
+            if serve {
+                s = s.serving_from(Arc::clone(&held));
+            }
+            if keep {
+                s = s.recording_into(Arc::clone(&held));
+            }
+            let mut rows = 0;
+            while let Some(b) = s.next_batch().await.unwrap() {
+                rows += b.num_rows();
+            }
+            rows
+        })
+    };
+    env.fault.take_get_log();
+    assert!(read(&f, &["s"], Some(100), false, true) >= 100);
+    let sampled = data_reads(&env.fault.take_get_log());
+    assert!(held.bytes() > 0 && !sampled.is_empty());
+
+    assert_eq!(read(&f, &["s", "b"], None, true, false), ROWS);
+    let scanned = data_reads(&env.fault.take_get_log());
+    assert!(!scanned.is_empty(), "b's chunk is fetched");
+    for a in &scanned {
+        for b in &sampled {
+            assert!(
+                a.end <= b.start || b.end <= a.start,
+                "{a:?} read again: {b:?}"
+            );
+        }
+    }
+
+    // Another version of the file is fetched whole, never served.
+    let mut other = f.clone();
+    other.version = crate::io::VersionToken::Immutable;
+    assert_eq!(read(&other, &["s"], None, true, false), ROWS);
+    let again = data_reads(&env.fault.take_get_log());
+    assert!(
+        sampled
+            .iter()
+            .all(|s| again.iter().any(|a| a.start <= s.start && s.end <= a.end)),
+        "{sampled:?} not read again: {again:?}"
+    );
+}
