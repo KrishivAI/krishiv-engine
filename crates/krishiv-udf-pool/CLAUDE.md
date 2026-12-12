@@ -46,6 +46,16 @@ Paths are relative to this crate.
   a control message, the result capped at `MAX_ANALYZE_RESULT` on both sides (the analyze class); the worker
   converts each constant as Spark does (internal value, then `fromInternal`). A UDTF task's call data goes in a
   memfd too (`udtf_len`)
+- `src/sources.rs` (P4 I6, IE-11c; design P3-T040 part 2 §5.3) a Connect client's Python data sources:
+  `SourcePayload` (one per registration: a worker loads its class once), `SessionUdfs::source_class`, then
+  `SourceClass::create` -> `SourceInstance::plan` (filters offered, partitions; no rows) -> `SourceRead::read`
+  (every partition in turn), each a future on a call thread, its worker killed when it is dropped (wire
+  `source`/`sourced`; the class loads under eval type -1). Pickled state stays opaque bytes here, so steps may run on
+  different workers; the reader is pickled before `partitions()` and each partition reads with a reader of its own, as
+  in Spark. A `create`/`plan` failure is `PYTHON_DATA_SOURCE_ERROR` with Spark's action and type, a `read` one
+  `PYTHON_EXCEPTION`, a read over `SourceReadLimits::max_bytes` `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. Python side:
+  `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of the result (the caller's
+  scan reserves it), writes. No caller yet: Connect register and read come next
 - Spark 4.1+'s result-schema check of the map kinds under
   `spark.sql.execution.arrow.pyspark.validateSchema.enabled` lives in `krishiv-exec`
   `src/python_relation/schema_check.rs` (`ARROW_TYPE_MISMATCH`, compatible nullability), shared by both runtimes

@@ -25,10 +25,11 @@ use std::os::fd::OwnedFd;
 use crate::artifacts::{ArtifactSet, PythonArchive};
 use crate::pool::{CallWatch, Owner, Pool};
 use crate::relation::PoolSlots;
+use crate::sources::{SourceClass, SourcePayload};
 use crate::worker::{PythonPayload, Worker, kill_via};
 
 /// Ids of loaded payloads, unique in the process: a worker keeps what it has loaded by id.
-static NEXT_PAYLOAD: AtomicU64 = AtomicU64::new(1);
+pub(crate) static NEXT_PAYLOAD: AtomicU64 = AtomicU64::new(1);
 
 /// Where a session's runner conf is read from when a call is prepared: the session's live conf, so every
 /// query sends the values current when it starts, as Spark does per execution.
@@ -134,6 +135,19 @@ impl SessionUdfs {
     /// Sets the runner conf that calls prepared from now on send their workers.
     pub fn set_runner_conf(&self, conf: BTreeMap<String, String>) {
         *self.conf.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(conf);
+    }
+
+    /// `source` to make instances of in this session: with the artifacts and the runner conf it has now. Starts
+    /// no worker.
+    #[must_use]
+    pub fn source_class(&self, source: &SourcePayload) -> SourceClass {
+        SourceClass::new(
+            &self.pool,
+            &self.owner,
+            self.artifacts(),
+            self.runner_conf(),
+            source.0.clone(),
+        )
     }
 
     /// Stops this session's workers (idle ones now, busy ones when their call ends).

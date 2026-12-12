@@ -3878,6 +3878,7 @@ dependencies = [
  "futures",
  "krishiv-common",
  "krishiv-exec",
+ "krishiv-io",
  "krishiv-plan",
  "krishiv-session",
  "krishiv-types",

@@ -36,6 +36,8 @@ mod relation;
 #[cfg(target_os = "linux")]
 mod runtime;
 #[cfg(target_os = "linux")]
+mod sources;
+#[cfg(target_os = "linux")]
 mod udtf;
 #[cfg(target_os = "linux")]
 pub mod wire;
@@ -53,6 +55,8 @@ pub use pool::{
 };
 #[cfg(target_os = "linux")]
 pub use runtime::{ConfSource, SessionUdfs};
+#[cfg(target_os = "linux")]
+pub use sources::{SourceClass, SourceInstance, SourcePayload, SourceRead, SourceReadLimits};
 #[cfg(target_os = "linux")]
 pub use worker::{PythonPayload, decode_batch, decode_result};
 

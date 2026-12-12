@@ -36,6 +36,11 @@ crosses the socket: an Arrow IPC stream in a memfd does.
   arguments as JSON; run loaded UDTF ``udf``'s static ``analyze`` (``udtf.analyze_udtf``); answered by
   ``analyzed`` ``{len}`` + a memfd holding the result as JSON (at most ``max`` bytes, else a Python error), or
   ``error``.
+- a Python data source (``source.py``) is a ``udf`` with eval type -1, its command the cloudpickled class alone.
+  server → worker: ``source`` ``{step, udf, blob, len}`` + a sealed memfd holding ``blob`` bytes (nothing, the
+  pickled instance, or the planned read) and then ``len`` bytes of JSON, the request; ``step`` is ``create``,
+  ``plan`` or ``read``; answered by ``sourced`` ``{blob, len}`` + a memfd of the same shape, or ``error``. A
+  ``create`` or ``plan`` error carries ``action`` and ``type``, Spark's names for the step that failed.
 - EOF on the socket: the worker exits 0.
 
 ``error`` is ``{kind, message}``: ``kind`` ``python`` is an exception raised while loading or running the UDF
@@ -78,11 +83,11 @@ def _traceback(exc: BaseException) -> str:
     return text
 
 
-def _error(sock: socket.socket, kind: str, message: str) -> None:
+def _error(sock: socket.socket, kind: str, message: str, **extra: str) -> None:
     """Sends an ``error``, its message cut (keeping its end) so the encoded packet fits :data:`MAX_MESSAGE`: a
     character count does not bound the bytes, since JSON escapes a character to up to six (twelve for a
     surrogate pair)."""
-    msg = {"t": "error", "kind": kind, "message": message}
+    msg = {"t": "error", "kind": kind, "message": message, **extra}
     data = json.dumps(msg, separators=(",", ":")).encode()
     if len(data) > MAX_MESSAGE:
         mark = "...\n"
@@ -205,6 +210,24 @@ class _Udtf:
         return self._handler
 
 
+#: The eval type a Python data source's class is loaded under (none of Spark's).
+SOURCE_EVAL_TYPE = -1
+
+
+class _Source:
+    """A loaded Python data source: its class, unpickled by each ``create``, so a failure is that step's."""
+
+    def __init__(self, command: bytes, python_ver: str) -> None:
+        self.command = command
+        self.python_ver = python_ver
+
+    def load(self) -> Any:
+        from pyspark import cloudpickle  # ty: ignore[unresolved-import]  # pool workers only
+
+        _check_python_version(self.python_ver)
+        return cloudpickle.loads(self.command)
+
+
 #: The most rows of an aggregate's values kept before they are sent, when the task gives no ``max_rows``
 #: (Spark's default ``spark.sql.execution.arrow.maxRecordsPerBatch``).
 DEFAULT_MAX_ROWS = 10_000
@@ -293,11 +316,14 @@ class _Worker:
         from krishiv._udf.relations import RELATION_EVAL_TYPES
         from krishiv._udf.worker import make_wrapper
 
+        command = _read_memfd(fd, int(msg["len"])).to_pybytes()
+        eval_type = int(msg["eval_type"])
+        if eval_type == SOURCE_EVAL_TYPE:
+            self.udfs[int(msg["id"])] = _Source(command, str(msg["python_ver"]))
+            return
         _check_python_version(str(msg["python_ver"]))
         from krishiv._udf.udtf import UDTF_EVAL_TYPES
 
-        command = _read_memfd(fd, int(msg["len"])).to_pybytes()
-        eval_type = int(msg["eval_type"])
         if eval_type in UDTF_EVAL_TYPES:
             # A UDTF's command is its class alone (Spark Connect's `PythonUDTF.command`).
             self.udfs[int(msg["id"])] = _Udtf(command, eval_type)
@@ -315,7 +341,7 @@ class _Worker:
         from krishiv._udf._host import set_runner_conf
 
         wrapper = self.udfs[int(msg["udf"])]
-        if isinstance(wrapper, (_Relation, _Udtf)):
+        if isinstance(wrapper, (_Relation, _Udtf, _Source)):
             raise _ProtocolError("a batch for a relation UDF")
         batch = _read_batch(fd, int(msg["len"]))
         set_runner_conf(dict(msg.get("conf") or {}))
@@ -380,6 +406,61 @@ class _Worker:
             raise PySparkValueError(f"the analyze result of {len(data)} bytes is over the limit of {limit} bytes")
         return _write_memfd(memoryview(data))
 
+    def source(self, msg: dict[str, Any], fd: int) -> tuple[int, int, int]:
+        """Runs one step of a loaded Python data source (``source.py``); returns a memfd holding the answer's
+        bytes, then its JSON, and the length of each."""
+        from krishiv._udf import source as steps
+        from krishiv._udf._host import set_runner_conf
+
+        loaded = self.udfs[int(msg["udf"])]
+        step = msg.get("step")
+        if not isinstance(loaded, _Source) or step not in ("create", "plan", "read"):
+            raise _ProtocolError(f"step {step!r} of a UDF that is not a data source, or no step of one")
+        blob_len, length = int(msg["blob"]), int(msg["len"])
+        data = _read_memfd(fd, blob_len + length)
+        try:
+            request = json.loads(data.slice(blob_len).to_pybytes())
+            conf = {str(k): str(v) for k, v in request["conf"].items()}
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
+            raise _ProtocolError(f"an unreadable data source request: {e!r}") from None
+        set_runner_conf(conf)
+        blob = data.slice(0, blob_len).to_pybytes()
+        if step == "read":
+            result_fd = os.memfd_create("krishiv-udf-result", os.MFD_CLOEXEC)
+            try:
+                return result_fd, steps.read(blob, request, result_fd), 0
+            except BaseException:
+                os.close(result_fd)
+                raise
+        answer, made = steps.create(loaded.load, request) if step == "create" else steps.plan(blob, request)
+        text = json.dumps(answer, separators=(",", ":")).encode()
+        result_fd, _ = _write_memfd(memoryview(made + text))
+        return result_fd, len(made), len(text)
+
+    def serve_source(self, msg: dict[str, Any], fd: int) -> bool:
+        """Answers a ``source`` message; whether the worker can go on."""
+        from krishiv._udf.source import SourceError, SourceLimitError
+
+        try:
+            result_fd, blob_len, length = self.source(msg, fd)
+        except _ProtocolError as e:
+            _error(self.sock, "protocol", str(e))
+            return False
+        except SourceError as e:
+            _error(self.sock, "python", _traceback(e.__cause__ or e), action=e.step[0], type=e.step[1])
+            return True
+        except SourceLimitError as e:
+            _error(self.sock, "limit", str(e.held))
+            return True
+        except BaseException as e:  # a read's user code; Spark reports `SystemExit` too
+            _error(self.sock, "python", _traceback(e))
+            return True
+        try:
+            _send(self.sock, {"t": "sourced", "blob": blob_len, "len": length}, [result_fd])
+        finally:
+            os.close(result_fd)
+        return True
+
     def serve(self) -> None:
         while True:
             data, fds, flags, _addr = socket.recv_fds(self.sock, MAX_MESSAGE, 4)
@@ -394,7 +475,7 @@ class _Worker:
                 msg = json.loads(data)
                 kind = msg["t"]
                 wanted = int("udtf_len" in msg) if kind == "task" else 1
-                if kind not in ("udf", "batch", "task", "analyze") or len(fds) != wanted:
+                if kind not in ("udf", "batch", "task", "analyze", "source") or len(fds) != wanted:
                     _error(self.sock, "protocol", f"unexpected message {kind!r} with {len(fds)} descriptors")
                     return
             except (ValueError, KeyError, TypeError) as e:
@@ -404,6 +485,13 @@ class _Worker:
                 extra = fds[1:] if len(fds) > 1 else []
                 for fd in extra:
                     os.close(fd)
+            if kind == "source":
+                try:
+                    if not self.serve_source(msg, fds[0]):
+                        return
+                finally:
+                    os.close(fds[0])
+                continue
             if kind == "analyze":
                 try:
                     result_fd, length = self.analyze(msg, fds[0])
