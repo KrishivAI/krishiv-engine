@@ -496,3 +496,51 @@ fn a_two_partition_sort_under_four_mib_spills_instead_of_failing() {
         assert_eq!(n, 1_000_000);
     }
 }
+
+/// A query cancelled by `krishiv.query.maxExecutionTime` while it spills releases what it held
+/// (AGN1): the stream ends with `KRISHIV_QUERY_TIMEOUT`, its spill files go, and the session's
+/// pool is back to zero.
+#[test]
+fn a_spilling_query_past_its_time_limit_releases_its_memory_and_spill_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let spill = root(&dir);
+    let s = Session::builder()
+        .config("krishiv.spill.dir", spill.to_str().unwrap())
+        .config("krishiv.memory.limit", "6m")
+        .build()
+        .unwrap();
+    // Long enough for the sort to spill first on a loaded machine; the sort never ends on its own.
+    s.conf()
+        .set("krishiv.query.maxExecutionTime", "10s")
+        .unwrap();
+    let runner = {
+        let s = s.clone();
+        std::thread::spawn(move || {
+            let df = block_on(s.sql("SELECT id FROM range(0, 4000000000) ORDER BY id DESC"))?;
+            block_on(df.collect())
+        })
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    let mut spilled = false;
+    while !runner.is_finished() && Instant::now() < until {
+        // The spill root is made at the first spill.
+        if spill.exists() && !leftovers(&spill).is_empty() {
+            spilled = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(spilled, "the sort never spilled before its time limit");
+    let e = runner.join().unwrap().unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_QUERY_TIMEOUT", "{e}");
+    wait_until_clean(&spill);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while s.memory_reserved() != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "{} bytes still reserved",
+            s.memory_reserved()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

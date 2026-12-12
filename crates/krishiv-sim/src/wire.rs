@@ -3,7 +3,7 @@
 //! bytes only, so nothing live crosses a host. Each message is a 4-byte
 //! little-endian length, a 1-byte kind and its payload. One request per
 //! connection: `Run` and `Release` are answered by `Done` (with a map
-//! task's filter partials) or `Failed`;
+//! task's filter partials and the bytes it read from storage) or `Failed`;
 //! `Fetch` by the partition's batches as `Frame`s (Arrow IPC bodies, design
 //! §2.4) and then `End`, or by `Failed`. Every request names its job (one
 //! submitted query): exchange ids are numbered per plan, so each job has a
@@ -54,8 +54,15 @@ pub enum Request {
 pub enum Reply {
     /// The task ran to its end and committed its output; for a `Run`, the
     /// filter partials its exchange collected ([`crate::task`]'s
-    /// `encode_partials`), empty for a `Release`.
-    Done(Vec<u8>),
+    /// `encode_partials`) and the bytes it read from storage, which the
+    /// coordinator charges to the query's `krishiv.query.maxScanBytes`
+    /// budget; empty and zero for a `Release`.
+    Done {
+        /// The encoded filter partials.
+        partials: Vec<u8>,
+        /// Bytes the task read from storage.
+        bytes_read: u64,
+    },
     /// The request failed: the error's class and message.
     Failed(String),
     /// One batch of a fetched partition, as an Arrow IPC body.
@@ -198,13 +205,25 @@ impl Request {
 }
 
 impl Reply {
+    /// `Done` with no partials and no bytes read (a `Release`'s answer).
+    #[must_use]
+    pub fn done() -> Self {
+        Self::Done {
+            partials: Vec::new(),
+            bytes_read: 0,
+        }
+    }
+
     /// Writes the reply to `out`.
     ///
     /// # Errors
     /// A failed write or an oversized message.
     pub async fn write(&self, out: &mut (impl AsyncWrite + Unpin)) -> Result<(), KrishivError> {
         match self {
-            Self::Done(partials) => send(out, 1, &[partials]).await,
+            Self::Done {
+                partials,
+                bytes_read,
+            } => send(out, 1, &[&bytes_read.to_le_bytes(), partials]).await,
             Self::Failed(message) => send(out, 2, &[message.as_bytes()]).await,
             Self::Frame(body) => send(out, 3, &[body]).await,
             Self::End => send(out, 4, &[]).await,
@@ -218,7 +237,10 @@ impl Reply {
     pub async fn read(input: &mut (impl AsyncRead + Unpin)) -> Result<Self, KrishivError> {
         let (kind, body) = receive(input).await?;
         match kind {
-            1 => Ok(Self::Done(body)),
+            1 => Ok(Self::Done {
+                bytes_read: u64_at(&body, 0)?,
+                partials: body.get(8..).unwrap_or_default().to_vec(),
+            }),
             2 => Ok(Self::Failed(String::from_utf8_lossy(&body).into_owned())),
             3 => Ok(Self::Frame(body)),
             4 if body.is_empty() => Ok(Self::End),
@@ -254,8 +276,11 @@ mod tests {
             },
         ];
         let replies = [
-            Reply::Done(Vec::new()),
-            Reply::Done(vec![3, 1]),
+            Reply::done(),
+            Reply::Done {
+                partials: vec![3, 1],
+                bytes_read: u64::MAX,
+            },
             Reply::Failed("INTERNAL_ERROR: x".to_owned()),
             Reply::Frame(vec![7; 10]),
             Reply::End,

@@ -282,6 +282,12 @@ impl WorkerContext {
         self
     }
 
+    /// The I/O context [`Self::with_io`] gave, if any.
+    #[must_use]
+    pub fn io(&self) -> Option<&IoContext> {
+        self.io.as_ref()
+    }
+
     /// The same context resolving a write's format name against `formats`.
     #[must_use]
     pub fn with_formats(mut self, formats: Arc<FormatRegistry>) -> Self {

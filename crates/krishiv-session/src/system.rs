@@ -1264,7 +1264,10 @@ impl QueryLog {
 pub(crate) fn outcome_state(class: &str) -> &'static str {
     match class {
         "KRISHIV_INSUFFICIENT_PERMISSIONS" => "denied",
-        "OPERATION_CANCELED" | "KRISHIV_QUERY_TIMEOUT" | "KRISHIV_QUERY_KILLED" => "cancelled",
+        "OPERATION_CANCELED"
+        | "KRISHIV_QUERY_TIMEOUT"
+        | "KRISHIV_QUERY_KILLED"
+        | "KRISHIV_QUERY_SCAN_LIMIT" => "cancelled",
         _ => "failed",
     }
 }

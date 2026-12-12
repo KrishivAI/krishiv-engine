@@ -453,6 +453,12 @@
     ],
     "sqlState" : "HY008"
   },
+  "KRISHIV_QUERY_SCAN_LIMIT" : {
+    "message" : [
+      "The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, and was cancelled. Raise \"krishiv.query.maxScanBytes\" (0 is no limit), or make the query read less: filter on partition columns, or select fewer columns."
+    ],
+    "sqlState" : "HY008"
+  },
   "KRISHIV_QUERY_TIMEOUT" : {
     "message" : [
       "The query <queryId> ran longer than its limit of <limit> and was cancelled. Raise \"krishiv.query.maxExecutionTime\", or make the query cheaper."

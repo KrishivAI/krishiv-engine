@@ -147,6 +147,7 @@ impl Inner {
         fragment: Arc<[u8]>,
         mut task: TaskSpec,
         settings: &ExecConfig,
+        reads: Option<&Arc<krishiv_io::ReadBudget>>,
     ) -> Result<Partials> {
         let owner = self.workers.owner(task.partition)?;
         let host = self
@@ -175,8 +176,16 @@ impl Inner {
             }
             .await;
             match reply {
-                Ok(Reply::Done(partials)) => {
+                Ok(Reply::Done {
+                    partials,
+                    bytes_read,
+                }) => {
                     self.record(format!("{event}: done"));
+                    // Into the driver-side per-query total (`krishiv.query.maxScanBytes`): past
+                    // the limit the query is cancelled, and the stages still to run fail with it.
+                    if let Some(budget) = reads {
+                        budget.charge(bytes_read);
+                    }
                     return decode_partials(&partials);
                 }
                 Ok(Reply::Failed(message)) => {
@@ -240,7 +249,13 @@ impl Inner {
                 .into_iter()
                 .map(|mut spec| {
                     spec.filters.clone_from(&filters);
-                    self.run_task(job, Arc::clone(&bytes), spec, query.config())
+                    self.run_task(
+                        job,
+                        Arc::clone(&bytes),
+                        spec,
+                        query.config(),
+                        query.read_budget(),
+                    )
                 })
                 .collect();
             let mut failed = None;
@@ -392,6 +407,7 @@ mod tests {
                     Arc::from(Vec::new()),
                     TaskSpec::whole(),
                     &ExecConfig::default(),
+                    None,
                 )
                 .await
                 .unwrap_err();
@@ -424,7 +440,7 @@ mod tests {
 
     #[test]
     fn an_unreachable_worker_fails_the_task() {
-        let (message, trace) = run_one(|| Reply::Done(Vec::new()), "ghost");
+        let (message, trace) = run_one(Reply::done, "ghost");
         assert!(message.contains("connect to ghost"), "{message}");
         assert!(trace.is_empty(), "{trace:?}");
     }
@@ -445,7 +461,7 @@ mod tests {
                     let (mut stream, _) = listener.accept().await?;
                     let request = Request::read(&mut stream).await?;
                     log.lock().unwrap().push(request);
-                    Reply::Done(Vec::new()).write(&mut stream).await?;
+                    Reply::done().write(&mut stream).await?;
                 }
             }
         });
