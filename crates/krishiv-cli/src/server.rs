@@ -22,7 +22,7 @@
 //! Declared catalogs (design P3-T067 §2.2, §2.3): the `krishiv.catalog.<name>.*` and
 //! `spark.sql.catalog.*` settings are read here, never stored as engine configuration, and handed
 //! to the runtime in server mode with the factories this build carries (`iceberg-rest` with the
-//! `catalog-iceberg-rest` feature). The runtime parses and checks them before either listener
+//! `catalog-iceberg-rest` feature, `unity` with `catalog-unity`). The runtime parses and checks them before either listener
 //! binds (types without a factory, literal secrets, endpoint addresses the egress rule refuses,
 //! unresolved references): any refusal stops startup with its error. Sessions can never declare
 //! or change one.
@@ -54,6 +54,8 @@ use krishiv_session::catalog_registry::CatalogSetup;
 use krishiv_session::{EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+
+use crate::stderr_report;
 
 /// Each authenticated caller's session factory: the role matrix, joined by the `external`
 /// provider when `krishiv.access.provider` lists it (ADR 0049 §1: `external`, `roles+external`).
@@ -96,19 +98,16 @@ fn caller_sessions(
 
 /// A new `external` provider that says on standard error when calls to its service start to
 /// fail and when they are answered again. Written whether or not logs are on: a client sees an
-/// outage as a missing privilege (R1-AD-4). The line is written while the provider holds a lock
-/// (reports stay in order), so a standard error whose reader stalls delays checks; at most one
-/// line is written per `REPORT_INTERVAL`, as with the logs.
+/// outage as a missing privilege (R1-AD-4). The provider reports while it holds a lock (reports
+/// stay in order), so the line is handed to a writer thread ([`stderr_report`]): a standard
+/// error whose reader stalls delays no check.
 fn reporting_external(
     config: &krishiv_server::access_external::ExternalConfig,
 ) -> Result<Arc<krishiv_server::access_external::ExternalAccess>, String> {
     use krishiv_server::access_external::ExternalAccess;
-    use std::io::Write as _;
     let access = ExternalAccess::new(config).map_err(|e| e.to_string())?;
-    access.report_to(|state| {
-        // A closed standard error must not fail the statement being checked.
-        let _ = writeln!(std::io::stderr(), "krishiv server: {state}");
-    });
+    let report = stderr_report::nonblocking(std::io::stderr()).map_err(|e| e.to_string())?;
+    access.report_to(report);
     Ok(access)
 }
 
@@ -479,6 +478,8 @@ fn catalog_setup() -> CatalogSetup {
     let setup = CatalogSetup::new(DeclMode::Server);
     #[cfg(feature = "catalog-iceberg-rest")]
     let setup = setup.factory(Arc::new(krishiv_catalogs::declared::IcebergRestFactory));
+    #[cfg(feature = "catalog-unity")]
+    let setup = setup.factory(Arc::new(krishiv_catalogs::declared::UnityFactory));
     setup
 }
 

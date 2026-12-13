@@ -1038,6 +1038,11 @@ impl QueryFunctions {
                     {
                         return Ok(e);
                     }
+                    if let CallRule::TempView(called) = rule
+                        && self.still_temporary(called, &call.name, profile)
+                    {
+                        return Ok(e);
+                    }
                     let mut call = call.clone();
                     call.qualifier = match self.stored_qualifier(&call.name, namespace, path, rule)
                     {
@@ -1071,7 +1076,7 @@ impl QueryFunctions {
     ) -> Option<Vec<String>> {
         let in_view = match rule {
             CallRule::Bound(bound) => return bound.names.get(name).cloned(),
-            CallRule::View => true,
+            CallRule::View | CallRule::TempView(_) => true,
             CallRule::Body => false,
         };
         let name = fold(name, self.case_sensitive);
@@ -1122,7 +1127,9 @@ impl QueryFunctions {
         profile: SparkProfile,
         rule: CallRule<'_>,
     ) -> Option<String> {
-        if name.contains(krishiv_plan::TABLE_FUNCTION_NAME_SEP) || self.builtin_table(name, profile)
+        if name.contains(krishiv_plan::TABLE_FUNCTION_NAME_SEP)
+            || self.builtin_table(name, profile)
+            || matches!(rule, CallRule::TempView(called) if self.still_temporary(called, name, profile))
         {
             return None;
         }
@@ -1142,6 +1149,10 @@ pub(crate) enum CallRule<'a> {
     /// A definer view's text: where its functions were bound when it was created
     /// ([`crate::store::ViewDef::functions`], review r8 item 1).
     Bound(&'a BoundFunctions),
+    /// A SQL temporary view's text: the temporary functions it called when it was created are
+    /// still looked up by name; every other call resolves as [`Self::View`] does, so a temporary
+    /// function created later never takes it over.
+    TempView(&'a BTreeSet<String>),
 }
 
 impl QueryFunctions {
@@ -1313,6 +1324,13 @@ impl QueryFunctions {
         plan: &Arc<LogicalPlan>,
         profile: SparkProfile,
     ) -> Option<String> {
+        self.temporary_calls(plan, profile).into_iter().next()
+    }
+
+    /// Each temporary SQL function or session UDF `plan` calls, in the order found (see
+    /// [`Self::temporary_call`]).
+    fn temporary_calls(&self, plan: &Arc<LogicalPlan>, profile: SparkProfile) -> Vec<String> {
+        let mut found = Vec::new();
         let mut plans = vec![plan];
         let mut exprs: Vec<&Arc<Expr>> = Vec::new();
         while let Some(p) = plans.pop() {
@@ -1323,7 +1341,7 @@ impl QueryFunctions {
                     .collect();
                 let f = parts.pop().unwrap_or_default();
                 if self.temporary_answers(&parts, &f, true, profile) {
-                    return Some(f.to_lowercase());
+                    found.push(f);
                 }
             }
             p.for_each_expr(&mut |e| exprs.push(e));
@@ -1332,7 +1350,7 @@ impl QueryFunctions {
                 if let ExprNode::Function(call) = &e.node
                     && self.temporary_answers(&call.qualifier, &call.name, false, profile)
                 {
-                    return Some(call.name.to_lowercase());
+                    found.push(call.name.clone());
                 }
                 if let ExprNode::Subquery { plan, .. } = &e.node {
                     plans.push(plan);
@@ -1340,7 +1358,34 @@ impl QueryFunctions {
                 e.for_each_child(&mut |c| exprs.push(c));
             }
         }
-        None
+        found
+    }
+
+    /// The names of the temporary functions `plan` calls, in lower case: what a temporary view
+    /// created now binds.
+    pub(crate) fn called_temporaries(
+        &self,
+        plan: &Arc<LogicalPlan>,
+        profile: SparkProfile,
+    ) -> BTreeSet<String> {
+        self.temporary_calls(plan, profile)
+            .iter()
+            .map(|name| name.to_lowercase())
+            .collect()
+    }
+
+    /// Whether a bare call of `name` in a temporary view's text still goes to the temporary
+    /// function the view called when it was created (`called`).
+    fn still_temporary(
+        &self,
+        called: &BTreeSet<String>,
+        name: &str,
+        profile: SparkProfile,
+    ) -> bool {
+        let name = name.to_lowercase();
+        called.contains(&name)
+            && (self.temporary_answers(&[], &name, false, profile)
+                || self.temporary_answers(&[], &name, true, profile))
     }
 
     /// Whether a temporary function or session UDF answers a call of `name` written with
@@ -1513,7 +1558,7 @@ pub(crate) fn reads_temporary_view(
     body: &Arc<Expr>,
     case_sensitive: bool,
     session_qualifier: bool,
-) -> Option<String> {
+) -> Option<crate::catalog::TempRead> {
     crate::catalog::reads_temporary(
         catalog,
         &one_row_project(vec![Arc::clone(body)]),

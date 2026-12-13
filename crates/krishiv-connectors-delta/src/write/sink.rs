@@ -12,7 +12,9 @@ use arrow_schema::SchemaRef;
 use delta_kernel::committer::FileSystemCommitter;
 use delta_kernel::expressions::{Expression as KExpr, Predicate as Pred, PredicateRef, Scalar};
 use delta_kernel::schema::{DataType, StructType};
-use delta_kernel::transaction::create_table::{CreateTableTransaction, create_table};
+use delta_kernel::transaction::create_table::{
+    CreateTableTransaction, CreateTableTransactionBuilder, create_table,
+};
 use delta_kernel::transaction::data_layout::DataLayout;
 use delta_kernel::transaction::{CommitResult, UpdateTableOperation};
 use delta_kernel::{EvaluationHandler as _, Snapshot, SnapshotRef};
@@ -33,7 +35,9 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use super::dml::RowLevelPlan;
 use super::files::{DriverWriter, FileLimits, Plan, Written, delete_files};
 use super::filter::{FilterRefusal, partition_predicate};
+use super::replace::{Replace, ReplaceWritten, commit_replace, plan_replace};
 use super::{PREDICATE_TEXT_OPTION, READS_TARGET_OPTION};
+use crate::commit::replace::ReplaceState;
 use crate::commit::{CommitOperation, ReadSet, RetryLimits, StagedCommit, StagedRemoves, commit};
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
@@ -69,16 +73,18 @@ enum Target {
     Existing(DeltaTable),
     /// A table this write creates.
     Create(Arc<NewTable>),
+    /// A table this write replaces.
+    Replace(Arc<Replace>),
 }
 
 /// A table a statement creates: its root, schema, partitioning and properties.
 #[derive(Debug)]
 pub(super) struct NewTable {
-    engine: DeltaEngine,
-    schema: Arc<StructType>,
-    partition_columns: Vec<String>,
-    properties: BTreeMap<String, String>,
-    name: String,
+    pub(super) engine: DeltaEngine,
+    pub(super) schema: Arc<StructType>,
+    pub(super) partition_columns: Vec<String>,
+    pub(super) properties: BTreeMap<String, String>,
+    pub(super) name: String,
 }
 
 #[cfg(test)]
@@ -95,6 +101,8 @@ impl NewTable {
 pub struct NewDeltaTable {
     table: Arc<NewTable>,
     arrow: SchemaRef,
+    /// Set by [`Self::replacing`].
+    replace: Option<Arc<Replace>>,
 }
 
 impl NewDeltaTable {
@@ -123,7 +131,30 @@ impl NewDeltaTable {
                 name,
             }),
             arrow: Arc::clone(schema),
+            replace: None,
         })
+    }
+
+    /// This table as the replacement of `old` (the snapshot the statement read, at the same
+    /// root): its write, or [`Self::create_empty`], commits one replace at `old`'s version + 1
+    /// (`CREATE OR REPLACE TABLE` when `or_create`, else `REPLACE TABLE`; `managed` is
+    /// `operationParameters.isManaged`).
+    #[must_use]
+    pub fn replacing(mut self, old: DeltaTable, or_create: bool, managed: bool) -> Self {
+        self.replace = Some(Arc::new(Replace {
+            new: Arc::clone(&self.table),
+            old,
+            or_create,
+            managed,
+        }));
+        self
+    }
+
+    fn target(&self) -> Target {
+        match &self.replace {
+            Some(r) => Target::Replace(Arc::clone(r)),
+            None => Target::Create(Arc::clone(&self.table)),
+        }
     }
 }
 
@@ -148,6 +179,31 @@ impl NewDeltaTable {
         let new = Arc::clone(&self.table);
         let write_id = write_id.to_owned();
         let user_metadata = user_metadata.map(str::to_owned);
+        if let Some(rep) = self.replace.clone() {
+            return new
+                .engine
+                .clone()
+                .delta_blocking(move |e| -> Result<(), KrishivError> {
+                    let um = user_metadata.as_deref();
+                    match plan_replace(e, &rep, &write_id, None, um, FileLimits::default())? {
+                        Planned::Landed => Ok(()),
+                        Planned::Ready {
+                            create, replace, ..
+                        } => {
+                            let txn = take_create(&create)?;
+                            let state = replace
+                                .ok_or_else(|| internal("a Delta replace without its state"))?;
+                            let written = ReplaceWritten {
+                                adds: Vec::new(),
+                                counts: None,
+                            };
+                            commit_replace(e, &rep, &state, txn, written, &write_id, um)
+                                .map_err(Failure::into_error)
+                        }
+                    }
+                })
+                .await?;
+        }
         new.engine
             .clone()
             .delta_blocking(move |e| -> Result<(), KrishivError> {
@@ -186,7 +242,7 @@ impl TableProvider for NewDeltaTable {
         self.capabilities()
             .check(&request.mode, &request.table_name)?;
         Ok(Arc::new(DeltaWriteSink {
-            target: Target::Create(Arc::clone(&self.table)),
+            target: self.target(),
             mode: Mode::Append,
             write_id: write_id(request)?,
             idempotency_key: request.idempotency_key(),
@@ -407,6 +463,8 @@ pub(super) enum Planned {
     Ready {
         plan: Arc<Plan>,
         create: Mutex<Option<Box<CreateTableTransaction>>>,
+        /// A replace's state, shared with its committer.
+        replace: Option<Arc<ReplaceState>>,
     },
     /// A create whose version 0 already carries this write's id (a retried task): nothing is
     /// written again.
@@ -479,6 +537,14 @@ impl WriteGlobal {
                         Target::Create(new) => plan_create(
                             e,
                             new,
+                            &write_id,
+                            key.as_deref(),
+                            user_metadata.as_deref(),
+                            files,
+                        ),
+                        Target::Replace(rep) => plan_replace(
+                            e,
+                            rep,
                             &write_id,
                             key.as_deref(),
                             user_metadata.as_deref(),
@@ -590,6 +656,7 @@ impl Sink for DeltaWriteSink {
         let engine = match &self.target {
             Target::Existing(table) => table.engine().for_query(ctx.query()),
             Target::Create(new) => new.engine.for_query(ctx.query()),
+            Target::Replace(rep) => rep.new.engine.for_query(ctx.query()),
         };
         let global = Arc::new(WriteGlobal {
             engine,
@@ -845,12 +912,16 @@ impl Sink for DeltaWriteSink {
                     return Err(e);
                 }
             };
-            let (plan, create) = match &*planned {
+            let (plan, create, replace) = match &*planned {
                 Planned::Landed => {
                     g.abandon_all().await;
                     return Ok(());
                 }
-                Planned::Ready { plan, create } => (plan, create),
+                Planned::Ready {
+                    plan,
+                    create,
+                    replace,
+                } => (plan, create, replace),
             };
             let mut written = Written::default();
             let mut first = None;
@@ -899,6 +970,39 @@ impl Sink for DeltaWriteSink {
                     match g
                         .engine
                         .delta_blocking(move |e| commit_create(e, txn, adds, &write_id, &new.name))
+                        .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => Err(Failure::Unknown(e)),
+                    }
+                }
+                Target::Replace(rep) => {
+                    let taken = take_create(create).and_then(|txn| {
+                        replace
+                            .clone()
+                            .map(|s| (txn, s))
+                            .ok_or_else(|| internal("a Delta replace without its state"))
+                    });
+                    let (txn, state) = match taken {
+                        Ok(t) => t,
+                        Err(e) => {
+                            g.abandon_all().await;
+                            return Err(e);
+                        }
+                    };
+                    g.release_writers();
+                    let rep = Arc::clone(rep);
+                    let write_id = self.write_id.clone();
+                    let um = self.options.user_metadata.clone();
+                    let written = ReplaceWritten {
+                        counts: Some((written.files, written.rows, written.bytes)),
+                        adds: std::mem::take(&mut written.adds),
+                    };
+                    match g
+                        .engine
+                        .delta_blocking(move |e| {
+                            commit_replace(e, &rep, &state, txn, written, &write_id, um.as_deref())
+                        })
                         .await
                     {
                         Ok(r) => r,
@@ -1053,6 +1157,7 @@ fn plan_existing(
             check,
         }),
         create: Mutex::new(None),
+        replace: None,
     })
 }
 
@@ -1072,25 +1177,7 @@ pub(super) fn plan_create(
     let name = new.name.as_str();
     check_create(name, &new.properties, &new.schema)?;
     let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
-    let mut builder = create_table(
-        e.table_root().as_str(),
-        Arc::clone(&new.schema),
-        format!("krishiv {}", env!("CARGO_PKG_VERSION")),
-        true,
-    )
-    .with_table_properties(new.properties.clone());
-    if !new.partition_columns.is_empty() {
-        builder = builder.with_data_layout(DataLayout::partitioned(new.partition_columns.clone()));
-    }
-    let built = builder
-        .with_commit_info(
-            Box::new(KrishivEngineData::new(crate::commit::write_id_row(
-                write_id,
-                user_metadata,
-                name,
-            )?)),
-            crate::commit::write_id_schema(user_metadata.is_some()),
-        )
+    let built = create_builder(new, write_id, user_metadata)?
         .build(e, Box::new(FileSystemCommitter::new()));
     let txn = match built {
         Ok(txn) => match key {
@@ -1108,6 +1195,45 @@ pub(super) fn plan_create(
             };
         }
     };
+    ready(txn, new, files, None)
+}
+
+/// The kernel's create of `new` carrying the write's id and `user_metadata` in its commitInfo.
+pub(super) fn create_builder(
+    new: &NewTable,
+    write_id: &str,
+    user_metadata: Option<&str>,
+) -> Result<CreateTableTransactionBuilder, KrishivError> {
+    let name = new.name.as_str();
+    let mut builder = create_table(
+        new.engine.table_root().as_str(),
+        Arc::clone(&new.schema),
+        format!("krishiv {}", env!("CARGO_PKG_VERSION")),
+        true,
+    )
+    .with_table_properties(new.properties.clone());
+    if !new.partition_columns.is_empty() {
+        builder = builder.with_data_layout(DataLayout::partitioned(new.partition_columns.clone()));
+    }
+    Ok(builder.with_commit_info(
+        Box::new(KrishivEngineData::new(crate::commit::write_id_row(
+            write_id,
+            user_metadata,
+            name,
+        )?)),
+        crate::commit::write_id_schema(user_metadata.is_some()),
+    ))
+}
+
+/// The plan of `new`'s create transaction `txn` (a replace's with its `replace` state).
+pub(super) fn ready(
+    txn: CreateTableTransaction,
+    new: &NewTable,
+    files: FileLimits,
+    replace: Option<Arc<ReplaceState>>,
+) -> Result<Planned, KrishivError> {
+    let name = new.name.as_str();
+    let kernel = |err: &delta_kernel::KernelError| from_kernel(err, name);
     let state = txn.write_state().map_err(|err| kernel(&err))?;
     let stats_schema = txn.stats_schema().map_err(|err| kernel(&err))?;
     let tight = new
@@ -1128,6 +1254,7 @@ pub(super) fn plan_create(
             check: None,
         }),
         create: Mutex::new(Some(Box::new(txn))),
+        replace,
     })
 }
 
@@ -1819,7 +1946,7 @@ async fn checkpoint(engine: &DeltaEngine, version: u64, name: &str) {
     }
 }
 
-fn internal(message: &str) -> KrishivError {
+pub(super) fn internal(message: &str) -> KrishivError {
     InternalError {
         message: message.to_owned(),
     }

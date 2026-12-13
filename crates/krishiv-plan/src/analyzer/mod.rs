@@ -76,6 +76,7 @@ mod analytics;
 mod bind;
 mod builtins;
 mod catalog;
+mod catalog_soft_delete;
 mod catalog_write;
 mod char_varchar;
 mod coerce;
@@ -91,6 +92,18 @@ pub(crate) fn pretty_sql(e: &crate::Expr) -> String {
     exprs::pretty(e, None)
 }
 
+/// Whether `t` is, or nests at any depth, a map (Spark does not order one; its entry order is
+/// part of the value unless a rule sorts it).
+pub(crate) fn holds_map(t: &krishiv_types::DataType) -> bool {
+    use krishiv_types::DataType;
+    match t {
+        DataType::Map(_) => true,
+        DataType::Array(a) => holds_map(a.element_type()),
+        DataType::Struct(s) => s.fields().iter().any(|f| holds_map(f.data_type())),
+        _ => false,
+    }
+}
+
 /// Whether `name` is an AES function, in any letter case: the key is the
 /// second argument and must not reach a name, a plan or an error (ADR 0042).
 pub(crate) fn is_aes_function(name: &str) -> bool {
@@ -102,6 +115,7 @@ pub(crate) fn is_aes_function(name: &str) -> bool {
 }
 mod fold;
 mod fold_ops;
+mod fold_size;
 mod generate;
 mod having_subquery;
 mod hints;
@@ -159,7 +173,7 @@ pub use access::{
     allowed, authorize, authorize_quietly, authorize_reported, authorize_secret_refs,
     insufficient_permissions, namespace_parts, secret_scopes, table_ident,
 };
-pub(crate) use bind::is_builtin_qualifier;
+pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;
 pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
@@ -170,9 +184,10 @@ pub use catalog::{
     TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
     TableMeta,
 };
+pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_write::{CatalogWrite, CreateMode, NamespaceInfo, TableInfo};
 pub use char_varchar::DeclaredType;
-pub use coerce::cast_always_refused;
+pub use coerce::{cast_always_refused, cast_may_yield_null};
 pub use input_file::bind_input_files;
 pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
@@ -475,6 +490,11 @@ pub struct ResolutionConf {
     /// `spark.sql.optimizer.optimizeOneRowRelationSubquery`: a lateral subquery that is a
     /// Python table function over arguments may be nondeterministic beside any outer side.
     pub optimize_one_row_subquery: bool,
+    /// `spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled`
+    /// (Spark 4.3, default on): a `DISTINCT` aggregate compares map
+    /// arguments with their entries sorted. Off, or under a profile before
+    /// 4.3, they keep their entry order.
+    pub insert_map_sort_in_distinct: bool,
 }
 
 impl Default for ResolutionConf {
@@ -519,13 +539,14 @@ impl Default for ResolutionConf {
             default_collation: krishiv_types::Collation::UTF8_BINARY,
             prioritize_ordinal_in_sort: true,
             optimize_one_row_subquery: true,
+            insert_map_sort_in_distinct: true,
         }
     }
 }
 
 impl ResolutionConf {
     /// The session configs [`Self::from_conf`] reads: the only ones.
-    pub const KEYS: [&'static str; 37] = [
+    pub const KEYS: [&'static str; 38] = [
         "spark.sql.caseSensitive",
         "spark.sql.ansi.enabled",
         "spark.sql.groupByAliases",
@@ -563,6 +584,7 @@ impl ResolutionConf {
         "spark.sql.timestampNanosTypes.enabled",
         "spark.sql.prioritizeOrdinalResolutionInSort.enabled",
         "spark.sql.optimizer.optimizeOneRowRelationSubquery",
+        "spark.sql.optimizer.insertMapSortInDistinctAggregates.enabled",
     ];
 
     /// The flags from session configs; `conf` returns a config's value if
@@ -641,6 +663,8 @@ impl ResolutionConf {
             prioritize_ordinal_in_sort: conf(Self::KEYS[35])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
             optimize_one_row_subquery: conf(Self::KEYS[36])
+                .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
+            insert_map_sort_in_distinct: conf(Self::KEYS[37])
                 .is_none_or(|s| s.trim().eq_ignore_ascii_case("true")),
         }
     }
@@ -827,6 +851,7 @@ impl ContextFingerprint {
             c.timestamp_nanos_types,
             c.prioritize_ordinal_in_sort,
             c.optimize_one_row_subquery,
+            c.insert_map_sort_in_distinct,
         ];
         num(
             &mut b,
@@ -1095,7 +1120,7 @@ impl Analyzer for DefaultAnalyzer {
         plan: &'a Plan,
         ctx: &'a AnalysisContext,
     ) -> BoxFuture<'a, Result<AnalyzedPlan, AnalysisError>> {
-        Box::pin(analyze_with(plan, ctx, None))
+        Box::pin(analyze_in_release(plan, ctx, None))
     }
 }
 
@@ -1136,7 +1161,7 @@ impl Analyzer for CachingAnalyzer {
         plan: &'a Plan,
         ctx: &'a AnalysisContext,
     ) -> BoxFuture<'a, Result<AnalyzedPlan, AnalysisError>> {
-        Box::pin(analyze_with(
+        Box::pin(analyze_in_release(
             plan,
             ctx,
             Some((&self.last, &self.warm_starts)),
@@ -1249,6 +1274,26 @@ async fn bind_windowed(
     };
     let bindings = bind::bind(careful.as_ref().unwrap_or(plan), ctx, first_source).await?;
     Ok((careful, bindings))
+}
+
+/// [`analyze_with`], its errors worded as the profile's Spark release words them (the registry's
+/// default view is 4.3's).
+async fn analyze_in_release(
+    plan: &Plan,
+    ctx: &AnalysisContext,
+    slot: Option<(&PrefixSlot, &std::sync::atomic::AtomicU64)>,
+) -> Result<AnalyzedPlan, AnalysisError> {
+    // Boxed: this future sits on the caller's stack, which tests make small.
+    Box::pin(analyze_with(plan, ctx, slot))
+        .await
+        .map_err(|mut e| {
+            if ctx.profile < SparkProfile::V4_3 {
+                e.error = e
+                    .error
+                    .in_release(krishiv_common::error::SparkRelease::V4_2);
+            }
+            e
+        })
 }
 
 async fn analyze_with(

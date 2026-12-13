@@ -39,6 +39,9 @@ _TEMPLATES = {
     "FIELD_STRUCT_LENGTH_MISMATCH_WITH_NAME": (
         "<field_name>: Length of object (<object_length>) does not match with length of fields (<field_length>)."
     ),
+    "VALUE_NOT_PLAIN_COLUMN_REFERENCE": (
+        "Value `<val>` in `<field_name>` should be a plain column reference such as `df.col` or `col('column')`."
+    ),
     "VALUE_OUT_OF_BOUNDS": (
         "Value for `<arg_name>` must be between <lower_bound> and <upper_bound> (inclusive), got <actual>"
     ),
@@ -118,6 +121,7 @@ _TEMPLATES = {
     "DIFFERENT_PANDAS_DATAFRAME": (
         "DataFrames are not almost equal:\nLeft:\n<left>\n<left_dtype>\nRight:\n<right>\n<right_dtype>"
     ),
+    "INVALID_TYPE": "Argument `<arg_name>` should not be a <arg_type>.",
     "INVALID_TYPE_DF_EQUALITY_ARG": ("Expected type <expected_type> for `<arg_name>` but got type <actual_type>."),
     # Python UDFs (P2-T059 unit 2c).
     "PACKAGE_NOT_INSTALLED": "<package_name> >= <minimum_version> must be installed; however, it was not found.",
@@ -165,6 +169,7 @@ _TEMPLATES = {
     "PYTHON_DATA_SOURCE_ERROR": "Failed to <action> Python data source <type>: <msg>",
     "NO_ACTIVE_SESSION": "No active Spark session found. Please create a new Spark session before running the code.",
     "PYTHON_EXCEPTION": "<msg>: <traceback>",
+    "COLUMN_IN_LIST": "`<func_name>` does not allow a Column in a list.",
     "KRISHIV_PYTHON_DATA_SOURCE_LIMIT": (
         "The Python data source <source> returned <bytes> bytes, over the <limit> byte limit of this embedded read "
         "path, which holds a source's rows in memory when a scan runs. Read less of it per query (narrow "
@@ -505,6 +510,13 @@ class SparkRuntimeException(PySparkException):
     pass
 
 
+class PythonException(PySparkException):
+    """A Python UDF, UDTF or data source task failed (``PYTHON_EXCEPTION``, SQLSTATE 38000).
+
+    The message carries the Python traceback. As in PySpark, it is a ``PySparkException`` and not a
+    ``SparkRuntimeException``."""
+
+
 class SparkUpgradeException(PySparkException):
     pass
 
@@ -580,6 +592,8 @@ def _render(error_class: str, parameters: dict[str, Any]) -> str:
 
 # Classes (by prefix) with their own Spark exception type, before the SQLSTATE rules.
 _BY_PREFIX: tuple[tuple[str, type[PySparkException]], ...] = (
+    # PySpark 4.2.0 raises a failed Python worker as `pyspark.errors.PythonException`.
+    ("PYTHON_EXCEPTION", PythonException),
     ("INCONSISTENT_BEHAVIOR_CROSS_VERSION", SparkUpgradeException),
     ("INVALID_ARRAY_INDEX", ArrayIndexOutOfBoundsException),
     # `QueryExecutionErrors.invalidRegexGroupIndexError`.

@@ -1,0 +1,9 @@
+{
+  "cases": {
+    "dfs-error-expected-none": [
+      53
+    ]
+  },
+  "file": "nonansi/array/array_remove",
+  "format_version": 1
+}

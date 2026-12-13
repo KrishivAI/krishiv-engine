@@ -233,6 +233,7 @@ impl Gen<'_> {
                 let name = ["+", "sum", "and", "in"][usize::from(self.pick(4))].to_owned();
                 let (args, distinct, filter) = self.args(d);
                 ExprNode::Function(FunctionCall {
+                    sql_operator: None,
                     within_group: Vec::new(),
                     name,
                     qualifier: Vec::new(),
@@ -539,6 +540,7 @@ impl Gen<'_> {
                     },
                 },
                 aggregates: self.exprs(),
+                unsorted_map_keys_from: None,
             },
             7 => PlanNode::Join {
                 left: self.input(d),
@@ -996,9 +998,17 @@ fn m_expr(e: &mut Arc<Expr>, w: &mut Walk) -> bool {
             arg_names,
             distinct,
             filter,
+            sql_operator,
         }) => {
             site!(w, name.push('x'));
             site!(w, *distinct = !*distinct);
+            site!(
+                w,
+                *sql_operator = match sql_operator {
+                    Some(_) => None,
+                    None => Some("greaterthan".to_owned()),
+                }
+            );
             m_strings(qualifier, w)
                 || m_arg_names(arg_names, args.len(), w)
                 || m_exprs(args, w)
@@ -1615,7 +1625,17 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             input,
             grouping,
             aggregates,
-        } => m_grouping(grouping, w) || m_exprs(aggregates, w) || m_plan(input, w),
+            unsorted_map_keys_from,
+        } => {
+            site!(
+                w,
+                *unsorted_map_keys_from = match unsorted_map_keys_from {
+                    None => Some(0),
+                    Some(_) => None,
+                }
+            );
+            m_grouping(grouping, w) || m_exprs(aggregates, w) || m_plan(input, w)
+        }
         PlanNode::Join {
             left,
             right,

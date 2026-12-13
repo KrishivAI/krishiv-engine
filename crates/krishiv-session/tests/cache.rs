@@ -1114,6 +1114,306 @@ fn extended_explain_names_the_cached_plan_as_spark_does_in_each_section() {
     let first = |section: &str| section.trim_start().lines().next().unwrap().to_owned();
     assert!(first(optimized).starts_with("InMemoryRelation"), "{text}");
     assert!(physical.contains("InMemoryTableScan"), "{text}");
-    assert!(!physical.contains("InMemoryRelation"), "{text}");
+    let relation = line_with(physical, "InMemoryRelation [", &text);
+    assert!(
+        relation.ends_with("], StorageLevel(disk, memory, deserialized, 1 replicas)"),
+        "{text}"
+    );
     assert!(!text.contains("__krishiv_cache"), "{text}");
+}
+
+/// Spark 4.2.0 `EXPLAIN FORMATTED` over a filled cache: the node is `InMemoryTableScan`, in the
+/// outline and in its detail block, and `Arguments:` lists what it reads, not a node name.
+#[test]
+fn formatted_explain_names_the_cache_scan_node_as_spark_does() {
+    let s = int_session(vec![1, 2]);
+    let df = s.table("t").cache();
+    let _ = block_on(df.collect()).unwrap();
+    let text = block_on(df.explain(krishiv_session::ExplainMode::Formatted)).unwrap();
+    assert!(text.contains("InMemoryTableScan ("), "{text}");
+    assert!(text.contains(") InMemoryTableScan\nArguments: ["), "{text}");
+    let (_, arguments) = text
+        .split_once(") InMemoryRelation\nArguments: [")
+        .expect(&text);
+    assert!(
+        arguments
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("], StorageLevel(disk, memory, deserialized, 1 replicas)"),
+        "{text}"
+    );
+    assert!(!text.contains("__krishiv_cache"), "{text}");
+}
+
+/// The first line of `section` that holds `needle`.
+fn line_with<'a>(section: &'a str, needle: &str, text: &str) -> &'a str {
+    section
+        .lines()
+        .find(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("{needle}: {text}"))
+}
+
+fn physical_of(s: &krishiv_session::Session, sql: &str) -> String {
+    let df = block_on(s.sql(sql)).unwrap();
+    block_on(df.explain(krishiv_session::ExplainMode::Simple)).unwrap()
+}
+
+fn run_sql(s: &krishiv_session::Session, sql: &str) {
+    block_on(async { s.sql(sql).await.unwrap().collect().await }).unwrap();
+}
+
+/// Spark 4.2.0: the scan of a cache made by `CACHE TABLE name` is `Scan In-memory table <name>`,
+/// the name as written, over `InMemoryRelation` and the cached plan.
+#[test]
+fn explain_names_a_cache_made_by_cache_table_and_shows_the_cached_plan() {
+    let s = int_session(vec![1, 2]);
+    run_sql(
+        &s,
+        "CREATE TEMPORARY VIEW Mixed AS SELECT id + 1 AS b FROM t",
+    );
+    run_sql(&s, "CACHE TABLE mIXED");
+    let text = physical_of(&s, "SELECT * FROM mixed");
+    let scan = text.find("Scan In-memory table mIXED ").expect(&text);
+    let line = line_with(&text, "+- InMemoryRelation [b#", &text);
+    assert!(
+        line.ends_with("], StorageLevel(disk, memory, deserialized, 1 replicas)"),
+        "{text}"
+    );
+    let relation = text.find("+- InMemoryRelation [").expect(&text);
+    assert!(scan < relation, "{text}");
+    // The cached plan's own scan of `t` is below the relation.
+    assert!(text[relation..].lines().count() > 1, "{text}");
+    assert!(!text.contains("InMemoryTableScan"), "{text}");
+    assert!(!text.contains("__krishiv_cache"), "{text}");
+}
+
+/// Spark 4.2.0: a cache over another cache nests, each with its own name and storage level.
+#[test]
+fn explain_nests_the_caches_a_cached_plan_reads() {
+    let s = int_session(vec![1, 2]);
+    run_sql(&s, "CACHE TABLE inner_c AS SELECT id AS q FROM t");
+    run_sql(
+        &s,
+        "CACHE TABLE outer_c OPTIONS ('storageLevel' 'MEMORY_ONLY_SER_2') AS SELECT q + 1 AS r FROM inner_c",
+    );
+    let text = physical_of(&s, "SELECT * FROM outer_c");
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {text}"))
+    };
+    let outer = at("Scan In-memory table outer_c ");
+    let level = at("], StorageLevel(memory, 2 replicas)");
+    let inner = at("Scan In-memory table inner_c ");
+    let inner_level = at("], StorageLevel(disk, memory, deserialized, 1 replicas)");
+    assert!(
+        outer < level && level < inner && inner < inner_level,
+        "{text}"
+    );
+}
+
+/// Spark 4.2.0: `catalog.cacheTable` names its cache too, and the first registration of a plan
+/// keeps its name (or none).
+#[test]
+fn explain_keeps_the_name_of_the_first_registration() {
+    let s = int_session(vec![1, 2]);
+    run_sql(&s, "CREATE TEMPORARY VIEW v AS SELECT id FROM t");
+    block_on(s.catalog().cache_table("v")).unwrap();
+    let text = physical_of(&s, "SELECT * FROM v");
+    assert!(text.contains("Scan In-memory table v "), "{text}");
+    block_on(s.catalog().uncache_table("v")).unwrap();
+
+    let _ = block_on(s.table("v").cache().collect()).unwrap();
+    run_sql(&s, "CACHE TABLE v");
+    let text = physical_of(&s, "SELECT * FROM v");
+    assert!(text.contains("InMemoryTableScan"), "{text}");
+    assert!(!text.contains("In-memory table"), "{text}");
+    block_on(s.catalog().uncache_table("v")).unwrap();
+
+    let held = block_on(
+        s.catalog()
+            .cache_table_at("v", krishiv_session::StorageLevel::DISK_ONLY),
+    )
+    .unwrap();
+    let _ = block_on(held.collect()).unwrap();
+    let text = physical_of(&s, "SELECT * FROM v");
+    assert!(text.contains("Scan In-memory table v "), "{text}");
+    assert!(text.contains("], StorageLevel(disk, 1 replicas)"), "{text}");
+}
+
+/// Spark 4.2.0: `CACHE TABLE ... OPTIONS ('storageLevel' ...)` caches at that level: the key in any
+/// case, the value upper-cased but not trimmed, other keys ignored.
+#[test]
+fn cache_table_takes_its_storage_level_option() {
+    let level_of = |options: &str| {
+        let s = int_session(vec![1, 2]);
+        run_sql(&s, "CREATE TEMPORARY VIEW v AS SELECT id FROM t");
+        run_sql(&s, &format!("CACHE TABLE v OPTIONS ({options})"));
+        block_on(s.table("v").storage_level()).unwrap()
+    };
+    assert_eq!(
+        level_of("'storageLevel' 'disk_only'"),
+        StorageLevel::DISK_ONLY
+    );
+    assert_eq!(
+        level_of("'STORAGELEVEL' 'MEMORY_ONLY'"),
+        StorageLevel::MEMORY_ONLY
+    );
+    assert_eq!(
+        level_of("storageLevel 'Memory_Only_2'"),
+        StorageLevel::MEMORY_ONLY_2
+    );
+    assert_eq!(level_of("'other' 'x'"), StorageLevel::MEMORY_AND_DISK);
+    assert_eq!(level_of("'storageLevel' 'NONE'"), StorageLevel::NONE);
+}
+
+/// Spark 4.2.0: an unknown level is `Invalid StorageLevel: <NAME>` and leaves no view behind.
+#[test]
+fn cache_table_refuses_an_unknown_storage_level_before_it_creates_the_view() {
+    for (value, shown) in [
+        ("'bogus'", "BOGUS"),
+        ("' DISK_ONLY '", " DISK_ONLY "),
+        ("''", ""),
+        ("1", "1"),
+        ("1.5", "1.5"),
+        ("true", "TRUE"),
+    ] {
+        let s = int_session(vec![1, 2]);
+        let sql = format!("CACHE TABLE made OPTIONS ('storageLevel' {value}) AS SELECT id FROM t");
+        let Err(error) = block_on(s.sql(&sql)) else {
+            panic!("{value:?} was taken")
+        };
+        assert_eq!(error.error_class(), ErrorClass::KrishivInvalidStorageLevel);
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("Invalid StorageLevel: {shown}")),
+            "{error}"
+        );
+        assert!(
+            block_on(s.sql("SELECT * FROM made")).is_err(),
+            "the view was made"
+        );
+    }
+}
+
+/// Spark resolves the table of `CACHE TABLE name` before it reads the level.
+#[test]
+fn cache_table_reports_a_missing_table_before_an_unknown_storage_level() {
+    let s = int_session(vec![1, 2]);
+    let Err(error) = block_on(s.sql("CACHE TABLE missing OPTIONS ('storageLevel' 'bogus')")) else {
+        panic!("a missing table was cached")
+    };
+    assert_eq!(error.error_class(), ErrorClass::TableOrViewNotFound);
+    // With `AS query` the query is analyzed first.
+    let sql = "CACHE TABLE made OPTIONS ('storageLevel' 'bogus') AS SELECT * FROM missing";
+    let Err(error) = block_on(s.sql(sql)) else {
+        panic!("a missing table was cached")
+    };
+    assert_eq!(error.error_class(), ErrorClass::TableOrViewNotFound);
+}
+
+/// The columns of `line`'s first bracketed list, ids removed.
+fn listed(line: &str) -> Vec<String> {
+    let list = &line[line.find('[').unwrap() + 1..line.rfind("], ").unwrap()];
+    list.split(", ")
+        .map(|c| c.rsplit_once('#').unwrap().0.to_owned())
+        .collect()
+}
+
+/// Spark 4.2.0: `InMemoryRelation` lists every cached column, whatever the query reads; a `]` in a
+/// column name does not cut the list.
+#[test]
+fn explain_lists_every_cached_column_under_a_pruned_read() {
+    let s = int_session(vec![1, 2]);
+    run_sql(
+        &s,
+        "CREATE TEMPORARY VIEW two AS SELECT id AS `x]y`, id + 1 AS b FROM t",
+    );
+    run_sql(&s, "CACHE TABLE two");
+    for read in [
+        "SELECT b FROM two",
+        "SELECT `x]y` FROM two",
+        "SELECT count(*) FROM two",
+    ] {
+        let text = physical_of(&s, read);
+        let line = line_with(&text, "InMemoryRelation [", &text);
+        assert_eq!(listed(line), ["x]y", "b"], "{read}: {text}");
+        let df = block_on(s.sql(read)).unwrap();
+        let text = block_on(df.explain(krishiv_session::ExplainMode::Formatted)).unwrap();
+        let at = text.find(") InMemoryRelation").expect(&text);
+        let line = line_with(&text[at..], "Arguments: [", &text);
+        assert_eq!(listed(line), ["x]y", "b"], "{read}: {text}");
+    }
+    // The id of a read column is the same on the scan and on the relation.
+    let text = physical_of(&s, "SELECT b FROM two");
+    let scan = line_with(&text, "Scan In-memory table two", &text);
+    let column = &scan[scan.find("[b#").expect(&text) + 1..scan.find(']').unwrap()];
+    assert!(
+        line_with(&text, "InMemoryRelation [", &text).contains(&format!(", {column}]")),
+        "{text}"
+    );
+}
+
+/// Spark 4.2.0: a cached temporary view is read from the cache under any letter case of its name.
+#[test]
+fn a_cached_temporary_view_is_found_under_another_letter_case() {
+    let s = int_session(vec![1, 2]);
+    run_sql(&s, "CREATE TEMPORARY VIEW Mixed AS SELECT id FROM t");
+    run_sql(&s, "CACHE TABLE MIXED");
+    for read in ["mixed", "Mixed", "mIxEd"] {
+        let text = physical_of(&s, &format!("SELECT * FROM {read}"));
+        assert!(
+            text.contains("Scan In-memory table MIXED "),
+            "{read}: {text}"
+        );
+    }
+}
+
+/// Spark 4.2.0 keeps the join over two cached scans: only a scan is renamed and holds the relation,
+/// though a join's detail may name the cache it sends a runtime filter into.
+#[test]
+fn explain_keeps_a_join_over_cached_scans() {
+    let s = int_session(vec![1, 2]);
+    run_sql(
+        &s,
+        "CREATE TEMPORARY VIEW two AS SELECT id AS a, id + 1 AS b FROM t",
+    );
+    run_sql(
+        &s,
+        "CREATE TEMPORARY VIEW wide AS SELECT id AS w1, id + 1 AS w2 FROM t",
+    );
+    run_sql(&s, "CACHE TABLE two");
+    for (read, scans) in [
+        ("SELECT x.a, y.b FROM two x JOIN two y ON x.a = y.a", 2),
+        (
+            "SELECT x.a, y.b FROM two x JOIN wide w ON x.a = w.w1 JOIN two y ON w.w2 = y.b",
+            2,
+        ),
+        (
+            "SELECT x.a FROM two x JOIN wide w ON x.a = w.w1 WHERE w.w2 = 2",
+            1,
+        ),
+    ] {
+        let df = block_on(s.sql(read)).unwrap();
+        let physical = physical_of(&s, read);
+        let formatted = block_on(df.explain(krishiv_session::ExplainMode::Formatted)).unwrap();
+        // The formatted form names each node in its tree and again in its numbered details.
+        for (text, mentions) in [(physical, 1), (formatted, 2)] {
+            assert!(!text.contains("__krishiv_cache"), "{read}: {text}");
+            assert!(text.contains("Join"), "{read}: {text}");
+            assert!(
+                !text.contains("Scan In-memory table two ."),
+                "{read}: {text}"
+            );
+            let count = |what: &str| text.lines().filter(|l| l.contains(what)).count();
+            let expected = scans * mentions;
+            assert_eq!(
+                count("Scan In-memory table two"),
+                expected,
+                "{read}: {text}"
+            );
+            assert_eq!(count("InMemoryRelation"), expected, "{read}: {text}");
+        }
+    }
 }

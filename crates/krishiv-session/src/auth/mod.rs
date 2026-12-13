@@ -339,6 +339,10 @@ pub struct Authenticated {
     /// The user token itself, kept for delegated catalogs: an OIDC token or a
     /// signed assertion; `None` for a static token, a certificate or plain act-as metadata.
     pub credential: Option<InboundCredential>,
+    /// Whether the caller asked for a session that only reads (ON-E1): its policy is then wrapped
+    /// in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for
+    /// less than its role allows.
+    pub read_only: bool,
 }
 
 impl Authenticated {
@@ -351,7 +355,15 @@ impl Authenticated {
             method,
             token_id: None,
             credential: None,
+            read_only: false,
         }
+    }
+
+    /// This result asking for a read-only session when `read_only` is true.
+    #[must_use]
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 
     /// This result keeping `credential`, the user token.

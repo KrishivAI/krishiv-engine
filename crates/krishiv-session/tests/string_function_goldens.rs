@@ -181,12 +181,7 @@ fn recorded_error(output: &str) -> Option<Recorded> {
         })
         .unwrap_or_default();
     let class = json["errorClass"].as_str()?.to_owned();
-    let mut params: BTreeMap<String, String> = params;
-    // The vendored `CAST_INVALID_INPUT` template has no `<ansiConfig>`, so the
-    // engine's error does not carry the parameter Spark passes anyway.
-    if class == "CAST_INVALID_INPUT" {
-        params.remove("ansiConfig");
-    }
+    let params: BTreeMap<String, String> = params;
     Some(Recorded { class, params })
 }
 

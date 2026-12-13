@@ -3,16 +3,6 @@
 
 use super::*;
 
-/// Whether `t` is or contains a map at any depth.
-fn has_map(t: &DataType) -> bool {
-    match t {
-        DataType::Map(_) => true,
-        DataType::Array(a) => has_map(a.element_type()),
-        DataType::Struct(s) => s.fields().iter().any(|f| has_map(f.data_type())),
-        _ => false,
-    }
-}
-
 impl Resolver<'_> {
     /// `collect_union(x)` (Spark 4.3): the distinct non-NULL elements of the arrays of `x`, an aggregate over
     /// `collect_list` shown under its own name: `array_distinct(array_compact(flatten(collect_list(x))))`.
@@ -70,7 +60,7 @@ impl Resolver<'_> {
             ));
         }
         if let Some(t) = &kids[0].ty.data_type
-            && (t.contains_collation() || has_map(t))
+            && (t.contains_collation() || crate::analyzer::holds_map(t))
         {
             return Err(AnalysisError::new(
                 krishiv_common::error::DatatypeMismatchUnsupportedInputType {
@@ -85,6 +75,7 @@ impl Resolver<'_> {
             ));
         }
         let collected = Expr::new(ExprNode::Function(FunctionCall {
+            sql_operator: None,
             name: "collect_list".to_owned(),
             qualifier: Vec::new(),
             args: vec![Arc::clone(&kids[0].expr)],
@@ -107,6 +98,7 @@ impl Resolver<'_> {
         b.carry_markers(&kids[..1]);
         b.shown = Some(Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: "collect_union".to_owned(),
                 qualifier: Vec::new(),
                 args: vec![kids[0].shown()],
@@ -139,6 +131,7 @@ impl Resolver<'_> {
         f: &FunctionCall,
         kids: &[Bound],
         window_fn: bool,
+        windows: WindowUse,
     ) -> Result<Bound, AnalysisError> {
         let zone = self.ctx.conf.session_zone;
         let ansi = self.ctx.conf.ansi;
@@ -166,6 +159,7 @@ impl Resolver<'_> {
                 &checked,
                 filter_at.min(checked.len()),
                 self.observing,
+                windows,
             )?;
         }
         let wrong_arity = || {
@@ -397,6 +391,7 @@ impl Resolver<'_> {
         f: &FunctionCall,
         kids: &[Bound],
         window_fn: bool,
+        windows: WindowUse,
     ) -> Result<Bound, AnalysisError> {
         let n_args = f.args.len();
         let filter_at = n_args + usize::from(f.filter.is_some());
@@ -413,6 +408,7 @@ impl Resolver<'_> {
                 &checked,
                 filter_at.min(checked.len()),
                 self.observing,
+                windows,
             )?;
         }
         // The value and the delimiter, implicitly cast (Spark's arity
@@ -721,9 +717,11 @@ impl Resolver<'_> {
         f: &FunctionCall,
         kids: &[Bound],
         n: usize,
-        window_fn: bool,
+        // `None` for the function of an `OVER` clause.
+        windows: Option<WindowUse>,
     ) -> Result<Bound, AnalysisError> {
         use krishiv_functions::registry::{approx_percentile_result, exact_percentile_result};
+        let window_fn = windows.is_none();
         let name = entry.id.name();
         let origin = e.origin;
         let zone = self.ctx.conf.session_zone;
@@ -772,7 +770,14 @@ impl Resolver<'_> {
         }
         // The nesting and window checks see the filter and the ordering key
         // too (a filter sits between the arguments and the ordering keys).
-        call_checks(entry, e, kids, kids.len(), self.observing)?;
+        call_checks(
+            entry,
+            e,
+            kids,
+            kids.len(),
+            self.observing,
+            windows.unwrap_or(WindowUse::Allowed),
+        )?;
         let filter = kids.get(n).filter(|_| f.filter.is_some());
         let wstart = kids.len() - f.within_group.len();
         // The lowered call's SQL as Spark quotes it in errors: `name(args)`
@@ -816,6 +821,7 @@ impl Resolver<'_> {
                 Err(m) => {
                     let lowered = Arc::new(
                         Expr::new(ExprNode::Function(FunctionCall {
+                            sql_operator: None,
                             name: name.to_owned(),
                             qualifier: Vec::new(),
                             args: vec![value.shown()],
@@ -1315,6 +1321,7 @@ impl Resolver<'_> {
             .collect();
         let shown_call = Arc::new(
             Expr::new(ExprNode::Function(FunctionCall {
+                sql_operator: None,
                 name: f.name.clone(),
                 qualifier: f.qualifier.clone(),
                 args: shown,

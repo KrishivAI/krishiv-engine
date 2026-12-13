@@ -849,7 +849,6 @@ fn primitives_as_string_reads_scalars_as_text() {
 
 #[test]
 fn nested_values_in_scalar_columns_are_malformed() {
-    use ErrorClass::UnsupportedDataTypeForDatasource;
     let o = options(&serde_json::json!({}));
     // A nested value in a non-string column is a malformed record, not a failed scan:
     // PERMISSIVE keeps the good fields plus the raw record in the corrupt
@@ -923,7 +922,7 @@ fn nested_values_in_scalar_columns_are_malformed() {
     .expect("pruned");
     assert_eq!(rows_of(&got), [vec![Some("1".into())]]);
     // A nested requested schema reads (`golden_tests` holds the cases);
-    // the writer still refuses one at write planning.
+    // the writer writes one too.
     let nested = Arc::new(Schema::new(vec![Field::new(
         "n",
         DataType::List(Arc::new(Field::new("item", DataType::Int32, true))),
@@ -938,23 +937,59 @@ fn nested_values_in_scalar_columns_are_malformed() {
     let list = got[0].column(0).as_list::<i32>();
     assert_eq!(list.value(0).len(), 2);
     assert!(list.is_null(1));
+    // The writer takes a nested column too (`nested_values_write_as_jackson_does`).
     let batch = RecordBatch::new_empty(nested);
-    let e = encode(&batch, &o).expect_err("nested write");
-    assert_eq!(e.error_class(), UnsupportedDataTypeForDatasource);
-    let e = JsonFormat
+    assert!(encode(&batch, &o).expect("nested write").is_empty());
+    JsonFormat
         .check_write(&batch.schema(), &o)
-        .expect_err("nested check");
-    assert_eq!(
-        e,
-        crate::error::FormatError::Other(
-            krishiv_common::error::UnsupportedDataTypeForDatasource {
-                format: "JSON".to_owned(),
-                column_name: "`n`".to_owned(),
-                column_type: "\"ARRAY<INT>\"".to_owned(),
-            }
-            .into()
-        )
-    );
+        .expect("nested check");
+}
+
+#[test]
+fn a_map_with_a_struct_array_or_map_key_is_refused_at_planning() {
+    // Spark writes such a key as its internal `toString` (`{"[1]":..}`), which is not written
+    // here; a refusal beats property names that differ from Spark's.
+    use arrow_schema::Fields;
+    let o = options(&serde_json::json!({}));
+    let int = || Field::new("a", DataType::Int32, true);
+    let keys = [
+        DataType::Struct(Fields::from(vec![int()])),
+        DataType::List(Arc::new(int())),
+        DataType::Map(
+            Arc::new(Field::new(
+                "entries",
+                DataType::Struct(Fields::from(vec![
+                    Field::new("key", DataType::Utf8, false),
+                    int(),
+                ])),
+                false,
+            )),
+            false,
+        ),
+        // Spark writes a year-month interval key as its month count, not its text.
+        DataType::Interval(arrow_schema::IntervalUnit::YearMonth),
+        // The same for a day-time interval key (a microsecond count in Spark).
+        DataType::Duration(TimeUnit::Microsecond),
+    ];
+    for key in keys {
+        let entry = Field::new(
+            "entries",
+            DataType::Struct(Fields::from(vec![
+                Field::new("key", key, false),
+                Field::new("value", DataType::Int32, true),
+            ])),
+            false,
+        );
+        let schema = Schema::new(vec![Field::new(
+            "m",
+            DataType::Map(Arc::new(entry), false),
+            true,
+        )]);
+        let err = JsonFormat
+            .check_write(&Arc::new(schema), &o)
+            .expect_err("a nested key is refused");
+        assert!(format!("{err:?}").contains("JSON"), "{err:?}");
+    }
 }
 
 #[test]

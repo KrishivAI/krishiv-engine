@@ -295,7 +295,7 @@ impl Session {
     /// `allowed.shown`, the text the ask was made with, never the directory a link leads to.
     fn recheck_checkpoint_dir(&self, allowed: &CheckedDir) -> Result<(), KrishivError> {
         let at = crate::access::lexical_dir(&allowed.path)
-            .inspect_err(|e| crate::access::log_denial(self, StatementClass::Write, e))?;
+            .inspect_err(|e| crate::access::log_denial(&self.state, StatementClass::Write, e))?;
         let checked = crate::access::Checked {
             at,
             shown: allowed.shown.clone(),

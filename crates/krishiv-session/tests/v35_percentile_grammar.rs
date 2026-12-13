@@ -168,7 +168,8 @@ fn the_forms_outside_the_3_5_rule_fail_to_parse() -> R {
 }
 
 /// Spark 3.5 has no `builtin` / `session` namespaces: such a qualifier is a name like any other
-/// (Spark 3.5.9 run). From 4.0 they resolve the built-in.
+/// (Spark 3.5.9 run). They resolve the built-in only from 4.2 (Spark 4.0.0 and 4.1.0 runs refuse
+/// both forms as 3.5 does; 4.2.0 returns the row).
 #[test]
 fn builtin_and_session_qualifiers_are_names_on_3_5_only() -> R {
     let old = Session::builder().profile(SparkProfile::V3_5).build()?;
@@ -195,7 +196,7 @@ fn builtin_and_session_qualifiers_are_names_on_3_5_only() -> R {
         assert!(text.contains(" `system`.`"), "{sql}: {text}");
         assert!(!text.contains("abs"), "{sql}: {text}");
     }
-    let new = Session::builder().profile(SparkProfile::V4_1).build()?;
+    let new = Session::builder().profile(SparkProfile::V4_2).build()?;
     for sql in ["SELECT builtin.abs(-1)", "SELECT system.builtin.abs(-1)"] {
         assert_eq!(cells(&new, sql)?, [["1"]], "{sql}");
     }

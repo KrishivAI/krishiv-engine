@@ -134,6 +134,7 @@ fn shared_expressions_stay_linear() {
     let doubled = || {
         (0..30).fold(Arc::new(c("a")), |e, _| {
             Arc::new(Expr::new(ExprNode::Function(crate::FunctionCall {
+                sql_operator: None,
                 within_group: Vec::new(),
                 name: "+".to_owned(),
                 qualifier: Vec::new(),
@@ -1247,6 +1248,7 @@ fn cast_named_functions_fail_like_casts() {
 fn cast_named_functions_reject_distinct_and_filter() {
     let ctx = ctx();
     let distinct = Expr::new(ExprNode::Function(crate::FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: "float".to_owned(),
         qualifier: Vec::new(),
@@ -1264,6 +1266,7 @@ fn cast_named_functions_reject_distinct_and_filter() {
         ])
     );
     let filtered = Expr::new(ExprNode::Function(crate::FunctionCall {
+        sql_operator: None,
         within_group: Vec::new(),
         name: "float".to_owned(),
         qualifier: Vec::new(),

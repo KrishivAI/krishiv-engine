@@ -53,14 +53,13 @@ use krishiv_plan::analyzer::{
     BoxFuture, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
 };
 use krishiv_plan::procedure::Procedure;
-use krishiv_session::catalog_decl::{CatalogAuth, CatalogDecl, CatalogStorage};
+use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, DeclaredTable, IdentityKey, LoadedDeclared, ScanInputs,
 };
 
-use super::vended::{Refetch, VendedAnswer, VendedCache, VendedPaths, VendedTable, cache_scope};
+use super::vended::{Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead};
 use super::{quoted, rest_caller};
-use crate::iceberg_rest::vended::VendedPrefix;
 use crate::iceberg_rest::{LoadedTable, RestCaller, RestClient, RestError, RestLimits, Snapshots};
 use crate::location::{LocationPolicy, LocationRule, RemoteLocationPolicy, refused};
 
@@ -83,6 +82,11 @@ const METADATA_TABLES: [&str; 16] = [
     "all_entries",
     "position_deletes",
 ];
+
+/// Whether `name` is an Iceberg metadata table name, in any letter case.
+pub(super) fn is_metadata_table(name: &str) -> bool {
+    METADATA_TABLES.iter().any(|m| m.eq_ignore_ascii_case(name))
+}
 
 /// How long a `loadTable` answer is kept (design P3-T067 §3.5, LH §2.3 `ttl(30s)`).
 pub(crate) const METADATA_TTL: Duration = Duration::from_secs(30);
@@ -139,49 +143,30 @@ pub(crate) struct RestCatalog {
     _owner: Arc<Instance>,
 }
 
-/// A catalog's part of every vended key, shared by all its clones: retired from the vended cache
-/// when the last clone goes (a `CALL` clones the catalog; its clone's drop must not retire the
-/// live catalog's entries).
-#[derive(Debug)]
-struct Instance {
-    id: u64,
-    vended: Arc<VendedCache>,
-}
-
-impl Drop for Instance {
-    fn drop(&mut self) {
-        self.vended.drop_instance(self.id);
-    }
-}
-
 impl RestCatalog {
+    /// `per_user`: the catalog answers per user (`delegated`, or `option.actAsUser`), so a
+    /// `loadTable` answer is cached per identity key, never shared between users.
     pub(crate) fn new(
         decl: &CatalogDecl,
+        per_user: bool,
         client: Arc<RestClient>,
         ttl: Duration,
         writes: bool,
         vended: Arc<VendedCache>,
     ) -> Self {
-        let instance = {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        };
-        vended.register_instance(instance);
+        let owner = Instance::register(&vended);
         Self {
             name: decl.name.clone(),
             client,
             storage: decl.storage,
-            delegated: matches!(decl.auth, CatalogAuth::Delegated { .. }),
+            delegated: per_user,
             writes,
             ttl,
             epoch: Arc::new(AtomicU64::new(0)),
             cache: Arc::new(Mutex::new(HashMap::new())),
-            _owner: Arc::new(Instance {
-                id: instance,
-                vended: Arc::clone(&vended),
-            }),
+            instance: owner.id,
+            _owner: owner,
             vended,
-            instance,
         }
     }
 
@@ -213,9 +198,7 @@ impl RestCatalog {
             return Ok(());
         };
         if parent.is_empty()
-            || !METADATA_TABLES
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(&id.name))
+            || !is_metadata_table(&id.name)
             || self.loaded(caller, parent, table).await?.is_none()
         {
             return Ok(());
@@ -451,11 +434,11 @@ impl CallerCatalog for RestCatalog {
                 cache: Arc::clone(&self.vended),
                 key: {
                     let (identity, namespace, name) = self.key(caller, &id.namespace, &id.name);
-                    (self.instance, identity, namespace, name)
+                    (self.instance, identity, namespace, name, VendedOp::Read)
                 },
                 identity: caller.identity.clone(),
                 delegated: self.delegated,
-                refetch: Refetch {
+                refetch: Arc::new(Refetch {
                     client: Arc::clone(&self.client),
                     caller: rest_caller(caller),
                     namespace: id.namespace.clone(),
@@ -467,7 +450,7 @@ impl CallerCatalog for RestCatalog {
                         .as_ref()
                         .map(|a| a.location().to_owned())
                         .unwrap_or_default(),
-                },
+                }),
             });
             // Only the current version writes: its commits are based on this answer's metadata.
             let committer = (self.writes && !time_travel).then(|| RestCommitter {
@@ -728,76 +711,27 @@ impl std::fmt::Debug for RestTable {
     }
 }
 
-/// What a vended read of one table needs (module docs of `vended.rs`).
-#[derive(Debug)]
-struct VendedRead {
-    cache: Arc<VendedCache>,
-    key: super::vended::Key,
-    identity: IdentityKey,
-    delegated: bool,
-    refetch: Refetch,
-}
-
 impl RestTable {
-    /// The path locator of a vended read (module docs of `vended.rs`).
+    /// The path locator of a vended read (module docs of `vended.rs`): an answer with no credential is refused.
     async fn vended_paths(
         &self,
         v: &VendedRead,
         inputs: &ScanInputs,
     ) -> Result<Arc<dyn krishiv_exec::files::PathLocator>, KrishivError> {
-        use krishiv_common::config::{
-            CATALOG_VENDED_DEFAULT_TTL, CATALOG_VENDED_MAX_ENTRIES, ConfigValue,
-            IO_CREDENTIALS_REFRESH_SKEW,
-        };
-        let config = &inputs.config;
-        let duration = |e| config.get(e).and_then(ConfigValue::as_duration);
-        let table = VendedTable {
-            cache: Arc::clone(&v.cache),
-            key: v.key.clone(),
-            max_entries: config
-                .get(&CATALOG_VENDED_MAX_ENTRIES)
-                .and_then(ConfigValue::as_int)
-                .and_then(|n| usize::try_from(n).ok())
-                .unwrap_or(10_000),
-            default_ttl: duration(&CATALOG_VENDED_DEFAULT_TTL).unwrap_or(Duration::from_secs(900)),
-            skew: duration(&IO_CREDENTIALS_REFRESH_SKEW)
-                .unwrap_or(krishiv_store::DEFAULT_REFRESH_SKEW),
-            refetch: v.refetch.clone(),
-        };
-        // The answer `loadTable` gave, kept unless the cache holds a newer one for this identity or a `REFRESH TABLE`
-        // came since its request; either way this query reads with it when the cache holds nothing.
-        let own = self.loaded.vended.clone();
-        if let Some(a) = &own {
-            table.offer(Arc::clone(a));
-        }
-        let answer = table.answer(own.as_ref()).await?;
-        let refuse = |rule| refused(&table.refetch.catalog, &self.relation, rule);
-        if answer.is_empty() {
-            return Err(refuse(LocationRule::NoVendedCredential));
-        }
-        let scopes = table.scopes(&answer, &self.loaded.metadata_location)?;
-        let mut sources = Vec::new();
-        let mut prefixes = Vec::new();
-        for location in &scopes {
-            let scope = krishiv_store::CredentialScope::new(location)
-                .map_err(|_| refuse(LocationRule::NoVendedCredential))?;
-            let source: Arc<dyn krishiv_store::CredentialSource> =
-                Arc::new(table.source(location, own.clone())?);
-            sources.push((scope, source));
-            prefixes.push(
-                VendedPrefix::parse(location)
-                    .map_err(|_| refuse(LocationRule::NoVendedCredential))?,
-            );
-        }
-        let inner = inputs
-            .stores
-            .paths(cache_scope(&v.identity, v.delegated), sources);
-        Ok(Arc::new(VendedPaths {
-            inner,
-            prefixes,
-            catalog: table.refetch.catalog.clone(),
-            relation: self.relation.clone(),
-        }))
+        v.paths(
+            inputs,
+            self.loaded.vended.clone(),
+            &self.loaded.metadata_location,
+            &self.relation,
+        )
+        .await?
+        .ok_or_else(|| {
+            refused(
+                v.refetch.catalog(),
+                &self.relation,
+                LocationRule::NoVendedCredential,
+            )
+        })
     }
 }
 

@@ -68,7 +68,12 @@ use crate::udf::{FunctionStore, SessionPython, UdfHost};
 /// [`SessionManager::get_or_create_with`], P3-T101 §2 H3), so the session can
 /// label what it records (its denials count under `Surface::of(transport)`).
 /// The profile is the one the manager's [`ProfileChoice`] picks for the new session, `None` for
-/// the factory's own (its base session's).
+/// the factory's own (its base session's). A caller with `read_only` (ON-E1) gets a read-only
+/// session even from a factory that ignores the flag: the manager makes it one, a new session with
+/// the factory session's rights. The factory's own session is then dropped, so session-local
+/// state it set (settings, temporary views, registered functions) is not carried over and it
+/// leaves a closed row in `system.sessions`; read `caller.read_only` yourself and build a
+/// read-only session to keep that state.
 pub type SessionFactory = dyn Fn(&Authenticated, Transport, Option<SparkProfile>) -> Result<Session, KrishivError>
     + Send
     + Sync;
@@ -202,6 +207,9 @@ pub struct SessionEntry {
     /// `remove_cached_remote_relation_command` or with the session. A frame's rows and files end
     /// when the last frame that reads them is dropped.
     cached_frames: Mutex<HashMap<String, DataFrame>>,
+    /// The relations of `Catalog.createTable` the session ran (by `plan_id`): a client sends the
+    /// relation again with every action, and the table is created once per relation.
+    created_tables: tokio::sync::Mutex<crate::execute::catalog_call::CreatedTables>,
     /// Milliseconds since the manager's epoch at the last lookup.
     last_access: AtomicU64,
     /// Held shared by the RPCs that change the session's state while they
@@ -210,6 +218,13 @@ pub struct SessionEntry {
 }
 
 impl SessionEntry {
+    /// The `Catalog.createTable` relations this session ran.
+    pub(crate) fn created_tables(
+        &self,
+    ) -> &tokio::sync::Mutex<crate::execute::catalog_call::CreatedTables> {
+        &self.created_tables
+    }
+
     /// Holds `frame` under `id` (a checkpoint's result).
     pub(crate) fn cache_frame(&self, id: String, frame: DataFrame) {
         self.cached_frames
@@ -461,11 +476,14 @@ impl SessionManager {
     #[must_use]
     pub fn from_base(base: Session, limits: SessionLimits) -> Self {
         Self::new(
-            Box::new(move |_, _, profile| {
-                Ok(
-                    profile
-                        .map_or_else(|| base.new_session(), |p| base.new_session_with_profile(p)),
-                )
+            Box::new(move |caller: &Authenticated, _, profile| {
+                let profile = profile.unwrap_or_else(|| base.spark_profile());
+                // ON-E1: a caller that asked for less gets the base session's rights read-only.
+                Ok(if caller.read_only {
+                    base.new_read_only_session_with_profile(profile)
+                } else {
+                    base.new_session_with_profile(profile)
+                })
             }),
             limits,
         )
@@ -534,6 +552,7 @@ impl SessionManager {
             operations: Arc::default(),
             python,
             cached_frames: Mutex::default(),
+            created_tables: tokio::sync::Mutex::default(),
             last_access: AtomicU64::new(self.now_ms()),
             gate: tokio::sync::RwLock::new(()),
         })
@@ -666,6 +685,13 @@ impl SessionManager {
         // Built without the lock; a racing create of the same key wins and
         // this one is closed unused.
         let session = (self.factory)(caller, transport, self.profiles.for_client(client_type))?;
+        // ON-E1, fail closed: a factory that does not read `caller.read_only` (an embedder's own)
+        // still hands a read-only caller a read-only session, with the factory session's rights.
+        let session = if caller.read_only && !session.is_read_only() {
+            session.new_read_only_session_with_profile(session.spark_profile())
+        } else {
+            session
+        };
         let python = SessionPython::new(
             self.udfs.as_ref(),
             &principal_id(caller),

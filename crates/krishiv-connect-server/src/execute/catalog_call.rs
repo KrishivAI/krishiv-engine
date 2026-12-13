@@ -230,44 +230,16 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
         CatalogCall::FunctionExists { db, function } => {
             one_bool(c.function_exists(&named(db.as_deref(), &function)).await?)
         }
-        CatalogCall::CreateTable(CreateTable {
-            table,
-            source,
-            schema,
-            description,
-            options,
-            lossy_in_escaped_mode,
-        }) => {
-            // Under `escapedStringLiterals` a quote or backslash in a column comment cannot be
-            // written back as given: refuse it rather than store altered documentation.
-            if lossy_in_escaped_mode
-                && session
-                    .conf()
-                    .get("spark.sql.parser.escapedStringLiterals")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-            {
-                return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                    feature: "a column comment holding a quote or backslash under \
-                              spark.sql.parser.escapedStringLiterals"
-                        .to_owned(),
-                }
-                .into());
-            }
-            let options: Vec<(&str, &str)> = options
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            c.create_table(
-                &table,
-                source.as_deref(),
-                schema.as_deref(),
-                Some(description.as_str()),
-                &options,
-            )
-            .await?;
-            // Spark answers the created table's rows (an empty relation of its schema); the
-            // client reads no rows from it.
-            nothing()
+        // Handled by `run` (`create_table`), which answers the table's rows.
+        CatalogCall::CreateTable(_) => Err(internal(
+            "a catalog call",
+            "CreateTable reached the one-batch path",
+        )),
+        // ON-E1: `Catalog::drop_temp_view` answers `false` in a read-only session (it has no error
+        // to give); refused here, as `drop_global_temp_view` refuses, so the client never reads a
+        // successful "did not exist" from a refused drop.
+        CatalogCall::DropTempView(_) if session.is_read_only() => {
+            Err(session.refuse_read_only(krishiv_session::StatementClass::Ddl))?
         }
         CatalogCall::DropTempView(view) => one_bool(c.drop_temp_view(&view)),
         CatalogCall::DropGlobalTempView(view) => one_bool(c.drop_global_temp_view(&view).await?),
@@ -281,9 +253,8 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
             match level {
                 Some(level) => {
                     // A missing or forbidden table fails this request, as `CACHE TABLE` does.
-                    c.check_cache_target(&table).await?;
-                    // The frame holds the cache entry; the level is the client's.
-                    let _held = session.table(&table).persist(storage_level_of(&level));
+                    // The cache goes by the table's name; the level is the client's.
+                    let _held = c.cache_table_at(&table, storage_level_of(&level)).await?;
                 }
                 None => c.cache_table(&table).await?,
             }
@@ -388,6 +359,192 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
     }
 }
 
+/// The `createTable` relations a session ran, by the `plan_id` and the content of the relation (a
+/// bounded list: the oldest forgotten first, as Spark's plan cache is bounded). Content is kept as
+/// a hash, never as text: options may hold credentials.
+#[derive(Debug, Default)]
+pub(crate) struct CreatedTables(std::collections::VecDeque<(RelationKey, Slot)>);
+
+/// A relation's `plan_id` and the hash of its content.
+type RelationKey = (i64, u64);
+
+/// Where a relation's create stands, and the waiters to wake when it changes.
+#[derive(Debug, Default)]
+struct SlotState {
+    state: std::sync::Mutex<Phase>,
+    changed: tokio::sync::Notify,
+}
+
+type Slot = Arc<SlotState>;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Not created; no create is running.
+    #[default]
+    Idle,
+    /// One execution is creating it.
+    Running,
+    /// Created.
+    Done,
+}
+
+impl SlotState {
+    fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
+        // A poisoned lock only means a holder panicked; the phase is a plain value.
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Held by the execution that creates; dropping it without `finish` (a failure or a cancelled
+/// request) returns the slot to `Idle` and wakes the waiters, so one of them creates.
+struct Creating<'a>(Option<&'a SlotState>);
+
+impl Creating<'_> {
+    fn finish(mut self) {
+        if let Some(slot) = self.0.take() {
+            *slot.phase() = Phase::Done;
+            slot.changed.notify_waiters();
+        }
+    }
+}
+
+impl Drop for Creating<'_> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.take() {
+            *slot.phase() = Phase::Idle;
+            slot.changed.notify_waiters();
+        }
+    }
+}
+
+impl CreatedTables {
+    /// The most relations remembered.
+    const LIMIT: usize = 1024;
+
+    /// The slot of one relation: made if new. At the limit the oldest slot nobody holds is
+    /// forgotten (one a create still holds is never evicted, or its resend would create twice);
+    /// when every slot is held the new relation is refused.
+    fn slot(&mut self, key: RelationKey) -> Result<Slot, KrishivError> {
+        if let Some((_, slot)) = self.0.iter().find(|(k, _)| *k == key) {
+            return Ok(Arc::clone(slot));
+        }
+        if self.0.len() == Self::LIMIT {
+            let idle = self
+                .0
+                .iter()
+                .position(|(_, slot)| Arc::strong_count(slot) == 1)
+                .ok_or_else(|| krishiv_common::error::KrishivUnsupportedFeature {
+                    feature: "more than 1024 createTable relations running at once in one \
+                                  session"
+                        .to_owned(),
+                })?;
+            self.0.remove(idle);
+        }
+        let slot = Arc::default();
+        self.0.push_back((key, Arc::clone(&slot)));
+        Ok(slot)
+    }
+}
+
+/// A hash of everything a `createTable` relation says (Spark's plan cache keys the whole relation;
+/// the `plan_id` alone is not an identity).
+fn content_hash(call: &CreateTable) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    call.table.hash(&mut h);
+    call.source.hash(&mut h);
+    call.schema.hash(&mut h);
+    call.lossy_in_escaped_mode.hash(&mut h);
+    call.description.hash(&mut h);
+    call.options.hash(&mut h);
+    h.finish()
+}
+
+/// Spark's `createTable` (checked against a 4.3.0 Connect server): a call creates the table and
+/// fails `TABLE_OR_VIEW_ALREADY_EXISTS` when it exists, even with the same arguments as an earlier
+/// call; a client that keeps the result sends the same relation (same `plan_id`, same content) again
+/// with every action, and Spark's plan cache serves its translation without creating again, whether
+/// or not the table still exists. So only a relation this session has not run is created. The
+/// session-wide list is locked only to find the relation's slot; the slot's phase says a create is
+/// running, so two executions of one relation create once (the second waits and then sees it
+/// done) while other relations go on, and a failed create leaves the slot open for a retry. The slot
+/// holds a phase under a short lock, never a lock across the create; a slot a create holds is not
+/// evicted. The relation the plan reads is the table itself (`translate/relation.rs`), read lazily.
+async fn create_table(
+    session: &Session,
+    created: &tokio::sync::Mutex<CreatedTables>,
+    call: CreateTable,
+) -> Result<(), KrishivError> {
+    let Some(id) = call.plan_id else {
+        return run_create(session, call).await;
+    };
+    let slot = created.lock().await.slot((id, content_hash(&call)))?;
+    loop {
+        // No lock is held across an await: the phase is read and set under a short std lock; a
+        // waiter is registered before the lock is released, so a wake-up is never missed.
+        let waiting = {
+            let mut phase = slot.phase();
+            match *phase {
+                Phase::Done => return Ok(()),
+                Phase::Idle => {
+                    *phase = Phase::Running;
+                    None
+                }
+                Phase::Running => Some(slot.changed.notified()),
+            }
+        };
+        let Some(waiting) = waiting else { break };
+        waiting.await;
+    }
+    let creating = Creating(Some(&slot));
+    run_create(session, call).await?;
+    creating.finish();
+    Ok(())
+}
+
+async fn run_create(session: &Session, call: CreateTable) -> Result<(), KrishivError> {
+    let c = session.catalog();
+    let CreateTable {
+        table,
+        source,
+        schema,
+        description,
+        options,
+        lossy_in_escaped_mode,
+        plan_id: _,
+    } = call;
+    // Under `escapedStringLiterals` a quote or backslash in a column comment cannot be
+    // written back as given: refuse it rather than store altered documentation.
+    if lossy_in_escaped_mode
+        && session
+            .conf()
+            .get("spark.sql.parser.escapedStringLiterals")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return Err(krishiv_common::error::KrishivUnsupportedFeature {
+            feature: "a column comment holding a quote or backslash under \
+                              spark.sql.parser.escapedStringLiterals"
+                .to_owned(),
+        }
+        .into());
+    }
+    let options: Vec<(&str, &str)> = options
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    c.create_table(
+        &table,
+        source.as_deref(),
+        schema.as_deref(),
+        Some(description.as_str()),
+        &options,
+    )
+    .await?;
+    Ok(())
+}
+
 /// The relation a `Catalog` call answers: the call run, its rows encoded as an Arrow IPC stream
 /// and held by the session as a local relation.
 ///
@@ -395,19 +552,106 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
 /// The call's errors, see [`rows`].
 pub(super) async fn run(
     session: &Session,
+    created: &tokio::sync::Mutex<CreatedTables>,
     call: CatalogCall,
 ) -> Result<LocalRelation, KrishivError> {
-    let result = rows(session, call).await?;
+    let (schema, batches) = match call {
+        // The plan reads the table by name: the relation held here is not read.
+        CatalogCall::CreateTable(call) => {
+            create_table(session, created, call).await?;
+            (Arc::new(arrow_schema::Schema::empty()), Vec::new())
+        }
+        call => {
+            let one = rows(session, call).await?;
+            (one.schema(), vec![one])
+        }
+    };
     let mut data = Vec::new();
     {
-        let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut data, &result.schema())
+        let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut data, &schema)
             .map_err(|e| internal("encoding a catalog result", e))?;
-        writer
-            .write(&result)
-            .map_err(|e| internal("encoding a catalog result", e))?;
+        for batch in &batches {
+            writer
+                .write(batch)
+                .map_err(|e| internal("encoding a catalog result", e))?;
+        }
         writer
             .finish()
             .map_err(|e| internal("encoding a catalog result", e))?;
     }
     session.local_relation(Some(&data), None).await
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test blocks on its own current-thread runtime"
+)]
+mod slot_tests {
+    use super::*;
+
+    #[test]
+    fn one_relation_has_one_slot() {
+        let mut t = CreatedTables::default();
+        let a = t.slot((1, 7)).unwrap();
+        let b = t.slot((1, 7)).unwrap();
+        let c = t.slot((1, 8)).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &c));
+    }
+
+    #[test]
+    fn a_dropped_creating_guard_hands_the_slot_over_and_finish_ends_it() {
+        let slot: Slot = Arc::default();
+        *slot.phase() = Phase::Running;
+        drop(Creating(Some(&slot)));
+        assert_eq!(*slot.phase(), Phase::Idle);
+        *slot.phase() = Phase::Running;
+        Creating(Some(&slot)).finish();
+        assert_eq!(*slot.phase(), Phase::Done);
+    }
+
+    #[test]
+    fn a_waiter_wakes_when_the_creating_execution_is_cancelled() {
+        let slot: Slot = Arc::default();
+        *slot.phase() = Phase::Running;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let waiting = slot.changed.notified();
+            tokio::pin!(waiting);
+            waiting.as_mut().enable();
+            drop(Creating(Some(&slot)));
+            tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+                .await
+                .unwrap();
+        });
+        assert_eq!(*slot.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn the_limit_forgets_the_oldest_idle_slot_and_never_a_held_one() {
+        let mut t = CreatedTables::default();
+        let held: Vec<Slot> = (0..CreatedTables::LIMIT as i64)
+            .map(|i| t.slot((i, 0)).unwrap())
+            .collect();
+        // Every slot is held: a new relation is refused.
+        assert!(t.slot((-1, 0)).is_err());
+        // Releasing the second one lets it go; the first, still held, stays.
+        let mut held = held.into_iter();
+        let first = held.next().unwrap();
+        drop(held.next());
+        let rest: Vec<Slot> = held.collect();
+        let fresh = t.slot((-1, 0)).unwrap();
+        assert!(Arc::ptr_eq(&t.slot((0, 0)).unwrap(), &first));
+        // Every other held slot survives the eviction, each as its own handle.
+        for (i, slot) in rest.iter().enumerate() {
+            let key = i as i64 + 2;
+            assert!(Arc::ptr_eq(&t.slot((key, 0)).unwrap(), slot), "slot {key}");
+        }
+        assert!(Arc::ptr_eq(&t.slot((-1, 0)).unwrap(), &fresh));
+        assert_eq!(t.0.len(), CreatedTables::LIMIT);
+    }
 }

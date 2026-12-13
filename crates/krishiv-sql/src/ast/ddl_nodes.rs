@@ -50,8 +50,11 @@ pub enum ColumnName {
 /// [(elements)] [USING provider] [clauses] [AS query]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CreateTable {
-    /// `OR REPLACE`.
+    /// `OR REPLACE` (also set for `REPLACE TABLE`).
     pub or_replace: bool,
+    /// Written as `REPLACE TABLE` (no `CREATE OR`): a missing table is an
+    /// error (`TABLE_OR_VIEW_NOT_FOUND`) instead of being created.
+    pub replace_only: bool,
     /// `TEMPORARY` (`TEMP`).
     pub temporary: bool,
     /// `EXTERNAL`.
@@ -1454,6 +1457,16 @@ pub enum DescribeKind {
         /// Source text.
         span: Span,
     },
+    /// `DESCRIBE HISTORY table [LIMIT n]` (Delta Lake's SQL, a Krishiv extension: open Spark has no
+    /// such grammar and reads `HISTORY` as a table name).
+    History {
+        /// The table.
+        table: DdlName,
+        /// `LIMIT n`, if written.
+        limit: Option<Box<Expr>>,
+        /// Source text.
+        span: Span,
+    },
     /// `DESCRIBE [QUERY] query`.
     Query {
         /// The query.
@@ -1701,4 +1714,56 @@ impl Expr {
             }
         }
     }
+}
+
+/// What `UNDROP` brings back and `SHOW .. DROPPED` lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DroppedKind {
+    /// `TABLE` / `TABLES`.
+    Table,
+    /// `SCHEMA` / `SCHEMAS`.
+    Schema,
+    /// `CATALOG` / `CATALOGS`.
+    Catalog,
+}
+
+impl DroppedKind {
+    /// The keyword as the statement is written, in the singular.
+    #[must_use]
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Table => "TABLE",
+            Self::Schema => "SCHEMA",
+            Self::Catalog => "CATALOG",
+        }
+    }
+}
+
+/// `UNDROP TABLE|SCHEMA|CATALOG name` or `UNDROP TABLE|SCHEMA|CATALOG WITH ID 'id'` (Databricks
+/// SQL; a Krishiv extension: open Spark has no such grammar). The catalog decides whether it keeps
+/// dropped objects.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Undrop {
+    /// What is brought back.
+    pub kind: DroppedKind,
+    /// The name as written; none for `WITH ID`, where the id replaces the name.
+    pub name: Option<DdlName>,
+    /// `WITH ID '<id>'`: the dropped object's id.
+    pub id: Option<String>,
+    /// Source text.
+    pub span: Span,
+}
+
+/// `SHOW TABLES|SCHEMAS|CATALOGS DROPPED [{ FROM | IN } name] [LIMIT n]` (Databricks SQL; a
+/// Krishiv extension).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShowDropped {
+    /// What is listed.
+    pub kind: DroppedKind,
+    /// `IN schema` (tables) or `IN catalog` (schemas); never for catalogs.
+    pub scope: Option<DdlName>,
+    /// `LIMIT n`.
+    pub limit: Option<u64>,
+    /// Source text.
+    pub span: Span,
 }

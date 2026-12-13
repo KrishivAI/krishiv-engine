@@ -39,6 +39,7 @@ mod hof;
 mod in_prefix;
 mod interval;
 pub(crate) mod logic;
+mod narrow;
 mod nested_cast;
 #[cfg(test)]
 mod short_circuit_tests;
@@ -128,7 +129,7 @@ pub(crate) fn eval_where(
     if selected == 0 {
         return Ok(new_null_array(e.data_type(), rows));
     }
-    let chosen = select_rows(batch, mask)?;
+    let chosen = narrow::selected_rows(batch, mask, e.columns_read())?;
     eval_chosen(e, &chosen, mask, partition)
 }
 
@@ -141,7 +142,7 @@ pub(crate) fn select_rows(
         .map_err(|err| internal(&err.to_string()))
 }
 
-/// `e` over `chosen`, the rows [`select_rows`] took by `mask`, spread back
+/// `e` over `chosen`, the rows of a batch selected by `mask`, spread back
 /// over the mask's rows (NULL where it is unset).
 pub(crate) fn eval_chosen(
     e: &dyn PhysExpr,
@@ -209,6 +210,11 @@ pub(crate) trait PhysExpr: Send + Sync + fmt::Debug {
     fn null_on_overflow(&self) -> Option<Arc<dyn PhysExpr>> {
         None
     }
+    /// The input columns it reads, by index, when it is known to read no
+    /// others: [`eval_where`] then copies only those (see [`narrow`]).
+    fn columns_read(&self) -> Option<&[bool]> {
+        None
+    }
 }
 
 /// What every expression of one query is evaluated with.
@@ -245,6 +251,8 @@ pub(crate) struct EvalEnv {
     pub(crate) legacy_coding_error_action: bool,
     /// `spark.sql.legacy.timeParserPolicy = LEGACY`; plan data too.
     pub(crate) legacy_time_parser: bool,
+    /// `spark.sql.legacy.timeParserPolicy = EXCEPTION`; plan data too.
+    pub(crate) exception_time_parser: bool,
     /// `spark.sql.files.supportSecondOffsetFormat`; plan data too (the `second_offsets` codec
     /// feature, only when on and the plan calls `to_json`, `to_csv` or `to_xml`).
     pub(crate) second_offsets: bool,
@@ -303,10 +311,12 @@ impl EvalEnv {
         };
         let legacy_java_charsets = flag(&LEGACY_JAVA_CHARSETS);
         let legacy_coding_error_action = flag(&LEGACY_CODING_ERROR_ACTION);
-        let legacy_time_parser = config
+        let time_parser = config
             .get(&LEGACY_TIME_PARSER_POLICY)
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| s.eq_ignore_ascii_case("LEGACY"));
+            .and_then(|v| v.as_str());
+        let legacy_time_parser = time_parser.is_some_and(|s| s.eq_ignore_ascii_case("LEGACY"));
+        let exception_time_parser =
+            time_parser.is_some_and(|s| s.eq_ignore_ascii_case("EXCEPTION"));
         let second_offsets = config
             .get(&IO_TEXT_SECOND_OFFSETS)
             .and_then(krishiv_common::config::ConfigValue::as_bool)
@@ -334,6 +344,7 @@ impl EvalEnv {
             legacy_java_charsets,
             legacy_coding_error_action,
             legacy_time_parser,
+            exception_time_parser,
             second_offsets,
             binary_style,
             seed_salt: Arc::new(AtomicU64::new(0)),
@@ -370,6 +381,7 @@ impl EvalEnv {
             legacy_java_charsets: env.legacy_java_charsets,
             legacy_coding_error_action: env.legacy_coding_error_action,
             legacy_time_parser: env.legacy_time_parser,
+            exception_time_parser: env.exception_time_parser,
             second_offsets: !env.no_second_offsets,
             binary_style: env
                 .binary_output_style
@@ -394,6 +406,7 @@ impl EvalEnv {
             legacy_java_charsets: self.legacy_java_charsets,
             legacy_coding_error_action: self.legacy_coding_error_action,
             legacy_time_parser: self.legacy_time_parser,
+            exception_time_parser: self.exception_time_parser,
             no_second_offsets: !self.second_offsets,
             // An unset style and an explicit `HEX_DISCRETE` print alike: only a different style
             // is plan data, so older plans encode as before.
@@ -638,8 +651,11 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 if variant_cast::is_variant_cast(child.data_type(), to) {
                     return variant_cast::compile(child, to, *mode, input.env);
                 }
+                let forced = expr
+                    .resolved_type()
+                    .map(|from| krishiv_plan::analyzer::cast_may_yield_null(&from, to, *mode));
                 Ok(nested_cast::narrowed(
-                    cast::compile(child, to, *mode, input)?,
+                    cast::compile(child, to, *mode, forced, input)?,
                     to,
                 ))
             }
@@ -709,6 +725,13 @@ fn compile_node(e: &Expr, input: Input<'_>) -> Result<Arc<dyn PhysExpr>> {
                 }),
                 order => order.map(|order| placeholders(&mut args, order)),
             };
+            // An argument held back runs over a copy of the rows left to it: only the columns it reads.
+            let held = held.map(|held| {
+                held.into_iter()
+                    .zip(&f.args)
+                    .map(|(arg, ir)| narrow::operand(ir, input, arg))
+                    .collect::<Vec<_>>()
+            });
             let built = match &f.id {
                 FunctionId::Builtin(b) => builtin(*b, f, args, input, e),
                 FunctionId::Registry { name, .. } => {
@@ -1003,8 +1026,11 @@ fn builtin(
     let env = input.env;
     Ok(match (b, args.len()) {
         (Builtin::And | Builtin::Or, 2) => {
-            let r = args.pop().ok_or_else(arity)?;
+            let mut r = args.pop().ok_or_else(arity)?;
             let l = args.pop().ok_or_else(arity)?;
+            if let Some(right_ir) = f.args.get(1) {
+                r = narrow::operand(right_ir, input, r);
+            }
             let r_never_raises = runs_anywhere(f, 1, env.ansi);
             let r_costly = f.args.get(1).is_some_and(|a| cost::costly(a));
             logic::and_or(b == Builtin::And, l, r, r_never_raises, r_costly)
@@ -1141,7 +1167,7 @@ fn conjunction_of(f: &ResolvedFunction, input: Input<'_>) -> Result<Arc<dyn Phys
         .into_iter()
         .map(|c| {
             Ok(conjunction::Part {
-                expr: compile(c, input)?,
+                expr: narrow::operand(c, input, compile(c, input)?),
                 movable: !krishiv_plan::may_raise(c, input.env.ansi)
                     && krishiv_plan::is_deterministic(c),
                 cost: cost::class(c),
@@ -1742,6 +1768,7 @@ mod tests {
             legacy_java_charsets: false,
             legacy_coding_error_action: false,
             legacy_time_parser: false,
+            exception_time_parser: false,
             second_offsets: true,
             binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
             seed_salt: Arc::new(std::sync::atomic::AtomicU64::new(0)),

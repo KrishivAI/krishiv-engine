@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow_array::RecordBatch;
 use arrow_schema::{Schema, SchemaRef};
@@ -23,6 +23,7 @@ use krishiv_plan::{
 };
 
 use crate::cache::SnapshotLease;
+use crate::cache::Substituted;
 use crate::column::Column;
 use crate::run_site::DF_SOURCE;
 use crate::session::{QueryEnv, RecordBatchStream, Session, WriteTarget, read_files, typed_paths};
@@ -173,6 +174,27 @@ pub(crate) struct Analysis {
     /// ([`Session::analyze_in_keyed`]); a later action reuses the analysis only when the version
     /// it reads equals this one too.
     pub(crate) policy_version: u64,
+    /// The warnings of the physical plan a run of this analysis was planned into, for
+    /// [`DataFrame::warnings`]: unset until a run was planned.
+    ran: OnceLock<Vec<String>>,
+}
+
+impl Analysis {
+    /// Whether `env`, a new one, has the versions this analysis was made with. Says nothing about
+    /// the files it read: those are listed again by every run.
+    fn is_current(&self, env: &QueryEnv) -> bool {
+        self.env.conf_version == env.conf_version
+            && self.env.catalog_epoch == env.catalog_epoch
+            && self.env.variables_version == env.variables_version
+            && self.env.cache_generation == env.cache_generation
+            && self.env.functions_version == env.functions_version
+            // Both policy comparisons are needed: the first is the version before the analysis,
+            // the second the one its own stage gave after the last check. A stale answer that was
+            // the analysis' last call leaves them unequal, so no single later version matches both.
+            && self.env.policy_version == env.policy_version
+            && self.policy_version == env.policy_version
+            && env.catalogs_at(&self.analyzed.context.catalog_epochs)
+    }
 }
 
 /// The schema a client sees of `analyzed`'s output: names, Arrow types and nullability.
@@ -354,11 +376,40 @@ impl DataFrame {
         &self,
         exprs: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<Self, KrishivError> {
+        self.select_expr_substituting(exprs, true)
+    }
+
+    /// [`Self::select_expr`] for expression text the host generated (Connect's `show` builds
+    /// field references from the data's own names): `${name}` in it is not substituted, so a
+    /// field named `${x}` stays that field whatever the session's settings say.
+    ///
+    /// # Errors
+    /// As [`Self::select_expr`].
+    #[cfg(feature = "unstable-ir")]
+    pub fn select_generated_expr(
+        &self,
+        exprs: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<Self, KrishivError> {
+        self.select_expr_substituting(exprs, false)
+    }
+
+    pub(crate) fn select_expr_substituting(
+        &self,
+        exprs: impl IntoIterator<Item = impl AsRef<str>>,
+        substitute: bool,
+    ) -> Result<Self, KrishivError> {
         let options = self.session.parser_options();
+        // One configuration snapshot for the whole list.
+        let substitute_with = substitute.then(|| self.session.snapshot_substituter());
         let mut lowered = Vec::new();
         for text in exprs {
+            let text = if let Some(with) = &substitute_with {
+                std::borrow::Cow::Owned(with(text.as_ref()))
+            } else {
+                std::borrow::Cow::Borrowed(text.as_ref())
+            };
             lowered.push(
-                krishiv_sql::parse_and_lower_named_expression(text.as_ref(), &options, DF_SOURCE)
+                krishiv_sql::parse_and_lower_named_expression(&text, &options, DF_SOURCE)
                     .map_err(|e| e.error)?,
             );
         }
@@ -409,7 +460,7 @@ impl DataFrame {
     /// for constructs the IR lacks.
     pub fn filter_expr(&self, condition: &str) -> Result<Self, KrishivError> {
         let predicate = krishiv_sql::parse_and_lower_named_expression(
-            condition,
+            &self.session.substituted(condition),
             &self.session.parser_options(),
             DF_SOURCE,
         )
@@ -862,17 +913,7 @@ impl DataFrame {
             && !a.analyzed.reads_files
             && !a.env.catalog.loaded_file_views()
             && !a.env.catalog.has_bound_scans()
-            && a.env.conf_version == env.conf_version
-            && a.env.catalog_epoch == env.catalog_epoch
-            && a.env.variables_version == env.variables_version
-            && a.env.cache_generation == env.cache_generation
-            && a.env.functions_version == env.functions_version
-            // Both policy comparisons are needed: the first is the version before the analysis,
-            // the second the one its own stage gave after the last check. A stale answer that was
-            // the analysis' last call leaves them unequal, so no single later version matches both.
-            && a.env.policy_version == env.policy_version
-            && a.policy_version == env.policy_version
-            && env.catalogs_at(&a.analyzed.context.catalog_epochs)
+            && a.is_current(&env)
         {
             return Ok(a);
         }
@@ -965,6 +1006,7 @@ impl DataFrame {
             env: Arc::new(env),
             analyzed: Arc::new(analyzed),
             policy_version,
+            ran: OnceLock::new(),
         });
         *self.analysis.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&analysis));
         Ok(analysis)
@@ -1003,6 +1045,7 @@ impl DataFrame {
                 env: Arc::new(env),
                 analyzed: Arc::clone(&a.analyzed),
                 policy_version: a.policy_version,
+                ran: a.ran.clone(),
             }));
         }
     }
@@ -1120,16 +1163,38 @@ impl DataFrame {
         &self,
         a: &Arc<Analysis>,
     ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        let sub = self.session.state.cache.substitute(&a.analyzed);
+        self.pin_substituted(a, &a.analyzed, sub)
+    }
+
+    /// [`cache_substituted`](Self::cache_substituted) of the nodes below the root of `analyzed`,
+    /// a subplan of `a`'s: what a cached plan itself reads from the cache.
+    pub(crate) fn cache_substituted_below(
+        &self,
+        a: &Analysis,
+        analyzed: &AnalyzedPlan,
+    ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        let sub = self.session.state.cache.substitute_below(analyzed);
+        self.pin_substituted(a, analyzed, sub)
+    }
+
+    fn pin_substituted(
+        &self,
+        a: &Analysis,
+        analyzed: &AnalyzedPlan,
+        sub: Option<Substituted>,
+    ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
         let cache = &self.session.state.cache;
-        let Some(sub) = cache.substitute(&a.analyzed) else {
+        let Some(sub) = sub else {
             return Ok((None, SnapshotLease::default()));
         };
         // The query keeps its snapshots: clearing the cache before it is
         // planned must not fail it, nor free memory it still reads.
-        let lease = SnapshotLease::pin(&a.env.catalog, cache, sub.tables);
+        let mut lease = SnapshotLease::pin(&a.env.catalog, cache, sub.tables);
+        lease.scans = sub.scans;
         let plan = AnalyzedPlan {
             plan: krishiv_plan::Plan::try_new(sub.plan)?,
-            ..(*a.analyzed).clone()
+            ..analyzed.clone()
         };
         Ok((Some(plan), lease))
     }
@@ -1142,7 +1207,7 @@ impl DataFrame {
     pub(crate) async fn physical_cached(
         &self,
         a: &Arc<Analysis>,
-    ) -> Result<(krishiv_exec::planner::PhysicalPlan, CacheFill), KrishivError> {
+    ) -> Result<(crate::session::Planned, CacheFill), KrishivError> {
         self.session.register_pending_caches().await;
         self.session.fill_registered_subtrees(&a.analyzed).await;
         let key = crate::cache::key_of(a.analyzed.plan.root(), &a.analyzed);
@@ -1170,6 +1235,8 @@ impl DataFrame {
                 return Err(error);
             }
         };
+        // A second run of the analysis plans into the same warnings: the first ones stay.
+        let _ = a.ran.set(physical.warnings().to_vec());
         let claim = if hit {
             None
         } else {
@@ -1271,11 +1338,18 @@ impl DataFrame {
     /// ```
     #[must_use]
     pub fn persist(&self, level: StorageLevel) -> Self {
+        self.persist_as(level, None)
+    }
+
+    /// [`persist`](Self::persist) under the name `CACHE TABLE` or `catalog.cacheTable` was given.
+    pub(crate) fn persist_as(&self, level: StorageLevel, label: Option<&str>) -> Self {
         if self.invalid.is_none() {
-            self.session
-                .state
-                .cache
-                .request(Arc::clone(&self.plan), self.keep.clone(), level);
+            self.session.state.cache.request(
+                Arc::clone(&self.plan),
+                self.keep.clone(),
+                level,
+                label.map(Arc::from),
+            );
         }
         self.clone()
     }
@@ -1364,6 +1438,8 @@ impl DataFrame {
     /// ignores (an unknown hint, a hint naming no relation, a join hint
     /// the join cannot follow), analysis first. Planning logs them too,
     /// at `WARN` (target `krishiv::session`), as Spark logs them.
+    /// After a run these are the run's own, without planning the query
+    /// again, unless the configuration or the catalog changed since.
     ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
@@ -1381,6 +1457,17 @@ impl DataFrame {
         let df = self.clone();
         self.session
             .on_executor(async move {
+                let last = df
+                    .analysis
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if let Some(a) = last
+                    && let Some(planned) = a.ran.get()
+                    && a.is_current(&df.session.query_env())
+                {
+                    return Ok(a.analyzed.warnings.iter().chain(planned).cloned().collect());
+                }
                 let a = df.analysis().await?;
                 let (_, physical) = df.session.physical_counted(&a.analyzed, &a.env).await?;
                 let mut all = a.analyzed.warnings.clone();
@@ -1490,6 +1577,7 @@ impl DataFrame {
             bucket_by: None,
             sort_by: None,
             bucket_table: false,
+            skip_duplicate_check: false,
             format_set: false,
             replace_under: None,
             overwrite_dynamic: None,
@@ -1735,6 +1823,7 @@ impl GroupedData {
             input: Arc::clone(&self.df.plan),
             grouping,
             aggregates: output,
+            unsorted_map_keys_from: None,
         })
     }
 }

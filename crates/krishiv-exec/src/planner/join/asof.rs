@@ -105,7 +105,17 @@ impl Planner<'_> {
         // (`matchSortExpressions`); the merge compares the coerced values. When both coercions keep
         // the order, the coerced values are in sort order and the merge walks a group once;
         // otherwise each left row reads its group from the first row, as Spark's scan does.
-        let monotone = match &as_of.sort {
+        // A collated operand orders by its collation (Spark sorts and compares it so): each side
+        // sorts by its collation key, which is what the analyzer's comparison already compares, so
+        // the order check and the sort read the keys (the output keeps the value itself).
+        let sort_keys = match &as_of.sort {
+            None => None,
+            Some((l, r)) => Some((
+                krishiv_optimizer::collation_key(l)?,
+                krishiv_optimizer::collation_key(r)?,
+            )),
+        };
+        let monotone = match &sort_keys {
             None => true,
             Some((l, r)) => {
                 let fixed_zone = matches!(
@@ -117,7 +127,13 @@ impl Planner<'_> {
                         (Some(f), Some(t)) => keeps_order(&f, &t, fixed_zone),
                         _ => false,
                     };
-                keeps(l, &as_of.left) && keeps(r, &as_of.right)
+                // The values as the merge compares them: an ICU-collated value the analyzer
+                // left collated is keyed here too.
+                let (left, right) = (
+                    krishiv_optimizer::collation_key(&as_of.left)?,
+                    krishiv_optimizer::collation_key(&as_of.right)?,
+                );
+                keeps(l, &left) && keeps(r, &right)
             }
         };
         // Out of sort order Spark casts a value per pair, only on the pairs its scan reaches (design
@@ -125,6 +141,8 @@ impl Planner<'_> {
         // ANSI cast's error on a row it reaches whose value failed.
         let (left_value, left_cast) = try_mode(&as_of.left, monotone);
         let (right_value, right_cast) = try_mode(&as_of.right, monotone);
+        let left_value = krishiv_optimizer::collation_key(&left_value)?;
+        let right_value = krishiv_optimizer::collation_key(&right_value)?;
         let (probe, probe_value) = self.with_columns(probe, std::slice::from_ref(&left_value))?;
         let (build, build_value) = self.with_columns(build, std::slice::from_ref(&right_value))?;
         // The values meet in one carrier as the keys do: the merge compares their sort rows.
@@ -134,7 +152,7 @@ impl Planner<'_> {
         else {
             return Err(unsupported("an as-of join without its values"));
         };
-        let (probe, build, sort) = match &as_of.sort {
+        let (probe, build, sort) = match &sort_keys {
             None => (probe, build, None),
             Some((l, r)) => {
                 let (probe, left) = self.with_columns(probe, std::slice::from_ref(l))?;
@@ -219,18 +237,16 @@ impl Planner<'_> {
         // A `TIMESTAMP` distance subtracts local date-times in the session zone (Spark's
         // `subtractTimestamps`), so across a DST fallback a later right row can be nearer: Spark
         // 4.3.0's forward scan moves on to it while the next passing row is strictly nearer (the
-        // merge's descent, `AsOfMergeSpec::local_zone`), and `min_by` takes the nearest of all.
-        // The Connect form is refused where the session zone's local time can run backwards.
+        // merge's descent, `AsOfMergeSpec::local_zone`), and `min_by` takes the nearest of all in
+        // both directions (the merge checks each Connect match and raises only on one a row
+        // beyond a fallback could undercut).
         let backwards_local = matches!(
             probe.schema.field(left_column).data_type(),
             arrow_schema::DataType::Timestamp(_, Some(_))
         ) && !self.env.zone_rules()?.local_time_is_monotonic();
-        if backwards_local && as_of.distance_on_every_pair {
-            return Err(unsupported(
-                "a Connect as-of join on TIMESTAMP values in a session time zone whose UTC offset ever decreases (a fixed offset such as UTC, or TIMESTAMP_NTZ values, run)",
-            ));
-        }
-        let local_zone = if backwards_local && direction == AsOfMergeDirection::Forward {
+        let local_zone = if backwards_local
+            && (direction == AsOfMergeDirection::Forward || as_of.distance_on_every_pair)
+        {
             let zone = self.env.zone_name.as_deref().ok_or_else(|| {
                 internal("an as-of join's session time zone has no name".to_owned())
             })?;
