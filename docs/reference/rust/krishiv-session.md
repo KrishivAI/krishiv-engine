@@ -8440,6 +8440,18 @@ pub use config_defaults::ConfigSource;
 pub use sessions::Transport;
 ```
 
+### Re-export `StreamInfo`
+
+```rust
+pub use streams::StreamInfo;
+```
+
+### Re-export `StreamRegistry`
+
+```rust
+pub use streams::StreamRegistry;
+```
+
 ### Re-export `capabilities`
 
 ```rust

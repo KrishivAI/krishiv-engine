@@ -123,7 +123,7 @@ impl StreamRegistry {
     }
 
     /// Records the latest snapshot of a stream, replacing its earlier one. Past
-    /// [`MAX_STREAMS`] the oldest stopped or failed stream is forgotten; running ones never are.
+    /// `MAX_STREAMS` the oldest stopped or failed stream is forgotten; running ones never are.
     pub fn upsert(&self, info: StreamInfo) {
         let mut g = self.lock();
         g.insert(info.stream_id.clone(), info);
