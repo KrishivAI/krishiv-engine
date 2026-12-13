@@ -97,10 +97,21 @@ def main() -> None:
     p.add_argument("--remote", required=True)
     p.add_argument("--out", required=True, type=Path)
     args = p.parse_args()
-    probes = json.loads(args.probes.read_text(encoding="utf-8"))["probes"]
+    text = args.probes.read_text(encoding="utf-8")
+    probes = json.loads(text)["probes"]
     clone = args.probes.resolve().parents[2]  # <clone>/engines/spark/probes/probes.json
     rev = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
     sverify_rev = rev.stdout.strip()
+    # The fixture's SQL hashes must be reproducible from a clean checkout of the recorded revision.
+    probes_path = args.probes.resolve()
+    committed = subprocess.run(
+        ["git", "-C", str(probes_path.parent), "show", f"{sverify_rev}:./{probes_path.name}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    if committed.stdout != text:
+        raise SystemExit(f"{args.probes} differs from its committed text at {sverify_rev}: commit or discard the edit")
     spark = SparkSession.builder.remote(args.remote).getOrCreate()
     for k, v in {**BASE_CONF, **SPARK_ONLY_CONF}.items():
         spark.conf.set(k, v)
