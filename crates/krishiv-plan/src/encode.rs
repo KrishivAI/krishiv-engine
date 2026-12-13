@@ -76,8 +76,10 @@ use crate::{
     CastMode, ColumnRef, DayTimeField, Expr, ExprNode, FieldOp, FunctionCall, Grouping,
     JoinCondition, JoinKind, Literal, LogicalPlan, NullOrdering, Plan, PlanId, PlanNode,
     ReadSource, ResolvedExpr, ResolvedFunction, SortDirection, SqlArgs, Star, SubqueryKind,
-    TableVersionSpec, TimeTravel, YearMonthField,
+    YearMonthField,
 };
+
+mod time_travel;
 
 /// The version of the canonical encoding layout.
 pub const ENCODING_VERSION: u16 = 15;
@@ -1465,24 +1467,6 @@ impl<'k, 'a> Encoder<'k, 'a> {
                     self.time_travel(t);
                 }
             }
-        }
-    }
-
-    fn time_travel(&mut self, t: &'a TimeTravel) {
-        match t {
-            TimeTravel::Spec(TableVersionSpec::Version(v)) => {
-                self.u8(1);
-                self.str(v);
-            }
-            TimeTravel::Spec(TableVersionSpec::TimestampMicros(m)) => {
-                self.u8(2);
-                self.put(&m.to_le_bytes());
-            }
-            TimeTravel::Timestamp(e) => {
-                self.u8(3);
-                self.expr(e);
-            }
-            TimeTravel::Unlowered => self.u8(4),
         }
     }
 
