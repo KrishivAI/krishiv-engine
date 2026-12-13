@@ -73,7 +73,6 @@ connect = ["krishiv/connect", "dep:krishiv-udf-pool"]
 flight-sql = ["krishiv/flight-sql", "server", "dep:krishiv-flight-sql"]
 mcp = ["krishiv/mcp", "dep:krishiv-mcp", "dep:tokio"]
 collations-icu = ["krishiv/collations-icu"]
-wasm-udf = ["krishiv/wasm-udf"]
 # `krishiv server`: Spark Connect (gRPC) and the admin server (healthz, readyz, metrics).
 server = [
     "dep:krishiv-server",

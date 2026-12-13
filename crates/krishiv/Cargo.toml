@@ -36,7 +36,7 @@ futures = { workspace = true, features = ["alloc", "executor"] }
 # ICU collations are on by default (ADR 0043 decision 5; +1.7% binary size); turn off with default-features = false.
 default = ["collations-icu"]
 # Strictly additive (ADR 0027). A feature of this crate links something (ADR 0066): no reserved names.
-# `kafka`, `cdc`, `python`, `celeborn` and `mimalloc` were removed in 0.4: they came back, additively, with the code that
+# `kafka`, `cdc`, `python`, `celeborn` and `mimalloc` were removed in 0.4: they come back, additively, with the code that
 # makes them do something (`mimalloc` is a choice of the binary, never of a library).
 # Declared `iceberg-rest` catalogs on the session builder: `krishiv::catalogs`.
 iceberg = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/iceberg-rest"]
@@ -47,7 +47,6 @@ connect = ["dep:krishiv-connect-server"]
 flight-sql = ["connect", "dep:krishiv-flight-sql"]
 # The MCP server: `krishiv::mcp`.
 mcp = ["dep:krishiv-mcp"]
-wasm-udf = []
 # The web console: `krishiv::ui(&session)` serves it from this process; `krishiv::server` is the server crate.
 ui = ["dep:krishiv-server", "krishiv-server/session"]
 collations-icu = ["krishiv-session/collations-icu"]
@@ -65,4 +64,4 @@ tokio-console = ["dep:krishiv-exec", "krishiv-exec/tokio-console"]
 telemetry-logs = ["krishiv-session/telemetry-logs"]
 # OTLP export of the query spans and engine metrics (`krishiv_session::otlp`), off by default.
 telemetry-otlp = ["krishiv-session/telemetry-otlp"]
-full = ["iceberg", "delta", "connect", "flight-sql", "mcp", "wasm-udf", "ui", "cloud"]
+full = ["iceberg", "delta", "connect", "flight-sql", "mcp", "ui", "cloud"]

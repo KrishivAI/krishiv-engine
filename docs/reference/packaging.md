@@ -96,7 +96,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### Python UDFs
 
 - `cargo install krishiv-cli`: Python UDFs run in the Connect server; `cargo install krishiv-cli --features server`.
-- `krishiv` crate (default features): opt-in feature `connect` (the Connect server hosts the Python UDF pool).
+- `krishiv` crate (default features): opt-in feature `connect` (the Connect server hosts the Python UDF pool; an embedder also depends on `krishiv-udf-pool` and calls `run_trampoline_if_requested` first in `main`).
 - npm addon (`npm install krishiv`): the addon registers JavaScript functions only.
 
 ### Persisted Python functions (SQLite function catalog)
@@ -105,7 +105,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 ### WASM UDFs
 
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved.
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066).
 
 ### JSON logs with query and trace ids (`KRISHIV_LOG=json`)
 

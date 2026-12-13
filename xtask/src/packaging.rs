@@ -354,7 +354,7 @@ const ROWS: &[Row] = &[
             ),
             (
                 "crate",
-                "opt-in feature `connect` (the Connect server hosts the Python UDF pool)",
+                "opt-in feature `connect` (the Connect server hosts the Python UDF pool; an embedder also depends on `krishiv-udf-pool` and calls `run_trampoline_if_requested` first in `main`)",
             ),
             ("npm", "the addon registers JavaScript functions only"),
         ],
@@ -373,7 +373,7 @@ const ROWS: &[Row] = &[
         name: "WASM UDFs",
         source: Source::Nothing,
         everywhere: Some(
-            "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved",
+            "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)",
         ),
         reasons: &[],
     },
@@ -569,42 +569,35 @@ fn count_third_party(out: &str) -> u64 {
     u64::try_from(set.len()).unwrap_or(u64::MAX)
 }
 
-/// The build's flags as the page shows them and the raw `cargo tree` output.
-fn tree(root: &Path, build: &Build) -> Result<(String, String), String> {
-    let (defaults, features) = build_features(root, build)?;
+/// The raw `cargo tree` output of `package` with (or without) its default features plus `features`.
+fn run_tree(root: &Path, package: &str, defaults: bool, features: &str) -> Result<String, String> {
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     cmd.current_dir(root).args([
-        "tree",
-        "--locked",
-        "--color",
-        "never",
-        "-p",
-        build.package,
-        "-e",
-        "normal",
-        "--target",
-        TARGET,
-        "--prefix",
-        "none",
-        "-f",
-        "{p}|{f}",
+        "tree", "--locked", "--color", "never", "-p", package, "-e", "normal", "--target", TARGET,
+        "--prefix", "none", "-f", "{p}|{f}",
     ]);
     if !defaults {
         cmd.arg("--no-default-features");
     }
     if !features.is_empty() {
-        cmd.args(["--features", &features]);
+        cmd.args(["--features", features]);
     }
     let out = cmd
         .output()
         .map_err(|e| format!("cannot run cargo tree: {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "cargo tree -p {} failed:\n{}",
-            build.package,
+            "cargo tree -p {package} failed:\n{}",
             String::from_utf8_lossy(&out.stderr)
         ));
     }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The build's flags as the page shows them and the raw `cargo tree` output.
+fn tree(root: &Path, build: &Build) -> Result<(String, String), String> {
+    let (defaults, features) = build_features(root, build)?;
+    let out = run_tree(root, build.package, defaults, &features)?;
     let mut flags = if defaults {
         String::new()
     } else {
@@ -613,10 +606,62 @@ fn tree(root: &Path, build: &Build) -> Result<(String, String), String> {
     if !features.is_empty() {
         let _ = write!(flags, "--features {features}");
     }
-    Ok((
-        flags.trim_end().to_owned(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-    ))
+    Ok((flags.trim_end().to_owned(), out))
+}
+
+/// The packages whose Cargo features must each link something (ADR 0066 decision 3).
+const FEATURE_PACKAGES: &[(&str, &str)] = &[
+    ("krishiv", "crates/krishiv/Cargo.toml"),
+    ("krishiv-cli", "crates/krishiv-cli/Cargo.toml"),
+];
+
+/// The features of `package` whose activation changes nothing in `base`: `with` maps a feature to what `cargo tree`
+/// resolves with it on top of `base` (no crate added and no crate feature turned on).
+fn no_op_features(base: &Resolved, with: &BTreeMap<String, Resolved>) -> Vec<String> {
+    with.iter()
+        .filter(|(_, resolved)| *resolved == base)
+        .map(|(feature, _)| feature.clone())
+        .collect()
+}
+
+/// ADR 0066 decision 3: a facade or CLI feature that adds no crate and turns on no crate feature is a reserved name
+/// with no effect, and an error.
+fn check_features_link_something(root: &Path) -> Result<(), String> {
+    let mut hits = Vec::new();
+    for (package, manifest) in FEATURE_PACKAGES {
+        let text =
+            std::fs::read_to_string(root.join(manifest)).map_err(|e| format!("{manifest}: {e}"))?;
+        let doc: toml::Table = text.parse().map_err(|e| format!("{manifest}: {e}"))?;
+        let names: Vec<String> = doc
+            .get("features")
+            .and_then(toml::Value::as_table)
+            .map(|t| t.keys().filter(|k| *k != "default").cloned().collect())
+            .unwrap_or_default();
+        // The root package lists its own enabled features, the one under test included: leave it out.
+        let others = |out: &str| {
+            let mut r = parse_tree(out);
+            r.remove(*package);
+            r
+        };
+        let base = others(&run_tree(root, package, false, "")?);
+        let mut with = BTreeMap::new();
+        for name in names {
+            with.insert(
+                name.clone(),
+                others(&run_tree(root, package, false, &name)?),
+            );
+        }
+        hits.extend(no_op_features(&base, &with).into_iter().map(|f| {
+            format!(
+                "{manifest}: feature `{f}` links no crate and turns on no crate feature (ADR 0066)"
+            )
+        }));
+    }
+    if hits.is_empty() {
+        Ok(())
+    } else {
+        Err(hits.join("\n"))
+    }
 }
 
 fn resolve(root: &Path, build: &Build) -> Result<(String, Resolved), String> {
@@ -789,6 +834,7 @@ fn render_json(flags: &[String], table: &[Vec<Cell>]) -> Result<String, String> 
 
 /// The generated `(path, text)` pairs.
 fn generate(root: &Path) -> Result<[(&'static str, String); 2], String> {
+    check_features_link_something(root)?;
     let mut flags = Vec::new();
     let mut resolved = Vec::new();
     for b in BUILDS {
@@ -849,6 +895,23 @@ pub fn run(root: &Path, check: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_feature_that_changes_nothing_is_a_no_op() {
+        let base = resolved(&[("a", &[]), ("b", &["x"])]);
+        let with = BTreeMap::from([
+            ("reserved".to_owned(), base.clone()),
+            (
+                "adds-crate".to_owned(),
+                resolved(&[("a", &[]), ("b", &["x"]), ("c", &[])]),
+            ),
+            (
+                "adds-feature".to_owned(),
+                resolved(&[("a", &[]), ("b", &["x", "y"])]),
+            ),
+        ]);
+        assert_eq!(no_op_features(&base, &with), vec!["reserved".to_owned()]);
+    }
 
     #[test]
     fn size_keys_name_a_sized_column_and_a_platform() {

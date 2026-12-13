@@ -640,7 +640,7 @@
         {
           "artifact": "crate",
           "available": false,
-          "reason": "opt-in feature `connect` (the Connect server hosts the Python UDF pool)"
+          "reason": "opt-in feature `connect` (the Connect server hosts the Python UDF pool; an embedder also depends on `krishiv-udf-pool` and calls `run_trampoline_if_requested` first in `main`)"
         },
         {
           "artifact": "crate-full",
@@ -707,42 +707,42 @@
         {
           "artifact": "wheel",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "wheel-cp314t",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "cli-release",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "docker",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "cargo-install",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "crate",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "crate-full",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         },
         {
           "artifact": "npm",
           "available": false,
-          "reason": "no crate implements WASM UDFs yet; the `wasm-udf` features of the facade and the CLI are reserved"
+          "reason": "no crate implements WASM UDFs yet, so no feature of the facade or the CLI names them (ADR 0066)"
         }
       ],
       "key": "wasm-udf",

@@ -13,8 +13,8 @@
 //! Every feature links something (ADR 0066). `iceberg` ([`catalogs`]: declared `iceberg-rest` catalogs), `connect`
 //! ([`connect`]: Spark Connect server), `flight-sql` ([`flight_sql`], implies `connect`) and `mcp` ([`mcp`]) re-export
 //! the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `collations-icu` (on by
-//! default), `ui`, `wasm-udf`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
-//! optional backends together. The 0.3 names `kafka`, `cdc`, `python`, `celeborn` and `mimalloc` did nothing and are
+//! default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
+//! optional backends together. The 0.3 names `kafka`, `cdc`, `python`, `celeborn`, `mimalloc` and `wasm-udf` did nothing and are
 //! gone: a `Cargo.toml` that names one fails with "feature not found".
 //!
 //! ```
@@ -70,16 +70,22 @@ pub mod arrow {
     pub use arrow_schema as datatypes;
 }
 
-/// Admin and UI server (feature `ui`).
+/// Declared `iceberg-rest` catalogs on the session builder (feature `iceberg`).
 #[cfg(feature = "iceberg")]
 pub use krishiv_catalogs as catalogs;
+/// The Spark Connect server (feature `connect`). It hosts the Python UDF worker pool, which an embedder builds with
+/// the `krishiv-udf-pool` crate: the binary must call `krishiv_udf_pool::run_trampoline_if_requested()` first thing in
+/// `main`.
 #[cfg(feature = "connect")]
 pub use krishiv_connect_server as connect;
+/// Arrow Flight SQL on the Connect port (feature `flight-sql`, implies `connect`).
 #[cfg(feature = "flight-sql")]
 pub use krishiv_flight_sql as flight_sql;
+/// The MCP server (feature `mcp`).
 #[cfg(feature = "mcp")]
 pub use krishiv_mcp as mcp;
 
+/// Admin and UI server (feature `ui`).
 #[cfg(feature = "ui")]
 pub use krishiv_server as server;
 

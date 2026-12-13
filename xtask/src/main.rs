@@ -518,8 +518,6 @@ fn run_artifact_sizes_measure(out: &Path, pairs: &[&str]) -> Result<(), String> 
     Ok(())
 }
 
-/// Reads every `*.json` measurement in `dir` into one map; a key measured
-/// twice, an invalid key or an empty folder is an error.
 /// A size file's entries in file order, a key given twice kept twice (a map would keep the last).
 struct SizeEntries(Vec<(String, u64)>);
 
@@ -546,6 +544,8 @@ impl<'de> serde::Deserialize<'de> for SizeEntries {
     }
 }
 
+/// Reads every `*.json` measurement in `dir` into one map; a key measured
+/// twice, an invalid key or an empty folder is an error.
 fn read_artifact_sizes(dir: &Path) -> Result<std::collections::BTreeMap<String, u64>, String> {
     let mut all = std::collections::BTreeMap::new();
     let entries =
