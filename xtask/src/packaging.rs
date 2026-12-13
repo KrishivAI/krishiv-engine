@@ -201,6 +201,27 @@ const ROWS: &[Row] = &[
         ],
     },
     Row {
+        key: "iceberg-sql",
+        name: "Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg)",
+        source: Source::Feature("krishiv-catalogs", "sqlite"),
+        everywhere: None,
+        reasons: &[
+            (
+                "cargo-install",
+                "the CLI's default features have no `catalog-sql`; `cargo install krishiv-cli --features catalog-sql`",
+            ),
+            (
+                "crate",
+                "the facade does not build SQLite; depend on `krishiv-catalogs` with feature `sqlite` and register `IcebergSqlFactory`",
+            ),
+            (
+                "crate-full",
+                "the facade does not build SQLite; depend on `krishiv-catalogs` with feature `sqlite` and register `IcebergSqlFactory`",
+            ),
+            ("npm", "the addon has no catalog support yet"),
+        ],
+    },
+    Row {
         key: "unity",
         name: "Unity Catalog",
         source: Source::Feature("krishiv-catalogs", "unity"),

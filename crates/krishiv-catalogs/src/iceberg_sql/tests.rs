@@ -633,7 +633,15 @@ fn sqlite_uris_are_read_as_sqlalchemy_reads_them() {
         sqlite_path("sqlite:////var/lib/k/catalog.db").unwrap(),
         PathBuf::from("/var/lib/k/catalog.db")
     );
+    assert_eq!(
+        sqlite_path("jdbc:sqlite:/var/lib/k/catalog.db").unwrap(),
+        PathBuf::from("/var/lib/k/catalog.db")
+    );
     for refused in [
+        "jdbc:sqlite:",
+        "jdbc:sqlite::memory:",
+        "jdbc:sqlite:file:/x.db",
+        "jdbc:sqlite:/x.db?journal_mode=WAL",
         "sqlite://",
         "sqlite:///",
         "sqlite:///:memory:",

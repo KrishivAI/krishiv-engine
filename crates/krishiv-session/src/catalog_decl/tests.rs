@@ -1042,3 +1042,60 @@ fn delegated_debug_hides_userinfo_and_secret() {
     assert_eq!(Delegation::Exchange.name(), "exchange");
     assert_eq!(Delegation::Forward.name(), "forward");
 }
+
+/// Iceberg's JDBC ("SQL") catalog on a SQLite file (IF-2a): `type = sql` as PyIceberg names it, `sqlite`, and Spark's
+/// `type = jdbc`, each with a SQLite URI in SQLAlchemy's or Java's form; `catalogName` is its one option.
+#[test]
+fn sql_catalogs_parse_from_every_spelling() {
+    for pairs in [
+        vec![
+            ("krishiv.catalog.lake.type", "sql"),
+            (
+                "krishiv.catalog.lake.uri",
+                "sqlite:////var/lib/k/catalog.db",
+            ),
+            ("krishiv.catalog.lake.option.catalogName", "warehouse"),
+        ],
+        vec![
+            ("krishiv.catalog.lake.type", "sqlite"),
+            (
+                "krishiv.catalog.lake.uri",
+                "jdbc:sqlite:/var/lib/k/catalog.db",
+            ),
+        ],
+        vec![
+            (
+                "spark.sql.catalog.lake",
+                "org.apache.iceberg.spark.SparkCatalog",
+            ),
+            ("spark.sql.catalog.lake.type", "jdbc"),
+            (
+                "spark.sql.catalog.lake.uri",
+                "jdbc:sqlite:/var/lib/k/catalog.db",
+            ),
+        ],
+    ] {
+        let d = parse(&pairs, DeclMode::Server).unwrap();
+        assert_eq!(d.catalogs[0].kind, CatalogType::Sqlite, "{pairs:?}");
+    }
+    for (uri, want) in [
+        (None, "uri"),
+        (Some("https://example.com/catalog.db"), "uri"),
+    ] {
+        let mut pairs = vec![("krishiv.catalog.lake.type", "sql")];
+        if let Some(u) = uri {
+            pairs.push(("krishiv.catalog.lake.uri", u));
+        }
+        let e = err(&pairs, DeclMode::Embedded);
+        assert!(e.contains(want), "{pairs:?}: {e}");
+    }
+    let e = err(
+        &[
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", "sqlite:////x.db"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        DeclMode::Embedded,
+    );
+    assert!(e.contains("option.write"), "{e}");
+}
