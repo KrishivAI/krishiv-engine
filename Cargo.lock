@@ -3050,8 +3050,12 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
+ "krishiv-catalogs",
  "krishiv-common",
+ "krishiv-connect-server",
  "krishiv-exec",
+ "krishiv-flight-sql",
+ "krishiv-mcp",
  "krishiv-server",
  "krishiv-session",
  "krishiv-types",
@@ -3113,11 +3117,14 @@ name = "krishiv-catalogs"
 version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
+ "arrow-schema 60.2.0",
  "async-trait",
  "futures",
  "krishiv-common",
+ "krishiv-connectors-delta",
  "krishiv-connectors-iceberg",
  "krishiv-exec",
+ "krishiv-io",
  "krishiv-plan",
  "krishiv-session",
  "krishiv-sql",
@@ -3141,6 +3148,7 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-flight",
  "arrow-schema 60.2.0",
+ "aws-lc-rs",
  "axum",
  "clap",
  "futures",
@@ -3175,7 +3183,8 @@ dependencies = [
 [[package]]
 name = "krishiv-client"
 version = "0.1.0"
-source = "git+https://github.com/KrishivAI/krishiv-cli?rev=2644126a422e0541ff5c7394fe3f6d9403a4c755#2644126a422e0541ff5c7394fe3f6d9403a4c755"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b87547a12a7cdbe30e30f278fb50813e169b56154dc1335a0ccd9e4bab461ed"
 dependencies = [
  "clap",
  "rustls",
@@ -3513,6 +3522,7 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-buffer 60.2.0",
+ "arrow-data 60.2.0",
  "arrow-ipc 60.2.0",
  "arrow-schema 60.2.0",
  "codspeed-criterion-compat",
@@ -3526,6 +3536,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -6191,7 +6202,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

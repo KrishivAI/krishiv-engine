@@ -1,9 +1,9 @@
-# krishiv
+# @krishivai/krishiv
 
 Krishiv for JavaScript and TypeScript: SQL and DataFrames over Apache Arrow, against a Krishiv server or embedded in Node.
 
 ```ts
-import { Session, col, count } from "krishiv";
+import { Session, col, count } from "@krishivai/krishiv";
 
 const spark = await Session.builder()
   .remote("krishiv://localhost:15002") // krishivs:// for TLS
@@ -41,7 +41,7 @@ Every failure is a `KrishivError` with `errorClass` and `sqlState` (the Spark er
 ## Embedded engine
 
 `Session.builder().getOrCreate()` runs the engine in your process. npm installs the engine binary for your machine as
-one optional package, at the same version as `krishiv`:
+one optional package, at the same version as `@krishivai/krishiv`:
 
 | Platform | Package |
 |---|---|

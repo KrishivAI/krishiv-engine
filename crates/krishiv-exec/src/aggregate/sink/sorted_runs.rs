@@ -76,6 +76,9 @@ pub(crate) struct SortedRuns {
     rows: AtomicU64,
     fallbacks: AtomicU64,
     outside: AtomicU64,
+    /// Drivers that left the run path after [`LEAVE_AFTER`] morsels with no
+    /// run committed.
+    left: AtomicU64,
     /// Files the held rows' hook wrote.
     held_spills: AtomicU64,
     /// Batches taken part-way and then retried (tests only read it).
@@ -95,6 +98,7 @@ impl SortedRuns {
             rows: AtomicU64::new(0),
             fallbacks: AtomicU64::new(0),
             outside: AtomicU64::new(0),
+            left: AtomicU64::new(0),
             held_spills: AtomicU64::new(0),
             resumed: AtomicU64::new(0),
             waited: AtomicU64::new(0),
@@ -128,6 +132,7 @@ impl SortedRuns {
             ("sorted_rows", l(&self.rows)),
             ("sorted_fallback_morsels", l(&self.fallbacks)),
             ("sorted_out_of_bounds", l(&self.outside)),
+            ("sorted_drivers_left", l(&self.left)),
             ("sorted_held_spills", l(&self.held_spills)),
         ]);
         let text = match (self.latch.get(), self.cell.refusal()) {
@@ -178,7 +183,26 @@ pub(super) struct Runs {
     ended: bool,
     /// A batch taken part-way: the driver retries it after `NeedMemory`.
     stage: Option<Stage>,
+    /// Runs this driver committed.
+    committed: u64,
+    /// Morsels of this driver that ended after a batch and did not fall
+    /// back by chance (see `chance`).
+    morsels: u32,
+    /// The current morsel fell back by chance, not by its layout: a
+    /// weighted batch, or a spill that moved its pending runs. Such a
+    /// morsel does not count towards [`LEAVE_AFTER`].
+    chance: bool,
+    /// A batch of the current morsel was taken.
+    taken: bool,
 }
+
+/// Ended morsels with no run committed after which a driver leaves the run
+/// path. One: each morsel a driver keeps on the run path is input it does
+/// not coalesce, and at two the adversarial layout of step0 §6 (adv1: row
+/// groups in key ranges, shuffled inside, under a selective filter) still
+/// cost 2.7% more instructions than the hash path. A morsel that fell back
+/// by chance (a weighted batch, a spill) is not counted.
+const LEAVE_AFTER: u32 = 1;
 
 /// What is left of a batch whose run rows are applied.
 struct Stage {
@@ -202,6 +226,10 @@ impl Runs {
             fell_back: false,
             ended: false,
             stage: None,
+            committed: 0,
+            morsels: 0,
+            chance: false,
+            taken: false,
         })
     }
 
@@ -215,10 +243,38 @@ impl Runs {
         self.reservation.size()
     }
 
+    /// Bytes a spill frees from the run table: all of its reservation with
+    /// runs pending (they move to the hash table), else only the spare
+    /// capacity of its committed stretches, which [`Runs::trim`] drops.
+    pub(super) fn spillable(&self) -> usize {
+        if self.keys.is_empty() {
+            self.reservation.size().saturating_sub(self.accs_size())
+        } else {
+            self.reservation.size()
+        }
+    }
+
+    /// With no run pending: drops the key and bound vectors' spare
+    /// capacity and gives their bytes back to the pool.
+    fn trim(&mut self) {
+        if !self.keys.is_empty() {
+            return;
+        }
+        self.keys = Vec::new();
+        self.maxes = Vec::new();
+        let size = self.memory_size();
+        if size < self.reservation.size() {
+            self.reservation.shrink(self.reservation.size() - size);
+        }
+    }
+
+    fn accs_size(&self) -> usize {
+        self.accs.iter().map(Accumulator::size).sum::<usize>()
+    }
+
     /// Bytes the run table holds.
     pub(super) fn memory_size(&self) -> usize {
-        self.accs.iter().map(Accumulator::size).sum::<usize>()
-            + (self.keys.capacity() + self.maxes.capacity()) * size_of::<i64>()
+        self.accs_size() + (self.keys.capacity() + self.maxes.capacity()) * size_of::<i64>()
     }
 }
 
@@ -431,6 +487,20 @@ impl HashAggregate {
                         return Ok(status);
                     }
                     let runs = l.runs.as_mut().ok_or_else(no_runs)?;
+                    // The first position comes before any batch.
+                    let chance = std::mem::take(&mut runs.chance);
+                    if std::mem::take(&mut runs.taken) && !chance {
+                        runs.morsels += 1;
+                    }
+                    if runs.committed == 0 && runs.morsels >= LEAVE_AFTER {
+                        // No run committed in the driver's morsels so far
+                        // (they fell back: row groups not sorted inside, or
+                        // a filter left no interior key): the driver leaves
+                        // the run path for the rest of its input, which it
+                        // may then coalesce again (step0 §6, adv1).
+                        self.leave_runs(l)?;
+                        return self.apply_hash(&input, l);
+                    }
                     runs.ended = false;
                     runs.last = None;
                     runs.fell_back = false;
@@ -452,11 +522,13 @@ impl HashAggregate {
         l: &mut Local,
     ) -> Result<Option<SinkStatus>> {
         let runs = l.runs.as_mut().ok_or_else(no_runs)?;
+        runs.taken = true;
         let ranges = sorted.ranges().ok_or_else(no_runs)?;
         let weighted = !matches!(input.weights(), Weights::Const(1));
         if weighted || runs.fell_back {
             // A weighted batch counts as a decrease.
             let fallback = !runs.fell_back;
+            runs.chance |= weighted;
             runs.fell_back = true;
             runs.stage = Some(Stage {
                 id,
@@ -641,6 +713,7 @@ impl HashAggregate {
         runs.accs = accs;
         runs.keys.drain(..n);
         runs.maxes.drain(..n);
+        runs.committed += n as u64;
         let size = runs.memory_size();
         if size < runs.reservation.size() {
             runs.reservation.shrink(runs.reservation.size() - size);
@@ -700,19 +773,46 @@ impl HashAggregate {
         runs.reservation.shrink(runs.reservation.size());
         // The morsel's later rows of these keys must follow them.
         runs.fell_back = true;
+        // A spill's move (`ask` false) is chance; a decrease's (`ask` true,
+        // from `finish_stage`) is the layout, and counts towards leaving.
+        runs.chance |= !ask;
         Ok(None)
     }
 
     /// At a spill: the pending runs go to the hash table (always correct;
     /// the rest of the morsel follows them) and a batch in hand commits
-    /// nothing more.
+    /// nothing more. With none pending, the run table's spare capacity is
+    /// given back, so what [`Runs::spillable`] offered is freed.
     pub(super) fn spill_runs(&self, l: &mut Local) -> Result<()> {
         self.runs_to_hash(l, false)?;
-        if let Some(s) = l.runs.as_mut().and_then(|r| r.stage.as_mut()) {
-            s.commit = 0;
-            s.fallback = false;
+        if let Some(r) = l.runs.as_mut() {
+            r.trim();
+            if let Some(s) = r.stage.as_mut() {
+                s.commit = 0;
+                s.fallback = false;
+            }
         }
         Ok(())
+    }
+
+    /// Drops this driver's run table, which holds no pending run (its
+    /// morsel ended and committed them): its later input takes the hash path only, and
+    /// [`coalesce_input_now`](crate::operator::Sink::coalesce_input_now)
+    /// tells the driver so.
+    fn leave_runs(&self, l: &mut Local) -> Result<()> {
+        if l.runs
+            .as_ref()
+            .is_some_and(|r| !r.keys.is_empty() || r.stage.is_some())
+        {
+            return Err(internal(
+                "HashAggregate: leaving the run path with runs pending".to_owned(),
+            ));
+        }
+        l.runs = None;
+        if let Some(s) = &self.sorted {
+            s.left.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+        self.publish_spillable(l)
     }
 
     /// At the input's end: the pending runs commit (the morsel ended), or
@@ -892,38 +992,46 @@ impl Finished {
     /// them was already running and this one waited for it to end (its
     /// bytes are back in the pool, so the driver retries its reservation
     /// before it moves pending runs or writes its table).
-    pub(super) async fn spill_first(self: Arc<Self>, target: usize) -> Result<Option<usize>> {
+    pub(super) async fn spill_first(self: Arc<Self>) -> Result<Option<usize>> {
         let mut waited = false;
         loop {
             let changed = self.changed.listen();
-            if !lock(&self.state).writing {
-                break;
+            if lock(&self.state).writing {
+                waited = true;
+                changed.await;
+                continue;
+            }
+            if waited {
+                self.sorted.waited.fetch_add(1, AtomicOrdering::Relaxed);
+                return Ok(None);
+            }
+            // The hook's spill on another worker may start a write between
+            // the check above and `write_held`'s lock: that answer is
+            // "busy", not "nothing held", so this driver waits for the
+            // write as above instead of spilling its runs and table.
+            if let Some(freed) = Arc::clone(&self).write_held().await? {
+                return Ok(Some(freed));
             }
             waited = true;
-            changed.await;
         }
-        if waited {
-            self.sorted.waited.fetch_add(1, AtomicOrdering::Relaxed);
-            return Ok(None);
-        }
-        self.spill_unread(target).await.map(Some)
     }
-}
 
-impl SpillUnread for Finished {
-    fn spill_unread(self: Arc<Self>, _target: usize) -> BoxFuture<'static, Result<usize>> {
+    /// Writes every held batch: the bytes freed (0 when none are held or
+    /// the pool refused the write's scratch), or `None` when another write
+    /// of them was already running.
+    fn write_held(self: Arc<Self>) -> BoxFuture<'static, Result<Option<usize>>> {
         Box::pin(async move {
-            let Some(s) = self.spiller.clone() else {
-                return Ok(0);
-            };
-            let batches = {
+            let (s, batches) = {
                 let mut st = lock(&self.state);
-                if st.writing || st.batches.is_empty() {
-                    return Ok(0);
+                if st.writing {
+                    return Ok(None);
                 }
+                let Some(s) = self.spiller.clone().filter(|_| !st.batches.is_empty()) else {
+                    return Ok(Some(0));
+                };
                 st.writing = true;
                 self.hook.set_spillable_bytes(0);
-                std::mem::take(&mut st.batches)
+                (s, std::mem::take(&mut st.batches))
             };
             let writing = Writing(&self);
             let guard = s.query.blocking_started();
@@ -975,8 +1083,14 @@ impl SpillUnread for Finished {
                 }
             };
             drop(writing);
-            out
+            out.map(Some)
         })
+    }
+}
+
+impl SpillUnread for Finished {
+    fn spill_unread(self: Arc<Self>, _target: usize) -> BoxFuture<'static, Result<usize>> {
+        Box::pin(async move { Ok(self.write_held().await?.unwrap_or(0)) })
     }
 }
 
@@ -988,5 +1102,70 @@ impl HashAggregate {
             a.sorted = Some(Arc::new(sorted));
         }
         agg
+    }
+}
+
+#[cfg(all(test, not(loom)))]
+#[expect(
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    reason = "test-only runtime plumbing via #[tokio::test] and test assertions; never runs on a compute worker"
+)]
+mod held_tests {
+    use std::future::Future as _;
+    use std::sync::Arc;
+
+    use krishiv_memory::{MemoryConfig, MemoryPool as _, SpillOwner, TreePool};
+
+    use super::{Finished, SortedBounds, SortedRuns, Writing, lock};
+    use crate::{
+        ExecConfig, OperatorId, QueryContext, QueryId, TaskContext, TokioExecutor, WorkloadClass,
+    };
+
+    fn finished() -> (Arc<TreePool>, Arc<SortedRuns>, Arc<Finished>) {
+        let root = TreePool::new(&MemoryConfig::default());
+        let q = QueryContext::new(
+            QueryId(1),
+            WorkloadClass::Batch,
+            ExecConfig::default(),
+            root.child("q", None),
+        );
+        let ctx = TaskContext::new(
+            q,
+            TokioExecutor::deterministic(1).unwrap(),
+            SpillOwner::new(),
+            OperatorId(1),
+            "agg",
+        );
+        let sorted = Arc::new(SortedRuns::new(Arc::new(SortedBounds::new()), 0));
+        let f = Finished::register(&ctx, &sorted, |_| None);
+        (root, sorted, f)
+    }
+
+    /// Nothing held is `Some(0)`; a write already running is `None` (busy),
+    /// and the driver's `spill_first` waits for it to end, then answers
+    /// `None` so its reservation is retried before anything else spills.
+    /// Not run here: `write_held` answering `None` for a write that started
+    /// after `spill_first` saw none (then `waited` and the loop); a
+    /// deterministic case needs a hook between the two.
+    #[tokio::test]
+    async fn a_running_write_is_busy_not_empty() {
+        let (_root, sorted, f) = finished();
+        assert_eq!(Arc::clone(&f).write_held().await.unwrap(), Some(0));
+        assert_eq!(Arc::clone(&f).spill_first().await.unwrap(), Some(0));
+        assert_eq!(sorted.waited(), 0);
+        lock(&f.state).writing = true;
+        assert_eq!(Arc::clone(&f).write_held().await.unwrap(), None);
+        // Polled once by hand, so it has entered its wait before the write
+        // ends (a spawned task may not have been polled yet).
+        let mut first = Box::pin(Arc::clone(&f).spill_first());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            first.as_mut().poll(&mut cx).is_pending(),
+            "waits while the write runs"
+        );
+        drop(Writing(&f));
+        assert_eq!(first.await.unwrap(), None);
+        assert_eq!(sorted.waited(), 1);
     }
 }

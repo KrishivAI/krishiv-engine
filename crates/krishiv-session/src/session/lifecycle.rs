@@ -649,6 +649,24 @@ impl Session {
         Box::pin(self.sql(query))
     }
 
+    /// [`Self::sql_boxed`] for text that [`Self::bind_sql_columns`] already substituted `${name}`
+    /// in: substitution is not idempotent (`${a}{b}` with `a` = `$`), so it is not applied again.
+    ///
+    /// # Errors
+    /// As [`Self::sql`].
+    #[cfg(feature = "unstable-ir")]
+    #[inline(never)]
+    pub fn sql_substituted_boxed<'a>(
+        &'a self,
+        query: &'a str,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<DataFrame, KrishivError>> {
+        Box::pin(async move {
+            self.sql_kind_with(query, super::Substitution::Done)
+                .await
+                .map(|(df, _)| df)
+        })
+    }
+
     /// [`Self::sql_with`] as a boxed future, compiled once in this crate ([`Self::sql_boxed`]).
     ///
     /// # Errors
@@ -701,6 +719,28 @@ impl Session {
         self.with_options(options)?.sql_command(query).await
     }
 
+    /// [`Self::sql_command_with`] of `query` with its parameter markers bound to `args`
+    /// ([`Self::bind_sql_args`]; Spark Connect's parameterised `SqlCommand`). `${name}` is
+    /// substituted once, before the binding, as Spark's parser does.
+    ///
+    /// # Errors
+    /// As [`Self::bind_sql_args`] and [`Self::sql_command_with`].
+    #[cfg(feature = "unstable-ir")]
+    pub async fn sql_command_bound(
+        &self,
+        query: &str,
+        args: &krishiv_plan::SqlArgs,
+        options: crate::QueryOptions,
+    ) -> Result<crate::SqlOutcome, KrishivError> {
+        let bound = self.bind_sql_args(query, args)?;
+        let session = self.with_options(options)?;
+        let ran = session.sql_ran(&bound, false, super::Substitution::Done);
+        Ok(match ran.await?.into_frame()? {
+            (df, false) => crate::SqlOutcome::Query(df),
+            (df, true) => crate::SqlOutcome::Command(df),
+        })
+    }
+
     /// A handle of this session whose queries carry the request tags `tags` (Spark Connect's
     /// `addTag`: [`crate::QueryOptions::tags`], cancelled together by [`Session::interrupt_tag`]).
     /// Every frame made through the handle keeps them for its actions.
@@ -721,6 +761,22 @@ impl Session {
         T: AsRef<str>,
     {
         self.with_options(crate::QueryOptions::new().tags(tags))
+    }
+
+    /// Whether `query` is a command (anything but a query), by parsing it alone: nothing is
+    /// analyzed, authorized, run or recorded. Text that does not parse is not a command; its error
+    /// comes from the call that runs it. For the Connect server, which must bind a statement's
+    /// DataFrame references before a command runs.
+    #[doc(hidden)]
+    #[cfg(feature = "unstable-ir")]
+    pub async fn is_command_text(&self, query: &str) -> bool {
+        let mut env = self.query_env();
+        let query = self.substituted(query);
+        let Ok(resolved) = self.identifier_clauses_into(&query, &mut env).await else {
+            return false;
+        };
+        krishiv_sql::parse_statement(&resolved, &env.parser)
+            .is_ok_and(|s| !matches!(s, krishiv_sql::ast::Statement::Query(_)))
     }
 
     /// `query` if it is a query, analyzed under `options` (as [`Self::sql_command_with`]) and not
@@ -749,7 +805,11 @@ impl Session {
         options: crate::QueryOptions,
     ) -> Result<SqlQuery, KrishivError> {
         Ok(
-            match self.with_options(options)?.sql_ran(query, true).await? {
+            match self
+                .with_options(options)?
+                .sql_ran(query, true, super::Substitution::Due)
+                .await?
+            {
                 super::Ran::Frame(df, _) => SqlQuery::Query(df),
                 super::Ran::NotAQuery(class) => SqlQuery::NotAQuery(class),
             },

@@ -132,6 +132,11 @@ impl Resolver<'_> {
             for b in &mut bounds {
                 an.check_late_call(&b.expr)?;
                 b.expr = self.resolve_grouping(&b.expr, an, env)?;
+                // Spark binds an `ORDER BY` aggregate over grouping sets to
+                // the keys' copies (`HAVING` reads the input columns).
+                if op == "Sort" {
+                    b.expr = an.over_copies(&b.expr)?;
+                }
             }
         }
         let mut st = Grouped {
@@ -328,6 +333,10 @@ impl Resolver<'_> {
             input,
             grouping: Grouping::GroupBy(info.grouping.clone()),
             aggregates: info.aggregates.clone(),
+            unsorted_map_keys_from: info.unsorted_map_keys_from.or_else(|| {
+                self.distinct_keeps_map_order(&info.grouping, &info.aggregates)
+                    .then_some(info.grouping.len())
+            }),
         };
         let mut r = match &info.top {
             None => self.make(origin, node, info.out.clone(), &[&info.input]),
@@ -691,7 +700,8 @@ impl Resolver<'_> {
         // rewrite: in items computed above the aggregate (windows, lateral
         // aliases), and before the DISTINCT rewrite can replace a body by a
         // grouping column.
-        let rewrites = analytics.is_none() && Self::needs_distinct_rewrite(items);
+        let rewrites = analytics.is_none()
+            && (Self::needs_distinct_rewrite(items) || self.mixed_key_map_distinct(&group, items));
         self.check_call_inputs(items, &group, rewrites, origin, global)?;
         if analytics.is_some() {
             if Self::needs_distinct_rewrite(items) {
@@ -703,6 +713,18 @@ impl Resolver<'_> {
         } else if let Some(r) = self.rewrite_distinct(origin, c, &group, items, global, env)? {
             return Ok(r);
         }
+        // A `DISTINCT` call over a grouping map column and another map the expansion did not take
+        // (a lateral alias, a window or a collated call beside it): its key-equal arguments go
+        // first and stay inside the boundary.
+        let reordered = if analytics.is_none() {
+            self.key_args_first(&group, items, origin)?
+        } else {
+            None
+        };
+        let (items, boundary) = match &reordered {
+            Some((v, on_key)) => (v.as_slice(), Some(group.len() + on_key)),
+            None => (items, None),
+        };
         // Physical keys: lifting matches what the aggregate computes, so an
         // inlined call is keyed by its body here (never by `call_keys`).
         let mut memo = HashMap::new();
@@ -760,6 +782,7 @@ impl Resolver<'_> {
             having: None,
             distinct_rewritten: false,
             metric: None,
+            unsorted_map_keys_from: boundary,
         };
         if base.len() == items.len() {
             return self.aggregate_rel(origin, info, &[]);

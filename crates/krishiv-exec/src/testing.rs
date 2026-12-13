@@ -540,6 +540,9 @@ pub struct Buffer {
     /// Lets the driver join small input batches
     /// ([`Sink::coalesce_input`]); off by default.
     pub joins_input: AtomicBool,
+    /// Lets the driver join small input batches once `sunk` reached it
+    /// ([`Sink::coalesce_input_now`]); 0 (the default): never.
+    pub joins_after: AtomicU64,
     /// `sunk` at each spill.
     spilled_at: Mutex<Vec<u64>>,
     /// Every driver's spill signal.
@@ -582,6 +585,7 @@ impl Buffer {
             sunk: AtomicU64::new(0),
             finalizing: AtomicBool::new(false),
             joins_input: AtomicBool::new(false),
+            joins_after: AtomicU64::new(0),
             spilled_at: Mutex::new(Vec::new()),
             signals: Mutex::new(Vec::new()),
         })
@@ -611,6 +615,15 @@ impl Buffer {
 impl Sink for Buffer {
     fn coalesce_input(&self) -> bool {
         self.joins_input.load(Ordering::Relaxed)
+    }
+
+    fn may_coalesce_later(&self) -> bool {
+        self.joins_after.load(Ordering::Relaxed) > 0
+    }
+
+    fn coalesce_input_now(&self, _l: &LocalState) -> bool {
+        let after = self.joins_after.load(Ordering::Relaxed);
+        after > 0 && self.sunk.load(Ordering::Relaxed) >= after
     }
 
     fn global_state(&self, _ctx: &TaskContext) -> Result<GlobalState> {
