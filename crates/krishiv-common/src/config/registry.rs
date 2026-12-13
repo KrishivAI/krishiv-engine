@@ -425,12 +425,13 @@ pub static AUTO_BROADCAST_JOIN_THRESHOLD: ConfigEntry = ConfigEntry {
     spark_alias: Some("spark.sql.autoBroadcastJoinThreshold"),
 };
 
-/// Target partition size, replacing a fixed shuffle partition count.
+/// Target partition size, to replace a fixed shuffle partition count; read by nothing yet.
 pub static TARGET_PARTITION_BYTES: ConfigEntry = ConfigEntry {
     key: "krishiv.exec.targetPartitionBytes",
     value_type: ValueType::Size,
     default: Some(ConfigValue::Size(128 * MIB)),
-    doc: "Target size of a partition for scans and exchanges.",
+    doc: "Target size of an exchange partition. Nothing reads it yet: the value is accepted \
+          and has no effect. File scans are split by `spark.sql.files.maxPartitionBytes`.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
     version_added: "0.1.0",
@@ -562,8 +563,8 @@ pub static SHUFFLE_PARTITIONS_HINT: ConfigEntry = ConfigEntry {
     key: "krishiv.sql.shuffle.partitionsHint",
     value_type: ValueType::Int32 { min: 1 },
     default: None,
-    doc: "Shuffle partition count requested by the user. Treated as a hint: partitioning \
-          is driven by `krishiv.exec.targetPartitionBytes`.",
+    doc: "Shuffle partition count requested by the user. Nothing reads it yet: the value is \
+          accepted and has no effect.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.1.0",

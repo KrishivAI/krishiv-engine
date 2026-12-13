@@ -1174,9 +1174,11 @@ impl Session {
         let overwrite = mode == krishiv_io::SaveMode::Overwrite;
         let env = self.query_env();
         if let Some(parts) = self.writer_declared_parts(table, &env)? {
-            return self
-                .writer_insert_declared_existing(&parts, df, false, overwrite, options, &env)
-                .await;
+            // Boxed: the declared write keeps this future under clippy's large_futures limit.
+            return Box::pin(
+                self.writer_insert_declared_existing(&parts, df, false, overwrite, options, &env),
+            )
+            .await;
         }
         let name = self.writer_insert_target(table, &env)?;
         self.authorize_equivalent(
@@ -1233,9 +1235,16 @@ impl Session {
             && let Some(parts) = self.writer_declared_parts(&spec.table, &env)?
         {
             // An append ignores the layout the builder was given, as below.
-            return self
-                .writer_insert_declared_existing(&parts, df, true, false, &spec.options, &env)
-                .await;
+            // Boxed: the declared write keeps the callers' futures under clippy's large_futures limit.
+            return Box::pin(self.writer_insert_declared_existing(
+                &parts,
+                df,
+                true,
+                false,
+                &spec.options,
+                &env,
+            ))
+            .await;
         }
         let name = self.writer_table_name(&spec.table, &env)?;
         self.authorize_table_write(&name, mode != V2Mode::Append, &env)

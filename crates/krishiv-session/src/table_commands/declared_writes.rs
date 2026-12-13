@@ -314,7 +314,7 @@ impl Session {
                 catalog = %target.meta.ident.catalog,
                 "the declared catalog's table {quoted} cannot be written: set \
                  krishiv.catalog.{}.option.write = true to write its tables (error class \
-                 UNSUPPORTED_FEATURE.TABLE_OPERATION, docs/reference/errors/)",
+                 UNSUPPORTED_FEATURE.TABLE_OPERATION, docs/reference/errors/u.md#unsupported_featuretable_operation)",
                 target.meta.ident.catalog
             );
             return Err(e);
@@ -332,7 +332,7 @@ impl Session {
         request.options = super::row_level::with_conf_user_metadata(plain, &analysis.env.config);
         super::row_level::apply_idempotency_key(&analysis.env.config, &mut request.options)?;
         request.write_id = Some(crate::session::job_uuid());
-        let plan = physical.into_table_write(scan, TableWriteRequest::Write(request));
+        let plan = physical.map(|p| p.into_table_write(scan, TableWriteRequest::Write(request)));
         let mut stream = Box::pin(self.run(&plan, &analysis.env)).await?;
         while let Some(batch) = stream.next().await {
             batch?;
