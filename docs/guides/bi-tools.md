@@ -86,4 +86,4 @@ dataset picker's listings, a SQL Lab query and a chart query.
 ## Trademarks
 
 DBeaver is a trademark of DBeaver Corporation. Apache Superset, Apache Arrow and Superset are trademarks of the Apache
-Software Foundation. Krishiv is not affiliated with or endorsed by either.
+Software Foundation. Krishiv is not affiliated with or endorsed by DBeaver Corporation or the ASF.

@@ -87,7 +87,7 @@ bound rows. The rows written are read from the `system.queries` history: a
 multi-table `INSERT` with more clauses than `krishiv.system.queries.capacity` counts too few, because the history has
 dropped its first clauses' rows. Temporary views are listed under the empty catalog: local ones in the empty schema, global ones in
 `global_temp`, so `adbc_get_objects` and JDBC's `getTables` both find them. The ADBC and JDBC behaviour above was
-observed with the ADBC Flight SQL driver and the Arrow Flight SQL JDBC driver 20.0.0.
+observed with the ADBC Flight SQL driver and the Arrow Flight SQL JDBC driver 19.0.0.
 
 ## Limits
 
