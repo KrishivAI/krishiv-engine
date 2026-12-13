@@ -10,12 +10,12 @@
 //!
 //! # Cargo features
 //!
-//! `kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`, `python`, `wasm-udf`,
-//! `celeborn` and `mimalloc` are reserved names: they enable no code in this crate
-//! yet (features are additive, so they can gain code later without breaking
-//! anyone who names them). The ones that do something are `delta`, `cloud`,
-//! `collations-icu` (on by default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and
-//! `telemetry-otlp`; `full` turns on the reserved names and the optional backends together.
+//! Every feature links something (ADR 0066). `iceberg` ([`catalogs`]: declared `iceberg-rest` catalogs), `connect`
+//! ([`connect`]: Spark Connect server), `flight-sql` ([`flight_sql`], implies `connect`) and `mcp` ([`mcp`]) re-export
+//! the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `collations-icu` (on by
+//! default), `ui`, `wasm-udf`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
+//! optional backends together. The 0.3 names `kafka`, `cdc`, `python`, `celeborn` and `mimalloc` did nothing and are
+//! gone: a `Cargo.toml` that names one fails with "feature not found".
 //!
 //! ```
 //! use std::sync::Arc;
@@ -71,6 +71,15 @@ pub mod arrow {
 }
 
 /// Admin and UI server (feature `ui`).
+#[cfg(feature = "iceberg")]
+pub use krishiv_catalogs as catalogs;
+#[cfg(feature = "connect")]
+pub use krishiv_connect_server as connect;
+#[cfg(feature = "flight-sql")]
+pub use krishiv_flight_sql as flight_sql;
+#[cfg(feature = "mcp")]
+pub use krishiv_mcp as mcp;
+
 #[cfg(feature = "ui")]
 pub use krishiv_server as server;
 

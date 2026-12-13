@@ -10,18 +10,18 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Feature | Python wheel (`pip install krishiv`) | Free-threaded wheel (cp314t) | CLI release binaries (install.sh, GitHub releases) | Container image | `cargo install krishiv-cli` | `krishiv` crate (default features) | `krishiv` crate (`full`) | npm addon (`npm install krishiv`) |
 |---|---|---|---|---|---|---|---|---|
 | Delta Lake tables (read, write, DML, MERGE) | yes | yes | yes | yes | no | no | yes | yes |
-| Iceberg tables through declared `iceberg-rest` catalogs | yes | yes | yes | yes | no | no | no | no |
+| Iceberg tables through declared `iceberg-rest` catalogs | yes | yes | yes | yes | no | no | yes | no |
 | Unity Catalog | no | no | no | no | no | no | no | no |
 | Hive metastore catalogs | no | no | no | no | no | no | no | no |
 | Kafka sources and sinks | no | no | no | no | no | no | no | no |
 | Change data capture sources | no | no | no | no | no | no | no | no |
-| Spark Connect server | yes | yes | yes | yes | no | no | no | no |
-| Arrow Flight SQL server | no | no | yes | yes | no | no | no | no |
-| MCP server (`krishiv mcp`) | no | no | no | no | no | no | no | no |
+| Spark Connect server | yes | yes | yes | yes | no | no | yes | no |
+| Arrow Flight SQL server | no | no | yes | yes | no | no | yes | no |
+| MCP server (`krishiv mcp`) | no | no | no | no | no | no | yes | no |
 | Web console (UI) | yes | yes | yes | yes | no | no | yes | no |
 | Cloud object stores (`s3://`, `gs://`, `az://`) | yes | yes | yes | yes | no | no | yes | yes |
 | ICU collations (`COLLATE 'UNICODE'`, locales) | no | no | yes | yes | yes | yes | yes | no |
-| Python UDFs | yes | yes | yes | yes | no | no | no | no |
+| Python UDFs | yes | yes | yes | yes | no | no | yes | no |
 | Persisted Python functions (SQLite function catalog) | no | no | no | no | no | no | no | no |
 | WASM UDFs | no | no | no | no | no | no | no | no |
 | JSON logs with query and trace ids (`KRISHIV_LOG=json`) | no | no | no | no | no | no | no | no |
@@ -37,7 +37,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### Iceberg tables through declared `iceberg-rest` catalogs
 
 - `cargo install krishiv-cli`: the CLI's default features have no `catalog-iceberg-rest`; `cargo install krishiv-cli --features catalog-iceberg-rest`.
-- `krishiv` crate (default features), `krishiv` crate (`full`): the facade has no catalog feature (its `iceberg` feature is reserved); depend on `krishiv-catalogs` with `session`.
+- `krishiv` crate (default features): opt-in feature `iceberg`.
 - npm addon (`npm install krishiv`): the addon has no catalog support yet.
 
 ### Unity Catalog
@@ -50,23 +50,23 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 ### Kafka sources and sinks
 
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved.
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066).
 
 ### Change data capture sources
 
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved.
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066).
 
 ### Spark Connect server
 
 - `cargo install krishiv-cli`: the CLI's default features have no `server`; `cargo install krishiv-cli --features server`.
-- `krishiv` crate (default features), `krishiv` crate (`full`): the facade has no server (its `connect` feature is reserved); depend on `krishiv-connect-server`.
+- `krishiv` crate (default features): opt-in feature `connect`.
 - npm addon (`npm install krishiv`): the addon runs in-process only.
 
 ### Arrow Flight SQL server
 
 - Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): the wheel's in-process Connect server has no Flight SQL; run `krishiv server`.
 - `cargo install krishiv-cli`: the CLI's default features have no `flight-sql`; `cargo install krishiv-cli --features flight-sql`.
-- `krishiv` crate (default features), `krishiv` crate (`full`): the facade's `flight-sql` feature is reserved; depend on `krishiv-flight-sql`.
+- `krishiv` crate (default features): opt-in feature `flight-sql`.
 - npm addon (`npm install krishiv`): the addon runs in-process only.
 
 ### MCP server (`krishiv mcp`)
@@ -75,7 +75,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 - CLI release binaries (install.sh, GitHub releases): `mcp` is not in `RELEASE_FEATURES` yet; `cargo install krishiv-cli --features mcp`.
 - Container image: `mcp` is not in the image's `KRISHIV_FEATURES` yet.
 - `cargo install krishiv-cli`: the CLI's default features have no `mcp`; `cargo install krishiv-cli --features mcp`.
-- `krishiv` crate (default features), `krishiv` crate (`full`): the facade's `mcp` feature is reserved; depend on `krishiv-mcp`.
+- `krishiv` crate (default features): opt-in feature `mcp`.
 
 ### Web console (UI)
 
@@ -96,7 +96,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 ### Python UDFs
 
 - `cargo install krishiv-cli`: Python UDFs run in the Connect server; `cargo install krishiv-cli --features server`.
-- `krishiv` crate (default features), `krishiv` crate (`full`): the facade's `python` feature is reserved; Rust code registers Rust UDFs.
+- `krishiv` crate (default features): opt-in feature `connect` (the Connect server hosts the Python UDF pool).
 - npm addon (`npm install krishiv`): the addon registers JavaScript functions only.
 
 ### Persisted Python functions (SQLite function catalog)

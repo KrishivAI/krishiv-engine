@@ -196,14 +196,7 @@ const ROWS: &[Row] = &[
                 "cargo-install",
                 "the CLI's default features have no `catalog-iceberg-rest`; `cargo install krishiv-cli --features catalog-iceberg-rest`",
             ),
-            (
-                "crate",
-                "the facade has no catalog feature (its `iceberg` feature is reserved); depend on `krishiv-catalogs` with `session`",
-            ),
-            (
-                "crate-full",
-                "the facade has no catalog feature (its `iceberg` feature is reserved); depend on `krishiv-catalogs` with `session`",
-            ),
+            ("crate", "opt-in feature `iceberg`"),
             ("npm", "the addon has no catalog support yet"),
         ],
     },
@@ -226,7 +219,7 @@ const ROWS: &[Row] = &[
         name: "Kafka sources and sinks",
         source: Source::Crate("krishiv-connectors-kafka"),
         everywhere: Some(
-            "no artifact links `krishiv-connectors-kafka` yet; the `kafka` features of the facade and the CLI are reserved",
+            "no artifact links `krishiv-connectors-kafka` yet; the facade and the CLI have no `kafka` feature until the connector does something (ADR 0066)",
         ),
         reasons: &[],
     },
@@ -235,7 +228,7 @@ const ROWS: &[Row] = &[
         name: "Change data capture sources",
         source: Source::Crate("krishiv-connectors-cdc"),
         everywhere: Some(
-            "no artifact links `krishiv-connectors-cdc` yet; the `cdc` features of the facade and the CLI are reserved",
+            "no artifact links `krishiv-connectors-cdc` yet; the facade and the CLI have no `cdc` feature until the connector does something (ADR 0066)",
         ),
         reasons: &[],
     },
@@ -249,14 +242,7 @@ const ROWS: &[Row] = &[
                 "cargo-install",
                 "the CLI's default features have no `server`; `cargo install krishiv-cli --features server`",
             ),
-            (
-                "crate",
-                "the facade has no server (its `connect` feature is reserved); depend on `krishiv-connect-server`",
-            ),
-            (
-                "crate-full",
-                "the facade has no server (its `connect` feature is reserved); depend on `krishiv-connect-server`",
-            ),
+            ("crate", "opt-in feature `connect`"),
             ("npm", "the addon runs in-process only"),
         ],
     },
@@ -278,14 +264,7 @@ const ROWS: &[Row] = &[
                 "cargo-install",
                 "the CLI's default features have no `flight-sql`; `cargo install krishiv-cli --features flight-sql`",
             ),
-            (
-                "crate",
-                "the facade's `flight-sql` feature is reserved; depend on `krishiv-flight-sql`",
-            ),
-            (
-                "crate-full",
-                "the facade's `flight-sql` feature is reserved; depend on `krishiv-flight-sql`",
-            ),
+            ("crate", "opt-in feature `flight-sql`"),
             ("npm", "the addon runs in-process only"),
         ],
     },
@@ -309,14 +288,7 @@ const ROWS: &[Row] = &[
                 "cargo-install",
                 "the CLI's default features have no `mcp`; `cargo install krishiv-cli --features mcp`",
             ),
-            (
-                "crate",
-                "the facade's `mcp` feature is reserved; depend on `krishiv-mcp`",
-            ),
-            (
-                "crate-full",
-                "the facade's `mcp` feature is reserved; depend on `krishiv-mcp`",
-            ),
+            ("crate", "opt-in feature `mcp`"),
             ("npm", "the MCP server is a CLI command"),
         ],
     },
@@ -382,11 +354,7 @@ const ROWS: &[Row] = &[
             ),
             (
                 "crate",
-                "the facade's `python` feature is reserved; Rust code registers Rust UDFs",
-            ),
-            (
-                "crate-full",
-                "the facade's `python` feature is reserved; Rust code registers Rust UDFs",
+                "opt-in feature `connect` (the Connect server hosts the Python UDF pool)",
             ),
             ("npm", "the addon registers JavaScript functions only"),
         ],
