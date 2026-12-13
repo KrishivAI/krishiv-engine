@@ -540,3 +540,30 @@ fn list_of<T: arrow_array::Array + 'static>(values: T) -> arrow_array::ListArray
         None,
     )
 }
+
+/// A client's compressed `LocalRelation` is refused before it is decoded (0.3.2 security review
+/// of the DoPut fix, finding 1): a few kilobytes of zstd may declare gigabytes. A read-only session
+/// may send local relations, so it is refused there too; the class is the client's, not internal.
+#[test]
+fn a_compressed_local_relation_is_refused_before_decoding() {
+    let schema = Arc::new(Schema::new(vec![ints("x", false)]));
+    let data = batch(&schema, vec![Arc::new(Int32Array::from(vec![0; 4096]))]);
+    let mut bytes = Vec::new();
+    let options = arrow_ipc::writer::IpcWriteOptions::default()
+        .try_with_compression(Some(arrow_ipc::CompressionType::ZSTD))
+        .unwrap();
+    let mut writer =
+        arrow_ipc::writer::StreamWriter::try_new_with_options(&mut bytes, &schema, options)
+            .unwrap();
+    writer.write(&data).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    let s = Session::new().unwrap();
+    let read_only =
+        s.new_read_only_session_with_profile(krishiv_plan::analyzer::SparkProfile::V4_2);
+    for session in [&s, &read_only] {
+        let e = block_on(session.local_relation(Some(&bytes), None)).unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_INVALID_ARROW_DATA", "{e}");
+        assert!(e.to_string().contains("compressed"), "{e}");
+    }
+}

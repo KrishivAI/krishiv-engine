@@ -33,26 +33,21 @@ use crate::status::flight_status;
 pub(crate) type DoPutStream = Pin<Box<dyn Stream<Item = Result<PutResult, Status>> + Send>>;
 
 /// The Arrow IPC messages of a `DoPut` stream, for a decoder: a message with no IPC header (the
-/// descriptor alone) is dropped, and a record batch or dictionary batch with a compressed body is
-/// refused with `INVALID_ARGUMENT` before any decoder sees it. arrow-ipc allocates the decompressed
-/// length a compressed body declares, so a few kilobytes of zstd could ask for gigabytes outside
-/// the memory pool (0.3.2 release security review, finding 1). A header that is not IPC passes, for
-/// the decoder to refuse as before.
+/// descriptor alone) is dropped, and every other message passes one `krishiv_memory::IpcAdmission`
+/// of the stream before any decoder sees it, so a decoded message costs about what was sent
+/// (no compressed body, no buffers declaring more than their body, bounded dictionaries; 0.3.2
+/// security reviews). A refusal is `KRISHIV_INVALID_ARROW_DATA`, `INVALID_ARGUMENT`.
 pub(crate) fn ipc_messages(
     stream: Peekable<Streaming<FlightData>>,
 ) -> impl Stream<Item = Result<FlightData, FlightError>> + Send {
+    let mut admission = krishiv_memory::IpcAdmission::new();
     stream
         .try_filter(|d| futures::future::ready(!d.data_header.is_empty()))
-        .and_then(|d| {
-            futures::future::ready(
-                if krishiv_memory::ipc_body_compressed(&d.data_header).unwrap_or(false) {
-                    Err(Status::invalid_argument(
-                        "a compressed Arrow IPC body is not accepted: send the batches uncompressed",
-                    ))
-                } else {
-                    Ok(d)
-                },
-            )
+        .and_then(move |d| {
+            futures::future::ready(match admission.admit(&d.data_header, d.data_body.len()) {
+                Ok(()) => Ok(d),
+                Err(e) => Err(flight_status(&e)),
+            })
         })
         .map_err(|s| FlightError::Tonic(Box::new(s)))
 }
