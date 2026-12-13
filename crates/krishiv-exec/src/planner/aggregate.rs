@@ -54,6 +54,7 @@ impl Planner<'_> {
         input: Planned,
         grouping: &Grouping,
         outputs: &[Arc<Expr>],
+        unsorted_map_keys_from: Option<usize>,
     ) -> Result<Planned> {
         let Grouping::GroupBy(keys) = grouping else {
             return Err(unsupported("ROLLUP, CUBE and GROUPING SETS"));
@@ -141,7 +142,10 @@ impl Planner<'_> {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+        // The logical aggregate's boundary (the distinct rewrite's first
+        // aggregate before 4.3): keys map onto `columns[..k]` in order.
         let single = AggregatePlan {
+            unsorted_map_keys_from,
             group_by: columns[..k].to_vec(),
             aggregates,
             distinct,
@@ -184,7 +188,9 @@ impl Planner<'_> {
             let partial =
                 self.partial_node(input, partial, "PartialHashAggregate", &partial_detail)?;
             (self.require(partial, required)?, plan)
-        } else if let Some([first, merge, last]) = crate::physical::distinct_phases(&single) {
+        } else if let Some([first, merge, last]) =
+            crate::physical::distinct_phases(&single, single.unsorted_map_keys_from.is_some())
+        {
             // Spark's plan for a distinct aggregate: the partial phase groups
             // by the keys and the distinct arguments, the exchange hashes the
             // keys, and after it a partial merge removes the pairs several
@@ -223,6 +229,7 @@ impl Planner<'_> {
             spec,
             &plan.distinct,
             crate::aggregate::distinct_count_at_merge(None),
+            plan.unsorted_map_keys_from.is_some(),
         )?;
         let mut layout: Vec<AttrId> = plan.group_by.iter().map(|c| input.layout[*c]).collect();
         layout.extend(calls.iter().map(|c| c.id));
@@ -327,6 +334,7 @@ impl Planner<'_> {
             spec,
             &plan.distinct,
             crate::aggregate::distinct_count_at_merge(None),
+            plan.unsorted_map_keys_from.is_some(),
         )?;
         let k = plan.group_by.len();
         let mut layout: Vec<AttrId> = plan.group_by.iter().map(|c| input.layout[*c]).collect();
@@ -419,6 +427,7 @@ impl Planner<'_> {
         // them.
         let single_phase = merged && input.placement.satisfies(clustered);
         let plan = AggregatePlan {
+            unsorted_map_keys_from: None,
             group_by: columns[..k].to_vec(),
             distinct: vec![false; aggregates.len()],
             aggregates,
@@ -435,6 +444,7 @@ impl Planner<'_> {
             spec,
             &plan.distinct,
             crate::aggregate::distinct_count_at_merge(None),
+            plan.unsorted_map_keys_from.is_some(),
         )?;
         // The optimizer typed the states without the executor's help.
         let produced = schema.fields().iter().skip(k).map(|f| f.data_type());

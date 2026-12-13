@@ -389,6 +389,7 @@ impl Translator<'_> {
             input,
             grouping: Grouping::GroupBy(Vec::new()),
             aggregates: vec![Arc::new(value)],
+            unsorted_map_keys_from: None,
         })
     }
 
@@ -1086,6 +1087,7 @@ impl Translator<'_> {
             input,
             grouping,
             aggregates: keys.into_iter().chain(aggregates).collect(),
+            unsorted_map_keys_from: None,
         })
     }
 

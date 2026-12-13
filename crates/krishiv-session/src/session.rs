@@ -1978,6 +1978,7 @@ mod ops;
 use ops::AbortOnDrop;
 
 mod planning;
+pub(crate) use planning::Planned;
 
 #[cfg(feature = "unstable-ir")]
 mod plan_frames;

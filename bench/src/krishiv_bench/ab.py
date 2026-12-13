@@ -17,13 +17,24 @@ from pathlib import Path
 from typing import Any
 
 from . import compare
-from .abba import bench_lock, bootstrap_ci, discover_tables, load_line, loadavg, summarize, table_paths, wait_idle
+from .abba import (
+    bench_lock,
+    bootstrap_ci,
+    cpu_lines,
+    discover_tables,
+    load_line,
+    loadavg,
+    summarize,
+    table_paths,
+    wait_idle,
+)
 from .adapters import Dataset
 from .adapters.base import check_query, result_rows
 from .adapters.krishiv import KrishivEngine, RunnerCrashed, RunnerError
 from .errors import describe_error
 from .h2o import is_h2o
 from .paths import data_root, dataset_dir, fmt_sf, results_dir
+from .resources import cpu_cell, cpu_pair_fields, cpu_spent, ratio_cell
 from .runner import git_info, load_queries, machine_info
 
 PATTERN = ("a", "b", "b", "a")  # ABBA
@@ -97,14 +108,17 @@ def one_query(q, a, b, reps: int) -> dict:
         return _fail(entry, f"A and B differ: {msg[:300]}")
     engines = {"a": a, "b": b}
     times: dict[str, list[float]] = {"a": [], "b": []}
+    cpus: dict[str, list[float | None]] = {"a": [], "b": []}
     for _ in range(reps):
         for side in PATTERN:
+            cpu0 = engines[side].cpu_seconds_total()
             try:
                 n, secs = engines[side].timed_run(q)
                 if n != entry["rows"]:
                     raise RunnerError(f"timed run returned {n} rows, expected {entry['rows']}")
             except (RunnerError, RunnerCrashed) as e:
                 return _fail(entry, f"{side} timed run: {describe_error(e)}")
+            cpus[side].append(cpu_spent(cpu0, engines[side].cpu_seconds_total()))
             times[side].append(secs)
     ta, tb = times["a"], times["b"]
     lo, hi = bootstrap_ci(tb, ta)
@@ -118,6 +132,7 @@ def one_query(q, a, b, reps: int) -> dict:
         b_spread=spread(tb),
         ratio=statistics.median(tb) / statistics.median(ta),
         ratio_ci95=[lo, hi],
+        **cpu_pair_fields("a", "b", cpus, num="b", den="a"),
         load_before=load_before,
         load_after=loadavg(),
     )
@@ -131,18 +146,20 @@ def one_query(q, a, b, reps: int) -> dict:
 def markdown(record: dict) -> str:
     s = record["summary"]
     lines = [
-        "| query | A ms | B ms | B/A | 95% CI | spread A | spread B | load |",
-        "|---|---:|---:|---:|---|---:|---:|---:|",
+        "| query | A ms | B ms | B/A | 95% CI | spread A | spread B | A CPU ms | B CPU ms | CPU B/A | load |",
+        "|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|",
     ]
     for q, e in record["queries"].items():
         if e["status"] == "ok":
             lines.append(
                 f"| {q} | {e['a_median_s'] * 1000:.1f} | {e['b_median_s'] * 1000:.1f} | {e['ratio']:.2f} "
                 f"| {e['ratio_ci95'][0]:.2f}-{e['ratio_ci95'][1]:.2f} | {e['a_spread']:.0%} | {e['b_spread']:.0%} "
+                f"| {cpu_cell(e.get('a_cpu_mean_s'))} | {cpu_cell(e.get('b_cpu_mean_s'))} "
+                f"| {ratio_cell(e.get('cpu_ratio'))} "
                 f"| {max(e['load_before'], e['load_after']):.1f} |"
             )
         else:
-            lines.append(f"| {q} | failed | - | - | {e['reason'][:80].replace('|', '/')} | - | - | - |")
+            lines.append(f"| {q} | failed | - | - | {e['reason'][:80].replace('|', '/')} | - | - | - | - | - | - |")
     lines.append("")
     if "geomean" in s:
         lines.append(
@@ -151,6 +168,7 @@ def markdown(record: dict) -> str:
             f"worst {s['worst_query']} **{s['worst_ratio']:.2f}x**; "
             f"median spread A {s['median_spread_a']:.0%}, B {s['median_spread_b']:.0%}."
         )
+        lines += cpu_lines(s, "B/A")
     else:
         lines.append(f"No query passed the A-vs-B correctness check (0/{s['queries_total']}).")
     lines.append(load_line(record))

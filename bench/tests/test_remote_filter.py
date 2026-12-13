@@ -12,6 +12,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from krishiv_bench import remote_filter
+from krishiv_bench.adapters.base import CpuReading
 from krishiv_bench.memcap import Observation
 from krishiv_bench.remote_filter import (
     compare_results,
@@ -110,6 +111,7 @@ def test_ledger_entry():
         "engine": "duckdb",
         "status": "finished",
         "pass": True,
+        "cpu_s": 2.5,
         "peak_rss_bytes": 5,
         "phases": {"scan_s": None, "filter_s": None, "write_s": None, "total_s": 1.0},
     }
@@ -121,6 +123,7 @@ def test_ledger_entry():
         "filter_s": None,
         "write_s": None,
         "total_s": 1.0,
+        "cpu_s": 2.5,
         "peak_rss_bytes": 5,
     }
 
@@ -158,6 +161,7 @@ def test_child_duckdb_matches_the_python_oracle(tiny, tmp_path, capsys):
     assert res["peak_rss_bytes"] > 0
     assert "ZSTD" in res["compression"]
     assert res["query_s"] >= 0
+    assert res["cpu_s"] > 0
 
 
 def test_child_polars_matches_the_python_oracle(tiny, tmp_path, capsys):
@@ -254,6 +258,7 @@ def test_child_krishiv_passes_only_supported_conf_to_the_runner(tmp_path, monkey
     res = json.loads(line.removeprefix("RESULT "))
     assert (res["rows_out"], res["sum_tokens"]) == (2, 9000)
     assert res["compression"] == ["SNAPPY"]  # the fake runner writes PyArrow's default codec
+    assert res["cpu_s"] >= 0  # the runner's own processes, read around the dump
     args = json.loads(argv_log.read_text())
     assert not any(a.startswith("spark.sql.") for a in args)
     assert f"krishiv.spill.dir={work / 'scratch'}" in args
@@ -407,6 +412,20 @@ def test_suite_runs_validation_then_reps_with_rotation_and_duckdb_as_reference(m
     assert unc["engines"]["krishiv"]["wall_vs_duckdb"]["base"] == "duckdb"
     assert unc["engines"]["duckdb"]["wall_vs_duckdb"] is None
     assert record["summary"] == {"n": 6, "finished": 12, "killed": 0, "passed": 12}
+
+
+def test_cpu_ratio_needs_enough_cpu_on_both_sides():
+    def runs(*cpu: float | None) -> list[dict]:
+        done = [{"phase": "timed", "status": "finished", "wall_s": 1.0, "cpu_s": c} for c in cpu]
+        return [{"phase": "validation", "status": "finished", "wall_s": 9.0, "cpu_s": 99.0}, *done]
+
+    by_engine = {"duckdb": runs(1.0, 2.0, 3.0), "krishiv": runs(4.0, 4.0), "polars": runs(0.1), "none": runs(None)}
+    assert remote_filter.summarize_runs(by_engine["duckdb"])["median_cpu_s"] == 2.0  # the validation run is left out
+    assert remote_filter.cpu_ratio(by_engine, "krishiv") == 2.0
+    assert remote_filter.cpu_ratio(by_engine, "duckdb") is None
+    assert remote_filter.cpu_ratio(by_engine, "polars") is None
+    assert remote_filter.cpu_ratio(by_engine, "none") is None
+    assert remote_filter.cpu_ratio(by_engine, "absent") is None
 
 
 def test_suite_flags_a_wrong_result_and_never_times_it(monkeypatch, tmp_path):
@@ -1047,6 +1066,8 @@ def test_krishiv_reads_the_urls_through_table_arguments_and_the_s3_keys(monkeypa
 
     seen: dict = {}
 
+    cpu = iter([1.0, 3.5] * 2)
+
     class Fake:
         memory_limit = "1g"
 
@@ -1055,6 +1076,9 @@ def test_krishiv_reads_the_urls_through_table_arguments_and_the_s3_keys(monkeypa
 
         def setup(self, dataset):
             seen["dataset_root"] = dataset.root
+
+        def cpu_seconds_total(self):
+            return CpuReading(next(cpu), 1)
 
         def dump(self, query, out):
             seen["sql"] = query.sql
@@ -1070,6 +1094,7 @@ def test_krishiv_reads_the_urls_through_table_arguments_and_the_s3_keys(monkeypa
     monkeypatch.setenv("KRISHIV_BENCH_S3_KEY", "k")
     monkeypatch.setenv("KRISHIV_BENCH_S3_SECRET", "s")
     info = child.run_krishiv_urls(["s3://fw/a.parquet"], tmp_path / "o", tmp_path / "s", "2g")
+    assert info["cpu_s"] == 2.5
     assert info["version"] == "x"
     assert seen["torn_down"]
     assert seen["tables"] == {child.TABLE: ["s3://fw/a.parquet"]}
