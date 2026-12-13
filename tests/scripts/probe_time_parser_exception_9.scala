@@ -25,7 +25,19 @@ val lines = Seq(
   ("suffixmap", """{"m":{"a":"32/01/2020","b": }}""", "m map<string,date>"),
   ("prefix", """{"x": ,"d":"32/01/2020"}""", "x int, d date"),
   ("prefixbad", """{"x":nul,"d":"32/01/2020"}""", "x int, d date"),
-  ("garbage", """{"d":"32/01/2020"} zz""", "d date"))
+  ("garbage", """{"d":"32/01/2020"} zz""", "d date"),
+  // A repeated root member: each value converts when the parser stands on it.
+  ("dupfirst", """{"d":"32/01/2020","d":"01/02/2020"}""", "d date"),
+  ("duplast", """{"d":"01/02/2020","d":"32/01/2020"}""", "d date"),
+  ("dupcut", """{"d":"32/01/2020","d":"01/02/2020","x": }""", "d date, x int"),
+  ("dupnull", """{"d":"01/02/2020","d":null}""", "d date"),
+  ("dupfails", """{"d":"01/02/2020","d":[1]}""", "d date"),
+  ("dupfailsfirst", """{"d":[1],"d":"01/02/2020"}""", "d date"),
+  ("dupmap", """{"m":{"a":{"d":"32/01/2020"},"x":3},"m":{"b":{"d":"01/02/2020"}},"x":1}""", "m map<string,struct<d: date>>, x int"),
+  // A top-level array cut by a syntax error.
+  ("arrcut", """[{"d":"32/01/2020"},{"x": ]""", "d date, x int"),
+  ("arrcutlast", """[{"d":"01/02/2020"},{"d":"32/01/2020","x": ]""", "d date, x int"),
+  ("arrother", """[1,{"d":"32/01/2020"},{"x": ]""", "d date, x int"))
 for ((n, line, schema) <- lines) {
   for (mode <- Seq("PERMISSIVE", "FAILFAST")) {
     val p = file(s"$n-$mode", line)
@@ -35,5 +47,7 @@ for ((n, line, schema) <- lines) {
 }
 // Two rows in one batch: the row after a partly read value.
 show("fj tworows", spark.sql("""select cast(from_json(j, 'MAP<STRING,ARRAY<STRUCT<i: INT, d: DATE>>>', map('dateFormat','dd/MM/yyyy')) as string) from values ('{"a":[{"i":8,"d":"32/01/2020"}]}'), ('{"b":[{"i":9,"d":"01/02/2020"}]}') t(j)""").collect().map(_.toString).mkString(";"))
+show("fj nested2", spark.sql("""select cast(from_json(j, 'MAP<STRING,ARRAY<ARRAY<STRUCT<i: INT, d: DATE>>>>', map('dateFormat','dd/MM/yyyy')) as string) from values ('{"a":[[{"i":8,"d":"32/01/2020"}]]}'), ('{"b":[[{"i":9,"d":"01/02/2020"}]]}') t(j)""").collect().map(_.toString).mkString(";"))
+show("fj nestedstruct", spark.sql("""select cast(from_json(j, 'MAP<STRING,ARRAY<STRUCT<a: ARRAY<STRUCT<i: INT, d: DATE>>>>>', map('dateFormat','dd/MM/yyyy')) as string) from values ('{"a":[{"a":[{"i":8,"d":"32/01/2020"}]}]}'), ('{"b":[{"a":[{"i":9,"d":"01/02/2020"}]}]}') t(j)""").collect().map(_.toString).mkString(";"))
 show("fj arraysuffix", spark.sql("""select cast(from_json('[{"d":"32/01/2020","x": }]', 'ARRAY<STRUCT<d: DATE, x: INT>>', map('dateFormat','dd/MM/yyyy')) as string)""").collect().map(_.toString).mkString(";"))
 System.exit(0)

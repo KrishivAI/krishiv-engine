@@ -939,26 +939,91 @@ fn a_value_part_way_and_a_syntax_error_after_the_value() {
             ["{null, null}"; 2],
         ),
         (r#"{"d":"32/01/2020"} zz"#, "d date", [UP; 2]),
+        // A repeated root member: each value converts, not only the last.
+        (r#"{"d":"32/01/2020","d":"01/02/2020"}"#, "d date", [UP; 2]),
+        (r#"{"d":"01/02/2020","d":"32/01/2020"}"#, "d date", [UP; 2]),
+        (
+            r#"{"d":"32/01/2020","d":"01/02/2020","x": }"#,
+            "d date, x int",
+            [UP; 2],
+        ),
+        (
+            r#"{"d":"01/02/2020","d":[1]}"#,
+            "d date",
+            ["{2020-02-01}"; 2],
+        ),
+        (
+            r#"{"d":[1],"d":"01/02/2020"}"#,
+            "d date",
+            ["{2020-02-01}"; 2],
+        ),
+        (
+            r#"{"m":{"a":{"d":"32/01/2020"},"x":3},"m":{"b":{"d":"01/02/2020"}},"x":1}"#,
+            "m map<string,struct<d: date>>, x int",
+            ["{null, 3}"; 2],
+        ),
+        // A top-level array cut by a syntax error: `from_json` into a struct reads no array.
+        (
+            r#"[{"d":"32/01/2020"},{"x": ]"#,
+            "d date, x int",
+            ["{null, null}", UP],
+        ),
+        (
+            r#"[{"d":"01/02/2020"},{"d":"32/01/2020","x": ]"#,
+            "d date, x int",
+            ["{null, null}", UP],
+        ),
+        (
+            r#"[1,{"d":"32/01/2020"},{"x": ]"#,
+            "d date, x int",
+            ["{null, null}"; 2],
+        ),
     ];
     for profile in [SparkProfile::V3_5, SparkProfile::V4_3] {
         let s = session(profile, Some("EXCEPTION"));
         for (line, schema, want) in &cases {
             let got = record_both(&s, line, schema, "PERMISSIVE");
             assert_eq!(&got, want, "{profile:?} {line}");
-            let fast = if want[0] == UP {
-                [UP; 2]
-            } else {
-                ["MALFORMED_RECORD_IN_PARSING", "FAILED_READ_FILE.NO_HINT"]
-            };
+            let malformed = ["MALFORMED_RECORD_IN_PARSING", "FAILED_READ_FILE.NO_HINT"];
+            let fast: [&str; 2] =
+                std::array::from_fn(|i| if want[i] == UP { UP } else { malformed[i] });
             assert_eq!(
                 record_both(&s, line, schema, "FAILFAST"),
                 fast,
                 "{profile:?} FAILFAST {line}"
             );
         }
+        assert_eq!(
+            record_both(&s, r#"{"d":"01/02/2020","d":null}"#, "d date", "FAILFAST"),
+            ["{null}"; 2]
+        );
         // The row after one read part way keeps its own elements, and an array's syntax error comes second too.
         let two = r#"SELECT concat_ws(';', collect_list(coalesce(CAST(from_json(j, 'MAP<STRING,ARRAY<STRUCT<i: INT, d: DATE>>>', map('dateFormat','dd/MM/yyyy')) AS STRING), 'null'))) FROM VALUES ('{"a":[{"i":8,"d":"32/01/2020"}]}'), ('{"b":[{"i":9,"d":"01/02/2020"}]}') t(j)"#;
         assert_eq!(function_value(&s, two), "null;{b -> [{9, 2020-02-01}]}");
+        // A list open directly inside another list, and as the first child of a struct element.
+        for (schema, open, close, want) in [
+            (
+                "ARRAY<ARRAY<STRUCT<i: INT, d: DATE>>>",
+                "[[",
+                "]]",
+                "[[{9, 2020-02-01}]]",
+            ),
+            (
+                "ARRAY<STRUCT<a: ARRAY<STRUCT<i: INT, d: DATE>>>>",
+                r#"[{"a":["#,
+                "]}]",
+                "[{[{9, 2020-02-01}]}]",
+            ),
+        ] {
+            let sql = format!(
+                r#"SELECT concat_ws(';', collect_list(coalesce(CAST(from_json(j, 'MAP<STRING,{schema}>', map('dateFormat','dd/MM/yyyy')) AS STRING), 'null'))) FROM VALUES ('{{"a":{open}{{"i":8,"d":"32/01/2020"}}{close}}}'), ('{{"b":{open}{{"i":9,"d":"01/02/2020"}}{close}}}') t(j)"#
+            );
+            assert_eq!(
+                function_value(&s, &sql),
+                format!("null;{{b -> {want}}}"),
+                "{schema}"
+            );
+        }
         let array = r#"SELECT CAST(from_json('[{"d":"32/01/2020","x": }]', 'ARRAY<STRUCT<d: DATE, x: INT>>', map('dateFormat','dd/MM/yyyy')) AS STRING)"#;
         let e = block_on(async { s.sql(array).await?.collect().await })
             .unwrap_err()
