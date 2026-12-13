@@ -12,9 +12,11 @@
 //! `.lz4`, `.snappy`) read and write as in Spark (`text/codec.rs`).
 
 mod convert;
+mod count;
 mod decode;
 mod encode;
 mod infer;
+mod moved;
 mod nested;
 mod options;
 mod replay;

@@ -672,6 +672,8 @@ mod time_gate_off;
 mod time_json;
 #[path = "time_only_timestamps.rs"]
 mod time_only_timestamps;
+#[path = "time_parser_exception.rs"]
+mod time_parser_exception;
 #[path = "time_precision.rs"]
 mod time_precision;
 #[path = "time_precision_goldens.rs"]
@@ -700,6 +702,8 @@ mod udaf;
 mod udf;
 #[path = "udt_columns.rs"]
 mod udt_columns;
+#[path = "undrop.rs"]
+mod undrop;
 #[path = "union_cast_nullability.rs"]
 mod union_cast_nullability;
 #[path = "union_join_order.rs"]

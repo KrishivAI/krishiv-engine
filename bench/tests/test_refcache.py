@@ -177,6 +177,9 @@ def test_abba_uses_the_cached_answer_but_times_duckdb_live(tmp_path: Path, ds: D
         def run(self, q):
             return [(1,)]
 
+        def cpu_seconds_total(self):
+            return None
+
         def timed_run(self, q):
             ran.append("k")
             return 1, 0.01
@@ -245,6 +248,9 @@ def test_cold_reproduce_and_abba_evict_before_every_timed_run(tmp_path: Path, ds
     class Krishiv:
         def run(self, q):
             return [(1,)]
+
+        def cpu_seconds_total(self):
+            return None
 
         def timed_run(self, q):
             return 1, 0.01
