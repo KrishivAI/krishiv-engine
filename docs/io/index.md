@@ -11,7 +11,7 @@ systems (Kafka, catalogs) see [Connectors](../connectors/index.md).
 ## Formats
 
 **Source** means `spark.read` and SQL ``SELECT ... FROM format.`path` `` read it; **sink** means `df.write` and `INSERT` write it.
-All five formats are batch only and are in every wheel, binary and Docker image. The list is the engine's registry: the
+All six formats are batch only and are in every wheel, binary and Docker image. The list is the engine's registry: the
 build checks that each registered format has a page here (`cargo xtask docs-io --check`).
 
 | Format | Source | Sink | Splittable | Default codec | Page |
@@ -21,6 +21,7 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | JSON Lines | yes | yes | yes, when uncompressed and not `multiLine` | none | [JSON](json.md) |
 | Avro | yes | yes | yes (blocks) | `snappy` | [Avro](avro.md) |
 | Text | yes | yes | yes, when uncompressed and not `wholetext` | none | [Text](text.md) |
+| MCAP (preview) | yes | no | yes (chunks), with a summary section | none (read only) | [MCAP](mcap.md) |
 
 **Not available.** The other Spark file sources (`orc`, `binaryfile`, `image`, `libsvm`) are recognised by name and refused with
 `KRISHIV_UNSUPPORTED_FEATURE` ("the orc file format"); any other name is `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather),

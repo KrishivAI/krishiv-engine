@@ -1,0 +1,91 @@
+---
+description: "Read MCAP robot logs (ROS 2, Foxglove): the message envelope, the side tables, topic and time filters, and the options Krishiv accepts. Preview."
+---
+
+# MCAP (preview)
+
+**Source (read): yes. Sink (write): no.** Batch only. Every wheel, binary and image. **Preview:** the format name and every
+option below are a Krishiv extension, since Spark has no MCAP source, and they may change before the reader is stable.
+
+[MCAP](https://mcap.dev/spec) is the container format ROS 2 and Foxglove use for robot logs. A file holds schemas, channels
+(one per topic) and messages, usually in `zstd` or `lz4` compressed chunks, and an optional summary section at the end that
+indexes the chunks by time and channel. Krishiv reads files with or without a summary; uncompressed, `zstd` and `lz4` chunks.
+
+```python
+df = spark.read.format("mcap").load("run-42.mcap")
+imu = (spark.read.format("mcap")
+       .option("topics", "/imu,/gps")
+       .option("startTime", "2026-11-01T10:00:00Z")
+       .option("endTime", "2026-11-01T10:05:00Z")
+       .load("s3://logs/run-42.mcap"))
+channels = spark.read.format("mcap").option("table", "channels").load("run-42.mcap")
+```
+
+## Tables
+
+A read returns one row per message, with the payload as bytes:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `topic` | string | the channel's topic |
+| `channel_id` | int | the channel id |
+| `sequence` | bigint | the message's sequence number |
+| `log_time` | bigint | when the message was logged, in nanoseconds since the epoch |
+| `publish_time` | bigint | when the message was published, in nanoseconds since the epoch |
+| `message_encoding` | string | the channel's message encoding, such as `protobuf`, `json` or `cdr` |
+| `schema_name` | string | the name of the channel's schema; NULL for a channel without one |
+| `payload` | binary | the message bytes |
+
+Times stay nanoseconds in a `bigint`, because Spark's `timestamp` holds microseconds and robot logs use the finer precision.
+Convert with `timestamp_micros(log_time div 1000)` where microseconds are enough.
+
+With `table`, a read returns one of the side tables instead. They come from the summary section when the file has one, and
+otherwise from a read of the whole file.
+
+| `table` | Columns |
+|---|---|
+| `channels` | `id`, `topic`, `message_encoding`, `schema_id`, `schema_name`, `metadata` (map), `message_count` |
+| `schemas` | `id`, `name`, `encoding`, `data` (binary) |
+| `attachments` | `name`, `media_type`, `log_time`, `create_time`, `data` (binary) |
+| `metadata` | `name`, `metadata` (map) |
+
+## Filters and splits
+
+- `topics` and `WHERE topic = ...` or `topic IN (...)` skip the chunks that hold none of those topics.
+- `startTime`, `endTime` and `WHERE log_time ...` skip the chunks whose time range, from the chunk index, lies outside.
+- `count(*)` without a time filter is answered from the file's statistics, without reading a chunk.
+- A file with a chunk index is split by chunk, so one large file is read in parallel.
+
+A file without a summary section is read from start to end, in windows of a few MiB, so memory stays bounded.
+
+## Errors
+
+| Situation | Error class |
+|---|---|
+| no MCAP magic, a truncated file, or a damaged footer or summary | `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` |
+| a chunk or record that does not decode, such as a bad checksum or a message on an unknown channel | `FAILED_READ_FILE.NO_HINT` |
+| a chunk or record larger than `krishiv.mcap.maxChunkBytes`, refused before it is read | `KRISHIV_COMPRESSED_CHUNK_TOO_LARGE` |
+| a chunk compression other than none, `zstd` or `lz4`, or a write | `KRISHIV_UNSUPPORTED_FEATURE` |
+| an option value that is not valid, such as `startTime` after `endTime` | `KRISHIV_INVALID_FORMAT_OPTION_VALUE` |
+
+**Not available yet:** writing MCAP, and decoding ROS 2 CDR, `ros1msg`, FlatBuffers, CBOR or MessagePack payloads (read them
+as bytes from `payload`).
+
+## Options
+
+Every option is read from `spark.read.option(key, value)`, matched without regard to case. An unknown option is accepted with a
+warning that names the closest known one; with `krishiv.io.strictOptions=true` it is an error.
+
+<!-- docs-io:options:begin (cargo xtask docs-io) -->
+
+| Option | Type | Default | Session setting used when the option is not given | Meaning |
+|---|---|---|---|---|
+| `decode` | `envelope`, `typed` | `envelope` | — | How message payloads are returned: envelope (the default) keeps the raw bytes in `payload`; typed decodes protobuf and JSON channels into a `message` struct. |
+| `endTime` | string | unset | — | The `log_time` to stop before, exclusive: nanoseconds since the epoch, or a timestamp (UTC unless it names a zone). Chunks that start at or after it are skipped. |
+| `krishiv.mcap.maxChunkBytes` | integer 1 to 1073741824 | `268435456` | — | The most bytes one chunk (uncompressed) or record may hold; a larger one fails with KRISHIV_COMPRESSED_CHUNK_TOO_LARGE before anything is allocated. |
+| `messageSchema` | string | unset | — | With decode=typed on JSON channels: the message struct as a DDL string (e.g. `x DOUBLE, label STRING`), instead of one derived from the channel's JSON Schema. |
+| `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp (UTC unless it names a zone). Chunks that end before it are skipped. |
+| `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |
+| `topics` | string | unset | — | A comma-separated list of topics to read (exact names); unset reads every topic. Chunks without a listed topic are skipped. |
+
+<!-- docs-io:options:end -->

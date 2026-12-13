@@ -1,0 +1,683 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The metadata pass of an MCAP file: the start magic, then the summary
+//! section through `mcap`'s sans-IO [`SummaryReader`] (fed from the
+//! [`IoContext`] in windows from the end of the file), checked against the
+//! file's length before anything relies on it. A file with a summary and a
+//! chunk index is read chunk by chunk; anything else is read in one linear
+//! pass ([`McapMetadata::indexed`]).
+
+use std::collections::BTreeMap;
+use std::io::SeekFrom;
+use std::ops::Range;
+use std::sync::Arc;
+
+use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
+use bytes::Bytes;
+use mcap::Summary;
+use mcap::records::{AttachmentIndex, ChunkIndex, MetadataIndex};
+use mcap::sans_io::{SummaryReadEvent, SummaryReader, SummaryReaderOptions};
+
+use super::check;
+use super::options::{McapOptions, Table};
+use crate::error::{FormatError, FormatResult};
+use crate::format::FileMetadata;
+use crate::io::{FileRef, IoContext};
+use crate::request::{ColumnPath, ScalarValue};
+use crate::stats::{ColumnStatistics, FileStatistics, Precision};
+
+/// The bytes fetched at once while reading the summary.
+const WINDOW: u64 = 1 << 20;
+
+/// The smallest valid file: magic, footer record (29 bytes), magic.
+const MIN_FILE: u64 = 8 + 29 + 8;
+
+/// Each message index record's bytes besides its entries (opcode, length,
+/// channel id, array length); each entry is 16 bytes.
+const MESSAGE_INDEX_HEAD: u64 = 1 + 8 + 2 + 4;
+
+/// A corrupt-metadata error.
+pub(crate) fn corrupt_footer(reason: impl Into<String>) -> FormatError {
+    FormatError::CorruptFooter(reason.into())
+}
+
+/// A schema record.
+#[derive(Debug, Clone)]
+pub(crate) struct SchemaInfo {
+    pub name: Arc<str>,
+    pub encoding: Arc<str>,
+    pub data: Bytes,
+}
+
+/// A channel record.
+#[derive(Debug, Clone)]
+pub(crate) struct ChannelInfo {
+    pub topic: Arc<str>,
+    pub message_encoding: Arc<str>,
+    /// 0 for a schemaless channel.
+    pub schema_id: u16,
+    pub metadata: BTreeMap<String, String>,
+}
+
+/// The channels and schemas known so far, by id.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Catalog {
+    pub channels: BTreeMap<u16, ChannelInfo>,
+    pub schemas: BTreeMap<u16, SchemaInfo>,
+}
+
+impl Catalog {
+    /// The channels and schemas of a summary.
+    fn of(summary: &Summary) -> Self {
+        let mut c = Self::default();
+        for (id, s) in &summary.schemas {
+            c.schemas.insert(
+                *id,
+                SchemaInfo {
+                    name: s.name.as_str().into(),
+                    encoding: s.encoding.as_str().into(),
+                    data: Bytes::copy_from_slice(&s.data),
+                },
+            );
+        }
+        for (id, ch) in &summary.channels {
+            c.channels.insert(
+                *id,
+                ChannelInfo {
+                    topic: ch.topic.as_str().into(),
+                    message_encoding: ch.message_encoding.as_str().into(),
+                    schema_id: ch.schema.as_ref().map_or(0, |s| s.id),
+                    metadata: ch.metadata.clone(),
+                },
+            );
+        }
+        c
+    }
+
+    /// Adds a schema record read from the data section.
+    pub(crate) fn add_schema(&mut self, id: u16, name: &str, encoding: &str, data: &[u8]) {
+        if id == 0 {
+            return;
+        }
+        self.schemas.entry(id).or_insert_with(|| SchemaInfo {
+            name: name.into(),
+            encoding: encoding.into(),
+            data: Bytes::copy_from_slice(data),
+        });
+    }
+
+    /// Adds a channel record read from the data section.
+    pub(crate) fn add_channel(&mut self, ch: mcap::records::Channel) {
+        self.channels.entry(ch.id).or_insert_with(|| ChannelInfo {
+            topic: ch.topic.as_str().into(),
+            message_encoding: ch.message_encoding.as_str().into(),
+            schema_id: ch.schema_id,
+            metadata: ch.metadata,
+        });
+    }
+
+    /// The schema of channel `ch`, if it has one.
+    pub(crate) fn schema_of(&self, ch: &ChannelInfo) -> Option<&SchemaInfo> {
+        (ch.schema_id != 0)
+            .then(|| self.schemas.get(&ch.schema_id))
+            .flatten()
+    }
+
+    /// Heap bytes, roughly.
+    fn heap_size(&self) -> usize {
+        self.schemas
+            .values()
+            .map(|s| s.name.len() + s.encoding.len() + s.data.len() + 64)
+            .sum::<usize>()
+            + self
+                .channels
+                .values()
+                .map(|c| {
+                    c.topic.len()
+                        + c.message_encoding.len()
+                        + c.metadata
+                            .iter()
+                            .map(|(k, v)| k.len() + v.len() + 48)
+                            .sum::<usize>()
+                        + 96
+                })
+                .sum::<usize>()
+    }
+}
+
+/// One chunk of an indexed file: a scan unit.
+#[derive(Debug, Clone)]
+pub(crate) struct ChunkUnit {
+    pub index: ChunkIndex,
+    /// The whole chunk record (its midpoint decides its split).
+    pub bytes: Range<u64>,
+    /// The compressed records within it (what is fetched).
+    pub data: Range<u64>,
+    /// Messages in the chunk, from its message indexes when it has them.
+    pub rows: Option<u64>,
+    /// Per-chunk statistics: `log_time`, and `channel_id` and `topic` when
+    /// the chunk's message indexes name its channels.
+    pub stats: FileStatistics,
+}
+
+/// The parsed metadata of one MCAP file, under the options it was read with
+/// (they join the cache key).
+#[derive(Debug)]
+pub(crate) struct McapMetadata {
+    pub size: u64,
+    pub opts: McapOptions,
+    /// The schema of the table read.
+    pub arrow: SchemaRef,
+    /// The summary section, if the file has one.
+    pub summary: Option<Summary>,
+    /// The summary's channels and schemas.
+    pub catalog: Catalog,
+    /// Whether the summary lists every channel and schema (its statistics
+    /// say how many there are).
+    pub catalog_complete: bool,
+    /// Messages are read chunk by chunk through the chunk index.
+    pub indexed: bool,
+    /// The chunks, in file order (empty unless `indexed`).
+    pub chunks: Vec<ChunkUnit>,
+    /// Messages under the topic filter, from the summary's statistics,
+    /// when they say (no time filter).
+    pub count: Option<u64>,
+    /// The attachment indexes, when the summary lists every attachment.
+    pub attachments: Option<Vec<AttachmentIndex>>,
+    /// The metadata indexes, when the summary lists every metadata record.
+    pub metadata: Option<Vec<MetadataIndex>>,
+}
+
+impl FileMetadata for McapMetadata {
+    fn schema(&self) -> SchemaRef {
+        Arc::clone(&self.arrow)
+    }
+
+    fn statistics(&self) -> FileStatistics {
+        let rows = match self.opts.table {
+            Table::Messages => match (
+                self.count,
+                self.summary.as_ref().and_then(|s| s.stats.as_ref()),
+            ) {
+                (Some(n), _) => Precision::Exact(n),
+                (None, Some(s)) => Precision::Inexact(s.message_count),
+                (None, None) => Precision::Absent,
+            },
+            Table::Channels if self.catalog_complete => {
+                Precision::Exact(self.catalog.channels.len() as u64)
+            }
+            Table::Schemas if self.catalog_complete => {
+                Precision::Exact(self.catalog.schemas.len() as u64)
+            }
+            Table::Attachments => self
+                .attachments
+                .as_ref()
+                .map_or(Precision::Absent, |a| Precision::Exact(a.len() as u64)),
+            Table::Metadata => self
+                .metadata
+                .as_ref()
+                .map_or(Precision::Absent, |m| Precision::Exact(m.len() as u64)),
+            Table::Channels | Table::Schemas => Precision::Absent,
+        };
+        FileStatistics {
+            rows,
+            bytes: Precision::Exact(self.size),
+            ..FileStatistics::default()
+        }
+    }
+
+    fn heap_size(&self) -> usize {
+        size_of::<Self>()
+            + self.catalog.heap_size() * 2
+            + self.chunks.len() * (size_of::<ChunkUnit>() + 256)
+            + self.attachments.as_ref().map_or(0, |a| a.len() * 128)
+            + self.metadata.as_ref().map_or(0, |m| m.len() * 96)
+            + self.arrow.fields().len() * 64
+    }
+
+    fn unit_count(&self) -> Option<u64> {
+        self.indexed.then_some(self.chunks.len() as u64)
+    }
+
+    fn unit_statistics(&self, index: usize) -> Option<&FileStatistics> {
+        self.chunks.get(index).map(|c| &c.stats)
+    }
+}
+
+/// A map<string, string> field as Spark writes one.
+pub(crate) fn string_map(name: &str) -> Field {
+    let entries = Field::new(
+        "entries",
+        DataType::Struct(Fields::from(vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Utf8, true),
+        ])),
+        false,
+    );
+    Field::new(name, DataType::Map(Arc::new(entries), false), true)
+}
+
+/// The envelope columns of the messages table before `payload`.
+pub(crate) fn envelope_fields() -> Vec<Field> {
+    vec![
+        Field::new("topic", DataType::Utf8, true),
+        Field::new("channel_id", DataType::Int32, true),
+        Field::new("sequence", DataType::Int64, true),
+        Field::new("log_time", DataType::Int64, true),
+        Field::new("publish_time", DataType::Int64, true),
+        Field::new("message_encoding", DataType::Utf8, true),
+        Field::new("schema_name", DataType::Utf8, true),
+    ]
+}
+
+/// The schema of `table` (for messages, the envelope schema).
+pub(crate) fn table_schema(table: Table) -> SchemaRef {
+    let fields = match table {
+        Table::Messages => {
+            let mut f = envelope_fields();
+            f.push(Field::new("payload", DataType::Binary, true));
+            f
+        }
+        Table::Channels => vec![
+            Field::new("id", DataType::Int32, true),
+            Field::new("topic", DataType::Utf8, true),
+            Field::new("message_encoding", DataType::Utf8, true),
+            Field::new("schema_id", DataType::Int32, true),
+            Field::new("schema_name", DataType::Utf8, true),
+            string_map("metadata"),
+            Field::new("message_count", DataType::Int64, true),
+        ],
+        Table::Schemas => vec![
+            Field::new("id", DataType::Int32, true),
+            Field::new("name", DataType::Utf8, true),
+            Field::new("encoding", DataType::Utf8, true),
+            Field::new("data", DataType::Binary, true),
+        ],
+        Table::Attachments => vec![
+            Field::new("name", DataType::Utf8, true),
+            Field::new("media_type", DataType::Utf8, true),
+            Field::new("log_time", DataType::Int64, true),
+            Field::new("create_time", DataType::Int64, true),
+            Field::new("data", DataType::Binary, true),
+        ],
+        Table::Metadata => vec![
+            Field::new("name", DataType::Utf8, true),
+            string_map("metadata"),
+        ],
+    };
+    Arc::new(Schema::new(fields))
+}
+
+/// Bytes of `file` fetched once and read from by position.
+pub(crate) struct Window {
+    start: u64,
+    bytes: Vec<u8>,
+}
+
+impl Window {
+    pub(crate) fn new() -> Self {
+        Self {
+            start: 0,
+            bytes: Vec::new(),
+        }
+    }
+
+    /// Up to `n` bytes at `pos` (fewer at the end of the file), fetching
+    /// at least [`WINDOW`] bytes when they are not held.
+    async fn read(
+        &mut self,
+        io: &IoContext,
+        file: &FileRef,
+        pos: u64,
+        n: usize,
+    ) -> FormatResult<&[u8]> {
+        let end = pos.saturating_add(n as u64).min(file.size);
+        if pos >= end {
+            return Ok(&[]);
+        }
+        let held = self.start..self.start + self.bytes.len() as u64;
+        if pos < held.start || end > held.end {
+            let to = pos.saturating_add((n as u64).max(WINDOW)).min(file.size);
+            self.bytes = fetch(io, file, pos, to).await?;
+            self.start = pos;
+        }
+        let from =
+            usize::try_from(pos - self.start).map_err(|_| corrupt_footer("an offset too large"))?;
+        let to =
+            usize::try_from(end - self.start).map_err(|_| corrupt_footer("an offset too large"))?;
+        self.bytes
+            .get(from..to)
+            .ok_or_else(|| corrupt_footer("a short read of the summary"))
+    }
+}
+
+/// The bytes `start..end` of `file`.
+///
+/// # Errors
+/// What the scheduler reports (storage failures); a corrupt-footer error
+/// for a short read.
+pub(crate) async fn fetch(
+    io: &IoContext,
+    file: &FileRef,
+    start: u64,
+    end: u64,
+) -> FormatResult<Vec<u8>> {
+    let end = end.min(file.size);
+    if start >= end {
+        return Ok(Vec::new());
+    }
+    let chunks = io
+        .get_ranges(file, std::slice::from_ref(&(start..end)))
+        .await
+        .map_err(FormatError::Other)?;
+    let mut out = Vec::with_capacity(usize::try_from(end - start).unwrap_or(0));
+    for bytes in chunks {
+        out.extend_from_slice(&bytes);
+    }
+    if (out.len() as u64) != end - start {
+        return Err(corrupt_footer("a short read"));
+    }
+    Ok(out)
+}
+
+/// The summary section of `file`, if it has one.
+async fn read_summary(
+    io: &IoContext,
+    file: &FileRef,
+    limit: usize,
+) -> FormatResult<Option<Summary>> {
+    let mut reader = SummaryReader::new_with_options(
+        SummaryReaderOptions::default()
+            .with_file_size(file.size)
+            .with_record_length_limit(limit),
+    );
+    let mut window = Window::new();
+    // Start with the end of the file, where the footer and usually the
+    // whole summary are.
+    window
+        .read(io, file, file.size.saturating_sub(WINDOW), usize::MAX)
+        .await?;
+    check_summary(io, file, &mut window, limit).await?;
+    let mut pos = 0_u64;
+    while let Some(event) = reader.next_event() {
+        match event.map_err(|e| corrupt_footer(format!("an unreadable summary: {e}")))? {
+            SummaryReadEvent::ReadRequest(n) => {
+                let data = window.read(io, file, pos, n).await?;
+                let k = data.len();
+                reader.insert(k).copy_from_slice(data);
+                reader.notify_read(k);
+                pos += k as u64;
+            }
+            SummaryReadEvent::SeekRequest(to) => {
+                let target = match to {
+                    SeekFrom::Start(p) => Some(p),
+                    SeekFrom::End(d) => file.size.checked_add_signed(d),
+                    SeekFrom::Current(d) => pos.checked_add_signed(d),
+                };
+                let target = target
+                    .filter(|t| *t <= file.size)
+                    .ok_or_else(|| corrupt_footer("a summary offset past the end of the file"))?;
+                pos = target;
+                reader.notify_seeked(target);
+            }
+        }
+    }
+    Ok(reader.finish())
+}
+
+/// Walks the summary section record by record and checks each one's
+/// length fields ([`check::record`]) before the `mcap` crate parses them. A
+/// file whose footer cannot be read is left to the summary reader, which
+/// reports it.
+async fn check_summary(
+    io: &IoContext,
+    file: &FileRef,
+    window: &mut Window,
+    limit: usize,
+) -> FormatResult<()> {
+    // Footer record (opcode, length, 20 bytes) and the end magic.
+    const TAIL: u64 = 1 + 8 + 20 + 8;
+    let Some(footer_at) = file.size.checked_sub(TAIL) else {
+        return Ok(());
+    };
+    let footer = window.read(io, file, footer_at, 17).await?;
+    if footer.len() < 17 || footer[0] != 0x02 {
+        return Ok(());
+    }
+    let mut start = [0; 8];
+    start.copy_from_slice(&footer[9..17]);
+    let mut pos = u64::from_le_bytes(start);
+    if pos == 0 {
+        return Ok(());
+    }
+    if pos < MIN_FILE - TAIL || pos > footer_at {
+        return Err(corrupt_footer("a summary start outside the file"));
+    }
+    while pos < footer_at {
+        let head = window.read(io, file, pos, 9).await?;
+        if head.len() < 9 {
+            return Err(corrupt_footer("a summary record past the footer"));
+        }
+        let opcode = head[0];
+        let mut len = [0; 8];
+        len.copy_from_slice(&head[1..9]);
+        let len = u64::from_le_bytes(len);
+        let body = pos + 9;
+        let end = body
+            .checked_add(len)
+            .filter(|e| *e <= footer_at)
+            .ok_or_else(|| corrupt_footer("a summary record past the footer"))?;
+        let n = usize::try_from(len)
+            .ok()
+            .filter(|n| *n <= limit)
+            .ok_or_else(|| corrupt_footer("a summary record over the record length limit"))?;
+        let data = window.read(io, file, body, n).await?;
+        check::record(opcode, data)
+            .map_err(|e| corrupt_footer(format!("a damaged summary record: {e}")))?;
+        pos = end;
+    }
+    Ok(())
+}
+
+/// Whether `range` lies within a file of `size` bytes.
+fn within(start: u64, len: u64, size: u64) -> Option<Range<u64>> {
+    let end = start.checked_add(len)?;
+    (end <= size).then_some(start..end)
+}
+
+/// A chunk index checked against the file, as a unit.
+fn chunk_unit(index: &ChunkIndex, size: u64, catalog: &Catalog) -> FormatResult<ChunkUnit> {
+    let bytes = within(index.chunk_start_offset, index.chunk_length, size)
+        .ok_or_else(|| corrupt_footer("a chunk index past the end of the file"))?;
+    let data_start = index
+        .compressed_data_offset()
+        .map_err(|_| corrupt_footer("a chunk index with a bad offset"))?;
+    let data = within(data_start, index.compressed_size, size)
+        .filter(|d| d.end <= bytes.end)
+        .ok_or_else(|| corrupt_footer("a chunk index whose data overruns its chunk"))?;
+    if index.compression.is_empty() && index.compressed_size != index.uncompressed_size {
+        return Err(corrupt_footer("an uncompressed chunk whose sizes disagree"));
+    }
+    let k = index.message_index_offsets.len() as u64;
+    let rows = (k > 0)
+        .then(|| {
+            index
+                .message_index_length
+                .checked_sub(MESSAGE_INDEX_HEAD * k)
+        })
+        .flatten()
+        .filter(|entries| entries % 16 == 0)
+        .map(|entries| entries / 16);
+    let mut stats = FileStatistics {
+        rows: rows.map_or(Precision::Absent, Precision::Exact),
+        bytes: Precision::Exact(bytes.end - bytes.start),
+        columns: Vec::new(),
+    };
+    if let (Ok(lo), Ok(hi)) = (
+        i64::try_from(index.message_start_time),
+        i64::try_from(index.message_end_time),
+    ) && lo <= hi
+    {
+        let mut c = ColumnStatistics::new(ColumnPath::new("log_time"));
+        c.null_count = Precision::Exact(0);
+        c.min = Precision::Exact(ScalarValue::Int64(lo));
+        c.max = Precision::Exact(ScalarValue::Int64(hi));
+        stats.columns.push(c);
+    }
+    let ids: Vec<u16> = index.message_index_offsets.keys().copied().collect();
+    if let (Some(lo), Some(hi)) = (ids.first(), ids.last()) {
+        let mut c = ColumnStatistics::new(ColumnPath::new("channel_id"));
+        c.null_count = Precision::Exact(0);
+        c.min = Precision::Exact(ScalarValue::Int32(i32::from(*lo)));
+        c.max = Precision::Exact(ScalarValue::Int32(i32::from(*hi)));
+        stats.columns.push(c);
+        let topics: Option<Vec<&str>> = ids
+            .iter()
+            .map(|id| catalog.channels.get(id).map(|c| &*c.topic))
+            .collect();
+        if let Some(topics) = topics
+            && let (Some(lo), Some(hi)) = (topics.iter().min(), topics.iter().max())
+        {
+            let mut c = ColumnStatistics::new(ColumnPath::new("topic"));
+            c.null_count = Precision::Exact(0);
+            c.min = Precision::Exact(ScalarValue::Utf8((*lo).to_owned()));
+            c.max = Precision::Exact(ScalarValue::Utf8((*hi).to_owned()));
+            stats.columns.push(c);
+        }
+    }
+    Ok(ChunkUnit {
+        index: index.clone(),
+        bytes,
+        data,
+        rows,
+        stats,
+    })
+}
+
+/// The metadata of `file` under `opts`; `arrow` is the table's schema.
+///
+/// # Errors
+/// `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` for a file that is not MCAP,
+/// is truncated, or whose summary does not fit the file.
+pub(crate) async fn read_meta(
+    io: &IoContext,
+    file: &FileRef,
+    opts: &McapOptions,
+) -> FormatResult<McapMetadata> {
+    if file.size < MIN_FILE {
+        return Err(corrupt_footer("a file too short to be MCAP"));
+    }
+    if fetch(io, file, 0, 8).await? != mcap::MAGIC {
+        return Err(corrupt_footer("not an MCAP file (bad magic)"));
+    }
+    let summary = read_summary(io, file, opts.max_chunk).await?;
+    let stats = summary.as_ref().and_then(|s| s.stats.as_ref());
+    let catalog = summary.as_ref().map(Catalog::of).unwrap_or_default();
+    let catalog_complete = stats.is_some_and(|s| {
+        catalog.channels.len() == s.channel_count as usize
+            && catalog.schemas.len() == usize::from(s.schema_count)
+    });
+    // Chunks through the chunk index when the summary has one for every
+    // chunk (or says there are no messages).
+    let mut indexed = false;
+    let mut chunks = Vec::new();
+    if let Some(s) = &summary {
+        let empty = stats.is_some_and(|st| st.message_count == 0);
+        let all_indexed = !s.chunk_indexes.is_empty()
+            && stats.is_none_or(|st| st.chunk_count as usize == s.chunk_indexes.len());
+        if empty || all_indexed {
+            indexed = true;
+            for index in &s.chunk_indexes {
+                chunks.push(chunk_unit(index, file.size, &catalog)?);
+            }
+            chunks.sort_by_key(|c| c.bytes.start);
+            if chunks.windows(2).any(|w| w[0].bytes.end > w[1].bytes.start) {
+                return Err(corrupt_footer("chunk indexes that overlap"));
+            }
+        }
+    }
+    let attachments = summary.as_ref().and_then(|s| {
+        stats
+            .filter(|st| st.attachment_count as usize == s.attachment_indexes.len())
+            .map(|_| s.attachment_indexes.clone())
+    });
+    if let Some(a) = &attachments
+        && a.iter()
+            .any(|i| within(i.offset, i.length, file.size).is_none())
+    {
+        return Err(corrupt_footer(
+            "an attachment index past the end of the file",
+        ));
+    }
+    let metadata = summary.as_ref().and_then(|s| {
+        stats
+            .filter(|st| st.metadata_count as usize == s.metadata_indexes.len())
+            .map(|_| s.metadata_indexes.clone())
+    });
+    if let Some(m) = &metadata
+        && m.iter()
+            .any(|i| within(i.offset, i.length, file.size).is_none())
+    {
+        return Err(corrupt_footer("a metadata index past the end of the file"));
+    }
+    let count = count_of(opts, stats, &catalog, catalog_complete, &chunks);
+    Ok(McapMetadata {
+        size: file.size,
+        opts: opts.clone(),
+        arrow: table_schema(opts.table),
+        summary,
+        catalog,
+        catalog_complete,
+        indexed,
+        chunks,
+        count,
+        attachments,
+        metadata,
+    })
+}
+
+/// The messages a read returns, from the statistics, when they say.
+fn count_of(
+    opts: &McapOptions,
+    stats: Option<&mcap::records::Statistics>,
+    catalog: &Catalog,
+    complete: bool,
+    chunks: &[ChunkUnit],
+) -> Option<u64> {
+    let stats = stats?;
+    if opts.table != Table::Messages || opts.start.is_some() || opts.end.is_some() {
+        return None;
+    }
+    // The statistics answer only when they agree with themselves (the
+    // per-channel counts add up to the total) and with the message indexes
+    // where every chunk has them: a damaged count is read, never returned.
+    if per_channel_total(stats) != Some(stats.message_count) {
+        return None;
+    }
+    let indexed: Option<u64> = chunks
+        .iter()
+        .try_fold(0_u64, |n, c| c.rows.and_then(|r| n.checked_add(r)));
+    if !chunks.is_empty() && indexed.is_some_and(|n| n != stats.message_count) {
+        return None;
+    }
+    let Some(topics) = &opts.topics else {
+        return Some(stats.message_count);
+    };
+    if !complete {
+        return None;
+    }
+    catalog
+        .channels
+        .iter()
+        .filter(|(_, c)| topics.iter().any(|t| **t == *c.topic))
+        .map(|(id, _)| stats.channel_message_counts.get(id).copied().unwrap_or(0))
+        .try_fold(0_u64, u64::checked_add)
+}
+
+/// The sum of the statistics' per-channel message counts, `None` on
+/// overflow.
+pub(crate) fn per_channel_total(stats: &mcap::records::Statistics) -> Option<u64> {
+    stats
+        .channel_message_counts
+        .values()
+        .try_fold(0_u64, |n, c| n.checked_add(*c))
+}

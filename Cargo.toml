@@ -176,6 +176,9 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 snap = { version = "1", default-features = false }
 bzip2 = { version = "0.6", default-features = true }
 zstd = { version = "0.14", default-features = false }
+# The MCAP reader (F2, preview): only the sans-IO readers, pinned exactly. No default features, so its C `lz4`
+# and its own `zstd` stay out; chunks decompress through lz4_flex and zstd above (krishiv-io `mcap/codec.rs`).
+mcap = { version = "=0.26.0", default-features = false }
 regex = { version = "1.13", default-features = false }
 regex-automata = { version = "0.4", default-features = false }
 regex-syntax = { version = "0.8", default-features = false }

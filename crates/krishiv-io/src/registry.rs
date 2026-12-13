@@ -80,6 +80,8 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::avro::AvroFormat));
         let _ = r.register(Arc::new(crate::json::JsonFormat));
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
+        // Not a Spark source: a Krishiv extension, read-only, in preview.
+        let _ = r.register(Arc::new(crate::mcap::McapFormat));
         r
     }
 
@@ -195,6 +197,9 @@ mod tests {
     #[test]
     fn defaults_register_parquet_csv_and_avro() {
         let r = FormatRegistry::with_defaults();
-        assert_eq!(r.names(), ["avro", "csv", "json", "parquet", "text"]);
+        assert_eq!(
+            r.names(),
+            ["avro", "csv", "json", "mcap", "parquet", "text"]
+        );
     }
 }

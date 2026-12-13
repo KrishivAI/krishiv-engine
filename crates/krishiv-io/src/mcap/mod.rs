@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: Apache-2.0
+//! MCAP, the container format of ROS 2 robot logs: a read-only reader,
+//! labelled preview (row F2). `spark.read.format("mcap")` returns one row per
+//! message (the envelope: topic, channel, times, raw payload), or one of the
+//! side tables (`table` = channels, schemas, attachments or metadata). Spark
+//! has no MCAP source, so the format and its options are a Krishiv extension.
+//!
+//! Files are read with the sans-IO readers of the `mcap` crate (pinned,
+//! without its default features), and chunks decompress through the
+//! engine's own `zstd` and `lz4_flex` ([`codec`]). A file with a summary
+//! section and a chunk index is read chunk by chunk: each chunk is a scan
+//! unit, pruned by the `topics`, `startTime` and `endTime` options and by
+//! pushed predicates on `log_time`, `channel_id` and `topic`. A file without
+//! them (or a side table the summary does not list) is read in one linear
+//! pass. `count(*)` without a time filter is answered from the summary's
+//! statistics without reading a chunk.
+//!
+//! Writing MCAP and decoding ROS 2 CDR payloads are not supported.
+
+mod check;
+mod codec;
+mod decode;
+mod meta;
+mod options;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use arrow_schema::SchemaRef;
+use futures::future::BoxFuture;
+
+use self::decode::{McapDecoder, Plan, plan_of};
+use self::meta::{McapMetadata, read_meta};
+use self::options::{Decode, McapOptions, OPTIONS, Table};
+use crate::error::{FormatError, FormatResult, unsupported};
+use crate::format::{
+    Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, ScanUnit, Splittable,
+    UnitPlan,
+};
+use crate::io::{ByteRange, FileRef, IoContext};
+use crate::options::FormatOptions;
+use crate::request::ScanRequest;
+use crate::stats::{TriState, prune};
+
+/// Rows a unit is taken to hold when its chunk has no message index.
+fn estimated_rows(uncompressed: u64) -> u64 {
+    (uncompressed / 256).max(1)
+}
+
+/// Downcasts format metadata.
+fn mcap_meta(m: &dyn FileMetadata) -> FormatResult<&McapMetadata> {
+    let any: &dyn std::any::Any = m;
+    any.downcast_ref::<McapMetadata>()
+        .ok_or_else(|| FormatError::Corrupt("not MCAP metadata".to_owned()))
+}
+
+/// The units of `split` under `req` (see [`FileFormat::plan_units`]).
+fn plan_units(meta: &McapMetadata, split: &ByteRange, req: &ScanRequest) -> UnitPlan {
+    let mut plan = UnitPlan::default();
+    let whole = 0..meta.size;
+    let one = |rows: u64, plan: &mut UnitPlan| {
+        if split.owns(&whole) {
+            plan.owned += 1;
+            plan.units.push(ScanUnit {
+                index: 0,
+                first_row: 0,
+                rows,
+                bytes: whole.clone(),
+            });
+        }
+    };
+    match plan_of(meta, req) {
+        Plan::Count(n) => one(n, &mut plan),
+        Plan::Linear => one(estimated_rows(meta.size), &mut plan),
+        Plan::Catalog => one(
+            match meta.opts.table {
+                Table::Schemas => meta.catalog.schemas.len() as u64,
+                _ => meta.catalog.channels.len() as u64,
+            },
+            &mut plan,
+        ),
+        Plan::Records => {
+            let ranges: Vec<_> = match meta.opts.table {
+                Table::Attachments => meta
+                    .attachments
+                    .iter()
+                    .flatten()
+                    .map(|i| i.offset..i.offset + i.length)
+                    .collect(),
+                _ => meta
+                    .metadata
+                    .iter()
+                    .flatten()
+                    .map(|i| i.offset..i.offset + i.length)
+                    .collect(),
+            };
+            for (index, bytes) in ranges.into_iter().enumerate() {
+                if split.owns(&bytes) {
+                    plan.owned += 1;
+                    plan.units.push(ScanUnit {
+                        index,
+                        first_row: index as u64,
+                        rows: 1,
+                        bytes,
+                    });
+                }
+            }
+        }
+        Plan::Chunks => {
+            let opts = &meta.opts;
+            // The channels of the listed topics.
+            let wanted: Option<Vec<u16>> = opts.topics.as_ref().map(|topics| {
+                meta.catalog
+                    .channels
+                    .iter()
+                    .filter(|(_, c)| topics.iter().any(|t| **t == *c.topic))
+                    .map(|(id, _)| *id)
+                    .collect()
+            });
+            let mut first_row = 0;
+            for (index, c) in meta.chunks.iter().enumerate() {
+                if !split.owns(&c.bytes) {
+                    continue;
+                }
+                plan.owned += 1;
+                let i = &c.index;
+                let by_time = opts.start.is_some_and(|s| i.message_end_time < s)
+                    || opts.end.is_some_and(|e| i.message_start_time >= e);
+                let by_topic = wanted.as_ref().is_some_and(|w| {
+                    w.is_empty()
+                        || (!i.message_index_offsets.is_empty()
+                            && !i.message_index_offsets.keys().any(|k| w.contains(k)))
+                });
+                let by_predicate = req
+                    .predicate
+                    .as_ref()
+                    .is_some_and(|p| prune(p, &c.stats) == TriState::False);
+                if by_time || by_topic || by_predicate {
+                    plan.pruned_by_statistics += 1;
+                    continue;
+                }
+                let rows = c
+                    .rows
+                    .unwrap_or_else(|| estimated_rows(i.uncompressed_size));
+                plan.units.push(ScanUnit {
+                    index,
+                    first_row,
+                    rows,
+                    bytes: c.bytes.clone(),
+                });
+                first_row = first_row.saturating_add(rows);
+            }
+        }
+    }
+    plan
+}
+
+/// The MCAP format (see the module docs).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct McapFormat;
+
+impl FileFormat for McapFormat {
+    fn name(&self) -> &'static str {
+        "mcap"
+    }
+
+    fn options(&self) -> &'static crate::options::OptionSchema {
+        &OPTIONS
+    }
+
+    fn capabilities(&self, _o: &FormatOptions) -> Capabilities {
+        let mut c = Capabilities::new(Splittable::Yes);
+        c.self_describing = true;
+        c.statistics = true;
+        c
+    }
+
+    fn file_suffix(&self, _o: &FormatOptions) -> String {
+        ".mcap".to_owned()
+    }
+
+    fn infer_schema<'a>(
+        &'a self,
+        io: &'a IoContext,
+        files: &'a [FileRef],
+        o: &'a FormatOptions,
+    ) -> BoxFuture<'a, FormatResult<SchemaRef>> {
+        Box::pin(async move {
+            let opts = McapOptions::new(o).map_err(FormatError::Other)?;
+            if opts.decode == Decode::Envelope {
+                // The envelope and side tables have one schema for every file.
+                return Ok(meta::table_schema(opts.table));
+            }
+            let Some(first) = files.first() else {
+                return Err(FormatError::Other(crate::error::internal(
+                    "schema inference without files",
+                )));
+            };
+            let m = io
+                .read_metadata(self, first, MetadataNeeds::default(), o)
+                .await?;
+            Ok(m.schema())
+        })
+    }
+
+    fn read_metadata<'a>(
+        &'a self,
+        io: &'a IoContext,
+        file: &'a FileRef,
+        _needs: MetadataNeeds,
+        o: &'a FormatOptions,
+    ) -> BoxFuture<'a, FormatResult<Arc<dyn FileMetadata>>> {
+        Box::pin(async move {
+            let opts = McapOptions::new(o).map_err(FormatError::Other)?;
+            if opts.decode == Decode::Typed {
+                return Err(FormatError::Other(unsupported(
+                    "decode=typed for MCAP (preview: envelope reads only for now)",
+                )));
+            }
+            let m = read_meta(io, file, &opts).await?;
+            Ok(Arc::new(m) as Arc<dyn FileMetadata>)
+        })
+    }
+
+    fn plan_units(
+        &self,
+        m: &dyn FileMetadata,
+        split: &ByteRange,
+        req: &ScanRequest,
+    ) -> FormatResult<UnitPlan> {
+        Ok(plan_units(mcap_meta(m)?, split, req))
+    }
+
+    fn open<'a>(
+        &'a self,
+        _io: &'a IoContext,
+        m: Arc<dyn FileMetadata>,
+        units: UnitPlan,
+        req: &'a ScanRequest,
+        _o: &'a FormatOptions,
+    ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>> {
+        Box::pin(async move {
+            let any: Arc<dyn std::any::Any + Send + Sync> = m;
+            let meta = any
+                .downcast::<McapMetadata>()
+                .map_err(|_| FormatError::Corrupt("not MCAP metadata".to_owned()))?;
+            let d = McapDecoder::new(&meta, &units, req)?;
+            Ok(Box::new(d) as Box<dyn Decoder>)
+        })
+    }
+
+    fn writer<'a>(
+        &'a self,
+        _io: &'a IoContext,
+        _schema: SchemaRef,
+        _o: &'a FormatOptions,
+    ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
+        Box::pin(std::future::ready(Err(FormatError::Other(unsupported(
+            "writing MCAP (the MCAP format is read-only)",
+        )))))
+    }
+
+    fn check_write(&self, _schema: &SchemaRef, _o: &FormatOptions) -> FormatResult<()> {
+        Err(FormatError::Other(unsupported(
+            "writing MCAP (the MCAP format is read-only)",
+        )))
+    }
+}

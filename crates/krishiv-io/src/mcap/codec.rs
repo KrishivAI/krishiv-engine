@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The chunk decompressors the MCAP readers use, plugged in through
+//! [`mcap::sans_io::Decompressor`]: Zstandard through the engine's `zstd`
+//! (one streaming context, reused across chunks) and LZ4 through the
+//! engine's `lz4_flex` block decoder, with the LZ4 frame format parsed here
+//! (`lz4_flex`'s own frame decoder needs its `frame` feature and `twox-hash`,
+//! which this build leaves out). Frame and block checksums are skipped, not
+//! verified: an MCAP chunk carries its own CRC of the uncompressed bytes.
+//!
+//! Both are fed untrusted bytes: every size is checked before anything is
+//! allocated (an LZ4 block is at most its frame's declared block size, at
+//! most 4 MiB), and malformed input is an error, never a panic.
+
+use mcap::McapError;
+use mcap::sans_io::decompressor::{DecompressResult, Decompressor};
+
+/// The decompressors registered on every MCAP reader.
+pub(crate) fn decompressors() -> (ZstdChunk, Lz4Chunk) {
+    (ZstdChunk::default(), Lz4Chunk::default())
+}
+
+fn failed(reason: impl Into<String>) -> McapError {
+    McapError::DecompressionError(reason.into())
+}
+
+/// Zstandard chunks (`compression = "zstd"`).
+#[derive(Default)]
+pub(crate) struct ZstdChunk {
+    /// Made at the first chunk, with zstd's default window limit.
+    ctx: Option<zstd::zstd_safe::DCtx<'static>>,
+    /// zstd's hint of the input it wants next (0 before the first call).
+    hint: usize,
+}
+
+impl Decompressor for ZstdChunk {
+    fn next_read_size(&self) -> usize {
+        self.hint
+    }
+
+    fn decompress(&mut self, src: &[u8], dst: &mut [u8]) -> mcap::McapResult<DecompressResult> {
+        use zstd::zstd_safe::{DCtx, InBuffer, OutBuffer, get_error_name};
+        let ctx = match &mut self.ctx {
+            Some(ctx) => ctx,
+            none => none
+                .insert(DCtx::try_create().ok_or_else(|| failed("no memory for a zstd decoder"))?),
+        };
+        let mut source = InBuffer::around(src);
+        let mut sink = OutBuffer::around(dst);
+        self.hint = ctx
+            .decompress_stream(&mut sink, &mut source)
+            .map_err(|code| failed(format!("zstd: {}", get_error_name(code))))?;
+        Ok(DecompressResult {
+            consumed: source.pos(),
+            wrote: sink.pos(),
+        })
+    }
+
+    fn reset(&mut self) -> mcap::McapResult<()> {
+        use zstd::zstd_safe::{ResetDirective, get_error_name};
+        self.hint = 0;
+        if let Some(ctx) = &mut self.ctx {
+            ctx.reset(ResetDirective::SessionOnly)
+                .map_err(|code| failed(format!("zstd: {}", get_error_name(code))))?;
+        }
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        "zstd"
+    }
+}
+
+/// The magic number of an LZ4 frame.
+const LZ4_MAGIC: u32 = 0x184D_2204;
+/// Skippable frames: magic `0x184D2A50..=0x184D2A5F`.
+const SKIPPABLE_MASK: u32 = 0xFFFF_FFF0;
+const SKIPPABLE: u32 = 0x184D_2A50;
+/// History linked blocks may refer back into.
+const LZ4_WINDOW: usize = 64 << 10;
+
+/// Where an LZ4 stream is: what the next bytes are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lz4State {
+    /// A frame's magic number (4 bytes).
+    Magic,
+    /// FLG and BD (2 bytes).
+    Flags,
+    /// The rest of the frame descriptor: content size, dictionary id, HC.
+    Descriptor(usize),
+    /// A block's size word (4 bytes).
+    BlockSize,
+    /// A block's data.
+    Block { len: usize, raw: bool },
+    /// A block's checksum (4 bytes, skipped).
+    BlockChecksum,
+    /// The content checksum after the end mark (4 bytes, skipped).
+    ContentChecksum,
+    /// A skippable frame's size word (4 bytes).
+    SkipSize,
+    /// A skippable frame's remaining bytes.
+    Skip(u64),
+}
+
+/// The flags of the frame being read.
+#[derive(Debug, Clone, Copy, Default)]
+struct Lz4Frame {
+    independent: bool,
+    block_checksum: bool,
+    content_checksum: bool,
+    block_max: usize,
+}
+
+/// LZ4 frame chunks (`compression = "lz4"`).
+pub(crate) struct Lz4Chunk {
+    state: Lz4State,
+    frame: Lz4Frame,
+    /// Decoded bytes not yet handed over (one block at most).
+    pending: Vec<u8>,
+    /// How much of `pending` was handed over.
+    pending_pos: usize,
+    /// The frame's last [`LZ4_WINDOW`] decoded bytes, for linked blocks.
+    history: Vec<u8>,
+}
+
+impl Default for Lz4Chunk {
+    fn default() -> Self {
+        Self {
+            state: Lz4State::Magic,
+            frame: Lz4Frame::default(),
+            pending: Vec::new(),
+            pending_pos: 0,
+            history: Vec::new(),
+        }
+    }
+}
+
+fn u32_le(b: &[u8]) -> mcap::McapResult<u32> {
+    b.get(..4)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .map(u32::from_le_bytes)
+        .ok_or_else(|| failed("lz4: a truncated word"))
+}
+
+impl Lz4Chunk {
+    /// Bytes the current element needs before it can be consumed.
+    fn need(&self) -> usize {
+        match self.state {
+            Lz4State::Magic
+            | Lz4State::BlockSize
+            | Lz4State::BlockChecksum
+            | Lz4State::ContentChecksum
+            | Lz4State::SkipSize => 4,
+            Lz4State::Flags => 2,
+            Lz4State::Descriptor(n) => n,
+            Lz4State::Block { len, .. } => len,
+            // Any amount: skipped bytes are consumed as they come.
+            Lz4State::Skip(n) => usize::try_from(n).unwrap_or(usize::MAX).min(1),
+        }
+    }
+
+    /// Consumes the current element from `src` (which holds at least
+    /// [`Self::need`] bytes), returning the bytes consumed.
+    fn consume(&mut self, src: &[u8]) -> mcap::McapResult<usize> {
+        match self.state {
+            Lz4State::Magic => {
+                let magic = u32_le(src)?;
+                self.state = if magic == LZ4_MAGIC {
+                    Lz4State::Flags
+                } else if magic & SKIPPABLE_MASK == SKIPPABLE {
+                    Lz4State::SkipSize
+                } else {
+                    return Err(failed("lz4: not an LZ4 frame (bad magic)"));
+                };
+                Ok(4)
+            }
+            Lz4State::Flags => {
+                let (flg, bd) = (src[0], src[1]);
+                if flg >> 6 != 0b01 {
+                    return Err(failed("lz4: an unknown frame version"));
+                }
+                if flg & 0b10 != 0 || bd & 0x8F != 0 {
+                    return Err(failed("lz4: reserved frame bits set"));
+                }
+                if flg & 0b1 != 0 {
+                    return Err(failed("lz4: frames with a dictionary are not supported"));
+                }
+                let block_max = match (bd >> 4) & 0b111 {
+                    4 => 64 << 10,
+                    5 => 256 << 10,
+                    6 => 1 << 20,
+                    7 => 4 << 20,
+                    _ => return Err(failed("lz4: an invalid block size")),
+                };
+                self.frame = Lz4Frame {
+                    independent: flg & 0b10_0000 != 0,
+                    block_checksum: flg & 0b1_0000 != 0,
+                    content_checksum: flg & 0b100 != 0,
+                    block_max,
+                };
+                self.history.clear();
+                let content_size = if flg & 0b1000 != 0 { 8 } else { 0 };
+                // The content size (if present), then the header checksum.
+                self.state = Lz4State::Descriptor(content_size + 1);
+                Ok(2)
+            }
+            Lz4State::Descriptor(n) => {
+                self.state = Lz4State::BlockSize;
+                Ok(n)
+            }
+            Lz4State::BlockSize => {
+                let word = u32_le(src)?;
+                if word == 0 {
+                    self.state = if self.frame.content_checksum {
+                        Lz4State::ContentChecksum
+                    } else {
+                        Lz4State::Magic
+                    };
+                    return Ok(4);
+                }
+                let len = usize::try_from(word & 0x7FFF_FFFF)
+                    .map_err(|_| failed("lz4: a block too large"))?;
+                if len > self.frame.block_max {
+                    return Err(failed(format!(
+                        "lz4: a block of {len} bytes in a frame of {}-byte blocks",
+                        self.frame.block_max
+                    )));
+                }
+                self.state = Lz4State::Block {
+                    len,
+                    raw: word & 0x8000_0000 != 0,
+                };
+                Ok(4)
+            }
+            Lz4State::Block { len, raw } => {
+                let input = &src[..len];
+                self.pending.clear();
+                self.pending_pos = 0;
+                if raw {
+                    self.pending.extend_from_slice(input);
+                } else {
+                    self.pending.resize(self.frame.block_max, 0);
+                    let wrote = if self.frame.independent {
+                        lz4_flex::block::decompress_into(input, &mut self.pending)
+                    } else {
+                        lz4_flex::block::decompress_into_with_dict(
+                            input,
+                            &mut self.pending,
+                            &self.history,
+                        )
+                    }
+                    .map_err(|e| failed(format!("lz4: {e}")))?;
+                    self.pending.truncate(wrote);
+                }
+                if !self.frame.independent {
+                    self.history.extend_from_slice(&self.pending);
+                    let excess = self.history.len().saturating_sub(LZ4_WINDOW);
+                    self.history.drain(..excess);
+                }
+                self.state = if self.frame.block_checksum {
+                    Lz4State::BlockChecksum
+                } else {
+                    Lz4State::BlockSize
+                };
+                Ok(len)
+            }
+            Lz4State::BlockChecksum => {
+                self.state = Lz4State::BlockSize;
+                Ok(4)
+            }
+            Lz4State::ContentChecksum => {
+                self.state = Lz4State::Magic;
+                Ok(4)
+            }
+            Lz4State::SkipSize => {
+                self.state = Lz4State::Skip(u64::from(u32_le(src)?));
+                Ok(4)
+            }
+            Lz4State::Skip(left) => {
+                let n = usize::try_from(left).unwrap_or(usize::MAX).min(src.len());
+                let rest = left - n as u64;
+                self.state = if rest == 0 {
+                    Lz4State::Magic
+                } else {
+                    Lz4State::Skip(rest)
+                };
+                Ok(n)
+            }
+        }
+    }
+}
+
+impl Decompressor for Lz4Chunk {
+    fn next_read_size(&self) -> usize {
+        if self.pending_pos < self.pending.len() {
+            0
+        } else {
+            self.need()
+        }
+    }
+
+    fn decompress(&mut self, src: &[u8], dst: &mut [u8]) -> mcap::McapResult<DecompressResult> {
+        let mut consumed = 0;
+        let mut wrote = 0;
+        loop {
+            // Hand over what is decoded first.
+            if self.pending_pos < self.pending.len() {
+                let n = (self.pending.len() - self.pending_pos).min(dst.len() - wrote);
+                dst[wrote..wrote + n]
+                    .copy_from_slice(&self.pending[self.pending_pos..self.pending_pos + n]);
+                self.pending_pos += n;
+                wrote += n;
+                if self.pending_pos < self.pending.len() {
+                    break;
+                }
+            }
+            if wrote == dst.len() && matches!(self.state, Lz4State::Block { .. }) {
+                break;
+            }
+            let rest = &src[consumed..];
+            let need = self.need();
+            if rest.len() < need {
+                break;
+            }
+            consumed += self.consume(rest)?;
+        }
+        Ok(DecompressResult { consumed, wrote })
+    }
+
+    fn reset(&mut self) -> mcap::McapResult<()> {
+        self.state = Lz4State::Magic;
+        self.frame = Lz4Frame::default();
+        self.pending.clear();
+        self.pending_pos = 0;
+        self.history.clear();
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        "lz4"
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// An LZ4 frame of `blocks` (each compressed independently), with the
+    /// given flags, as a reference encoder would write it.
+    pub(crate) fn lz4_frame(data: &[u8], block: usize, checksums: bool) -> Vec<u8> {
+        let mut out = LZ4_MAGIC.to_le_bytes().to_vec();
+        let flg = 0b0110_0000 | if checksums { 0b1_0100 } else { 0 };
+        out.extend_from_slice(&[flg, 0x40, 0x00]);
+        for piece in data.chunks(block) {
+            let c = lz4_flex::block::compress(piece);
+            if c.len() < piece.len() {
+                out.extend_from_slice(&u32::try_from(c.len()).unwrap().to_le_bytes());
+                out.extend_from_slice(&c);
+            } else {
+                let word = u32::try_from(piece.len()).unwrap() | 0x8000_0000;
+                out.extend_from_slice(&word.to_le_bytes());
+                out.extend_from_slice(piece);
+            }
+            if checksums {
+                out.extend_from_slice(&[0; 4]);
+            }
+        }
+        out.extend_from_slice(&[0; 4]);
+        if checksums {
+            out.extend_from_slice(&[0; 4]);
+        }
+        out
+    }
+
+    /// Decodes `src` fed `step` bytes at a time into a `dst` of `out` bytes.
+    fn run(d: &mut dyn Decompressor, src: &[u8], total: usize, step: usize, out: usize) -> Vec<u8> {
+        let mut result = Vec::new();
+        let mut pos = 0;
+        let mut buf = vec![0; out];
+        while result.len() < total {
+            let end = (pos + step.max(d.next_read_size())).min(src.len());
+            let room = out.min(total - result.len());
+            let r = d.decompress(&src[pos..end], &mut buf[..room]).unwrap();
+            assert!(
+                r.consumed > 0 || r.wrote > 0 || end < src.len(),
+                "no progress"
+            );
+            pos += r.consumed;
+            result.extend_from_slice(&buf[..r.wrote]);
+        }
+        result
+    }
+
+    #[test]
+    fn lz4_frames_decode_in_any_pieces() {
+        let data: Vec<u8> = (0..200_000_u32)
+            .map(|i| ((i % 251) ^ (i / 997)).to_le_bytes()[0])
+            .collect();
+        for checksums in [false, true] {
+            let frame = lz4_frame(&data, 64 << 10, checksums);
+            for (step, out) in [(1, 1), (7, 3), (1 << 20, 1 << 20), (5, 70_000)] {
+                let mut d = Lz4Chunk::default();
+                assert_eq!(run(&mut d, &frame, data.len(), step, out), data);
+                d.reset().unwrap();
+                assert_eq!(run(&mut d, &frame, data.len(), step, out), data);
+            }
+        }
+    }
+
+    #[test]
+    fn lz4_skippable_frames_and_raw_blocks() {
+        let mut src = 0x184D_2A53_u32.to_le_bytes().to_vec();
+        src.extend_from_slice(&3_u32.to_le_bytes());
+        src.extend_from_slice(b"xyz");
+        let raw = b"plain";
+        src.extend_from_slice(&LZ4_MAGIC.to_le_bytes());
+        src.extend_from_slice(&[0x60, 0x40, 0]);
+        src.extend_from_slice(&(5_u32 | 0x8000_0000).to_le_bytes());
+        src.extend_from_slice(raw);
+        src.extend_from_slice(&[0; 4]);
+        let mut d = Lz4Chunk::default();
+        assert_eq!(run(&mut d, &src, 5, 2, 2), raw);
+    }
+
+    #[test]
+    fn lz4_garbage_is_an_error() {
+        let cases: [&[u8]; 5] = [
+            b"nope",
+            &[0x04, 0x22, 0x4D, 0x18, 0x00, 0x40, 0x00],
+            &[0x04, 0x22, 0x4D, 0x18, 0x60, 0x10, 0x00],
+            // A 1 GiB block in a 64 KiB frame.
+            &[0x04, 0x22, 0x4D, 0x18, 0x60, 0x40, 0x00, 0, 0, 0, 0x40],
+            // A block that does not decode.
+            &[
+                0x04, 0x22, 0x4D, 0x18, 0x60, 0x40, 0x00, 3, 0, 0, 0, 0xF0, 0xFF, 0xFF,
+            ],
+        ];
+        for src in cases {
+            let mut d = Lz4Chunk::default();
+            let mut out = [0; 64];
+            assert!(d.decompress(src, &mut out).is_err(), "{src:?}");
+        }
+    }
+
+    #[test]
+    fn zstd_streams_and_resets() {
+        let data: Vec<u8> = (0..100_000_u32).map(|i| (i % 13) as u8).collect();
+        let frame = zstd::bulk::compress(&data, 3).unwrap();
+        let mut d = ZstdChunk::default();
+        assert_eq!(run(&mut d, &frame, data.len(), 11, 4096), data);
+        d.reset().unwrap();
+        assert_eq!(run(&mut d, &frame, data.len(), 1 << 20, 1 << 20), data);
+        let mut out = [0; 16];
+        assert!(
+            ZstdChunk::default()
+                .decompress(b"garbage!", &mut out)
+                .is_err()
+        );
+    }
+}
