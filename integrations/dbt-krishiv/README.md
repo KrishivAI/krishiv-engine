@@ -3,7 +3,7 @@
 A [dbt](https://docs.getdbt.com) adapter for `krishiv server`. It connects with Arrow Flight SQL (ADBC) and uses the macros of
 dbt-spark. It needs dbt Core 1.12.
 
-**In development.** It is not on a package index; it has unit tests, and no test runs it against a server yet.
+**In development.** It is not on a package index; its tests are the unit tests and, against a server, dbt-spark's own.
 
 ```yaml
 # profiles.yml
@@ -44,7 +44,12 @@ The model's code runs in dbt's own process; its DataFrames run on the server, ov
 ## Tests
 
 ```sh
-uv run pytest
+uv run pytest                                                                        # unit tests, no server
+cargo build -p krishiv-cli --features server,delta && suite/run.sh --server-bin ../../target/debug/krishiv
 ```
+
+`suite/run.sh` fetches dbt-spark's functional tests at a pinned commit and runs them with this adapter.
+`suite/expectations.toml` lists the tests that fail today, each with the statement it waits for, and the tests that do not
+apply. A listed test that starts to pass fails the run until it is taken off the list.
 
 dbt is a trademark of dbt Labs, Inc. Krishiv is not affiliated with or endorsed by dbt Labs.

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import adbc_driver_flightsql.dbapi as flight
+import pyarrow as pa
 from adbc_driver_flightsql import DatabaseOptions
 from dbt.adapters.contracts.connection import Connection, ConnectionState, Credentials
 from dbt.adapters.events.logging import AdapterLogger
@@ -65,6 +66,41 @@ def _without_zone(value: Any) -> Any:
     return value
 
 
+_SPARK_TYPES = {
+    pa.null(): "void",
+    pa.bool_(): "boolean",
+    pa.int8(): "tinyint",
+    pa.int16(): "smallint",
+    pa.int32(): "int",
+    pa.int64(): "bigint",
+    pa.float32(): "float",
+    pa.float64(): "double",
+    pa.date32(): "date",
+}
+
+
+def spark_type(t: pa.DataType) -> str:
+    """Spark's name of a result column's type, as a model contract writes it.
+
+    A decimal has no precision here: dbt compares these names, and a contract may say `decimal` alone.
+    """
+    if pa.types.is_decimal(t):
+        return "decimal"
+    if pa.types.is_timestamp(t):
+        return "timestamp" if t.tz else "timestamp_ntz"
+    if pa.types.is_string(t) or pa.types.is_large_string(t) or pa.types.is_string_view(t):
+        return "string"
+    if pa.types.is_binary(t) or pa.types.is_large_binary(t) or pa.types.is_binary_view(t):
+        return "binary"
+    if pa.types.is_map(t):
+        return f"map<{spark_type(t.key_type)},{spark_type(t.item_type)}>"
+    if pa.types.is_list(t) or pa.types.is_large_list(t):
+        return f"array<{spark_type(t.value_type)}>"
+    if pa.types.is_struct(t):
+        return f"struct<{','.join(f'{f.name}:{spark_type(f.type)}' for f in t)}>"
+    return _SPARK_TYPES.get(t, str(t))
+
+
 class Cursor:
     """The part of DB-API that dbt-spark uses, over an ADBC cursor."""
 
@@ -116,7 +152,7 @@ class Cursor:
     def description(self) -> list[tuple[Any, ...]]:
         if self._schema is None:
             return []
-        return [(f.name, str(f.type), None, None, None, None, f.nullable) for f in self._schema]
+        return [(f.name, spark_type(f.type), None, None, None, None, f.nullable) for f in self._schema]
 
     def cancel(self) -> None:
         """Stops the running statement on the server."""

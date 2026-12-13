@@ -18,7 +18,16 @@ python = ["pandas>=2.2,<3", "pyspark-client>=4.0,<4.3"]
 Repository = "https://github.com/KrishivAI/krishiv-engine"
 
 [dependency-groups]
-dev = ["dbt-krishiv[python]", "pytest>=8", "ruff==0.17.1", "ty==0.0.89"]
+dev = [
+    "dbt-krishiv[python]",
+    "pytest>=8",
+    "ruff==0.17.1",
+    "ty==0.0.89",
+    # suite/: dbt-spark's functional tests against a server.
+    "dbt-tests-adapter>=1.20,<1.21",
+    "pytest-xdist>=3.8",
+    "tenacity>=9",
+]
 
 [build-system]
 requires = ["setuptools>=77"]
@@ -46,5 +55,6 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT"]
 python-version = "3.11"
 
 # dbt-core's `dbt` package hides ours from ty; at run time dbt extends its path over both.
+# `tests.functional` is dbt-spark's suite, which suite/run.sh fetches.
 [tool.ty.analysis]
-allowed-unresolved-imports = ["dbt.adapters.krishiv.**", "dbt.include.krishiv"]
+allowed-unresolved-imports = ["dbt.adapters.krishiv.**", "dbt.include.krishiv", "tests.functional.**"]

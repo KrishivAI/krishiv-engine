@@ -8,7 +8,7 @@ A dbt project can run its models on `krishiv server` in two ways.
 
 | | `dbt-krishiv` | dbt-spark's `session` method |
 |---|---|---|
-| Status | In development: not on a package index, and no test runs it against a server yet | Works with the released dbt-spark; its two faults below are not ours to fix |
+| Status | In development: not on a package index. Tested with dbt-spark's functional tests | Works with the released dbt-spark; its two faults below are not ours to fix |
 | Connection | Arrow Flight SQL (ADBC) | Spark Connect |
 | Needs where dbt runs | `dbt-krishiv`; no Java | `dbt-spark[session]` and `pyspark[connect]`; no Java |
 | dbt | Core 1.12 | tried with Core 1.12 and dbt-spark 1.11 |
@@ -121,6 +121,8 @@ refuses.
 | `persist_docs` on a Delta model | the comment is refused | leave it out |
 | `on_schema_change: append_new_columns` or `sync_all_columns` on a Delta model | adding the column is refused | `dbt run --full-refresh` after the change |
 | a contract with a `not_null` constraint on a Delta model | `SET NOT NULL` is refused | a `not_null` test |
+| a contract with a `check` constraint on a Delta model | `ADD CONSTRAINT` is refused | a dbt test |
+| `dbt clone` | `SHALLOW CLONE` is refused | `dbt run` in the other schema |
 | `grants` | not supported | [`GRANT` statements](access-control.md) outside dbt |
 | `incremental_strategy: merge`, and snapshots, on Parquet | refused by dbt-spark | `file_format: delta` |
 | a seed whose rows are longer than about 1,000 bytes, with `dbt-krishiv` | refused: the statement is over 1 MB | raise `krishiv.flightSql.maxStatementBytes` on the server |

@@ -9,7 +9,7 @@ from dbt_common.exceptions import DbtDatabaseError, DbtRuntimeError
 
 from dbt.adapters.krishiv import Plugin
 from dbt.adapters.krishiv.__version__ import version
-from dbt.adapters.krishiv.connections import Cursor, Handle, KrishivConnectionManager, KrishivCredentials
+from dbt.adapters.krishiv.connections import Cursor, Handle, KrishivConnectionManager, KrishivCredentials, spark_type
 
 
 class FakeCursor:
@@ -55,7 +55,7 @@ def test_a_percent_sign_stays_without_bindings():
 def test_rows_are_read_once_in_order():
     cursor = Cursor(FakeCursor(pa.table({"a": [1, 2, 3, 4], "b": ["w", "x", "y", "z"]})))
     cursor.execute("select")
-    assert [d[:2] for d in cursor.description] == [("a", "int64"), ("b", "string")]
+    assert [d[:2] for d in cursor.description] == [("a", "bigint"), ("b", "string")]
     assert cursor.fetchone() == (1, "w")
     assert cursor.fetchmany(1) == [(2, "x")]
     assert cursor.fetchall() == [(3, "y"), (4, "z")]
@@ -144,3 +144,27 @@ def test_the_plugin_loads_with_a_version_dbt_reads():
     assert Plugin.adapter.type() == "krishiv"
     assert Plugin.dependencies == ["spark"]
     assert VersionSpecifier.from_version_string(version).prerelease == "a1"
+
+
+@pytest.mark.parametrize(
+    ("arrow", "spark"),
+    [
+        (pa.int8(), "tinyint"),
+        (pa.int32(), "int"),
+        (pa.float32(), "float"),
+        (pa.bool_(), "boolean"),
+        (pa.large_string(), "string"),
+        (pa.binary(), "binary"),
+        (pa.date32(), "date"),
+        (pa.timestamp("us", tz="UTC"), "timestamp"),
+        (pa.timestamp("us"), "timestamp_ntz"),
+        (pa.decimal128(4, 2), "decimal"),
+        (pa.null(), "void"),
+        (pa.list_(pa.decimal128(4, 2)), "array<decimal>"),
+        (pa.map_(pa.string(), pa.int64()), "map<string,bigint>"),
+        (pa.struct([("a", pa.int16()), ("b", pa.list_(pa.string()))]), "struct<a:smallint,b:array<string>>"),
+        (pa.duration("us"), "duration[us]"),
+    ],
+)
+def test_a_contract_compares_the_names_spark_gives_its_types(arrow, spark):
+    assert spark_type(arrow) == spark
