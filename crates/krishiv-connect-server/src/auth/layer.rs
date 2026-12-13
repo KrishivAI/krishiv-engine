@@ -24,7 +24,7 @@ use tower::Service;
 use krishiv_session::auth::Surface;
 
 use super::ConnectAuth;
-use super::read_only::{APPLIED, READ_ONLY};
+use super::read_only::{APPLIED, NO_PATHS, READ_ONLY};
 use crate::server::PeerInfo;
 
 /// The path prefix of the Arrow Flight service (`arrow.flight.protocol.FlightService`), which
@@ -112,7 +112,7 @@ where
                 .await
             {
                 Ok(caller) => {
-                    let read_only = caller.read_only;
+                    let (read_only, no_paths) = (caller.read_only, caller.no_paths);
                     request.extensions_mut().insert(caller);
                     request.extensions_mut().insert(surface);
                     let mut response = inner.call(request).await?;
@@ -120,6 +120,12 @@ where
                         response
                             .headers_mut()
                             .insert(READ_ONLY, HeaderValue::from_static(APPLIED));
+                    }
+                    // A request that sent both gets the read-only session, which is stricter.
+                    if no_paths {
+                        response
+                            .headers_mut()
+                            .insert(NO_PATHS, HeaderValue::from_static(APPLIED));
                     }
                     Ok(response)
                 }

@@ -89,6 +89,7 @@ pub use mtls::{ClientCertificates, MtlsConfig, PrincipalFrom};
 pub use oidc_config::OidcConfig;
 pub use principals::{ImpersonationTarget, PrincipalPrivilege, PrincipalRights, PrincipalTable};
 pub use roles::RolePolicy;
+pub(crate) use roles::SYSTEM_UDF;
 pub use secret_ref::SecretRef;
 pub use server::{FailureCount, ImpersonationCount, ServerAuth};
 pub use throttle::FailureThrottle;
@@ -343,6 +344,9 @@ pub struct Authenticated {
     /// in [`crate::access::ReadOnlyPolicy`] for the session's life. A caller may always ask for
     /// less than its role allows.
     pub read_only: bool,
+    /// Whether the caller asked for a session that runs reads, writes and DDL under its grants but
+    /// uses no path and no client code (WR-1). A read-only request wins over it.
+    pub no_paths: bool,
 }
 
 impl Authenticated {
@@ -356,6 +360,7 @@ impl Authenticated {
             token_id: None,
             credential: None,
             read_only: false,
+            no_paths: false,
         }
     }
 
@@ -363,6 +368,13 @@ impl Authenticated {
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// This result asking for a no-paths session when `no_paths` is true (WR-1).
+    #[must_use]
+    pub fn with_no_paths(mut self, no_paths: bool) -> Self {
+        self.no_paths = no_paths;
         self
     }
 

@@ -238,7 +238,7 @@ async fn rows(session: &Session, call: CatalogCall) -> Result<RecordBatch, Krish
         // ON-E1: `Catalog::drop_temp_view` answers `false` in a read-only session (it has no error
         // to give); refused here, as `drop_global_temp_view` refuses, so the client never reads a
         // successful "did not exist" from a refused drop.
-        CatalogCall::DropTempView(_) if session.is_read_only() => {
+        CatalogCall::DropTempView(_) if session.is_restricted() => {
             Err(session.refuse_read_only(krishiv_session::StatementClass::Ddl))?
         }
         CatalogCall::DropTempView(view) => one_bool(c.drop_temp_view(&view)),

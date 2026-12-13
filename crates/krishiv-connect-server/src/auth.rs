@@ -187,7 +187,19 @@ impl ConnectAuth {
                 return Err(status_of(&error));
             }
         };
-        Ok(caller.with_read_only(read_only))
+        let no_paths = match read_only::asks_header(headers, read_only::NO_PATHS) {
+            read_only::Asked::Absent => false,
+            read_only::Asked::ReadOnly => true,
+            read_only::Asked::Unreadable => {
+                let error: KrishivError = krishiv_common::error::KrishivSessionModeNotAllowed {
+                    mode: "no-paths".to_owned(),
+                    what: format!("a {} header that is not exactly true", read_only::NO_PATHS),
+                }
+                .into();
+                return Err(status_of(&error));
+            }
+        };
+        Ok(caller.with_read_only(read_only).with_no_paths(no_paths))
     }
 
     /// [`Self::authenticate`] before the read-only header is applied.
@@ -414,6 +426,9 @@ pub fn provider_sessions(
             // ON-E1: a caller that asked for less gets a session that only reads, for its life.
             let session = if caller.read_only {
                 base.new_read_only_session_as_with_profile(principal, policy, profile)
+            } else if caller.no_paths {
+                // WR-1: reads and writes under its grants, no path, no client code.
+                base.new_no_paths_session_as_with_profile(principal, policy, profile)
             } else {
                 base.new_session_as_with_profile(principal, policy, profile)
             };
@@ -442,6 +457,8 @@ pub struct SessionOwner {
     /// Whether the session only reads (ON-E1): a read-only and a writable session of one caller
     /// never share a session id.
     read_only: bool,
+    /// Whether the session is a no-paths one (WR-1), for the same reason.
+    no_paths: bool,
 }
 
 impl SessionOwner {
@@ -463,6 +480,7 @@ impl SessionOwner {
                 Vec::new()
             },
             read_only: caller.read_only,
+            no_paths: caller.no_paths,
         }
     }
 
@@ -476,6 +494,7 @@ impl SessionOwner {
         Self {
             act_as_groups: Vec::new(),
             read_only: false,
+            no_paths: false,
             ..self.clone()
         }
     }

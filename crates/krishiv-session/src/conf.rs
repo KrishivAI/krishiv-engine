@@ -754,7 +754,7 @@ impl RuntimeConf {
     pub(crate) fn of(session: &Arc<crate::session::SessionState>) -> Self {
         Self {
             store: Arc::clone(&session.conf),
-            read_only: session.read_only.then(|| Arc::downgrade(session)),
+            read_only: session.mode.restricted().then(|| Arc::downgrade(session)),
         }
     }
 

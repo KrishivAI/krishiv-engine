@@ -481,6 +481,8 @@ impl SessionManager {
                 // ON-E1: a caller that asked for less gets the base session's rights read-only.
                 Ok(if caller.read_only {
                     base.new_read_only_session_with_profile(profile)
+                } else if caller.no_paths {
+                    base.new_no_paths_session_with_profile(profile)
                 } else {
                     base.new_session_with_profile(profile)
                 })
@@ -689,6 +691,8 @@ impl SessionManager {
         // still hands a read-only caller a read-only session, with the factory session's rights.
         let session = if caller.read_only && !session.is_read_only() {
             session.new_read_only_session_with_profile(session.spark_profile())
+        } else if caller.no_paths && !session.is_restricted() {
+            session.new_no_paths_session_with_profile(session.spark_profile())
         } else {
             session
         };

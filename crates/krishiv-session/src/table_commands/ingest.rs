@@ -151,7 +151,7 @@ impl Session {
         schema: SchemaRef,
         batches: impl Stream<Item = Result<RecordBatch, KrishivError>> + Send + 'static,
     ) -> Result<u64, KrishivError> {
-        if self.state.read_only {
+        if self.state.mode.reads_only() || (self.state.mode.restricted() && target.temporary) {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Write));
         }
         target.check()?;

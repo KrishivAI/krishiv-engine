@@ -351,7 +351,7 @@ impl Session {
         source: BatchSource,
         planner: Option<Arc<dyn SourcePlanner>>,
     ) -> Result<(), KrishivError> {
-        if self.state.read_only {
+        if self.state.mode.restricted() {
             return Err(self.refuse_read_only(krishiv_sql::StatementClass::Session));
         }
         if crate::catalog::is_reserved_view_name(name) {

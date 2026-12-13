@@ -1128,7 +1128,7 @@ impl Catalog<'_> {
     pub async fn drop_global_temp_view(&self, name: &str) -> Result<bool, KrishivError> {
         // ON-E1: a read-only session drops nothing, so it is refused before the existence check
         // (whether the view exists says nothing it may act on).
-        if self.session.is_read_only() {
+        if self.session.is_restricted() {
             return Err(self
                 .session
                 .refuse_read_only(krishiv_sql::StatementClass::Ddl));

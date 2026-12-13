@@ -26,8 +26,11 @@
 
 mod exec;
 mod index;
+mod managed_dirs;
 mod model;
 mod store;
+
+pub(crate) use managed_dirs::ManagedDirs;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
