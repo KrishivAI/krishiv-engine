@@ -16,6 +16,7 @@ mod build;
 mod conformance;
 mod damage;
 mod pushdown;
+mod typed;
 
 use std::sync::Arc;
 
@@ -115,8 +116,17 @@ impl Env {
     }
 
     fn try_schema(&self, o: &FormatOptions) -> Result<SchemaRef, KrishivError> {
+        self.try_schema_of(&[], o)
+    }
+
+    /// The schema of `files`: a typed read needs one to type its messages.
+    fn try_schema_of(
+        &self,
+        files: &[FileRef],
+        o: &FormatOptions,
+    ) -> Result<SchemaRef, KrishivError> {
         self.rt
-            .block_on(McapFormat.infer_schema(&self.io, &[], o))
+            .block_on(McapFormat.infer_schema(&self.io, files, o))
             .map_err(|e| e.into_error("(inferred)"))
     }
 
@@ -184,9 +194,11 @@ impl Env {
         reason = "a test helper: batches of one schema always concatenate"
     )]
     fn read(&self, file: &FileRef, o: &FormatOptions) -> Result<RecordBatch, KrishivError> {
-        let schema = self.try_schema(o)?;
+        let schema = self.try_schema_of(std::slice::from_ref(file), o)?;
         let batches = self.scan(file, &ScanRequest::all(Arc::clone(&schema)), o)?;
-        Ok(arrow_select::concat::concat_batches(&schema, &batches).unwrap())
+        // A scan relaxes nested fields to nullable, as Spark's file sources do.
+        let out = batches.first().map_or(schema, RecordBatch::schema);
+        Ok(arrow_select::concat::concat_batches(&out, &batches).unwrap())
     }
 
     /// The units a whole-file read of `file` plans.

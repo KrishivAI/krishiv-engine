@@ -49,6 +49,21 @@ otherwise from a read of the whole file.
 | `attachments` | `name`, `media_type`, `log_time`, `create_time`, `data` (binary) |
 | `metadata` | `name`, `metadata` (map) |
 
+## Typed messages
+
+With `decode` set to `typed`, the `payload` column is replaced by `message`, a struct decoded from the payload:
+
+- **Protobuf channels** decode with the channel's schema, a serialized `FileDescriptorSet`, the way `from_protobuf` does.
+  As there, a proto3 scalar left at its default reads as NULL.
+- **JSON channels** decode the way `from_json` does, into the struct the channel's JSON Schema describes. Its fields
+  come in name order, as Spark's JSON schema inference orders them. A property without a type reads as its JSON text,
+  and an object without `properties` as `map<string, string>`. `messageSchema` gives the struct instead, as DDL.
+
+Every selected channel must share one schema, so a file that mixes message types is read one type at a time, with
+`topics`. A malformed message fails the read (`FAILFAST`); read it with `decode` left at `envelope` to see the bytes.
+Other encodings, such as ROS 2 `cdr`, are not decoded yet. A typed read of a file without a summary section reads the
+file once to find its channels before it reads the messages.
+
 ## Filters and splits
 
 - `topics` and `WHERE topic = ...` or `topic IN (...)` skip the chunks that hold none of those topics.

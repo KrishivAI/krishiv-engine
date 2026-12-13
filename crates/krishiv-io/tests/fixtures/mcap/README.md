@@ -7,3 +7,11 @@ the licence is in `LICENSE` beside this file.
 
 Each `.json` file lists the records its `.mcap` file holds, in file order. The tests in
 `crates/krishiv-io/src/mcap/tests/conformance.rs` read every file and compare each table with them.
+
+## Typed samples
+
+`sample-protobuf.mcap` (protobuf `krishiv.sample.Pose` messages on `/pose` and `/pose_backup`, and JSON messages on
+`/diag`) and `sample-json.mcap` (JSON messages with a JSON Schema on `/status`) are written for this repository by
+`make-samples.py` beside them, with the MCAP project's Python writer (`mcap` 1.2.2, MIT) and `protobuf` 5.29. The script
+says what each message holds; `crates/krishiv-io/src/mcap/tests/typed.rs` reads them.
+

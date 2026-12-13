@@ -18,11 +18,13 @@ use mcap::records::{AttachmentIndex, ChunkIndex, MetadataIndex};
 use mcap::sans_io::{SummaryReadEvent, SummaryReader, SummaryReaderOptions};
 
 use super::check;
-use super::options::{McapOptions, Table};
+use super::decode::McapDecoder;
+use super::options::{Decode, McapOptions, Table};
+use super::typed::Typed;
 use crate::error::{FormatError, FormatResult};
-use crate::format::FileMetadata;
-use crate::io::{FileRef, IoContext};
-use crate::request::{ColumnPath, ScalarValue};
+use crate::format::{Decoder, FileMetadata, Step};
+use crate::io::{ByteRange, FileRef, IoContext};
+use crate::request::{ColumnPath, ScalarValue, ScanRequest};
 use crate::stats::{ColumnStatistics, FileStatistics, Precision};
 
 /// The bytes fetched at once while reading the summary.
@@ -41,7 +43,7 @@ pub(crate) fn corrupt_footer(reason: impl Into<String>) -> FormatError {
 }
 
 /// A schema record.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SchemaInfo {
     pub name: Arc<str>,
     pub encoding: Arc<str>,
@@ -185,6 +187,8 @@ pub(crate) struct McapMetadata {
     pub attachments: Option<Vec<AttachmentIndex>>,
     /// The metadata indexes, when the summary lists every metadata record.
     pub metadata: Option<Vec<MetadataIndex>>,
+    /// How payloads decode under `decode=typed`.
+    pub typed: Option<Typed>,
 }
 
 impl FileMetadata for McapMetadata {
@@ -267,6 +271,13 @@ pub(crate) fn envelope_fields() -> Vec<Field> {
         Field::new("message_encoding", DataType::Utf8, true),
         Field::new("schema_name", DataType::Utf8, true),
     ]
+}
+
+/// The schema of a typed messages read: the envelope, then `message`.
+pub(crate) fn typed_schema(typed: &Typed) -> SchemaRef {
+    let mut f = envelope_fields();
+    f.push(Field::new("message", typed.arrow_type(), true));
+    Arc::new(Schema::new(f))
 }
 
 /// The schema of `table` (for messages, the envelope schema).
@@ -620,10 +631,19 @@ pub(crate) async fn read_meta(
         return Err(corrupt_footer("a metadata index past the end of the file"));
     }
     let count = count_of(opts, stats, &catalog, catalog_complete, &chunks);
+    let typed = match opts.decode {
+        Decode::Envelope => None,
+        Decode::Typed if catalog_complete => Some(Typed::of(&catalog, opts)?),
+        Decode::Typed => Some(Typed::of(&scan_catalog(io, file, opts).await?, opts)?),
+    };
+    let arrow = match &typed {
+        None => table_schema(opts.table),
+        Some(t) => typed_schema(t),
+    };
     Ok(McapMetadata {
         size: file.size,
         opts: opts.clone(),
-        arrow: table_schema(opts.table),
+        arrow,
         summary,
         catalog,
         catalog_complete,
@@ -632,7 +652,43 @@ pub(crate) async fn read_meta(
         count,
         attachments,
         metadata,
+        typed,
     })
+}
+
+/// The channels and schemas of a file whose summary does not list them all:
+/// a read of the whole file (one chunk at a time, as a linear scan).
+async fn scan_catalog(io: &IoContext, file: &FileRef, opts: &McapOptions) -> FormatResult<Catalog> {
+    let scan_opts = McapOptions {
+        decode: Decode::Envelope,
+        table: Table::Channels,
+        topics: None,
+        start: None,
+        end: None,
+        message_schema: None,
+        ..opts.clone()
+    };
+    let meta = Arc::new(Box::pin(read_meta(io, file, &scan_opts)).await?);
+    let req = ScanRequest::all(Arc::clone(&meta.arrow));
+    let units = super::plan_units(&meta, &ByteRange::whole(file.size), &req);
+    let mut d = McapDecoder::new(&meta, &units, &req)?;
+    loop {
+        match d.step()? {
+            Step::NeedData(ranges) if ranges.is_empty() => d.push(Vec::new())?,
+            Step::NeedData(ranges) => {
+                let mut got = Vec::with_capacity(ranges.len());
+                for r in ranges {
+                    let bytes = fetch(io, file, r.start, r.end).await?;
+                    got.push((r, Bytes::from(bytes)));
+                }
+                d.push(got)?;
+            }
+            Step::Batch(_) => {}
+            Step::Done => break,
+        }
+    }
+    d.scanned()
+        .ok_or_else(|| corrupt_footer("an MCAP file whose channels could not be listed"))
 }
 
 /// The messages a read returns, from the statistics, when they say.

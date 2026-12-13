@@ -29,6 +29,7 @@ use super::check;
 use super::codec::decompressors;
 use super::meta::{Catalog, ChunkUnit, McapMetadata, per_channel_total};
 use super::options::Table;
+use super::typed::message_column;
 use crate::error::{FormatError, FormatResult, internal, unsupported};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::request::{Projector, ScanRequest};
@@ -383,7 +384,6 @@ pub(crate) struct McapDecoder {
     records: RecordRows,
     pending: BTreeMap<u64, Bytes>,
     pending_bytes: usize,
-    /// The uncompressed bytes of the chunk being read.
     /// The inflated size of the chunk being read or about to be (announced
     /// before it is built: [`Step::NeedData`] without ranges).
     chunk_bytes: usize,
@@ -392,6 +392,10 @@ pub(crate) struct McapDecoder {
     asked: Option<u64>,
     granted: Option<u64>,
     metrics: ScanUnitMetrics,
+    /// The time zone typed JSON messages read in.
+    zone: String,
+    /// The channels and schemas a linear read of the channels table met.
+    scanned: Option<Catalog>,
 }
 
 impl McapDecoder {
@@ -402,10 +406,15 @@ impl McapDecoder {
     ) -> FormatResult<Self> {
         let out_schema = req.output_schema().map_err(FormatError::Other)?;
         let opts = &meta.opts;
+        let column = if meta.typed.is_some() {
+            "message"
+        } else {
+            "payload"
+        };
         let with_payload = req
             .projection
             .iter()
-            .any(|p| p.0.first().is_some_and(|c| c == "payload"));
+            .any(|p| p.0.first().is_some_and(|c| c == column));
         let state = match plan_of(meta, req) {
             Plan::Count(n) => State::Count(if units.units.is_empty() { 0 } else { n }),
             Plan::Catalog => {
@@ -503,6 +512,8 @@ impl McapDecoder {
                 units: units.units.len() as u64,
                 ..ScanUnitMetrics::default()
             },
+            zone: "UTC".to_owned(),
+            scanned: None,
         })
     }
 
@@ -583,8 +594,25 @@ impl McapDecoder {
 
     fn emit_messages(&mut self) -> FormatResult<Step> {
         let rows = self.messages.len();
-        let columns = self.messages.finish()?;
+        let mut columns = self.messages.finish()?;
+        if let Some(typed) = &self.meta.typed
+            && self.messages.with_payload
+            && let Some((_, payload)) = columns.pop()
+        {
+            columns.push(("message", message_column(typed, &payload, &self.zone)?));
+        }
         self.emit(&columns, rows)
+    }
+
+    /// Sets the time zone typed JSON messages read in.
+    pub(crate) fn set_time_zone(&mut self, zone: &str) {
+        zone.clone_into(&mut self.zone);
+    }
+
+    /// The channels and schemas a linear read of the channels table met,
+    /// once it is done.
+    pub(crate) fn scanned(self) -> Option<Catalog> {
+        self.scanned
     }
 
     fn emit_records(&mut self) -> FormatResult<Step> {
@@ -687,11 +715,13 @@ impl McapDecoder {
             };
             if lin.finished {
                 if matches!(table, Table::Channels | Table::Schemas) {
+                    let scanned = lin.catalog.clone();
                     let counts = &lin.counts;
                     let (columns, rows) = catalog_columns(table, &lin.catalog, &|id| {
                         Some(counts.get(&id).copied().unwrap_or(0))
                     })?;
                     self.state = State::Done;
+                    self.scanned = Some(scanned);
                     return self.emit(&columns, rows);
                 }
                 return self.finish();
@@ -877,9 +907,9 @@ fn next_chunk(lin: &mut Linear, start: u64, b: &Bytes) -> Option<(u64, u64, Stri
                 return None;
             }
             let size = u64::from_le_bytes(b[h + 16..h + 24].try_into().ok()?);
-            let clen = u32::from_le_bytes(b[h + 28..h + 32].try_into().ok()?) as usize;
+            let compressed_len = u32::from_le_bytes(b[h + 28..h + 32].try_into().ok()?) as usize;
             let codec = b
-                .get(h + 32..h + 32 + clen)
+                .get(h + 32..h + 32 + compressed_len)
                 .map(|c| String::from_utf8_lossy(c).into_owned())
                 .unwrap_or_default();
             if lin.pos <= at {
@@ -931,11 +961,13 @@ fn plain_chunk(
 fn check_plain(body: &[u8]) -> Result<(), String> {
     // message_start_time, message_end_time, uncompressed_size,
     // uncompressed_crc, then the compression string and the records.
-    let clen = body
+    let compressed_len = body
         .get(28..32)
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as usize)
         .ok_or("a truncated chunk header")?;
-    let at = 32usize.checked_add(clen).ok_or("a bad chunk compression")?;
+    let at = 32usize
+        .checked_add(compressed_len)
+        .ok_or("a bad chunk compression")?;
     let n = body
         .get(at..at + 8)
         .map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8])))

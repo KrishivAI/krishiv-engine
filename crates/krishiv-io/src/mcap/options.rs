@@ -116,6 +116,8 @@ pub(crate) struct McapOptions {
     pub table: Table,
     /// The most bytes a chunk or record may hold.
     pub max_chunk: usize,
+    /// `messageSchema`: the struct of typed JSON messages, as DDL.
+    pub message_schema: Option<String>,
 }
 
 /// `value` as nanoseconds since the epoch: a non-negative integer, or a
@@ -229,6 +231,7 @@ impl McapOptions {
             decode,
             table,
             max_chunk: usize::try_from(max_chunk).unwrap_or(usize::MAX),
+            message_schema: o.str("messageSchema").map(str::to_owned),
         })
     }
 

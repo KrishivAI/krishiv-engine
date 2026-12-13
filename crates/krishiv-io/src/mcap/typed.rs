@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `decode=typed`: each message's payload decoded into a `message` struct
+//! column, in place of the `payload` bytes.
+//!
+//! Every channel a read selects (by `topics`) must carry one schema: the
+//! same message encoding, schema encoding, name and bytes. Protobuf channels
+//! (`protobuf` messages, a `protobuf` schema holding a `FileDescriptorSet`)
+//! decode with the engine's `from_protobuf` decoder; JSON channels (`json`
+//! messages, a `jsonschema` schema or none) with the reader behind
+//! `from_json`, into the struct `messageSchema` names or one mapped from the
+//! JSON Schema. A malformed payload fails the read (`FAILFAST`), the
+//! decoder's own error as the cause.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use arrow_array::cast::AsArray;
+use arrow_array::{Array, ArrayRef, BinaryArray, StringArray, new_null_array};
+use arrow_schema::DataType as ArrowType;
+use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
+use krishiv_kernels::json::{JsonOptions, ParseMode, read_json};
+use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
+use serde_json::Value;
+
+use super::meta::{Catalog, SchemaInfo};
+use super::options::McapOptions;
+use crate::error::{FormatError, FormatResult, unsupported};
+use crate::protobuf::{self, DescriptorSet};
+use crate::text::invalid_option;
+
+/// How deep a JSON Schema is mapped; deeper values read as JSON text.
+const MAX_DEPTH: usize = 32;
+
+/// How the payloads of a typed read decode.
+pub(crate) enum Typed {
+    /// Protobuf messages of one descriptor.
+    Protobuf(protobuf::Decoder),
+    /// JSON documents read into `target` (the Arrow form of a Spark struct).
+    Json {
+        /// The struct a document reads into.
+        target: ArrowType,
+    },
+}
+
+impl fmt::Debug for Typed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Protobuf(d) => write!(f, "Typed::Protobuf({:?})", d.arrow_type()),
+            Self::Json { target } => write!(f, "Typed::Json({target:?})"),
+        }
+    }
+}
+
+fn bad(reason: impl Into<String>) -> FormatError {
+    FormatError::Other(invalid_option("mcap", "decode", "typed", &reason.into()))
+}
+
+impl Typed {
+    /// The decoding of the channels `opts` selects from `catalog` (complete).
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` when the selected channels carry
+    /// different schemas, or a JSON channel has no schema to read into;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for another message encoding; the
+    /// descriptor errors of `from_protobuf`.
+    pub(crate) fn of(catalog: &Catalog, opts: &McapOptions) -> FormatResult<Self> {
+        // Each distinct (message encoding, schema) the selected channels use,
+        // with the topics that use it.
+        let mut kinds: BTreeMap<(String, Option<&SchemaInfo>), BTreeSet<String>> = BTreeMap::new();
+        for ch in catalog.channels.values() {
+            if opts
+                .topics
+                .as_ref()
+                .is_some_and(|t| !t.iter().any(|x| **x == *ch.topic))
+            {
+                continue;
+            }
+            let schema = catalog.schema_of(ch);
+            kinds
+                .entry((ch.message_encoding.to_string(), schema))
+                .or_default()
+                .insert(ch.topic.to_string());
+        }
+        let mut each = kinds.into_iter();
+        let Some(((encoding, schema), topics)) = each.next() else {
+            // No channel: an empty read, its message the struct the user
+            // named or an empty one.
+            return Ok(Self::Json {
+                target: json_target(None, opts)?.to_arrow(),
+            });
+        };
+        if let Some((_, other)) = each.next() {
+            let list = |t: BTreeSet<String>| t.into_iter().collect::<Vec<_>>().join(", ");
+            return Err(bad(format!(
+                "the selected channels have different schemas (topics {} and topics {}); \
+                 choose channels with one schema with the topics option",
+                list(topics),
+                list(other)
+            )));
+        }
+        match encoding.as_str() {
+            "protobuf" => {
+                if opts.message_schema.is_some() {
+                    return Err(FormatError::Other(invalid_option(
+                        "mcap",
+                        "messageSchema",
+                        opts.message_schema.as_deref().unwrap_or_default(),
+                        "messageSchema applies to JSON channels; protobuf channels carry their schema",
+                    )));
+                }
+                let Some(s) = schema.filter(|s| &*s.encoding == "protobuf") else {
+                    return Err(bad(
+                        "protobuf channels without a protobuf schema cannot be decoded",
+                    ));
+                };
+                let set = DescriptorSet::parse(&s.data).map_err(FormatError::Other)?;
+                let decoder = protobuf::Decoder::new(&set, &s.name, std::iter::empty())
+                    .map_err(FormatError::Other)?;
+                Ok(Self::Protobuf(decoder))
+            }
+            "json" => {
+                let mapped = match schema {
+                    _ if opts.message_schema.is_some() => None,
+                    None => None,
+                    Some(s) if &*s.encoding == "jsonschema" => Some(s),
+                    Some(s) => {
+                        return Err(FormatError::Other(unsupported(format!(
+                            "typed MCAP JSON channels with a '{}' schema (jsonschema is read, or give messageSchema)",
+                            s.encoding
+                        ))));
+                    }
+                };
+                Ok(Self::Json {
+                    target: json_target(mapped, opts)?.to_arrow(),
+                })
+            }
+            other => Err(FormatError::Other(unsupported(format!(
+                "decode=typed on MCAP '{other}' messages (protobuf and json are decoded; read the others with decode=envelope)"
+            )))),
+        }
+    }
+
+    /// The Arrow type of the `message` column.
+    pub(crate) fn arrow_type(&self) -> ArrowType {
+        match self {
+            Self::Protobuf(d) => d.arrow_type().clone(),
+            Self::Json { target } => target.clone(),
+        }
+    }
+
+    /// Decodes a batch of payloads (NULL stays NULL) in the time zone `zone`.
+    ///
+    /// # Errors
+    /// A malformed payload: the decoder's error as the cause of
+    /// `FAILED_READ_FILE.NO_HINT`.
+    pub(crate) fn decode(&self, payloads: &BinaryArray, zone: &str) -> FormatResult<ArrayRef> {
+        match self {
+            Self::Protobuf(d) => {
+                let rows: Vec<Option<&[u8]>> = payloads.iter().collect();
+                d.decode(&rows).map_err(FormatError::Failed)
+            }
+            Self::Json { target } => {
+                if matches!(target, ArrowType::Struct(f) if f.is_empty()) {
+                    return Ok(new_null_array(target, payloads.len()));
+                }
+                let text = utf8(payloads)?;
+                let zone: ZoneRef = resolve_zone(zone).map_err(FormatError::Other)?;
+                let opts = JsonOptions {
+                    mode: ParseMode::FailFast,
+                    ..JsonOptions::new()
+                };
+                read_json(&text, target, &opts, &zone, 0).map_err(FormatError::Failed)
+            }
+        }
+    }
+}
+
+/// The payloads as text, or a corrupt-data error naming the first that is
+/// not UTF-8.
+fn utf8(payloads: &BinaryArray) -> FormatResult<StringArray> {
+    let (offsets, values, nulls) = payloads.clone().into_parts();
+    for i in 0..payloads.len() {
+        if payloads.is_valid(i) && std::str::from_utf8(payloads.value(i)).is_err() {
+            return Err(FormatError::Corrupt(format!(
+                "a JSON message payload that is not UTF-8 (row {i} of a batch)"
+            )));
+        }
+    }
+    StringArray::try_new(offsets, values, nulls)
+        .map_err(|e| FormatError::Corrupt(format!("JSON message payloads: {e}")))
+}
+
+/// The struct a JSON message reads into: `messageSchema`, else the mapped
+/// JSON Schema `schema`, else (no channel) an empty struct.
+fn json_target(schema: Option<&SchemaInfo>, opts: &McapOptions) -> FormatResult<DataType> {
+    if let Some(ddl) = &opts.message_schema {
+        return message_schema(ddl);
+    }
+    let Some(s) = schema else {
+        return Ok(DataType::Struct(StructType::new(Vec::new())));
+    };
+    let doc: Value = serde_json::from_slice(&s.data)
+        .map_err(|e| bad(format!("the JSON Schema '{}' does not parse: {e}", s.name)))?;
+    match json_schema_type(&doc, 0) {
+        t @ DataType::Struct(_) => Ok(t),
+        _ => Err(bad(format!(
+            "the JSON Schema '{}' is not an object with properties; give its struct with messageSchema",
+            s.name
+        ))),
+    }
+}
+
+/// `messageSchema` as a struct: a struct type, or a list of fields as a
+/// table schema (`x DOUBLE, label STRING`).
+fn message_schema(ddl: &str) -> FormatResult<DataType> {
+    let refuse =
+        |reason: String| FormatError::Other(invalid_option("mcap", "messageSchema", ddl, &reason));
+    if ddl.trim().is_empty() {
+        return Err(refuse("the schema has no fields".to_owned()));
+    }
+    match krishiv_types::parse_data_type(ddl) {
+        Ok(t @ DataType::Struct(_)) => return Ok(t),
+        Ok(t) => {
+            if !ddl.contains(' ') {
+                return Err(refuse(format!("a {} is not a struct", t.sql())));
+            }
+        }
+        Err(_) => {}
+    }
+    match krishiv_types::parse_data_type(&format!("struct<{ddl}>")) {
+        Ok(t @ DataType::Struct(_)) => Ok(t),
+        Ok(t) => Err(refuse(format!("a {} is not a struct", t.sql()))),
+        Err(e) => Err(refuse(e.to_string())),
+    }
+}
+
+/// The Spark type of the JSON Schema `v`. Fields follow the order of their
+/// names, as Spark's JSON inference orders them; what the mapping cannot
+/// type (a union, a reference, a schema past [`MAX_DEPTH`]) reads as the
+/// value's JSON text.
+fn json_schema_type(v: &Value, depth: usize) -> DataType {
+    if depth > MAX_DEPTH {
+        return DataType::String;
+    }
+    let types: Vec<&str> = match v.get("type") {
+        Some(Value::String(t)) => vec![t.as_str()],
+        Some(Value::Array(ts)) => ts
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|t| *t != "null")
+            .collect(),
+        _ => Vec::new(),
+    };
+    match types.as_slice() {
+        ["object"] => {
+            match v.get("properties").and_then(Value::as_object) {
+                Some(props) => DataType::Struct(StructType::new(props.iter().map(|(name, p)| {
+                    StructField::new(name, json_schema_type(p, depth + 1), true)
+                }))),
+                None => DataType::Map(std::sync::Arc::new(MapType::new(
+                    DataType::String,
+                    DataType::String,
+                    true,
+                ))),
+            }
+        }
+        ["array"] => {
+            let item = v
+                .get("items")
+                .map_or(DataType::String, |i| json_schema_type(i, depth + 1));
+            DataType::Array(std::sync::Arc::new(ArrayType::new(item, true)))
+        }
+        ["integer"] => DataType::Long,
+        ["number"] => DataType::Double,
+        ["boolean"] => DataType::Boolean,
+        _ => DataType::String,
+    }
+}
+
+/// The `message` column of a batch whose payloads are `payload`.
+pub(crate) fn message_column(
+    typed: &Typed,
+    payload: &ArrayRef,
+    zone: &str,
+) -> FormatResult<ArrayRef> {
+    typed.decode(payload.as_binary::<i32>(), zone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_schemas_map_to_spark_types() {
+        let v: Value = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "b": {"type": "boolean"},
+                "a": {"type": ["number", "null"]},
+                "n": {"type": "integer"},
+                "s": {"type": "string", "format": "date-time"},
+                "l": {"type": "array", "items": {"type": "integer"}},
+                "o": {"type": "object"},
+                "u": {"anyOf": [{"type": "string"}, {"type": "integer"}]},
+                "w": {"type": "object", "properties": {"x": {"type": "number"}}}
+            }
+        });
+        assert_eq!(
+            json_schema_type(&v, 0).sql(),
+            "STRUCT<a: DOUBLE, b: BOOLEAN, l: ARRAY<BIGINT>, n: BIGINT, o: MAP<STRING, STRING>, \
+             s: STRING, u: STRING, w: STRUCT<x: DOUBLE>>"
+        );
+        let mut deep = serde_json::json!({"type": "integer"});
+        for _ in 0..100 {
+            deep = serde_json::json!({"type": "array", "items": deep});
+        }
+        let deep = json_schema_type(&deep, 0).sql();
+        assert!(
+            deep.contains("ARRAY<STRING>") && !deep.contains("BIGINT"),
+            "{deep}"
+        );
+    }
+
+    #[test]
+    fn message_schemas_are_structs_or_field_lists() {
+        for ddl in ["x DOUBLE, label STRING", "struct<x: double, label: string>"] {
+            assert_eq!(
+                message_schema(ddl).unwrap().sql(),
+                "STRUCT<x: DOUBLE, label: STRING>"
+            );
+        }
+        for bad in ["int", "x", "x NOPE", ""] {
+            let e = message_schema(bad).unwrap_err().into_error("f");
+            assert_eq!(
+                e.error_class(),
+                krishiv_common::error::ErrorClass::KrishivInvalidFormatOptionValue,
+                "{bad}: {e}"
+            );
+        }
+    }
+}

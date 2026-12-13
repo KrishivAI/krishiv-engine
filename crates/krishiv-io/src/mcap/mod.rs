@@ -22,6 +22,7 @@ mod codec;
 mod decode;
 mod meta;
 mod options;
+mod typed;
 
 #[cfg(test)]
 mod tests;
@@ -214,11 +215,6 @@ impl FileFormat for McapFormat {
     ) -> BoxFuture<'a, FormatResult<Arc<dyn FileMetadata>>> {
         Box::pin(async move {
             let opts = McapOptions::new(o).map_err(FormatError::Other)?;
-            if opts.decode == Decode::Typed {
-                return Err(FormatError::Other(unsupported(
-                    "decode=typed for MCAP (preview: envelope reads only for now)",
-                )));
-            }
             let m = read_meta(io, file, &opts).await?;
             Ok(Arc::new(m) as Arc<dyn FileMetadata>)
         })
@@ -239,14 +235,19 @@ impl FileFormat for McapFormat {
         m: Arc<dyn FileMetadata>,
         units: UnitPlan,
         req: &'a ScanRequest,
-        _o: &'a FormatOptions,
+        o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>> {
         Box::pin(async move {
             let any: Arc<dyn std::any::Any + Send + Sync> = m;
             let meta = any
                 .downcast::<McapMetadata>()
                 .map_err(|_| FormatError::Corrupt("not MCAP metadata".to_owned()))?;
-            let d = McapDecoder::new(&meta, &units, req)?;
+            let mut d = McapDecoder::new(&meta, &units, req)?;
+            if meta.typed.is_some() {
+                // The zone typed JSON reads in is the read's, not the
+                // cached metadata's.
+                d.set_time_zone(o.str("timeZone").unwrap_or("UTC"));
+            }
             Ok(Box::new(d) as Box<dyn Decoder>)
         })
     }
