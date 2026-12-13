@@ -31,7 +31,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_kernels::datetime_pattern::is_parse_by_new_parser;
 
-use super::convert::{JsonConverter, kind_of, wrong_token};
+use super::convert::{Cause, JsonConverter, kind_of};
 use super::decode::{JVal, shown_name};
 use crate::csv::convert::{Column, Conv, Kind, Val};
 use crate::error::{internal, unsupported};
@@ -120,7 +120,7 @@ impl Shape {
     }
 
     /// The type's SQL name, for errors.
-    fn sql(&self) -> String {
+    pub(crate) fn sql(&self) -> String {
         match self {
             Self::Leaf(_, name) => name.clone(),
             Self::Struct(fields, _) => {
@@ -160,18 +160,43 @@ pub(crate) enum NVal {
 
 /// Why a value did not convert.
 #[derive(Debug)]
-pub(crate) enum Fail {
+pub(crate) enum Fail<'r> {
     /// Kept with its bad parts null; the record is malformed (the error is
     /// the first cause, for FAILFAST).
-    Partial(NVal, Option<KrishivError>),
+    Partial(NVal, Option<Cause<'r>>),
     /// Not kept: the value is null and the record malformed.
-    Whole(Option<KrishivError>),
+    Whole(Option<Cause<'r>>),
     /// The scan fails (an unsupported conversion, a region time zone).
     Fatal(KrishivError),
 }
 
+impl From<KrishivError> for Fail<'_> {
+    fn from(e: KrishivError) -> Self {
+        // `JacksonParser.parse` lets a `SparkUpgradeException` through
+        // whatever the parse mode (`timeParserPolicy=EXCEPTION`).
+        if matches!(
+            e.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE" | "INVALID_TIMEZONE"
+        ) || is_parse_by_new_parser(&e)
+        {
+            Self::Fatal(e)
+        } else {
+            Self::Whole(Some(Cause::Raised(Box::new(e))))
+        }
+    }
+}
+
+impl From<Conv> for Fail<'_> {
+    fn from(c: Conv) -> Self {
+        match c {
+            Conv::Malformed => Self::Whole(None),
+            Conv::Fatal(e) => e.into(),
+        }
+    }
+}
+
 /// The first cause seen in a value.
-pub(crate) fn first(bad: &mut Option<Option<KrishivError>>, cause: Option<KrishivError>) {
+pub(crate) fn first<'r>(bad: &mut Option<Option<Cause<'r>>>, cause: Option<Cause<'r>>) {
     if bad.is_none() {
         *bad = Some(cause);
     }
@@ -183,13 +208,13 @@ impl JsonConverter<'_> {
     ///
     /// # Errors
     /// [`Fail`], as the module docs describe.
-    pub(crate) fn value(
+    pub(crate) fn value<'r>(
         &self,
-        shape: &Shape,
-        name: Option<&str>,
-        v: Option<&JVal>,
+        shape: &'r Shape,
+        name: Option<&'r str>,
+        v: Option<&'r JVal>,
         record: &str,
-    ) -> Result<NVal, Fail> {
+    ) -> Result<NVal, Fail<'r>> {
         let Some(v) = v else {
             return Ok(NVal::Null);
         };
@@ -198,23 +223,9 @@ impl JsonConverter<'_> {
         }
         match (shape, v) {
             (Shape::Leaf(kind, target), _) => {
-                match self.convert(kind, name, target, Some(v), record) {
-                    Ok(Val::Null) => Ok(NVal::Null),
-                    Ok(val) => Ok(NVal::Leaf(val)),
-                    Err(Conv::Malformed) => Err(Fail::Whole(None)),
-                    Err(Conv::Fatal(e)) => {
-                        // `JacksonParser.parse` lets a `SparkUpgradeException` through
-                        // whatever the parse mode (`timeParserPolicy=EXCEPTION`).
-                        if matches!(
-                            e.error_class().name(),
-                            "KRISHIV_UNSUPPORTED_FEATURE" | "INVALID_TIMEZONE"
-                        ) || is_parse_by_new_parser(&e)
-                        {
-                            Err(Fail::Fatal(e))
-                        } else {
-                            Err(Fail::Whole(Some(e)))
-                        }
-                    }
+                match self.convert(kind, name, target, Some(v), record)? {
+                    Val::Null => Ok(NVal::Null),
+                    val => Ok(NVal::Leaf(val)),
                 }
             }
             (Shape::Struct(fields, index), JVal::Object(members, ..)) => {
@@ -281,22 +292,20 @@ impl JsonConverter<'_> {
             }
             (_, JVal::Broken(_)) => Err(Fail::Whole(None)),
             // The wrong JSON kind for a struct, array or map.
-            _ => Err(Fail::Whole(
-                self.shown.then(|| wrong_token(name, &shape.sql(), v)),
-            )),
+            _ => Err(Fail::Whole(Some(Cause::Nested(name, shape, v)))),
         }
     }
 
     /// An object's members as a struct of `fields`: a member that fails
     /// outright is null (or keeps the earlier value of a repeated one), and
     /// the struct is then partial.
-    pub(crate) fn object(
+    pub(crate) fn object<'r>(
         &self,
-        fields: &[(String, Shape)],
+        fields: &'r [(String, Shape)],
         index: &HashMap<String, usize>,
-        members: &[(String, JVal)],
+        members: &'r [(String, JVal)],
         record: &str,
-    ) -> Result<NVal, Fail> {
+    ) -> Result<NVal, Fail<'r>> {
         let mut out = vec![NVal::Null; fields.len()];
         let mut bad = None;
         for (k, v) in members {

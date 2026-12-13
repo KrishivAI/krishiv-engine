@@ -305,3 +305,50 @@ fn the_cause_of_a_value_that_does_not_convert_reads_as_sparks() {
         assert!(got.contains("Malformed records are detected"), "{got}");
     }
 }
+
+/// A record with many failed values builds one error, the one `FAILFAST`
+/// shows, and none in the other modes: a float's error holds the whole
+/// record's text.
+#[test]
+fn a_record_builds_the_error_of_its_first_failure_only() {
+    let real = |n: &str| Field::new(n, DataType::Float64, true);
+    let element = DataType::Struct(vec![real("f"), real("g")].into());
+    let list = DataType::List(Arc::new(Field::new("element", element, true)));
+    let schema = Arc::new(Schema::new(vec![real("f"), Field::new("a", list, true)]));
+    let req = ScanRequest::all(schema);
+    let many = |one: &str| vec![one; 2_000].join(",");
+    let records = [
+        format!("{{\"a\":[{}]}}\n", many(r#"{"f":"x"}"#)),
+        format!("{{\"a\":[{}]}}\n", many(r#"{"f":[1],"g":{}}"#)),
+        format!("{{{}}}\n", many(r#""f":"x""#)),
+        format!("{{{}}}\n", many(r#""a":1"#)),
+        format!("[{}]\n", many(r#"{"f":"x"}"#)),
+    ];
+    let built = || super::convert::BUILT.with(std::cell::Cell::get);
+    for record in &records {
+        for (mode, errors) in [("FAILFAST", 1), ("PERMISSIVE", 0), ("DROPMALFORMED", 0)] {
+            let before = built();
+            let got = read(
+                record.as_bytes(),
+                &options(&serde_json::json!({"mode": mode})),
+                &req,
+            );
+            assert_eq!(got.is_err(), mode == "FAILFAST", "{mode}");
+            assert_eq!(built() - before, errors, "{mode}: {}", &record[..30]);
+        }
+    }
+}
+
+/// An array's element that fails outright fails the array with its own error,
+/// not that of a partial element before it (Spark 4.2.0 run of 2026-12-13).
+#[test]
+fn an_element_that_fails_outright_gives_the_array_its_error() {
+    let pair = DataType::Struct(vec![Field::new("y", DataType::Int64, true)].into());
+    let list = DataType::List(Arc::new(Field::new("element", pair, true)));
+    let req = ScanRequest::all(Arc::new(Schema::new(vec![Field::new("a", list, true)])));
+    let o = options(&serde_json::json!({"mode": "FAILFAST"}));
+    let e = read(b"{\"a\":[{\"y\":[1]},7]}\n", &o, &req).expect_err("a bad record");
+    let cause = e.causes().last().expect("a cause");
+    assert_eq!(cause.error_class(), ErrorClass::CannotParseJsonField);
+    assert!(cause.to_string().contains("STRUCT<y: BIGINT>"), "{cause}");
+}

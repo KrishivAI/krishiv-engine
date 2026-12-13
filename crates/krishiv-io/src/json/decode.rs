@@ -23,7 +23,7 @@ use krishiv_common::error::{
 };
 use krishiv_kernels::datetime_pattern::{Purpose, is_parse_by_new_parser};
 
-use super::convert::{JsonConverter, NonString};
+use super::convert::{Cause, JsonConverter, NonString};
 use super::count::{no_record, prefix_rows};
 use super::moved;
 use super::nested::{Fail, NVal, Shape, build, first, size_of};
@@ -1252,9 +1252,9 @@ pub(crate) struct JsonDecoder {
     prefix: Option<LineReader>,
     /// Rows accepted so far in the file, prefix included.
     row_no: i64,
-    /// Rows of a top-level array not yet in a batch, each with its
-    /// malformed cause (`Some`) when the array was partial.
-    pending: VecDeque<(Vec<NVal>, Option<Option<KrishivError>>)>,
+    /// Rows of a top-level array not yet in a batch, each with whether the
+    /// array was partial (never in `FAILFAST`, which failed at once).
+    pending: VecDeque<(Vec<NVal>, bool)>,
     /// The text of the array the pending rows came from.
     pending_raw: String,
     /// The approximate size of the pending rows.
@@ -1539,7 +1539,11 @@ impl JsonDecoder {
                     return self.malformed(raw, None);
                 };
                 match bad {
-                    Some(cause) => self.malformed_with(raw, cause, vals),
+                    Some(cause) => {
+                        let cause = cause.filter(|_| self.o.mode == Mode::FailFast);
+                        let cause = cause.map(|c| c.error(text));
+                        self.malformed_with(raw, cause, vals)
+                    }
                     None => {
                         self.accept(vals);
                         Ok(())
@@ -1552,7 +1556,7 @@ impl JsonDecoder {
                     return self.malformed(raw, None);
                 }
                 let mut rows = Vec::with_capacity(items.len());
-                let mut bad: Option<Option<KrishivError>> = None;
+                let mut bad: Option<Option<Cause<'_>>> = None;
                 for item in items {
                     // An element that is not an object makes the whole
                     // record malformed, with no rows; Spark's cause is
@@ -1570,20 +1574,23 @@ impl JsonDecoder {
                         // Spark passes an array's partial cause on
                         // unconverted: only a string that is not a float
                         // keeps its class.
-                        bad = Some(cause.filter(|c| {
-                            c.error_class()
-                                == ErrorClass::MalformedRecordInParsingCannotParseStringAsDatatype
-                        }));
+                        bad = Some(cause.filter(|c| matches!(c, Cause::NotAFloat(..))));
                     }
                     rows.push(vals);
+                }
+                if self.o.mode == Mode::FailFast
+                    && let Some(cause) = bad
+                {
+                    return Err(fail_fast(raw, cause.map(|c| c.error(text))));
                 }
                 // Every row of the array is kept (with the record's text when
                 // it is partial); the rows go out over later steps, a batch
                 // at a time.
+                let partial = bad.is_some();
                 self.pending_raw = raw.to_owned();
                 for vals in rows {
                     self.pending_held += vals.iter().map(size_of).sum::<usize>();
-                    self.pending.push_back((vals, bad.clone()));
+                    self.pending.push_back((vals, partial));
                 }
                 Ok(())
             }
@@ -1624,14 +1631,13 @@ impl JsonDecoder {
             self.pending_held = self
                 .pending_held
                 .saturating_sub(vals.iter().map(size_of).sum::<usize>());
-            match bad {
-                Some(cause) => {
-                    let raw = std::mem::take(&mut self.pending_raw);
-                    let r = self.malformed_with(&raw, cause, vals);
-                    self.pending_raw = raw;
-                    r?;
-                }
-                None => self.accept(vals),
+            if bad {
+                let raw = std::mem::take(&mut self.pending_raw);
+                let r = self.malformed_with(&raw, None, vals);
+                self.pending_raw = raw;
+                r?;
+            } else {
+                self.accept(vals);
             }
         }
         if self.pending.is_empty() {
@@ -1645,20 +1651,19 @@ impl JsonDecoder {
     /// did not convert (`Some(None)`: malformed without a cause). `None` when
     /// a string that cannot be decoded leaves the whole record null.
     #[expect(clippy::type_complexity, reason = "one private caller pair")]
-    fn row(
-        &self,
-        fields: &[(String, JVal)],
+    fn row<'r>(
+        &'r self,
+        fields: &'r [(String, JVal)],
         raw: &str,
-    ) -> FormatResult<Option<(Vec<NVal>, Option<Option<KrishivError>>)>> {
+    ) -> FormatResult<Option<(Vec<NVal>, Option<Option<Cause<'r>>>)>> {
         let conv = JsonConverter {
             dt: &self.dt,
             non_numeric: self.o.syntax.non_numeric,
             text: self.text,
             keyed_names: self.o.syntax.keyed_names(),
-            shown: self.o.mode == Mode::FailFast,
             moved: std::cell::Cell::new(false),
         };
-        let mut bad: Option<Option<KrishivError>> = None;
+        let mut bad: Option<Option<Cause<'r>>> = None;
         // The output column a member name gives, and its shape.
         let column = |name: &str| {
             let at = self.index.get(name).copied()?;
