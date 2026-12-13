@@ -628,6 +628,8 @@ mod subscripts;
 mod substring_in;
 #[path = "system_sessions.rs"]
 mod system_sessions;
+#[path = "system_streams.rs"]
+mod system_streams;
 #[path = "system_tables.rs"]
 mod system_tables;
 #[path = "table_commands.rs"]
