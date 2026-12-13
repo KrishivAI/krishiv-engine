@@ -766,6 +766,8 @@ mod write_under_file;
 mod xml_functions;
 #[path = "xml_source_goldens.rs"]
 mod xml_source_goldens;
+#[path = "xml_source_sql.rs"]
+mod xml_source_sql;
 
 /// `autotests = false` means a new `tests/*.rs` file is silently never built: fail until it is listed
 /// above (or given its own `[[test]]` entry in `Cargo.toml`, as the feature-gated ones are).

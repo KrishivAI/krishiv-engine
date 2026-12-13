@@ -56,7 +56,7 @@ use crate::store::{
 use crate::table_commands::namespace_names::written_namespace;
 
 /// The file formats a table can have.
-pub(crate) const PROVIDERS: &[&str] = &["parquet", "csv", "json", "text", "orc", "avro"];
+pub(crate) const PROVIDERS: &[&str] = &["parquet", "csv", "json", "text", "orc", "avro", "xml"];
 
 /// Whether `name` is a name Spark accepts for a new table or namespace: letters, digits and `_`.
 fn valid_name(name: &str) -> bool {
