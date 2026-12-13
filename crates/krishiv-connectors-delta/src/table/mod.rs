@@ -626,7 +626,7 @@ impl TableProvider for DeltaTable {
 
     /// The log's record counts, deletion vectors' cardinalities, partition values and statistics.
     /// `spark` answers what delta-spark does: bare calls only, `min` and `max` of integers and
-    /// dates, and `count` of a column only of a table without a file.
+    /// dates, and `count` of a column only of a table without a file; nothing under a filter.
     fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
         let options = &self.inner.scan_options;
         if options.ignore_corrupt_files || options.ignore_missing_files {
@@ -642,7 +642,16 @@ impl TableProvider for DeltaTable {
                 .iter()
                 .find(|p| p.field.name() == name)
         };
-        let summary = self.inner.summary.as_deref();
+        if question.filter.is_some()
+            && (spark || !question.filters_files(|c| partition(c).is_some()))
+        {
+            return None;
+        }
+        // It covers every file, so under a filter data columns have no answer.
+        let summary = match question.filter {
+            None => self.inner.summary.as_deref(),
+            Some(_) => None,
+        };
         let mut bounds = false;
         // The values of data columns, from the summary; the other aggregates are folded below.
         let mut values = Vec::with_capacity(question.aggregates.len());
@@ -682,6 +691,13 @@ impl TableProvider for DeltaTable {
         }
         let mut fold = PartitionFold::new(&folded);
         for u in self.inner.units.iter() {
+            let value = |name: &str| {
+                let p = partition(name)?;
+                partition_array(p, u.partition_values.get(&p.physical), &self.inner.name).ok()
+            };
+            if !question.keeps(value)? {
+                continue;
+            }
             let deleted = u.dv.cardinality().ok()?.unwrap_or(0);
             let live = u.records?.checked_sub(deleted)?;
             // delta-spark removes a file whose rows are all deleted, so what it answers for one that
@@ -689,10 +705,7 @@ impl TableProvider for DeltaTable {
             if bounds && deleted > 0 && live == 0 {
                 return None;
             }
-            fold.file(live, |name| {
-                let p = partition(name)?;
-                partition_array(p, u.partition_values.get(&p.physical), &self.inner.name).ok()
-            })?;
+            fold.file(live, value)?;
         }
         let MetadataAnswer {
             values: folded,

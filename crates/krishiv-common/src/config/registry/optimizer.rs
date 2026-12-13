@@ -246,7 +246,8 @@ pub static METADATA_ANSWERS: ConfigEntry = ConfigEntry {
           with the same table format answers too. `all`: also other shapes the metadata can \
           answer, so a missing or damaged data file that Spark would report may go unnoticed. \
           The rows are the same for every value. It covers Parquet and Delta tables: `count(*)`, \
-          and `count`, `min` and `max` of partition columns; on Delta also `min` and `max` of \
+          and `count`, `min` and `max` of partition columns, also under a filter that reads \
+          only partition columns (on Delta with `all`); on Delta also `min` and `max` of \
           integer and date columns, and with `all` `count` of any column, from the statistics in \
           the log.",
     scope: Scope::Session,

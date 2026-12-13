@@ -322,6 +322,50 @@ const ANSWERS: &[(&str, [bool; 2], [bool; 2])] = &[
     ),
     (
         "SELECT count(*) FROM t WHERE d = 1",
+        [true, true],
+        [false, true],
+    ),
+    (
+        "SELECT count(*), count(d), min(d), max(d) FROM t WHERE d IN (1, 2) AND d < 2 OR d = 3",
+        [true, true],
+        [false, true],
+    ),
+    (
+        "SELECT count(*), max(d) FROM t WHERE d > 7",
+        [true, true],
+        [false, true],
+    ),
+    (
+        "SELECT (SELECT count(*) FROM t WHERE d = 1), (SELECT max(d) FROM t WHERE d <> 3)",
+        [true, true],
+        [false, true],
+    ),
+    // A data column: in the filter, or aggregated under one.
+    (
+        "SELECT count(*) FROM t WHERE d = 1 AND v > 10",
+        [false, false],
+        [false, false],
+    ),
+    (
+        "SELECT count(v), max(id) FROM t WHERE d = 1",
+        [false, false],
+        [false, false],
+    ),
+    // It could raise, but does on no partition value.
+    (
+        "SELECT count(*) FROM t WHERE 6 / (d - 7) < -1 AND CAST(CAST(d AS STRING) AS INT) > 0",
+        [true, true],
+        [false, true],
+    ),
+    // Over Parquet the call reads `_metadata`; over Delta it is the constant `''`, for the scan too.
+    (
+        "SELECT count(*) FROM t WHERE d = 1 AND input_file_name() <> ''",
+        [false, false],
+        [false, true],
+    ),
+    // A filter that gives each row its own value.
+    (
+        "SELECT count(*) FROM t WHERE d = 1 AND rand(7) < 2",
         [false, false],
         [false, false],
     ),
@@ -390,6 +434,30 @@ fn a_union_numbers_its_partitions_as_the_scan_does() {
          UNION ALL SELECT id FROM range(0, 4, 1, 2)) ORDER BY n, p",
         [true, true],
     );
+}
+
+/// A filter that raises on a partition value raises as the scan does, in every mode.
+#[test]
+fn a_filter_that_raises_is_left_to_the_scan() {
+    let (_dir, s) = table("parquet");
+    let sql = "SELECT count(*) FROM t WHERE 6 / d > 2";
+    for mode in ["off", "spark", "all"] {
+        assert!(!answered(&s, mode, sql), "{mode}");
+        let e = block_on(async { s.sql(sql).await?.collect().await }).unwrap_err();
+        assert!(e.to_string().contains("DIVIDE_BY_ZERO"), "{mode}: {e}");
+    }
+    // Only the directory of a file without a row raises: the scan has no row to raise on.
+    let dir = tempfile::tempdir().unwrap();
+    for (d, rows) in [(1, 3), (2, 2), (0, 0)] {
+        let df = block_on(s.sql(&format!("SELECT id FROM range(0, {rows}, 1, 1)"))).unwrap();
+        let path = dir.path().join(format!("d={d}")).display().to_string();
+        block_on(df.write().format("parquet").save(&path)).unwrap();
+    }
+    let sql = format!(
+        "SELECT count(*) FROM parquet.`{}` WHERE 6 / d > 2",
+        dir.path().display()
+    );
+    same_rows(&s, &sql, [false, false]);
 }
 
 #[test]
@@ -470,7 +538,7 @@ fn deletion_vectors_are_subtracted() {
     block_on(s.sql(&format!("DELETE FROM delta.`{path}` WHERE id IN (2, 4, 5)"))).unwrap();
     // Rows of the files are not rows of the table now: the scan keeps a column.
     assert!(normalized(&optimized(&s, &plain)).contains("Scan [id]"));
-    same_rows(&s, &filtered, [false, false]);
+    same_rows(&s, &filtered, [false, true]);
     for sql in [
         format!("SELECT count(*), min(d), max(d) FROM delta.`{path}`"),
         format!("SELECT count(*) FROM delta.`{path}`"),
@@ -553,6 +621,19 @@ fn partition_columns_by_type() {
             [false, true],
         );
         same_rows(&s, &format!("SELECT count(*) FROM {t}"), [true, true]);
+        // The filter gives a NULL partition the scan's answer: not kept, unless it asks for NULL.
+        for filter in [
+            format!("p = CAST({low} AS {ty})"),
+            format!("p <> CAST({low} AS {ty})"),
+            format!("NOT (p <=> CAST({high} AS {ty}))"),
+            "p IS NULL".to_owned(),
+        ] {
+            same_rows(
+                &s,
+                &format!("SELECT count(*), count(p) FROM {t} WHERE {filter}"),
+                [false, true],
+            );
+        }
         // Only the NULL partition is left: the bounds are NULL, whatever the type's order.
         run(&s, &[&format!("DELETE FROM {t} WHERE p IS NOT NULL")]);
         same_rows(

@@ -4,17 +4,19 @@
 //!
 //! [`Planner::metadata_answer`] recognises an `Aggregate` without grouping keys over a scan, or
 //! over projections of plain columns of one, and asks the table ([`TableProvider::answer`])
-//! for every aggregate at once. With an answer the plan is a projection of the values over one
-//! row; without one (a shape, a type or a file the metadata cannot prove) the query scans as
-//! before. Nothing here reads a file, and nothing here raises: "cannot tell" is `None`.
+//! for every aggregate at once. A filter directly over the scan goes with the question
+//! ([`PartitionFilter`]): a table answers when it reads only partition columns. With an answer
+//! the plan is a projection of the values over one row; without one (a shape, a type or a file
+//! the metadata cannot prove) the query scans as before. Nothing here reads a file, and nothing
+//! here raises: "cannot tell", a filter that raises on a partition value included, is `None`.
 //!
-//! What never matches: a filter, a `FILTER` clause, a computed column, `_metadata`, a sample, a
-//! shared subplan (it is planned once for all its readers, behind a `CteRef`), and anything
-//! under a security barrier. Only a caller that reads asks
+//! What never matches: a filter that is not deterministic or runs a subquery or Python, a
+//! `FILTER` clause, a computed column, `_metadata`, a sample, a shared subplan (it is planned
+//! once for all its readers, behind a `CteRef`), and anything under a security barrier. Only a caller that reads asks
 //! ([`PlanningContext::with_metadata_answers`](super::PlanningContext::with_metadata_answers)).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -22,7 +24,8 @@ use arrow_array::types::{
     Date32Type, Decimal32Type, Decimal64Type, Decimal128Type, Int8Type, Int16Type, Int32Type,
     Int64Type, TimestampMicrosecondType,
 };
-use arrow_array::{Array, ArrayRef};
+use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
+use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::config::{Config, ConfigValue, METADATA_ANSWERS};
 use krishiv_plan::{
     AttrId, Expr, ExprNode, FunctionId, FunctionKind, Literal, LogicalPlan, PlanNode, ResolvedExpr,
@@ -30,13 +33,25 @@ use krishiv_plan::{
 };
 use krishiv_types::DataType;
 
-use super::build::{Planned, Planner, one_row, source_name};
+use super::build::{Planned, Planner, one_row, source_name, with_columns_of};
+use super::eval::{Compiled, EvalEnv};
 use super::explain::ExplainNode;
+use super::python_udf::has_python_udf;
 use super::subquery::has_subquery;
 use crate::error::Result;
+use crate::operators::Predicate;
+use crate::physical::{Values, compile_all};
 
 /// The table column behind each attribute, and whether it kept its name.
 type Columns = HashMap<AttrId, (String, bool)>;
+
+/// What [`scanned_columns`] finds under an aggregate.
+struct Scanned<'a> {
+    scan: &'a krishiv_plan::Scan,
+    columns: Columns,
+    /// The filter directly over the scan.
+    filter: Option<&'a Arc<Expr>>,
+}
 
 /// Which shapes are answered (`krishiv.optimizer.metadataAnswers`, other than `off`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +106,88 @@ pub struct MetadataQuestion {
     /// Whether each output is a bare aggregate call over a column that kept its name.
     /// delta-spark answers only those.
     pub bare: bool,
+    /// Only the rows this keeps are aggregated.
+    pub filter: Option<PartitionFilter>,
+}
+
+impl MetadataQuestion {
+    /// Whether the filter, if any, reads only columns `is_partition` names: then it keeps or
+    /// drops whole files.
+    pub fn filters_files(&self, is_partition: impl Fn(&str) -> bool) -> bool {
+        self.filter
+            .as_ref()
+            .is_none_or(|f| f.schema.fields().iter().all(|c| is_partition(c.name())))
+    }
+
+    /// Whether the rows of a file whose partition column `name` holds the one value of
+    /// `value(name)` pass the filter. `None`: it could not be evaluated.
+    pub fn keeps(&self, value: impl Fn(&str) -> Option<ArrayRef>) -> Option<bool> {
+        self.filter.as_ref().map_or(Some(true), |f| f.keeps(value))
+    }
+}
+
+/// The filter of a [`MetadataQuestion`], evaluated as the scan's `Filter` evaluates it, on one
+/// row of partition values per file.
+#[derive(Clone, Debug)]
+pub struct PartitionFilter {
+    /// The table columns it reads.
+    schema: SchemaRef,
+    predicate: Compiled,
+}
+
+impl PartitionFilter {
+    /// `predicate` over the rows of `scan`, whose table has the columns `table`. `None` when it is
+    /// not deterministic, or runs a subquery or Python.
+    fn new(
+        predicate: &Expr,
+        scan: &krishiv_plan::Scan,
+        table: &Schema,
+        env: &EvalEnv,
+    ) -> Option<Self> {
+        if !krishiv_plan::is_deterministic(predicate)
+            || has_subquery(predicate)
+            || has_python_udf(predicate)
+        {
+            return None;
+        }
+        let read = with_columns_of(Some(HashSet::new()), predicate)?;
+        let mut layout = Vec::new();
+        let mut fields = Vec::new();
+        for c in scan.output.iter().filter(|c| read.contains(&c.id)) {
+            layout.push(c.id);
+            fields.push(Arc::clone(
+                table.fields().iter().find(|f| *f.name() == c.name)?,
+            ));
+        }
+        let schema = Arc::new(Schema::new(fields));
+        let values = Values {
+            env,
+            subqueries: &[],
+        };
+        let predicate = compile_all(&[predicate], &layout, &schema, &values)
+            .ok()?
+            .pop()?;
+        Some(Self {
+            schema,
+            predicate: Compiled(predicate),
+        })
+    }
+
+    /// `None` when it raises on these values: the query then scans, and the scan raises (or not,
+    /// for a file without a row).
+    fn keeps(&self, value: impl Fn(&str) -> Option<ArrayRef>) -> Option<bool> {
+        let columns = self
+            .schema
+            .fields()
+            .iter()
+            .map(|f| value(f.name()))
+            .collect::<Option<Vec<_>>>()?;
+        let one = RecordBatchOptions::new().with_row_count(Some(1));
+        let row =
+            RecordBatch::try_new_with_options(Arc::clone(&self.schema), columns, &one).ok()?;
+        let kept = Predicate::evaluate(&self.predicate, &row).ok()?;
+        (kept.len() == 1).then(|| kept.is_valid(0) && kept.value(0))
+    }
 }
 
 /// A table's answer to a [`MetadataQuestion`].
@@ -291,13 +388,30 @@ impl Planner<'_> {
         let Some(mode) = AnswerMode::of(&self.cx.config) else {
             return Ok(None);
         };
-        let Some((scan, columns)) = scanned_columns(input) else {
+        let Some(Scanned {
+            scan,
+            columns,
+            filter,
+        }) = scanned_columns(input)
+        else {
             return Ok(None);
         };
-        let Some((calls, question)) = question(mode, &columns, aggregates) else {
+        let Some((calls, mut question)) = question(mode, &columns, aggregates) else {
             return Ok(None);
         };
-        let Some(answer) = self.cx.tables.provider(scan)?.answer(&question) else {
+        let provider = self.cx.tables.provider(scan)?;
+        if let Some(predicate) = filter {
+            // An error opening the scan is the scan's to raise.
+            let Ok(factory) = provider.scan() else {
+                return Ok(None);
+            };
+            question.filter =
+                PartitionFilter::new(predicate, scan, &factory.table_schema(), &self.env);
+            if question.filter.is_none() {
+                return Ok(None);
+            }
+        }
+        let Some(answer) = provider.answer(&question) else {
             return Ok(None);
         };
         if answer.values.len() != calls.len() {
@@ -323,29 +437,39 @@ impl Planner<'_> {
         row.explain = ExplainNode::leaf(
             "MetadataAnswer",
             format!(
-                "{}, {} file{}, no data file read",
+                "{}, {} file{}, no data file read{}",
                 source_name(scan),
                 answer.files,
                 if answer.files == 1 { "" } else { "s" },
+                filter.map_or_else(String::new, |p| format!(", PartitionFilters: [{p}]")),
             ),
         );
         self.project(row, &outputs).map(Some)
     }
 }
 
-/// The scan under `plan` and the table column each attribute of `plan` is, when only
-/// projections of plain columns and renumberings are between them; the flag says it kept its name.
-fn scanned_columns(plan: &Arc<LogicalPlan>) -> Option<(&krishiv_plan::Scan, Columns)> {
+/// The scan under `plan` and the table column each attribute of `plan` is, when only projections
+/// of plain columns, renumberings and a filter directly over the scan are between them; the flag
+/// says it kept its name.
+fn scanned_columns(plan: &Arc<LogicalPlan>) -> Option<Scanned<'_>> {
     match &plan.node {
-        PlanNode::Scan(scan) if scan.metadata_column().is_none() => Some((
+        PlanNode::Scan(scan) if scan.metadata_column().is_none() => Some(Scanned {
             scan,
-            scan.output
+            columns: scan
+                .output
                 .iter()
                 .map(|c| (c.id, (c.name.clone(), true)))
                 .collect(),
-        )),
+            filter: None,
+        }),
+        PlanNode::Filter { input, predicate } if matches!(input.node, PlanNode::Scan(_)) => {
+            Some(Scanned {
+                filter: Some(predicate),
+                ..scanned_columns(input)?
+            })
+        }
         PlanNode::Project { input, exprs } => {
-            let (scan, below) = scanned_columns(input)?;
+            let below = scanned_columns(input)?;
             let mut columns = HashMap::with_capacity(exprs.len());
             for e in exprs {
                 let (id, name, source) = match &e.node {
@@ -358,19 +482,20 @@ fn scanned_columns(plan: &Arc<LogicalPlan>) -> Option<(&krishiv_plan::Scan, Colu
                     }
                     _ => return None,
                 };
-                let (column, kept) = below.get(&source)?;
+                let (column, kept) = below.columns.get(&source)?;
                 columns.insert(id, (column.clone(), *kept && name == column));
             }
-            Some((scan, columns))
+            Some(Scanned { columns, ..below })
         }
         // A table read twice in one query: the second read's attributes are the first's, renumbered.
         PlanNode::Shift { input, offset } => {
-            let (scan, below) = scanned_columns(input)?;
+            let below = scanned_columns(input)?;
             let columns = below
+                .columns
                 .into_iter()
                 .map(|(id, c)| Some((AttrId(id.0.checked_add(*offset)?), c)))
                 .collect::<Option<_>>()?;
-            Some((scan, columns))
+            Some(Scanned { columns, ..below })
         }
         _ => None,
     }
@@ -403,6 +528,7 @@ fn question(
             mode,
             aggregates,
             bare,
+            filter: None,
         },
     ))
 }

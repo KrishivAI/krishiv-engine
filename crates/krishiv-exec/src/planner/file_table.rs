@@ -241,17 +241,21 @@ impl TableProvider for FileTable {
                 .iter()
                 .filter_map(|a| a.column())
                 .all(|c| self.is_partition_column(c))
+            || !question.filters_files(|c| self.is_partition_column(c))
         {
             return None;
         }
         let mut fold = PartitionFold::new(&question.aggregates);
         for (file, rows) in self.files().iter().zip(&self.file_rows) {
             let texts = krishiv_io::file_values(&file.path, self.partition_columns.len()).ok()?;
-            fold.file((*rows)?, |name| {
+            let value = |name: &str| {
                 let at = self.partition_columns.iter().position(|c| c == name)?;
                 let field = self.table.field_with_name(name).ok()?;
                 krishiv_io::constant_column(field, texts.get(at)?.as_deref(), 1).ok()
-            })?;
+            };
+            if question.keeps(value)? {
+                fold.file((*rows)?, value)?;
+            }
         }
         Some(fold.finish())
     }

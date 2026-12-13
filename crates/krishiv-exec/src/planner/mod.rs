@@ -73,7 +73,7 @@ pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts
 pub use file_table::FileTable;
 pub use key_count::{KeyOptions, KeyOutcome, KeyResult, KeyUnknown};
 pub use metadata_answer::{
-    AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold,
+    AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFilter, PartitionFold,
 };
 pub use ndv_sample::{SampleOptions, SampleOutcome, SampleResult};
 pub use row_level::{
