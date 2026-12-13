@@ -30,6 +30,8 @@ DESCRIBE FUNCTION abs
   function_desc: string not null
 DESCRIBE DATABASE d
   info_name: string not null, info_value: string
+DESCRIBE HISTORY t LIMIT 5
+  (refused by the session)
 DESCRIBE QUERY SELECT a, b FROM t
   col_name: string not null, data_type: string not null, comment: string
 DESCRIBE TABLE t a

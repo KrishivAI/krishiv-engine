@@ -97,6 +97,7 @@ mod morsel;
 mod numbering;
 mod operator;
 mod operators;
+mod ordered;
 mod output_spill;
 pub mod physical;
 mod pipeline;

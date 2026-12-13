@@ -17,7 +17,8 @@ use krishiv_kernels::json::decimal::{
 use krishiv_kernels::text::java_parse_long;
 use krishiv_memory::Reservation;
 
-use super::decode::{JVal, Lone, Reason, Top, WholeText, no_record};
+use super::count::no_record;
+use super::decode::{JVal, Lone, Reason, Top, WholeText};
 use super::options::{JsonOptions, sampling_ratio};
 use super::options::{Mode, Syntax};
 use crate::csv::sampling::Sampler;
@@ -586,15 +587,20 @@ async fn whole_text(ctx: &Ctx<'_>) -> FormatResult<(WholeText, Option<Reservatio
         }
         let bytes = r.take().unwrap_or_default();
         let (charset, body) = ctx.o.whole_file(&bytes);
-        // The bytes and the text made of them are both held while decoding.
+        // The bytes and the text made of them are both held while decoding;
+        // the value tree parsed from the text is held beside the text.
         let decoded = WholeText::malformed_size(ctx.o, charset, body)
             .unwrap_or_else(|| charset.decoded_len(body));
+        let tree =
+            super::tree_size::tree_size(ctx.o.syntax, charset, body, charset.decoded_len(body));
         ctx.io
             .resize_reservation(&mut held, bytes.capacity().saturating_add(decoded))
             .await?;
         let text = WholeText::of(ctx.o, charset, body);
         drop(bytes);
-        ctx.io.resize_reservation(&mut held, text.size()).await?;
+        ctx.io
+            .resize_reservation(&mut held, text.size().saturating_add(tree))
+            .await?;
         return Ok((text, held));
     }
 }

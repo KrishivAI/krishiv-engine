@@ -2,7 +2,8 @@
 //! What the JSON decoder holds is reserved from the query's pool before it is
 //! built: a file read whole (`multiLine`) holds its bytes, the decoded text
 //! and, with a corrupt column, the text shown there; a line holds its bytes,
-//! its text and, when the text has marks, the raw text of the record.
+//! its text and, when the text has marks, the raw text of the record; both
+//! also hold the value tree parsed from the text (`tree_size`).
 
 use std::sync::Arc;
 
@@ -195,4 +196,89 @@ fn a_line_reserves_its_text_before_it_is_built() {
             "{split:?}: {e}"
         );
     }
+}
+
+/// Under `timeParserPolicy=EXCEPTION` a line also reserves what a second reading of it holds (`moved.rs`), when a
+/// date or timestamp is read: the tokens of every value, read or not (CodeRabbit on #1248).
+#[test]
+fn a_line_reserves_its_second_reading_under_exception() {
+    let line = format!(
+        "{{\"d\":\"01/02/2020\",\"b\":[{}1],\"a\":2}}",
+        "1,".repeat(100_000)
+    );
+    let bytes = format!("{line}\n").into_bytes();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let (sched, file) = in_memory_file(&bytes, "f.json");
+    let peak = |schema: &str, policy: &str| {
+        let o = options(&serde_json::json!({
+            "dateFormat": "dd/MM/yyyy",
+            "spark.sql.legacy.timeParserPolicy": policy,
+        }));
+        let query = TreePool::new(&MemoryConfig::default()).child("q", None);
+        let req = ScanRequest::all(ddl(schema));
+        let split = ByteRange::whole(file.size);
+        let got = scan(&rt, &sched, &file, split, &req, &o, &query).expect("scan");
+        assert_eq!(rows_of(&got).len(), 1);
+        assert_eq!(query.reserved(), 0, "everything is released");
+        query.peak_reserved()
+    };
+    let dated = "d date, a bigint";
+    let corrected = peak(dated, "CORRECTED");
+    let second = super::moved::size(100_000, line.len());
+    assert!(second > 8 * line.len(), "{second}");
+    let exception = peak(dated, "EXCEPTION");
+    assert!(
+        exception >= corrected + second,
+        "{exception} < {corrected} + {second}"
+    );
+    assert_eq!(peak("a bigint", "EXCEPTION"), peak("a bigint", "CORRECTED"));
+}
+
+/// A line also reserves the value tree parsed from it (CodeRabbit on
+/// #1167): `[1,1,...]` builds a node per two bytes, so a pool that holds
+/// the line's bytes and text but not its tree refuses the scan.
+#[test]
+fn a_line_reserves_its_value_tree_before_it_is_built() {
+    let line = format!("{{\"b\":[{}1],\"a\":2}}", "1,".repeat(100_000));
+    let bytes = format!("{{\"a\":1}}\n{line}\n{{\"a\":3}}\n").into_bytes();
+    let tree = super::tree_size::tree_size(
+        super::tests::syntax_of(&serde_json::json!({})),
+        crate::text::Charset::Utf8,
+        line.as_bytes(),
+        line.len(),
+    );
+    assert!(tree > 8 * line.len(), "the tree outweighs the text: {tree}");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    let o = options(&serde_json::json!({}));
+    let (sched, file) = in_memory_file(&bytes, "f.json");
+    let req = ScanRequest::all(ddl("a bigint"));
+    let split = ByteRange::whole(file.size);
+    let root = TreePool::new(&MemoryConfig::default());
+    let query = root.child("q", None);
+    let got = scan(&rt, &sched, &file, split, &req, &o, &query).expect("scan");
+    assert_eq!(rows_of(&got).len(), 3);
+    assert!(
+        query.peak_reserved() >= tree,
+        "{} < {tree}",
+        query.peak_reserved()
+    );
+    assert_eq!(query.reserved(), 0, "everything is released");
+    let tiny = TreePool::new(&MemoryConfig {
+        limit: Some(4 * line.len()),
+        ..MemoryConfig::default()
+    });
+    let e = scan(&rt, &sched, &file, split, &req, &o, &tiny.child("q", None))
+        .expect_err("the pool cannot hold the line's tree");
+    assert!(
+        std::iter::once(&e)
+            .chain(e.causes())
+            .any(|c| c.error_class() == ErrorClass::UnableToAcquireMemory),
+        "{e}"
+    );
 }
