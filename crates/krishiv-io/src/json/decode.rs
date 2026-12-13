@@ -1687,7 +1687,7 @@ impl JsonDecoder {
         // Each member converts in document order, as Spark's parser reaches
         // it. Of a repeated member the last value that converts stays, and one
         // that fails makes the record malformed
-        // (`tests/scripts/probe_json_repeated_members.scala`). The corrupt
+        // (`REPEATED` in `tests/scripts/gen_json_nested_goldens.py`). The corrupt
         // text and the row index are set later.
         let mut vals = vec![NVal::Null; self.outs.len()];
         for (n, (name, v)) in fields.iter().enumerate() {
