@@ -18,6 +18,7 @@ use krishiv_optimizer::{ColumnStats, StatSource, TableStats};
 use krishiv_plan::Literal;
 use krishiv_types::DecimalType;
 
+use super::metadata_answer::{MetadataAnswer, MetadataQuestion, PartitionFold};
 use super::table::TableProvider;
 use crate::error::Result;
 use crate::operators::{FileScan, PathRoots, ScanPushdown};
@@ -227,6 +228,32 @@ impl TableProvider for FileTable {
             }
         }
         Some(stats)
+    }
+
+    /// Parquet only: the footers' row counts and the directories' partition values.
+    fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
+        if self.scan.format().name() != "parquet"
+            || self.scan_options.ignore_corrupt_files
+            || self.scan_options.ignore_missing_files
+            || self.file_rows.len() != self.files().len()
+            || !question
+                .aggregates
+                .iter()
+                .filter_map(|a| a.column())
+                .all(|c| self.is_partition_column(c))
+        {
+            return None;
+        }
+        let mut fold = PartitionFold::new(&question.aggregates);
+        for (file, rows) in self.files().iter().zip(&self.file_rows) {
+            let texts = krishiv_io::file_values(&file.path, self.partition_columns.len()).ok()?;
+            fold.file((*rows)?, |name| {
+                let at = self.partition_columns.iter().position(|c| c == name)?;
+                let field = self.table.field_with_name(name).ok()?;
+                krishiv_io::constant_column(field, texts.get(at)?.as_deref(), 1).ok()
+            })?;
+        }
+        Some(fold.finish())
     }
 
     fn scan_units(&self) -> Option<u64> {

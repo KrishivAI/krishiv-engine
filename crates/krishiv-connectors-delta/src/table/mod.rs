@@ -42,7 +42,9 @@ use delta_kernel::{KernelError, Snapshot, SnapshotRef};
 use krishiv_common::config::Config;
 use krishiv_common::error::{DeltaTableNotFound, InternalError, KrishivError, PathNotFound};
 use krishiv_exec::ScanPushdown;
-use krishiv_exec::planner::TableProvider;
+use krishiv_exec::planner::{
+    AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold, TableProvider,
+};
 use krishiv_io::{FieldMapping, ScanOptions};
 use krishiv_optimizer::TableStats;
 
@@ -609,6 +611,60 @@ impl TableProvider for DeltaTable {
         })
     }
 
+    /// The log's record counts, deletion vectors' cardinalities and partition values. `spark` answers
+    /// what delta-spark does: bare calls only, and of partition columns only `min` and `max` of
+    /// integers and dates.
+    fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
+        let options = &self.inner.scan_options;
+        if options.ignore_corrupt_files || options.ignore_missing_files {
+            return None;
+        }
+        let spark = question.mode == AnswerMode::Spark;
+        if spark && !question.bare {
+            return None;
+        }
+        let partition = |name: &str| {
+            self.inner
+                .partitions
+                .iter()
+                .find(|p| p.field.name() == name)
+        };
+        let mut bounds = false;
+        for a in &question.aggregates {
+            match a {
+                MetadataAggregate::Rows => {}
+                MetadataAggregate::Count(c) => {
+                    partition(c)?;
+                    if spark {
+                        return None;
+                    }
+                }
+                MetadataAggregate::Min(c, t) | MetadataAggregate::Max(c, t) => {
+                    partition(c)?;
+                    bounds = true;
+                    if spark && !answered_bound(t) {
+                        return None;
+                    }
+                }
+            }
+        }
+        let mut fold = PartitionFold::new(&question.aggregates);
+        for u in self.inner.units.iter() {
+            let deleted = u.dv.cardinality().ok()?.unwrap_or(0);
+            let live = u.records?.checked_sub(deleted)?;
+            // delta-spark removes a file whose rows are all deleted, so what it answers for one that
+            // another writer left is not known.
+            if bounds && deleted > 0 && live == 0 {
+                return None;
+            }
+            fold.file(live, |name| {
+                let p = partition(name)?;
+                partition_array(p, u.partition_values.get(&p.physical), &self.inner.name).ok()
+            })?;
+        }
+        Some(fold.finish())
+    }
+
     /// One unit per live file.
     fn scan_units(&self) -> Option<u64> {
         u64::try_from(self.inner.units.len()).ok()
@@ -755,6 +811,12 @@ pub(crate) fn list_units(
             })
         })
         .collect()
+}
+
+/// Whether delta-spark answers `min` and `max` of type `t` from the log.
+fn answered_bound(t: &krishiv_types::DataType) -> bool {
+    use krishiv_types::DataType as T;
+    matches!(t, T::Byte | T::Short | T::Integer | T::Long | T::Date)
 }
 
 /// The value of a partition column stored as `raw`, as the kernel's scan parses it: an

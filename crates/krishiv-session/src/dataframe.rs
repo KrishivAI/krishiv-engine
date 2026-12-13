@@ -1204,9 +1204,12 @@ impl DataFrame {
     /// snapshot shape when the whole plan is registered but holds no data
     /// yet, else nothing. A registered proper subtree without data is run
     /// first, as a query of its own, so the plan reads its snapshot.
+    ///
+    /// `reads` says the rows go to a reader, not into a write ([`Session::physical_read`]).
     pub(crate) async fn physical_cached(
         &self,
         a: &Arc<Analysis>,
+        reads: bool,
     ) -> Result<(crate::session::Planned, CacheFill), KrishivError> {
         self.session.register_pending_caches().await;
         self.session.fill_registered_subtrees(&a.analyzed).await;
@@ -1217,7 +1220,11 @@ impl DataFrame {
             Ok((owned, held)) => {
                 lease = held;
                 let analyzed = owned.as_ref().unwrap_or(&a.analyzed);
-                self.session.physical(analyzed, &a.env).await
+                if reads {
+                    self.session.physical_read(analyzed, &a.env).await
+                } else {
+                    self.session.physical(analyzed, &a.env).await
+                }
             }
             Err(error) => Err(error),
         };

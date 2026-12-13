@@ -71,7 +71,7 @@ impl DataFrame {
                 });
             }
             let (physical, fill) = self
-                .physical_cached(&a)
+                .physical_cached(&a, true)
                 .instrument(tracing::info_span!("krishiv.plan"))
                 .await?;
             // The execution span stays open while the rows are produced and read: it closes when
@@ -158,7 +158,7 @@ impl DataFrame {
                     df.session
                         .authorize_shown_definer_reads(&a.analyzed)
                         .await?;
-                    let (physical, fill) = df.physical_cached(&a).await?;
+                    let (physical, fill) = df.physical_cached(&a, true).await?;
                     let (stream, query) = df.session.run_with_query(&physical, &a.env).await?;
                     let mut stream = fill.fill(stream, &df.session.state.cache);
                     let mut out = Vec::new();
