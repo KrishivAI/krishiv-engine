@@ -653,10 +653,11 @@ fn every_builder_builds_its_function_at_every_arity() {
                 if !a.items.is_empty() {
                     continue;
                 }
-                let shown = format!("{:?}", c.expr);
+                // The message names the builder only: the built expression is never printed
+                // (CodeQL `rust/cleartext-logging` reads a `uuid(..)` call as a secret).
                 assert!(
-                    shown.contains(&format!("{function:?}")),
-                    "{builder} with {n} arguments: {shown}"
+                    format!("{:?}", c.expr).contains(&format!("{function:?}")),
+                    "{builder} with {n} arguments does not call {function:?}"
                 );
                 built = true;
             }
