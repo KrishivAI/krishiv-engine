@@ -194,9 +194,6 @@ impl Opts {
                 "excludeattribute" if func == "schema_of_xml" => {
                     o.exclude_attribute = option_get_bool("excludeAttribute", v)?;
                 }
-                "ignorenamespace" if func == "schema_of_xml" => {
-                    o.ignore_namespace = option_get_bool("ignoreNamespace", v)?;
-                }
                 // `samplingRatio` must be a number above 0 (Spark: `requirement failed: samplingRatio (x) should be greater than 0`).
                 "samplingratio" if func == "schema_of_xml" => match v.trim().parse::<f64>() {
                     Ok(r) if r > 0.0 && r.is_finite() => {}
@@ -226,13 +223,11 @@ impl Opts {
                 // so a value that is not a boolean fails as it does there.
                 // `false` is Spark's default and accepted; `true` is not
                 // implemented outside the schema inference and is refused.
-                "ignorenamespace" | "excludeattribute" => {
-                    let name = if lower == "ignorenamespace" {
-                        "ignoreNamespace"
-                    } else {
-                        "excludeAttribute"
-                    };
-                    if option_get_bool(name, v)? {
+                "ignorenamespace" => o.ignore_namespace = option_get_bool("ignoreNamespace", v)?,
+                // `false` is Spark's default and accepted; `true` is not
+                // implemented outside the schema inference and is refused.
+                "excludeattribute" => {
+                    if option_get_bool("excludeAttribute", v)? {
                         return Err(unsupported(func, &format!("option {k}")));
                     }
                 }
@@ -313,6 +308,11 @@ struct Elem {
     text: String,
     /// The raw text between the start and end tags.
     inner: (usize, usize),
+}
+
+/// A name without its namespace prefix (`ns:a` is `a`), for `ignoreNamespace`.
+fn local_name(n: &str) -> &str {
+    n.rsplit_once(':').map_or(n, |(_, l)| l)
 }
 
 /// The deepest element nesting read. Spark has no limit; a deeper document is
@@ -567,6 +567,14 @@ impl Reading<'_> {
         corrupt: Option<&str>,
         bad: &mut bool,
     ) -> Result<V, KrishivError> {
+        let ns = self.o.ignore_namespace;
+        let bare = |n: &str| {
+            if ns {
+                local_name(n).to_owned()
+            } else {
+                n.to_owned()
+            }
+        };
         let find = |name: &str| {
             fields
                 .iter()
@@ -586,7 +594,7 @@ impl Reading<'_> {
             )
         };
         for (k, v) in &e.attrs {
-            if let Some(i) = find(&format!("{}{k}", self.o.attribute_prefix))
+            if let Some(i) = find(&format!("{}{}", self.o.attribute_prefix, bare(k)))
                 && scalar(&fields[i])
             {
                 vals[i] = self.leaf(fields[i].data_type(), v, bad)?;
@@ -605,7 +613,9 @@ impl Reading<'_> {
             }
         }
         for c in &e.children {
-            let Some(i) = find(&c.name) else { continue };
+            let Some(i) = find(&bare(&c.name)) else {
+                continue;
+            };
             match fields[i].data_type() {
                 DataType::List(item) | DataType::LargeList(item) => {
                     let v = self.value(doc, item.data_type(), c, bad)?;
