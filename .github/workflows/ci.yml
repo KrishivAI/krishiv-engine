@@ -395,6 +395,15 @@ jobs:
           uv run --frozen --no-sync ruff check
           uv run --frozen --no-sync ruff format --check
           uv run --frozen --no-sync ty check
+      # Installed, unlike the others: dbt finds the adapter as a package, and its unit tests need no server.
+      - name: integrations/dbt-krishiv/ (ruff, ty, unit tests)
+        working-directory: integrations/dbt-krishiv
+        run: |
+          uv sync --frozen
+          uv run --frozen --no-sync ruff check
+          uv run --frozen --no-sync ruff format --check
+          uv run --frozen --no-sync ty check
+          uv run --frozen --no-sync pytest -q
       # The generator scripts are not a package; they use the python/ tool environment
       # and their own tests/scripts/pyproject.toml configuration.
       - name: tests/scripts/ (ruff, ty)
