@@ -65,6 +65,11 @@ PAGES = [
         ["Sessions", "End session", "3 open", "ADBC Flight SQL", "for bi-gateway"],
     ),
     (
+        "streams",
+        "#/streams",
+        ["Streams", "1 running", "exactly-once", "350 ms", "5,401 rows/s", "62%", "source unreachable", "4.0 MiB"],
+    ),
+    (
         "workload",
         "#/workload",
         ["Workload", "interactive", "nightly", "by priority · 2", "4 / 4", "removed"],
@@ -733,6 +738,7 @@ MODE_PAGES = {
         # The sessions of every client, the resource groups and the advice folded from every principal's
         # queries are a server's: their addresses open the first page.
         ("#/sessions", ["This process and the session"], ["End session"]),
+        ("#/streams", ["This process and the session"], ["Watermark lag"]),
         ("#/workload", ["This process and the session"], ["Scheduling"]),
         ("#/advisor", ["This process and the session"], ["Partition by"]),
     ],
@@ -744,6 +750,7 @@ MODE_PAGES = {
         ("#/sql", ["DIVIDE_BY_ZERO"], ["Ctrl or Cmd"]),
         ("#/environment", ["DIVIDE_BY_ZERO"], ["Secrets show"]),
         ("#/sessions", ["DIVIDE_BY_ZERO"], ["End session"]),
+        ("#/streams", ["DIVIDE_BY_ZERO"], ["Watermark lag"]),
         ("#/workload", ["DIVIDE_BY_ZERO"], ["Scheduling"]),
         ("#/advisor", ["DIVIDE_BY_ZERO"], ["Partition by"]),
         (
@@ -761,6 +768,7 @@ PROFILES_NEVER = (
     "/sql",
     "/resources",
     "/sessions",
+    "/streams",
     "/groups",
     "/advice",
     "/udf-workers",
@@ -840,7 +848,7 @@ def mode_checks() -> list[str]:
                     f"embedded: the page asked for {path}"
                     for path in sorted(set(server.asked))
                     if path.endswith(
-                        ("/sessions", "/groups", "/advice", "/udf-workers")
+                        ("/sessions", "/streams", "/groups", "/advice", "/udf-workers")
                     )
                 ]
             if mode == "profiles":

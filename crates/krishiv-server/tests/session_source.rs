@@ -500,6 +500,36 @@ async fn one_read_of_a_table_is_one_statement() {
     assert_eq!(console_statements(&rt).await, before + 2);
 }
 
+/// The streams the runtime's streaming side reports are every principal's rows to the console.
+#[tokio::test]
+async fn the_streams_of_every_principal_come_through_the_source() {
+    use krishiv_session::{Principal, PrincipalKind, StreamInfo};
+
+    let rt = runtime();
+    let source = SessionSource::new(Arc::clone(&rt)).unwrap();
+    assert!(source.rows(SystemTable::Streams).await.unwrap().is_empty());
+    for (id, who) in [("st-a", "ann"), ("st-b", "bob")] {
+        let mut info = StreamInfo::new(
+            id,
+            &Principal::new(who, PrincipalKind::User),
+            1_000,
+            "exactly_once",
+        );
+        info.state = "running".into();
+        info.watermark_lag_ms = Some(250);
+        rt.streams().upsert(info);
+    }
+    let rows = source.rows(SystemTable::Streams).await.unwrap();
+    let mut ids: Vec<&str> = rows
+        .iter()
+        .map(|r| r["stream_id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["st-a", "st-b"], "{rows:?}");
+    assert_eq!(rows[0]["watermark_lag_ms"], 250);
+    assert!(rows[0]["source_lag"].is_null());
+}
+
 #[tokio::test]
 async fn a_source_lists_udf_workers_only_when_it_was_given_a_pool_and_reads_it_each_time() {
     use std::sync::atomic::{AtomicU64, Ordering};
