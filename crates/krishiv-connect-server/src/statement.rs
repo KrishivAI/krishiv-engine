@@ -32,6 +32,7 @@ use crate::manager::SessionManager;
 
 mod json;
 mod model;
+mod params;
 mod registry;
 mod routes;
 mod run;

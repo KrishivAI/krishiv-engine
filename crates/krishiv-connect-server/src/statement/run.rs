@@ -13,6 +13,7 @@ use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use futures::StreamExt as _;
 use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_plan::SqlArgs;
 use krishiv_session::auth::Authenticated;
 use krishiv_session::{QueryOptions, RecordBatchStream, Session, Transport};
 use krishiv_types::DataType as SparkType;
@@ -117,10 +118,16 @@ async fn start(
             .await?;
     }
     let options = QueryOptions::new().tags(request.tags.iter().cloned());
-    let frame = session
-        .session
-        .sql_with_boxed(&request.statement, options)
-        .await?;
+    // The values are written into the text as literals (Spark Connect's parameterised
+    // `SqlCommand`); the client's text never holds a value.
+    let text = if matches!(request.args, SqlArgs::None) {
+        request.statement.clone()
+    } else {
+        session
+            .session
+            .bind_sql_args(&request.statement, &request.args)?
+    };
+    let frame = session.session.sql_with_boxed(&text, options).await?;
     let schema = frame.schema().await?;
     let columns = schema
         .fields()

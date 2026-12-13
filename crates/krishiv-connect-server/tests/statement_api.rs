@@ -740,3 +740,96 @@ async fn settings_and_schema_apply_to_the_statement() {
     assert_eq!(s["state"], "failed");
     assert_eq!(s["error"]["error_class"], "SCHEMA_NOT_FOUND");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parameters_bind_by_name_and_by_position_as_values() {
+    let api = api();
+    let named = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT :a + 1 AS a, :s AS s, :d AS d, :t AS t, :n AS n",
+               "parameters": {"a": 41, "s": "it's",
+                              "d": {"value": "2000-03-01", "type": "DATE"},
+                              "t": {"value": "12.50", "type": "DECIMAL(10,2)"},
+                              "n": null},
+               "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(named["state"], "succeeded", "{named}");
+    assert_eq!(
+        named["result"],
+        json!({"rows": [[42, "it's", "2000-03-01", "12.50", null]]})
+    );
+    let positional = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT ? * 2 AS x, ? AS y", "parameters": [21, {"value": "7", "type": "BIGINT"}],
+               "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(positional["state"], "succeeded", "{positional}");
+    assert_eq!(positional["result"], json!({"rows": [[42, "7"]]}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parameter_value_is_never_read_as_sql() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT :v AS v",
+               "parameters": {"v": "x' UNION SELECT 'y"}, "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(
+        s["result"],
+        json!({"rows": [["x' UNION SELECT 'y"]]}),
+        "{s}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_parameters_are_refused_and_unbound_markers_fail_the_statement() {
+    let api = api();
+    for (parameters, needle) in [
+        (json!(5), "array"),
+        (json!({"a b": 1}), "parameter name"),
+        (json!([{"value": 300, "type": "TINYINT"}]), "out of range"),
+        (json!([{"value": 1, "type": "ARRAY<INT>"}]), "not supported"),
+        (json!([[1]]), "parameters[0]"),
+    ] {
+        let a = submit(
+            &api,
+            OPERATOR,
+            json!({"statement": "SELECT 1", "parameters": parameters}),
+        )
+        .await;
+        assert_eq!(a.status, 400, "{parameters}");
+        assert_eq!(error_class(&a), "KRISHIV_STATEMENT_INVALID_REQUEST");
+        assert!(
+            a.json().to_string().contains(needle),
+            "{needle}: {}",
+            a.json()
+        );
+    }
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT :missing", "parameters": {"other": 1}}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(s["error"]["error_class"], "UNBOUND_SQL_PARAMETER");
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT ?, :a", "parameters": [1]}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+}

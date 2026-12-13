@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use krishiv_plan::SqlArgs;
 use serde_json::{Map, Value, json};
 
 /// The longest wait a request may ask for (HQ4).
@@ -24,7 +25,7 @@ pub(crate) const ALLOWED_SETTINGS: [&str; 3] = [
 ];
 
 /// Fields reserved for later rows: refused until each lands, so no client believes it was honoured.
-const RESERVED_FIELDS: [&str; 3] = ["parameters", "session_id", "server_side_session_id"];
+const RESERVED_FIELDS: [&str; 2] = ["session_id", "server_side_session_id"];
 
 /// What a request asks to happen when its wait runs out (HQ4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +78,8 @@ pub(crate) struct SubmitRequest {
     pub(crate) tags: Vec<String>,
     /// Session settings from [`ALLOWED_SETTINGS`].
     pub(crate) settings: BTreeMap<String, String>,
+    /// The values of the statement's parameter markers (HQ10, HQ-E4).
+    pub(crate) args: SqlArgs,
     /// How long the `POST` waits.
     pub(crate) wait: Duration,
     /// What happens when the wait runs out.
@@ -146,6 +149,7 @@ pub(crate) fn parse_submit(body: &[u8]) -> Result<SubmitRequest, RequestError> {
                 | "schema"
                 | "tags"
                 | "settings"
+                | "parameters"
                 | "wait_timeout"
                 | "on_wait_timeout"
                 | "disposition"
@@ -226,6 +230,7 @@ pub(crate) fn parse_submit(body: &[u8]) -> Result<SubmitRequest, RequestError> {
         schema: string_field(&body, "schema")?,
         tags,
         settings,
+        args: super::params::parse_parameters(body.get("parameters"))?,
         wait,
         on_wait_timeout,
         disposition,
@@ -437,7 +442,7 @@ mod tests {
         assert!(refused(r#"{"statement": " "}"#).contains("empty"));
         assert!(refused(r#"{"statement": 1}"#).contains("string"));
         assert!(refused(r#"{"statement": "x", "nope": 1}"#).contains("unknown field nope"));
-        assert!(refused(r#"{"statement": "x", "parameters": []}"#).contains("not supported yet"));
+        assert!(refused(r#"{"statement": "x", "session_id": "a"}"#).contains("not supported yet"));
         assert!(refused(r#"{"statement": "x", "session_id": "a"}"#).contains("not supported yet"));
         assert!(refused(r#"{"statement": "x", "wait_timeout": 31}"#).contains("0 to 30"));
         assert!(refused(r#"{"statement": "x", "wait_timeout": -1}"#).contains("0 to 30"));
