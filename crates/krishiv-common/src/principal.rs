@@ -56,6 +56,12 @@ pub struct Principal {
     /// the objects of the statement that runs it. It enters [`Self::id`], so a plan analyzed
     /// for it is never reused for the definer itself.
     pub definer_for: Option<String>,
+    /// The agent principal or OAuth client that drove this session through a program (MCP-E3,
+    /// TM10): `platformd` names it when it confirms a certificate session open, and the audit,
+    /// query events and `system.sessions` / `system.queries` show it. `None` for any other
+    /// session. Like [`Self::delegated_by`] it never enters [`Self::id`]: what a query may read is
+    /// the end user's, whichever agent asked for it.
+    pub actor: Option<String>,
 }
 
 /// The kind of a principal.
@@ -79,6 +85,7 @@ impl Principal {
             kind,
             delegated_by: None,
             definer_for: None,
+            actor: None,
         }
     }
 
@@ -98,6 +105,14 @@ impl Principal {
     #[must_use]
     pub fn with_delegator(mut self, delegator: impl Into<String>) -> Self {
         self.delegated_by = Some(delegator.into());
+        self
+    }
+
+    /// This principal, driven by the agent principal or OAuth client `actor` (see
+    /// [`Self::actor`]).
+    #[must_use]
+    pub fn with_actor(mut self, actor: impl Into<String>) -> Self {
+        self.actor = Some(actor.into());
         self
     }
 
@@ -163,8 +178,9 @@ impl Principal {
     }
 }
 
-/// The identity a session and a policy barrier are owned by: kind, tenant, name and the service
-/// principal acting for it. Groups and a definer's reader are left out: two sessions of one user
+/// The identity a session and a policy barrier are owned by: kind, tenant, name, the service
+/// principal acting for it and the agent driving it ([`Principal::actor`]): a session one agent
+/// opened for a user is not another agent's. Groups and a definer's reader are left out: two sessions of one user
 /// with different groups are one owner. `Display` is the owner key `system.sessions` compares.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -177,6 +193,8 @@ pub struct PrincipalKey {
     pub name: String,
     /// [`Principal::delegated_by`].
     pub delegated_by: Option<String>,
+    /// [`Principal::actor`].
+    pub actor: Option<String>,
 }
 
 impl PrincipalKey {
@@ -188,6 +206,7 @@ impl PrincipalKey {
             tenant: principal.tenant.clone(),
             name: principal.name.clone(),
             delegated_by: principal.delegated_by.clone(),
+            actor: principal.actor.clone(),
         }
     }
 }
@@ -198,7 +217,13 @@ impl std::fmt::Display for PrincipalKey {
             f,
             "{:?}|{:?}|{}|{:?}",
             self.kind, self.tenant, self.name, self.delegated_by
-        )
+        )?;
+        // Only a session with an actor has the fifth part, so the keys of every other session
+        // read as before.
+        match &self.actor {
+            Some(actor) => write!(f, "|{actor:?}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -269,6 +294,33 @@ mod tests {
         assert_eq!(alice.delegated_by, None);
         assert_eq!(via.id(), alice.id());
         assert_ne!(via, alice);
+    }
+
+    #[test]
+    fn the_actor_is_kept_but_not_in_the_id() {
+        let alice = Principal::new("alice", PrincipalKind::User).with_delegator("mcp");
+        let via = alice.clone().with_actor("agent-7");
+        assert_eq!(via.actor.as_deref(), Some("agent-7"));
+        assert_eq!(alice.actor, None);
+        assert_eq!(via.id(), alice.id());
+        assert_ne!(via, alice);
+    }
+
+    #[test]
+    fn a_principal_key_tells_actors_apart() {
+        let user = Principal::new("ana", PrincipalKind::User).with_delegator("mcp");
+        let one = user.clone().with_actor("agent-1");
+        let two = user.clone().with_actor("agent-2");
+        assert_ne!(PrincipalKey::of(&one), PrincipalKey::of(&two));
+        assert_ne!(PrincipalKey::of(&one), PrincipalKey::of(&user));
+        assert_eq!(
+            PrincipalKey::of(&user).to_string(),
+            r#"User|None|ana|Some("mcp")"#
+        );
+        assert_eq!(
+            PrincipalKey::of(&one).to_string(),
+            r#"User|None|ana|Some("mcp")|"agent-1""#
+        );
     }
 
     #[test]

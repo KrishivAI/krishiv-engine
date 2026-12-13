@@ -1224,6 +1224,7 @@ impl core::fmt::Debug for krishiv_session::events::QueryEvent
 pub fn krishiv_session::events::QueryEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::events::QueryEvent
 #[non_exhaustive] pub struct krishiv_session::events::QueryRef
+pub krishiv_session::events::QueryRef::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::events::QueryRef::attempt: core::option::Option<u32>
 pub krishiv_session::events::QueryRef::compute_id: alloc::string::String
 pub krishiv_session::events::QueryRef::delegated_by: core::option::Option<alloc::string::String>
@@ -1256,6 +1257,7 @@ pub fn krishiv_session::events::SchemaVersion::fmt(&self, &mut core::fmt::Format
 impl core::marker::Copy for krishiv_session::events::SchemaVersion
 impl core::marker::StructuralPartialEq for krishiv_session::events::SchemaVersion
 #[non_exhaustive] pub struct krishiv_session::events::UsageRecord
+pub krishiv_session::events::UsageRecord::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::events::UsageRecord::bytes_scanned: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::bytes_written: core::option::Option<i64>
 pub krishiv_session::events::UsageRecord::compute_id: alloc::string::String

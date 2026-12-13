@@ -357,6 +357,70 @@ fn delegated_sessions_show_the_delegator() {
     }
 }
 
+/// A program's session (MCP-E3) shows the agent that drove it in `actor`, in `system.sessions`
+/// and in its `system.queries` rows; every other session shows NULL. Own rows are keyed by the
+/// actor too: two agents acting for one user through one program never see each other's.
+#[test]
+fn program_sessions_show_the_actor_and_keep_agents_apart() {
+    let rt = EngineRuntime::builder().build().unwrap();
+    let agent = |actor: &str| {
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(
+                Principal::new("ana", PrincipalKind::User)
+                    .with_delegator("mcp")
+                    .with_actor(actor),
+            )
+            .access_policy(Arc::new(MonitorForAdmin))
+            .build()
+            .unwrap()
+    };
+    let one = agent("agent-1");
+    let two = agent("agent-2");
+    let admin = session_of(&rt, "admin");
+    block_on(block_on(one.sql("SELECT 1")).unwrap().collect()).unwrap();
+    block_on(block_on(two.sql("SELECT 2")).unwrap().collect()).unwrap();
+
+    let sessions = column(
+        &admin,
+        "SELECT coalesce(actor, '-') FROM system.sessions ORDER BY actor NULLS LAST",
+    );
+    assert_eq!(
+        sessions,
+        [
+            Some("agent-1".to_owned()),
+            Some("agent-2".to_owned()),
+            Some("-".to_owned())
+        ]
+    );
+    let queries = column(
+        &admin,
+        "SELECT concat(query_text, '|', actor) FROM system.queries \
+         WHERE query_text IN ('SELECT 1', 'SELECT 2') ORDER BY query_text",
+    );
+    assert_eq!(
+        queries,
+        [
+            Some("SELECT 1|agent-1".to_owned()),
+            Some("SELECT 2|agent-2".to_owned())
+        ]
+    );
+
+    for (s, mine) in [(&one, "agent-1"), (&two, "agent-2")] {
+        let sessions = column(s, "SELECT actor FROM system.sessions");
+        assert_eq!(
+            sessions,
+            [Some(mine.to_owned())],
+            "{mine}: own sessions only"
+        );
+        let queries = column(
+            s,
+            "SELECT actor FROM system.queries WHERE query_text IN ('SELECT 1', 'SELECT 2')",
+        );
+        assert_eq!(queries, [Some(mine.to_owned())], "{mine}: own queries only");
+    }
+}
+
 #[test]
 fn a_draining_runtime_refuses_new_queries_but_runs_system_tables_and_cancels_the_rest() {
     let rt = EngineRuntime::builder().build().unwrap();

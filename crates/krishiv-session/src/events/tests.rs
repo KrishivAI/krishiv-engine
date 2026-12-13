@@ -14,6 +14,7 @@ fn event(kind: QueryEventKind, seq: u64) -> EngineEvent {
             session_id: "s".into(),
             principal: "p".into(),
             delegated_by: None,
+            actor: None,
             compute_id: "c".into(),
             trace_id: None,
             tags: vec![("k".into(), "v".into())],
@@ -32,6 +33,7 @@ fn usage(seq: u64) -> UsageRecord {
         kind: UsageKind::Final,
         principal: "p".into(),
         delegated_by: None,
+        actor: None,
         session_id: "s".into(),
         compute_id: "c".into(),
         workload_class: None,
@@ -265,7 +267,11 @@ fn json_has_the_v1_shape_for_every_kind() {
     docs.push(finished(9).to_json());
     for doc in &docs {
         assert_eq!(doc["schema"], SCHEMA_NAME);
-        assert_eq!(doc["minor"], 1);
+        assert_eq!(doc["minor"], 2);
+        assert!(
+            doc["query"]["actor"].is_null(),
+            "minor 2 always writes `actor`"
+        );
         assert_eq!(doc["query"]["query_id"], "q");
         assert_eq!(doc["query"]["tags"]["k"], "v");
         assert!(doc["kind"].is_string() && doc["seq"].is_u64());
