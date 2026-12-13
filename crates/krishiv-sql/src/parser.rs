@@ -26,6 +26,7 @@ mod metric_view;
 mod names;
 mod script;
 mod types;
+mod undrop;
 
 use std::collections::HashMap;
 

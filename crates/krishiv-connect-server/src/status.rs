@@ -236,6 +236,7 @@ pub(crate) fn exception_classes(
         // reason, so the same exception class as a cancel; `errorClass` tells them apart.
         ("KRISHIV_QUERY_TIMEOUT", SPARK_SQL_EXCEPTION),
         ("KRISHIV_QUERY_KILLED", SPARK_SQL_EXCEPTION),
+        ("KRISHIV_QUERY_SCAN_LIMIT", SPARK_SQL_EXCEPTION),
         (
             "INCONSISTENT_BEHAVIOR_CROSS_VERSION",
             SPARK_UPGRADE_EXCEPTION,

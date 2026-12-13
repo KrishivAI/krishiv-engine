@@ -2604,3 +2604,54 @@ async fn a_root_sql_relation_runs_a_command_once_and_streams_its_rows() {
         .unwrap_err();
     assert_eq!(error_class(&e), "PARSE_SYNTAX_ERROR");
 }
+
+/// Sets `key` to `value` on session `SESSION` through the `Config` RPC.
+async fn set_session_conf(channel: &Channel, key: &str, value: &str) {
+    use pb::config_request::operation::OpType as ConfOp;
+    let request = pb::ConfigRequest {
+        session_id: SESSION.to_owned(),
+        user_context: Some(pb::UserContext {
+            user_id: "someone".to_owned(),
+            ..Default::default()
+        }),
+        operation: Some(pb::config_request::Operation {
+            op_type: Some(ConfOp::Set(pb::config_request::Set {
+                pairs: vec![pb::KeyValue {
+                    key: key.to_owned(),
+                    value: Some(value.to_owned()),
+                }],
+                silent: None,
+            })),
+        }),
+        ..Default::default()
+    };
+    let _: pb::ConfigResponse = unary(channel, "Config", request).await.expect("config set");
+}
+
+/// `krishiv.query.maxExecutionTime` set on one Connect session (AGN1) ends its next long query
+/// with `KRISHIV_QUERY_TIMEOUT`; set to `0` it is no limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_time_limit_set_over_config_cancels_its_queries() {
+    let run = start().await;
+    set_session_conf(&run.channel, "krishiv.query.maxExecutionTime", "200ms").await;
+    let status = tokio::time::timeout(
+        Duration::from_secs(30),
+        collect(&run.channel, request(endless())),
+    )
+    .await
+    .expect("the query never timed out")
+    .expect_err("the limit ended the query");
+    assert_eq!(error_class(&status), "KRISHIV_QUERY_TIMEOUT", "{status:?}");
+    set_session_conf(&run.channel, "krishiv.query.maxExecutionTime", "0").await;
+    let mut live = stream(&run.channel, "ExecutePlan", request(endless()))
+        .await
+        .expect("execute");
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < Duration::from_millis(600) {
+        let next = live.message().await;
+        assert!(
+            matches!(next, Ok(Some(_))),
+            "a zero limit ended the query: {next:?}"
+        );
+    }
+}

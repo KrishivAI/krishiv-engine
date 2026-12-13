@@ -96,6 +96,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 The catalog <catalog> returned a location for <relationName> that Krishiv does not allow (<rule>), so the table was not loaded. This is a fault of the catalog, not a permission you can be granted: an administrator needs to check what the catalog returns for this table.
 ~~~
 
+## KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+<statement> needs a catalog that keeps dropped objects, and <catalog> does not. Dropped objects of this catalog cannot be listed or brought back; re-create the object or restore it from a backup.
+~~~
+
 ## KRISHIV_CATALOG_TABLE_UNSUPPORTED
 
 SQLSTATE `0A000`.
@@ -593,6 +601,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> was stopped by the engine: <reason>.
+~~~
+
+## KRISHIV_QUERY_SCAN_LIMIT
+
+SQLSTATE `HY008`.
+
+~~~text
+The query <queryId> read <bytesRead> bytes from storage, past its limit of <limit> bytes, and was cancelled. Raise "krishiv.query.maxScanBytes" (0 is no limit), or make the query read less: filter on partition columns, or select fewer columns.
 ~~~
 
 ## KRISHIV_QUERY_TIMEOUT

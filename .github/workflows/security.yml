@@ -63,11 +63,17 @@ jobs:
           # parso MIT AND Python-2.0, protobuf BSD-3-Clause AND scancode ref,
           # typing-extensions Python-2.0.1, wcwidth HPND-Markus-Kuhn AND MIT; all
           # permissive, but GitHub cannot match the compound identifiers.
+          # integrations/dbt-krishiv/uv.lock (owner-approved 2026-12-13): every dbt adapter
+          # installs these two; pip fetches them from PyPI, no Krishiv artifact contains them.
+          # text-unidecode is Artistic-1.0-Perl OR GPL, used under Artistic-1.0-Perl;
+          # sqlparse is BSD-2-Clause AND BSD-2-Clause-Views AND BSD-3-Clause, all permissive.
           allow-dependencies-licenses: >-
             pkg:pypi/cffi,
             pkg:pypi/defusedxml,
             pkg:pypi/parso,
             pkg:pypi/protobuf,
+            pkg:pypi/sqlparse,
+            pkg:pypi/text-unidecode,
             pkg:pypi/typing-extensions,
             pkg:pypi/wcwidth,
             pkg:cargo/tiny-keccak,
