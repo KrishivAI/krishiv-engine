@@ -4,6 +4,48 @@
 use super::*;
 
 impl Session {
+    /// Charges every byte `query` reads from now on to `krishiv.query.maxScanBytes`, or to
+    /// `fixed` (a resource group's limit) when that is smaller
+    /// ([`crate::cancel::watch_scan_bytes`]), with this session's history row `row_id`.
+    pub(crate) fn watch_scan_bytes(
+        &self,
+        query: &Arc<QueryContext>,
+        config: &Config,
+        fixed: Option<u64>,
+        row_id: &str,
+    ) {
+        crate::cancel::watch_scan_bytes(
+            query,
+            config,
+            fixed,
+            &self.state.runtime.history,
+            self.state.queries.session_id(),
+            row_id,
+        );
+    }
+
+    /// `stream` under the result caps `limits` fixes ([`crate::cancel::cap_result`]), or
+    /// `stream` itself when it fixes none.
+    pub(crate) fn cap_result(
+        &self,
+        stream: crate::RecordBatchStream,
+        query: &Arc<QueryContext>,
+        limits: crate::admission::QueryLimits,
+        row_id: &str,
+    ) -> crate::RecordBatchStream {
+        if !limits.caps_result() {
+            return stream;
+        }
+        crate::cancel::cap_result(
+            stream,
+            Arc::clone(query),
+            limits,
+            Arc::clone(&self.state.runtime.history),
+            self.state.queries.session_id(),
+            row_id,
+        )
+    }
+
     /// The object stores one query's declared-catalog reads use: its configuration snapshot
     /// `config`, the runtime's scheduler and the session's working directory.
     pub(crate) fn declared_stores(

@@ -1877,14 +1877,7 @@ impl Session {
         // and records it as it drops.
         self.attach(&query, &row_id, &env.config, limits.max_execution_time)?;
         // Before any task reads: every byte from here on counts toward `maxScanBytes`.
-        crate::cancel::watch_scan_bytes(
-            &query,
-            &env.config,
-            limits.max_scan_bytes,
-            &self.state.runtime.history,
-            self.state.queries.session_id(),
-            &row_id,
-        );
+        self.watch_scan_bytes(&query, &env.config, limits.max_scan_bytes, &row_id);
         // A plan the wire format cannot carry fails as a submit failure does:
         // its row records the error.
         let submitted = match crate::plan_round_trip::round_trip(physical, &env.config) {
@@ -1949,18 +1942,7 @@ impl Session {
                     Arc::clone(&query),
                     &env.observers,
                 );
-                let stream = if limits.caps_result() {
-                    crate::cancel::cap_result(
-                        stream,
-                        Arc::clone(&query),
-                        limits,
-                        Arc::clone(&self.state.runtime.history),
-                        self.state.queries.session_id(),
-                        &row_id,
-                    )
-                } else {
-                    stream
-                };
+                let stream = self.cap_result(stream, &query, limits, &row_id);
                 Ok((stream, query, row_id))
             }
         }
