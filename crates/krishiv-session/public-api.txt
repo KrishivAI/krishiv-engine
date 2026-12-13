@@ -2437,6 +2437,8 @@ impl core::clone::Clone for krishiv_session::RuntimeConf
 pub fn krishiv_session::RuntimeConf::clone(&self) -> krishiv_session::RuntimeConf
 impl core::fmt::Debug for krishiv_session::RuntimeConf
 pub fn krishiv_session::RuntimeConf::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::panic::unwind_safe::RefUnwindSafe for krishiv_session::RuntimeConf
+impl core::panic::unwind_safe::UnwindSafe for krishiv_session::RuntimeConf
 pub struct krishiv_session::Session
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::analyze(&self, &str) -> core::result::Result<krishiv_session::Analysis, krishiv_common::error::KrishivError>
