@@ -34,6 +34,7 @@ use super::json::{MAX_JSON_BYTES, MAX_JSON_ROWS};
 use super::model::{
     self, Disposition, ErrorBody, Format, OnWaitTimeout, RequestError, State as StmtState,
 };
+use super::reads::ReadPermit;
 use super::registry::{Record, Snapshot};
 use super::run::{self, StreamBody, StreamStart};
 use crate::auth::read_only::{APPLIED, READ_ONLY};
@@ -53,9 +54,6 @@ const STATEMENT_ID_HEADER: &str = "krishiv-statement-id";
 /// for every byte of non-ASCII text is six bytes a byte) plus room for the other fields. The
 /// token is checked before the body is read; the 1 MiB limit is checked on the decoded text.
 const MAX_BODY_BYTES: usize = 6 * model::MAX_STATEMENT_BYTES + 64 * 1024;
-
-/// How long a `POST` that cancels at its wait's end waits for the cancel to land.
-const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
 /// A route's methods: any other method is `405` with the envelope.
 fn methods(router: MethodRouter<Arc<StatementInner>>) -> MethodRouter<Arc<StatementInner>> {
@@ -241,6 +239,8 @@ enum ReadFailure {
     Gone,
     /// Anything else (an engine bug): `500`.
     Internal(KrishivError),
+    /// The caller has the most result reads in progress: `429`.
+    TooMany(KrishivError),
 }
 
 fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
@@ -295,6 +295,7 @@ async fn statement_answer(inner: &Arc<StatementInner>, record: &Record) -> Respo
     let rows = match inline_rows(inner, record, &snapshot).await {
         Ok(rows) => rows,
         Err(ReadFailure::Internal(e)) => return internal_error(&e),
+        Err(ReadFailure::TooMany(e)) => return too_many(&e),
         // Removed between the state read and the file read: answer the state it has now.
         Err(ReadFailure::Gone) => {
             let now = record.snapshot();
@@ -319,9 +320,41 @@ async fn inline_rows(
         return Ok(None);
     }
     match &snapshot.manifest {
-        Some(m) if fits_json(m) => read_json(inner, record, m).await.map(Some),
+        Some(m) if fits_json(m) => {
+            let _permit = inner
+                .reads
+                .acquire(&record.owner)
+                .map_err(ReadFailure::TooMany)?;
+            read_json(inner, record, m).await.map(Some)
+        }
         _ => Ok(None),
     }
+}
+
+/// The size of one piece of a chunk's body.
+const PIECE_BYTES: usize = 64 * 1024;
+
+/// A chunk file as a body of [`PIECE_BYTES`] pieces, each read on the blocking pool when the
+/// client asks for it; `permit` is held until the body is done or dropped.
+fn chunk_body(file: std::fs::File, permit: ReadPermit) -> Body {
+    let pieces = futures::stream::unfold(Some((file, permit)), |state| async move {
+        let (mut file, permit) = state?;
+        let read = tokio::task::spawn_blocking(move || {
+            use std::io::Read as _;
+            let mut buf = vec![0_u8; PIECE_BYTES];
+            let n = file.read(&mut buf)?;
+            buf.truncate(n);
+            Ok::<_, std::io::Error>((file, buf))
+        })
+        .await;
+        match read {
+            Ok(Ok((_, buf))) if buf.is_empty() => None,
+            Ok(Ok((file, buf))) => Some((Ok(bytes::Bytes::from(buf)), Some((file, permit)))),
+            Ok(Err(e)) => Some((Err(e), None)),
+            Err(e) => Some((Err(std::io::Error::other(e)), None)),
+        }
+    });
+    Body::from_stream(pieces)
 }
 
 /// Reads a body of at most [`MAX_BODY_BYTES`]: `Err` is the answer (`413` past the limit, `400`
@@ -424,8 +457,7 @@ async fn submit_as(
             ));
             let snapshot = record.wait_final(wait).await;
             if !snapshot.state.is_final() && on_timeout == OnWaitTimeout::Cancel {
-                record.cancel();
-                record.wait_final(CANCEL_GRACE).await;
+                run::cancel_now(inner, &record);
             }
             statement_answer(inner, &record).await
         }
@@ -542,7 +574,7 @@ async fn cancel(
         Ok(f) => f,
         Err(r) => return *r,
     };
-    record.cancel();
+    run::cancel_now(&inner, &record);
     confirmed(&caller, statement_answer(&inner, &record).await)
 }
 
@@ -604,21 +636,30 @@ async fn result_of(inner: &Arc<StatementInner>, parts: &Parts, record: &Record) 
             if chunk != 0 {
                 return invalid("a JSON answer is the whole result: chunk must be 0");
             }
+            let _permit = match inner.reads.acquire(&record.owner) {
+                Ok(p) => p,
+                Err(e) => return too_many(&e),
+            };
             match read_json(inner, record, &manifest).await {
                 Ok(rows) => json_response(StatusCode::OK, &json!({ "rows": rows })),
                 Err(ReadFailure::Gone) => gone(id),
                 Err(ReadFailure::Internal(e)) => internal_error(&e),
+                Err(ReadFailure::TooMany(e)) => too_many(&e),
             }
         }
         Some(Format::ArrowStream) => {
+            let permit = match inner.reads.acquire(&record.owner) {
+                Ok(p) => p,
+                Err(e) => return too_many(&e),
+            };
             let store = Arc::clone(&inner.store);
             let rid = record.id.clone();
-            match tokio::task::spawn_blocking(move || store.read_chunk(&rid, chunk)).await {
-                Ok(Ok(bytes)) => {
-                    let mut response = Response::new(Body::from(bytes));
-                    response
-                        .headers_mut()
-                        .insert(header::CONTENT_TYPE, HeaderValue::from_static(ARROW_STREAM));
+            match tokio::task::spawn_blocking(move || store.open_chunk(&rid, chunk)).await {
+                Ok(Ok((file, len))) => {
+                    let mut response = Response::new(chunk_body(file, permit));
+                    let headers = response.headers_mut();
+                    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(ARROW_STREAM));
+                    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
                     response
                 }
                 // Removed between the state read and the file read (the age sweep).
@@ -677,6 +718,38 @@ mod tests {
         );
         assert_eq!(accepted(&headers(Some("*/*"))), Some(Format::ArrowStream));
         assert_eq!(accepted(&headers(Some("text/csv"))), None);
+    }
+
+    /// Credentials that cannot be checked now (an OIDC key that could not be fetched, a throttled
+    /// peer) answer 503 `KRISHIV_STATEMENT_UNAVAILABLE` with `Retry-After`, never 401.
+    #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn credentials_that_cannot_be_checked_now_answer_503_with_retry_after() {
+        for failure in [AuthFailure::Unavailable, AuthFailure::Throttled] {
+            let r = refusal(Refusal::Failure(failure));
+            assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(r.headers()[header::RETRY_AFTER], "1");
+            let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                body["error"]["error_class"],
+                "KRISHIV_STATEMENT_UNAVAILABLE"
+            );
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(failure.message()),
+                "{body}"
+            );
+        }
+        let r = refusal(Refusal::Failure(AuthFailure::Invalid));
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[test]

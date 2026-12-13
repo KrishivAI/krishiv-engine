@@ -875,6 +875,14 @@ SQLSTATE `53400`.
 The caller has <active> statements pending or running, the limit of "krishiv.statement.maxActivePerCaller". Retry when one has finished.
 ~~~
 
+## KRISHIV_STATEMENT_TOO_MANY_READS
+
+SQLSTATE `53400`.
+
+~~~text
+The caller has <reads> result reads of the statement API in progress, the most served at once. Retry when one has been read.
+~~~
+
 ## KRISHIV_STATEMENT_UNAUTHENTICATED
 
 SQLSTATE `28000`.
