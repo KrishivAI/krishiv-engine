@@ -355,7 +355,7 @@ async fn bad_requests_are_refused_before_anything_runs() {
     let a = submit(
         &api,
         OPERATOR,
-        json!({"statement": "SELECT 1", "parameters": []}),
+        json!({"statement": "SELECT 1", "session_id": "x"}),
     )
     .await;
     assert_eq!(a.status, StatusCode::BAD_REQUEST);
@@ -832,4 +832,77 @@ async fn bad_parameters_are_refused_and_unbound_markers_fail_the_statement() {
     .await
     .json();
     assert_eq!(s["state"], "failed", "{s}");
+}
+
+async fn submit_keyed(api: &Api, token: &str, key: &str, body: Value) -> Answer {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(BASE)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("idempotency-key", key)
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    request.extensions_mut().insert(PeerInfo {
+        remote: Some(SocketAddr::from(([127, 0, 0, 1], 40_000))),
+        leaf: None,
+    });
+    let response = api.router.clone().oneshot(request).await.expect("answer");
+    let (status, headers) = (response.status(), response.headers().clone());
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body")
+        .to_vec();
+    Answer {
+        status,
+        headers,
+        body,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_idempotency_key_answers_with_the_first_statement() {
+    let api = api();
+    let body = json!({"statement": "SELECT uuid() AS u", "format": "json"});
+    let first = submit_keyed(&api, OPERATOR, "key-1", body.clone()).await;
+    assert!(first.headers.get("idempotent-replayed").is_none());
+    let (first_id, first_rows) = (
+        first.json()["statement_id"].clone(),
+        first.json()["result"].clone(),
+    );
+    // The same request, spaced and ordered differently, is the same request.
+    let again = submit_keyed(
+        &api,
+        OPERATOR,
+        "key-1",
+        json!({"format": "json", "statement": "SELECT uuid() AS u"}),
+    )
+    .await;
+    assert_eq!(again.status, 200);
+    assert_eq!(again.headers["idempotent-replayed"], "true");
+    assert_eq!(again.json()["statement_id"], first_id);
+    assert_eq!(again.json()["result"], first_rows, "nothing ran again");
+    // Another key, or no key, is a new statement.
+    let other = submit_keyed(&api, OPERATOR, "key-2", body.clone()).await;
+    assert_ne!(other.json()["statement_id"], first_id);
+    assert_ne!(
+        submit(&api, OPERATOR, body.clone()).await.json()["statement_id"],
+        first_id
+    );
+    // The key belongs to its caller.
+    let admin = submit_keyed(&api, ADMIN, "key-1", body).await;
+    assert_ne!(admin.json()["statement_id"], first_id);
+    assert!(admin.headers.get("idempotent-replayed").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_with_a_different_request_is_422_and_a_bad_key_is_400() {
+    let api = api();
+    submit_keyed(&api, OPERATOR, "k", json!({"statement": "SELECT 1"})).await;
+    let a = submit_keyed(&api, OPERATOR, "k", json!({"statement": "SELECT 2"})).await;
+    assert_eq!(a.status, 422);
+    assert_eq!(error_class(&a), "KRISHIV_STATEMENT_INVALID_REQUEST");
+    for bad in ["", "has space", &"x".repeat(256)] {
+        let a = submit_keyed(&api, OPERATOR, bad, json!({"statement": "SELECT 1"})).await;
+        assert_eq!(a.status, 400, "{bad:?}");
+    }
 }

@@ -31,7 +31,7 @@ use super::json::{MAX_JSON_BYTES, MAX_JSON_ROWS};
 use super::model::{
     self, Disposition, ErrorBody, Format, OnWaitTimeout, RequestError, State as StmtState,
 };
-use super::registry::Record;
+use super::registry::{Admitted, Record};
 use super::run::{self, StreamStart};
 use crate::auth::SessionOwner;
 use crate::server::PeerInfo;
@@ -307,11 +307,47 @@ async fn submit(State(inner): State<Arc<StatementInner>>, request: Request) -> R
             "a streamed result is sent only as application/vnd.apache.arrow.stream",
         );
     }
-    let record = match inner
-        .registry
-        .admit(SessionOwner::of(&caller), request.format)
-    {
-        Ok(r) => r,
+    let key = match idempotency_key(&parts.headers) {
+        Ok(k) => k,
+        Err(reason) => return invalid(reason),
+    };
+    let owner = SessionOwner::of(&caller);
+    let admitted = match &key {
+        None => inner
+            .registry
+            .admit(owner, request.format)
+            .map(Admitted::New),
+        Some(key) => inner.registry.admit_keyed(
+            owner,
+            request.format,
+            key,
+            fingerprint(&bytes),
+            tokio::time::Instant::now(),
+        ),
+    };
+    let record = match admitted {
+        Ok(Admitted::New(r)) => r,
+        Ok(Admitted::Replay(record)) => {
+            // The key's first statement, as it is now: nothing runs a second time.
+            if !request.wait.is_zero() {
+                record.wait_final(request.wait).await;
+            }
+            let mut response = statement_answer(&inner, &record).await;
+            response
+                .headers_mut()
+                .insert(IDEMPOTENT_REPLAYED, HeaderValue::from_static("true"));
+            return response;
+        }
+        Ok(Admitted::Conflict) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &KrishivStatementInvalidRequest {
+                    reason: "the Idempotency-Key was already used with a different request"
+                        .to_owned(),
+                }
+                .into(),
+            );
+        }
         Err(e) => {
             let mut r = error_response(StatusCode::TOO_MANY_REQUESTS, &e);
             if e.error_class() == krishiv_common::error::ErrorClass::KrishivStatementTooMany {
@@ -369,6 +405,48 @@ async fn submit(State(inner): State<Arc<StatementInner>>, request: Request) -> R
             }
         }
     }
+}
+
+/// The header a replayed answer carries.
+const IDEMPOTENT_REPLAYED: &str = "idempotent-replayed";
+
+/// The longest `Idempotency-Key`.
+const MAX_IDEMPOTENCY_KEY: usize = 255;
+
+/// The request's `Idempotency-Key` (HQ12): 1 to 255 printable ASCII characters.
+fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, String> {
+    let mut values = headers.get_all("idempotency-key").iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err("the Idempotency-Key header is given once".to_owned());
+    }
+    let key = first
+        .to_str()
+        .ok()
+        .filter(|k| {
+            !k.is_empty()
+                && k.len() <= MAX_IDEMPOTENCY_KEY
+                && k.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .ok_or_else(|| {
+            format!("the Idempotency-Key is 1 to {MAX_IDEMPOTENCY_KEY} printable ASCII characters")
+        })?;
+    Ok(Some(key.to_owned()))
+}
+
+/// What identifies a request body for a key: its parsed value, so spacing and key order do not
+/// matter. In-process only (never stored or compared across restarts).
+fn fingerprint(body: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let canonical = serde_json::from_slice::<Value>(body).map_or_else(
+        |_| String::from_utf8_lossy(body).into_owned(),
+        |v| v.to_string(),
+    );
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    canonical.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// `?name=value` pairs of a query string (no percent-decoding needed for the API's values).

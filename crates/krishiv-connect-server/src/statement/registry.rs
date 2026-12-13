@@ -23,6 +23,29 @@ use crate::auth::SessionOwner;
 /// How long a finished statement's record is kept (ADR 0067 §2).
 pub(crate) const FORGET_AFTER: Duration = Duration::from_secs(24 * 3600);
 
+/// How long an `Idempotency-Key` answers with its first statement (HQ12): at most this, and no
+/// longer than the process lives (a compute keeps no state across a replacement).
+pub(crate) const IDEMPOTENCY_TTL: Duration = Duration::from_secs(24 * 3600);
+
+/// What [`Registry::admit_keyed`] decided.
+#[derive(Debug)]
+pub(crate) enum Admitted {
+    /// A new statement, to run.
+    New(Arc<Record>),
+    /// The key's first statement, answered again; nothing runs.
+    Replay(Arc<Record>),
+    /// The key was used with a different request.
+    Conflict,
+}
+
+/// The first statement of one `(caller, Idempotency-Key)`.
+#[derive(Debug)]
+struct Keyed {
+    id: String,
+    fingerprint: u64,
+    at: Instant,
+}
+
 /// What a statement is now.
 #[derive(Debug, Clone)]
 pub(crate) struct Snapshot {
@@ -177,6 +200,7 @@ pub(crate) fn new_id() -> Result<String, KrishivError> {
 struct Inner {
     records: HashMap<String, Arc<Record>>,
     active: HashMap<SessionOwner, usize>,
+    keyed: HashMap<(SessionOwner, String), Keyed>,
 }
 
 /// Every statement of the process.
@@ -205,9 +229,58 @@ impl Registry {
         owner: SessionOwner,
         format: Format,
     ) -> Result<Arc<Record>, KrishivError> {
+        let mut inner = lock(&self.inner);
+        self.admit_locked(&mut inner, owner, format)
+    }
+
+    /// [`Self::admit`] for a request with an `Idempotency-Key`: the lookup and the admission are one
+    /// step under the registry's lock, so two requests with one key never both run. The key holds for
+    /// [`IDEMPOTENCY_TTL`] from its first request; a key is the caller's own, and a request that
+    /// differs from the first (`fingerprint`) is a [`Admitted::Conflict`].
+    ///
+    /// # Errors
+    /// As [`Self::admit`].
+    pub(crate) fn admit_keyed(
+        &self,
+        owner: SessionOwner,
+        format: Format,
+        key: &str,
+        fingerprint: u64,
+        now: Instant,
+    ) -> Result<Admitted, KrishivError> {
+        let mut inner = lock(&self.inner);
+        let slot = (owner.cap_key(), key.to_owned());
+        if let Some(first) = inner.keyed.get(&slot) {
+            let live = now.saturating_duration_since(first.at) < IDEMPOTENCY_TTL;
+            if live && let Some(record) = inner.records.get(&first.id).cloned() {
+                return Ok(if first.fingerprint == fingerprint {
+                    Admitted::Replay(record)
+                } else {
+                    Admitted::Conflict
+                });
+            }
+            inner.keyed.remove(&slot);
+        }
+        let record = self.admit_locked(&mut inner, owner, format)?;
+        inner.keyed.insert(
+            slot,
+            Keyed {
+                id: record.id.clone(),
+                fingerprint,
+                at: now,
+            },
+        );
+        Ok(Admitted::New(record))
+    }
+
+    fn admit_locked(
+        &self,
+        inner: &mut Inner,
+        owner: SessionOwner,
+        format: Format,
+    ) -> Result<Arc<Record>, KrishivError> {
         let id = new_id()?;
         let key = owner.cap_key();
-        let mut inner = lock(&self.inner);
         let active = inner.active.get(&key).copied().unwrap_or(0);
         if active >= self.max_active {
             return Err(KrishivStatementTooMany {
@@ -309,6 +382,13 @@ impl Registry {
             for id in forget {
                 inner.records.remove(&id);
             }
+        }
+        {
+            let mut inner = lock(&self.inner);
+            let Inner { records, keyed, .. } = &mut *inner;
+            keyed.retain(|_, k| {
+                now.saturating_duration_since(k.at) < IDEMPOTENCY_TTL && records.contains_key(&k.id)
+            });
         }
         expired
     }
