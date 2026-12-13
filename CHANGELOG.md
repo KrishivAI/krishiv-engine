@@ -228,6 +228,7 @@ Nothing yet.
 
 ### Security
 
+- Compressed Arrow IPC batches sent to Flight SQL `DoPut` are refused, and a bulk load is checked for access before its rows are decoded. (#1298)
 - Dependency `serde_json` is updated to 1.0.157, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (`RawValue` deserialization and a stack overflow on nested input). (#1204)
 
 ## 0.3.1
