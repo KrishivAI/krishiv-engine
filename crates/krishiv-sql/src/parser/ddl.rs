@@ -1463,6 +1463,21 @@ impl<'s> Parser<'s> {
             let start = p.start();
             p.expect_kw("REFRESH")?;
             let kind_start = p.start();
+            // A Krishiv extension (ADR 0018). Spark reads these words as a resource path with spaces in it,
+            // which it refuses.
+            if p.kw_at(0, "MATERIALIZED") && p.kw_at(1, "VIEW") {
+                p.pos += 2;
+                let name = p.ddl_name()?;
+                let full = p.eat_kw("FULL");
+                let kind = RefreshKind::MaterializedView {
+                    name,
+                    full,
+                    span: p.span_from(kind_start),
+                };
+                let span = p.span_from(start);
+                p.command_end()?;
+                return Ok(Statement::Refresh(Refresh { kind, span }));
+            }
             // `REFRESH TABLE|FUNCTION name` only when the name ends the
             // statement; anything else is `refreshResource`, which takes
             // the rest of the text (`REFRESH TABLE t ASYNC` is a path).

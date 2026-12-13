@@ -1538,6 +1538,15 @@ pub struct Call {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RefreshKind {
+    /// `REFRESH MATERIALIZED VIEW name [FULL]`.
+    MaterializedView {
+        /// The view.
+        name: DdlName,
+        /// `FULL`: recompute, whatever the view's incremental mode.
+        full: bool,
+        /// Source text.
+        span: Span,
+    },
     /// `REFRESH TABLE name`.
     Table {
         /// The table.

@@ -624,6 +624,12 @@ impl Session {
                     self.refresh_function(name).await?;
                 }
             }
+            RefreshKind::MaterializedView { .. } => {
+                return Err(KrishivUnsupportedFeature {
+                    feature: "REFRESH MATERIALIZED VIEW".to_owned(),
+                }
+                .into());
+            }
             RefreshKind::Path { .. } => {
                 self.refresh_files();
                 // As REFRESH TABLE: the key counts' answers are counted again.

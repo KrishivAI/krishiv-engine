@@ -4,7 +4,10 @@
 #![expect(clippy::panic, clippy::expect_used, reason = "test code")]
 
 use krishiv_common::error::ErrorClass;
-use krishiv_sql::ast::{DirectoryFormat, PipelineDatasetKind, Statement};
+use krishiv_sql::ast::{
+    DirectoryFormat, IncrementalMode, PipelineDatasetKind, RefreshKind, RefreshSchedule, Statement,
+    ViewMaintenance,
+};
 use krishiv_sql::{ParserOptions, parse_statement};
 
 fn parse(sql: &str) -> Statement {
@@ -253,5 +256,133 @@ fn insert_local_directory_needs_the_file_scheme() {
         "INSERT OVERWRITE LOCAL DIRECTORY 's3://b/p' STORED AS parquet SELECT 1",
     ] {
         assert!(matches!(parse(sql), Statement::InsertDirectory(_)), "{sql}");
+    }
+}
+
+fn maintenance(sql: &str) -> ViewMaintenance {
+    let Statement::CreatePipelineDataset(c) = parse(sql) else {
+        panic!("not a pipeline dataset: {sql}")
+    };
+    assert!(c.table.as_query.is_some(), "{sql}");
+    c.maintenance.expect(sql)
+}
+
+#[test]
+fn mv_ddl_accepts() {
+    // Every order of the three clauses, among the table clauses.
+    let clauses = ["PRIMARY KEY (a, b)", "REFRESH MANUAL", "INCREMENTAL ALWAYS"];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let [x, y, z] = order.map(|i| clauses[i]);
+        let view = maintenance(&format!(
+            "CREATE MATERIALIZED VIEW mv {x} COMMENT 'c' {y} {z} AS SELECT 1 AS a, 2 AS b"
+        ));
+        assert_eq!(view.primary_key.len(), 2);
+        assert_eq!(view.refresh, Some(RefreshSchedule::Manual));
+        assert_eq!(view.incremental, Some(IncrementalMode::Always));
+    }
+    for (word, mode) in [
+        ("AUTO", IncrementalMode::Auto),
+        ("NEVER", IncrementalMode::Never),
+    ] {
+        let view = maintenance(&format!(
+            "CREATE MATERIALIZED VIEW mv USING delta INCREMENTAL {word} AS SELECT 1"
+        ));
+        assert_eq!(view.incremental, Some(mode));
+    }
+    let view = maintenance(
+        "create materialized view mv using Iceberg refresh every '5 minutes' as select 1",
+    );
+    assert_eq!(
+        view.refresh,
+        Some(RefreshSchedule::Every("5 minutes".to_owned()))
+    );
+
+    for (sql, full) in [
+        ("REFRESH MATERIALIZED VIEW db.mv", false),
+        ("REFRESH MATERIALIZED VIEW db.mv FULL", true),
+    ] {
+        let Statement::Refresh(r) = parse(sql) else {
+            panic!("not a refresh: {sql}")
+        };
+        assert!(
+            matches!(r.kind, RefreshKind::MaterializedView { full: f, .. } if f == full),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn mv_ddl_rejects() {
+    let (class, message, _) = fails("CREATE MATERIALIZED VIEW mv REFRESH CONTINUOUS AS SELECT 1");
+    assert_eq!(class, ErrorClass::KrishivUnsupportedFeature);
+    assert!(
+        message.contains("not yet supported") && message.contains("P6"),
+        "{message}"
+    );
+    for (clauses, class) in [
+        (
+            "USING parquet REFRESH MANUAL",
+            ErrorClass::KrishivUnsupportedFeature,
+        ),
+        (
+            "REFRESH MANUAL REFRESH MANUAL",
+            ErrorClass::DuplicateClauses,
+        ),
+        (
+            "INCREMENTAL AUTO INCREMENTAL NEVER",
+            ErrorClass::DuplicateClauses,
+        ),
+        (
+            "PRIMARY KEY (a) PRIMARY KEY (a)",
+            ErrorClass::DuplicateClauses,
+        ),
+        ("PRIMARY KEY (a, A)", ErrorClass::ColumnAlreadyExists),
+        ("PRIMARY KEY ()", ErrorClass::ParseSyntaxError),
+        ("REFRESH EVERY 5", ErrorClass::ParseSyntaxError),
+        ("REFRESH HOURLY", ErrorClass::ParseSyntaxError),
+        ("INCREMENTAL SOMETIMES", ErrorClass::ParseSyntaxError),
+        ("REFRESH EVERY '0 seconds'", ErrorClass::LegacyErrorTemp0035),
+        ("REFRESH EVERY '-1 minute'", ErrorClass::LegacyErrorTemp0035),
+        (
+            "REFRESH EVERY '1 day -1 hour'",
+            ErrorClass::LegacyErrorTemp0035,
+        ),
+    ] {
+        let sql = format!("CREATE MATERIALIZED VIEW mv {clauses} AS SELECT 1 AS a");
+        assert_eq!(fails(&sql).0, class, "{sql}");
+    }
+    let sql = "CREATE MATERIALIZED VIEW mv REFRESH EVERY 'soon' AS SELECT 1";
+    assert!(
+        fails(sql).0.name().starts_with("INVALID_INTERVAL_FORMAT"),
+        "{sql}"
+    );
+    for sql in [
+        "CREATE STREAMING TABLE st REFRESH MANUAL AS SELECT 1",
+        "CREATE TABLE t INCREMENTAL AUTO AS SELECT 1",
+        "REFRESH MATERIALIZED VIEW mv FAST",
+    ] {
+        assert_eq!(fails(sql).0, ErrorClass::ParseSyntaxError, "{sql}");
+    }
+}
+
+#[test]
+fn sdp_forms_unchanged() {
+    for sql in [
+        "CREATE MATERIALIZED VIEW mv AS SELECT 1",
+        "CREATE MATERIALIZED VIEW mv USING parquet AS SELECT 1",
+        "CREATE MATERIALIZED VIEW mv (a INT, PRIMARY KEY (a)) AS SELECT 1 AS a",
+        "CREATE STREAMING TABLE st",
+    ] {
+        let Statement::CreatePipelineDataset(c) = parse(sql) else {
+            panic!("not a pipeline dataset: {sql}")
+        };
+        assert_eq!(c.maintenance, None, "{sql}");
     }
 }

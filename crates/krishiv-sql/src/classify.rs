@@ -805,7 +805,7 @@ pub fn statement_targets(statement: &Statement) -> Vec<Target<'_>> {
             CacheKind::Clear => vec![t(O::Cluster, Manage)],
         },
         Statement::Refresh(r) => match &r.kind {
-            RefreshKind::Table { name, .. } => {
+            RefreshKind::Table { name, .. } | RefreshKind::MaterializedView { name, .. } => {
                 vec![t(O::Table(name), Select), t(O::Cluster, Manage)]
             }
             RefreshKind::Function { .. } | RefreshKind::Path { .. } => vec![t(O::Cluster, Manage)],

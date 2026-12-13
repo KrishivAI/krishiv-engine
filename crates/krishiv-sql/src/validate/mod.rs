@@ -168,7 +168,9 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             Statement::Show(s) => return Checker { sql, opts }.show(s),
             Statement::Refresh(r) => {
                 return match &r.kind {
-                    RefreshKind::Table { name, .. } | RefreshKind::Function { name, .. } => {
+                    RefreshKind::Table { name, .. }
+                    | RefreshKind::Function { name, .. }
+                    | RefreshKind::MaterializedView { name, .. } => {
                         Checker { sql, opts }.ddl_name(name)
                     }
                     _ => Ok(()),
