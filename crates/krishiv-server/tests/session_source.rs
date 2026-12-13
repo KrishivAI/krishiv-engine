@@ -503,7 +503,7 @@ async fn one_read_of_a_table_is_one_statement() {
 /// The streams the runtime's streaming side reports are every principal's rows to the console.
 #[tokio::test]
 async fn the_streams_of_every_principal_come_through_the_source() {
-    use krishiv_session::{Principal, PrincipalKind, StreamInfo};
+    use krishiv_session::{DeliveryGuarantee, Principal, PrincipalKind, StreamInfo, StreamState};
 
     let rt = runtime();
     let source = SessionSource::new(Arc::clone(&rt)).unwrap();
@@ -513,9 +513,9 @@ async fn the_streams_of_every_principal_come_through_the_source() {
             id,
             &Principal::new(who, PrincipalKind::User),
             1_000,
-            "exactly_once",
+            DeliveryGuarantee::ExactlyOnce,
         );
-        info.state = "running".into();
+        info.state = StreamState::Running;
         info.watermark_lag_ms = Some(250);
         rt.streams().upsert(info);
     }

@@ -2038,6 +2038,20 @@ impl core::clone::Clone for krishiv_session::DataFrameWriterV2
 pub fn krishiv_session::DataFrameWriterV2::clone(&self) -> krishiv_session::DataFrameWriterV2
 impl core::fmt::Debug for krishiv_session::DataFrameWriterV2
 pub fn krishiv_session::DataFrameWriterV2::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub enum krishiv_session::DeliveryGuarantee
+pub krishiv_session::DeliveryGuarantee::AtLeastOnce
+pub krishiv_session::DeliveryGuarantee::ExactlyOnce
+impl krishiv_session::DeliveryGuarantee
+pub fn krishiv_session::DeliveryGuarantee::as_str(self) -> &'static str
+impl core::clone::Clone for krishiv_session::DeliveryGuarantee
+pub fn krishiv_session::DeliveryGuarantee::clone(&self) -> krishiv_session::DeliveryGuarantee
+impl core::cmp::Eq for krishiv_session::DeliveryGuarantee
+impl core::cmp::PartialEq for krishiv_session::DeliveryGuarantee
+pub fn krishiv_session::DeliveryGuarantee::eq(&self, &krishiv_session::DeliveryGuarantee) -> bool
+impl core::fmt::Debug for krishiv_session::DeliveryGuarantee
+pub fn krishiv_session::DeliveryGuarantee::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::DeliveryGuarantee
+impl core::marker::StructuralPartialEq for krishiv_session::DeliveryGuarantee
 pub struct krishiv_session::EngineRuntime
 impl krishiv_session::EngineRuntime
 pub fn krishiv_session::EngineRuntime::builder() -> krishiv_session::EngineRuntimeBuilder
@@ -2657,7 +2671,7 @@ pub krishiv_session::StreamInfo::backpressure_ratio: core::option::Option<f64>
 pub krishiv_session::StreamInfo::checkpoint_alignment_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::checkpoint_duration_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::checkpoint_size_bytes: core::option::Option<i64>
-pub krishiv_session::StreamInfo::delivery_guarantee: alloc::string::String
+pub krishiv_session::StreamInfo::delivery_guarantee: krishiv_session::DeliveryGuarantee
 pub krishiv_session::StreamInfo::epoch_latency_ms: core::option::Option<i64>
 pub krishiv_session::StreamInfo::error: core::option::Option<alloc::string::String>
 pub krishiv_session::StreamInfo::input_rows_per_sec: core::option::Option<f64>
@@ -2668,13 +2682,13 @@ pub krishiv_session::StreamInfo::name: core::option::Option<alloc::string::Strin
 pub krishiv_session::StreamInfo::principal: alloc::string::String
 pub krishiv_session::StreamInfo::source_lag: core::option::Option<i64>
 pub krishiv_session::StreamInfo::started_ms: i64
-pub krishiv_session::StreamInfo::state: alloc::string::String
+pub krishiv_session::StreamInfo::state: krishiv_session::StreamState
 pub krishiv_session::StreamInfo::state_size_bytes: core::option::Option<i64>
 pub krishiv_session::StreamInfo::stream_id: alloc::string::String
 pub krishiv_session::StreamInfo::watermark_lag_ms: core::option::Option<i64>
 impl krishiv_session::StreamInfo
 pub fn krishiv_session::StreamInfo::is_owned_by(&self, &krishiv_common::principal::Principal) -> bool
-pub fn krishiv_session::StreamInfo::new(impl core::convert::Into<alloc::string::String>, &krishiv_common::principal::Principal, i64, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn krishiv_session::StreamInfo::new(impl core::convert::Into<alloc::string::String>, &krishiv_common::principal::Principal, i64, krishiv_session::DeliveryGuarantee) -> Self
 impl core::clone::Clone for krishiv_session::StreamInfo
 pub fn krishiv_session::StreamInfo::clone(&self) -> krishiv_session::StreamInfo
 impl core::cmp::PartialEq for krishiv_session::StreamInfo
@@ -2690,6 +2704,23 @@ impl core::default::Default for krishiv_session::StreamRegistry
 pub fn krishiv_session::StreamRegistry::default() -> krishiv_session::StreamRegistry
 impl core::fmt::Debug for krishiv_session::StreamRegistry
 pub fn krishiv_session::StreamRegistry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub enum krishiv_session::StreamState
+pub krishiv_session::StreamState::Failed
+pub krishiv_session::StreamState::Running
+pub krishiv_session::StreamState::Starting
+pub krishiv_session::StreamState::Stopped
+impl krishiv_session::StreamState
+pub fn krishiv_session::StreamState::as_str(self) -> &'static str
+pub fn krishiv_session::StreamState::is_live(self) -> bool
+impl core::clone::Clone for krishiv_session::StreamState
+pub fn krishiv_session::StreamState::clone(&self) -> krishiv_session::StreamState
+impl core::cmp::Eq for krishiv_session::StreamState
+impl core::cmp::PartialEq for krishiv_session::StreamState
+pub fn krishiv_session::StreamState::eq(&self, &krishiv_session::StreamState) -> bool
+impl core::fmt::Debug for krishiv_session::StreamState
+pub fn krishiv_session::StreamState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::StreamState
+impl core::marker::StructuralPartialEq for krishiv_session::StreamState
 pub struct krishiv_session::SystemOnlyPolicy
 impl krishiv_session::SystemOnlyPolicy
 pub fn krishiv_session::SystemOnlyPolicy::new(alloc::sync::Arc<dyn krishiv_plan::analyzer::catalog::AccessPolicy>) -> Self

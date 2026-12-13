@@ -9,9 +9,10 @@ use arrow_array::{Array, Int64Array, RecordBatch, StringArray, StringViewArray};
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{BoxFuture, PolicyVersion};
+use krishiv_session::auth::{Role, RolePolicy};
 use krishiv_session::{
-    AccessDecision, AccessPolicy, EngineRuntime, Principal, PrincipalKind, Privilege, Securable,
-    Session, StreamInfo,
+    AccessDecision, AccessPolicy, DeliveryGuarantee, EngineRuntime, Principal, PrincipalKind,
+    Privilege, Securable, Session, StreamInfo, StreamState,
 };
 
 /// Allows everything except `MONITOR` on `system`, which only `admin` holds.
@@ -73,13 +74,12 @@ fn texts(s: &Session, query: &str) -> Vec<String> {
         .collect()
 }
 
-fn started(rt: &Arc<EngineRuntime>, id: &str, who: &str, at: i64) -> StreamInfo {
-    let _ = rt;
+fn started(id: &str, who: &str, at: i64) -> StreamInfo {
     StreamInfo::new(
         id,
         &Principal::new(who, PrincipalKind::User),
         at,
-        "exactly_once",
+        DeliveryGuarantee::ExactlyOnce,
     )
 }
 
@@ -89,9 +89,9 @@ fn a_stream_the_runtime_reports_is_listed_with_its_metrics() {
     let s = session_of(&rt, "ann");
     assert!(texts(&s, "SELECT stream_id FROM system.streams").is_empty());
 
-    let mut info = started(&rt, "st-1", "ann", 1_000);
+    let mut info = started("st-1", "ann", 1_000);
     info.name = Some("orders".into());
-    info.state = "running".into();
+    info.state = StreamState::Running;
     info.watermark_lag_ms = Some(250);
     info.late_rows_dropped = 7;
     rt.streams().upsert(info);
@@ -122,8 +122,8 @@ fn a_stream_the_runtime_reports_is_listed_with_its_metrics() {
 #[test]
 fn a_principal_sees_only_its_own_streams() {
     let rt = EngineRuntime::builder().build().unwrap();
-    rt.streams().upsert(started(&rt, "a", "ann", 1));
-    rt.streams().upsert(started(&rt, "b", "bob", 2));
+    rt.streams().upsert(started("a", "ann", 1));
+    rt.streams().upsert(started("b", "bob", 2));
     let ann = session_of(&rt, "ann");
     assert_eq!(texts(&ann, "SELECT stream_id FROM system.streams"), ["a"]);
     let admin = session_of(&rt, "admin");
@@ -131,11 +131,41 @@ fn a_principal_sees_only_its_own_streams() {
         texts(&admin, "SELECT stream_id FROM system.streams ORDER BY 1"),
         ["a", "b"]
     );
-    let admin = session_of(&rt, "admin");
-    assert_eq!(
-        texts(&admin, "SELECT stream_id FROM system.streams ORDER BY 1"),
-        ["a", "b"]
-    );
     let bob = session_of(&rt, "bob");
     assert_eq!(texts(&bob, "SELECT stream_id FROM system.streams"), ["b"]);
+}
+
+fn session_with_role(rt: &Arc<EngineRuntime>, who: &str, role: Role) -> Session {
+    Session::builder()
+        .runtime(Arc::clone(rt))
+        .principal(Principal::new(who, PrincipalKind::User))
+        .access_policy(Arc::new(RolePolicy::new(
+            Some(role),
+            Role::Admin,
+            PolicyVersion(1),
+        )))
+        .build()
+        .unwrap()
+}
+
+/// ADR 0046 §3: a viewer reads `system.streams` but only its own rows; an operator (`MONITOR`) reads all.
+#[test]
+fn a_viewer_reads_its_own_streams_and_an_operator_all() {
+    let rt = EngineRuntime::builder().build().unwrap();
+    rt.streams().upsert(started("a", "ann", 1));
+    rt.streams().upsert(started("b", "bob", 2));
+    let viewer = session_with_role(&rt, "ann", Role::Viewer);
+    assert_eq!(
+        texts(&viewer, "SELECT stream_id FROM system.streams"),
+        ["a"]
+    );
+    assert_eq!(
+        texts(&viewer, "SELECT stream_id, state FROM system.streams"),
+        ["a"]
+    );
+    let operator = session_with_role(&rt, "ann", Role::Operator);
+    assert_eq!(
+        texts(&operator, "SELECT stream_id FROM system.streams ORDER BY 1"),
+        ["a", "b"]
+    );
 }

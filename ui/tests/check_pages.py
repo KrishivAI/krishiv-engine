@@ -67,7 +67,7 @@ PAGES = [
     (
         "streams",
         "#/streams",
-        ["Streams", "1 running", "exactly-once", "350 ms", "5,401 rows/s", "62%", "source unreachable", "4.0 MiB"],
+        ["Streams", "1 running", "exactly-once", "at-least-once", "350 ms", "5,401 rows/s", "62%", "source unreachable", "4.0 MiB"],
     ),
     (
         "workload",

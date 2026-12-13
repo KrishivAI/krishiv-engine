@@ -42,14 +42,14 @@
   function variant(state: string): BadgeVariant {
     if (state === "running") return "info";
     if (state === "failed") return "error";
-    return state === "starting" ? "cancelled" : "default";
+    return state === "starting" ? "queued" : "default";
   }
 
   /** `1,234 ms` for a duration in milliseconds, `–` when not measured. */
   const ms = (n: number | null | undefined) => (n === null || n === undefined ? "–" : `${count(n)} ms`);
   const rate = (n: number | null | undefined) =>
     n === null || n === undefined ? "–" : `${Math.round(n).toLocaleString("en-US")} rows/s`;
-  const guarantee = (g: string) => g.replace("_", "-");
+  const guarantee = (g: string) => g.replaceAll("_", "-");
 
   /** The sparkline's polyline points in a 96 x 24 box; none for fewer than two samples. */
   function points(values: number[] | undefined): string {

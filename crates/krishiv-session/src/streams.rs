@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The runtime's streaming query registry (P4-T057a, ADR 0035 §4): one [`StreamInfo`] per
-//! streaming query, behind `system.streams`, the admin API's `/api/v1/streams` and the web
-//! console's Streams page.
+//! streaming query, behind `system.streams` and the web console's Streams page (the admin REST
+//! and MCP surfaces come in a later slice).
 //!
 //! The streaming runtime owns the numbers: it calls [`StreamRegistry::upsert`] with the latest
 //! snapshot of a stream whenever its progress changes (an epoch ends, a checkpoint completes).
 //! The registry only keeps them, bounded, and shows them; it never reads a stream itself.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::{ArrayRef, Float64Array, TimestampMicrosecondArray};
-use std::sync::Arc;
 
 use krishiv_plan::analyzer::Principal;
 
@@ -20,6 +19,60 @@ use crate::system::{Kind, Sources, long, text};
 
 /// Streams the registry remembers; past it the oldest stopped one goes.
 pub(crate) const MAX_STREAMS: usize = 1000;
+
+/// Where a stream is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StreamState {
+    /// Accepted, not yet processing.
+    Starting,
+    /// Processing.
+    Running,
+    /// Ended on request or at the end of its input.
+    Stopped,
+    /// Ended with an error.
+    Failed,
+}
+
+impl StreamState {
+    /// The `state` column value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Whether the stream still runs (or is about to).
+    #[must_use]
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::Starting | Self::Running)
+    }
+}
+
+/// What a stream promises about each record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DeliveryGuarantee {
+    /// A record may be delivered more than once after a recovery.
+    AtLeastOnce,
+    /// Each record's effect happens once.
+    ExactlyOnce,
+}
+
+impl DeliveryGuarantee {
+    /// The `delivery_guarantee` column value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AtLeastOnce => "at_least_once",
+            Self::ExactlyOnce => "exactly_once",
+        }
+    }
+}
 
 /// A streaming query as `system.streams` shows it. A metric the stream has not measured yet is
 /// `None`, shown as NULL.
@@ -32,14 +85,14 @@ pub struct StreamInfo {
     pub name: Option<String>,
     /// The principal that started it.
     pub principal: String,
-    /// `starting`, `running`, `stopped` or `failed`.
-    pub state: String,
+    /// Where it is in its life.
+    pub state: StreamState,
     /// When it started, in milliseconds since the Unix epoch.
     pub started_ms: i64,
     /// When it last made progress (an epoch ended).
     pub last_progress_ms: Option<i64>,
-    /// The delivery guarantee: `at_least_once` or `exactly_once`.
-    pub delivery_guarantee: String,
+    /// The delivery guarantee.
+    pub delivery_guarantee: DeliveryGuarantee,
     /// Source lag: records (or bytes, per source) behind the head of the source.
     pub source_lag: Option<i64>,
     /// Event-time watermark lag in milliseconds (now minus the watermark).
@@ -74,16 +127,16 @@ impl StreamInfo {
         stream_id: impl Into<String>,
         principal: &Principal,
         started_ms: i64,
-        delivery_guarantee: impl Into<String>,
+        delivery_guarantee: DeliveryGuarantee,
     ) -> Self {
         Self {
             stream_id: stream_id.into(),
             name: None,
             principal: principal.name.clone(),
-            state: "starting".to_owned(),
+            state: StreamState::Starting,
             started_ms,
             last_progress_ms: None,
-            delivery_guarantee: delivery_guarantee.into(),
+            delivery_guarantee,
             source_lag: None,
             watermark_lag_ms: None,
             input_rows_per_sec: None,
@@ -107,7 +160,7 @@ impl StreamInfo {
     }
 
     fn running(&self) -> bool {
-        matches!(self.state.as_str(), "starting" | "running")
+        self.state.is_live()
     }
 }
 
@@ -123,7 +176,7 @@ impl StreamRegistry {
     }
 
     /// Records the latest snapshot of a stream, replacing its earlier one. Past
-    /// `MAX_STREAMS` the oldest stopped or failed stream is forgotten; running ones never are.
+    /// `MAX_STREAMS` the stopped or failed stream that started first is forgotten; running ones never are.
     pub fn upsert(&self, info: StreamInfo) {
         let mut g = self.lock();
         g.insert(info.stream_id.clone(), info);
@@ -233,7 +286,7 @@ mod tests {
             id,
             &Principal::new(who, PrincipalKind::User),
             started,
-            "exactly_once",
+            DeliveryGuarantee::ExactlyOnce,
         )
     }
 
@@ -243,7 +296,7 @@ mod tests {
         r.upsert(stream("b", "ann", 20));
         r.upsert(stream("a", "ann", 10));
         let mut again = stream("b", "ann", 20);
-        again.state = "running".into();
+        again.state = StreamState::Running;
         r.upsert(again);
         let rows = r.snapshot();
         assert_eq!(
@@ -252,18 +305,18 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a", "b"]
         );
-        assert_eq!(rows[1].state, "running");
+        assert_eq!(rows[1].state, StreamState::Running);
     }
 
     #[test]
     fn the_cap_forgets_stopped_streams_never_running_ones() {
         let r = StreamRegistry::default();
         let mut first = stream("s0", "ann", 0);
-        first.state = "running".into();
+        first.state = StreamState::Running;
         r.upsert(first);
         for i in 1..=MAX_STREAMS {
             let mut s = stream(&format!("s{i}"), "ann", i64::try_from(i).unwrap_or(0));
-            s.state = "stopped".into();
+            s.state = StreamState::Stopped;
             r.upsert(s);
         }
         let rows = r.snapshot();
@@ -286,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn layout_and_columns_have_the_same_width() {
+    fn the_layout_has_one_entry_per_field_shown() {
         assert_eq!(layout().len(), 19);
     }
 }

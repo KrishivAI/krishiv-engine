@@ -8440,6 +8440,12 @@ pub use config_defaults::ConfigSource;
 pub use sessions::Transport;
 ```
 
+### Re-export `DeliveryGuarantee`
+
+```rust
+pub use streams::DeliveryGuarantee;
+```
+
 ### Re-export `StreamInfo`
 
 ```rust
@@ -8450,6 +8456,12 @@ pub use streams::StreamInfo;
 
 ```rust
 pub use streams::StreamRegistry;
+```
+
+### Re-export `StreamState`
+
+```rust
+pub use streams::StreamState;
 ```
 
 ### Re-export `capabilities`
