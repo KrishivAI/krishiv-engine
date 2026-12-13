@@ -9,7 +9,7 @@
 #   sh tests/scripts/flight_sql_jdbc.sh <jdbc url> <q1> <q1 with ?> <date for ?> \
 #     [<url with user= and password=> <url with another user=>]
 #
-# The driver jar is downloaded once from Maven Central into
+# The driver jar is downloaded once from Maven Central (or its Google mirror) into
 # ${XDG_CACHE_HOME:-~/.cache}/krishiv/flight-sql-jdbc and checked against its pinned SHA-256.
 # The program runs on the host's `java` when it is 21 or later (the single-file source launcher),
 # else in the digest-pinned eclipse-temurin:21-jdk container on the host network.
@@ -38,6 +38,11 @@ if [ ! -f "$jar" ]; then
   done
   if [ "$fetched" != yes ]; then
     echo "flight_sql_jdbc.sh: cannot download $PATH_IN_REPO from any of: $URLS" >&2
+    exit 1
+  fi
+  if ! echo "$JAR_SHA256  $jar.part" | sha256sum -c --quiet -; then
+    rm -f "$jar.part"
+    echo "flight_sql_jdbc.sh: the download of $PATH_IN_REPO does not match its pinned SHA-256" >&2
     exit 1
   fi
   mv "$jar.part" "$jar"
