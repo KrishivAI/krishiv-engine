@@ -24,6 +24,9 @@ shop:
 `token` and `query_timeout` (seconds) can be left out. With a `token`, set `tls: true` unless the server is on this machine:
 without it the token is sent in the clear.
 
+ANSI mode is off in every session, as dbt-spark sets it. What the server must be set to, and what does not work yet:
+[Use dbt with Krishiv](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/guides/dbt.md).
+
 ## Python models
 
 ```sh

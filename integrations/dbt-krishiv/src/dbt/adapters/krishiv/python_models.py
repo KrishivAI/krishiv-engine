@@ -13,7 +13,7 @@ from dbt.adapters.base import PythonJobHelper
 from dbt.adapters.events.logging import AdapterLogger
 from dbt_common.exceptions import DbtRuntimeError
 
-from dbt.adapters.krishiv.connections import KrishivCredentials
+from dbt.adapters.krishiv.connections import ANSI_MODE, KrishivCredentials
 
 logger = AdapterLogger("Krishiv")
 
@@ -41,7 +41,9 @@ def open_session(credentials: KrishivCredentials) -> Any:
         raise DbtRuntimeError(f"krishiv: Python models need `pip install 'dbt-krishiv[python]'`: {e}") from e
     # With the full `pyspark` package, `pyspark.sql.functions` builds Connect expressions only if this is set.
     os.environ.setdefault("SPARK_CONNECT_MODE_ENABLED", "1")
-    return SparkSession.builder.remote(connect_url(credentials)).create()
+    spark = SparkSession.builder.remote(connect_url(credentials)).create()
+    spark.conf.set(ANSI_MODE, "false")  # as on the connection of SQL models
+    return spark
 
 
 def cancel_all() -> None:

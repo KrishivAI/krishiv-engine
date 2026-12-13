@@ -36,6 +36,9 @@ class FakeCursor:
     def adbc_cancel(self):
         self.cancelled.set()
 
+    def close(self):
+        self.closed = True
+
 
 def test_a_statement_gets_its_bindings_and_loses_its_semicolon():
     fake = FakeCursor()
@@ -108,6 +111,31 @@ def test_open_sends_the_token_as_a_header(monkeypatch, tls, scheme):
     assert KrishivConnectionManager.open(connection).state == ConnectionState.OPEN
     assert seen["uri"] == f"{scheme}://h:15002"
     assert seen["adbc.flight.sql.authorization_header"] == "Bearer s3cret"
+
+
+def opened(monkeypatch, fake):
+    monkeypatch.setattr("dbt.adapters.krishiv.connections.flight.connect", lambda *_a, **_k: fake)
+    credentials = KrishivCredentials(schema="shop")
+    return Connection(type=Identifier("krishiv"), name="x", credentials=credentials, state=ConnectionState.INIT)
+
+
+def test_open_turns_ansi_mode_off_as_dbt_spark_does(monkeypatch):
+    fake = FakeCursor()
+    KrishivConnectionManager.open(opened(monkeypatch, fake))
+    assert fake.sql == ["SET spark.sql.ansi.enabled=false"]
+
+
+def test_open_fails_if_the_session_cannot_be_set_up(monkeypatch):
+    class Refuses(FakeCursor):
+        def execute(self, sql):
+            raise RuntimeError("UNAUTHENTICATED")
+
+    fake = Refuses()
+    connection = opened(monkeypatch, fake)
+    with pytest.raises(DbtDatabaseError, match="localhost:15002: UNAUTHENTICATED"):
+        KrishivConnectionManager.open(connection)
+    assert connection.state == ConnectionState.FAIL
+    assert fake.closed
 
 
 def test_the_plugin_loads_with_a_version_dbt_reads():

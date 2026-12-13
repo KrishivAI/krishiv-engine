@@ -18,6 +18,9 @@ from dbt.adapters.krishiv.literals import literal
 
 logger = AdapterLogger("Krishiv")
 
+# dbt-spark turns it off for every connection, and its macros expect that.
+ANSI_MODE = "spark.sql.ansi.enabled"
+
 
 @dataclass
 class KrishivCredentials(Credentials):
@@ -165,11 +168,17 @@ class KrishivConnectionManager(SparkConnectionManager):
             options[DatabaseOptions.AUTHORIZATION_HEADER.value] = f"Bearer {credentials.token}"
         scheme = "grpc+tls" if credentials.tls else "grpc"
         uri = f"{scheme}://{credentials.host}:{credentials.port}"
+        handle = None
         try:
-            opened = flight.connect(uri, db_kwargs=options, autocommit=True)
+            handle = Handle(flight.connect(uri, db_kwargs=options, autocommit=True), credentials.query_timeout)
+            setup = handle.cursor()
+            setup.execute(f"SET {ANSI_MODE}=false")
+            setup.close()
         except Exception as e:
             connection.state = ConnectionState.FAIL
-            raise DbtDatabaseError(f"krishiv: cannot connect to {uri}: {e}") from e
-        connection.handle = Handle(opened, credentials.query_timeout)
+            if handle is not None:
+                handle.close()
+            raise DbtDatabaseError(f"krishiv: cannot connect to {uri}: {getattr(e, 'msg', e)}") from e
+        connection.handle = handle
         connection.state = ConnectionState.OPEN
         return connection

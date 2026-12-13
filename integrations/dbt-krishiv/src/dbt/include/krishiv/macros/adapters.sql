@@ -23,3 +23,32 @@ _krishiv_write_table(
     {{ partition_by | tojson }},
 )
 {%- endmacro %}
+
+{# The server takes 1 MB of text in a statement (`krishiv.flightSql.maxStatementBytes`); dbt's 10,000 rows pass it. #}
+{% macro krishiv__get_batch_size() %}
+  {{ return(1000) }}
+{% endmacro %}
+
+{# dbt-spark's, with the type of a column worked out once: it does so for every cell, each time over the whole column. #}
+{% macro krishiv__load_csv_rows(model, agate_table) %}
+  {%- set column_types = model['config'].get('column_types', {}) -%}
+  {%- set casts = [] -%}
+  {%- for column in agate_table.column_names -%}
+    {%- set type = column_types.get(column, adapter.convert_type(agate_table, loop.index0)) -%}
+    {%- do casts.append('cast(' ~ get_binding_char() ~ ' as ' ~ type ~ ')') -%}
+  {%- endfor -%}
+  {%- set row_sql = '(' ~ casts | join(',') ~ ')' -%}
+  {%- set statements = [] -%}
+  {%- for chunk in agate_table.rows | batch(get_batch_size()) -%}
+    {%- set bindings = [] -%}
+    {%- for row in chunk -%}
+      {%- do bindings.extend(row) -%}
+    {%- endfor -%}
+    {%- set sql = 'insert into ' ~ this.render() ~ ' values ' ~ ([row_sql] * (chunk | length)) | join(',') -%}
+    {%- do adapter.add_query(sql, bindings=bindings, abridge_sql_log=True) -%}
+    {%- if loop.first -%}
+      {%- do statements.append(sql) -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ return(statements[0]) }}
+{% endmacro %}

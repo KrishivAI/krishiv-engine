@@ -101,6 +101,30 @@ def test_without_a_token_no_header_is_sent():
     assert dict(DefaultChannelBuilder(connect_url(KrishivCredentials(schema="s"))).metadata()) == {}
 
 
+def test_a_session_is_new_and_has_ansi_mode_off(monkeypatch):
+    calls = []
+
+    class Session:
+        class builder:
+            @staticmethod
+            def remote(url):
+                calls.append(url)
+                return Session.builder
+
+            @staticmethod
+            def create():
+                return Session
+
+        class conf:
+            @staticmethod
+            def set(key, value):
+                calls.append((key, value))
+
+    monkeypatch.setattr("pyspark.sql.connect.session.SparkSession", Session)
+    assert python_models.open_session(KrishivCredentials(schema="s")) is Session
+    assert calls == ["sc://localhost:15002/;use_ssl=false", ("spark.sql.ansi.enabled", "false")]
+
+
 @pytest.mark.parametrize(
     ("file_format", "partition_by", "calls"),
     [
@@ -176,9 +200,9 @@ def test_a_cancel_of_dbt_interrupts_the_model():
     assert spark.stopped
 
 
-def test_dbt_runs_a_python_model(tmp_path, monkeypatch):
-    """dbt itself, with a fake server behind both connections."""
-    statements, spark = [], FakeSession()
+def fake_server(monkeypatch, spark):
+    """A fake server behind both connections of dbt; returns the statements that arrive over Flight SQL."""
+    statements = []
 
     class Flight:
         def cursor(self):
@@ -196,19 +220,43 @@ def test_dbt_runs_a_python_model(tmp_path, monkeypatch):
     monkeypatch.setattr("dbt.adapters.krishiv.connections.flight.connect", lambda *_a, **_k: Flight())
     monkeypatch.setattr(ConnectJobHelper.__init__, "__defaults__", (lambda _: spark,))
     monkeypatch.setenv("DBT_SEND_ANONYMOUS_USAGE_STATS", "false")
-    (tmp_path / "models").mkdir()
-    (tmp_path / "dbt_project.yml").write_text("name: shop\nprofile: shop\nmodels: {shop: {}}\n")
-    (tmp_path / "profiles.yml").write_text(
+    return statements
+
+
+def dbt(command, project):
+    (project / "dbt_project.yml").write_text("name: shop\nprofile: shop\n")
+    (project / "profiles.yml").write_text(
         "shop: {target: dev, outputs: {dev: {type: krishiv, schema: shop, threads: 1}}}\n"
     )
+    result = dbtRunner().invoke([command, "--project-dir", str(project), "--profiles-dir", str(project)])
+    assert result.success, result.exception or str(result.result)
+
+
+def test_dbt_loads_a_seed_in_statements_under_the_servers_limit(tmp_path, monkeypatch):
+    statements = fake_server(monkeypatch, FakeSession())
+    (tmp_path / "seeds").mkdir()
+    note = "x" * 200
+    rows = "".join(f"{i},{note}\n" for i in range(5_000))
+    (tmp_path / "seeds" / "people.csv").write_text(f"id,note\n{rows},\n")
+    dbt("seed", tmp_path)
+    inserts = [s for s in statements if "insert into shop.people" in s]
+    assert sum(s.count(f"cast('{note}' as string)") for s in inserts) == 5_000
+    assert max(map(len, inserts)) < 2**20  # krishiv.flightSql.maxStatementBytes
+    assert "(cast(0 as bigint),cast('xxx" in inserts[0]
+    assert inserts[-1].rstrip().endswith("(cast(NULL as bigint),cast(NULL as string))")
+
+
+def test_dbt_runs_a_python_model(tmp_path, monkeypatch):
+    spark = FakeSession()
+    statements = fake_server(monkeypatch, spark)
+    (tmp_path / "models").mkdir()
     (tmp_path / "models" / "orders.sql").write_text("{{ config(materialized='table') }} select 1 as id")
     (tmp_path / "models" / "big.py").write_text(
         "def model(dbt, spark):\n"
         "    dbt.config(materialized='table', partition_by='day')\n"
         "    return dbt.ref('orders')\n"
     )
-    result = dbtRunner().invoke(["run", "--project-dir", str(tmp_path), "--profiles-dir", str(tmp_path)])
-    assert result.success, result.exception or str(result.result)
+    dbt("run", tmp_path)
     assert any("create table shop.orders" in s for s in statements), statements
     assert spark.calls == [
         "table(shop.orders)",
