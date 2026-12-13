@@ -22,7 +22,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures::StreamExt;
-use krishiv_common::error::{KrishivError, TableOrViewNotFound};
+use krishiv_common::error::{
+    IncompatibleTableChangeAfterAnalysisColumnsMismatch, KrishivError, TableOrViewNotFound,
+};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{WriteMode, WriteRequest};
@@ -107,6 +109,39 @@ fn ident(parts: &[String]) -> Option<TableIdent> {
         }),
         _ => None,
     }
+}
+
+/// `INCOMPATIBLE_TABLE_CHANGE_AFTER_ANALYSIS.COLUMNS_MISMATCH` when the table's columns now
+/// (`current`) differ in name, order or type from the ones the rows were matched to
+/// (`matched`), as Spark refuses a table changed after its DataFrame was analyzed.
+fn refuse_changed_columns(
+    quoted: &str,
+    matched: &[TableColumn],
+    current: &[TableColumn],
+) -> Result<(), KrishivError> {
+    let same = matched.len() == current.len()
+        && matched
+            .iter()
+            .zip(current)
+            .all(|(m, c)| m.name == c.name && m.data_type == c.data_type);
+    if same {
+        return Ok(());
+    }
+    let names = |cs: &[TableColumn]| {
+        cs.iter()
+            .map(|c| krishiv_common::names::quote_parts(std::slice::from_ref(&c.name)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Err(IncompatibleTableChangeAfterAnalysisColumnsMismatch {
+        table_name: quoted.to_owned(),
+        errors: format!(
+            "\n- columns changed from ({}) to ({})",
+            names(matched),
+            names(current)
+        ),
+    }
+    .into())
 }
 
 /// The bound columns of a scan reading `columns`.
@@ -277,10 +312,15 @@ impl Session {
                     .ok_or_else(|| unsupported("secret write options"))
             })
             .collect::<Result<_, _>>()?;
+        let quoted = target.quoted();
+        // The target is loaded and opened in the analysis that is planned, so the worker's
+        // resolver finds the provider in this query's loads.
+        let analysis = df.action_analysis().await?;
+        // The mode is read from the configuration snapshot the write runs under, never from a
+        // later one a concurrent `SET` could have changed.
         let mode = if !overwrite {
             WriteMode::Append
-        } else if crate::session::partition_overwrite_is_dynamic(&self.query_env().config, options)?
-        {
+        } else if crate::session::partition_overwrite_is_dynamic(&analysis.env.config, options)? {
             // The session does not know the table's partitioning, and a truncate would drop the
             // partitions the rows do not reach.
             return Err(unsupported(
@@ -289,13 +329,12 @@ impl Session {
         } else {
             WriteMode::Truncate
         };
-        let quoted = target.quoted();
-        // The target is loaded and opened in the analysis that is planned, so the worker's
-        // resolver finds the provider in this query's loads.
-        let analysis = df.action_analysis().await?;
         let loaded = self
             .load_declared_target(&target.parts, &analysis.env)
             .await?;
+        // The rows follow the columns of `target`; a table whose columns changed since then
+        // (a concurrent schema change) would take them in another order.
+        refuse_changed_columns(&quoted, &target.meta.columns, &loaded.meta.columns)?;
         let name = loaded.meta.ident.parts();
         let version = loaded.meta.version;
         let catalog = &analysis.env.catalog;
