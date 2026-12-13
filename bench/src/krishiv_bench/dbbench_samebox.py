@@ -13,6 +13,10 @@ cap and one ``MACHINE_TYPE``. This module reads what that run left in the checko
   any re-save, printing). That last number is the load-only timing: at 1e9 rows the load and the questions share
   the launcher's 60 minutes;
 * the ratio of Krishiv's first-run sum to each base solution's, over the questions both finished;
+* CPU seconds per question, first and second run, and Krishiv's ratio over the first runs, when the dry run left
+  ``cpu.samples`` in the checkout: the container's CPU counter, read five times a second beside the launcher. A row
+  of ``time.csv`` is written right after its check, so the question ran from ``timestamp - chk_time_sec - time_sec``
+  to ``timestamp - chk_time_sec``; the counter is interpolated at both ends;
 * calibration: each solution's first-run sum here over its published sum for the same ``MACHINE_TYPE`` (the
   checkout's own ``time.csv`` as cloned, which the dry run keeps as ``time.published.csv``). Factors that are about
   equal across solutions mean this box ranks them as the published machine does.
@@ -28,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,6 +44,11 @@ from .dbbench_solution import QUESTION_TEXT
 RET_WORDS = {"0": "ok", "124": "timeout", "137": "killed"}
 # ``_control/timeout.csv`` of the benchmark at the dry run's pinned commit, minutes by input rows (groupby and join).
 DEFAULT_LIMIT_MIN = {"1e7": 10.0, "1e8": 30.0, "1e9": 60.0}
+
+# Two neighbouring samples further apart than this belong to two containers (one per data set) or to a stall.
+MAX_SAMPLE_GAP_S = 2.0
+# A ratio of two CPU sums needs this much on both sides: a window's ends are known to about a sample interval.
+MIN_CPU_SUM_S = 2.0
 
 # The columns of the launcher's logs.csv (``_launcher/launcher.R``, ``log_run``).
 LOG_COLUMNS = (
@@ -57,16 +67,19 @@ LOG_COLUMNS = (
 )
 
 Group = tuple[str, str, str]  # (solution, task, data)
+Samples = list[tuple[float, float]]  # (epoch seconds, CPU seconds used so far), by time
 
 
 @dataclass
 class Cell:
-    """One solution's rows for one question: seconds of run 1 and run 2, the logged memory, the on-disk flag."""
+    """One solution's rows for one question: seconds and CPU seconds of run 1 and run 2, logged memory, on-disk flag."""
 
     run1: float | None = None
     run2: float | None = None
     mem_gb: float | None = None
     on_disk: bool = False
+    cpu1: float | None = None
+    cpu2: float | None = None
 
 
 @dataclass
@@ -101,11 +114,40 @@ def _float(text: str | None) -> float | None:
         return None
 
 
-def read_timed(path: Path, machine_type: str | None = None) -> dict[Group, Timed]:
+def read_samples(path: Path) -> Samples:
+    """``cpu.samples``: ``<epoch seconds> <usage in microseconds>`` lines; a line cut short is skipped."""
+    out = []
+    for line in path.read_text().splitlines():
+        parts = line.split()
+        stamp, usage = (_float(parts[0]), _float(parts[1])) if len(parts) == 2 else (None, None)
+        if stamp is not None and usage is not None:
+            out.append((stamp, usage / 1e6))
+    return sorted(out)
+
+
+def _used_at(samples: Samples, t: float) -> float | None:
+    """The CPU counter at ``t``, between its two neighbours; ``None`` outside the samples or in a gap."""
+    i = bisect_left(samples, (t, 0.0))
+    if i == 0 or i == len(samples):
+        return None
+    (t0, u0), (t1, u1) = samples[i - 1], samples[i]
+    if t1 - t0 > MAX_SAMPLE_GAP_S or u1 < u0:
+        return None
+    return u0 + (u1 - u0) * (t - t0) / (t1 - t0)
+
+
+def cpu_between(samples: Samples, start: float, end: float) -> float | None:
+    """CPU seconds the container used from ``start`` to ``end``."""
+    a, b = _used_at(samples, start), _used_at(samples, end)
+    return None if a is None or b is None or b < a else b - a
+
+
+def read_timed(path: Path, machine_type: str | None = None, samples: Samples | None = None) -> dict[Group, Timed]:
     """The newest batch of every solution, task and data set in a ``time.csv``.
 
     ``machine_type`` keeps only rows logged for that machine (older rows of the published file have none and are
-    dropped then). The newest batch is the one that holds the row with the latest ``timestamp``.
+    dropped then). The newest batch is the one that holds the row with the latest ``timestamp``. ``samples`` fills in
+    the CPU seconds of each run.
     """
     stamps: dict[Group, tuple[float, str]] = {}
     rows = []
@@ -127,10 +169,14 @@ def read_timed(path: Path, machine_type: str | None = None) -> dict[Group, Timed
         seconds = _float(row.get("time_sec"))
         timed.seconds += (seconds or 0.0) + (_float(row.get("chk_time_sec")) or 0.0)
         cell = timed.cells.setdefault(row["question"], Cell())
+        stamp, cpu = _float(row.get("timestamp")), None
+        if samples and stamp is not None and seconds is not None:
+            end = stamp - (_float(row.get("chk_time_sec")) or 0.0)
+            cpu = cpu_between(samples, end - seconds, end)
         if row.get("run") == "1":
-            cell.run1 = seconds
+            cell.run1, cell.cpu1 = seconds, cpu
         elif row.get("run") == "2":
-            cell.run2 = seconds
+            cell.run2, cell.cpu2 = seconds, cpu
         mem = _float(row.get("mem_gb"))
         if mem is not None:
             cell.mem_gb = max(cell.mem_gb or 0.0, mem)
@@ -184,6 +230,31 @@ def first_run_sum(a: Timed | None, b: Timed | None = None) -> tuple[float, int] 
     if not done:
         return None
     return sum(a.cells[q].run1 or 0.0 for q in done), len(done)
+
+
+def cpu_lines(timed: dict[str, Timed], questions: list[str], bases: tuple[str, ...]) -> list[str]:
+    """CPU seconds per question and solution, and Krishiv's first-run ratio to each base; nothing without samples."""
+    if not any(c.cpu1 is not None or c.cpu2 is not None for t in timed.values() for c in t.cells.values()):
+        return []
+    rows = []
+    for q in questions:
+        cells = [t.cells.get(q, Cell()) for t in timed.values()]
+        rows.append([q, *(f"{_num(c.cpu1, 2) or '-'} / {_num(c.cpu2, 2) or '-'}" for c in cells)])
+    out = ["", "CPU seconds of the container (user + system), first run / second run.", ""]
+    out += _table(["question", *timed], rows)
+    for b in bases:
+        if OURS not in timed or b not in timed or b == OURS:
+            continue
+        pairs = []
+        for q, mine in timed[OURS].cells.items():
+            theirs = timed[b].cells.get(q, Cell())
+            if mine.cpu1 is not None and theirs.cpu1 is not None:
+                pairs.append((mine.cpu1, theirs.cpu1))
+        ours_s, base_s = sum(x for x, _ in pairs), sum(y for _, y in pairs)
+        if min(ours_s, base_s) >= MIN_CPU_SUM_S:
+            line = f"CPU time {OURS} / {b}, first-run sums over {len(pairs)} questions: {ours_s:.1f} s / {base_s:.1f} s"
+            out += ["", f"{line} = {ours_s / base_s:.2f}."]
+    return out
 
 
 def _cell(cell: Cell | None, script: Script | None) -> str:
@@ -262,7 +333,8 @@ def render(
             row.append(_num(there[0] if there else None, 2))
             row.append(f"{here[0] / there[0]:.2f} ({here[1]})" if here and there and there[0] > 0 else "")
             rows.append(row)
-        out += ["", *_table(head, rows), ""]
+        out += ["", *_table(head, rows)]
+        out += [*cpu_lines({s: ours[s, task, d] for s in solutions if (s, task, d) in ours}, questions, bases), ""]
     out.append(
         "Sums are over the questions with both runs timed; a ratio or factor is over the questions both sides "
         "finished, their count in brackets. `outside questions` = script wall time minus every question and check "
@@ -280,10 +352,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data", help="one data set, e.g. G1_1e8_1e2_0_0")
     args = ap.parse_args(argv)
     published_csv = args.published or args.checkout / "time.published.csv"
+    samples_csv = args.checkout / "cpu.samples"
+    samples = read_samples(samples_csv) if samples_csv.exists() else None
     limits_csv = args.checkout / "_control" / "timeout.csv"
     print(
         render(
-            read_timed(args.checkout / "time.csv", args.machine_type),
+            read_timed(args.checkout / "time.csv", args.machine_type, samples),
             read_scripts(args.checkout / "logs.csv"),
             read_timed(published_csv, args.machine_type) if published_csv.exists() else {},
             read_limits(limits_csv) if limits_csv.exists() else None,
