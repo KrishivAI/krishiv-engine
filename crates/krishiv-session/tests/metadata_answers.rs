@@ -318,7 +318,7 @@ const ANSWERS: &[(&str, [bool; 2], [bool; 2])] = &[
     (
         "SELECT count(*), max(id) FROM t",
         [false, true],
-        [true, true],
+        [false, true],
     ),
     (
         "SELECT count(*) FROM t WHERE d = 1",
@@ -696,12 +696,11 @@ fn an_answer_reads_no_data_file_and_a_write_scans() {
     assert!(estimate("SELECT count(*) FROM t"));
     assert!(!estimate(&insert));
     assert!(delete_data_files(&dir.path().join("t")) > 0);
-    let answer = rows(
-        &s,
-        "spark",
-        "SELECT count(*), min(d), max(d), min(id), max(id) FROM t",
-    );
-    assert!(answer.ends_with("\n100|0|3|0|99|"), "{answer}");
+    let answer = rows(&s, "spark", "SELECT count(*), min(d), max(d) FROM t");
+    assert!(answer.ends_with("\n100|0|3|"), "{answer}");
+    let answer = rows(&s, "all", "SELECT count(v), min(id), max(id) FROM t");
+    assert!(answer.ends_with("\n100|0|99|"), "{answer}");
+    run(&s, &["SET krishiv.optimizer.metadataAnswers = spark"]);
     assert!(
         block_on(s.sql(&insert)).is_err(),
         "the write reads the files"
@@ -843,7 +842,7 @@ fn data_columns_from_the_delta_log() {
     same_rows(
         &s,
         &format!("SELECT min(b), max(b), min(i), max(i), min(d), max(d), count(*) FROM {t}"),
-        [true, true],
+        [false, true],
     );
     same_rows(
         &s,
@@ -867,7 +866,11 @@ fn data_columns_from_the_delta_log() {
         [false, false],
     );
     same_rows(&s, &format!("SELECT count(late) FROM {t}"), [false, false]);
-    same_rows(&s, &format!("SELECT max(b), min(i) FROM {t}"), [true, true]);
+    same_rows(
+        &s,
+        &format!("SELECT max(b), min(i) FROM {t}"),
+        [false, true],
+    );
 }
 
 /// Deleted rows take the bounds with them: with a deletion vector they scan.
@@ -888,7 +891,7 @@ fn bounds_scan_once_a_file_has_a_deletion_vector() {
         ],
     );
     let bounds = format!("SELECT min(id), max(id) FROM {t}");
-    same_rows(&s, &bounds, [true, true]);
+    same_rows(&s, &bounds, [false, true]);
     run(&s, &[&format!("DELETE FROM {t} WHERE id = 29")]);
     same_rows(&s, &bounds, [false, false]);
 }
@@ -988,7 +991,7 @@ fn a_renamed_column_keeps_its_statistics() {
     );
     let old = format!("SELECT min(old_a), max(old_a) FROM {t}");
     assert!(rows(&s, "spark", &old).ends_with("\n1|2|"));
-    same_rows(&s, &old, [true, true]);
+    same_rows(&s, &old, [false, true]);
     let new = format!("SELECT min(a), max(a) FROM {t}");
     assert!(rows(&s, "spark", &new).ends_with("\nNULL|NULL|"));
     same_rows(&s, &new, [false, false]);

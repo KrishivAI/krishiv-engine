@@ -43,8 +43,17 @@ fn key(env: &Env, credential: &str) -> CacheKey {
     }
 }
 
+/// A configuration with `krishiv.optimizer.metadataAnswers` = `mode`.
+fn answers(mode: &str) -> Config {
+    let mut config = Config::new();
+    config
+        .set("krishiv.optimizer.metadataAnswers", mode)
+        .unwrap();
+    config
+}
+
 fn open_cached(env: &Env, cache: &Arc<SnapshotCache>, key: CacheKey) -> DeltaTable {
-    open_cached_with(env, cache, key, &Config::new())
+    open_cached_with(env, cache, key, &answers("all"))
 }
 
 fn open_cached_with(
@@ -223,7 +232,7 @@ fn a_cached_entry_whose_refresh_fails_is_dropped() {
 #[test]
 fn the_cache_is_bounded_by_bytes() {
     let env = two_commits();
-    let table = env.open().unwrap();
+    let table = open_cached(&env, &Arc::new(SnapshotCache::new(1)), key(&env, "alice"));
     let listing = listing_bytes(table.units());
     let summary = table.inner.summary.as_ref().unwrap().bytes();
     assert!(listing > 0 && summary > 0);
@@ -237,20 +246,21 @@ fn the_cache_is_bounded_by_bytes() {
     assert_eq!(cache.cached_version(&key(&env, "bob")), Some(1));
 }
 
-/// A listing made with `metadataAnswers` off has no summary of the statistics: the first query that
-/// asks for one lists the files again, and later ones under either value reuse that listing.
+/// Only a listing made with `metadataAnswers` = `all` has a summary of the statistics: the first
+/// query under it lists the files again, and later ones under any value reuse that listing.
 #[test]
 fn a_listing_without_a_summary_is_made_again_for_one() {
     let env = two_commits();
     let cache = Arc::new(SnapshotCache::new(4));
-    let mut off = Config::new();
-    off.set("krishiv.optimizer.metadataAnswers", "off").unwrap();
-    let first = open_cached_with(&env, &cache, key(&env, "alice"), &off);
+    let first = open_cached_with(&env, &cache, key(&env, "alice"), &answers("off"));
     assert!(first.inner.summary.is_none());
+    let default = open_cached_with(&env, &cache, key(&env, "alice"), &Config::new());
+    assert!(default.inner.summary.is_none());
+    assert!(Arc::ptr_eq(&first.inner.units, &default.inner.units));
     let second = open_cached(&env, &cache, key(&env, "alice"));
     assert!(second.inner.summary.is_some());
     assert!(!Arc::ptr_eq(&first.inner.units, &second.inner.units));
-    for config in [&off, &Config::new()] {
+    for config in [&answers("off"), &Config::new()] {
         let t = open_cached_with(&env, &cache, key(&env, "alice"), config);
         assert!(Arc::ptr_eq(&second.inner.units, &t.inner.units));
     }

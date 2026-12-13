@@ -247,9 +247,9 @@ pub static METADATA_ANSWERS: ConfigEntry = ConfigEntry {
           answer, so a missing or damaged data file that Spark would report may go unnoticed. \
           The rows are the same for every value. It covers Parquet, Delta and Iceberg tables: `count(*)`, \
           and `count`, `min` and `max` of partition columns, also under a filter that reads \
-          only partition columns (on Delta with `all`); on Delta also `min` and `max` of \
-          integer and date columns, and with `all` `count` of any column, from the statistics in \
-          the log; on Parquet with `all` also `count` of any column that is not nested, and `min` \
+          only partition columns (on Delta with `all`); on Delta with `all` also \
+          `count` of any column and `min` and `max` of integer and date columns, from the \
+          statistics in the log, which are then summarized when the table is opened; on Parquet with `all` also `count` of any column that is not nested, and `min` \
           and `max` of integer, boolean, decimal (up to 18 digits), date and timestamp columns, \
           from the file footers; on an Iceberg snapshot without delete files `count` of any \
           column that is not nested and `min` and `max` of integer, boolean, decimal, date and \

@@ -25,6 +25,7 @@
   "metric-views": "Metric views",
   "time-types": "The TIME type",
   "python-data-sources": "Python data sources",
+  "metadata-answers": "Counts and bounds from table metadata",
   "delta-dml": "Changing rows in a Delta table",
   "asof-join": "As-of joins",
   "query-events": "Query events",

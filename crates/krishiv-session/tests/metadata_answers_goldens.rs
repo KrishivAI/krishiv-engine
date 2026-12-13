@@ -242,6 +242,26 @@ const SCANNED_DELTA: &[&str] = &[
     "partition float: select min(p), max(p) from {t}",
     // The computed column may raise, so it stays below the count.
     "plan forms: select count(*) from (select i + 1 as x from {t})",
+    // Integer and date data columns: answered under `all` only, because the summary of every file's
+    // statistics would slow the open of a table under the default.
+    "data columns: select count(*), max(distinct i) from {t}",
+    "data columns: select count(*), min(i), max(i) from {t}",
+    "data columns: select max(distinct i) from {t}",
+    "data columns: select min(dt), max(dt) from {t}",
+    "data columns: select min(i), max(i) from {t}",
+    "data columns: select min(l), max(l) from {t}",
+    "data columns: select min(nn), max(nn) from {t}",
+    "data columns: select min(si), max(si) from {t}",
+    "data columns: select min(ti), max(ti) from {t}",
+    "null partition: select min(i), max(i) from {t}",
+    "partition deleted in two steps: select min(i), max(i) from {t}",
+    "partition deleted: select min(i), max(i) from {t}",
+    "plan forms: select (select count(*) from {t}) c, (select max(i) from {t}) m",
+    "plan forms: select count(*), max(i) from (select i from {t})",
+    "plan forms: select id from range(30) where id < (select max(i) from {t})",
+    "plan forms: select max(i) from {t}",
+    "plan forms: select max(i) from {t} union all select 1",
+    "plan forms: select max(i) m from {t} order by m",
 ];
 
 #[test]

@@ -249,7 +249,8 @@ pub(crate) struct Inner {
     pub(crate) partitions: Vec<PartitionColumn>,
     pub(crate) mapping: FieldMapping,
     pub(crate) units: Arc<[ScanUnit]>,
-    /// The data columns' exact counts and bounds; `None` with `metadataAnswers` off.
+    /// The data columns' exact counts and bounds; `None` unless `metadataAnswers` is `all` or the
+    /// table has no file.
     summary: Option<Arc<Summary>>,
     pub(crate) scan_options: ScanOptions,
     pub(crate) limits: crate::commit::RetryLimits,
@@ -337,7 +338,7 @@ impl DeltaTable {
         let summarize = config
             .get(&METADATA_ANSWERS)
             .and_then(ConfigValue::as_str)
-            .is_some_and(|mode| mode != "off");
+            .is_some_and(|mode| mode == "all");
         let label = name.clone();
         let entry = cache.clone();
         let opened = engine
@@ -625,8 +626,10 @@ impl TableProvider for DeltaTable {
     }
 
     /// The log's record counts, deletion vectors' cardinalities, partition values and statistics.
-    /// `spark` answers what delta-spark does: bare calls only, `min` and `max` of integers and
-    /// dates, and `count` of a column only of a table without a file; nothing under a filter.
+    /// `spark` answers only what delta-spark does: bare calls, `min` and `max` of integer and
+    /// date partition columns, and data columns only of a table without a file; nothing under a
+    /// filter. delta-spark answers `min` and `max` of data columns too, but the summary they need
+    /// makes a cold open of a table of many files much slower, so they are left to `all`.
     fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
         let options = &self.inner.scan_options;
         if options.ignore_corrupt_files || options.ignore_missing_files {
@@ -675,6 +678,9 @@ impl TableProvider for DeltaTable {
                     if partition(c).is_some() {
                         bounds = true;
                         None
+                    } else if spark && !self.inner.units.is_empty() {
+                        // Also when an earlier query under `all` left a summary in the cache.
+                        return None;
                     } else {
                         let (min, max) = summary?.bounds(c)?;
                         Some(match a {
@@ -837,7 +843,8 @@ fn refresh(
     })
 }
 
-/// All live files of `snapshot`, and the summary of their statistics when `summarize`.
+/// All live files of `snapshot`, and the summary of their statistics when `summarize` or when
+/// there is no file, where it costs nothing.
 #[expect(clippy::type_complexity, reason = "the two fields of `Opened`")]
 fn list_all(
     engine: &DeltaEngine,
@@ -846,6 +853,9 @@ fn list_all(
 ) -> Result<(Arc<[ScanUnit]>, Option<Arc<Summary>>), KernelError> {
     let mut summary = summarize.then(|| Summarizer::of(snapshot));
     let units = list(engine, snapshot, None, summary.as_mut())?;
+    if units.is_empty() && summary.is_none() {
+        summary = Some(Summarizer::of(snapshot));
+    }
     Ok((units.into(), summary.map(|s| Arc::new(s.finish()))))
 }
 
