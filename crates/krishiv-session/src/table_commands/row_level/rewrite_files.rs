@@ -18,8 +18,8 @@ use futures::StreamExt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{
-    REWRITE_GROUP_OPTION, REWRITE_WRITE_MAX_OPTION, RewriteGroup, RowLevelOperation, RowLevelTable,
-    RowLevelWrite, TableProviderResolver as _,
+    REWRITE_GROUP_OPTION, REWRITE_STARTING_SEQUENCE_OPTION, REWRITE_WRITE_MAX_OPTION, RewriteGroup,
+    RowLevelOperation, RowLevelTable, RowLevelWrite, TableProviderResolver as _,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_plan::analyzer::TableColumn;
@@ -137,7 +137,8 @@ impl Session {
         for group in &groups {
             // The previous group's commit is this group's base.
             let (table, columns) = self.rewrite_target(quoted).await?;
-            self.rewrite_group(&table, quoted, &columns, group).await?;
+            self.rewrite_group(&table, quoted, &columns, group, &args.options)
+                .await?;
             rewritten += i64::try_from(group.files.len()).unwrap_or(i64::MAX);
             bytes += group.input_bytes;
         }
@@ -164,6 +165,7 @@ impl Session {
         quoted: &str,
         columns: &[TableColumn],
         group: &RewriteGroup,
+        options: &BTreeMap<String, String>,
     ) -> Result<(), KrishivError> {
         let mut with_row_id = columns.to_vec();
         with_row_id.push(TableColumn {
@@ -216,6 +218,11 @@ impl Session {
             REWRITE_WRITE_MAX_OPTION.to_owned(),
             group.write_max_file_size.to_string(),
         );
+        if let Some(v) = options.get("use-starting-sequence-number") {
+            request
+                .options
+                .insert(REWRITE_STARTING_SEQUENCE_OPTION.to_owned(), v.clone());
+        }
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let mut stream = self.run(&plan, &analysis.env).await?;

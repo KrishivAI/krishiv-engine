@@ -261,6 +261,12 @@ result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (t
   which then fails with the partial-match error).
 - A row-level rewrite of a v3 table writes `_row_id` and `_last_updated_sequence_number` for every row it moves; a
   rewrite that does not carry them is refused, never new row ids for untouched rows (design note §8 item 3).
+- A compaction (`rewrite_data_files`, `Removals::compaction`) commits as operation `replace`, never `overwrite` (a
+  concurrent serializable statement would read its files as added rows). Under `use-starting-sequence-number` (default)
+  its files carry the starting snapshot's data sequence number, concurrent equality deletes are no conflict, and that
+  number counts in `dropDeleteFilesOlderThan`'s minimum. **Deliberate divergence from Java**, which leaves it out and so
+  loses an equality delete followed by an append, both committed during the rewrite: the deleted rows come back
+  (golden `true_equality_delete_then_append`; test `an_equality_delete_stays_for_the_compacted_file_after_a_later_append`).
 - Manifest merging (`merge.rs`) runs on a write's first attempt only; a merged manifest is derived from that
   attempt's base and never reused by a later attempt. Its merged manifests are cleaned up with the attempt's files
   (deleted when the committed list does not name them or the write fails with every outcome known, kept otherwise);

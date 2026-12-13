@@ -285,6 +285,8 @@ def starting_sequence_number() -> dict:
         ("false_position_delete", 2, False, "pos"),
         ("true_v3_dv", 3, True, "pos"),
         ("false_v3_dv", 3, False, "pos"),
+        # The append makes the equality delete older than every data file the rewrite does not add.
+        ("true_equality_delete_then_append", 2, True, "eq+append"),
     ]
     for name, version, use_start, kind in cases:
         t = "ssn_" + name
@@ -298,8 +300,10 @@ def starting_sequence_number() -> dict:
         dst = src.replace(".parquet", "-rewritten.parquet")
         shutil.copy(src, dst)
         new = jvm.org.apache.iceberg.DataFiles.builder(tbl.spec()).copy(old).withPath("file:" + dst).build()
-        if kind == "eq":
+        if kind.startswith("eq"):
             eq_delete(t, None, [1])
+            if kind == "eq+append":
+                sql(f"INSERT INTO c.db.{t} VALUES (10),(11)")
         else:
             sql(f"DELETE FROM c.db.{t} WHERE id = 1")
         tbl.refresh()
@@ -310,9 +314,11 @@ def starting_sequence_number() -> dict:
         rec: dict[str, Any] = {
             "format_version": version,
             "use_starting_sequence_number": use_start,
-            "concurrent": "equality delete"
-            if kind == "eq"
-            else ("deletion vector" if version == 3 else "position delete"),
+            "concurrent": {
+                "eq": "equality delete",
+                "eq+append": "equality delete, then append",
+                "pos": "deletion vector" if version == 3 else "position delete",
+            }[kind],
         }
         try:
             rewrite.deleteFile(old).addFile(new).commit()

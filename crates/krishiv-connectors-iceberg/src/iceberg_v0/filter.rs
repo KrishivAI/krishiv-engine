@@ -32,7 +32,12 @@
 //!   manifests (`dropDeleteFilesOlderThan`: the manifests' assigned
 //!   `min_sequence_number`, from the table's `last-sequence-number`,
 //!   `MergingSnapshotProducer.java:1025-1034`): such a delete file applies
-//!   to no live data file.
+//!   to no live data file. The data sequence number the write's own files
+//!   carry ([`Compaction::data_sequence_number`]) counts too. **Deliberate
+//!   divergence from Java**, which leaves it out: with an equality delete and
+//!   then an append committed during a compaction, Java drops the equality
+//!   delete as older than every data file, and the rows it deleted come back
+//!   in the compacted file.
 //! - **Missing files** (`failMissingDeletePaths`, `:282-304`): every data
 //!   file path and every delete file key of [`Removals`] must have been
 //!   removed from some manifest (a DV replaced concurrently is missing even
@@ -115,6 +120,18 @@ pub(crate) struct Removals {
     /// overwrite's data error (planning proved every matching file whole, so
     /// only a concurrent commit can add one; commit protocol §3).
     pub(crate) streaming_delete: bool,
+    /// A `RewriteFiles` (`rewrite_data_files`): the added files hold the removed files' rows
+    /// unchanged; operation `replace`.
+    pub(crate) compaction: Option<Compaction>,
+}
+
+/// What a compaction's commit carries besides its files ([`Removals::compaction`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Compaction {
+    /// The data sequence number the added files carry (Java's `RewriteFiles.dataSequenceNumber`,
+    /// `use-starting-sequence-number`); `None`: the new snapshot's. Delete files above it still
+    /// apply to them.
+    pub(crate) data_sequence_number: Option<i64>,
 }
 
 /// A partition of a spec: its id and the tuple, each value as
@@ -166,6 +183,11 @@ pub(crate) fn partition_key(
 }
 
 impl Removals {
+    /// [`Compaction::data_sequence_number`], when this is a compaction that sets one.
+    pub(crate) fn data_sequence_number(&self) -> Option<i64> {
+        self.compaction.and_then(|c| c.data_sequence_number)
+    }
+
     /// Whether any data file is removed (Java's `deletesDataFiles`,
     /// `ManifestFilterManager.containsDeletes`: paths, a row filter other
     /// than `alwaysFalse`, or dropped partitions).
@@ -643,12 +665,14 @@ pub(crate) async fn filter_manifests(
         }
     }
     // `dropDeleteFilesOlderThan`: the smallest assigned data sequence number
-    // of the filtered data manifests, from the table's last.
+    // of the filtered data manifests, from the table's last, and the files this write adds
+    // (module docs).
     let min_sequence = manifests
         .iter()
         .filter(|m| m.content == ManifestContentType::Data)
         .map(|m| m.min_sequence_number)
         .filter(|s| *s != UNASSIGNED_SEQUENCE_NUMBER)
+        .chain(removals.data_sequence_number())
         .fold(cx.metadata.last_sequence_number(), i64::min);
     if cx.metadata.format_version() != FormatVersion::V1 {
         for m in &mut manifests {

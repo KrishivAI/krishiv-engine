@@ -287,6 +287,10 @@ pub const REWRITE_WRITE_MAX_OPTION: &str = "__krishiv_rewrite_write_max_file_siz
 /// [`RowLevelTable::group_rewriter`], not its statement rewriter.
 pub const REWRITE_GROUP_OPTION: &str = "__krishiv_rewrite_group";
 
+/// The `RowLevelWrite` option carrying the text of the call's `use-starting-sequence-number`
+/// option, when it gives one.
+pub const REWRITE_STARTING_SEQUENCE_OPTION: &str = "__krishiv_rewrite_use_starting_sequence_number";
+
 /// One file group of a `rewrite_data_files` plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RewriteGroup {
