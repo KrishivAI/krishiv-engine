@@ -764,6 +764,8 @@ mod write_modes_oracle;
 mod write_under_file;
 #[path = "xml_functions.rs"]
 mod xml_functions;
+#[path = "xml_source_goldens.rs"]
+mod xml_source_goldens;
 
 /// `autotests = false` means a new `tests/*.rs` file is silently never built: fail until it is listed
 /// above (or given its own `[[test]]` entry in `Cargo.toml`, as the feature-gated ones are).

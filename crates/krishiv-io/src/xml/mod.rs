@@ -1422,6 +1422,44 @@ pub fn schema_of_xml_ddl(xml: &str, pairs: &[(String, String)]) -> Result<String
     })
 }
 
+/// The DDL of the schema the XML data source infers from `rows`, the text of
+/// each record element: every record read as `schema_of_xml` reads a
+/// document, the types merged across records. A text that is not a document
+/// adds `corrupt_column` as a string; with no record, `STRUCT<>`.
+///
+/// # Errors
+/// As [`schema_of_xml_ddl`].
+pub fn infer_rows_ddl<'a>(
+    rows: impl IntoIterator<Item = &'a str>,
+    pairs: &[(String, String)],
+    legacy_time_parser: bool,
+    corrupt_column: &str,
+) -> Result<String, KrishivError> {
+    let opts = Opts::parse(pairs, "schema_of_xml", legacy_time_parser)?;
+    let mut merged: Option<T> = None;
+    let mut malformed = false;
+    for row in rows {
+        let Some(root) = parse_document(row) else {
+            malformed = true;
+            continue;
+        };
+        let t = infer_elem(&root, &opts, true);
+        merged = Some(match merged {
+            Some(m) => merge(m, t, &opts.value_tag),
+            None => t,
+        });
+    }
+    // A record that is not well-formed adds the corrupt-record column, as in `schema_of_xml`.
+    if malformed {
+        let extra = T::Struct(vec![(corrupt_column.to_owned(), T::Str)]);
+        merged = Some(match merged {
+            Some(m) => merge(m, extra, &opts.value_tag),
+            None => extra,
+        });
+    }
+    Ok(merged.map_or_else(|| "STRUCT<>".to_owned(), |t| ddl(&t)))
+}
+
 // ---------------------------------------------------------------------------
 // The calls the SQL functions (and the data source) make.
 // ---------------------------------------------------------------------------
