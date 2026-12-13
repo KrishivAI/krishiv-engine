@@ -262,6 +262,9 @@ pub(crate) struct SessionCatalog {
     position: RwLock<(String, String)>,
     /// The entries `SET PATH` stored; `None` is the default path.
     path: RwLock<Option<Vec<crate::sql_path::Entry>>>,
+    /// Held while a bulk load reads a temporary table and puts it again, so two appends to one
+    /// table never drop each other's rows.
+    pub(crate) temp_loads: tokio::sync::Mutex<()>,
 }
 
 /// What a query reads files for: a view (by lower-case name) or a read by
@@ -582,6 +585,16 @@ impl QueryCatalog {
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, t)| Arc::clone(t))
+    }
+
+    /// Takes the footers of the opened tables ([`FileTable::take_footers`]): this catalog lives as
+    /// long as the frame it analyzed, and must not keep them.
+    pub(crate) fn take_footers(&self) -> Vec<Arc<krishiv_io::MetadataPins>> {
+        let tables = self.opened_tables();
+        tables
+            .iter()
+            .filter_map(|(_, t)| t.take_footers())
+            .collect()
     }
 
     /// The file table of `key`, opened by [`Self::open_files`].

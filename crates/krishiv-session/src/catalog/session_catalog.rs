@@ -46,6 +46,7 @@ impl SessionCatalog {
             warehouse,
             position: RwLock::default(),
             path: RwLock::default(),
+            temp_loads: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -81,6 +82,7 @@ impl SessionCatalog {
             warehouse: Arc::clone(&self.warehouse),
             position: RwLock::new(position),
             path: RwLock::new(path),
+            temp_loads: tokio::sync::Mutex::new(()),
         }
     }
 

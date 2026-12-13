@@ -722,3 +722,30 @@ async fn a_draining_server_refuses_prepared_and_update_work_but_closes_handles()
         .expect("ClosePreparedStatement while draining");
     assert_eq!(h.flight.held(), 0, "a refused call holds no ticket");
 }
+
+/// A cookie-less client that prepares every statement (ADBC's Python DB-API): create, info,
+/// fetch, close. Closing the last prepared handle releases the provisional session (§3.2 rule 3)
+/// although the fetched statement ticket is still held; repeated past `maxSessionsPerPrincipal`
+/// nothing leaks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cookieless_prepared_statement_per_query_leaves_no_session() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    for i in 0..3 {
+        let (created, _) = create(&mut h, OPS, None, "SELECT CAST(1 AS BIGINT) AS one")
+            .await
+            .expect("create");
+        let handle = created.prepared_statement_handle.to_vec();
+        let info = prepared_info(&mut h, OPS, &handle).await.expect("info");
+        let batches = fetch(&mut h, OPS, None, ticket(&info))
+            .await
+            .expect("fetch");
+        assert_eq!(first_longs(&batches), [1]);
+        assert_eq!(h.flight.session_count(), 1, "statement {i}: held");
+        close(&mut h, OPS, &handle).await.expect("close");
+        assert_eq!(
+            h.flight.session_count(),
+            0,
+            "statement {i}: the close of its last prepared handle releases it"
+        );
+    }
+}

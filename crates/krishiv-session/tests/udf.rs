@@ -251,12 +251,27 @@ fn builtins_win_over_a_same_name_udf() {
     // `system.session` and `session` reach the UDF only.
     assert_eq!(one_string(&s, "SELECT system.session.upper('a')"), "udf:a");
     assert_eq!(one_string(&s, "SELECT session.upper('a')"), "udf:a");
-    // `system.builtin` of a UDF-only name is unknown, even with the UDF
-    // registered (a builtin-qualified call never reaches a session UDF).
+    // A builtin-qualified call never reaches a session UDF, even with the UDF
+    // registered: `builtin.f` is an unresolved routine, and `system.builtin.f`
+    // falls to the session catalog as a two-part namespace (Spark 4.2.0 and
+    // 4.3.0 runs).
     s.register_udf(AddOne).unwrap();
     assert_eq!(ints(&collect(&s, "SELECT add_one(41)")), [Some(42)]);
+    let e = block_on(s.sql("SELECT builtin.add_one(1)")).unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine, "{e}");
     let e = block_on(s.sql("SELECT system.builtin.add_one(1)")).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine);
+    assert_eq!(
+        e.error_class().name(),
+        "REQUIRES_SINGLE_PART_NAMESPACE",
+        "{e}"
+    );
+    assert!(
+        e.message_parameters()
+            .iter()
+            .any(|(k, v)| *k == "identifier" && v == "`system`.`builtin`.`add_one`"),
+        "{:?}",
+        e.message_parameters()
+    );
 }
 
 #[test]
@@ -1768,11 +1783,22 @@ fn session_qualified_unknown_is_unresolved_routine() {
         assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine, "{query}");
         assert!(e.to_string().contains("nosuchfn"), "{query}: {e}");
     }
-    // `system.builtin` of a UDF-only name is unknown too (on a session
-    // without the UDF, as in `builtins_win_over_a_same_name_udf`).
+    // `system.builtin` of an unknown name falls to the session catalog as a
+    // two-part namespace (Spark 4.2.0 and 4.3.0 runs; as in
+    // `builtins_win_over_a_same_name_udf`, there with the UDF registered).
     let s2 = Session::new().unwrap();
-    let e = block_on(s2.sql("SELECT system.builtin.add_one(1)")).unwrap_err();
-    assert_eq!(e.error_class(), ErrorClass::UnresolvedRoutine);
+    for query in [
+        "SELECT system.builtin.add_one(1)",
+        "SELECT SYSTEM.BUILTIN.add_one(1)",
+    ] {
+        let e = block_on(s2.sql(query)).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "REQUIRES_SINGLE_PART_NAMESPACE",
+            "{query}: {e}"
+        );
+        assert!(e.to_string().contains("spark_catalog"), "{query}: {e}");
+    }
 }
 
 /// A session UDF named like the multi-argument built-in `mask`.
@@ -2100,4 +2126,365 @@ fn a_session_udf_named_like_spark_partition_id_keeps_its_name() {
     let builtin = block_on(s.sql("SELECT spark_partition_id()")).unwrap();
     let builtin = block_on(builtin.schema()).unwrap();
     assert_eq!(builtin.field(0).name(), "SPARK_PARTITION_ID()");
+}
+
+/// A builtin-qualified call never reaches a temporary SQL function either
+/// (Spark 4.2.0 and 4.3.0 runs): `builtin.t` is `UNRESOLVED_ROUTINE`,
+/// `system.builtin.t` is `REQUIRES_SINGLE_PART_NAMESPACE`.
+#[test]
+fn a_builtin_qualified_call_does_not_reach_a_temporary_sql_function() {
+    let s = Session::new().unwrap();
+    block_on(s.sql("CREATE TEMPORARY FUNCTION t(x INT) RETURNS INT RETURN x + 1")).unwrap();
+    let e = block_on(s.sql("SELECT builtin.t(1)")).unwrap_err();
+    assert_eq!(e.error_class().name(), "UNRESOLVED_ROUTINE", "{e}");
+    let e = block_on(s.sql("SELECT system.builtin.t(1)")).unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "REQUIRES_SINGLE_PART_NAMESPACE",
+        "{e}"
+    );
+}
+
+/// The cells of `batches`: a row's values joined by `,`, rows by `|` (NULL as `null`).
+fn cells(batches: &[RecordBatch]) -> String {
+    let opts = arrow_cast::display::FormatOptions::new().with_null("null");
+    let mut rows = Vec::new();
+    for b in batches {
+        let fmts: Vec<_> = b
+            .columns()
+            .iter()
+            .map(|c| arrow_cast::display::ArrayFormatter::try_new(c.as_ref(), &opts).unwrap())
+            .collect();
+        for r in 0..b.num_rows() {
+            let row: Vec<String> = fmts.iter().map(|f| f.value(r).to_string()).collect();
+            rows.push(row.join(","));
+        }
+    }
+    rows.join("|")
+}
+
+/// What one statement gives on `profile`: its rows and their cells as text, or the error
+/// class with its parameters.
+fn outcome_on(profile: krishiv_plan::analyzer::SparkProfile, sql: &str) -> String {
+    let s = Session::builder().profile(profile).build().unwrap();
+    block_on(async {
+        s.sql("CREATE TEMPORARY VIEW t AS SELECT 1 AS n")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        match s.sql(sql).await {
+            Ok(df) => match df.collect().await {
+                Ok(b) => format!(
+                    "rows {}: {}",
+                    b.iter().map(RecordBatch::num_rows).sum::<usize>(),
+                    cells(&b)
+                ),
+                Err(e) => format!("{} {:?}", e.error_class().name(), e.message_parameters()),
+            },
+            Err(e) => format!("{} {:?}", e.error_class().name(), e.message_parameters()),
+        }
+    })
+}
+
+/// `builtin.` and `system.builtin.` are Spark 4.2's qualifiers (Spark 3.5.7, 4.0.0, 4.1.0 and 4.2.0
+/// runs): before it `builtin` is a namespace like any other, so every such call is an unresolved
+/// routine named as written, and `system.builtin.f` a two-part namespace of the session catalog.
+/// The `REQUIRES_SINGLE_PART_NAMESPACE` parameters are the 4.2 shape on every profile by design:
+/// Spark 3.5.7, 4.0.0 and 4.1.0 send `namespace` = `` `system`.`builtin` `` instead of
+/// `identifier` (known-differences "Spark 3.5 error-message parameters follow 4.x").
+#[test]
+fn builtin_qualifiers_are_spark_4_2_forms() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let path = "[`system`.`builtin`, `system`.`session`, `spark_catalog`.`default`]";
+    let unresolved = |name: &str| {
+        format!("UNRESOLVED_ROUTINE [(\"routineName\", \"{name}\"), (\"searchPath\", \"{path}\")]")
+    };
+    let cases = [
+        ("SELECT builtin.abs(-1)", "`builtin`.`abs`"),
+        ("SELECT BUILTIN.abs(-1)", "`BUILTIN`.`abs`"),
+        ("SELECT builtin.count(*) FROM t", "`builtin`.`count`"),
+        ("SELECT builtin.sum(n) FROM t", "`builtin`.`sum`"),
+        ("SELECT builtin.explode(array(1, 2))", "`builtin`.`explode`"),
+        (
+            "SELECT builtin.row_number() OVER (ORDER BY n) FROM t",
+            "`builtin`.`row_number`",
+        ),
+        (
+            "SELECT builtin.current_date() IS NOT NULL",
+            "`builtin`.`current_date`",
+        ),
+        (
+            "SELECT builtin.sum(n), explode(array(1)) FROM t",
+            "`builtin`.`sum`",
+        ),
+    ];
+    for profile in [SparkProfile::V3_5, SparkProfile::V4_0, SparkProfile::V4_1] {
+        for (sql, name) in cases {
+            assert_eq!(
+                outcome_on(profile, sql),
+                unresolved(name),
+                "{profile:?} {sql}"
+            );
+        }
+        for (sql, name) in [
+            // Before 4.2 the parameter is the namespace alone (Spark 3.5.7, 4.0.0, 4.1.0 runs:
+            // "but got `system`.`builtin`.").
+            ("SELECT system.builtin.abs(-1)", "`system`.`builtin`"),
+            ("SELECT SYSTEM.BUILTIN.abs(-1)", "`SYSTEM`.`BUILTIN`"),
+        ] {
+            assert_eq!(
+                outcome_on(profile, sql),
+                format!(
+                    "REQUIRES_SINGLE_PART_NAMESPACE [(\"sessionCatalog\", \"spark_catalog\"), (\"identifier\", \"{name}\")]"
+                ),
+                "{profile:?} {sql}"
+            );
+        }
+    }
+    for sql in [
+        "SELECT builtin.abs(-1)",
+        "SELECT BUILTIN.abs(-1)",
+        "SELECT system.builtin.abs(-1)",
+        "SELECT SYSTEM.BUILTIN.abs(-1)",
+        "SELECT builtin.count(*) FROM t",
+        "SELECT builtin.sum(n) FROM t",
+        "SELECT builtin.row_number() OVER (ORDER BY n) FROM t",
+    ] {
+        assert_eq!(outcome_on(SparkProfile::V4_2, sql), "rows 1: 1", "{sql}");
+    }
+    assert_eq!(
+        outcome_on(
+            SparkProfile::V4_2,
+            "SELECT builtin.current_date() IS NOT NULL"
+        ),
+        "rows 1: true"
+    );
+    assert_eq!(
+        outcome_on(SparkProfile::V4_2, "SELECT builtin.nosuch(1)"),
+        unresolved("`builtin`.`nosuch`")
+    );
+}
+
+/// A qualified generator names its output columns as the unqualified one does (Spark 4.2.0 run:
+/// `col`, `pos`/`col`, `c0`, `key`/`value`, and a table alias's column list).
+#[test]
+fn builtin_qualified_generators_keep_spark_column_names() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let s = Session::builder()
+        .profile(SparkProfile::V4_2)
+        .build()
+        .unwrap();
+    for (sql, names) in [
+        ("SELECT builtin.explode(array(1, 2))", vec!["col"]),
+        (
+            "SELECT system.builtin.posexplode(array(1, 2))",
+            vec!["pos", "col"],
+        ),
+        ("SELECT builtin.json_tuple('{\"a\":1}', 'a')", vec!["c0"]),
+        ("SELECT builtin.explode(map(1, 2))", vec!["key", "value"]),
+        ("SELECT * FROM builtin.range(2) AS r(id2)", vec!["id2"]),
+        (
+            "SELECT * FROM builtin.posexplode(array(1, 2))",
+            vec!["pos", "col"],
+        ),
+    ] {
+        let batches = block_on(async { s.sql(sql).await.unwrap().collect().await.unwrap() });
+        let schema = batches[0].schema();
+        let got: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(got, names, "{sql}");
+    }
+}
+
+/// Generators and table functions named `builtin.f` / `system.builtin.f` (Spark 3.5.7, 4.0.0,
+/// 4.1.0 and 4.2.0 runs): from 4.2 on they are the built-ins, in a select list, in `FROM` and
+/// after `LATERAL`; before it a qualified table-function name is a parse error, whatever the
+/// qualifier. A `LATERAL VIEW` generator of three parts is a parse error on every profile.
+#[test]
+fn builtin_qualified_generators_and_table_functions() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let on_4_2 = [
+        ("SELECT builtin.explode(array(1, 2))", "rows 2: 1|2"),
+        ("SELECT system.builtin.explode(array(1, 2))", "rows 2: 1|2"),
+        ("SELECT builtin.posexplode(array(1, 2))", "rows 2: 0,1|1,2"),
+        ("SELECT builtin.stack(2, 1, 2)", "rows 2: 1|2"),
+        ("SELECT builtin.json_tuple('{\"a\":1}', 'a')", "rows 1: 1"),
+        ("SELECT builtin.explode(array(1, 2)) AS x", "rows 2: 1|2"),
+        ("SELECT builtin.inline(array(struct(1, 2)))", "rows 1: 1,2"),
+        ("SELECT builtin.explode_outer(array())", "rows 1: null"),
+        (
+            "SELECT n, builtin.explode(array(n, n)) FROM t GROUP BY n",
+            "rows 2: 1,1|1,1",
+        ),
+        ("SELECT * FROM builtin.range(2)", "rows 2: 0|1"),
+        ("SELECT * FROM system.builtin.range(2)", "rows 2: 0|1"),
+        ("SELECT * FROM BUILTIN.RANGE(1)", "rows 1: 0"),
+        ("SELECT * FROM builtin.range(2) AS r(id2)", "rows 2: 0|1"),
+        ("SELECT * FROM builtin.explode(array(1, 2))", "rows 2: 1|2"),
+        (
+            "SELECT * FROM builtin.explode(array(1, 2)) AS x",
+            "rows 2: 1|2",
+        ),
+        (
+            "SELECT * FROM builtin.inline(array(struct(1, 2)))",
+            "rows 1: 1,2",
+        ),
+        (
+            "SELECT * FROM builtin.json_tuple('{\"a\":1}', 'a')",
+            "rows 1: 1",
+        ),
+        ("SELECT * FROM builtin.stack(2, 1, 2)", "rows 2: 1|2"),
+        (
+            "SELECT * FROM t, LATERAL builtin.explode(array(n, n))",
+            "rows 2: 1,1|1,1",
+        ),
+        (
+            "SELECT * FROM builtin.nosuch(1)",
+            "UNRESOLVABLE_TABLE_VALUED_FUNCTION [(\"name\", \"`builtin`.`nosuch`\")]",
+        ),
+        (
+            "SELECT * FROM a.b.range(1)",
+            "REQUIRES_SINGLE_PART_NAMESPACE [(\"sessionCatalog\", \"spark_catalog\"), (\"identifier\", \"`a`.`b`.`range`\")]",
+        ),
+        (
+            "SELECT * FROM session.range(1)",
+            "UNRESOLVABLE_TABLE_VALUED_FUNCTION [(\"name\", \"`session`.`range`\")]",
+        ),
+        (
+            "SELECT * FROM db.range(1)",
+            "UNRESOLVABLE_TABLE_VALUED_FUNCTION [(\"name\", \"`db`.`range`\")]",
+        ),
+        (
+            "SELECT * FROM system.session.range(1)",
+            "UNRESOLVABLE_TABLE_VALUED_FUNCTION [(\"name\", \"`system`.`session`.`range`\")]",
+        ),
+    ];
+    for (sql, want) in on_4_2 {
+        assert_eq!(outcome_on(SparkProfile::V4_2, sql), want, "{sql}");
+    }
+    // A `builtin.` aggregate beside a `builtin.` generator aggregates as the unqualified
+    // spelling does (the same built-ins from 4.2 on; #1198 review thread).
+    assert_eq!(
+        outcome_on(
+            SparkProfile::V4_2,
+            "SELECT builtin.sum(n), builtin.explode(array(1, 2)) AS x FROM t"
+        ),
+        outcome_on(
+            SparkProfile::V4_2,
+            "SELECT sum(n), explode(array(1, 2)) AS x FROM t"
+        ),
+    );
+    let qualified_tvfs = [
+        ("SELECT * FROM builtin.range(2)", "`builtin`.`range`"),
+        (
+            "SELECT * FROM system.builtin.range(2)",
+            "`system`.`builtin`.`range`",
+        ),
+        ("SELECT * FROM BUILTIN.RANGE(1)", "`BUILTIN`.`RANGE`"),
+        (
+            "SELECT * FROM builtin.explode(array(1, 2))",
+            "`builtin`.`explode`",
+        ),
+        (
+            "SELECT * FROM builtin.json_tuple('{\"a\":1}', 'a')",
+            "`builtin`.`json_tuple`",
+        ),
+        (
+            "SELECT * FROM t, LATERAL builtin.explode(array(n))",
+            "`builtin`.`explode`",
+        ),
+        ("SELECT * FROM builtin.nosuch(1)", "`builtin`.`nosuch`"),
+        ("SELECT * FROM a.b.range(1)", "`a`.`b`.`range`"),
+        ("SELECT * FROM session.range(1)", "`session`.`range`"),
+        ("SELECT * FROM db.range(1)", "`db`.`range`"),
+    ];
+    for profile in [SparkProfile::V3_5, SparkProfile::V4_0, SparkProfile::V4_1] {
+        for (sql, name) in qualified_tvfs {
+            assert_eq!(
+                outcome_on(profile, sql),
+                format!(
+                    "INVALID_SQL_SYNTAX.INVALID_TABLE_VALUED_FUNC_NAME [(\"funcName\", \"{name}\")]"
+                ),
+                "{profile:?} {sql}"
+            );
+        }
+    }
+    for profile in [SparkProfile::V3_5, SparkProfile::V4_1, SparkProfile::V4_2] {
+        assert_eq!(
+            outcome_on(
+                profile,
+                "SELECT * FROM t LATERAL VIEW system.builtin.explode(array(n)) x AS c"
+            ),
+            "INVALID_SQL_SYNTAX.UNSUPPORTED_FUNC_NAME [(\"funcName\", \"`system`.`builtin`.`explode`\")]",
+            "{profile:?}"
+        );
+    }
+}
+
+/// `selectExpr` and `withColumn` lift a `builtin.` / `system.builtin.` generator from the Spark 4.2
+/// profile on, as the SQL select list does; before it the call stays a call and is an unresolved
+/// routine (Spark 4.2.0 and 3.5.7 runs).
+#[test]
+fn dataframe_builtin_qualified_generators_by_profile() {
+    use krishiv_plan::analyzer::SparkProfile;
+    let run = |profile: SparkProfile| {
+        let s = Session::builder().profile(profile).build().unwrap();
+        block_on(async {
+            let df = s.sql("SELECT 1 AS n").await.unwrap();
+            let shape = |d: Result<
+                krishiv_session::DataFrame,
+                krishiv_common::error::KrishivError,
+            >| async move {
+                let d = match d {
+                    Ok(d) => d,
+                    Err(e) => return e.error_class().name().to_owned(),
+                };
+                match d.collect().await {
+                    Ok(b) => {
+                        let names: Vec<String> = b[0]
+                            .schema()
+                            .fields()
+                            .iter()
+                            .map(|f| f.name().clone())
+                            .collect();
+                        let rows: usize = b.iter().map(RecordBatch::num_rows).sum();
+                        format!("rows {rows} {names:?}: {}", cells(&b))
+                    }
+                    Err(e) => e.error_class().name().to_owned(),
+                }
+            };
+            [
+                shape(df.select_expr(["builtin.explode(array(1, 2)) AS x"])).await,
+                shape(df.select_expr(["system.builtin.posexplode(array(1, 2))"])).await,
+                shape(df.select_expr(["builtin.explode(wrong => array(1, 2))"])).await,
+                shape(df.select_expr(["builtin.explode(collection => array(1, 2))"])).await,
+                shape(
+                    krishiv_session::functions::expr("builtin.explode(array(1, 2))")
+                        .map(|c| df.with_column("x", c)),
+                )
+                .await,
+            ]
+        })
+    };
+    assert_eq!(
+        run(SparkProfile::V4_2),
+        [
+            "rows 2 [\"x\"]: 1|2",
+            "rows 2 [\"pos\", \"col\"]: 0,1|1,2",
+            "UNRECOGNIZED_PARAMETER_NAME",
+            "rows 2 [\"col\"]: 1|2",
+            "rows 2 [\"n\", \"x\"]: 1,1|1,2"
+        ]
+    );
+    assert_eq!(
+        run(SparkProfile::V3_5),
+        [
+            "UNRESOLVED_ROUTINE",
+            "REQUIRES_SINGLE_PART_NAMESPACE",
+            "UNRESOLVED_ROUTINE",
+            "UNRESOLVED_ROUTINE",
+            "UNRESOLVED_ROUTINE"
+        ]
+    );
 }

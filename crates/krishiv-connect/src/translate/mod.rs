@@ -127,7 +127,78 @@ pub struct TranslateConf {
     pub local_relations: LocalRelations,
     /// Where the ids of the plan's cached remote relations are recorded (the host resolves them).
     pub cached_remote: CachedRemoteIds,
+    /// The session's `${name}` substitution of SQL text.
+    pub variables: Variables,
 }
+
+/// The session's `${name}` substitution, applied to the text of a `SQL` relation and of an
+/// `ExpressionString` before it is bound or parsed (Spark's parser does it at every analysis).
+/// The default leaves text as written; two values are equal when they are the same one.
+#[derive(Clone, Default)]
+pub struct Variables {
+    substitute: Option<Arc<Substitute>>,
+    /// Leave the text of a `SQL` relation as written (the host substitutes it itself, once);
+    /// an `ExpressionString` is still substituted.
+    keep_sql_text: bool,
+}
+
+type Substitute = dyn Fn(&str) -> String + Send + Sync;
+
+impl Variables {
+    /// Substitution by `substitute`.
+    #[must_use]
+    pub fn new(substitute: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
+        Self {
+            substitute: Some(Arc::new(substitute)),
+            keep_sql_text: false,
+        }
+    }
+
+    /// These variables, leaving the text of a `SQL` relation as written: a host that binds
+    /// its arguments and substitutes the statement once itself must not have it substituted
+    /// here too (substitution is not idempotent). Expression strings are still substituted.
+    #[must_use]
+    pub fn keeping_sql_text(mut self) -> Self {
+        self.keep_sql_text = true;
+        self
+    }
+
+    fn apply(&self, text: &str) -> String {
+        match &self.substitute {
+            Some(substitute) if text.contains("${") => substitute(text),
+            _ => text.to_owned(),
+        }
+    }
+
+    /// [`Self::apply`] for the text of a `SQL` relation.
+    fn apply_to_sql(&self, text: &str) -> String {
+        if self.keep_sql_text {
+            text.to_owned()
+        } else {
+            self.apply(text)
+        }
+    }
+}
+
+impl std::fmt::Debug for Variables {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Variables")
+            .field(&self.substitute.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for Variables {
+    fn eq(&self, other: &Self) -> bool {
+        let same = match (&self.substitute, &other.substitute) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        same && self.keep_sql_text == other.keep_sql_text
+    }
+}
+
+impl Eq for Variables {}
 
 impl Default for TranslateConf {
     /// Spark 4.2's defaults.
@@ -138,6 +209,7 @@ impl Default for TranslateConf {
             case_sensitive: false,
             local_relations: LocalRelations::default(),
             cached_remote: CachedRemoteIds::default(),
+            variables: Variables::default(),
         }
     }
 }

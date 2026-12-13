@@ -3050,8 +3050,12 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
+ "krishiv-catalogs",
  "krishiv-common",
+ "krishiv-connect-server",
  "krishiv-exec",
+ "krishiv-flight-sql",
+ "krishiv-mcp",
  "krishiv-server",
  "krishiv-session",
  "krishiv-types",
@@ -3500,6 +3504,7 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-buffer 60.2.0",
+ "arrow-data 60.2.0",
  "arrow-ipc 60.2.0",
  "arrow-schema 60.2.0",
  "codspeed-criterion-compat",
@@ -3513,6 +3518,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "zstd 0.14.3",
 ]
 
 [[package]]

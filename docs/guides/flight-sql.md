@@ -51,11 +51,29 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
   keeps its session cookie keeps its session settings. The ADBC driver does not keep cookies unless its cookie
   middleware option is on (as in the example below), so session settings changed by one statement do not reach the next one without it.
 
+## Bulk ingestion
+
+ADBC's `adbc_ingest` (Flight SQL `CommandStatementIngest`) loads Arrow data into a table:
+
+```python
+cur.adbc_ingest("events", arrow_table, mode="create")  # or "append", "replace", "create_append"
+cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this session
+```
+
+- The server copies the whole stream to its spill directory before it writes, so a load larger than memory works and
+  a stream that fails writes nothing. The spill disk must hold the rows, within `krishiv.spill.maxBytes`, which is shared by the whole server: a temporary table keeps its share of that cap until its session ends or expires.
+- A permanent table is written as `DataFrame.write.saveAsTable` (create and replace) or `writeTo(t).append()` writes
+  it, with the same access checks. `append` matches columns by name; `replace` gives the table the stream's columns
+  and the default table format.
+- A temporary table lives on the server's disk until the session ends; keep the session cookie to read it.
+- Transactions and driver-specific ingest options are refused.
+- The ADBC driver refuses to send a batch over its message limit (16 MiB by default): pass a large table as
+  `table.to_reader(max_chunksize=...)`.
+
 ## Not supported yet
 
 | What a client does | What happens | Use instead |
 |---|---|---|
-| Bulk ingestion (`CommandStatementIngest`; ADBC `adbc_ingest`) | refused with `UNIMPLEMENTED` | `INSERT` with a prepared statement, or write files and load them with SQL |
 | JDBC `executeUpdate` or `executeBatch` of an `INSERT` | the rows are written, but the update count is `0` (`[0]` for a batch) | none: no client call returns the count. For an estimate, count the rows of the source query before the `INSERT` (a separate read: it differs if the source changes in between) |
 | ADBC `adbc_get_objects` with temporary views | the views are not listed (the JDBC driver lists them) | `SHOW TABLES` |
 | Reading a year-month interval result with pyarrow | pyarrow raises `KeyError: 21`: it has no type for it | cast the column to `STRING` in the query |

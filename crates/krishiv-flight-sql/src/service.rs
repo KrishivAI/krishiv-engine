@@ -114,6 +114,18 @@ impl FlightSqlServer {
             .await
     }
 
+    /// `DoPut(CommandStatementIngest)` after the gate.
+    pub(crate) async fn do_put_ingest(
+        &self,
+        load: arrow_flight::sql::CommandStatementIngest,
+        stream: Peekable<Streaming<FlightData>>,
+        request: &Request<()>,
+    ) -> Result<Response<DoPutStream>, Status> {
+        let caller = self.admit_new(request)?;
+        self.statement_ingest(load, stream, request.metadata(), &caller)
+            .await
+    }
+
     /// `DoPut(CommandPreparedStatementQuery)` after the gate (design §4.4).
     pub(crate) async fn do_put_bind(
         &self,

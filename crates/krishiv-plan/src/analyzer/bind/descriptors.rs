@@ -19,14 +19,14 @@ use crate::{Expr, ExprNode, Literal, Origin};
 /// (Spark's three-argument constructor takes a string literal there as the path, the four-argument one any foldable string; a
 /// path that is not a literal is refused by the call rather than read). An empty path is no file (`from_protobuf`) or a parse
 /// error (`to_protobuf`) without a read.
-pub(super) fn descriptor_path(e: &Expr) -> Option<&str> {
+pub(super) fn descriptor_path(e: &Expr, profile: crate::analyzer::SparkProfile) -> Option<&str> {
     let ExprNode::Function(f) = &e.node else {
         return None;
     };
     let named =
         f.name.eq_ignore_ascii_case("from_protobuf") || f.name.eq_ignore_ascii_case("to_protobuf");
     if !named
-        || !(f.qualifier.is_empty() || is_builtin_qualifier(&f.qualifier))
+        || !(f.qualifier.is_empty() || is_builtin_qualifier(&f.qualifier, profile))
         || !matches!(f.args.len(), 3 | 4)
     {
         return None;

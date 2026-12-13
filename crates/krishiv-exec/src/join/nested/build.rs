@@ -175,8 +175,9 @@ pub(super) async fn write(
 }
 
 /// The most scratch one write of `batches` in [`write_sliced`] slices takes:
-/// the writer's 64 KiB buffer plus twice the largest slice it encodes (see
-/// [`SPILL_SCRATCH`], the bound for a full slice).
+/// [`SpillWriter::scratch_bound`](krishiv_memory::SpillWriter::scratch_bound)
+/// of the largest slice it encodes (see [`SPILL_SCRATCH`], the bound for a
+/// full slice).
 ///
 /// [`write_sliced`]: crate::join::grace::write_sliced
 /// [`SPILL_SCRATCH`]: crate::join::grace::SPILL_SCRATCH
@@ -187,7 +188,7 @@ fn write_scratch(batches: &[RecordBatch]) -> usize {
         .map(|b| krishiv_memory::SpillWriter::frame_bytes(&Batch::new(b.clone())).min(WRITE_SLICE))
         .max()
         .unwrap_or(0);
-    WRITE_SLICE + 2 * slice
+    krishiv_memory::SpillWriter::scratch_bound(slice)
 }
 
 /// Takes every in-memory segment out of `segments` as one: their batches in
