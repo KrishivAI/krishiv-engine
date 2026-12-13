@@ -1635,6 +1635,7 @@ pub krishiv_session::CancelReason::Admin
 pub krishiv_session::CancelReason::ClientGone
 pub krishiv_session::CancelReason::Drain
 pub krishiv_session::CancelReason::Quota
+pub krishiv_session::CancelReason::ScanLimit
 pub krishiv_session::CancelReason::Timeout
 pub krishiv_session::CancelReason::User
 impl krishiv_session::CancelReason
