@@ -178,6 +178,42 @@ impl ResultStore {
     }
 }
 
+impl ResultStore {
+    /// Removes every statement directory under the root and counts nothing as used (blocking; at
+    /// shutdown). A writer still open after it removes nothing more of its own and releases what
+    /// it holds without going below zero. Nothing else in the root is touched.
+    pub(crate) fn remove_all(&self) {
+        let entries = match fs::read_dir(&self.config.dir) {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::warn!(target: "krishiv::statement", error = %e, "could not list kept results");
+                return;
+            }
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_str().is_some_and(is_statement_dir)
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+            {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "callers run it on the blocking pool"
+                )]
+                let removed = fs::remove_dir_all(entry.path());
+                if let Err(e) = removed
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    tracing::warn!(
+                        target: "krishiv::statement",
+                        error = %e,
+                        "could not remove a kept result"
+                    );
+                }
+            }
+        }
+        self.used.store(0, Ordering::Release);
+    }
+}
+
 fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -488,6 +524,39 @@ mod tests {
         drop(w);
         assert_eq!(s.used_bytes(), 0);
         assert!(!dir.path().join("results").join(ID).exists());
+    }
+
+    #[test]
+    fn remove_all_empties_the_store_and_keeps_other_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            ResultStore::open(StoreConfig {
+                dir: dir.path().to_path_buf(),
+                chunk_bytes: 1 << 20,
+                max_bytes: 1 << 30,
+            })
+            .unwrap(),
+        );
+        let id = "a".repeat(32);
+        let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+            "x",
+            arrow_schema::DataType::Int64,
+            false,
+        )]));
+        let w = store.writer(&id, schema).unwrap();
+        let (_, bytes) = w.finish().unwrap();
+        assert!(bytes > 0 && store.used_bytes() == bytes);
+        std::fs::write(dir.path().join("keep.txt"), b"x").unwrap();
+        store.remove_all();
+        assert_eq!(store.used_bytes(), 0);
+        assert!(!dir.path().join(&id).exists());
+        assert!(dir.path().join("keep.txt").exists());
+        store.remove(&id, bytes);
+        assert_eq!(
+            store.used_bytes(),
+            0,
+            "a late release never goes below zero"
+        );
     }
 
     #[test]

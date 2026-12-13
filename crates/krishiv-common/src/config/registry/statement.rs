@@ -1,26 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The config entries of the SQL statement API (`/api/sql/v1/`, ADR 0067): whether it is served,
-//! where kept results live, their chunk size, age and total size, and the per-caller limit.
+//! The config entries of the SQL statement API (`/api/sql/v1/`, ADR 0067): where kept results live, their chunk size, age and total size, and the per-caller limit.
 
 use std::time::Duration;
 
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
-
-/// Whether the statement API is served on the Spark Connect listener.
-pub static STATEMENT_ENABLED: ConfigEntry = ConfigEntry {
-    key: "krishiv.statement.enabled",
-    value_type: ValueType::Bool,
-    default: Some(ConfigValue::Bool(true)),
-    doc: "Whether the SQL statement API (`/api/sql/v1/statements`: run a statement over HTTP and \
-          read its result as Arrow or JSON) is served on the Spark Connect listener. Every \
-          request needs the same bearer token a Spark Connect client sends. False answers 404 \
-          for every path of the API.",
-    scope: Scope::Cluster,
-    settable_by: SettableBy::Startup,
-    version_added: "0.3.3",
-    spark_alias: None,
-};
 
 /// The directory of the statement API's kept results.
 pub static STATEMENT_RESULT_DIR: ConfigEntry = ConfigEntry {
