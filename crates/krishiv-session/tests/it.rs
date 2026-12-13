@@ -358,6 +358,8 @@ mod max_by_k_edges;
 mod max_by_k_window;
 #[path = "metadata_access.rs"]
 mod metadata_access;
+#[path = "metadata_answers.rs"]
+mod metadata_answers;
 #[path = "metadata_column.rs"]
 mod metadata_column;
 #[path = "metric_view_reads.rs"]
