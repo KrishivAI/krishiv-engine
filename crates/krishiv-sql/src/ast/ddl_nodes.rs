@@ -1584,6 +1584,18 @@ pub enum RefreshKind {
     },
 }
 
+impl RefreshKind {
+    /// The name a `REFRESH` of a view, table or function writes.
+    pub(crate) fn name(&self) -> Option<&DdlName> {
+        match self {
+            Self::MaterializedView { name, .. }
+            | Self::Table { name, .. }
+            | Self::Function { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+}
+
 /// `ANALYZE TABLE name [PARTITION ...] COMPUTE STATISTICS ...`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Analyze {

@@ -653,10 +653,7 @@ impl Session {
                 }
             }
             RefreshKind::MaterializedView { .. } => {
-                return Err(KrishivUnsupportedFeature {
-                    feature: "REFRESH MATERIALIZED VIEW".to_owned(),
-                }
-                .into());
+                return Err(unsupported("REFRESH MATERIALIZED VIEW"));
             }
             RefreshKind::Path { .. } => {
                 self.refresh_files();
