@@ -76,6 +76,7 @@ mod cohort;
 mod consumer;
 mod error;
 mod event;
+mod ipc_admission;
 mod limit;
 mod pool;
 mod relation;
@@ -91,6 +92,7 @@ pub use clock::{Clock, SystemClock};
 pub use cohort::{Cohort, Seat, SeatState};
 pub use consumer::{ConsumerHandle, Finishing, GrantCredit, SpillStats, SpillWriting};
 pub use error::MemoryError;
+pub use ipc_admission::{IpcAdmission, MAX_HELD_DICTIONARY_BYTES, admit_ipc_stream};
 pub use limit::{
     DEFAULT_LIMIT_PERCENT, FALLBACK_LIMIT, MIN_HEADROOM, default_limit, effective_memory_limit,
     explicit_limit,

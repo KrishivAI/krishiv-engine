@@ -2,6 +2,7 @@
 //! `DoPut(CommandStatementIngest)` end to end: bulk loads into temporary and permanent tables.
 
 use arrow_array::{Int64Array, StringArray};
+use arrow_flight::FlightData;
 use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::sql::{
     CommandStatementIngest, DoPutUpdateResult, TableDefinitionOptions, TableExistsOption,
@@ -443,4 +444,111 @@ async fn what_a_load_cannot_honour_is_refused_by_name() {
             .expect_err("unspecified");
         assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
     }
+}
+
+/// zstd-compressed IPC bodies, as a client may ask its encoder for.
+fn zstd() -> arrow_ipc::writer::IpcWriteOptions {
+    arrow_ipc::writer::IpcWriteOptions::default()
+        .try_with_compression(Some(arrow_ipc::CompressionType::ZSTD))
+        .expect("zstd")
+}
+
+/// The `DoPut` messages of `command` with `batches`, encoded with `options`.
+async fn put_of(
+    command: &CommandStatementIngest,
+    options: arrow_ipc::writer::IpcWriteOptions,
+    batches: Vec<RecordBatch>,
+) -> Vec<FlightData> {
+    FlightDataEncoderBuilder::new()
+        .with_options(options)
+        .with_schema(schema())
+        .with_flight_descriptor(Some(FlightDescriptor::new_cmd(
+            command.as_any().encode_to_vec(),
+        )))
+        .build(futures::stream::iter(batches.into_iter().map(Ok)))
+        .try_collect()
+        .await
+        .expect("encode")
+}
+
+/// Sends `request` to `DoPut` and reads its answer.
+async fn put(
+    h: &mut Harness,
+    request: Request<futures::stream::Iter<std::vec::IntoIter<FlightData>>>,
+) -> Result<Vec<arrow_flight::PutResult>, Status> {
+    h.client
+        .do_put(request)
+        .await?
+        .into_inner()
+        .try_collect()
+        .await
+}
+
+/// A compressed batch declares its decoded size, which the decoder would allocate: it is refused
+/// before any decoder sees it (0.3.2 release security review, finding 1), and nothing is loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compressed_load_is_refused() {
+    let (mut h, _dir) = with_grants().await;
+    let data = put_of(&create("packed", false), zstd(), vec![batch(0, 1000)]).await;
+    assert!(data.len() > 1, "a schema message and a batch");
+    let e = put(&mut h, authed(futures::stream::iter(data), OPS, None))
+        .await
+        .expect_err("a compressed body");
+    assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
+    assert!(e.message().contains("compressed"), "{e:?}");
+    let e = load(
+        &mut h,
+        OPS,
+        None,
+        &append("packed", false),
+        schema(),
+        vec![batch(0, 1)],
+    )
+    .await
+    .expect_err("the refused load created no table");
+    assert!(e.message().contains("TABLE_OR_VIEW_NOT_FOUND"), "{e:?}");
+}
+
+/// The access checks come before any batch is decoded: a batch whose body is not IPC is never
+/// read when the caller may not write, or its session is read-only.
+#[tokio::test(flavor = "multi_thread")]
+async fn access_is_checked_before_a_batch_is_decoded() {
+    let (mut h, _dir) = with_grants().await;
+    let broken = |mut data: Vec<FlightData>| {
+        data.last_mut().expect("a batch").data_body = Default::default();
+        futures::stream::iter(data)
+    };
+    let uncompressed = arrow_ipc::writer::IpcWriteOptions::default;
+
+    let data = put_of(
+        &create("theirs", false),
+        uncompressed(),
+        vec![batch(0, 100)],
+    )
+    .await;
+    let e = put(&mut h, authed(broken(data), OTHER, None))
+        .await
+        .expect_err("no grant");
+    assert_eq!(e.code(), Code::PermissionDenied, "{e:?}");
+
+    let data = put_of(&create("t", true), uncompressed(), vec![batch(0, 100)]).await;
+    let mut request = authed(broken(data), OPS, None);
+    request
+        .metadata_mut()
+        .insert("x-krishiv-read-only", "true".parse().expect("header"));
+    let e = put(&mut h, request).await.expect_err("read-only");
+    assert_eq!(
+        e.metadata()
+            .get("x-krishiv-error-class")
+            .and_then(|v| v.to_str().ok()),
+        Some("KRISHIV_MCP_STATEMENT_NOT_ALLOWED"),
+        "{e:?}"
+    );
+
+    // The same stream from a caller who may write is read, and fails as not IPC.
+    let data = put_of(&create("mine", false), uncompressed(), vec![batch(0, 100)]).await;
+    let e = put(&mut h, authed(broken(data), OPS, None))
+        .await
+        .expect_err("a broken body");
+    assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
 }

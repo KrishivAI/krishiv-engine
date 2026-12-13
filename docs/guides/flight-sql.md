@@ -60,6 +60,9 @@ cur.adbc_ingest("events", arrow_table, mode="create")  # or "append", "replace",
 cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this session
 ```
 
+The batches, of a load and of prepared-statement parameters, must be sent uncompressed: a compressed
+Arrow IPC body (zstd or LZ4) is refused with `KRISHIV_INVALID_ARROW_DATA` (`INVALID_ARGUMENT`).
+
 - The server copies the whole stream to its spill directory before it writes, so a load larger than memory works and
   a stream that fails writes nothing. The spill disk must hold the rows, within `krishiv.spill.maxBytes`, which is shared by the whole server: a temporary table keeps its share of that cap until its session ends or expires.
 - A permanent table is written as `DataFrame.write.saveAsTable` (create and replace) or `writeTo(t).append()` writes

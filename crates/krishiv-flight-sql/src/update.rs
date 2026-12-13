@@ -10,14 +10,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use arrow_array::{Array, Int64Array, RecordBatch};
-use arrow_flight::PutResult;
+use arrow_flight::error::FlightError;
 use arrow_flight::sql::{CommandStatementUpdate, DoPutUpdateResult};
-use futures::{Stream, stream};
+use arrow_flight::{FlightData, PutResult};
+use futures::stream::Peekable;
+use futures::{Stream, TryStreamExt as _, stream};
 use krishiv_common::error::KrishivFlightSqlQueryAsUpdate;
 use krishiv_session::{QueryOptions, SqlOutcome, SqlQuery};
 use prost::Message;
 use tonic::metadata::MetadataMap;
-use tonic::{Response, Status};
+use tonic::{Response, Status, Streaming};
 
 use crate::call::{CallSession, traced};
 use crate::cookies::{SessionCookie, session_cookie};
@@ -29,6 +31,26 @@ use crate::status::flight_status;
 
 /// The `DoPut` response stream.
 pub(crate) type DoPutStream = Pin<Box<dyn Stream<Item = Result<PutResult, Status>> + Send>>;
+
+/// The Arrow IPC messages of a `DoPut` stream, for a decoder: a message with no IPC header (the
+/// descriptor alone) is dropped, and every other message passes one `krishiv_memory::IpcAdmission`
+/// of the stream before any decoder sees it, so a decoded message costs about what was sent
+/// (no compressed body, no buffers declaring more than their body, bounded dictionaries; 0.3.2
+/// security reviews). A refusal is `KRISHIV_INVALID_ARROW_DATA`, `INVALID_ARGUMENT`.
+pub(crate) fn ipc_messages(
+    stream: Peekable<Streaming<FlightData>>,
+) -> impl Stream<Item = Result<FlightData, FlightError>> + Send {
+    let mut admission = krishiv_memory::IpcAdmission::new();
+    stream
+        .try_filter(|d| futures::future::ready(!d.data_header.is_empty()))
+        .and_then(move |d| {
+            futures::future::ready(match admission.admit(&d.data_header, d.data_body.len()) {
+                Ok(()) => Ok(d),
+                Err(e) => Err(flight_status(&e)),
+            })
+        })
+        .map_err(|s| FlightError::Tonic(Box::new(s)))
+}
 
 /// The column a command's result names its affected-row count with (Delta's and the row-level
 /// commands' `num_affected_rows`).

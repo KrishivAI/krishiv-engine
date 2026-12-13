@@ -3368,6 +3368,7 @@ version = "0.3.2"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-flight",
+ "arrow-ipc 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
  "getrandom 0.4.3",
@@ -3689,6 +3690,7 @@ dependencies = [
  "arrow-array 60.2.0",
  "arrow-buffer 60.2.0",
  "arrow-cast 60.2.0",
+ "arrow-ipc 60.2.0",
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",
  "aws-lc-rs",

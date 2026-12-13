@@ -433,7 +433,12 @@ fn encode(schema: &SchemaRef, batches: &[Batch]) -> Result<Vec<u8>, KrishivError
 
 /// The schema and record batches of one IPC stream (unweighted: every batch
 /// gets weight 1 at the caller's [`Batch::new`]).
+///
+/// The bytes may come from a client (Spark Connect `LocalRelation`), so the stream is admitted
+/// first ([`crate::admit_ipc_stream`]: no compressed body, no buffers past their body, bounded
+/// dictionaries) and only then decoded.
 fn decode_records(ipc: &[u8]) -> Result<(SchemaRef, Vec<RecordBatch>), KrishivError> {
+    crate::admit_ipc_stream(ipc)?;
     let mut reader = StreamReader::try_new(Cursor::new(ipc), None)
         .map_err(|e| internal(format!("cannot read a stored relation: {e}")))?;
     let schema = reader.schema();

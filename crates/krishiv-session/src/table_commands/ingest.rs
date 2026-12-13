@@ -3,7 +3,11 @@
 //! `CommandStatementIngest`).
 //!
 //! The stream is copied to a spill file first, one batch in memory at a time, so a load of any
-//! size is bounded in memory and a stream that fails writes nothing. The table is then written
+//! size holds one decoded batch at a time and a stream that fails writes nothing. The batches are
+//! read only after the read-only refusal and the access checks; how large one decoded batch may
+//! be is the caller's to bound (the Flight SQL server admits each IPC message first with
+//! `krishiv_memory::IpcAdmission`: no compressed body, no buffers declaring more than their body,
+//! bounded dictionaries, so a decoded batch costs about what was sent). The table is then written
 //! as `DataFrame.write` writes it, with the same access checks.
 
 use std::sync::Arc;

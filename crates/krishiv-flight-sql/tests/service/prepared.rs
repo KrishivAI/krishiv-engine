@@ -372,6 +372,52 @@ async fn prepared_update_batch_limit() {
     assert_eq!(class_of(&e), Some("KRISHIV_FLIGHT_SQL_QUERY_AS_UPDATE"));
 }
 
+/// Compressed parameter rows are refused before they are decoded (0.3.2 release security review,
+/// finding 1): the decoder would allocate the size a compressed body declares. Nothing runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn compressed_parameter_rows_are_refused_unrun() {
+    let mut h = start(FlightSqlConfig::default()).await;
+    let (_, cookie) = updates::update(&mut h, OPS, None, "DECLARE VARIABLE v BIGINT DEFAULT 0")
+        .await
+        .expect("declare");
+    let cookie = cookie.expect("a variable marks the session changed");
+    let (created, _) = create(&mut h, OPS, Some(&cookie), "SET VAR v = v + ?")
+        .await
+        .expect("create");
+    let cmd = CommandPreparedStatementUpdate {
+        prepared_statement_handle: created.prepared_statement_handle.clone(),
+    };
+    let zstd = arrow_ipc::writer::IpcWriteOptions::default()
+        .try_with_compression(Some(arrow_ipc::CompressionType::ZSTD))
+        .expect("zstd");
+    let data: Vec<FlightData> = FlightDataEncoderBuilder::new()
+        .with_options(zstd)
+        .with_flight_descriptor(Some(FlightDescriptor::new_cmd(
+            cmd.as_any().encode_to_vec(),
+        )))
+        .build(futures::stream::iter([Ok(longs(&[5]))]))
+        .try_collect()
+        .await
+        .expect("encode");
+    let sent = async {
+        let response = h
+            .client
+            .do_put(authed(futures::stream::iter(data), OPS, None))
+            .await?;
+        response.into_inner().try_collect::<Vec<_>>().await
+    };
+    let e = sent.await.expect_err("compressed parameters");
+    assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
+    assert!(e.message().contains("compressed"), "{e:?}");
+    let (q, _) = info(&mut h, OPS, Some(&cookie), "SELECT v")
+        .await
+        .expect("info");
+    let batches = fetch(&mut h, OPS, Some(&cookie), ticket(&q))
+        .await
+        .expect("fetch");
+    assert_eq!(first_longs(&batches), [0], "the refused rows ran none");
+}
+
 /// Prepared handles are never evicted (design §4.1, v4 review m5): at the session's cap with
 /// only prepared handles a create is refused, and both handles still run.
 #[tokio::test(flavor = "multi_thread")]
