@@ -21,16 +21,16 @@
     const tick = setInterval(() => (now = Date.now()), 1000);
     return () => clearInterval(tick);
   });
-  // Every poll adds the rate of each stream that reports one; a stream that is gone loses its samples.
+  // Every poll adds the rate of each stream that reports one; a stream that is gone, or reports no rate, loses its samples.
   $effect(() => {
     const data = q.data;
     if (!data) return;
     untrack(() => {
       const next: Record<string, number[]> = {};
       for (const s of data.streams) {
-        const kept = rates[s.stream_id] ?? [];
         const r = s.input_rows_per_sec;
-        next[s.stream_id] = r === null || r === undefined ? kept : [...kept, r].slice(-SAMPLES);
+        // A poll without a rate ends the run: old samples are dropped, not shown as recent.
+        next[s.stream_id] = r === null || r === undefined ? [] : [...(rates[s.stream_id] ?? []), r].slice(-SAMPLES);
       }
       rates = next;
     });
