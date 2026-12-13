@@ -1655,6 +1655,7 @@ impl JsonDecoder {
             non_numeric: self.o.syntax.non_numeric,
             text: self.text,
             keyed_names: self.o.syntax.keyed_names(),
+            shown: self.o.mode == Mode::FailFast,
             moved: std::cell::Cell::new(false),
         };
         let mut bad: Option<Option<KrishivError>> = None;

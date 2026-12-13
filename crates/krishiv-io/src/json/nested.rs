@@ -281,7 +281,9 @@ impl JsonConverter<'_> {
             }
             (_, JVal::Broken(_)) => Err(Fail::Whole(None)),
             // The wrong JSON kind for a struct, array or map.
-            _ => Err(Fail::Whole(Some(wrong_token(name, &shape.sql(), v)))),
+            _ => Err(Fail::Whole(
+                self.shown.then(|| wrong_token(name, &shape.sql(), v)),
+            )),
         }
     }
 

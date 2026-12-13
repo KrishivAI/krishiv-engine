@@ -392,14 +392,16 @@ impl CsvDecoder {
                     match conv.convert(kind, tok) {
                         Ok(v) => v,
                         Err(Conv::Malformed) => {
-                            // Only a timestamp of the default grammar has a
-                            // class (a date has none, unlike in JSON).
-                            if shown
-                                && !bad
-                                && *kind == Kind::Timestamp
-                                && self.dt.default_timestamp()
-                            {
-                                cause = tok.map(|t| cast_invalid_input(t, "TIMESTAMP"));
+                            // Only the default grammar's error has a class. A
+                            // date has that grammar under `preferDate=false`;
+                            // the `yyyy-MM-dd` it has otherwise is a pattern.
+                            let target = match kind {
+                                Kind::Date if self.dt.default_date() => Some("DATE"),
+                                Kind::Timestamp if self.dt.default_timestamp() => Some("TIMESTAMP"),
+                                _ => None,
+                            };
+                            if shown && !bad {
+                                cause = target.zip(tok).map(|(t, s)| cast_invalid_input(s, t));
                             }
                             bad = true;
                             Val::Null

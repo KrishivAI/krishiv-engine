@@ -58,6 +58,9 @@ pub(crate) struct JsonConverter<'a> {
     pub text: NonString,
     /// Member names are keyed ([`super::options::Syntax::keyed_names`]).
     pub keyed_names: bool,
+    /// Whether a failed value's error is shown (`mode=FAILFAST`): otherwise
+    /// its text is not built.
+    pub shown: bool,
     /// Set when a map caught `timeParserPolicy=EXCEPTION`'s upgrade error
     /// from inside a struct or list value: Spark's parser stays there, so
     /// the decoder reads the record again with `super::moved`.
@@ -99,7 +102,8 @@ impl JsonConverter<'_> {
     /// # Errors
     /// [`Conv::Malformed`] for a value of the right token that is not a value
     /// of the type; [`Conv::Fatal`] with `CANNOT_PARSE_JSON_FIELD` for the
-    /// wrong token (the decoder makes the record malformed), or for a
+    /// wrong token when errors are `shown`, else `Malformed` (the decoder makes
+    /// the record malformed either way), or for a
     /// conversion that cannot be done at all (a region time zone).
     pub(crate) fn convert(
         &self,
@@ -142,7 +146,7 @@ impl JsonConverter<'_> {
             (Kind::F32, JVal::Str(s, _)) if !s.is_empty() => {
                 let v = self
                     .non_numeric_value(s)
-                    .ok_or_else(|| not_a_float(record, name, s, "FloatType"))?;
+                    .ok_or_else(|| self.failed(|| not_a_float(record, name, s, "FloatType")))?;
                 // NaN or an infinity: the same value as a float.
                 Val::F32(if v.is_nan() {
                     f32::NAN
@@ -154,7 +158,7 @@ impl JsonConverter<'_> {
             }
             (Kind::F64, JVal::Str(s, _)) if !s.is_empty() => Val::F64(
                 self.non_numeric_value(s)
-                    .ok_or_else(|| not_a_float(record, name, s, "DoubleType"))?,
+                    .ok_or_else(|| self.failed(|| not_a_float(record, name, s, "DoubleType")))?,
             ),
             (Kind::Decimal(p, sc), JVal::Num(t, _)) => {
                 let sc = u8::try_from(*sc).map_err(|_| bad())?;
@@ -166,13 +170,13 @@ impl JsonConverter<'_> {
             }
             (Kind::Date, JVal::Str(s, pat)) if !s.is_empty() => {
                 Val::I64(i64::from(self.dt.parse_date(parsed(s, pat))?.ok_or_else(
-                    || not_a_datetime(self.dt.default_date(), s, target),
+                    || self.not_a_datetime(self.dt.default_date(), s, target),
                 )?))
             }
             (Kind::Timestamp, JVal::Str(s, pat)) if !s.is_empty() => Val::I64(
                 self.dt
                     .parse_timestamp(parsed(s, pat))?
-                    .ok_or_else(|| not_a_datetime(self.dt.default_timestamp(), s, target))?,
+                    .ok_or_else(|| self.not_a_datetime(self.dt.default_timestamp(), s, target))?,
             ),
             // An integral number is seconds since the epoch (Spark's
             // `getLongValue * 1000000L` wraps on overflow).
@@ -202,8 +206,27 @@ impl JsonConverter<'_> {
             (Kind::YearMonth(..) | Kind::DayTime(..), JVal::Str(s, _)) => {
                 interval_of_text(kind, s)?
             }
-            _ => return Err(Conv::Fatal(wrong_token(name, target, v))),
+            _ => return Err(self.failed(|| wrong_token(name, target, v))),
         })
+    }
+
+    /// A value that did not convert, with its error when that is shown.
+    fn failed(&self, error: impl FnOnce() -> KrishivError) -> Conv {
+        if self.shown {
+            Conv::Fatal(error())
+        } else {
+            Conv::Malformed
+        }
+    }
+
+    /// A text that is not a date or timestamp: Spark's default grammar raises
+    /// the cast's error, a pattern Java's `DateTimeParseException` (no class).
+    fn not_a_datetime(&self, default: bool, s: &str, target: &str) -> Conv {
+        if default {
+            self.failed(|| cast_invalid_input(s, target))
+        } else {
+            Conv::Malformed
+        }
     }
 
     /// A non-numeric floating point string (`allowNonNumericNumbers`).
@@ -237,34 +260,22 @@ pub(super) fn wrong_token(name: Option<&str>, target: &str, v: &JVal) -> Krishiv
     }
 }
 
-/// A text that is not a date or timestamp: Spark's default grammar raises the
-/// cast's error, a pattern Java's `DateTimeParseException` (no class).
-fn not_a_datetime(default: bool, s: &str, target: &str) -> Conv {
-    if default {
-        Conv::Fatal(cast_invalid_input(s, target))
-    } else {
-        Conv::Malformed
-    }
-}
-
 /// A string that is not a float for a float or double column (Spark's
 /// `StringAsDataTypeException`, raised as is in FAILFAST).
-fn not_a_float(record: &str, name: Option<&str>, s: &str, target: &str) -> Conv {
-    Conv::Fatal(
-        MalformedRecordInParsingCannotParseStringAsDatatype {
-            bad_record: record.to_owned(),
-            fail_fast_mode: "FAILFAST".to_owned(),
-            field_value: sql_text(s),
-            // Spark fails with a null pointer for an array's element.
-            field_name: name.map_or_else(
-                || "NULL".to_owned(),
-                |n| format!("`{}`", n.replace('`', "``")),
-            ),
-            target_type: target.to_owned(),
-            input_type: "StringType".to_owned(),
-        }
-        .into(),
-    )
+fn not_a_float(record: &str, name: Option<&str>, s: &str, target: &str) -> KrishivError {
+    MalformedRecordInParsingCannotParseStringAsDatatype {
+        bad_record: record.to_owned(),
+        fail_fast_mode: "FAILFAST".to_owned(),
+        field_value: sql_text(s),
+        // Spark fails with a null pointer for an array's element.
+        field_name: name.map_or_else(
+            || "NULL".to_owned(),
+            |n| format!("`{}`", n.replace('`', "``")),
+        ),
+        target_type: target.to_owned(),
+        input_type: "StringType".to_owned(),
+    }
+    .into()
 }
 
 /// A number token as Java's parsers read it: Jackson's `+INF` and `-INF` are

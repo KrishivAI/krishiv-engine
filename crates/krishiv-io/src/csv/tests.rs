@@ -1330,8 +1330,10 @@ fn failfast_and_tokenizer_errors_carry_spark_classes() {
         ]
     );
     // A text that is no timestamp has the cast's error as its cause when the
-    // default grammar read it and it is the record's first failure; a date
-    // and a pattern have none (Spark 4.2.0 runs of 2026-12-13).
+    // default grammar read it and it is the record's first failure, a date
+    // too under `preferDate=false`; a pattern has none, the strict
+    // `yyyy-MM-dd` of a date by default included (Spark 4.2.0 and 4.3.0 runs
+    // of 2026-12-13).
     let typed = |t: &DataType| {
         let fields = vec![
             Field::new("a", DataType::Int32, true),
@@ -1341,7 +1343,19 @@ fn failfast_and_tokenizer_errors_carry_spark_classes() {
     };
     let timestamp = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
     let pattern = serde_json::json!({"mode": "FAILFAST", "timestampFormat": "dd/MM/yyyy"});
+    let cast_date = serde_json::json!({"mode": "FAILFAST", "preferDate": "false"});
+    let no_fallback = serde_json::json!({
+        "mode": "FAILFAST", "preferDate": "false", "enableDateTimeParsingFallback": "false",
+    });
+    let date_pattern = serde_json::json!({
+        "mode": "FAILFAST", "preferDate": "false", "dateFormat": "dd/MM/yyyy",
+    });
+    let cast = Some("The value 'zz' of the type \"STRING\" cannot be cast to \"DATE\"");
     for (text, t, o, want) in [
+        ("1,zz\n", &DataType::Date32, &options(&cast_date), cast),
+        ("1,zz\n", &DataType::Date32, &options(&no_fallback), cast),
+        ("x,zz\n", &DataType::Date32, &options(&cast_date), None),
+        ("1,zz\n", &DataType::Date32, &options(&date_pattern), None),
         (
             "1,z'z\n",
             &timestamp,
