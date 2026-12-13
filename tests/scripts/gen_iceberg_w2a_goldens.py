@@ -187,6 +187,18 @@ def partial_progress() -> dict:
     out["max_failed_commits_negative"] = step(
         "ppe", rdf("ppe", {**pp, "partial-progress.max-failed-commits": "-1", "min-input-files": "2"})
     )
+    # 5 groups, max-commits 4: groupsPerCommit = ceil(5 / 4) = 2, so 3 commits; Java's failedCommits is
+    # min(groups, max-commits) - succeeded commits = 1 with nothing failing (RewriteDataFilesSparkAction:362-363).
+    for limit in ("0", None):
+        t = "pp5_" + ("f0" if limit else "default")
+        create(t, props="")
+        for i in range(2):
+            sql(f"INSERT INTO c.db.{t} VALUES " + ",".join(f"({i * 10 + p},{p})" for p in range(5)))
+        opts = {"partial-progress.enabled": "true", "partial-progress.max-commits": "4", "min-input-files": "2"}
+        if limit:
+            opts["partial-progress.max-failed-commits"] = limit
+        key = "five_groups_max_commits_4_max_failed_0" if limit else "five_groups_max_commits_4"
+        out[key] = step(t, rdf(t, opts), with_rows=True)
     return out
 
 
