@@ -115,6 +115,9 @@ pub(super) struct DeleteState {
     loaded: tokio::sync::OnceCell<Result<Loaded, KrishivError>>,
     /// The query's pool, from the first `global_state`.
     pool: OnceLock<Arc<dyn krishiv_memory::MemoryPool>>,
+    /// The query's read budget (`krishiv.query.maxScanBytes`), from the same `global_state`: the
+    /// delete files' reads charge it.
+    reads: OnceLock<Option<Arc<krishiv_io::ReadBudget>>>,
 }
 
 impl fmt::Debug for DeleteState {
@@ -133,6 +136,7 @@ impl DeleteState {
             tasks,
             loaded: tokio::sync::OnceCell::new(),
             pool: OnceLock::new(),
+            reads: OnceLock::new(),
         }
     }
 
@@ -147,6 +151,12 @@ impl DeleteState {
     /// built source runs in one query).
     pub(super) fn set_pool(&self, pool: &Arc<dyn krishiv_memory::MemoryPool>) {
         let _ = self.pool.set(Arc::clone(pool));
+    }
+
+    /// Remembers the query's read budget, as [`Self::set_pool`] its pool (the first one given
+    /// wins).
+    pub(super) fn set_reads(&self, reads: Option<&Arc<krishiv_io::ReadBudget>>) {
+        let _ = self.reads.set(reads.cloned());
     }
 
     /// The loaded deletes, loading them on the first call. Cancel-safe: a
@@ -178,7 +188,9 @@ impl DeleteState {
         // reservation made from it drops: when the load fails or its future
         // is dropped, the reads' reservations go and nothing stays charged.
         let mem = ConsumerHandle::register(Arc::clone(pool), "iceberg deletes", None);
-        let footers = refuse_missing_mixed_identity(env, &self.tasks).await?;
+        // The delete files' reads charge the query's own read budget.
+        let io = env.io.charging(self.reads.get().and_then(Option::as_ref));
+        let footers = refuse_missing_mixed_identity(env, &io, &self.tasks).await?;
         let locate = &*env.locate;
         let positions: Vec<_> = self
             .tasks
@@ -191,7 +203,7 @@ impl DeleteState {
         let (selections, charges) = if positions.is_empty() {
             (DeleteSelections::default(), Vec::new())
         } else {
-            deletes::load(&env.io, locate, &mem, &positions).await?
+            deletes::load(&io, locate, &mem, &positions).await?
         };
         let per_file: Vec<_> = self
             .tasks
@@ -200,7 +212,7 @@ impl DeleteState {
             .map(|t| (t.ordinal, t.deletes.equality_deletes.as_slice()))
             .collect();
         let equality = eq_deletes::load(
-            &env.io,
+            &io,
             locate,
             &mem,
             &env.table,
@@ -277,6 +289,7 @@ impl Source for DeleteSource {
 
     fn global_state(&self, ctx: &TaskContext) -> krishiv_exec::Result<GlobalState> {
         self.state.set_pool(ctx.query().pool());
+        self.state.set_reads(ctx.query().read_budget());
         self.inner.global_state(ctx)
     }
 
@@ -358,6 +371,7 @@ impl Source for DeleteSource {
 /// a footer read.
 async fn refuse_missing_mixed_identity(
     env: &DeleteEnv,
+    io: &IoContext,
     tasks: &[ScanTask],
 ) -> Result<MetadataPins, KrishivError> {
     let mut pins = env.io.metadata_pins();
@@ -377,8 +391,7 @@ async fn refuse_missing_mixed_identity(
         if wanted.is_empty() {
             continue;
         }
-        let meta = env
-            .io
+        let meta = io
             .read_metadata(
                 &format,
                 &t.file,

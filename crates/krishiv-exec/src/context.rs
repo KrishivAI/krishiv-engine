@@ -268,6 +268,9 @@ pub struct QueryContext {
     /// The scans' decode working sets (`krishiv_io::ScanGate`), made on
     /// first use with a budget of a quarter of the query's memory limit.
     scan_gate: OnceLock<Arc<krishiv_io::ScanGate>>,
+    /// The query's budget of bytes read from storage (`krishiv.query.maxScanBytes`), when it has
+    /// one: its own reads charge it through the I/O context, a coordinator its tasks' reads.
+    read_budget: OnceLock<Arc<krishiv_io::ReadBudget>>,
     /// The partial states of each observing node (`Dataset.observe`), by name
     /// and the planner's instance number (see [`Self::observe_partial`]).
     observed: Mutex<BTreeMap<(String, u32), Observed>>,
@@ -485,6 +488,7 @@ impl QueryContext {
             threads: Mutex::new(BTreeMap::new()),
             spills: Mutex::new(BTreeMap::new()),
             scan_gate: OnceLock::new(),
+            read_budget: OnceLock::new(),
             observed: Mutex::new(BTreeMap::new()),
             observed_memory: Mutex::new(None),
             finished: AtomicBool::new(false),
@@ -492,6 +496,18 @@ impl QueryContext {
             blocking: AtomicUsize::new(0),
             blocking_idle: Event::default(),
         })
+    }
+
+    /// Gives the query its read budget (`krishiv.query.maxScanBytes`); `false` if it had one.
+    pub fn set_read_budget(&self, budget: Arc<krishiv_io::ReadBudget>) -> bool {
+        self.read_budget.set(budget).is_ok()
+    }
+
+    /// The query's read budget, when it has one: where a coordinator charges the bytes its
+    /// tasks on other workers read, so they count toward the same per-query total.
+    #[must_use]
+    pub fn read_budget(&self) -> Option<&Arc<krishiv_io::ReadBudget>> {
+        self.read_budget.get()
     }
 
     /// A driver's partial states of an observation: its task metric, sent

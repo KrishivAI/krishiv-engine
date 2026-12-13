@@ -43,7 +43,7 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 10] = [
+const TABLES: [&str; 11] = [
     "capabilities",
     "caches",
     "catalogs",
@@ -54,6 +54,7 @@ const TABLES: [&str; 10] = [
     "queries",
     "resource_groups",
     "sessions",
+    "streams",
 ];
 
 /// The names of the tables of the catalog.
@@ -245,6 +246,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
         "resource_groups" => crate::system_groups::layout(),
         "catalogs" => crate::system_catalogs::layout(),
         "sessions" => crate::sessions::layout(),
+        "streams" => crate::streams::layout(),
         _ => return None,
     })
 }
@@ -475,6 +477,9 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     }
     if table.eq_ignore_ascii_case("sessions") {
         return crate::sessions::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("streams") {
+        return crate::streams::columns(sources);
     }
     if table.eq_ignore_ascii_case("partition_advice") {
         return crate::partition_advice::columns(sources);
@@ -1272,7 +1277,10 @@ impl QueryLog {
 pub(crate) fn outcome_state(class: &str) -> &'static str {
     match class {
         "KRISHIV_INSUFFICIENT_PERMISSIONS" => "denied",
-        "OPERATION_CANCELED" | "KRISHIV_QUERY_TIMEOUT" | "KRISHIV_QUERY_KILLED" => "cancelled",
+        "OPERATION_CANCELED"
+        | "KRISHIV_QUERY_TIMEOUT"
+        | "KRISHIV_QUERY_KILLED"
+        | "KRISHIV_QUERY_SCAN_LIMIT" => "cancelled",
         _ => "failed",
     }
 }
@@ -1388,6 +1396,7 @@ impl Catalog for SystemCatalog {
                 "queries",
                 "operators",
                 "sessions",
+                "streams",
                 "resource_groups",
                 "partition_advice",
             ]

@@ -81,6 +81,7 @@ Each row links to the full description in [known differences](../concepts/known-
 | [UTF-16 and other character sets in CSV and JSON](../concepts/known-differences.md#utf-16-and-other-character-sets-in-csv-and-json) |
 | [A string that fails inside a nested value of a JSON record](../concepts/known-differences.md#a-string-that-fails-inside-a-nested-value-of-a-json-record) |
 | [JSON maps that catch the upgrade error under `timeParserPolicy=EXCEPTION`](../concepts/known-differences.md#json-maps-that-catch-the-upgrade-error-under-timeparserpolicyexception) |
+| [The cause of a malformed `TIMESTAMP_NTZ` in CSV and JSON files](../concepts/known-differences.md#the-cause-of-a-malformed-timestamp_ntz-in-csv-and-json-files) |
 | [JSON values in a string column](../concepts/known-differences.md#json-values-in-a-string-column) |
 | [JSON member names with a lone surrogate before the 4.2 profile](../concepts/known-differences.md#json-member-names-with-a-lone-surrogate-before-the-42-profile) |
 | [`TRUNCATE TABLE ... PARTITION` of a partition outside the table's directory](../concepts/known-differences.md#truncate-table--partition-of-a-partition-outside-the-tables-directory) |
