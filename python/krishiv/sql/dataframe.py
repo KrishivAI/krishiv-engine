@@ -6,6 +6,7 @@ Transformations and analysis build and check plans; actions (``collect``, ``show
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import random
 import re
@@ -36,7 +37,7 @@ from krishiv.sql.observation import Observation, _pyspark_error
 from krishiv.sql.profile_view import ProfileView
 from krishiv.sql.row import Row
 from krishiv.sql.stat import DataFrameStatFunctions
-from krishiv.sql.types import StringType, StructField, StructType, _parse_datatype_json_string
+from krishiv.sql.types import DataType, StringType, StructField, StructType, _parse_datatype_json_string
 from krishiv.storagelevel import StorageLevel
 
 if TYPE_CHECKING:
@@ -180,8 +181,12 @@ class DataFrame:
         ``collect()`` that holds no spatial value there."""
         fields = []
         for n, t, nullable in self._df.schema_json():
-            spatial = "geometry" in t.lower() or "geography" in t.lower()
-            fields.append(StructField(n, _parse_datatype_json_string(t) if spatial else StringType(), nullable))
+            kind: DataType = StringType()
+            if "geometry" in t.lower() or "geography" in t.lower():
+                # a nested type the parser lacks beside the spatial one: not a spatial value
+                with contextlib.suppress(Exception):
+                    kind = _parse_datatype_json_string(t)
+            fields.append(StructField(n, kind, nullable))
         return StructType(fields)
 
     @property

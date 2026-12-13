@@ -1117,7 +1117,11 @@ impl Catalog<'_> {
                 .into_iter()
                 .find(|f| f.name == last),
             Some(db) => {
-                let db = self.lookup_database(db).map_err(|_| not_found())?.name;
+                // `db` is one part already: quoted, a dot in it stays in the name.
+                let db = self
+                    .lookup_database(&quote(db))
+                    .map_err(|_| not_found())?
+                    .name;
                 self.stored_function(&db, &last)
             }
         };
