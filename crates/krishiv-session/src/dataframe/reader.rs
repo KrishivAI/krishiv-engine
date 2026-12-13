@@ -111,6 +111,18 @@ impl DataFrameReader {
     pub fn parquet<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
         self.format("parquet").load(paths)
     }
+
+    /// Reads XML files (PySpark's `read.xml`); set `rowTag` with `option`.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.read().option("rowTag", "row").xml(["/data/t.xml"]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn xml<S: AsRef<str>>(self, paths: impl IntoIterator<Item = S>) -> DataFrame {
+        self.format("xml").load(paths)
+    }
 }
 
 /// A table schema string (`"a INT, b STRING NOT NULL"`) as a struct type,
