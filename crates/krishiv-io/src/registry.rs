@@ -65,10 +65,11 @@ impl FormatRegistry {
         }
     }
 
-    /// The built-in formats (Parquet, CSV, Avro): exactly the formats the
-    /// session registered before the registry existed, plus Avro from the
-    /// Avro reader/writer, so no other format becomes user-visible by
-    /// accident.
+    /// The built-in formats (Parquet, CSV, Avro, JSON, text, Excel): the
+    /// formats the session registered before the registry existed, plus
+    /// those added since by their readers (Avro, Excel), so no other format
+    /// becomes user-visible by accident. Excel is a Krishiv extension, not an
+    /// Apache Spark source (see [`crate::excel`]).
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut r = Self::new();
@@ -80,6 +81,7 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::avro::AvroFormat));
         let _ = r.register(Arc::new(crate::json::JsonFormat));
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
+        let _ = r.register(Arc::new(crate::excel::ExcelFormat));
         r
     }
 
@@ -163,6 +165,7 @@ mod tests {
         let r = FormatRegistry::with_defaults();
         for name in [
             "parquet", "PARQUET", "csv", "CSV", "avro", "AVRO", "json", "JSON", "text", "TEXT",
+            "excel", "Excel",
         ] {
             assert!(r.get(name).is_ok(), "{name}");
             assert!(r.contains(name), "{name}");
@@ -195,6 +198,9 @@ mod tests {
     #[test]
     fn defaults_register_parquet_csv_and_avro() {
         let r = FormatRegistry::with_defaults();
-        assert_eq!(r.names(), ["avro", "csv", "json", "parquet", "text"]);
+        assert_eq!(
+            r.names(),
+            ["avro", "csv", "excel", "json", "parquet", "text"]
+        );
     }
 }
