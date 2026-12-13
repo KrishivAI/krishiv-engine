@@ -20,13 +20,26 @@ VERSION=19.0.0
 JAR_SHA256=d3beee43c613c457789825343368f652d570d76c08799dad38a43a10e569b57f
 # eclipse-temurin:21-jdk, pinned by digest (multi-arch index), used only without a host java.
 IMAGE=eclipse-temurin:21-jdk@sha256:db5cc6341a1d7bc40cdb51e1f0d9824f3bb2cc8107d29da421dc4df7d11f05f1
-URL="https://repo1.maven.org/maven2/org/apache/arrow/flight-sql-jdbc-driver/$VERSION/flight-sql-jdbc-driver-$VERSION.jar"
+PATH_IN_REPO="org/apache/arrow/flight-sql-jdbc-driver/$VERSION/flight-sql-jdbc-driver-$VERSION.jar"
+# Maven Central answered 404 for this jar once (nightly 2026-12-13, a CDN edge; the next night it was there), so the
+# download retries (a 404 too) and then tries Google's mirror of Central. The pinned SHA-256 below is checked either way.
+URLS="https://repo1.maven.org/maven2/$PATH_IN_REPO https://maven-central.storage-download.googleapis.com/maven2/$PATH_IN_REPO"
 
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/krishiv/flight-sql-jdbc"
 jar="$cache/flight-sql-jdbc-driver-$VERSION.jar"
 if [ ! -f "$jar" ]; then
   mkdir -p "$cache"
-  curl -sSfL -o "$jar.part" "$URL"
+  fetched=no
+  for url in $URLS; do
+    if curl -sSfL --retry 4 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$jar.part" "$url"; then
+      fetched=yes
+      break
+    fi
+  done
+  if [ "$fetched" != yes ]; then
+    echo "flight_sql_jdbc.sh: cannot download $PATH_IN_REPO from any of: $URLS" >&2
+    exit 1
+  fi
   mv "$jar.part" "$jar"
 fi
 if ! echo "$JAR_SHA256  $jar" | sha256sum -c --quiet -; then
