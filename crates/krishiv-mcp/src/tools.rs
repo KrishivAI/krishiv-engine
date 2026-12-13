@@ -17,7 +17,7 @@ use futures::StreamExt as _;
 use krishiv_common::error::{KrishivError, KrishivMcpQueueFull};
 use krishiv_session::agent::{
     AgentLimits, AgentRender, AgentResult, AgentStatus, AgentStop, DEFAULT_MAX_BYTES,
-    DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, escape_text, field_cell, render_batches,
+    DEFAULT_MAX_CELL_CHARS, DEFAULT_MAX_ROWS, ErrorSource, cell, escape_text, render_batches,
     render_error, render_estimate, session_zone,
 };
 use krishiv_session::{PathPrefixPolicy, Principal, Session};
@@ -422,26 +422,24 @@ impl Tools {
                         });
                 if is_system {
                     limits.max_rows = limits.max_rows.min(usize::try_from(rows).unwrap_or(20));
-                    return Ok(self
+                    let sample = self
                         .run(&format!("SELECT * FROM {name} LIMIT {rows}"), &limits)
-                        .await);
+                        .await;
+                    // No `DESCRIBE` here: the columns are the sample's header.
+                    return Ok(describe_answer(None, sample));
                 }
                 let schema = self.run(&format!("DESCRIBE TABLE {name}"), &limits).await;
-                if schema.is_error || rows == 0 {
+                if schema.is_error {
                     return Ok(schema);
+                }
+                if rows == 0 {
+                    return Ok(describe_answer(Some(schema), Answer::ok(String::new())));
                 }
                 limits.max_rows = limits.max_rows.min(usize::try_from(rows).unwrap_or(20));
                 let sample = self
                     .run(&format!("SELECT * FROM {name} LIMIT {rows}"), &limits)
                     .await;
-                return Ok(Answer {
-                    text: format!("{}{}", schema.text, sample.text),
-                    is_error: sample.is_error,
-                    // The schema is the `describe` rows, the sample the `sample` rows.
-                    structured: schema.structured.map(|described| {
-                        serde_json::json!({"schema": described, "sample": sample.structured})
-                    }),
-                });
+                return Ok(describe_answer(Some(schema), sample));
             }
             "run_query" => {
                 check_args(
@@ -787,6 +785,46 @@ impl Tools {
     }
 }
 
+/// The answer of `describe_table`: the text of both parts and, when neither
+/// failed, `{schema, sample}` as `structuredContent` (`schema` is null for a
+/// `system` table, whose columns are the sample's header; `sample` is null when
+/// no rows were asked for). An error carries text only.
+fn describe_answer(schema: Option<Answer>, sample: Answer) -> Answer {
+    let is_error = sample.is_error || schema.as_ref().is_some_and(|s| s.is_error);
+    let text = format!(
+        "{}{}",
+        schema.as_ref().map_or("", |s| s.text.as_str()),
+        sample.text
+    );
+    let structured = if is_error {
+        None
+    } else {
+        let sampled = schema.is_none() || sample.structured.is_some();
+        Some(serde_json::json!({
+            "schema": schema.and_then(|s| s.structured),
+            "sample": if sampled { sample.structured } else { None },
+        }))
+    };
+    Answer {
+        text,
+        is_error,
+        structured,
+    }
+}
+
+/// Keeps at most `cap` characters; a longer value is cut to `cap - 1`
+/// characters and `…` (as the text table cuts a cell).
+fn cut_cell(s: &str, cap: usize) -> String {
+    if s.chars().count() <= cap {
+        return s.to_owned();
+    }
+    if cap == 0 {
+        return "…".to_owned();
+    }
+    let kept: String = s.chars().take(cap - 1).collect();
+    format!("{kept}…")
+}
+
 /// What [`structured_result`] needs besides the rows.
 struct StructuredMeta<'a> {
     query_id: &'a str,
@@ -814,30 +852,33 @@ fn structured_result(
             serde_json::json!({"name": f.name(), "type": ty})
         })
         .collect();
-    let row = |batch: &arrow_array::RecordBatch, r: usize| -> Value {
+    let cell_at = |batch: &arrow_array::RecordBatch, r: usize| -> Value {
         Value::Array(
             (0..batch.num_columns())
                 .map(|c| {
                     let col = batch.column(c);
-                    if col.is_null(r) {
+                    // A void column has no null buffer: `is_null` is false there.
+                    if col.data_type() == &arrow_schema::DataType::Null || col.is_null(r) {
                         return Value::Null;
                     }
-                    let text = field_cell(schema.field(c), col.as_ref(), r, "", meta.zone);
-                    Value::String(text.chars().take(meta.max_cell_chars).collect())
+                    let text = cell(col.as_ref(), r, "", meta.zone);
+                    Value::String(cut_cell(&text, meta.max_cell_chars))
                 })
                 .collect(),
         )
     };
-    let all: Vec<Value> = batches
+    // Same rows as the text table: all, the head and tail, or the first
+    // `shown`. Pick them first, then format only those.
+    let all: Vec<(usize, usize)> = batches
         .iter()
-        .flat_map(|b| (0..b.num_rows()).map(|r| row(b, r)))
+        .enumerate()
+        .flat_map(|(i, b)| (0..b.num_rows()).map(move |r| (i, r)))
         .collect();
-    // Same rows as the text table: all, the head and tail, or the first `shown`.
-    let (rows, status) = match rendered.status {
+    let (picked, status): (Vec<(usize, usize)>, &str) = match rendered.status {
         AgentStatus::Complete => (all, "complete"),
         AgentStatus::Truncated { head, tail } => {
             let n = all.len();
-            let mut kept: Vec<Value> = all.iter().take(head).cloned().collect();
+            let mut kept: Vec<_> = all.iter().take(head).copied().collect();
             kept.extend(all.into_iter().skip(n.saturating_sub(tail)));
             (kept, "truncated")
         }
@@ -847,6 +888,10 @@ fn structured_result(
             (all.into_iter().take(rendered.shown).collect(), "cancelled")
         }
     };
+    let rows: Vec<Value> = picked
+        .into_iter()
+        .map(|(i, r)| cell_at(&batches[i], r))
+        .collect();
     serde_json::json!({
         "query_id": meta.query_id,
         "columns": columns,
