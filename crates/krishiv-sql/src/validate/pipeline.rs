@@ -13,8 +13,8 @@ use std::collections::HashSet;
 
 use super::{Checker, R, at};
 use crate::ast::{
-    CreateFlow, CreatePipelineDataset, DirectoryFormat, InsertDirectory, PipelineDatasetKind,
-    RefreshSchedule, TableElement, ViewMaintenance,
+    ColumnConstraintKind, CreateFlow, CreatePipelineDataset, DirectoryFormat, InsertDirectory,
+    PipelineDatasetKind, RefreshSchedule, TableConstraintKind, TableElement, ViewMaintenance,
 };
 
 impl Checker<'_> {
@@ -94,6 +94,22 @@ fn view_maintenance(c: &CreatePipelineDataset, view: &ViewMaintenance) -> R {
         return Err(at(
             DuplicateClauses {
                 clause_name: clause.to_owned(),
+            },
+            c.span,
+        ));
+    }
+    // A key written in the column list (inline or as a constraint) next to the clause is a second one.
+    let listed = c.table.elements.iter().filter(|e| match e {
+        TableElement::Column(d) => d
+            .constraints
+            .iter()
+            .any(|k| matches!(k.kind, ColumnConstraintKind::PrimaryKey)),
+        TableElement::Constraint(k) => matches!(k.kind, TableConstraintKind::PrimaryKey(_)),
+    });
+    if listed.count() + usize::from(!view.primary_key.is_empty()) > 1 {
+        return Err(at(
+            DuplicateClauses {
+                clause_name: "PRIMARY KEY".to_owned(),
             },
             c.span,
         ));

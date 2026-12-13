@@ -71,7 +71,7 @@ impl Session {
         }
         // `EXPLAIN INCREMENTAL` (P4-T046): the shell, until the incrementalization pass (M1) fills it.
         if e.mode == krishiv_sql::ast::ExplainMode::Incremental {
-            let shell = krishiv_sql::explain_incremental::IncrementalExplain::shell(Vec::new());
+            let shell = krishiv_sql::explain_incremental::IncrementalExplain::shell();
             return self.one_row(&shell.render()).await;
         }
         if !matches!(&*e.statement, Statement::Query(_)) {

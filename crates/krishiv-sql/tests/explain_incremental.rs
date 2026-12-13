@@ -34,11 +34,15 @@ fn explain_incremental_parses() {
 
 #[test]
 fn explain_incremental_sections_are_fixed() {
-    let text = IncrementalExplain::shell(Vec::new()).render();
+    let text = IncrementalExplain::shell().render();
     let headings: Vec<&str> = text.lines().filter(|l| l.starts_with("== ")).collect();
     assert_eq!(headings, SECTIONS);
     assert!(text.contains("not available"));
-    assert!(text.ends_with("== Lints ==\n(none)\n"));
+    // No lint ran: that is not "none found".
+    assert!(text.ends_with("== Lints ==\n(not evaluated: no lint runs in this build, so an empty list does not mean the view is clean)\n"));
+    assert!(!text.contains("(none)"));
+    let evaluated = IncrementalExplain::with_lints(Vec::new()).render();
+    assert!(evaluated.ends_with("== Lints ==\n(none)\n"));
 }
 
 #[test]
@@ -48,12 +52,12 @@ fn explain_render_lists_every_filled_section() {
         state: strings(&["Aggregate: 1 key"]),
         reasons: strings(&["fp_sum"]),
         annotations: strings(&["recompute_touched_groups(a)"]),
-        lints: lint_implicit_cast_join_keys(&[JoinKey {
+        lints: Some(lint_implicit_cast_join_keys(&[JoinKey {
             left: "a".into(),
             left_type: "INT".into(),
             right: "b".into(),
             right_type: "BIGINT".into(),
-        }]),
+        }])),
     };
     let text = e.render();
     for want in [

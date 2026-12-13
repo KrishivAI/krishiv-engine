@@ -21,6 +21,9 @@ pub const SECTIONS: [&str; 5] = [
 
 /// The text of a section the incrementalization pass has not filled yet.
 const NOT_AVAILABLE: &str = "(not available: the incrementalization pass is not in this build)";
+/// The text of the lints section when no lint ran: not the same as finding none.
+const LINTS_NOT_EVALUATED: &str =
+    "(not evaluated: no lint runs in this build, so an empty list does not mean the view is clean)";
 
 /// A finding about an incremental view definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,17 +98,24 @@ pub struct IncrementalExplain {
     pub reasons: Vec<String>,
     /// Operator annotations; empty until M1.
     pub annotations: Vec<String>,
-    /// The lints.
-    pub lints: Vec<Lint>,
+    /// The lints; `None` when none was evaluated, `Some` of an empty list when
+    /// they ran and found nothing.
+    pub lints: Option<Vec<Lint>>,
 }
 
 impl IncrementalExplain {
     /// The output of a build with no incrementalization pass: the sections,
-    /// each saying it is not available, and the given lints.
+    /// each saying it is not available, and the lints not evaluated.
     #[must_use]
-    pub fn shell(lints: Vec<Lint>) -> Self {
+    pub fn shell() -> Self {
+        Self::default()
+    }
+
+    /// The shell with the lints evaluated: an empty list prints `(none)`.
+    #[must_use]
+    pub fn with_lints(lints: Vec<Lint>) -> Self {
         Self {
-            lints,
+            lints: Some(lints),
             ..Self::default()
         }
     }
@@ -121,6 +131,7 @@ impl IncrementalExplain {
             self.annotations.clone(),
             self.lints
                 .iter()
+                .flatten()
                 .map(|l| format!("{}: {}", l.code, l.message))
                 .collect(),
         ];
@@ -128,8 +139,13 @@ impl IncrementalExplain {
         for (i, (heading, body)) in SECTIONS.iter().zip(bodies).enumerate() {
             let _ = writeln!(out, "{heading}");
             if body.is_empty() {
-                // Lints have none to report; the others are not computed yet.
-                let _ = writeln!(out, "{}", if i == 4 { "(none)" } else { NOT_AVAILABLE });
+                // The lints section is "(none)" only once they ran.
+                let text = match (i, &self.lints) {
+                    (4, Some(_)) => "(none)",
+                    (4, None) => LINTS_NOT_EVALUATED,
+                    _ => NOT_AVAILABLE,
+                };
+                let _ = writeln!(out, "{text}");
             }
             for line in body {
                 let _ = writeln!(out, "{line}");

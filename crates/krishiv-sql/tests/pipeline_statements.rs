@@ -358,6 +358,13 @@ fn mv_ddl_rejects() {
         let sql = format!("CREATE MATERIALIZED VIEW mv {clauses} AS SELECT 1 AS a");
         assert_eq!(fails(&sql).0, class, "{sql}");
     }
+    for sql in [
+        "CREATE MATERIALIZED VIEW mv (a INT, b INT, PRIMARY KEY (a)) PRIMARY KEY (b) AS SELECT 1 AS a, 2 AS b",
+        "CREATE MATERIALIZED VIEW mv (a INT PRIMARY KEY, b INT) PRIMARY KEY (b) AS SELECT 1 AS a, 2 AS b",
+        "CREATE MATERIALIZED VIEW mv (a INT, b INT, PRIMARY KEY (a), PRIMARY KEY (b)) REFRESH MANUAL AS SELECT 1 AS a, 2 AS b",
+    ] {
+        assert_eq!(fails(sql).0, ErrorClass::DuplicateClauses, "{sql}");
+    }
     let sql = "CREATE MATERIALIZED VIEW mv REFRESH EVERY 'soon' AS SELECT 1";
     assert!(
         fails(sql).0.name().starts_with("INVALID_INTERVAL_FORMAT"),
