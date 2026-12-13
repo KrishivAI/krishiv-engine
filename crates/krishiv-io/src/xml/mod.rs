@@ -37,7 +37,7 @@ use std::sync::Arc;
 use arrow_array::builder::{
     BooleanBuilder, Date32Builder, Decimal128Builder, Float32Builder, Float64Builder, Int8Builder,
     Int16Builder, Int32Builder, Int64Builder, LargeStringBuilder, StringBuilder, StringViewBuilder,
-    Time64NanosecondBuilder, TimestampMicrosecondBuilder,
+    Time64NanosecondBuilder, TimestampMicrosecondBuilder, TimestampNanosecondBuilder,
 };
 use arrow_array::cast::AsArray;
 use arrow_array::types::{
@@ -50,11 +50,12 @@ use arrow_schema::{DataType, Field, Fields, TimeUnit};
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_kernels::cast::TimeZoneRules;
 use krishiv_kernels::csv::{ConvError, Converter, FieldKind, Val};
-use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose, Zone};
+use krishiv_kernels::datetime_pattern::{DateTimePattern, ExceptionCheck, Purpose, Zone};
 use krishiv_kernels::error::KernelError;
 use krishiv_kernels::text::{
     java_decimal_string, java_double_string, java_float_string32, option_get_bool,
     option_to_boolean, spark_string_to_timestamp, spark_string_to_timestamp_ntz,
+    timestamp_nanos_of, timestamp_string_sub_micros,
 };
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -94,6 +95,8 @@ struct Opts {
     indent: Option<String>,
     /// `schema_of_xml`: infer types from the text (default) or read strings.
     infer_schema: bool,
+    /// `schema_of_xml`: a time text infers `TIME(6)` (`spark.sql.timeType.enabled`, Spark 4.3 on).
+    time_type: bool,
     /// `schema_of_xml`: infer decimals for numbers with a fraction.
     prefers_decimal: bool,
     /// `schema_of_xml`: ignore attributes (an element with attributes and a text is its text).
@@ -120,6 +123,7 @@ impl Opts {
             ignore_surrounding_spaces: true,
             indent: None,
             infer_schema: true,
+            time_type: false,
             prefers_decimal: false,
             exclude_attribute: false,
             ignore_namespace: false,
@@ -427,10 +431,39 @@ enum V {
     Map(Vec<(String, V)>),
 }
 
+/// The `timeParserPolicy=EXCEPTION` check of a reader's options `pairs` (the last of a name,
+/// case ignored).
+fn exception_check(pairs: &[(String, String)]) -> ExceptionCheck {
+    let named = |key: &str| {
+        pairs
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    };
+    ExceptionCheck::new(
+        named("dateFormat"),
+        named("timestampFormat"),
+        named("timestampNTZFormat"),
+    )
+}
+
+/// `from_xml` under `timeParserPolicy=EXCEPTION`.
+struct Exception {
+    /// The legacy formatters a datetime text nothing read is checked against.
+    check: ExceptionCheck,
+    /// XML's default date read (no `dateFormat`) is the strict `yyyy-MM-dd`: a text it refuses
+    /// is checked even where the lenient grammar reads a prefix (Spark 4.2.1 run: `2020-1-1`,
+    /// `2020-01-01 10:00:61` and `2020-01-01T10:00:00.000+00:00` raise).
+    strict_date: DateTimePattern,
+}
+
 /// What reading a document needs.
 struct Reading<'a> {
     o: &'a Opts,
     conv: Converter<'a>,
+    /// `timeParserPolicy=EXCEPTION`.
+    exception: Option<&'a Exception>,
     zone: &'a dyn TimeZoneRules,
     today: i32,
     /// `spark.sql.binaryOutputStyle`: a `BINARY` field's text is read back as the style prints it.
@@ -440,8 +473,9 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    /// A text as a value of `dt`; sets `bad` when it does not convert.
-    fn leaf(&self, dt: &DataType, raw: &str, bad: &mut bool) -> Result<V, KrishivError> {
+    /// A text as a value of `field`'s type; sets `bad` when it does not convert.
+    fn leaf(&self, field: &Field, raw: &str, bad: &mut bool) -> Result<V, KrishivError> {
+        let dt = field.data_type();
         let text = if self.o.ignore_surrounding_spaces {
             raw.trim()
         } else {
@@ -449,6 +483,24 @@ impl Reading<'_> {
         };
         let Ok(kind) = FieldKind::of(dt) else {
             return Err(unsupported("from_xml", &format!("a field of type {dt}")));
+        };
+        // A nanosecond timestamp's precision rides the field's Spark type tag (9 when untagged).
+        // Only a nanosecond field reads its tag, so other leaves skip the conversion.
+        let kind = match kind {
+            FieldKind::TimestampNanos(_) | FieldKind::TimestampNtzNanos(_) => {
+                match (kind, krishiv_types::DataType::from_arrow_field(field)) {
+                    (
+                        FieldKind::TimestampNanos(_),
+                        Ok(krishiv_types::DataType::TimestampNanos { precision }),
+                    ) => FieldKind::TimestampNanos(precision),
+                    (
+                        FieldKind::TimestampNtzNanos(_),
+                        Ok(krishiv_types::DataType::TimestampNtzNanos { precision }),
+                    ) => FieldKind::TimestampNtzNanos(precision),
+                    (kind, _) => kind,
+                }
+            }
+            kind => kind,
         };
         let null_text = self.o.null_value.as_deref();
         if null_text == Some(text) && !(text.is_empty() && kind == FieldKind::Str) {
@@ -470,21 +522,35 @@ impl Reading<'_> {
                 V::Null
             }
         };
+        if let FieldKind::TimestampNanos(p) | FieldKind::TimestampNtzNanos(p) = kind {
+            return self.nanos(text, p, kind == FieldKind::TimestampNtzNanos(p), bad);
+        }
+        // A timestamp is parsed once: under EXCEPTION a miss is checked first.
+        let parsed_micros = match kind {
+            FieldKind::Timestamp => Some(self.timestamp(text)),
+            FieldKind::TimestampNtz => Some(self.ntz(text)),
+            _ => None,
+        };
+        if let Some(x) = self.exception {
+            match (kind, &parsed_micros) {
+                (FieldKind::Date, _) if self.o.date.is_none() => {
+                    if !matches!(x.strict_date.parse_date(text), Ok(Some(_))) {
+                        x.check.date(text)?;
+                    }
+                }
+                (FieldKind::Timestamp, Some(parsed)) if !matches!(parsed, Ok(Some(_))) => {
+                    x.check.timestamp(text, self.zone)?;
+                }
+                (FieldKind::TimestampNtz, Some(parsed)) if !matches!(parsed, Ok(Some(_))) => {
+                    x.check.ntz(text, self.zone)?;
+                }
+                _ => {}
+            }
+        }
+        if let Some(parsed) = parsed_micros {
+            return Ok(micros(parsed, bad));
+        }
         Ok(match kind {
-            FieldKind::Timestamp => micros(
-                match &self.o.timestamp {
-                    Some(p) => p.parse_timestamp(text, self.zone),
-                    None => spark_string_to_timestamp(text, self.zone, self.today),
-                },
-                bad,
-            ),
-            FieldKind::TimestampNtz => micros(
-                match &self.o.ntz {
-                    Some(p) => p.parse_local(text, false),
-                    None => Ok(spark_string_to_timestamp_ntz(text)),
-                },
-                bad,
-            ),
             // Spark has no keep-the-text fallback: a decoder that throws is a miss (4.0.x has no
             // BINARY read-back at all, so every non-empty text misses there).
             FieldKind::Bin => match self
@@ -510,24 +576,82 @@ impl Reading<'_> {
         })
     }
 
-    /// An element as a value of `dt`.
-    fn value(&self, doc: &str, dt: &DataType, e: &Elem, bad: &mut bool) -> Result<V, KrishivError> {
-        match dt {
+    /// A `TIMESTAMP` text read: `timestampFormat`, else the default grammar.
+    fn timestamp(&self, text: &str) -> Result<Option<i64>, KrishivError> {
+        match &self.o.timestamp {
+            Some(p) => p.parse_timestamp(text, self.zone),
+            None => spark_string_to_timestamp(text, self.zone, self.today),
+        }
+    }
+
+    /// A `TIMESTAMP_LTZ(p)` / `TIMESTAMP_NTZ(p)` text read (Spark 4.3 `parseNanos` /
+    /// `parseWithoutTimeZoneNanos(s, p, false)`): the pattern, else the default grammar, with
+    /// no fallback after a pattern fails. Under EXCEPTION a text nothing read is checked as the
+    /// micros reads are (Spark 4.3.0 run, `tests/scripts/probe_time_parser_exception_6.scala`:
+    /// an unnamed `TIMESTAMP_NTZ(p)` is not checked); a value past the nanosecond carrier is a
+    /// miss but no parse failure, so it is not checked.
+    fn nanos(&self, text: &str, p: u8, ntz: bool, bad: &mut bool) -> Result<V, KrishivError> {
+        let parsed = if ntz {
+            match &self.o.ntz {
+                Some(pat) => pat.parse_local_nanos(text, false),
+                None => Ok(spark_string_to_timestamp_ntz(text)
+                    .map(|m| (m, timestamp_string_sub_micros(text)))),
+            }
+        } else {
+            match &self.o.timestamp {
+                Some(pat) => pat.parse_timestamp_nanos(text, self.zone),
+                None => spark_string_to_timestamp(text, self.zone, self.today)
+                    .map(|m| m.map(|m| (m, timestamp_string_sub_micros(text)))),
+            }
+        };
+        // As the micros reads: a pattern that fails on the text is a miss.
+        let parsed = parsed.ok().flatten();
+        if parsed.is_none()
+            && let Some(x) = self.exception
+        {
+            if ntz {
+                x.check.ntz(text, self.zone)?;
+            } else {
+                x.check.timestamp(text, self.zone)?;
+            }
+        }
+        Ok(
+            match parsed.and_then(|(m, rest)| timestamp_nanos_of(m, rest, p)) {
+                Some(v) => V::Leaf(Val::I64(v)),
+                None => {
+                    *bad = true;
+                    V::Null
+                }
+            },
+        )
+    }
+
+    /// A `TIMESTAMP_NTZ` text read: `timestampNTZFormat`, else the default grammar.
+    fn ntz(&self, text: &str) -> Result<Option<i64>, KrishivError> {
+        match &self.o.ntz {
+            Some(p) => p.parse_local(text, false),
+            None => Ok(spark_string_to_timestamp_ntz(text)),
+        }
+    }
+
+    /// An element as a value of `field`'s type.
+    fn value(&self, doc: &str, field: &Field, e: &Elem, bad: &mut bool) -> Result<V, KrishivError> {
+        match field.data_type() {
             DataType::Struct(fields) => self.row(doc, fields, e, None, bad),
             DataType::Map(entries, _) => {
                 let DataType::Struct(kv) = entries.data_type() else {
                     return Err(internal("a map without entries".to_owned()));
                 };
-                let Some(vt) = kv.get(1).map(|f| f.data_type().clone()) else {
+                let Some(vt) = kv.get(1) else {
                     return Err(internal("a map without values".to_owned()));
                 };
                 let mut out = Vec::new();
                 for (k, v) in &e.attrs {
                     let key = format!("{}{k}", self.o.attribute_prefix);
-                    out.push((key, self.leaf(&vt, v, bad)?));
+                    out.push((key, self.leaf(vt, v, bad)?));
                 }
                 for c in &e.children {
-                    out.push((c.name.clone(), self.value(doc, &vt, c, bad)?));
+                    out.push((c.name.clone(), self.value(doc, vt, c, bad)?));
                 }
                 Ok(V::Map(out))
             }
@@ -548,7 +672,7 @@ impl Reading<'_> {
                 *bad = true;
                 Ok(V::Null)
             }
-            _ => self.leaf(dt, &e.text, bad),
+            _ => self.leaf(field, &e.text, bad),
         }
     }
 
@@ -597,7 +721,7 @@ impl Reading<'_> {
             if let Some(i) = find(&format!("{}{}", self.o.attribute_prefix, bare(k)))
                 && scalar(&fields[i])
             {
-                vals[i] = self.leaf(fields[i].data_type(), v, bad)?;
+                vals[i] = self.leaf(&fields[i], v, bad)?;
                 if *bad {
                     return Ok(V::Struct(nulls()));
                 }
@@ -607,7 +731,7 @@ impl Reading<'_> {
             && scalar(&fields[i])
             && !e.text.trim().is_empty()
         {
-            vals[i] = self.leaf(fields[i].data_type(), &e.text, bad)?;
+            vals[i] = self.leaf(&fields[i], &e.text, bad)?;
             if *bad {
                 return Ok(V::Struct(nulls()));
             }
@@ -618,13 +742,13 @@ impl Reading<'_> {
             };
             match fields[i].data_type() {
                 DataType::List(item) | DataType::LargeList(item) => {
-                    let v = self.value(doc, item.data_type(), c, bad)?;
+                    let v = self.value(doc, item, c, bad)?;
                     if !*bad {
                         lists[i].get_or_insert_with(Vec::new).push(v);
                     }
                 }
-                dt => {
-                    let v = self.value(doc, dt, c, bad)?;
+                _ => {
+                    let v = self.value(doc, &fields[i], c, bad)?;
                     if !*bad {
                         vals[i] = v;
                     }
@@ -710,6 +834,10 @@ fn build(dt: &DataType, vals: &[V]) -> Result<ArrayRef, KrishivError> {
         }
         DataType::Timestamp(TimeUnit::Microsecond, tz) => {
             let b = TimestampMicrosecondBuilder::new().with_timezone_opt(tz.clone());
+            primitive!(b, |x: &Val| narrow::<i64>(x, dt))
+        }
+        DataType::Timestamp(TimeUnit::Nanosecond, tz) => {
+            let b = TimestampNanosecondBuilder::new().with_timezone_opt(tz.clone());
             primitive!(b, |x: &Val| narrow::<i64>(x, dt))
         }
         DataType::Utf8 => primitive!(StringBuilder::new(), text_of),
@@ -1190,6 +1318,7 @@ enum T {
     Long,
     Double,
     Decimal(u32, u32),
+    Time,
     Date,
     Timestamp,
     Bool,
@@ -1198,8 +1327,8 @@ enum T {
     Struct(Vec<(String, T)>),
 }
 
-/// The type of a text, by Spark's ladder: long, double (finite), date,
-/// timestamp, boolean, else string.
+/// The type of a text, by Spark's ladder: long, double (finite), time (under
+/// [`Opts::time_type`]), date, timestamp, boolean, else string.
 fn infer_leaf(raw: &str, o: &Opts) -> T {
     let text = if o.ignore_surrounding_spaces {
         raw.trim()
@@ -1232,6 +1361,9 @@ fn infer_leaf(raw: &str, o: &Opts) -> T {
         }
         return T::Double;
     }
+    if o.time_type && is_time(text, o) {
+        return T::Time;
+    }
     let date = match &o.date {
         Some(p) => p.parse_date(text).ok().flatten().is_some(),
         None => DateTimePattern::new("yyyy-MM-dd", Purpose::Parse)
@@ -1260,6 +1392,15 @@ fn infer_leaf(raw: &str, o: &Opts) -> T {
         return T::Bool;
     }
     T::Str
+}
+
+/// Whether `text` reads as a time under the `timeFormat` option, else the default time grammar
+/// (Spark's `XmlInferSchema.isTime`: a failure of any kind is no time).
+fn is_time(text: &str, o: &Opts) -> bool {
+    match &o.time {
+        Some(p) => p.parse_time_of_day_nanos(text).ok().flatten().is_some(),
+        None => krishiv_kernels::cast::parse_time_nanos(text).is_some(),
+    }
 }
 
 /// `(precision, scale)` of a plain decimal text (`1.5`, `-.25`, an integer beyond `long`), else `None`.
@@ -1400,6 +1541,7 @@ fn ddl(t: &T) -> String {
         T::Long => "BIGINT".to_owned(),
         T::Double => "DOUBLE".to_owned(),
         T::Decimal(p, s) => format!("DECIMAL({p},{s})"),
+        T::Time => "TIME(6)".to_owned(),
         T::Date => "DATE".to_owned(),
         T::Timestamp => "TIMESTAMP".to_owned(),
         T::Bool => "BOOLEAN".to_owned(),
@@ -1419,13 +1561,19 @@ fn ddl(t: &T) -> String {
 /// The DDL `schema_of_xml(xml[, options])` returns (Spark's
 /// `StructType.sql`): the document read as one record, fields sorted by
 /// name, `STRUCT<_corrupt_record: STRING>` for text that is not a document.
+/// With `time_type` a time text is a `TIME(6)`.
 ///
 /// # Errors
 /// `PARSE_MODE_UNSUPPORTED` for `DROPMALFORMED`, `KRISHIV_UNSUPPORTED_FEATURE`
 /// for an option this module does not implement, and the pattern errors of
 /// `dateFormat` and `timestampFormat`.
-pub fn schema_of_xml_ddl(xml: &str, pairs: &[(String, String)]) -> Result<String, KrishivError> {
-    let opts = Opts::parse(pairs, "schema_of_xml", false)?;
+pub fn schema_of_xml_ddl(
+    xml: &str,
+    pairs: &[(String, String)],
+    time_type: bool,
+) -> Result<String, KrishivError> {
+    let mut opts = Opts::parse(pairs, "schema_of_xml", false)?;
+    opts.time_type = time_type;
     Ok(match parse_document(xml) {
         Some(root) => ddl(&infer_elem(&root, &opts, true)),
         None => "STRUCT<_corrupt_record: STRING>".to_owned(),
@@ -1487,6 +1635,8 @@ pub struct XmlEnv {
     pub spark_version: krishiv_kernels::SparkVersion,
     /// `spark.sql.legacy.timeParserPolicy = LEGACY`.
     pub legacy_time_parser: bool,
+    /// `spark.sql.legacy.timeParserPolicy = EXCEPTION`.
+    pub exception_time_parser: bool,
     /// When the query started (`current_date`), in microseconds.
     pub query_start_micros: i64,
     /// The timestamp pattern written when none is given.
@@ -1502,6 +1652,9 @@ pub struct XmlReader {
     binary: krishiv_kernels::binary_style::BinaryStyle,
     binary_readable: bool,
     time_micros_only: bool,
+    exception: Option<Exception>,
+    /// The fields as the values are read (they carry Spark type tags); `fields` is the type built.
+    read_fields: Option<Fields>,
     today: i32,
 }
 
@@ -1523,16 +1676,34 @@ impl XmlReader {
         let today =
             krishiv_kernels::datetime::current_date(env.query_start_micros, env.time_zone.as_ref())
                 .map_err(KrishivError::from)?;
+        let exception = if env.exception_time_parser {
+            Some(Exception {
+                check: exception_check(pairs),
+                strict_date: DateTimePattern::new("yyyy-MM-dd", Purpose::Parse)?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             parsed,
             fields,
             corrupt,
+            exception,
+            read_fields: None,
             zone: Arc::clone(&env.time_zone),
             binary: env.binary_style,
             binary_readable: env.spark_version != krishiv_kernels::SparkVersion::V4_0,
             time_micros_only: env.spark_version < krishiv_kernels::SparkVersion::V4_3,
             today,
         })
+    }
+
+    /// Reads the values by `tagged`, the same fields with their Spark type tags (a nanosecond
+    /// timestamp's precision), while the column built keeps the fields given to [`Self::new`].
+    #[must_use]
+    pub fn with_read_fields(mut self, tagged: Fields) -> Self {
+        self.read_fields = Some(tagged);
+        self
     }
 
     /// The name of the column that receives a malformed record's text.
@@ -1570,7 +1741,9 @@ impl XmlReader {
                 fallback: false,
                 date_fallback: false,
                 time_micros_only: self.time_micros_only,
+                exception: self.exception.as_ref().map(|e| &e.check),
             },
+            exception: self.exception.as_ref(),
             zone: self.zone.as_ref(),
             today: self.today,
             binary: self.binary,
@@ -1586,7 +1759,7 @@ impl XmlReader {
             let mut row = match parse_document(docs.value(i)) {
                 Some(root) => reading.row(
                     docs.value(i),
-                    fields,
+                    self.read_fields.as_ref().unwrap_or(fields),
                     &root,
                     Some(&parsed.corrupt_column),
                     &mut bad,

@@ -509,3 +509,22 @@ fn a_time_of_day_prints_its_time_fields_only() {
         );
     }
 }
+
+/// `failToParseDateTimeInNewParserError`: the text as `toSQLValue` quotes it, the conf as `toSQLConf`.
+#[test]
+fn the_new_parser_error_quotes_the_text() {
+    let e = parse_by_new_parser(r"it's 1\2");
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::InconsistentBehaviorCrossVersionParseDatetimeByNewParser
+    );
+    let msg = e.to_string();
+    assert!(
+        msg.contains(r"Fail to parse 'it\'s 1\\2' in the new parser."),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("\"spark.sql.legacy.timeParserPolicy\""),
+        "{msg}"
+    );
+}

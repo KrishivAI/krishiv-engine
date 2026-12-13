@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arrow_array::ArrayRef;
 use arrow_array::cast::AsArray;
-use arrow_schema::DataType;
+use arrow_schema::{DataType, Fields};
 use krishiv_common::error::KrishivError;
 use krishiv_io::xml::{XmlEnv, XmlReader, XmlWriter};
 
@@ -27,6 +27,7 @@ fn env(opts: &BindOptions) -> XmlEnv {
         binary_style: opts.binary_style,
         spark_version: opts.kernel.spark_version(),
         legacy_time_parser: opts.legacy_time_parser,
+        exception_time_parser: opts.exception_time_parser,
         query_start_micros: opts.query_start_micros,
         timestamp_write_default: opts.timestamp_write_default(),
     }
@@ -46,7 +47,8 @@ fn bind_from_xml(args: &[BindArg], opts: &BindOptions) -> Result<Binding, Krishi
         }
         pairs = map_pairs(&args[2])?;
     }
-    let reader = XmlReader::new("from_xml", fields.clone(), &pairs, &env(opts))?;
+    let reader = XmlReader::new("from_xml", fields.clone(), &pairs, &env(opts))?
+        .with_read_fields(tagged_fields(&ddl, &fields)?);
     // The corrupt-record column: the last top-level field of that name.
     let corrupt = reader.corrupt_column();
     if fields.iter().any(|f| f.name() == corrupt) {
@@ -61,6 +63,23 @@ fn bind_from_xml(args: &[BindArg], opts: &BindOptions) -> Result<Binding, Krishi
         DataType::Struct(fields),
         move |x: &Inputs<'_>| reader.read(&x.strings(0)?),
     ))
+}
+
+/// The schema's top-level `fields` as `from_xml` reads them: each with its Spark type tag (a
+/// nanosecond timestamp's precision), which [`struct_fields`] leaves to the nested fields only.
+fn tagged_fields(ddl: &str, fields: &Fields) -> Result<Fields, KrishivError> {
+    let declared = struct_type(ddl)?;
+    Ok(fields
+        .iter()
+        .zip(declared.fields())
+        .map(|(f, d)| {
+            let tag = d
+                .data_type()
+                .as_nullable()
+                .to_arrow_field(f.name().clone(), true);
+            f.as_ref().clone().with_metadata(tag.metadata().clone())
+        })
+        .collect())
 }
 
 /// Binds `to_xml(struct[, options])`.

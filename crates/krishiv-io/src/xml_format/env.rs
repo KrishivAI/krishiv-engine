@@ -25,6 +25,7 @@ pub(crate) fn env(o: &FormatOptions) -> FormatResult<XmlEnv> {
         binary_style: krishiv_kernels::binary_style::BinaryStyle::default(),
         spark_version: krishiv_kernels::SparkVersion::default(),
         legacy_time_parser: crate::text::legacy_parser(o),
+        exception_time_parser: crate::text::exception_parser(o),
         query_start_micros: now,
         timestamp_write_default: "yyyy-MM-dd'T'HH:mm:ss[.SSS][XXXXX]",
     })
