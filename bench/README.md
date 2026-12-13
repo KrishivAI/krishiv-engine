@@ -285,7 +285,8 @@ Reported: median per engine, ratio of medians with a bootstrap 95% CI, the geome
 **CPU time** stands next to it: user + system seconds of each engine's process, read right before and right after every timed run
 (`krishiv_cpu_s`, `duckdb_cpu_s`; DuckDB's includes turning the rows into Python objects, as its wall time here does). The table shows
 the mean per run and `cpu_ratio`, the ratio of the means. The kernel counts CPU in ticks of 10 ms, so a query has a ratio only when both
-engines used 200 ms or more over all their samples.
+engines used 200 ms or more over all their samples. A sample is `None`, and its side has no mean and no ratio, when
+the runner's process died and was replaced before or during the run.
 CPU seconds depend on the conditions too: the same binary and six TPC-H SF10 queries used up to 1.6 times the CPU seconds in an unpinned
 run on a loaded machine as in a run pinned to 8 logical CPUs. Compare CPU figures within one run, or between runs of the same set-up.
 `/proc/loadavg` is recorded around every query; a run whose maximum exceeds 4 is marked indicative. The run holds
@@ -895,10 +896,12 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
 * **CPU time**: the same pass reads the busy time of the whole machine (`/proc/stat`: user, nice, system, irq,
   softirq) right before and after `./query`, so client and server both count and every entry is measured alike. Each
   query runs twice there: cold, after a page-cache drop (the server is not restarted, unlike in the driver's runs),
-  which is the run whose text is kept, and hot, right after. `answers/<entry>/cpu.tsv` has the seconds; the report
+  which is the run whose text is kept, and hot, right after. `answers/<entry>/cpu.tsv` has the CPU and elapsed seconds; the report
   has the sums, the ratio to the base entry (geometric mean over queries with 0.2 s or more on both sides) and every
   query. The machine's own background is in the numbers: it is measured for `CB_IDLE_SECONDS` (default 5) before each
-  entry's queries and shown as busy cores, so run on a quiet, dedicated box.
+  entry's queries and shown as busy cores. A query whose reading is more than 10% background (busy cores at idle times
+  its elapsed seconds) on either side, or whose background is unknown (`CB_IDLE_SECONDS=0`), has no ratio and is
+  marked `*`, so run on a quiet, dedicated box.
 * **Report** (`samebox.md`, by `krishiv_bench.clickbench_samebox`, standard library only): cold (try 1) and hot (the
   smaller of tries 2 and 3, none unless both finished) per query and entry; per entry the finished counts, sums over
   the queries every entry finished, load time, data size, startup time; the ratio to `CB_BASE` (default

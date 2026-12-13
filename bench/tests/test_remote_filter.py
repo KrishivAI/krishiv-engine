@@ -12,6 +12,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from krishiv_bench import remote_filter
+from krishiv_bench.adapters.base import CpuReading
 from krishiv_bench.memcap import Observation
 from krishiv_bench.remote_filter import (
     compare_results,
@@ -1077,7 +1078,7 @@ def test_krishiv_reads_the_urls_through_table_arguments_and_the_s3_keys(monkeypa
             seen["dataset_root"] = dataset.root
 
         def cpu_seconds_total(self):
-            return next(cpu)
+            return CpuReading(next(cpu), 1)
 
         def dump(self, query, out):
             seen["sql"] = query.sql

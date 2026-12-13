@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from krishiv_bench import ab, cli
-from krishiv_bench.adapters.base import Dataset, Query
+from krishiv_bench.adapters.base import CpuReading, Dataset, Query
 from krishiv_bench.adapters.krishiv import KrishivEngine, runner_binary
 
 # A runner that records its argv, supports --build-info only when asked to, and returns a result that embeds the
@@ -71,7 +71,7 @@ class Scripted:
         self.used = 0.0
 
     def cpu_seconds_total(self):
-        return None if self.cpu is None else self.used
+        return None if self.cpu is None else CpuReading(self.used, 1)
 
     def run(self, query):
         return self.rows

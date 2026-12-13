@@ -11,7 +11,7 @@ import duckdb
 import pytest
 
 from krishiv_bench import ledger
-from krishiv_bench.adapters.base import Query
+from krishiv_bench.adapters.base import CpuReading, Query
 from krishiv_bench.adapters.duckdb_engine import DuckDBEngine
 from krishiv_bench.adapters.krishiv import KrishivEngine
 
@@ -493,7 +493,7 @@ def test_measure_krishiv_takes_the_second_plain_run_and_splits_the_perf_run(monk
 
     class Plain:
         def cpu_seconds_total(self):
-            return next(cpu)
+            return CpuReading(next(cpu), 1)
 
         def profile(self, query):
             return {"seconds": next(runs), "rows": 7}

@@ -185,13 +185,19 @@ def test_dry_run_samples_the_cpu_counter(tmp_path: Path) -> None:
     counter.write_text("usage_usec 1500000\nuser_usec 1\n")
     (tmp_path / "run.sh").write_text("#!/bin/sh\nsleep 1\nexit 3\n")
     (tmp_path / "run.sh").chmod(0o755)
-    body = body.replace("/sys/fs/cgroup/cpu.stat", str(counter))
+    group = tmp_path / "group"
+    group.write_text("0::/\n")
+    body = body.replace("/sys/fs/cgroup/cpu.stat", str(counter)).replace("/proc/self/cgroup", str(group))
     done = subprocess.run(["bash", "-c", body], cwd=tmp_path, check=False, timeout=30)
     assert done.returncode == 3  # run.sh's own
     samples = sb.read_samples(tmp_path / "cpu.samples")
     assert len(samples) >= 2
     assert {used for _, used in samples} == {1.5}
-    counter.unlink()
     (tmp_path / "cpu.samples").unlink()
-    assert subprocess.run(["bash", "-c", body], cwd=tmp_path, check=False, timeout=30).returncode == 3
-    assert not (tmp_path / "cpu.samples").exists()
+    # The host's cgroup namespace: the counter would be the whole machine's. And no counter at all (no cgroup v2).
+    for host in (True, False):
+        group.write_text("0::/system.slice/docker-1.scope\n" if host else "0::/\n")
+        if not host:
+            counter.unlink()
+        assert subprocess.run(["bash", "-c", body], cwd=tmp_path, check=False, timeout=30).returncode == 3
+        assert not (tmp_path / "cpu.samples").exists()

@@ -57,6 +57,8 @@ MISSING_SECONDS = 300.0
 # The kernel counts CPU in ticks of 10 ms and the rest of the machine adds a little: a ratio needs this much on both
 # sides (``resources.MIN_CPU_RATIO_S``; this module imports only the standard library, so it is repeated here).
 MIN_CPU_S = 0.2
+# The most of a reading that may be the machine's own background (busy cores at idle x elapsed seconds) for a ratio.
+MAX_BACKGROUND = 0.1
 
 DEFAULT_ENTRIES = "duckdb-parquet,polars,datafusion,spark,krishiv"
 METRICS = ("cold", "hot")
@@ -83,9 +85,11 @@ class Run:
 
 @dataclass
 class Cpu:
-    """CPU seconds of one entry's answers pass: ``[cold, hot]`` by query, and the machine's busy cores at idle."""
+    """One entry's answers pass: CPU and elapsed seconds ``[cold, hot]`` by query, and the machine's busy cores at
+    idle."""
 
     queries: dict[int, Tries] = field(default_factory=dict)
+    elapsed: dict[int, Tries] = field(default_factory=dict)
     idle_cores: float | None = None
 
     def seconds(self, metric: str, q: int) -> float | None:
@@ -93,28 +97,47 @@ class Cpu:
         tries = self.queries.get(q)
         return None if tries is None else tries[METRICS.index(metric)]
 
+    def background(self, metric: str, q: int) -> float | None:
+        """The part of the reading that is the machine's background; ``None`` when it cannot be told."""
+        cpu, elapsed = self.seconds(metric, q), self.elapsed.get(q, [None, None])[METRICS.index(metric)]
+        if cpu is None or elapsed is None or self.idle_cores is None:
+            return None
+        idle = self.idle_cores * elapsed
+        return idle / cpu if cpu > 0 else math.inf if idle > 0 else 0.0
+
+    def clean(self, metric: str, q: int) -> bool:
+        """Whether the background is known and at most ``MAX_BACKGROUND`` of the reading."""
+        share = self.background(metric, q)
+        return share is not None and share <= MAX_BACKGROUND
+
 
 def parse_cpu(text: str) -> Cpu:
-    """``cpu.tsv``: ``qNN <cold> <hot>`` lines (``-`` for a failed run), and ``idle <busy seconds> <seconds>``."""
+    """``cpu.tsv``: ``qNN <cold CPU> <hot CPU> <cold elapsed> <hot elapsed>`` lines (``-`` for a failed run), and
+    ``idle <busy seconds> <seconds>``."""
     cpu = Cpu()
     for line in text.splitlines():
         parts = line.split("\t")
-        if len(parts) != 3:
-            continue
-        first, second = _value(parts[1]), _value(parts[2])
-        if parts[0] == "idle":
-            cpu.idle_cores = first / second if first is not None and second else None
-        elif parts[0][:1] == "q" and parts[0][1:].isdigit():
-            cpu.queries[int(parts[0][1:])] = [first, second]
+        values = [_value(part) for part in parts[1:]]
+        if parts[0] == "idle" and len(values) == 2:
+            busy, seconds = values
+            cpu.idle_cores = busy / seconds if busy is not None and seconds else None
+        elif parts[0][:1] == "q" and parts[0][1:].isdigit() and len(values) == 4:
+            q = int(parts[0][1:])
+            cpu.queries[q], cpu.elapsed[q] = values[:2], values[2:]
     return cpu
 
 
 def cpu_ratio(ours: Cpu, base: Cpu | None, metric: str, n: int) -> tuple[float | None, int]:
-    """Geometric mean of ``ours / base`` over the queries with ``MIN_CPU_S`` on both sides, and how many those are."""
+    """Geometric mean of ``ours / base`` over the queries with ``MIN_CPU_S`` and a ``clean`` reading on both sides, and
+    how many those are. The counters are the whole machine's: on a box with background work the entry that takes longer
+    would otherwise look worse in CPU than it is."""
     logs = []
-    for q in range(n) if base is not None else ():
-        a, b = ours.seconds(metric, q), base.seconds(metric, q) if base is not None else None
-        if a is not None and b is not None and min(a, b) >= MIN_CPU_S:
+    if base is None:
+        return None, 0
+    for q in range(n):
+        a, b = ours.seconds(metric, q), base.seconds(metric, q)
+        enough = a is not None and b is not None and min(a, b) >= MIN_CPU_S
+        if enough and ours.clean(metric, q) and base.clean(metric, q):
             logs.append(math.log(a / b))
     return (math.exp(sum(logs) / len(logs)) if logs else None), len(logs)
 
@@ -139,12 +162,18 @@ def cpu_lines(cpus: dict[str, Cpu], base: str, n: int) -> list[str]:
         "runs: a separate pass, cold = after a page-cache drop with the server left running, hot = the run right "
         f"after it. Sums are over the queries every entry here finished (cold {len(common['cold'])}, hot "
         f"{len(common['hot'])}); a ratio is the geometric mean over the queries with {MIN_CPU_S:g} s or more on both "
-        "sides. `busy cores at idle` was measured with the entry started and no query running; it is in the numbers."
+        "sides. `busy cores at idle` was measured with the entry started and no query running; it is in the numbers. "
+        f"A reading marked `*` is more than {MAX_BACKGROUND:.0%} background (busy cores at idle x its elapsed "
+        "seconds), or its background is unknown: that query has no ratio."
     )
+
+    def cell(name: str, m: str, q: int) -> str:
+        seconds = cpus[name].seconds(m, q)
+        return _s(seconds, 2) + ("" if seconds is None or cpus[name].clean(m, q) else "*")
+
     lines += ["", "### CPU per query (cold / hot seconds)", ""]
     rows = [
-        [clickbench_answers.query_label(q)]
-        + [f"{_s(cpus[x].seconds('cold', q), 2)} / {_s(cpus[x].seconds('hot', q), 2)}" for x in names]
+        [clickbench_answers.query_label(q)] + [f"{cell(x, 'cold', q)} / {cell(x, 'hot', q)}" for x in names]
         for q in range(n)
     ]
     return [*lines, *_table(["query", *names], rows), ""]

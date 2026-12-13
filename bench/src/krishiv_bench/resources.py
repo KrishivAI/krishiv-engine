@@ -8,7 +8,7 @@ import statistics
 from pathlib import Path
 from typing import Any
 
-from .adapters import Measure
+from .adapters import CpuReading, Measure
 
 
 def _med(xs):
@@ -47,9 +47,15 @@ def resource_fields(meas: list[Measure], times: list[float]) -> dict:
 MIN_CPU_RATIO_S = 0.2
 
 
-def cpu_spent(before: float | None, after: float | None) -> float | None:
-    """CPU seconds between two ``Engine.cpu_seconds_total`` readings; ``None`` when either is missing."""
-    return None if before is None or after is None else max(0.0, after - before)
+def cpu_spent(before: CpuReading | None, after: CpuReading | None) -> float | None:
+    """CPU seconds between two ``Engine.cpu_seconds_total`` readings.
+
+    ``None`` when either is missing, or when the engine's process was replaced in between: the second reading then
+    holds the new process's start-up as well as the run.
+    """
+    if before is None or after is None or before.process != after.process:
+        return None
+    return max(0.0, after.seconds - before.seconds)
 
 
 def cpu_pair_fields(a: str, b: str, cpus: dict[str, list[float | None]], num: str, den: str) -> dict[str, Any]:

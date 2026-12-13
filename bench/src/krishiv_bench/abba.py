@@ -426,9 +426,11 @@ def cpu_lines(summary: dict, ratio: str) -> list[str]:
     """The CPU sentence under a comparison table; nothing when no query has a CPU ratio."""
     if "cpu_geomean" not in summary:
         return []
+    # DuckDB runs inside the harness and its timed call ends with every row as a Python object; Krishiv's does not.
+    rows = "; DuckDB's includes turning its rows into Python objects" if "DuckDB" in ratio else ""
     return [
         f"CPU time {ratio}, geomean over {summary['cpu_queries']} queries: **{summary['cpu_geomean']:.2f}x** "
-        "(user + system seconds of the engine's process, mean per run)."
+        f"(user + system seconds of the engine's process, mean per run{rows})."
     ]
 
 

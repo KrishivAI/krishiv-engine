@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from krishiv_bench import ladder, resources
-from krishiv_bench.adapters import Measure
+from krishiv_bench.adapters import CpuReading, Measure, proc_mem
 from krishiv_bench.adapters.proc_mem import IoCounters, LocalProc, TreeProc, parse_io
 from krishiv_bench.report import render
 
@@ -566,8 +566,22 @@ def test_cpu_ratio_needs_enough_ticks_and_complete_samples():
     hole = resources.cpu_pair_fields("a", "b", {"a": [1.0, None], "b": [1.0, 1.0]}, num="a", den="b")
     assert hole["a_cpu_mean_s"] is None
     assert hole["cpu_ratio"] is None
-    assert resources.cpu_spent(2.0, 5.0) == 3.0
-    assert resources.cpu_spent(None, 5.0) is None
+    assert resources.cpu_spent(CpuReading(2.0, 1), CpuReading(5.0, 1)) == 3.0
+    assert resources.cpu_spent(None, CpuReading(5.0, 1)) is None
+    assert resources.cpu_spent(CpuReading(2.0, 1), None) is None
+    assert resources.cpu_spent(CpuReading(2.0, 1), CpuReading(5.0, 2)) is None  # another process: its whole life
+
+
+def test_a_process_that_is_gone_has_no_cpu_reading():
+    child = subprocess.Popen(["sleep", "60"])
+    try:
+        assert proc_mem.tree_cpu_seconds(child.pid) is not None
+    finally:
+        child.kill()
+    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+    assert proc_mem.tree_cpu_seconds(child.pid) is None  # exited, not reaped yet
+    child.wait()
+    assert proc_mem.tree_cpu_seconds(child.pid) is None
 
 
 def test_duckdb_reports_the_cpu_its_runs_use(tmp_path: Path):

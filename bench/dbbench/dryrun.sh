@@ -134,7 +134,9 @@ one() {
 
 # run.sh with the container's CPU counter beside it: "<epoch seconds> <usage in microseconds>" five times a second in
 # cpu.samples of the checkout. dbbench_samebox cuts each question's window out of it. The solutions' scripts stay as
-# they are, and the loop waits on a pipe nobody writes to, so it starts no process. Without cgroup v2: no samples.
+# they are, and the loop waits on a pipe nobody writes to, so it starts no process once it runs. No samples without
+# cgroup v2, or when the container sees the host's groups (--cgroupns=host): the counter there is the whole machine's.
+# The file is appended to across runs of one checkout, as the benchmark's own time.csv is: the report reads both.
 # shellcheck disable=SC2016  # expanded by the bash in the container
 sampled_run='
 stat=/sys/fs/cgroup/cpu.stat
@@ -146,8 +148,9 @@ sample() {
     read -r -t 0.2 -u 9 || true
   done
 }
-pid=
-if [[ -r $stat ]]; then sample >>cpu.samples 2>/dev/null & pid=$!; fi
+pid= group=
+read -r group </proc/self/cgroup || true
+if [[ $group == 0::/ && -r $stat ]]; then sample >>cpu.samples 2>/dev/null & pid=$!; fi
 status=0
 ./run.sh || status=$?
 [[ -z $pid ]] || kill "$pid"

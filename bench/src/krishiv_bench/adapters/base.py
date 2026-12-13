@@ -32,6 +32,15 @@ class Query:
     check_sql: str | None = None
 
 
+@dataclass(frozen=True)
+class CpuReading:
+    """CPU seconds an engine's process has used so far. ``process`` says which one: it differs once the engine runs in
+    another process, whose count starts at 0 again."""
+
+    seconds: float
+    process: int
+
+
 @dataclass
 class Measure:
     peak_rss_bytes: int | None = None  # process RSS high-water during the run (VmHWM after clear_refs reset)
@@ -105,8 +114,8 @@ class Engine(ABC):
         rows = self.run(query)
         return len(rows), time.perf_counter() - t0
 
-    def cpu_seconds_total(self) -> float | None:
-        """User + system CPU seconds the engine has used so far, or ``None`` when it cannot be read.
+    def cpu_seconds_total(self) -> CpuReading | None:
+        """User + system CPU seconds the engine's process has used so far, or ``None`` when it cannot be read.
 
         The interleaved harnesses read it right before and right after a timed run. It is one read of ``/proc``, with
         no sampler thread beside the run (``begin_measure`` has one).
