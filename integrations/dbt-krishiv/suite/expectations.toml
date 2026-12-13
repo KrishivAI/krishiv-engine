@@ -16,6 +16,7 @@ waits_for = "table and column COMMENT on a Delta table"
 tests = [
     "persist_docs/test_persist_docs.py::TestPersistDocsDeltaTable",
     "persist_docs/test_persist_docs.py::TestPersistDocsMissingColumn",
+    "persist_docs/test_persist_docs.py::TestPersistDocsDeltaView::test_delta_comments",
 ]
 
 [[expected_failure]]
@@ -27,11 +28,26 @@ tests = [
     "test_constraints.py::TestSparkTableConstraintsRollback",
     "test_constraints.py::TestSparkIncrementalConstraintsRollback",
     "test_constraints.py::TestSparkModelConstraintsRuntimeEnforcement",
+    "test_krishiv.py::TestTableContract::test__constraints_wrong_column_order",
+    "test_krishiv.py::TestIncrementalContract::test__constraints_wrong_column_order",
 ]
 
 [[expected_failure]]
 waits_for = "CREATE TABLE .. SHALLOW CLONE on a Delta table"
 tests = ["dbt_clone/test_dbt_clone.py::TestSparkClonePossible::test_can_clone_true"]
+
+[[expected_failure]]
+waits_for = "INSERT OVERWRITE with partitionOverwriteMode=DYNAMIC of a partitioned table that the query reads"
+tests = [
+    "incremental/test_incremental_on_schema_change.py::TestInsertOverwriteOnSchemaChange::test_run_incremental_ignore",
+]
+
+[[expected_failure]]
+waits_for = "MERGE on a column that does not exist: the error names the column"
+tests = [
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__bad_unique_key",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__bad_unique_key_list",
+]
 
 # `not_applicable`: the test is about another connection or product, and is not run.
 
@@ -52,4 +68,17 @@ tests = [
     "test_constraints.py::TestSparkTableConstraintsColumnsEqualDatabricksHTTP",
     "test_constraints.py::TestSparkViewConstraintsColumnsEqualDatabricksHTTP",
     "test_constraints.py::TestSparkIncrementalConstraintsColumnsEqualDatabricksHTTP",
+]
+
+[[not_applicable]]
+reason = "the test inserts a string into a DATE column, which Apache Spark 4.2 refuses with the same error; Databricks takes it"
+tests = [
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__no_unique_keys",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__empty_str_unique_key",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__one_unique_key",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__empty_unique_key_list",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__unary_unique_key_list",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__duplicated_unary_unique_key_list",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__trinary_unique_key_list",
+    "incremental/test_incremental_unique_id.py::TestUniqueKeySpark::test__trinary_unique_key_list_no_update",
 ]

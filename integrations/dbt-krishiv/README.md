@@ -45,7 +45,7 @@ The model's code runs in dbt's own process; its DataFrames run on the server, ov
 
 ```sh
 uv run pytest                                                                        # unit tests, no server
-cargo build -p krishiv-cli --features server,delta && suite/run.sh --server-bin ../../target/debug/krishiv
+cargo build -p krishiv-cli --features server,delta,flight-sql && suite/run.sh --server-bin ../../target/debug/krishiv
 ```
 
 `suite/run.sh` fetches dbt-spark's functional tests at a pinned commit and runs them with this adapter.

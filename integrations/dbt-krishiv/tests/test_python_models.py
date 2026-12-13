@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+import subprocess
+import sys
 import threading
 import time
 
@@ -190,6 +192,24 @@ def test_an_error_names_the_model_and_the_line():
         submit("def f():\n    pass\n{}['x']\n")
     with pytest.raises(DbtRuntimeError, match="Python model m failed: SyntaxError"):
         submit("def")
+
+
+def test_a_model_that_exits_fails_and_does_not_end_dbts_thread():
+    with pytest.raises(DbtRuntimeError, match=r"Python model m failed at line 2 .*SystemExit: 3"):
+        submit("import sys\nsys.exit(3)")
+
+
+def test_pyspark_loads_in_a_process_without_a_main_file():
+    """As in a pytest-xdist worker or a `python -c`: PySpark would take it for its doctests and exit."""
+    code = (
+        "import sys\n"
+        "from dbt.adapters.krishiv.python_models import _main_with_a_file\n"
+        "with _main_with_a_file():\n"
+        "    from pyspark.sql.connect.session import SparkSession\n"
+        "print(SparkSession.__name__, hasattr(sys.modules['__main__'], '__file__'))\n"
+    )
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert (ran.returncode, ran.stdout) == (0, "SparkSession False\n"), ran.stderr
 
 
 def test_a_model_over_its_timeout_is_interrupted_until_it_ends(monkeypatch):

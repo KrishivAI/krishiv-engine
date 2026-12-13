@@ -5,7 +5,8 @@ import os
 import sys
 import threading
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import quote
 
@@ -34,10 +35,29 @@ def connect_url(credentials: KrishivCredentials) -> str:
     return url
 
 
+@contextmanager
+def _main_with_a_file() -> Generator[None]:
+    """Gives ``__main__`` a ``__file__`` while PySpark is imported.
+
+    PySpark takes a main module with neither a file nor a spec for a doctest run, and then exits unless a full Spark is
+    installed. dbt started from ``python -c`` looks like that too.
+    """
+    main = sys.modules["__main__"]
+    if hasattr(main, "__file__") or getattr(main, "__spec__", None) is not None:
+        yield
+        return
+    main.__file__ = "<dbt>"
+    try:
+        yield
+    finally:
+        del main.__file__
+
+
 def open_session(credentials: KrishivCredentials) -> Any:
     """A new Spark Connect session, for one model."""
     try:
-        from pyspark.sql.connect.session import SparkSession
+        with _main_with_a_file():
+            from pyspark.sql.connect.session import SparkSession
     except ImportError as e:
         raise DbtRuntimeError(f"krishiv: Python models need `pip install 'dbt-krishiv[python]'`: {e}") from e
     # With the full `pyspark` package, `pyspark.sql.functions` builds Connect expressions only if this is set.
@@ -135,7 +155,8 @@ class ConnectJobHelper(PythonJobHelper):
                 watcher.start()
             namespace = {"__name__": "__dbt_model__", "spark": spark, "_krishiv_write_table": write_table}
             exec(compile(compiled_code, file, "exec"), namespace)
-        except Exception as e:
+        # `sys.exit()` in a model too: it would end dbt's worker thread, and dbt would wait for the model for good.
+        except (Exception, SystemExit) as e:
             if timed_out.is_set():
                 raise DbtRuntimeError(f"Python model {self.name} exceeded timeout of {self.timeout} seconds") from e
             raise DbtRuntimeError(f"Python model {self.name} failed{_line(file)}: {type(e).__name__}: {e}") from e

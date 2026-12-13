@@ -122,6 +122,7 @@ refuses.
 | `on_schema_change: append_new_columns` or `sync_all_columns` on a Delta model | adding the column is refused | `dbt run --full-refresh` after the change |
 | a contract with a `not_null` constraint on a Delta model | `SET NOT NULL` is refused | a `not_null` test |
 | a contract with a `check` constraint on a Delta model | `ADD CONSTRAINT` is refused | a dbt test |
+| `incremental_strategy: insert_overwrite` where the model reads its own table (`{{ this }}`) | the overwrite is refused | `file_format: delta` with `merge` |
 | `dbt clone` | `SHALLOW CLONE` is refused | `dbt run` in the other schema |
 | `grants` | not supported | [`GRANT` statements](access-control.md) outside dbt |
 | `incremental_strategy: merge`, and snapshots, on Parquet | refused by dbt-spark | `file_format: delta` |

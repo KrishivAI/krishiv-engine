@@ -3,7 +3,7 @@
 #
 # Runs dbt-spark's functional tests with the dbt-krishiv adapter. What may fail, and why: expectations.toml.
 #
-#   suite/run.sh --server-bin ../../target/debug/krishiv   # starts `krishiv server`; it needs the `delta` feature
+#   suite/run.sh --server-bin ../../target/debug/krishiv   # a `krishiv server` with `delta` and `flight-sql`
 #   suite/run.sh --server localhost:15002                  # a server that runs already
 #   suite/run.sh --collect-only                            # no server: checks that expectations.toml fits the suite
 #
@@ -66,8 +66,9 @@ cp "$here/pytest.ini" "$work/"
 cp "$here/conftest.py" "$here/expectations.toml" "$here/test_krishiv.py" "$work/tests/functional/adapter/"
 
 suite_pytest() {
-  # The suite builds a Databricks address when it is imported, whatever it runs on.
-  (cd "$work" && DBT_DATABRICKS_HOST_NAME=unused KRISHIV_SUITE_SERVER="$server" \
+  # The suite builds a Databricks address when it is imported, whatever it runs on. It compares a timestamp, which the
+  # adapter gives in this process's time zone, with UTC.
+  (cd "$work" && TZ=UTC DBT_DATABRICKS_HOST_NAME=unused KRISHIV_SUITE_SERVER="$server" \
     uv run --frozen --project "$project" python -m pytest -c pytest.ini "$@" tests/functional/adapter)
 }
 
