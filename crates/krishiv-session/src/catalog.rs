@@ -582,6 +582,16 @@ impl QueryCatalog {
             .map(|(_, t)| Arc::clone(t))
     }
 
+    /// Takes the footers of the opened tables ([`FileTable::take_footers`]): this catalog lives as
+    /// long as the frame it analyzed, and must not keep them.
+    pub(crate) fn take_footers(&self) -> Vec<Arc<krishiv_io::MetadataPins>> {
+        let tables = self.opened_tables();
+        tables
+            .iter()
+            .filter_map(|(_, t)| t.take_footers())
+            .collect()
+    }
+
     /// The file table of `key`, opened by [`Self::open_files`].
     fn files_provider(&self, key: &FilesKey) -> Result<Arc<dyn TableProvider>, KrishivError> {
         match self.opened(key) {

@@ -781,3 +781,112 @@ Parquet file as a CSV under the benchmark's file name (`G1_1e9_1e2_0_0.csv`; for
 three right-hand tables `J1_1e9_1e3_0_0.csv`, `J1_1e9_1e6_0_0.csv`, `J1_1e9_1e9_0_0.csv`) and pass the directory as
 `DBB_DATA_DIR`: nothing is generated or deleted then. The container is not the benchmark's machine, so its times
 are ours, not the published ones.
+
+`DBB_SOLUTIONS` names the solutions the dry run installs and runs (default `duckdb krishiv`; also `polars`,
+`datafusion`, `spark`) and `DBB_MACHINE_TYPE` the machine label they see (default `c6id.metal`).
+`bench/dbbench/samebox.sh <work dir> <1e7|1e8|1e9> [groupby|join]...` is the same-box comparison: all five solutions,
+`MACHINE_TYPE=c6id.4xlarge` (the benchmark's Small machine, so at 1e9 each solution takes its own small-machine path:
+DuckDB's on-disk database, Polars' streaming engine, Spark's smaller heap) and a 32 GB container without swap. It
+refuses to start on a loaded box (`DBB_MAX_LOAD`, default 2), logs the load before and after, runs the answer check
+and writes `<work dir>/samebox-<rows>.md` with `krishiv_bench.dbbench_samebox`:
+
+```bash
+uv run python -m krishiv_bench.dbbench_samebox --checkout <work dir>/db-benchmark --machine-type c6id.4xlarge
+```
+
+Per data set that report has the first-run and second-run seconds of every solution per question (the benchmark ranks
+by the first run; a question without a time shows `timeout`, `killed`, `exit N`, `no finish` or `absent` from the
+launcher's log), and per solution the questions finished, the first-run sum, the highest `mem_gb`, the script's wall
+time next to the launcher's limit, and the seconds of the script outside its questions (wall time minus every question
+and check time: start, CSV load, re-save, printing). That last column is the load-only timing: at 1e9 rows the load and
+the questions share the launcher's 60 minutes. Krishiv's ratio to DuckDB and Polars is over the questions both
+finished, and `here / published` is each solution's first-run sum on this box over its published sum for the same
+machine label (the newest published batch): factors that are about equal across solutions mean the box ranks them as
+the published machine does. The report does not compare answers; `dbbench_report --check` does.
+
+## ClickBench under a small memory cap, quick form (`clickbench_quick`)
+ClickBench's small machines are c6a.large (2 vCPUs, 4 GiB) and t3a.small (2 vCPUs, 2 GiB). The run that predicts the
+board is the board's own script in a guest of that shape; this is the form for iterating on one box. It takes any
+installed ClickBench entry directory (ours or the board's `duckdb-parquet`, `polars`, `datafusion`) and starts every
+try of every query as a new `./query` process (SQL on stdin, the entry's seconds on the last stderr line) in its own
+scope:
+
+```bash
+uv run python -m krishiv_bench.clickbench_quick --entry <entry dir> --out <dir>        # 4g then 2g, CPUs 0-1, 3 tries
+uv run python -m krishiv_bench.clickbench_quick --entry <entry dir> --caps 4g --only 18,28,32-34 --scratch <spill dir>
+```
+
+* **Query numbers** are the page's (`Q0`..`Q42`: the line of `queries.sql` counted from 0, blank lines skipped),
+  written `q00`..`q42` in the report, the directories and `--only`. `clickbench_samebox` and its kept answers use the
+  same names. The board driver's `result.csv` counts the same queries from 1.
+* **Scope**: `systemd-run --user --scope -p MemoryMax=<cap> -p MemorySwapMax=0 -- taskset -c <cpus> <entry>/query`.
+  No engine memory setting is passed: the entry's defaults decide. `--timeout` is off by default, as on the board.
+* **An entry with a server** (the board's `BENCH_RESTARTABLE`, `yes` unless the entry's `benchmark.sh` sets it to
+  `no`: `polars`, every database with a daemon): `./query` is only a client there, so the scope of a try runs the
+  board's whole cold cycle, `./stop`, `./start`, `./check` until it succeeds (300 s), `./load` when the entry keeps
+  its data in memory (`BENCH_DURABLE=no`), `./query`, `./stop`. Every try has a new server, so "hot" is the page
+  cache only; the seconds are the query's (the board adds the reload to the first try of a `BENCH_DURABLE=no` entry,
+  this form leaves it in the process wall time). No startup probe for such an entry.
+* **Per try**: `finished`, `killed`, `timeout` or `failed` (the `memcap` rules; exit 0 without a time is `failed`),
+  the entry's seconds, process wall time, CPU seconds of the process tree (the scope's `cpu.stat` when that is
+  larger: a server that left the tree), the scope's highest resident set and
+  `memory.peak`, the peak size of `--scratch` (name the engine's spill directory; nothing is sampled without it) and
+  a digest of the printed result. A query whose finished tries print different text, within a cap or between caps, is
+  `differs`: a wrong answer, or for an entry that prints rows an unordered `LIMIT`. Answers are not compared between
+  engines.
+* **Cold** is `fadvise eviction` of `--data` (default `<entry>/hits.parquet`) before each first try, not the board's
+  `drop_caches`; hot is the smaller of the later tries.
+* **Not the board's machine**: the cap is a cgroup on a larger host, so an engine that sizes itself from physical
+  memory sees the host's, and the data file's page cache is charged to the scope and reclaimed under pressure.
+  Numbers from this form are never quoted as ClickBench results.
+* **Startup probe** (`--probe N`, default 10): `SELECT 1` through the same script without a cap; process wall time,
+  the entry's own seconds and the difference, which every timed try on the board pays outside the query's clock.
+* **Output**: `<out>/clickbench-quick-<ts>.json` (rewritten after every query; `board_result` holds the board's
+  `[try1, try2, try3]` arrays with `null` per cap), a `.md` next to it and each try's stdout and stderr under
+  `<out>/clickbench-quick-<ts>/<cap>/qNN/tryN/`.
+
+## ClickBench on one box, the board's own scripts (`clickbench_samebox`)
+The private same-box run: the board's `benchmark.sh` of several entry directories of one ClickBench checkout, one
+after the other on one machine, then one report. It is for a throwaway machine (a guest of the board's shape): the
+board's scripts install packages and drop the page cache with `sudo` before each query, and the script refuses to
+start without passwordless `sudo` or above a 1-minute load of 2 (`CB_MAX_LOAD`).
+
+```bash
+CB_KRISHIV_ENTRY=<our entry dir> CB_MACHINE=guest-12cpu-32g bench/scripts/clickbench_samebox.sh <ClickBench> <out dir>
+bench/scripts/clickbench_samebox.sh <ClickBench> <out dir> duckdb-parquet krishiv         # named entries only
+python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out dir> --machine <label> --answers
+```
+
+* **Run**: entries in `CB_ENTRIES` order (default `duckdb-parquet polars datafusion spark krishiv`), each with the
+  driver's defaults (`BENCH_*` variables pass through), except `BENCH_CONCURRENT_DURATION`, which defaults to 0 here:
+  the driver's 10-connection, 600 s phase is off in four of the five entries' own `benchmark.sh` and is no part of a
+  time comparison. The board's download script runs `wget --continue` in each entry's own directory, so every entry
+  downloads the 14.8 GB file again; `CB_HITS=<complete hits.parquet>` hard-links it (copies across file systems) into
+  each entry before its run and takes it out after (wget then answers "already fully retrieved"). Kept per entry:
+  `<entry>.log` (the driver's output), `<entry>.err`, `<entry>.result.csv`; `samebox.log` has the checkout's commit,
+  CPUs, memory and the load before and after each entry.
+* **Answers**: the driver discards what a query prints, so after an entry's run each query runs once more and its text
+  is kept in `answers/<entry>/qNN.txt` (`q00`..`q42`, the page's `Q0`..`Q42`, as in the report and in
+  `clickbench_quick`; `CB_ANSWERS=0` skips this). An entry whose `benchmark.sh` sets
+  `BENCH_DURABLE=no` (polars) has lost its data file by then, so this pass needs `CB_HITS` and runs `./load` again.
+  The report compares each entry's answers with the base entry's (`krishiv_bench.clickbench_answers`, one reader per
+  output form: DuckDB's box, Polars' frame and Python values, the `+---+` tables of datafusion-cli and Spark, our
+  entry's row count). Per query: `same` (both print every row, equal values in any order), `rows` (equal row counts;
+  one of the two does not print every row, or prints none), `differs`, `rows N/M` (counts differ), `partial` (no count
+  printed), `unread` (no known form), `-` (no file). What it cannot see: DuckDB's and datafusion-cli's clients show
+  40 rows and Spark's `show(100)` 100, so longer answers compare by count only; Spark cuts strings at 20 characters
+  (compared on the first 17); an empty string and NULL are one value; numbers match within 1e-5 unless both are
+  integers; `differs` under `LIMIT` with ties can be two right answers. Our entry prints only its row count, so
+  against it every verdict is `rows` at best. The readers are tested on the output of the Python packages
+  (`tests/fixtures/clickbench_answers/`), not yet on the clients' own output.
+* **Report** (`samebox.md`, by `krishiv_bench.clickbench_samebox`, standard library only): cold (try 1) and hot (the
+  smaller of tries 2 and 3, none unless both finished) per query and entry; per entry the finished counts, sums over
+  the queries every entry finished, load time, data size, startup time; the ratio to `CB_BASE` (default
+  `duckdb-parquet`) as the geometric mean of `(0.01 + t) / (0.01 + t_base)` over common queries; the page's summary
+  formula among these entries (best entry per query = 1; a query without a time counts as twice the larger of 300 s
+  and the entry's slowest query), which ranks this run's entries and is not the number the page shows; and the
+  calibration factor of each entry against its newest published file for `CB_PUBLISHED_MACHINE` (default
+  `c6a.4xlarge`).
+* **JSON**: `<entry>.json` is the entry's result in the board's form (`template.json` plus date, machine, load time,
+  data size, `result`). The combined metric of the page (load time and data size weighted in) is not computed.
+* The exit code is 1 when an entry's `benchmark.sh` failed, an entry was missing or a try has no time.

@@ -241,7 +241,7 @@ impl DataFrameWriter {
                     let _lease = fill.into_lease();
                     // `coalesce(1)` / `repartition(1)`: one task writes, so one file.
                     let physical = if a.analyzed.single_partition {
-                        physical.gathered()
+                        physical.map(krishiv_exec::planner::PhysicalPlan::gathered)
                     } else {
                         physical
                     };
