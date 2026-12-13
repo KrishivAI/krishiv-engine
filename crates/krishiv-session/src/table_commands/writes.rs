@@ -360,9 +360,21 @@ impl Session {
                             &analysis.env.catalog,
                         )
                     }));
-        // delta-spark overwrites a table the query reads (it reads the snapshot it commits on).
+        // How an overwrite of a partitioned file table replaces, decided once from the statement's
+        // configuration and the merged options; the write takes that decision.
+        let replacing = if overwrite && !delta && table.is_partitioned() {
+            static_overwrite(&env, table, statics, target.options)?
+        } else {
+            None
+        };
+        // delta-spark overwrites a table the query reads (it reads the snapshot it commits on). Spark
+        // overwrites one too when the overwrite is dynamic (`DataSourceAnalysis` checks
+        // `verifyNotReadPath` only without `dynamicPartitionOverwrite`): it replaces only the
+        // partitions written, at commit, after the read (`DirectoryWrite::begin` deletes nothing then).
+        let dynamic = overwrite && table.is_partitioned() && replacing.is_none();
         if overwrite
             && !delta
+            && !dynamic
             && crate::catalog::reads_stored_table(
                 analysis.analyzed.plan.root(),
                 &name.namespace,
@@ -546,11 +558,6 @@ impl Session {
         if let Some(o) = target.options {
             crate::session::writes::write_idempotency_key(&self.state.runtime.config, o)?;
         }
-        let replacing = if overwrite && table.is_partitioned() {
-            static_overwrite(&env, table, statics, target.options)?
-        } else {
-            None
-        };
         if dry {
             // Every check of the write, without writing.
             return self.check_table_write(table, &df, overwrite, key).await;
@@ -569,8 +576,7 @@ impl Session {
         } else {
             None
         };
-        // The overwrite mode is decided once, above, from the statement's configuration and the merged
-        // options; the write takes that decision.
+        // The overwrite mode decided above.
         let decided = (overwrite && table.is_partitioned()).then_some(replacing.as_ref());
         let written = self
             .write_table_rows(table, &df, mode, key, decided, &mut None)
