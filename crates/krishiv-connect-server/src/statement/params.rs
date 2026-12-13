@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use krishiv_plan::{Expr, Literal, SqlArgs};
+use krishiv_plan::{Expr, ExprNode, Literal, SqlArgs, TypedLiteralKind};
 use krishiv_types::{DataType, DecimalType};
 use serde_json::{Map, Value};
 
@@ -87,15 +87,16 @@ fn is_name(name: &str) -> bool {
 
 /// One parameter: a bare JSON scalar, or an object with `value` and optionally `type`.
 fn entry(value: &Value) -> Result<Arc<Expr>, RequestError> {
-    let literal = match value {
+    let node = match value {
         Value::Object(m) => typed(m)?,
-        scalar => untyped(scalar)?,
+        scalar => ExprNode::Literal(untyped(scalar)?),
     };
-    Ok(Arc::new(Expr::literal(literal)))
+    Ok(Arc::new(Expr::new(node)))
 }
 
-/// A value with no type: a string, boolean or number is the Spark literal that text would be
-/// (`INT` when it fits, else `BIGINT`; a fraction or exponent is `DOUBLE`).
+/// A value with no type: a string and a boolean are `STRING` and `BOOLEAN`; a whole number is `INT` when it
+/// fits, else `BIGINT`; a number with a fraction or exponent is `DOUBLE` (this API's rule, not Spark's text
+/// rule, where `1.5` is a decimal: send `{"value": "1.5", "type": "DECIMAL(2,1)"}` for that).
 fn untyped(value: &Value) -> Result<Literal, RequestError> {
     match value {
         Value::Null => Ok(Literal::Null(None)),
@@ -120,7 +121,7 @@ fn untyped(value: &Value) -> Result<Literal, RequestError> {
     }
 }
 
-fn typed(m: &Map<String, Value>) -> Result<Literal, RequestError> {
+fn typed(m: &Map<String, Value>) -> Result<ExprNode, RequestError> {
     for key in m.keys() {
         if key != "value" && key != "type" {
             return Err(invalid(format!("unknown field {key}")));
@@ -130,14 +131,14 @@ fn typed(m: &Map<String, Value>) -> Result<Literal, RequestError> {
         return Err(invalid("an object parameter needs a value"));
     };
     let Some(ty) = m.get("type") else {
-        return untyped(value);
+        return untyped(value).map(ExprNode::Literal);
     };
     let Some(ty) = ty.as_str() else {
         return Err(invalid("type must be a string"));
     };
     let ty = ty.trim().to_ascii_uppercase();
     if value.is_null() {
-        return null_of(&ty).map(|t| Literal::Null(Some(t)));
+        return null_of(&ty).map(|t| ExprNode::Literal(Literal::Null(Some(t))));
     }
     let text = match value {
         Value::String(s) => s.clone(),
@@ -145,28 +146,42 @@ fn typed(m: &Map<String, Value>) -> Result<Literal, RequestError> {
         Value::Bool(b) => b.to_string(),
         _ => return Err(invalid("a value must be a string, number, boolean or null")),
     };
-    match ty.as_str() {
+    let kind = match ty.as_str() {
+        "DATE" => Some(TypedLiteralKind::Date),
+        "TIMESTAMP" | "TIMESTAMP_LTZ" => Some(TypedLiteralKind::Timestamp),
+        "TIMESTAMP_NTZ" => Some(TypedLiteralKind::TimestampNtz),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        return datetime(kind, &text);
+    }
+    scalar(&ty, &text).map(ExprNode::Literal)
+}
+
+/// The literal of a non-datetime typed value.
+fn scalar(ty: &str, text: &str) -> Result<Literal, RequestError> {
+    match ty {
         "BOOLEAN" => match text.to_ascii_lowercase().as_str() {
             "true" => Ok(Literal::Boolean(true)),
             "false" => Ok(Literal::Boolean(false)),
             _ => Err(invalid(format!("{text:?} is not a BOOLEAN"))),
         },
-        "TINYINT" | "BYTE" => int(&text, &ty).and_then(|i| {
+        "TINYINT" | "BYTE" => int(text, ty).and_then(|i| {
             i8::try_from(i)
                 .map(Literal::Byte)
-                .map_err(|_| out_of_range(&text, &ty))
+                .map_err(|_| out_of_range(text, ty))
         }),
-        "SMALLINT" | "SHORT" => int(&text, &ty).and_then(|i| {
+        "SMALLINT" | "SHORT" => int(text, ty).and_then(|i| {
             i16::try_from(i)
                 .map(Literal::Short)
-                .map_err(|_| out_of_range(&text, &ty))
+                .map_err(|_| out_of_range(text, ty))
         }),
-        "INT" | "INTEGER" => int(&text, &ty).and_then(|i| {
+        "INT" | "INTEGER" => int(text, ty).and_then(|i| {
             i32::try_from(i)
                 .map(Literal::Integer)
-                .map_err(|_| out_of_range(&text, &ty))
+                .map_err(|_| out_of_range(text, ty))
         }),
-        "BIGINT" | "LONG" => int(&text, &ty).map(Literal::Long),
+        "BIGINT" | "LONG" => int(text, ty).map(Literal::Long),
         "FLOAT" | "REAL" => text
             .trim()
             .parse::<f32>()
@@ -177,12 +192,9 @@ fn typed(m: &Map<String, Value>) -> Result<Literal, RequestError> {
             .parse::<f64>()
             .map(Literal::Double)
             .map_err(|_| invalid(format!("{text:?} is not a DOUBLE"))),
-        "STRING" => Ok(Literal::String(text)),
-        "DATE" => parse_date(text.trim()).map(Literal::Date),
-        "TIMESTAMP" | "TIMESTAMP_LTZ" => parse_timestamp(text.trim(), true).map(Literal::Timestamp),
-        "TIMESTAMP_NTZ" => parse_timestamp(text.trim(), false).map(Literal::TimestampNtz),
+        "STRING" => Ok(Literal::String(text.to_owned())),
         other => match decimal_type(other)? {
-            Some(dt) => decimal(&text, dt),
+            Some(dt) => decimal(text, dt),
             None => Err(unsupported(other)),
         },
     }
@@ -234,6 +246,12 @@ fn decimal_type(ty: &str) -> Result<Option<DecimalType>, RequestError> {
         return Ok(None);
     };
     let rest = rest.trim();
+    if rest.is_empty() {
+        // Spark reads a bare DECIMAL as DECIMAL(10,0).
+        return DecimalType::try_new(10, 0)
+            .map(Some)
+            .map_err(|_| invalid("a decimal type is written DECIMAL(precision,scale)"));
+    }
     let inner = rest
         .strip_prefix('(')
         .and_then(|r| r.strip_suffix(')'))
@@ -298,111 +316,24 @@ fn decimal(text: &str, dt: DecimalType) -> Result<Literal, RequestError> {
     })
 }
 
-/// Days since 1970-01-01 of `YYYY-MM-DD` (proleptic Gregorian, years 0001 to 9999).
-fn parse_date(text: &str) -> Result<i32, RequestError> {
-    let bad = || invalid(format!("{text:?} is not a DATE (YYYY-MM-DD)"));
-    let mut parts = text.split('-');
-    let (Some(y), Some(m), Some(d), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(bad());
-    };
-    let number = |s: &str, width: usize| {
-        (s.len() == width && s.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| s.parse::<i64>().ok())
-            .flatten()
-    };
-    let (Some(y), Some(m), Some(d)) = (number(y, 4), number(m, 2), number(d, 2)) else {
-        return Err(bad());
-    };
-    if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
-        return Err(bad());
-    }
-    i32::try_from(days_from_civil(y, m, d)).map_err(|_| bad())
-}
-
-fn days_in_month(y: i64, m: i64) -> i64 {
-    match m {
-        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-/// Howard Hinnant's `days_from_civil`.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// Microseconds since the epoch of `YYYY-MM-DD[ T]HH:MM:SS[.f]` with, for a `TIMESTAMP`, an
-/// optional `Z` or `+HH:MM` offset (none: UTC); a `TIMESTAMP_NTZ` takes no offset.
-fn parse_timestamp(text: &str, with_zone: bool) -> Result<i64, RequestError> {
-    let bad = || {
-        invalid(format!(
-            "{text:?} is not a timestamp (YYYY-MM-DD HH:MM:SS[.ffffff]{})",
-            if with_zone { "[Z|+HH:MM]" } else { "" }
-        ))
-    };
-    let (date, rest) = text.split_once([' ', 'T']).ok_or_else(bad)?;
-    let days = i64::from(parse_date(date)?);
-    let (clock, offset) = if let Some(c) = rest.strip_suffix('Z') {
-        (c, 0)
-    } else if let Some(at) = rest.rfind(['+', '-']).filter(|&at| at > 0) {
-        let (c, o) = rest.split_at(at);
-        let sign = if o.starts_with('-') { -1 } else { 1 };
-        let (h, m) = o[1..].split_once(':').ok_or_else(bad)?;
-        let (h, m) = (
-            h.parse::<i64>().map_err(|_| bad())?,
-            m.parse::<i64>().map_err(|_| bad())?,
-        );
-        if h > 18 || m > 59 || h * 60 + m > 18 * 60 {
-            return Err(bad());
-        }
-        (c, sign * (h * 3600 + m * 60))
-    } else {
-        (rest, 0)
-    };
-    if !with_zone && clock.len() != rest.len() {
-        return Err(bad());
-    }
-    let (hms, fraction) = clock.split_once('.').unwrap_or((clock, ""));
-    let mut parts = hms.split(':');
-    let (Some(h), Some(mi), Some(s), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(bad());
-    };
-    let two = |t: &str| {
-        (t.len() == 2 && t.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| t.parse::<i64>().ok())
-            .flatten()
-    };
-    let (Some(h), Some(mi), Some(s)) = (two(h), two(mi), two(s)) else {
-        return Err(bad());
-    };
-    if h > 23
-        || mi > 59
-        || s > 59
-        || fraction.len() > 6
-        || !fraction.bytes().all(|b| b.is_ascii_digit())
+/// A `DATE`, `TIMESTAMP` or `TIMESTAMP_NTZ` parameter: the text as the engine's own literal reads it
+/// (`DATE '..'`, `TIMESTAMP '..'`), so Spark's accepted forms and the session time zone apply exactly as
+/// they do for a literal written in the statement. Only the shape is checked here (short printable text);
+/// a value the literal refuses fails the statement with the engine's own error.
+fn datetime(kind: TypedLiteralKind, text: &str) -> Result<ExprNode, RequestError> {
+    let text = text.trim();
+    if text.is_empty()
+        || text.len() > 64
+        || !text.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
     {
-        return Err(bad());
+        return Err(invalid(format!(
+            "{text:?} is not a date or timestamp (short printable text such as 2026-12-13 or 2026-12-13 09:00:00)"
+        )));
     }
-    let micros = if fraction.is_empty() {
-        0
-    } else {
-        format!("{fraction:0<6}")
-            .parse::<i64>()
-            .map_err(|_| bad())?
-    };
-    let seconds = days * 86_400 + h * 3600 + mi * 60 + s - offset;
-    Ok(seconds * 1_000_000 + micros)
+    Ok(ExprNode::TypedLiteral {
+        kind,
+        value: text.to_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -478,31 +409,34 @@ mod tests {
     }
 
     #[test]
-    fn dates_and_timestamps_read_as_utc_unless_they_name_an_offset() {
+    fn dates_and_timestamps_are_the_engines_own_typed_literals() {
+        let node = |v: &Value| match parse_parameters(Some(&json!([v]))).unwrap() {
+            SqlArgs::Positional(mut a) => a.remove(0).node.clone(),
+            other => panic!("{other:?}"),
+        };
+        for (ty, kind) in [
+            ("DATE", TypedLiteralKind::Date),
+            ("timestamp", TypedLiteralKind::Timestamp),
+            ("TIMESTAMP_NTZ", TypedLiteralKind::TimestampNtz),
+        ] {
+            let ExprNode::TypedLiteral { kind: k, value } =
+                node(&json!({"value": " 2026-12-13 09:00 ", "type": ty}))
+            else {
+                panic!("{ty}");
+            };
+            assert_eq!((k, value.as_str()), (kind, "2026-12-13 09:00"));
+        }
+        assert!(refused(&json!([{"value": "", "type": "DATE"}])).contains("not a date"));
+    }
+
+    #[test]
+    fn a_bare_decimal_is_decimal_10_0() {
         assert_eq!(
-            lit(&json!({"value": "1970-01-02", "type": "DATE"})),
-            Literal::Date(1)
-        );
-        assert_eq!(
-            lit(&json!({"value": "2000-03-01", "type": "DATE"})),
-            Literal::Date(11_017)
-        );
-        assert!(refused(&json!([{"value": "2001-02-29", "type": "DATE"}])).contains("not a DATE"));
-        assert_eq!(
-            lit(&json!({"value": "1970-01-01 00:00:01.5", "type": "TIMESTAMP"})),
-            Literal::Timestamp(1_500_000)
-        );
-        assert_eq!(
-            lit(&json!({"value": "1970-01-01T01:00:00+01:00", "type": "TIMESTAMP"})),
-            Literal::Timestamp(0)
-        );
-        assert_eq!(
-            lit(&json!({"value": "1970-01-01 00:00:00", "type": "TIMESTAMP_NTZ"})),
-            Literal::TimestampNtz(0)
-        );
-        assert!(
-            refused(&json!([{"value": "1970-01-01 00:00:00Z", "type": "TIMESTAMP_NTZ"}]))
-                .contains("not a timestamp")
+            lit(&json!({"value": "123", "type": "DECIMAL"})),
+            Literal::Decimal {
+                unscaled: 123,
+                data_type: DecimalType::try_new(10, 0).unwrap()
+            }
         );
     }
 

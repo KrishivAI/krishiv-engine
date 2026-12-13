@@ -443,7 +443,10 @@ mod tests {
         assert!(refused(r#"{"statement": 1}"#).contains("string"));
         assert!(refused(r#"{"statement": "x", "nope": 1}"#).contains("unknown field nope"));
         assert!(refused(r#"{"statement": "x", "session_id": "a"}"#).contains("not supported yet"));
-        assert!(refused(r#"{"statement": "x", "session_id": "a"}"#).contains("not supported yet"));
+        assert!(
+            refused(r#"{"statement": "x", "server_side_session_id": "a"}"#)
+                .contains("not supported yet")
+        );
         assert!(refused(r#"{"statement": "x", "wait_timeout": 31}"#).contains("0 to 30"));
         assert!(refused(r#"{"statement": "x", "wait_timeout": -1}"#).contains("0 to 30"));
         assert!(refused(r#"{"statement": "x", "wait_timeout": 1.5}"#).contains("0 to 30"));

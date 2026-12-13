@@ -329,8 +329,12 @@ async fn submit(State(inner): State<Arc<StatementInner>>, request: Request) -> R
         Ok(Admitted::New(r)) => r,
         Ok(Admitted::Replay(record)) => {
             // The key's first statement, as it is now: nothing runs a second time.
-            if !request.wait.is_zero() {
-                record.wait_final(request.wait).await;
+            // The retry carries the first request's wait and its on_wait_timeout: the first
+            // request's own handler may be gone (a dropped connection), and with it the cancel.
+            let snapshot = record.wait_final(request.wait).await;
+            if !snapshot.state.is_final() && request.on_wait_timeout == OnWaitTimeout::Cancel {
+                record.cancel();
+                record.wait_final(CANCEL_GRACE).await;
             }
             let mut response = statement_answer(&inner, &record).await;
             response

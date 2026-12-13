@@ -835,12 +835,16 @@ async fn bad_parameters_are_refused_and_unbound_markers_fail_the_statement() {
 }
 
 async fn submit_keyed(api: &Api, token: &str, key: &str, body: Value) -> Answer {
+    submit_keyed_raw(api, token, key, body.to_string()).await
+}
+
+async fn submit_keyed_raw(api: &Api, token: &str, key: &str, body: String) -> Answer {
     let mut request = Request::builder()
         .method("POST")
         .uri(BASE)
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .header("idempotency-key", key)
-        .body(Body::from(body.to_string()))
+        .body(Body::from(body))
         .expect("request");
     request.extensions_mut().insert(PeerInfo {
         remote: Some(SocketAddr::from(([127, 0, 0, 1], 40_000))),
@@ -870,11 +874,11 @@ async fn a_repeated_idempotency_key_answers_with_the_first_statement() {
         first.json()["result"].clone(),
     );
     // The same request, spaced and ordered differently, is the same request.
-    let again = submit_keyed(
+    let again = submit_keyed_raw(
         &api,
         OPERATOR,
         "key-1",
-        json!({"format": "json", "statement": "SELECT uuid() AS u"}),
+        "{ \"format\" : \"json\",\n  \"statement\":\"SELECT uuid() AS u\" }".to_owned(),
     )
     .await;
     assert_eq!(again.status, 200);
@@ -974,4 +978,87 @@ async fn a_result_past_the_statement_limit_fails_whether_kept_or_streamed() {
     .await
     .json();
     assert_eq!(ok["state"], "succeeded", "{ok}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replay_honours_on_wait_timeout_cancel_when_the_first_request_is_gone() {
+    let api = api();
+    let body = json!({"statement": SLOW, "wait_timeout": 1, "on_wait_timeout": "cancel"});
+    // The first request's connection drops while it waits: its handler, and its cancel, are gone.
+    let first = tokio::time::timeout(
+        Duration::from_millis(300),
+        submit_keyed(&api, OPERATOR, "retry", body.clone()),
+    )
+    .await;
+    assert!(first.is_err(), "the first request was still waiting");
+    let again = submit_keyed(&api, OPERATOR, "retry", body).await.json();
+    assert_eq!(again["state"], "cancelled", "{again}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_parameter_type_binds_and_reads_back_with_its_type() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT typeof(:a), :a, typeof(:b), :b, typeof(:c), :c, typeof(:d), :d, \
+                             typeof(:e), :e, typeof(:f), :f, typeof(:g), :g, typeof(:h), :h, \
+                             typeof(:i), :i, typeof(:j), :j, typeof(:k), :k",
+               "parameters": {
+                   "a": {"value": 7, "type": "TINYINT"},
+                   "b": {"value": 300, "type": "SMALLINT"},
+                   "c": {"value": 1.5, "type": "FLOAT"},
+                   "d": {"value": "true", "type": "BOOLEAN"},
+                   "e": {"value": "2026-12-13", "type": "DATE"},
+                   "f": {"value": "2026-12-13 09:00:00", "type": "TIMESTAMP"},
+                   "g": {"value": "2026-12-13 09:00:00", "type": "TIMESTAMP_NTZ"},
+                   "h": {"value": null, "type": "BIGINT"},
+                   "i": {"value": "1.50", "type": "DECIMAL(4,2)"},
+                   "j": {"value": 2.5, "type": "DOUBLE"},
+                   "k": {"value": "9", "type": "DECIMAL"}},
+               "settings": {"spark.sql.session.timeZone": "UTC"}, "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "succeeded", "{s}");
+    assert_eq!(
+        s["result"],
+        json!({"rows": [[
+            "tinyint", 7, "smallint", 300, "float", 1.5, "boolean", true,
+            "date", "2026-12-13", "timestamp", "2026-12-13T09:00:00Z",
+            "timestamp_ntz", "2026-12-13T09:00:00", "bigint", null,
+            "decimal(4,2)", "1.50", "double", 2.5, "decimal(10,0)", "9"
+        ]]}),
+        "{s}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timestamp_parameter_follows_the_session_time_zone_like_a_literal() {
+    let api = api();
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT :t = TIMESTAMP '2026-12-13 09:00:00' AS same, \
+                             :d = DATE '2026-12-13' AS same_day, \
+                             :n = TIMESTAMP_NTZ '2026-12-13 09:00:00' AS same_ntz",
+               "parameters": {"t": {"value": "2026-12-13 09:00:00", "type": "TIMESTAMP"},
+                              "d": {"value": "2026-12-13", "type": "DATE"},
+                              "n": {"value": "2026-12-13 09:00:00", "type": "TIMESTAMP_NTZ"}},
+               "settings": {"spark.sql.session.timeZone": "Asia/Kolkata"}, "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["result"], json!({"rows": [[true, true, true]]}), "{s}");
+    // A date alone is a timestamp too, as the literal reads it.
+    let s = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT :t = TIMESTAMP '2026-12-13' AS same",
+               "parameters": {"t": {"value": "2026-12-13", "type": "TIMESTAMP"}},
+               "settings": {"spark.sql.session.timeZone": "Asia/Kolkata"}, "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(s["result"], json!({"rows": [[true]]}), "{s}");
 }

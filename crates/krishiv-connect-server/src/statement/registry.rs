@@ -496,6 +496,98 @@ mod tests {
         assert!(r.get(&a.id, &owner("alice")).is_none());
     }
 
+    fn keyed(r: &Registry, who: &str, key: &str, fp: u64, now: Instant) -> Admitted {
+        r.admit_keyed(owner(who), Format::ArrowStream, key, fp, now)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_key_replays_its_first_statement_and_a_different_request_conflicts() {
+        let r = Registry::new(5);
+        let now = Instant::now();
+        let Admitted::New(first) = keyed(&r, "alice", "k", 1, now) else {
+            panic!("a new key admits");
+        };
+        let Admitted::Replay(again) = keyed(&r, "alice", "k", 1, now) else {
+            panic!("the same request replays");
+        };
+        assert_eq!(again.id, first.id);
+        assert!(matches!(
+            keyed(&r, "alice", "k", 2, now),
+            Admitted::Conflict
+        ));
+        // Neither the replay nor the conflict took a slot or made a record.
+        assert_eq!(lock(&r.inner).active.get(&owner("alice")).copied(), Some(1));
+        assert_eq!(lock(&r.inner).records.len(), 1);
+        // The key is the caller's own, and another key is another statement.
+        assert!(matches!(keyed(&r, "bob", "k", 1, now), Admitted::New(_)));
+        assert!(matches!(keyed(&r, "alice", "k2", 1, now), Admitted::New(_)));
+    }
+
+    #[test]
+    fn a_refused_admission_records_no_key() {
+        let r = Registry::new(1);
+        let now = Instant::now();
+        let _held = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        assert!(
+            r.admit_keyed(owner("alice"), Format::ArrowStream, "k", 1, now)
+                .is_err()
+        );
+        assert!(lock(&r.inner).keyed.is_empty());
+    }
+
+    #[test]
+    fn a_key_expires_after_its_ttl_and_when_its_statement_is_forgotten() {
+        let r = Registry::new(5);
+        let t0 = Instant::now();
+        let Admitted::New(first) = keyed(&r, "alice", "k", 1, t0) else {
+            panic!("new");
+        };
+        let almost = t0 + IDEMPOTENCY_TTL - Duration::from_secs(1);
+        assert!(matches!(
+            keyed(&r, "alice", "k", 1, almost),
+            Admitted::Replay(_)
+        ));
+        let Admitted::New(second) = keyed(&r, "alice", "k", 1, t0 + IDEMPOTENCY_TTL) else {
+            panic!("an expired key admits a new statement");
+        };
+        assert_ne!(second.id, first.id);
+        // A record the sweep forgot no longer answers its key (even with a different request).
+        let t1 = t0 + IDEMPOTENCY_TTL;
+        r.finish(&second, State::Succeeded, None, None, 0);
+        lock(&r.inner).records.remove(&second.id);
+        let Admitted::New(third) = keyed(&r, "alice", "k", 9, t1) else {
+            panic!("a forgotten statement admits a new one");
+        };
+        assert_ne!(third.id, second.id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn the_sweep_drops_expired_keys_and_keys_of_forgotten_statements() {
+        let r = Registry::new(5);
+        let ttl = Duration::from_secs(3600);
+        let Admitted::New(a) = keyed(&r, "alice", "old", 1, Instant::now()) else {
+            panic!("new");
+        };
+        r.finish(&a, State::Failed, None, None, 0);
+        assert!(matches!(
+            keyed(&r, "alice", "live", 1, Instant::now()),
+            Admitted::New(_)
+        ));
+        r.sweep(Instant::now(), ttl);
+        assert_eq!(lock(&r.inner).keyed.len(), 2, "nothing is old yet");
+        tokio::time::advance(IDEMPOTENCY_TTL).await;
+        r.sweep(Instant::now(), ttl);
+        assert!(
+            lock(&r.inner).keyed.is_empty(),
+            "both keys are past their ttl"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     #[expect(
         clippy::disallowed_methods,

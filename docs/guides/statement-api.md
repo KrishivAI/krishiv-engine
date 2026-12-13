@@ -45,9 +45,12 @@ Each statement runs in a fresh session, so temporary views and variables live on
 Write values as markers and send them in `parameters`, never spliced into the text. An array fills `?` markers in
 order; an object fills `:name` markers (names are letters, digits and underscores; a statement uses one kind). A
 value is a JSON string, number, boolean or null, or `{"value": .., "type": ..}` with `type` one of `BOOLEAN`,
-`TINYINT`, `SMALLINT`, `INT`, `BIGINT`, `FLOAT`, `DOUBLE`, `DECIMAL(p,s)`, `STRING`, `DATE` (`YYYY-MM-DD`),
-`TIMESTAMP` (`YYYY-MM-DD HH:MM:SS[.ffffff]`, optional `Z` or `+HH:MM`, else UTC) or `TIMESTAMP_NTZ`. Without a
-type a number is `INT` when it fits, else `BIGINT`, and a fraction is `DOUBLE`. Values only, not identifiers; at
+`TINYINT`, `SMALLINT`, `INT`, `BIGINT`, `FLOAT`, `DOUBLE`, `DECIMAL(p,s)` (a bare `DECIMAL` is `DECIMAL(10,0)`),
+`STRING`, `DATE`, `TIMESTAMP` or `TIMESTAMP_NTZ`. A `DATE` or timestamp value is read as the literal `DATE '..'` or
+`TIMESTAMP '..'` written in the statement would be: the forms Spark accepts, and for `TIMESTAMP` without an offset
+the session time zone (the `spark.sql.session.timeZone` of `settings`, else the server's). Without a type a string is
+`STRING`, a boolean `BOOLEAN`, a whole number `INT` when it fits, else `BIGINT`, and a number with a fraction or
+exponent `DOUBLE` (send `{"value": "1.5", "type": "DECIMAL(2,1)"}` for Spark's text rule, where `1.5` is a decimal). Values only, not identifiers; at
 most 1,024. A marker with no value fails the statement with `UNBOUND_SQL_PARAMETER`; a bad value is a `400`.
 
 ```sh
@@ -60,8 +63,9 @@ curl -s https://host:15002/api/sql/v1/statements -H "Authorization: Bearer $TOKE
 ### Retrying a `POST`
 
 Send an `Idempotency-Key` header (1 to 255 printable ASCII characters) and a repeated `POST` with the same key
-and the same body answers with the first statement, marked `Idempotent-Replayed: true`, instead of running it
-again. A key belongs to its caller. The same key with a different body is `422`. A key holds for as long as the
+and the same body (compared as parsed JSON, so spacing and key order do not matter) answers with the first statement,
+marked `Idempotent-Replayed: true`, instead of running it again. The replay applies its own `wait_timeout` and
+`on_wait_timeout` to that statement, and answers in the first statement's format whatever its `Accept` says. A key belongs to its caller (the same scope that reads and cancels a statement: a caller's read-only and writable tokens, and a front end acting for the same user, share it). The same key with a different body is `422`. A key holds for as long as the
 server process lives and at most 24 hours, and the first statement must still be known (statements are forgotten a
 day after they finish): a change that must not happen twice is written as a `MERGE` or checked by the caller.
 
