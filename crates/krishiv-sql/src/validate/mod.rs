@@ -70,15 +70,15 @@ use krishiv_common::error::{
     InvalidSqlSyntaxCreateFuncWithColumnConstraints,
     InvalidSqlSyntaxCreateFuncWithGeneratedColumnsAsParameters, InvalidSqlSyntaxEmptyInPredicate,
     InvalidSqlSyntaxEmptyPartitionValue, InvalidSqlSyntaxEmptyQuantifiedPattern,
-    InvalidSqlSyntaxInvalidTableValuedFuncName, InvalidSqlSyntaxInvalidWindowReference,
-    InvalidSqlSyntaxRepetitiveWindowDefinition, InvalidSqlSyntaxShowFunctionsInvalidPattern,
-    InvalidSqlSyntaxUnresolvedWindowReference, InvalidSqlSyntaxVariableTypeOrDefaultRequired,
-    InvalidStatementOrClause, KrishivError, LegacyErrorTemp0035, LegacyErrorTemp0051,
-    LegacyErrorTemp0064, LegacyErrorTemp1292, UnsupportedFeatureContinueExceptionHandler,
-    UnsupportedFeatureDescTableColumnJson, UnsupportedFeatureDescTableColumnPartition,
-    UnsupportedFeatureLateralJoinUsing, UnsupportedFeatureSchemaLevelCollations,
-    UnsupportedFeatureSetPropertiesAndDbproperties, UnsupportedFeatureSqlCursor,
-    UnsupportedFeatureTemporaryViewWithSchemaBindingMode,
+    InvalidSqlSyntaxInvalidTableValuedFuncName, InvalidSqlSyntaxInvalidWindowFrameBound,
+    InvalidSqlSyntaxInvalidWindowReference, InvalidSqlSyntaxRepetitiveWindowDefinition,
+    InvalidSqlSyntaxShowFunctionsInvalidPattern, InvalidSqlSyntaxUnresolvedWindowReference,
+    InvalidSqlSyntaxVariableTypeOrDefaultRequired, InvalidStatementOrClause, KrishivError,
+    LegacyErrorTemp0035, LegacyErrorTemp0051, LegacyErrorTemp0064, LegacyErrorTemp1292,
+    UnsupportedFeatureContinueExceptionHandler, UnsupportedFeatureDescTableColumnJson,
+    UnsupportedFeatureDescTableColumnPartition, UnsupportedFeatureLateralJoinUsing,
+    UnsupportedFeatureSchemaLevelCollations, UnsupportedFeatureSetPropertiesAndDbproperties,
+    UnsupportedFeatureSqlCursor, UnsupportedFeatureTemporaryViewWithSchemaBindingMode,
 };
 
 pub(crate) use self::types::data_type;
@@ -136,6 +136,8 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::DropVariable(_)
             | Statement::AddResource(_)
             | Statement::ListResource(_)
+            | Statement::Undrop(_)
+            | Statement::ShowDropped(_)
             | Statement::AccessControl(_) => return Ok(()),
             // A procedure's name, and each argument as the expression it is.
             Statement::Call(c) => {
@@ -1046,6 +1048,7 @@ impl Checker<'_> {
             DescribeKind::Function { name, .. } | DescribeKind::Namespace { name, .. } => {
                 self.ddl_name(name)
             }
+            DescribeKind::History { table, .. } => self.ddl_name(table),
             DescribeKind::Query { query, .. } => self.query(query),
         }
     }
@@ -1714,12 +1717,16 @@ impl Checker<'_> {
             if let FrameBoundKind::Preceding(e) | FrameBoundKind::Following(e) = &bound.kind {
                 self.expr(e)?;
                 if !foldable(e) {
-                    return Err(at(
+                    // Spark 4.3 gave the refusal its own class.
+                    let error: KrishivError = if self.opts.spark_4_3 {
+                        InvalidSqlSyntaxInvalidWindowFrameBound {}.into()
+                    } else {
                         LegacyErrorTemp0064 {
                             msg: "Frame bound value must be a literal.".to_owned(),
-                        },
-                        bound.span,
-                    ));
+                        }
+                        .into()
+                    };
+                    return Err(at(error, bound.span));
                 }
             }
         }

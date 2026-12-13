@@ -209,3 +209,146 @@ fn a_member_that_does_not_convert_keeps_its_cause_under_failfast() {
         }
     }
 }
+
+/// The cause `FAILFAST` names for a value that does not convert, as Spark
+/// 4.2.0 and 4.3.0 word it (runs of 2026-12-13): the field (`NULL` in an
+/// array), the opening bracket of an object or array, the type's SQL name.
+#[test]
+fn the_cause_of_a_value_that_does_not_convert_reads_as_sparks() {
+    let cause = |record: &str, ddl: &str, o: serde_json::Value| {
+        let t = krishiv_types::parse_data_type(&format!("struct<{ddl}>")).expect("ddl");
+        let DataType::Struct(fields) = t.to_arrow() else {
+            panic!("struct");
+        };
+        let schema = Arc::new(Schema::new(fields));
+        let e =
+            read(record.as_bytes(), &options(&o), &ScanRequest::all(schema)).expect_err("failfast");
+        e.causes().last().expect("a cause").to_string()
+    };
+    let field = |name: &str, value: &str, token: &str, target: &str| {
+        format!(
+            "Cannot parse the field name {name} and the value {value} of the JSON token type {token} \
+             to target Spark data type \"{target}\"."
+        )
+    };
+    let cast = |value: &str, target: &str| {
+        format!(
+            "The value {value} of the type \"STRING\" cannot be cast to \"{target}\" because it is \
+             malformed."
+        )
+    };
+    let empty =
+        |target: &str| format!("Failed to parse an empty string for data type \"{target}\".");
+    let deep = "array<struct<`a b`: string, c: array<map<string,int>>>>";
+    let deep_sql = "ARRAY<STRUCT<`a b`: STRING, c: ARRAY<MAP<STRING, INT>>>>";
+    for (record, ddl, want) in [
+        (
+            r#"{"v":7}"#,
+            format!("v {deep}"),
+            field("'v'", "7", "VALUE_NUMBER_INT", deep_sql),
+        ),
+        (
+            r#"{"it's":[1]}"#,
+            "`it's` int".into(),
+            field(r"'it\'s'", "[", "START_ARRAY", "INT"),
+        ),
+        (
+            r#"{"v":{"a":1}}"#,
+            "v date".into(),
+            field("'v'", "{", "START_OBJECT", "DATE"),
+        ),
+        (
+            r#"{"v":[[1]]}"#,
+            "v array<int>".into(),
+            field("NULL", "[", "START_ARRAY", "INT"),
+        ),
+        (
+            r#"{"v":{"k":7}}"#,
+            "v struct<k: struct<z: int>>".into(),
+            field("'k'", "7", "VALUE_NUMBER_INT", "STRUCT<z: INT>"),
+        ),
+        (
+            r#"{"v":""}"#,
+            "v map<string,int>".into(),
+            empty("MAP<STRING, INT>"),
+        ),
+        (r#"{"v":[""]}"#, "v array<int>".into(), empty("INT")),
+        (r#"{"v":"z'z"}"#, "v date".into(), cast(r"'z\'z'", "DATE")),
+        (
+            r#"{"v":"2020-13-45"}"#,
+            "v timestamp".into(),
+            cast("'2020-13-45'", "TIMESTAMP"),
+        ),
+        (
+            r#"{"v":[{"k":"abc"}]}"#,
+            "v array<struct<k: double>>".into(),
+            "Cannot parse the value 'abc' of the field `k` as target spark data type DoubleType"
+                .into(),
+        ),
+        (
+            r#"{"v":"abc"}"#,
+            "v float".into(),
+            "Cannot parse the value 'abc' of the field `v` as target spark data type FloatType"
+                .into(),
+        ),
+    ] {
+        let got = cause(record, &ddl, serde_json::json!({"mode": "FAILFAST"}));
+        assert!(got.contains(&want), "{record} {ddl}: {got}\nwant {want}");
+    }
+    // A pattern's failure is Java's own: the record's error has no cause with a class.
+    for (ddl, option) in [("v date", "dateFormat"), ("v timestamp", "timestampFormat")] {
+        let got = cause(
+            r#"{"v":"zz"}"#,
+            ddl,
+            serde_json::json!({"mode": "FAILFAST", option: "dd/MM/yyyy"}),
+        );
+        assert!(got.contains("Malformed records are detected"), "{got}");
+    }
+}
+
+/// A record with many failed values builds one error, the one `FAILFAST`
+/// shows, and none in the other modes: a float's error holds the whole
+/// record's text.
+#[test]
+fn a_record_builds_the_error_of_its_first_failure_only() {
+    let real = |n: &str| Field::new(n, DataType::Float64, true);
+    let element = DataType::Struct(vec![real("f"), real("g")].into());
+    let list = DataType::List(Arc::new(Field::new("element", element, true)));
+    let schema = Arc::new(Schema::new(vec![real("f"), Field::new("a", list, true)]));
+    let req = ScanRequest::all(schema);
+    let many = |one: &str| vec![one; 2_000].join(",");
+    let records = [
+        format!("{{\"a\":[{}]}}\n", many(r#"{"f":"x"}"#)),
+        format!("{{\"a\":[{}]}}\n", many(r#"{"f":[1],"g":{}}"#)),
+        format!("{{{}}}\n", many(r#""f":"x""#)),
+        format!("{{{}}}\n", many(r#""a":1"#)),
+        format!("[{}]\n", many(r#"{"f":"x"}"#)),
+    ];
+    let built = || super::convert::BUILT.with(std::cell::Cell::get);
+    for record in &records {
+        for (mode, errors) in [("FAILFAST", 1), ("PERMISSIVE", 0), ("DROPMALFORMED", 0)] {
+            let before = built();
+            let got = read(
+                record.as_bytes(),
+                &options(&serde_json::json!({"mode": mode})),
+                &req,
+            );
+            assert_eq!(got.is_err(), mode == "FAILFAST", "{mode}");
+            assert_eq!(built() - before, errors, "{mode}: {}", &record[..30]);
+        }
+    }
+}
+
+/// An array's element that fails outright fails the array with its own error,
+/// not that of a partial element before it (Spark 4.2.0 run of 2026-12-13).
+#[test]
+fn an_element_that_fails_outright_gives_the_array_its_error() {
+    let pair = DataType::Struct(vec![Field::new("y", DataType::Int64, true)].into());
+    let list = DataType::List(Arc::new(Field::new("element", pair, true)));
+    let req = ScanRequest::all(Arc::new(Schema::new(vec![Field::new("a", list, true)])));
+    let o = options(&serde_json::json!({"mode": "FAILFAST"}));
+    let e = read(b"{\"a\":[{\"y\":[1]},7]}\n", &o, &req).expect_err("a bad record");
+    let cause = e.causes().last().expect("a cause");
+    assert_eq!(cause.error_class(), ErrorClass::CannotParseJsonField);
+    assert!(cause.to_string().contains("STRUCT<y: BIGINT>"), "{cause}");
+}

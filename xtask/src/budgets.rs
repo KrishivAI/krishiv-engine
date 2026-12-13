@@ -311,6 +311,12 @@ pub struct Budgets {
     /// values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wheel_bytes: Option<BTreeMap<String, u64>>,
+    /// Third-party crates linked by each artifact of the packaging matrix (wheel, CLI release binaries, image,
+    /// `cargo install`, the `krishiv` crate default and `full`, npm addon), keyed by its matrix key and resolved from
+    /// the release feature lists (`crate::packaging::artifact_crates`, 0.4 IE-13c). Gated per artifact; an
+    /// artifact missing from the baseline is shown, not compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_crates: Option<BTreeMap<String, u64>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -491,6 +497,31 @@ pub fn compare(base: &Budgets, now: &Budgets) -> Comparison {
             }
         }
     }
+    if let Some(n) = &now.artifact_crates {
+        let b = base.artifact_crates.as_ref();
+        for (artifact, &count) in n {
+            let name = format!("third-party crates: {artifact}");
+            match b.and_then(|b| b.get(artifact)) {
+                Some(&was) => {
+                    let pct = growth_pct(was, count);
+                    let flag = if over_budget(was, count) {
+                        violations.push(format!(
+                            "{name}: {was} -> {count} ({pct:+.1}%) exceeds {MAX_GROWTH_PERCENT}% budget"
+                        ));
+                        " OVER BUDGET"
+                    } else {
+                        ""
+                    };
+                    markdown.push_str(&format!(
+                        "| {name} | {was} | {count} | {pct:+.1}%{flag} |\n"
+                    ));
+                }
+                None => {
+                    markdown.push_str(&format!("| {name} | n/a | {count} | not compared |\n"));
+                }
+            }
+        }
+    }
     if let (Some(b), Some(n)) = (&base.unsafe_sites, &now.unsafe_sites) {
         for (krate, &count) in n {
             let was = b.get(krate).copied().unwrap_or(0);
@@ -526,7 +557,45 @@ mod tests {
             clean_build_secs: None,
             unsafe_sites: None,
             wheel_bytes: None,
+            artifact_crates: None,
         }
+    }
+
+    #[test]
+    fn each_artifacts_crate_count_is_gated_and_a_new_artifact_is_not_compared() {
+        let with = |pairs: &[(&str, u64)]| Budgets {
+            artifact_crates: Some(pairs.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect()),
+            ..b(1, None)
+        };
+        let base = with(&[("wheel", 100), ("npm", 40)]);
+        assert!(
+            compare(&base, &with(&[("wheel", 105), ("npm", 40)]))
+                .violations
+                .is_empty()
+        );
+        let c = compare(
+            &base,
+            &with(&[("wheel", 106), ("npm", 40), ("crate-full", 300)]),
+        );
+        assert_eq!(c.violations.len(), 1, "{:?}", c.violations);
+        assert!(
+            c.violations[0].starts_with("third-party crates: wheel: 100 -> 106"),
+            "{:?}",
+            c.violations
+        );
+        assert!(
+            c.markdown
+                .contains("| third-party crates: crate-full | n/a | 300 | not compared |"),
+            "{}",
+            c.markdown
+        );
+        // A baseline that never measured them compares nothing.
+        assert!(
+            compare(&b(1, None), &with(&[("wheel", 1000)]))
+                .violations
+                .is_empty()
+        );
+        assert_eq!(c.verdict(true, false), Ok(true));
     }
 
     #[test]

@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use arrow_schema::{Schema, SchemaRef};
 
-pub(crate) use self::datetime::{Datetimes, Parsed};
+pub(crate) use self::datetime::{Datetimes, Parsed, cast_invalid_input, sql_text};
 
 /// The session's `TIME` gate, carried to the CSV and JSON readers as an
 /// option named as the conf (`OptionSchema::with_conf_fallbacks`): schema
@@ -97,6 +97,12 @@ pub(crate) fn prefer_date(
 pub(crate) fn legacy_parser(o: &crate::options::FormatOptions) -> bool {
     o.str(PARSER_POLICY_CONF)
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("LEGACY"))
+}
+
+/// Whether the session's parser policy is `EXCEPTION` ([`PARSER_POLICY_CONF`]).
+pub(crate) fn exception_parser(o: &crate::options::FormatOptions) -> bool {
+    o.str(PARSER_POLICY_CONF)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("EXCEPTION"))
 }
 
 /// Whether schema inference may give `TIME`: the session's gate and its
