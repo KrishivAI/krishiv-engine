@@ -833,8 +833,8 @@ def mode_checks() -> list[str]:
                         problems.append(
                             f"profiles: the menu lists {links}, not only History"
                         )
-                    # Every page but a query's own, and but the three a server alone has.
-                    if mode == "embedded" and len(links) != len(PAGES) - 4:
+                    # Every page but a query's own and the four a server alone has.
+                    if mode == "embedded" and len(links) != len(PAGES) - 5:
                         problems.append(f"embedded: the menu lists {links}")
                     tail = fixture_server.SESSION_ID[-8:]
                     if mode == "embedded" and tail not in page.inner_text("header"):
