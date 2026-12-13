@@ -136,7 +136,7 @@
     {/snippet}
   </ResponsiveTable>
   {#if q.data.truncated}
-    <p class="mt-3 text-muted-foreground">Only the 1,000 streams started last are listed.</p>
+    <p class="mt-3 text-muted-foreground">At most 1,000 streams are listed: running and starting ones first, newest first within each group.</p>
   {/if}
 {/if}
 <p class="mt-3 text-muted-foreground">
