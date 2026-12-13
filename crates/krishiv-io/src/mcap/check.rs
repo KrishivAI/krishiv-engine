@@ -86,12 +86,14 @@ impl<'a> Body<'a> {
 }
 
 /// Checks that every length field of the record `opcode` with `body` lies
-/// within the body. Unknown opcodes (private records) pass: they are skipped,
+/// within the body. Opcode `0x00` is reserved as invalid and refused; other
+/// unknown opcodes (private and future records) pass: they are skipped,
 /// never parsed.
 pub(crate) fn record(opcode: u8, body: &[u8]) -> Result<(), String> {
     let mut b = Body { b: body, at: 0 };
     let r = &mut b;
     match opcode {
+        0x00 => return Err("a record of the reserved opcode 0x00".to_owned()),
         // Header: profile, library.
         0x01 => {
             r.bytes32()?;
@@ -197,7 +199,9 @@ mod tests {
         stats.extend_from_slice(&7u32.to_le_bytes());
         stats.extend_from_slice(&[0; 7]);
         assert!(record(0x0B, &stats).is_err());
-        // Private records are not parsed.
+        // Private and future records are not parsed; opcode 0x00 is invalid.
         assert!(record(0x80, &[1, 2, 3]).is_ok());
+        assert!(record(0x10, &[]).is_ok());
+        assert!(record(0x00, &[]).is_err());
     }
 }

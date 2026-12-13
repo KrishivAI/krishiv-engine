@@ -26,7 +26,7 @@ use mcap::sans_io::{
 };
 
 use super::check;
-use super::codec::decompressors;
+use super::codec::{Lz4Chunk, ZstdChunk, crc32, decompressors, inflate, scratch_bytes};
 use super::meta::{Catalog, ChunkUnit, McapMetadata, per_channel_total};
 use super::options::Table;
 use super::typed::message_column;
@@ -64,10 +64,12 @@ pub(crate) fn mcap_error(e: McapError) -> FormatError {
 /// `limit` bytes is the `maxChunkBytes` refusal.
 fn read_error(e: McapError, limit: usize) -> FormatError {
     match e {
-        McapError::ChunkTooLarge(_) => FormatError::ChunkTooLarge {
-            codec: "MCAP".to_owned(),
-            limit,
-        },
+        McapError::ChunkTooLarge(_) | McapError::RecordTooLarge { .. } => {
+            FormatError::ChunkTooLarge {
+                codec: "MCAP".to_owned(),
+                limit,
+            }
+        }
         other => mcap_error(other),
     }
 }
@@ -167,8 +169,13 @@ impl MessageRows {
         self.topic.len()
     }
 
+    /// The value bytes held: payloads and the three string columns, so a
+    /// batch of small messages on long topics still flushes in time.
     fn bytes(&self) -> usize {
         self.payload.values_slice().len()
+            + self.topic.values_slice().len()
+            + self.message_encoding.values_slice().len()
+            + self.schema_name.values_slice().len()
     }
 
     fn finish(&mut self) -> FormatResult<Vec<(&'static str, ArrayRef)>> {
@@ -218,6 +225,8 @@ struct RecordRows {
     create_time: Int64Builder,
     data: BinaryBuilder,
     metadata: MapBuilder<StringBuilder, StringBuilder>,
+    /// The key and value bytes appended to `metadata` since the last batch.
+    meta_bytes: usize,
 }
 
 impl RecordRows {
@@ -229,11 +238,21 @@ impl RecordRows {
             create_time: Int64Builder::new(),
             data: BinaryBuilder::new(),
             metadata: map_builder(),
+            meta_bytes: 0,
         }
     }
 
     fn len(&self) -> usize {
         self.name.len()
+    }
+
+    /// The value bytes held: names, media types, attachment data and
+    /// metadata keys and values.
+    fn bytes(&self) -> usize {
+        self.name.values_slice().len()
+            + self.media_type.values_slice().len()
+            + self.data.values_slice().len()
+            + self.meta_bytes
     }
 
     fn push(&mut self, table: Table, record: Record<'_>) -> FormatResult<()> {
@@ -250,6 +269,11 @@ impl RecordRows {
             }
             (Table::Metadata, Record::Metadata(m)) => {
                 self.name.append_value(&m.name);
+                self.meta_bytes += m
+                    .metadata
+                    .iter()
+                    .map(|(k, v)| k.len() + v.len())
+                    .sum::<usize>();
                 append_map(&mut self.metadata, &m.metadata)
             }
             (_, other) => Err(corrupt(format!(
@@ -260,6 +284,7 @@ impl RecordRows {
     }
 
     fn finish(&mut self) -> Vec<(&'static str, ArrayRef)> {
+        self.meta_bytes = 0;
         vec![
             ("name", Arc::new(self.name.finish())),
             ("media_type", Arc::new(self.media_type.finish())),
@@ -363,6 +388,9 @@ enum State {
         /// The units, in file order; `next` is the next to fetch.
         units: Vec<ChunkUnit>,
         next: usize,
+        /// The codecs chunks are inflated with before their CRC is checked
+        /// and they are handed to `reader` (as uncompressed chunks).
+        codecs: Box<(ZstdChunk, Lz4Chunk)>,
     },
     Linear(Box<Linear>),
     Catalog,
@@ -466,8 +494,10 @@ impl McapDecoder {
                 let Some(summary) = &meta.summary else {
                     return Err(corrupt("an indexed read without a summary"));
                 };
+                // The reader is told every chunk is uncompressed: chunks are
+                // inflated and their CRC checked here, then handed over.
                 let mut scoped = summary.clone();
-                scoped.chunk_indexes = chunks.iter().map(|c| c.index.clone()).collect();
+                scoped.chunk_indexes = chunks.iter().map(plain_index).collect();
                 let mut ro = IndexedReaderOptions::new()
                     .with_order(ReadOrder::File)
                     .with_record_length_limit(opts.max_chunk);
@@ -483,15 +513,12 @@ impl McapDecoder {
                 for c in &chunks {
                     check_chunk(c, opts.max_chunk)?;
                 }
-                let mut reader =
-                    IndexedReader::new_with_options(&scoped, ro).map_err(mcap_error)?;
-                let (zstd, lz4) = decompressors();
-                reader.add_decompressor(zstd).map_err(mcap_error)?;
-                reader.add_decompressor(lz4).map_err(mcap_error)?;
+                let reader = IndexedReader::new_with_options(&scoped, ro).map_err(mcap_error)?;
                 State::Chunks {
                     reader: Box::new(reader),
                     units: chunks,
                     next: 0,
+                    codecs: Box::new(decompressors()),
                 }
             }
         };
@@ -517,10 +544,11 @@ impl McapDecoder {
         })
     }
 
-    /// Whether the inflated size `size` of the chunk at `at` is reserved;
-    /// if not, announces it (see [`Step::NeedData`]), refusing a chunk over
-    /// `maxChunkBytes` before anything is built for it.
-    fn reserved(&mut self, at: u64, size: u64, codec: &str) -> FormatResult<bool> {
+    /// Whether the inflated size `size` of the chunk at `at` is reserved,
+    /// with `extra` bytes of scratch; if not, announces it (see
+    /// [`Step::NeedData`]), refusing a chunk over `maxChunkBytes` before
+    /// anything is built for it.
+    fn reserved(&mut self, at: u64, size: u64, codec: &str, extra: usize) -> FormatResult<bool> {
         let limit = self.meta.opts.max_chunk;
         let size = usize::try_from(size)
             .ok()
@@ -537,7 +565,7 @@ impl McapDecoder {
             return Ok(true);
         }
         self.asked = Some(at);
-        self.chunk_bytes = size;
+        self.chunk_bytes = size.saturating_add(extra);
         Ok(false)
     }
 
@@ -626,6 +654,7 @@ impl McapDecoder {
         self.messages.len() >= BATCH_ROWS
             || self.messages.bytes() >= BATCH_BYTES
             || self.records.len() >= BATCH_ROWS
+            || self.records.bytes() >= BATCH_BYTES
     }
 
     /// The rest of a read that is out of input: the last batch, then done.
@@ -649,6 +678,7 @@ impl McapDecoder {
                 reader,
                 units,
                 next,
+                ..
             } = &mut self.state
             else {
                 return Err(corrupt("a chunk read out of order"));
@@ -668,32 +698,74 @@ impl McapDecoder {
                     }
                 }
                 Some(Ok(IndexedReadEvent::ReadChunkRequest { offset, length })) => {
-                    let Some(unit) = units[*next..].iter().position(|u| u.data.start == offset)
+                    let Some(unit) = units[*next..]
+                        .iter()
+                        .position(|u| u.bytes.start.checked_add(PLAIN_DATA) == Some(offset))
                     else {
                         return Err(corrupt("a chunk request outside the scan's units"));
                     };
                     let unit = &units[*next + unit];
-                    if unit.data.end - unit.data.start != length as u64 {
+                    if unit.index.uncompressed_size != length as u64 {
                         return Err(corrupt("a chunk request of the wrong length"));
                     }
-                    let range = unit.data.clone();
+                    // The chunk's header (for its CRC) and its data.
+                    let range = unit.bytes.start..unit.data.end;
                     let size = unit.index.uncompressed_size;
                     let codec = unit.index.compression.clone();
+                    let header = usize::try_from(unit.data.start - unit.bytes.start)
+                        .map_err(|_| corrupt("a chunk header too large"))?;
+                    // An inflated copy is made before the reader takes its own.
+                    let extra = if codec.is_empty() {
+                        0
+                    } else {
+                        usize::try_from(size)
+                            .unwrap_or(usize::MAX)
+                            .saturating_add(scratch_bytes(&codec, unit.index.compressed_size))
+                    };
                     if !self.holds(&range) {
                         return Ok(Step::NeedData(vec![range]));
                     }
-                    if !self.reserved(range.start, size, &codec)? {
+                    if !self.reserved(range.start, size, &codec, extra)? {
                         return Ok(Step::NeedData(Vec::new()));
                     }
                     let Some(bytes) = self.take(&range) else {
                         return Ok(Step::NeedData(vec![range]));
                     };
-                    let State::Chunks { reader, next, .. } = &mut self.state else {
+                    let State::Chunks {
+                        reader,
+                        next,
+                        codecs,
+                        ..
+                    } = &mut self.state
+                    else {
                         return Err(corrupt("a chunk read out of order"));
                     };
+                    let field = |at: usize, n: usize| {
+                        bytes
+                            .get(9 + at..9 + at + n)
+                            .ok_or_else(|| corrupt("a truncated chunk header"))
+                    };
+                    let mut word = [0_u8; 8];
+                    word.copy_from_slice(field(16, 8)?);
+                    if u64::from_le_bytes(word) != size {
+                        return Err(corrupt("a chunk whose size disagrees with its chunk index"));
+                    }
+                    let mut crc = [0_u8; 4];
+                    crc.copy_from_slice(field(24, 4)?);
+                    let crc = u32::from_le_bytes(crc);
+                    let data = bytes.slice(header..);
+                    let plain = if codec.is_empty() {
+                        data
+                    } else {
+                        let n = usize::try_from(size).unwrap_or(usize::MAX);
+                        Bytes::from(inflate(codecs, &codec, &data, n).map_err(mcap_error)?)
+                    };
+                    if crc != 0 && crc32(&plain) != crc {
+                        return Err(corrupt("a chunk whose CRC does not match its data"));
+                    }
                     reader
-                        .insert_chunk_record_data(offset, &bytes)
-                        .map_err(mcap_error)?;
+                        .insert_chunk_record_data(offset, &plain)
+                        .map_err(|e| read_error(e, self.meta.opts.max_chunk))?;
                     *next += 1;
                 }
             }
@@ -741,39 +813,62 @@ impl McapDecoder {
                             // A chunk is reserved before the reader is handed
                             // its first byte past the chunk's header.
                             let mut until = start + b.len() as u64;
-                            if let Some((at, size, codec)) = next_chunk(lin, start, &b)
-                                && lin.pos + n as u64 > at
-                            {
-                                if !self.reserved(at, size, &codec)? {
-                                    return Ok(Step::NeedData(Vec::new()));
+                            match next_chunk(lin, start, &b) {
+                                Some(Walk::Blocked(at)) if lin.pos < at => {
+                                    until = until.min(at);
                                 }
-                                if codec.is_empty() {
-                                    let State::Linear(lin) = &mut self.state else {
-                                        return Err(corrupt("a linear read out of order"));
-                                    };
-                                    if lin.plain_checked != Some(at) {
-                                        let max = self.meta.opts.max_chunk;
-                                        match plain_chunk(at, start, &b, self.meta.size, max)? {
-                                            Some(range) => {
-                                                // Fetch the whole chunk, then check it.
-                                                let Some(bytes) = self.take(&range) else {
-                                                    return Ok(Step::NeedData(vec![range]));
-                                                };
-                                                let State::Linear(lin) = &mut self.state else {
-                                                    return Err(corrupt(
-                                                        "a linear read out of order",
-                                                    ));
-                                                };
-                                                lin.window = Some((range.start, bytes));
-                                                continue;
+                                Some(Walk::Blocked(at)) => {
+                                    // At a header the window cuts: fetch again
+                                    // from it, unless the window already
+                                    // starts there.
+                                    if start == at {
+                                        return Err(if until >= size {
+                                            corrupt(
+                                                "a record header cut off by the end of the file",
+                                            )
+                                        } else {
+                                            corrupt("a chunk header longer than the read window")
+                                        });
+                                    }
+                                    lin.window = None;
+                                    continue;
+                                }
+                                Some(Walk::Chunk(at, chunk, codec, len))
+                                    if lin.pos + n as u64 > at =>
+                                {
+                                    let extra = scratch_bytes(&codec, len);
+                                    if !self.reserved(at, chunk, &codec, extra)? {
+                                        return Ok(Step::NeedData(Vec::new()));
+                                    }
+                                    if codec.is_empty() {
+                                        let State::Linear(lin) = &mut self.state else {
+                                            return Err(corrupt("a linear read out of order"));
+                                        };
+                                        if lin.plain_checked != Some(at) {
+                                            let max = self.meta.opts.max_chunk;
+                                            match plain_chunk(at, start, &b, size, max)? {
+                                                Some(range) => {
+                                                    // Fetch the whole chunk, then check it.
+                                                    let Some(bytes) = self.take(&range) else {
+                                                        return Ok(Step::NeedData(vec![range]));
+                                                    };
+                                                    let State::Linear(lin) = &mut self.state else {
+                                                        return Err(corrupt(
+                                                            "a linear read out of order",
+                                                        ));
+                                                    };
+                                                    lin.window = Some((range.start, bytes));
+                                                    continue;
+                                                }
+                                                None => lin.plain_checked = Some(at),
                                             }
-                                            None => lin.plain_checked = Some(at),
                                         }
                                     }
+                                    // Up to the chunk's first byte: the walk then
+                                    // moves past it to the next chunk.
+                                    until = until.min(at + 1);
                                 }
-                                // Up to the chunk's first byte: the walk then
-                                // moves past it to the next chunk.
-                                until = until.min(at + 1);
+                                _ => {}
                             }
                             let State::Linear(lin) = &mut self.state else {
                                 return Err(corrupt("a linear read out of order"));
@@ -859,6 +954,15 @@ impl McapDecoder {
             let Some(range) = units.get(*next).cloned() else {
                 return self.finish();
             };
+            let limit = self.meta.opts.max_chunk;
+            if usize::try_from(range.end.saturating_sub(range.start).saturating_sub(9))
+                .map_or(true, |n| n > limit)
+            {
+                return Err(FormatError::ChunkTooLarge {
+                    codec: "MCAP".to_owned(),
+                    limit,
+                });
+            }
             let Some(bytes) = self.take(&range) else {
                 return Ok(Step::NeedData(vec![range]));
             };
@@ -881,39 +985,68 @@ impl McapDecoder {
     }
 }
 
-/// Walks the record headers of `lin` that start before its position, in the
-/// fetched window `b` (from `start`), up to the next chunk: its offset,
-/// inflated size and compression, while its header is in the window. A
-/// header that cannot be read ends the walk (the reader reports the
+/// Where the data of an uncompressed chunk record starts: opcode, length,
+/// start and end times, size, CRC, an empty compression string and the
+/// records' length.
+const PLAIN_DATA: u64 = 1 + 8 + 8 + 8 + 8 + 4 + 4 + 8;
+
+/// The index of `c` as the indexed reader is given it: uncompressed, since
+/// chunks are inflated before it reads them.
+fn plain_index(c: &ChunkUnit) -> mcap::records::ChunkIndex {
+    let mut index = c.index.clone();
+    index.compression = String::new();
+    index.compressed_size = index.uncompressed_size;
+    index
+}
+
+/// Where the walk of [`next_chunk`] stopped.
+enum Walk {
+    /// The next chunk: its offset, inflated size, compression and record
+    /// length.
+    Chunk(u64, u64, String, u64),
+    /// The header of the record at this offset is not wholly in the window:
+    /// the reader is fed up to it, then the window is fetched again from it.
+    Blocked(u64),
+}
+
+/// Walks the record headers of `lin` in the fetched window `b` (from
+/// `start`) up to the next chunk at or after the reader's position, or up
+/// to a header the window does not wholly hold. `None` once past the
+/// footer, or on a header that cannot be read (the reader reports the
 /// damage).
-fn next_chunk(lin: &mut Linear, start: u64, b: &Bytes) -> Option<(u64, u64, String)> {
-    let end = start + b.len() as u64;
+fn next_chunk(lin: &mut Linear, start: u64, b: &Bytes) -> Option<Walk> {
     loop {
         let at = lin.next_record?;
-        if at < start || at + 9 > end {
-            // Not in this window yet (the reader is before it), or the
-            // header spans windows: read once the window moves.
+        let Some(i) = at.checked_sub(start).and_then(|i| usize::try_from(i).ok()) else {
+            // Behind the window: a window always starts at the reader, and
+            // the reader never passes a header the walk has not read.
             return None;
-        }
-        let i = usize::try_from(at - start).ok()?;
-        let opcode = b[i];
-        let len = u64::from_le_bytes(b[i + 1..i + 9].try_into().ok()?);
+        };
+        let Some(head) = b.get(i..).and_then(|h| h.get(..9)) else {
+            return Some(Walk::Blocked(at));
+        };
+        let opcode = head[0];
+        let len = u64::from_le_bytes(head[1..9].try_into().ok()?);
         let next = at.checked_add(9)?.checked_add(len);
         if opcode == 0x06 {
             // message_start_time, message_end_time, uncompressed_size,
             // uncompressed_crc, compression (u32 length + text).
             let h = i + 9;
-            if b.len() < h + 32 {
-                return None;
-            }
-            let size = u64::from_le_bytes(b[h + 16..h + 24].try_into().ok()?);
-            let compressed_len = u32::from_le_bytes(b[h + 28..h + 32].try_into().ok()?) as usize;
-            let codec = b
-                .get(h + 32..h + 32 + compressed_len)
-                .map(|c| String::from_utf8_lossy(c).into_owned())
-                .unwrap_or_default();
+            let Some(fixed) = b.get(h..).and_then(|f| f.get(..32)) else {
+                return Some(Walk::Blocked(at));
+            };
+            let size = u64::from_le_bytes(fixed[16..24].try_into().ok()?);
+            let compression_len = u32::from_le_bytes(fixed[28..32].try_into().ok()?) as usize;
+            let Some(codec) = b.get(h + 32..).and_then(|c| c.get(..compression_len)) else {
+                return Some(Walk::Blocked(at));
+            };
             if lin.pos <= at {
-                return Some((at, size, codec));
+                return Some(Walk::Chunk(
+                    at,
+                    size,
+                    String::from_utf8_lossy(codec).into_owned(),
+                    len,
+                ));
             }
         }
         lin.next_record = if opcode == 0x02 { None } else { next };
@@ -972,10 +1105,12 @@ fn check_plain(body: &[u8]) -> Result<(), String> {
         .get(at..at + 8)
         .map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8])))
         .ok_or("a truncated chunk header")?;
-    let records = body.get(at + 8..).ok_or("a truncated chunk")?;
-    if n != records.len() as u64 {
-        return Err("a chunk whose record size disagrees with its length".to_owned());
-    }
+    // Bytes after the records are fields a later version adds: skipped.
+    let records = usize::try_from(n)
+        .ok()
+        .and_then(|n| (at + 8).checked_add(n))
+        .and_then(|end| body.get(at + 8..end))
+        .ok_or("a chunk whose records run past its end")?;
     let mut pos = 0usize;
     while pos < records.len() {
         let len = records
@@ -1079,12 +1214,23 @@ impl Decoder for McapDecoder {
         self.messages
             .bytes()
             .saturating_add(self.messages.len() * 64)
+            .saturating_add(self.records.bytes())
+            .saturating_add(self.records.len() * 64)
     }
 
     fn next_decode_bytes(&self) -> usize {
         match &self.state {
             State::Chunks { units, next, .. } => units.get(*next).map_or(0, |u| {
-                usize::try_from(u.index.uncompressed_size).unwrap_or(usize::MAX)
+                let size = usize::try_from(u.index.uncompressed_size).unwrap_or(usize::MAX);
+                if u.index.compression.is_empty() {
+                    size
+                } else {
+                    // The inflated copy, the reader's own, and the scratch.
+                    size.saturating_mul(2).saturating_add(scratch_bytes(
+                        &u.index.compression,
+                        u.index.compressed_size,
+                    ))
+                }
             }),
             State::Linear(_) => self.meta.opts.max_chunk.min(LINEAR_WINDOW_BYTES * 2),
             _ => 0,
@@ -1093,5 +1239,79 @@ impl Decoder for McapDecoder {
 
     fn metrics(&self) -> ScanUnitMetrics {
         self.metrics
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    fn linear() -> Linear {
+        Linear {
+            reader: LinearReader::new(),
+            pos: 8,
+            window: None,
+            catalog: Catalog::default(),
+            counts: BTreeMap::new(),
+            finished: false,
+            next_record: Some(8),
+            plain_checked: None,
+        }
+    }
+
+    /// Magic, a 4-byte header record, then an lz4 chunk record of 100
+    /// inflated bytes whose data is 10 bytes.
+    fn file() -> Vec<u8> {
+        let mut b = mcap::MAGIC.to_vec();
+        b.push(0x01);
+        b.extend_from_slice(&4u64.to_le_bytes());
+        b.extend_from_slice(&[0; 4]);
+        let mut chunk = [0u8; 16].to_vec();
+        chunk.extend_from_slice(&100u64.to_le_bytes());
+        chunk.extend_from_slice(&0u32.to_le_bytes());
+        chunk.extend_from_slice(&3u32.to_le_bytes());
+        chunk.extend_from_slice(b"lz4");
+        chunk.extend_from_slice(&10u64.to_le_bytes());
+        chunk.extend_from_slice(&[0; 10]);
+        b.push(0x06);
+        b.extend_from_slice(&(chunk.len() as u64).to_le_bytes());
+        b.extend_from_slice(&chunk);
+        b
+    }
+
+    #[test]
+    fn a_header_the_window_cuts_blocks_the_walk_there() {
+        let f = file();
+        let chunk_at = 8 + 9 + 4;
+        // Every window from the start that cuts a header stops the walk at
+        // that header; a window holding the chunk's header finds it.
+        for end in 9..f.len() {
+            let mut lin = linear();
+            let b = Bytes::copy_from_slice(&f[..end]);
+            let got = next_chunk(&mut lin, 0, &b);
+            let header_end = chunk_at + 9 + 32 + 3;
+            match got {
+                Some(Walk::Blocked(at)) if end < 8 + 9 => assert_eq!(at, 8),
+                Some(Walk::Blocked(at)) => {
+                    assert_eq!(at, chunk_at as u64, "{end}");
+                    assert!(end < header_end, "{end}");
+                }
+                Some(Walk::Chunk(at, size, codec, len)) => {
+                    assert!(end >= header_end, "{end}");
+                    assert_eq!((at, size, codec.as_str()), (chunk_at as u64, 100, "lz4"));
+                    assert_eq!(len, (f.len() - chunk_at - 9) as u64);
+                }
+                None => panic!("the walk ended at {end}"),
+            }
+        }
+        // A window that starts at the cut header reads it.
+        let mut lin = linear();
+        lin.pos = chunk_at as u64;
+        lin.next_record = Some(chunk_at as u64);
+        let b = Bytes::copy_from_slice(&f[chunk_at..]);
+        assert!(matches!(
+            next_chunk(&mut lin, chunk_at as u64, &b),
+            Some(Walk::Chunk(..))
+        ));
     }
 }

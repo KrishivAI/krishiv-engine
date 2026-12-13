@@ -90,9 +90,19 @@ fn json_messages_decode_through_the_json_schema_or_message_schema() {
             r#"{"battery":98.5,"charging":false,"errors":[0],"label":"run-1","wheel":{"left":0.1,"right":0.2}}"#
         )
     );
-    // A missing field is NULL; an extra field is not read.
-    assert!(!m[7].as_deref().unwrap().contains("label"), "{:?}", m[7]);
-    assert!(!m[9].as_deref().unwrap().contains("extra"), "{:?}", m[9]);
+    // A missing field is NULL (and left out); an extra field is not read.
+    assert_eq!(
+        m[7].as_deref(),
+        Some(
+            r#"{"battery":89.5,"charging":false,"errors":[0],"wheel":{"left":0.7000000000000001,"right":1.4000000000000001}}"#
+        )
+    );
+    assert_eq!(
+        m[9].as_deref(),
+        Some(
+            r#"{"battery":86.5,"charging":false,"errors":[],"label":"run-9","wheel":{"left":0.9,"right":1.8}}"#
+        )
+    );
 
     let o = env.options(&[
         ("decode", "typed"),
@@ -170,11 +180,11 @@ fn a_typed_read_of_a_file_without_a_summary_lists_its_channels_first() {
     let o = env.options(&[("decode", "typed")]);
     let b = env.read(&file, &o).unwrap();
     assert_eq!(b.num_rows(), 40);
-    assert!(
-        messages(&b)[1]
-            .as_deref()
-            .unwrap()
-            .contains(r#""label":"run-1""#)
+    assert_eq!(
+        messages(&b)[1].as_deref(),
+        Some(
+            r#"{"battery":98.5,"charging":false,"errors":[0],"label":"run-1","wheel":{"left":0.1,"right":0.2}}"#
+        )
     );
 }
 
@@ -211,4 +221,117 @@ fn a_malformed_payload_fails_the_read() {
     // The same file read as envelopes is fine: payloads are not parsed.
     let b = env.read(&file, &env.options(&[])).unwrap();
     assert_eq!(b.num_rows(), 3);
+}
+
+/// A protobuf field: its tag, then a varint value or length-delimited bytes.
+fn varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push(v.to_le_bytes()[0] | 0x80);
+        v >>= 7;
+    }
+    out.push(v.to_le_bytes()[0]);
+}
+
+fn bytes_field(out: &mut Vec<u8>, field: u64, b: &[u8]) {
+    varint(out, field << 3 | 2);
+    varint(out, b.len() as u64);
+    out.extend_from_slice(b);
+}
+
+fn int_field(out: &mut Vec<u8>, field: u64, v: u64) {
+    varint(out, field << 3);
+    varint(out, v);
+}
+
+#[test]
+fn a_protobuf_schema_may_name_a_nested_message() {
+    // package t; message Outer { message Inner { int32 x = 1; } }
+    let mut x = Vec::new();
+    bytes_field(&mut x, 1, b"x");
+    int_field(&mut x, 3, 1);
+    int_field(&mut x, 4, 1);
+    int_field(&mut x, 5, 5);
+    let mut inner = Vec::new();
+    bytes_field(&mut inner, 1, b"Inner");
+    bytes_field(&mut inner, 2, &x);
+    let mut outer = Vec::new();
+    bytes_field(&mut outer, 1, b"Outer");
+    bytes_field(&mut outer, 3, &inner);
+    let mut file = Vec::new();
+    bytes_field(&mut file, 1, b"t.proto");
+    bytes_field(&mut file, 2, b"t");
+    bytes_field(&mut file, 4, &outer);
+    bytes_field(&mut file, 12, b"proto3");
+    let mut set = Vec::new();
+    bytes_field(&mut set, 1, &file);
+    let set: &'static [u8] = Box::leak(set.into_boxed_slice());
+
+    let env = Env::new();
+    let rows: Vec<build::Msg> = (0..2u32)
+        .map(|i| build::Msg {
+            channel: 1,
+            sequence: i,
+            log_time: 10 + u64::from(i),
+            publish_time: 10 + u64::from(i),
+            data: vec![0x08, 5 + i.to_le_bytes()[0]],
+        })
+        .collect();
+    let schemas: &[build::Sch] = &[(1, "t.Outer.Inner", "protobuf", set)];
+    let channels: &[build::Chan] = &[(1, 1, "/inner", "protobuf", &[])];
+    let file = env.put(
+        "nested.mcap",
+        build::write(Layout::indexed("zstd", 10), schemas, channels, &rows).bytes,
+    );
+    let b = env
+        .read(&file, &env.options(&[("decode", "typed")]))
+        .unwrap();
+    assert_eq!(
+        messages(&b),
+        vec![Some(r#"{"x":5}"#.to_owned()), Some(r#"{"x":6}"#.to_owned())]
+    );
+}
+
+#[test]
+fn a_json_channel_without_a_schema_needs_message_schema() {
+    let env = Env::new();
+    let rows: Vec<build::Msg> = (0..2u32)
+        .map(|i| build::Msg {
+            channel: 1,
+            sequence: i,
+            log_time: 10 + u64::from(i),
+            publish_time: 10 + u64::from(i),
+            data: br#"{"t":"2026-01-01 00:00:00","n":1}"#.to_vec(),
+        })
+        .collect();
+    let channels: &[build::Chan] = &[(1, 0, "/free", "json", &[])];
+    let file = env.put(
+        "free.mcap",
+        build::write(Layout::indexed("", 10), &[], channels, &rows).bytes,
+    );
+    let e = env
+        .read(&file, &env.options(&[("decode", "typed")]))
+        .unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivInvalidFormatOptionValue,
+        "{e}"
+    );
+    assert!(e.to_string().contains("messageSchema"), "{e}");
+
+    // With messageSchema it reads, timestamps without an offset in the
+    // read's timeZone.
+    let at = |zone: &str| {
+        let o = env.options(&[
+            ("decode", "typed"),
+            ("messageSchema", "t TIMESTAMP, n INT"),
+            ("timeZone", zone),
+        ]);
+        let b = env.read(&file, &o).unwrap();
+        let m = b.column_by_name("message").unwrap().as_struct();
+        m.column_by_name("t")
+            .unwrap()
+            .as_primitive::<arrow_array::types::TimestampMicrosecondType>()
+            .value(0)
+    };
+    assert_eq!(at("UTC") - at("+05:00"), 5 * 3_600 * 1_000_000);
 }

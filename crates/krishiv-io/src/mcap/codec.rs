@@ -8,8 +8,14 @@
 //! verified: an MCAP chunk carries its own CRC of the uncompressed bytes.
 //!
 //! Both are fed untrusted bytes: every size is checked before anything is
-//! allocated (an LZ4 block is at most its frame's declared block size, at
-//! most 4 MiB), and malformed input is an error, never a panic.
+//! allocated (an LZ4 block inflates to at most its frame's declared block
+//! size, at most 4 MiB, and at most 255 times its compressed length), and
+//! malformed input is an error, never a panic. Scratch buffers are released
+//! between chunks.
+//!
+//! The indexed reader inflates chunks here ([`inflate`]) and checks their
+//! CRC ([`crc32`]) before `mcap` reads them, since `mcap`'s indexed reader
+//! does not.
 
 use mcap::McapError;
 use mcap::sans_io::decompressor::{DecompressResult, Decompressor};
@@ -77,6 +83,27 @@ const SKIPPABLE_MASK: u32 = 0xFFFF_FFF0;
 const SKIPPABLE: u32 = 0x184D_2A50;
 /// History linked blocks may refer back into.
 const LZ4_WINDOW: usize = 64 << 10;
+/// The largest LZ4 frame block size.
+const LZ4_BLOCK_MAX: usize = 4 << 20;
+/// An LZ4 sequence inflates at most this many times its compressed length
+/// (each extra length byte adds at most 255 bytes of output).
+const LZ4_RATIO: usize = 255;
+
+/// The scratch memory inflating a chunk of `compressed` bytes with `codec`
+/// takes besides its output: an LZ4 block buffer and its history.
+pub(crate) fn scratch_bytes(codec: &str, compressed: u64) -> usize {
+    if codec == "lz4" {
+        let compressed = usize::try_from(compressed).unwrap_or(usize::MAX);
+        lz4_block_bound(compressed).min(LZ4_BLOCK_MAX) + LZ4_WINDOW
+    } else {
+        0
+    }
+}
+
+/// The most a block of `len` compressed bytes inflates to.
+fn lz4_block_bound(len: usize) -> usize {
+    len.saturating_mul(LZ4_RATIO).saturating_add(64)
+}
 
 /// Where an LZ4 stream is: what the next bytes are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,7 +265,9 @@ impl Lz4Chunk {
                 if raw {
                     self.pending.extend_from_slice(input);
                 } else {
-                    self.pending.resize(self.frame.block_max, 0);
+                    // Never more than the block could inflate to.
+                    self.pending
+                        .resize(self.frame.block_max.min(lz4_block_bound(len)), 0);
                     let wrote = if self.frame.independent {
                         lz4_flex::block::decompress_into(input, &mut self.pending)
                     } else {
@@ -329,15 +358,85 @@ impl Decompressor for Lz4Chunk {
     fn reset(&mut self) -> mcap::McapResult<()> {
         self.state = Lz4State::Magic;
         self.frame = Lz4Frame::default();
-        self.pending.clear();
+        // Released, not kept: the next chunk may be far smaller.
+        self.pending = Vec::new();
         self.pending_pos = 0;
-        self.history.clear();
+        self.history = Vec::new();
         Ok(())
     }
 
     fn name(&self) -> &'static str {
         "lz4"
     }
+}
+
+/// Inflates the `codec` chunk data `src` to exactly `size` bytes with one
+/// of `codecs`, then resets it.
+///
+/// # Errors
+/// An unknown codec, data that does not inflate, or inflates to another size.
+pub(crate) fn inflate(
+    codecs: &mut (ZstdChunk, Lz4Chunk),
+    codec: &str,
+    src: &[u8],
+    size: usize,
+) -> mcap::McapResult<Vec<u8>> {
+    let d: &mut dyn Decompressor = match codec {
+        "zstd" => &mut codecs.0,
+        "lz4" => &mut codecs.1,
+        other => return Err(McapError::UnsupportedCompression(other.to_owned())),
+    };
+    let mut out = vec![0; size];
+    let (mut read, mut wrote) = (0, 0);
+    let result = (|| {
+        while wrote < size {
+            let input = src.get(read..).unwrap_or_default();
+            let output = out.get_mut(wrote..).unwrap_or_default();
+            let (room, left) = (output.len(), input.len());
+            let r = d.decompress(input, output)?;
+            if r.consumed > left || r.wrote > room {
+                return Err(failed("a decompressor that overran its buffers"));
+            }
+            if r.consumed == 0 && r.wrote == 0 {
+                return Err(failed(format!(
+                    "{codec}: the chunk data ends before its uncompressed size"
+                )));
+            }
+            read += r.consumed;
+            wrote += r.wrote;
+        }
+        Ok(())
+    })();
+    let reset = d.reset();
+    result.and(reset)?;
+    Ok(out)
+}
+
+/// The CRC-32 (IEEE, as zlib computes it) of `data`: what an MCAP chunk
+/// records of its uncompressed bytes.
+pub(crate) fn crc32(data: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut t = [0_u32; 256];
+        let mut i: u32 = 0;
+        while i < 256 {
+            let mut c = i;
+            let mut k = 0;
+            while k < 8 {
+                c = if c & 1 == 0 {
+                    c >> 1
+                } else {
+                    0xEDB8_8320 ^ (c >> 1)
+                };
+                k += 1;
+            }
+            t[i as usize] = c;
+            i += 1;
+        }
+        t
+    };
+    !data.iter().fold(!0_u32, |c, b| {
+        TABLE[usize::from(c.to_le_bytes()[0] ^ b)] ^ (c >> 8)
+    })
 }
 
 #[cfg(test)]
@@ -439,6 +538,34 @@ pub(crate) mod tests {
             let mut out = [0; 64];
             assert!(d.decompress(src, &mut out).is_err(), "{src:?}");
         }
+    }
+
+    #[test]
+    fn crc32_matches_the_reference() {
+        assert_eq!(crc32(b""), 0);
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(
+            crc32(b"The quick brown fox jumps over the lazy dog"),
+            0x414F_A339
+        );
+    }
+
+    #[test]
+    fn inflate_is_exact() {
+        let data: Vec<u8> = (0..70_000_u32).map(|i| (i % 7) as u8).collect();
+        let mut codecs = decompressors();
+        let z = zstd::bulk::compress(&data, 3).unwrap();
+        assert_eq!(inflate(&mut codecs, "zstd", &z, data.len()).unwrap(), data);
+        let l = lz4_frame(&data, 64 << 10, false);
+        assert_eq!(inflate(&mut codecs, "lz4", &l, data.len()).unwrap(), data);
+        // Claiming more than the data holds, or an unknown codec.
+        assert!(inflate(&mut codecs, "lz4", &l, data.len() + 1).is_err());
+        assert!(inflate(&mut codecs, "zstd", &z, data.len() + 1).is_err());
+        assert!(inflate(&mut codecs, "bz2", &z, 1).is_err());
+        // The codecs still work after an error.
+        assert_eq!(inflate(&mut codecs, "lz4", &l, data.len()).unwrap(), data);
+        assert!(scratch_bytes("lz4", 10) < scratch_bytes("lz4", 1 << 20));
+        assert_eq!(scratch_bytes("zstd", 1 << 20), 0);
     }
 
     #[test]

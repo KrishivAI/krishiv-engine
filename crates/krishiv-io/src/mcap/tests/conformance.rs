@@ -156,41 +156,46 @@ fn strs(b: &RecordBatch, col: &str) -> Vec<Option<String>> {
         .collect()
 }
 
+/// The values of a column that must hold no NULL.
+fn valid<T>(col: &str, v: Vec<Option<T>>) -> Vec<T> {
+    v.into_iter()
+        .enumerate()
+        .map(|(i, x)| x.unwrap_or_else(|| panic!("{col} is NULL at row {i}")))
+        .collect()
+}
+
 fn i32s(b: &RecordBatch, col: &str) -> Vec<i32> {
-    b.column_by_name(col)
-        .unwrap()
-        .as_primitive::<Int32Type>()
-        .values()
-        .to_vec()
+    let a = b.column_by_name(col).unwrap().as_primitive::<Int32Type>();
+    valid(col, a.iter().collect())
 }
 
 fn i64s(b: &RecordBatch, col: &str) -> Vec<i64> {
-    b.column_by_name(col)
-        .unwrap()
-        .as_primitive::<Int64Type>()
-        .values()
-        .to_vec()
+    let a = b.column_by_name(col).unwrap().as_primitive::<Int64Type>();
+    valid(col, a.iter().collect())
 }
 
 fn bins(b: &RecordBatch, col: &str) -> Vec<Vec<u8>> {
     let a = b.column_by_name(col).unwrap().as_binary::<i32>();
-    (0..a.len()).map(|i| a.value(i).to_vec()).collect()
+    valid(col, a.iter().map(|v| v.map(<[u8]>::to_vec)).collect())
 }
 
 fn maps(b: &RecordBatch, col: &str) -> Vec<Map> {
     let a = b.column_by_name(col).unwrap().as_map();
-    (0..a.len())
+    let rows = (0..a.len())
         .map(|i| {
-            let e = a.value(i);
-            let k = e.column(0).as_string::<i32>();
-            let v = e.column(1).as_string::<i32>();
-            let mut m: Map = (0..k.len())
-                .map(|j| (k.value(j).to_owned(), v.value(j).to_owned()))
-                .collect();
-            m.sort();
-            m
+            a.is_valid(i).then(|| {
+                let e = a.value(i);
+                let k = e.column(0).as_string::<i32>();
+                let v = e.column(1).as_string::<i32>();
+                let mut m: Map = (0..k.len())
+                    .map(|j| (k.value(j).to_owned(), v.value(j).to_owned()))
+                    .collect();
+                m.sort();
+                m
+            })
         })
-        .collect()
+        .collect();
+    valid(col, rows)
 }
 
 pub(super) fn message_rows(b: &RecordBatch) -> Vec<MessageRow> {
@@ -235,6 +240,7 @@ fn every_table_of_every_conformance_file_matches_its_records() {
         }
 
         let c = table("channels");
+        assert_eq!(c.num_rows(), e.channels.len(), "{name} channel rows");
         let ids = i32s(&c, "id");
         let got: BTreeMap<i32, (String, String, i32, Map)> = ids
             .iter()
@@ -259,6 +265,7 @@ fn every_table_of_every_conformance_file_matches_its_records() {
         }
 
         let s = table("schemas");
+        assert_eq!(s.num_rows(), e.schemas.len(), "{name} schema rows");
         let got: BTreeMap<i32, (String, String, Vec<u8>)> = i32s(&s, "id")
             .iter()
             .enumerate()

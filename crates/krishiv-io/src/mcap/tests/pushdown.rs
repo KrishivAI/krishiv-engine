@@ -372,3 +372,43 @@ fn options_that_cannot_be_honoured_are_refused() {
         assert!(env.try_options(&kv).is_err(), "{kv:?}");
     }
 }
+
+#[test]
+fn a_topic_count_answers_only_when_the_message_indexes_agree() {
+    let env = Env::new();
+    let w = robot(Layout::indexed("zstd", 10));
+    let mut bytes = w.bytes.clone();
+    // Swap the statistics' counts of /imu (20) and /gps (10): the total
+    // still adds up, but the message indexes disagree.
+    let mut at = w.summary_start.unwrap();
+    loop {
+        let len = usize::try_from(u64::from_le_bytes(
+            bytes[at + 1..at + 9].try_into().unwrap(),
+        ))
+        .unwrap();
+        if bytes[at] == 0x0B {
+            break;
+        }
+        at += 9 + len;
+    }
+    // message, schema, channel, attachment, metadata and chunk counts, the
+    // time range, then the map's length and its (u16, u64) entries.
+    let map = at + 9 + 8 + 2 + 4 + 4 + 4 + 4 + 8 + 8 + 4;
+    let count = |b: &[u8], i: usize| {
+        let e = map + i * 10;
+        (
+            u16::from_le_bytes(b[e..e + 2].try_into().unwrap()),
+            u64::from_le_bytes(b[e + 2..e + 10].try_into().unwrap()),
+        )
+    };
+    assert_eq!((count(&bytes, 0), count(&bytes, 1)), ((1, 20), (2, 10)));
+    bytes[map + 2..map + 10].copy_from_slice(&10u64.to_le_bytes());
+    bytes[map + 12..map + 20].copy_from_slice(&20u64.to_le_bytes());
+    let file = env.put("swapped.mcap", bytes);
+    let o = env.options(&[("topics", "/imu")]);
+    let count = ScanRequest::new(env.schema(&o), Vec::new());
+    assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 20);
+    // The untouched file answers from the statistics.
+    let file = env.put("robot.mcap", w.bytes);
+    assert_eq!(rows(&env.scan(&file, &count, &o).unwrap()), 20);
+}

@@ -160,8 +160,15 @@ fn a_chunk_claiming_a_huge_size_is_refused_before_it_is_allocated() {
         // the read either refuses the record or reads the messages.
         let mut b = w.bytes.clone();
         set_u64(&mut b, record_field, 1 << 40);
-        if let Ok(n) = messages(&env, b, &[]) {
-            assert_eq!(n, 40, "{codec} record in an indexed file");
+        match messages(&env, b, &[]) {
+            Ok(n) => assert_eq!(n, 40, "{codec} record in an indexed file"),
+            Err(e) => assert!(
+                matches!(
+                    e.error_class(),
+                    ErrorClass::KrishivCompressedChunkTooLarge | ErrorClass::FailedReadFileNoHint
+                ),
+                "{codec} record in an indexed file: {e}"
+            ),
         }
     }
 }
@@ -220,4 +227,86 @@ fn the_chunk_limit_option_and_the_memory_pool_bound_a_chunk() {
             400
         );
     }
+}
+
+#[test]
+fn a_chunk_whose_crc_does_not_match_fails_the_read() {
+    let env = Env::new();
+    for codec in ["", "zstd", "lz4"] {
+        for layout in [Layout::indexed(codec, 10), Layout::bare(codec, 10)] {
+            let w = robot(layout);
+            // The CRC follows each chunk record's uncompressed size.
+            let crc = w.chunk_size_fields[2].0 + 8;
+            let mut b = w.bytes.clone();
+            b[crc] ^= 0x01;
+            let e = messages(&env, b, &[]).expect_err(&format!("{codec} {layout:?}"));
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::FailedReadFileNoHint,
+                "{codec}: {e}"
+            );
+            // A CRC of zero is not checked.
+            let mut b = w.bytes.clone();
+            b[crc..crc + 4].fill(0);
+            assert_eq!(messages(&env, b, &[]).unwrap(), 40, "{codec} no CRC");
+        }
+    }
+}
+
+#[test]
+fn a_record_over_the_chunk_limit_is_refused() {
+    let env = Env::new();
+    let big = vec![7_u8; 4000];
+    // The builder's summary lists no attachments, so the data section is
+    // read: the record length limit refuses the record.
+    for layout in [Layout::bare("zstd", 10), Layout::bare("", 0)] {
+        let w = super::build::write_with(
+            layout,
+            super::build::ROBOT_SCHEMAS,
+            super::build::ROBOT_CHANNELS,
+            &super::build::robot_messages(),
+            |out| {
+                super::build::attachment_record(
+                    out,
+                    "big.bin",
+                    "application/octet-stream",
+                    5,
+                    &big,
+                );
+            },
+        );
+        let file = env.put("attached.mcap", w.bytes);
+        let o = env.options(&[("table", "attachments")]);
+        assert_eq!(env.read(&file, &o).unwrap().num_rows(), 1);
+        let o = env.options(&[
+            ("table", "attachments"),
+            ("krishiv.mcap.maxChunkBytes", "2000"),
+        ]);
+        let e = env.read(&file, &o).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivCompressedChunkTooLarge,
+            "{layout:?}: {e}"
+        );
+    }
+    // A summary record over the limit: a schema of 4000 bytes.
+    let schemas: &[super::build::Sch] = &[(1, "Big", "jsonschema", &[b' '; 4000])];
+    let w = super::build::write(
+        Layout::indexed("zstd", 10),
+        schemas,
+        &[(1, 1, "/big", "json", &[])],
+        &super::build::robot_messages()
+            .into_iter()
+            .map(|mut m| {
+                m.channel = 1;
+                m
+            })
+            .collect::<Vec<_>>(),
+    );
+    let e = messages(&env, w.bytes, &[("krishiv.mcap.maxChunkBytes", "2000")]).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCompressedChunkTooLarge,
+        "{e}"
+    );
 }

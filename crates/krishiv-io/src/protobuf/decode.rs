@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::desc::{DefaultValue, FieldDescriptor, Kind};
+use super::desc::{DefaultValue, FieldDescriptor, Kind, MessageDescriptor};
 use arrow_array::builder::{BinaryViewBuilder, StringViewBuilder};
 use arrow_array::{
     ArrayRef, BooleanArray, Decimal128Array, DurationMicrosecondArray, Float32Array, Float64Array,
@@ -92,8 +92,34 @@ impl Decoder {
         options: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self, KrishivError> {
         let msg = set.message(message)?;
+        Self::of(set, &msg, options)
+    }
+
+    /// A decoder of the message whose full name is `name`, nested messages
+    /// included (an MCAP schema names its message so), else of the top-level
+    /// message [`Self::new`] finds for `name`.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub(crate) fn for_full_name<'a>(
+        set: &DescriptorSet,
+        name: &str,
+        options: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, KrishivError> {
+        let msg = match set.message_by_full_name(name) {
+            Some(msg) => msg,
+            None => set.message(name)?,
+        };
+        Self::of(set, &msg, options)
+    }
+
+    fn of<'a>(
+        set: &DescriptorSet,
+        msg: &MessageDescriptor,
+        options: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, KrishivError> {
         let opts = ProtoOptions::parse(options)?;
-        let (spark, plan) = schema::build(&msg, &opts)?;
+        let (spark, plan) = schema::build(msg, &opts)?;
         let arrow = spark.to_arrow();
         let ambiguous = has_case_clash(&plan);
         Ok(Self {

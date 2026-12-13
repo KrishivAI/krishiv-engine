@@ -2,7 +2,8 @@
 //! The options of the MCAP format and the parsed [`McapOptions`] the reader
 //! uses. Spark has no MCAP source, so every name here is a Krishiv extension
 //! (preview): `topics`, `startTime`, `endTime`, `decode`, `table`,
-//! `messageSchema` and the internal `krishiv.mcap.maxChunkBytes`.
+//! `messageSchema` and the internal `krishiv.mcap.maxChunkBytes`. `timeZone`
+//! is the JSON reader's, for typed JSON channels.
 //!
 //! The options that change what a file's metadata says (its schema, its row
 //! count under the filters) join the metadata cache key.
@@ -62,6 +63,14 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             conf_fallback: None,
             metadata_key: true,
             doc: "What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata.",
+        },
+        OptionSpec {
+            name: "timeZone",
+            kind: OptionKind::String,
+            default: OptionDefault::Str("UTC"),
+            conf_fallback: Some("spark.sql.session.timeZone"),
+            metadata_key: false,
+            doc: "With decode=typed on JSON channels: the time zone of timestamps without an offset, as the JSON reader's timeZone.",
         },
         spec(
             "messageSchema",

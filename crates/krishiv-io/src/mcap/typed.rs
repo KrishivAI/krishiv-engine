@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, ArrayRef, BinaryArray, StringArray, new_null_array};
+use arrow_array::{Array, ArrayRef, BinaryArray, StringArray};
 use arrow_schema::DataType as ArrowType;
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
 use krishiv_kernels::json::{JsonOptions, ParseMode, read_json};
@@ -114,14 +114,18 @@ impl Typed {
                     ));
                 };
                 let set = DescriptorSet::parse(&s.data).map_err(FormatError::Other)?;
-                let decoder = protobuf::Decoder::new(&set, &s.name, std::iter::empty())
+                let decoder = protobuf::Decoder::for_full_name(&set, &s.name, std::iter::empty())
                     .map_err(FormatError::Other)?;
                 Ok(Self::Protobuf(decoder))
             }
             "json" => {
                 let mapped = match schema {
                     _ if opts.message_schema.is_some() => None,
-                    None => None,
+                    None => {
+                        return Err(bad(
+                            "JSON channels without a schema need the struct to read into, given with messageSchema",
+                        ));
+                    }
                     Some(s) if &*s.encoding == "jsonschema" => Some(s),
                     Some(s) => {
                         return Err(FormatError::Other(unsupported(format!(
@@ -160,9 +164,6 @@ impl Typed {
                 d.decode(&rows).map_err(FormatError::Failed)
             }
             Self::Json { target } => {
-                if matches!(target, ArrowType::Struct(f) if f.is_empty()) {
-                    return Ok(new_null_array(target, payloads.len()));
-                }
                 let text = utf8(payloads)?;
                 let zone: ZoneRef = resolve_zone(zone).map_err(FormatError::Other)?;
                 let opts = JsonOptions {
@@ -191,7 +192,7 @@ fn utf8(payloads: &BinaryArray) -> FormatResult<StringArray> {
 }
 
 /// The struct a JSON message reads into: `messageSchema`, else the mapped
-/// JSON Schema `schema`, else (no channel) an empty struct.
+/// JSON Schema `schema`, else (no channel is selected) an empty struct.
 fn json_target(schema: Option<&SchemaInfo>, opts: &McapOptions) -> FormatResult<DataType> {
     if let Some(ddl) = &opts.message_schema {
         return message_schema(ddl);

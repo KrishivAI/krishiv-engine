@@ -57,7 +57,9 @@ With `decode` set to `typed`, the `payload` column is replaced by `message`, a s
   As there, a proto3 scalar left at its default reads as NULL.
 - **JSON channels** decode the way `from_json` does, into the struct the channel's JSON Schema describes. Its fields
   come in name order, as Spark's JSON schema inference orders them. A property without a type reads as its JSON text,
-  and an object without `properties` as `map<string, string>`. `messageSchema` gives the struct instead, as DDL.
+  and an object without `properties` as `map<string, string>`. `messageSchema` gives the struct instead, as DDL; a
+  JSON channel without a schema needs it. Timestamps without an offset are read in `timeZone`, as `from_json` reads them.
+- A protobuf schema may name a nested message by its full name, such as `pkg.Outer.Inner`.
 
 Every selected channel must share one schema, so a file that mixes message types is read one type at a time, with
 `topics`. A malformed message fails the read (`FAILFAST`); read it with `decode` left at `envelope` to see the bytes.
@@ -71,7 +73,8 @@ file once to find its channels before it reads the messages.
 - `count(*)` without a time filter is answered from the file's statistics, without reading a chunk.
 - A file with a chunk index is split by chunk, so one large file is read in parallel.
 
-A file without a summary section is read from start to end, in windows of a few MiB, so memory stays bounded.
+A file without a summary section is read from start to end, in windows of a few MiB, so memory stays bounded. Every
+chunk's CRC is checked when the chunk records one, on both paths.
 
 ## Errors
 
@@ -101,6 +104,7 @@ warning that names the closest known one; with `krishiv.io.strictOptions=true` i
 | `messageSchema` | string | unset | — | With decode=typed on JSON channels: the message struct as a DDL string (e.g. `x DOUBLE, label STRING`), instead of one derived from the channel's JSON Schema. |
 | `startTime` | string | unset | — | The earliest `log_time` to read, inclusive: nanoseconds since the epoch, or a timestamp (UTC unless it names a zone). Chunks that end before it are skipped. |
 | `table` | `messages`, `channels`, `schemas`, `attachments`, `metadata` | `messages` | — | What to read: messages (the default, one row per message), or the side tables channels, schemas, attachments or metadata. |
+| `timeZone` | string | `UTC` | `spark.sql.session.timeZone` | With decode=typed on JSON channels: the time zone of timestamps without an offset, as the JSON reader's timeZone. |
 | `topics` | string | unset | — | A comma-separated list of topics to read (exact names); unset reads every topic. Chunks without a listed topic are skipped. |
 
 <!-- docs-io:options:end -->
