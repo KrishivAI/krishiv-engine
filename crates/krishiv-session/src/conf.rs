@@ -735,6 +735,13 @@ pub struct RuntimeConf {
     read_only: Option<std::sync::Weak<crate::session::SessionState>>,
 }
 
+// `RuntimeConf` was `UnwindSafe` and `RefUnwindSafe` in 0.3.1 (an `Arc` of the store only); the
+// read-only back reference above would drop both in a patch release. The reference is only read
+// to audit a refused change, so a panic in between leaves nothing that a caller could observe
+// half updated.
+impl std::panic::UnwindSafe for RuntimeConf {}
+impl std::panic::RefUnwindSafe for RuntimeConf {}
+
 impl RuntimeConf {
     pub(crate) fn new(store: Arc<ConfStore>) -> Self {
         Self {
@@ -1026,6 +1033,13 @@ pub(crate) fn shown(key: &str, value: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runtime_conf_stays_unwind_safe() {
+        // 0.3.1 public API: dropping these is a semver break (cargo-semver-checks).
+        fn unwind_safe<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+        unwind_safe::<super::RuntimeConf>();
+    }
+
     use std::sync::Arc;
 
     use krishiv_common::config::Config;
