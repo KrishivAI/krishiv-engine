@@ -726,7 +726,21 @@ fn catalog_lookups_take_session_and_builtin_qualifiers_from_4_2() {
         let t = block_on(c.get_table(name)).unwrap();
         assert_eq!((t.name.as_str(), t.is_temporary), ("v", true));
         assert_eq!(t.namespace.unwrap(), namespace);
-        assert_eq!(block_on(c.list_columns(name)).unwrap().len(), 1);
+        let cols = block_on(c.list_columns(name)).unwrap();
+        assert_eq!(cols.len(), 1, "{name}");
+        let col = &cols[0];
+        assert_eq!(
+            (
+                col.name.as_str(),
+                col.data_type.as_str(),
+                col.nullable,
+                col.is_partition,
+                col.is_bucket,
+                col.is_cluster
+            ),
+            ("a", "int", false, false, false, false),
+            "{name}"
+        );
     }
     assert!(!block_on(c.table_exists("session.nope")).unwrap());
     // Spark 4.2.0 names the found function by the first part as written.

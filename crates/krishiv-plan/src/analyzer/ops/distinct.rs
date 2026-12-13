@@ -834,7 +834,9 @@ impl Resolver<'_> {
                     // `window_time(w)` outside the grouping is neither a key nor an aggregate, even where `w` is
                     // grouped: Spark computes it below the aggregate, as a column of its own.
                     ExprNode::Resolved(ResolvedExpr::Function(f))
-                        if !global && f.id.name() == "__window_time" =>
+                        if !global
+                            && matches!(f.id, crate::FunctionId::Registry { .. })
+                            && f.id.name() == "__window_time" =>
                     {
                         let args: Vec<String> = f
                             .args

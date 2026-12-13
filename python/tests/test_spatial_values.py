@@ -140,3 +140,10 @@ def test_show_hashes_tail_bytes_with_the_sign_bit_as_the_sql_hash_does(capsys: p
     printed = capsys.readouterr().out.splitlines()[3].strip("|")
     (hashed,) = session.sql(f"select hash(concat(X'E6100000', {wkb})) h").collect()[0]
     assert printed == f"org.apache.spark.unsafe.types.BinaryView@{hashed & 0xFFFFFFFF:x}"
+
+
+def test_a_type_the_schema_parser_lacks_does_not_fail_a_result_with_a_user_struct() -> None:
+    """A struct shaped like the geometry carrier asks for the schema; a `time(6)` column beside it must not break."""
+    df = krishiv.session().sql("select named_struct('srid', 1, 'wkb', X'00') s, TIME '12:00:00' t")
+    [row] = df.collect()
+    assert (row.s["srid"], bytes(row.s["wkb"])) == (1, b"\x00")

@@ -218,6 +218,83 @@ fn window_time_inside_an_aggregate_of_a_grouped_window() -> R {
     Ok(())
 }
 
+/// A scalar UDF named like the internal registry function behind `window_time`: it returns its integer argument.
+#[derive(Debug)]
+struct NamedLikeWindowTime;
+
+impl krishiv_udf_sdk::ScalarUdf for NamedLikeWindowTime {
+    fn name(&self) -> &str {
+        "__window_time"
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn signature(&self) -> &krishiv_udf_sdk::Signature {
+        static SIG: std::sync::OnceLock<krishiv_udf_sdk::Signature> = std::sync::OnceLock::new();
+        SIG.get_or_init(|| {
+            krishiv_udf_sdk::Signature::Exact(vec![krishiv_udf_sdk::UdfInputType::Exact(
+                krishiv_types::DataType::Integer,
+            )])
+        })
+    }
+
+    fn return_field(
+        &self,
+        _: &[krishiv_udf_sdk::ArgField],
+    ) -> Result<krishiv_udf_sdk::ReturnField, krishiv_udf_sdk::UdfError> {
+        Ok(krishiv_udf_sdk::ReturnField {
+            data_type: krishiv_types::DataType::Integer,
+            nullable: true,
+        })
+    }
+
+    fn invoke(
+        &self,
+        args: &[krishiv_udf_sdk::UdfArg<'_>],
+        _rows: usize,
+        _: &krishiv_udf_sdk::InvokeContext,
+    ) -> Result<arrow_array::ArrayRef, krishiv_udf_sdk::UdfError> {
+        Ok(args[0].array())
+    }
+}
+
+#[test]
+fn window_time_of_a_positionally_renamed_window_column() -> R {
+    // The generated `window` column is renamed by the column list `q(w)`; `window_time` still reads a window.
+    let s = utc()?;
+    let got = rows(
+        &s,
+        "SELECT CAST(window_time(w) AS STRING) FROM (SELECT window(ts, '5 minutes') \
+         FROM VALUES (timestamp'2024-01-01 00:01:00') AS t(ts)) q(w)",
+    )?;
+    assert_eq!(got, ["2024-01-01 00:04:59.999999"]);
+    Ok(())
+}
+
+#[test]
+fn a_user_udf_named_like_the_window_time_function_is_an_ordinary_udf() -> R {
+    let s = utc()?;
+    s.register_udf(NamedLikeWindowTime)?;
+    // Grouped by its argument: a key-only call is fine, as for any scalar UDF.
+    let got = rows(
+        &s,
+        "SELECT CAST(session.__window_time(k) AS STRING) FROM VALUES (1), (1), (2) AS t(k) \
+         GROUP BY k ORDER BY 1",
+    )?;
+    assert_eq!(got, ["1", "2"]);
+    // Its output name is the one it was called by, not Spark's `window_time`.
+    let batches = block_on(async {
+        s.sql("SELECT session.__window_time(k) FROM VALUES (1) AS t(k)")
+            .await?
+            .collect()
+            .await
+    })?;
+    assert_eq!(batches[0].schema().field(0).name(), "__window_time(k)");
+    Ok(())
+}
+
 #[test]
 fn an_enormous_overlap_is_an_error_not_an_abort() -> R {
     // One day of window over a one microsecond slide is 86.4 billion windows for one row.

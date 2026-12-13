@@ -420,7 +420,16 @@ pub(super) fn pretty_node(
                 // session UDF of that name keeps the lower-case call name.
                 format!("{}({})", f.id.name().to_lowercase(), kids.join(", "))
             } else {
-                call(f.id.name(), op, f.distinct, kids, None, Some(&f.data_type))
+                // `window_time` runs as the internal registry scalar `__window_time`; a name shows Spark's.
+                // A session UDF of that name keeps it.
+                let shown = if matches!(f.id, FunctionId::Registry { .. })
+                    && f.id.name() == "__window_time"
+                {
+                    "window_time"
+                } else {
+                    f.id.name()
+                };
+                call(shown, op, f.distinct, kids, None, Some(&f.data_type))
             };
             // The filter child follows the arguments, when the call has
             // one; any `WITHIN GROUP` ordering keys follow it.
@@ -566,12 +575,6 @@ pub(super) fn call(
     arg_names: Option<&[Option<String>]>,
     data_type: Option<&DataType>,
 ) -> String {
-    // `window_time` runs as an internal scalar; a name shows Spark's.
-    let name = if name == "__window_time" {
-        "window_time"
-    } else {
-        name
-    };
     // The key of `aes_encrypt`/`aes_decrypt` never reaches a name, an error
     // message or a log (ADR 0042).
     if super::super::is_aes_function(name) && k.len() >= 2 {

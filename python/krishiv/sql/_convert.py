@@ -184,6 +184,9 @@ def spatial_value(value: Any, data_type: DataType) -> Any:
     if value is None or not _holds_spatial(data_type):
         return value
     if isinstance(data_type, SpatialType):
+        names = value.__fields__ if isinstance(value, Row) else value
+        if not isinstance(value, (Row, dict)) or "wkb" not in names or "srid" not in names:
+            return value  # not the engine's carrier: the schema read after the run describes other data
         cls = Geography if isinstance(data_type, GeographyType) else Geometry
         return cls(bytes(value["wkb"]), value["srid"])
     if isinstance(data_type, ArrayType):

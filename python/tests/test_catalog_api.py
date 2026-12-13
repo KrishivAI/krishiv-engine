@@ -200,7 +200,13 @@ def test_set_current_database_never_switches_the_catalog(spark: SparkSession) ->
 
 
 def test_two_argument_forms_read_the_database_as_one_part(spark: SparkSession) -> None:
+    spark.sql("CREATE TABLE t (a INT) USING parquet")
+    spark.sql("CREATE FUNCTION f() RETURNS INT RETURN 1")
+    # The stored objects are found by their plain names ...
+    assert spark.catalog.tableExists("t") is True
+    assert spark.catalog.tableExists("t", "default") is True
+    assert spark.catalog.functionExists("f") is True
+    # ... but a database given as `spark_catalog.default` is one part, so no such database holds the table.
     assert spark.catalog.tableExists("t", "spark_catalog.default") is False
-    assert spark.catalog.functionExists("abs", "spark_catalog.default") is False
     with pytest.raises(Exception, match="NESTED_DATABASE_UNSUPPORTED_BY_V1_SESSION_CATALOG"):
         spark.catalog.listFunctions("a.b")

@@ -36,7 +36,7 @@ from krishiv.sql.observation import Observation, _pyspark_error
 from krishiv.sql.profile_view import ProfileView
 from krishiv.sql.row import Row
 from krishiv.sql.stat import DataFrameStatFunctions
-from krishiv.sql.types import StructField, StructType, _parse_datatype_json_string
+from krishiv.sql.types import StringType, StructField, StructType, _parse_datatype_json_string
 from krishiv.storagelevel import StorageLevel
 
 if TYPE_CHECKING:
@@ -174,6 +174,16 @@ class DataFrame:
             [StructField(n, _parse_datatype_json_string(t), nullable) for n, t, nullable in self._df.schema_json()]
         )
 
+    def _spatial_schema(self) -> StructType:
+        """The schema for reading geometry and geography values out of a result: only a field whose type text
+        names one is parsed, so a column of another type the schema parser lacks (``time(6)``) cannot fail a
+        ``collect()`` that holds no spatial value there."""
+        fields = []
+        for n, t, nullable in self._df.schema_json():
+            spatial = "geometry" in t.lower() or "geography" in t.lower()
+            fields.append(StructField(n, _parse_datatype_json_string(t) if spatial else StringType(), nullable))
+        return StructType(fields)
+
     @property
     def columns(self) -> list[str]:
         """The column names, in order."""
@@ -246,7 +256,7 @@ class DataFrame:
             return None
         rows = _eager_max_rows(self._session)
         shown = self.limit(rows)._shown()
-        cells = _convert.table_cells(shown._arrow("_repr_html_"), self._session_zone(), lambda: shown.schema)
+        cells = _convert.table_cells(shown._arrow("_repr_html_"), self._session_zone(), shown._spatial_schema)
         columns = [(name, type_) for name, type_ in self.dtypes]
         return _convert.repr_html_string(columns, cells)
 
@@ -2073,7 +2083,7 @@ class DataFrame:
             importlib.import_module("pandas")  # pandas itself is optional: only checked here
         except ImportError as e:
             raise ImportError("toPandas needs pandas; install it with `pip install krishiv[pandas]`") from e
-        return _convert.to_pandas(_convert.session_local(table, self._session_zone()), lambda: self.schema)
+        return _convert.to_pandas(_convert.session_local(table, self._session_zone()), self._spatial_schema)
 
     def collect(self) -> list[Row]:
         """All result rows (needs pyarrow). As PySpark's Connect client, it refuses a year-month or calendar interval
@@ -2085,7 +2095,7 @@ class DataFrame:
                     errorClass="UNSUPPORTED_DATA_TYPE_FOR_ARROW_CONVERSION",
                     messageParameters={"data_type": name},
                 )
-        return _convert.rows_of(table, lambda: self.schema)
+        return _convert.rows_of(table, self._spatial_schema)
 
     def take(self, num: int) -> list[Row]:
         """The first ``num`` rows as a list."""
@@ -2114,7 +2124,7 @@ class DataFrame:
             raise not_expected_type("truncate", "bool or int", truncate)
         rows = min(max(n, 0), _SHOW_MAX)  # Spark's bounds: MAX_ROUNDED_ARRAY_LENGTH - 1
         shown = self.limit(rows + 1)._shown()
-        cells = _convert.table_cells(shown._arrow("show"), self._session_zone(), lambda: shown.schema)
+        cells = _convert.table_cells(shown._arrow("show"), self._session_zone(), shown._spatial_schema)
         print(_convert.show_string(self.columns, cells, rows, truncate, vertical))
 
     def _shown(self) -> DataFrame:
