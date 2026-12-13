@@ -29,6 +29,7 @@ pub mod operation;
 pub mod sender;
 pub mod server;
 pub mod service;
+pub mod statement;
 pub mod status;
 pub mod udf;
 #[cfg(feature = "function-catalog")]
@@ -47,5 +48,6 @@ pub use manager::{
 pub use operation::{ExecuteLimits, Operation, OperationState, Operations};
 pub use server::{ConnectServer, ConnectServerConfig};
 pub use service::ConnectService;
+pub use statement::{StatementApi, StatementConfig};
 pub use status::status_of;
 pub use udf::{FunctionStore, PythonArchive, RunnerConf, SessionUdfRuntime, StoreChange, UdfHost};

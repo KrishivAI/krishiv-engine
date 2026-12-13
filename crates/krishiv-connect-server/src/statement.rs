@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The SQL statement API v1 (ADR 0067; design `platform-statement-api.md` HQ1-HQ17, engine rows
+//! HQ-E1 and HQ-E2): `/api/sql/v1/statements` over HTTP, served on the Spark Connect listener.
+//!
+//! A caller (the bearer token's subject and tenant) submits one statement or script; it runs in a
+//! fresh session of that caller from the Connect session manager (transport `statement`) and its
+//! result is kept on local disk as Arrow IPC chunks (`store`) or streamed as the answer itself.
+//! A statement belongs to its caller: any other caller, and any unknown id, gets one answer, `403
+//! KRISHIV_STATEMENT_ACCESS_DENIED`. Every request authenticates through the listener's
+//! [`ConnectAuth`] (surface `statement`), so the same tokens and audiences apply.
+//!
+//! - `model`: request parsing and the statement object;
+//! - `registry`: records, states, the per-caller limit, waiting, the age sweep;
+//! - `store`: the kept results on disk;
+//! - `run`: running a statement (kept or streamed);
+//! - `json`: JSON rows of a small result;
+//! - `routes`: the axum routes.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use krishiv_common::config::{
+    Config, ConfigEntry, ConfigValue, STATEMENT_CHUNK_BYTES, STATEMENT_MAX_ACTIVE_PER_CALLER,
+    STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR, STATEMENT_RESULT_TTL,
+    STATEMENT_STREAM_IDLE_TIMEOUT,
+};
+
+use crate::auth::ConnectAuth;
+use crate::manager::SessionManager;
+
+mod json;
+mod model;
+mod registry;
+mod routes;
+mod run;
+mod store;
+
+use registry::Registry;
+pub use routes::PREFIX;
+use store::{ResultStore, StoreConfig};
+
+/// The revision of the `statement.v1` surface in `system.capabilities` (ADR 0067 §7): raised by
+/// each additive change.
+pub const STATEMENT_V1_REVISION: i64 = 1;
+
+/// How often kept results are checked for their age.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The statement API's settings (`krishiv.statement.*`).
+#[derive(Debug, Clone)]
+pub struct StatementConfig {
+    /// The result store's root.
+    pub result_dir: PathBuf,
+    /// The chunk size.
+    pub chunk_bytes: u64,
+    /// How long a result is kept after its statement finished.
+    pub result_ttl: Duration,
+    /// The most bytes all kept results take.
+    pub max_store_bytes: u64,
+    /// The most pending or running statements per caller.
+    pub max_active_per_caller: usize,
+    /// How long a streamed result may go unread.
+    pub stream_idle_timeout: Duration,
+}
+
+impl StatementConfig {
+    /// The settings of `config`; `default_dir` is the result store's root when
+    /// `krishiv.statement.resultDir` is unset (`krishiv server` passes a `statement-results`
+    /// directory inside its spill directory).
+    #[must_use]
+    pub fn from_config(config: &Config, default_dir: PathBuf) -> Self {
+        let size = |e: &ConfigEntry| match config.get(e) {
+            Some(ConfigValue::Size(n)) => Some(*n),
+            _ => None,
+        };
+        let duration = |e: &ConfigEntry| match config.get(e) {
+            Some(ConfigValue::Duration(d)) => Some(*d),
+            _ => None,
+        };
+        let result_dir = match config.get(&STATEMENT_RESULT_DIR) {
+            Some(ConfigValue::String(s)) if !s.trim().is_empty() => PathBuf::from(s.to_string()),
+            _ => default_dir,
+        };
+        let max_active = match config.get(&STATEMENT_MAX_ACTIVE_PER_CALLER) {
+            Some(ConfigValue::Int(n)) => usize::try_from(*n).unwrap_or(1).max(1),
+            _ => 20,
+        };
+        Self {
+            result_dir,
+            chunk_bytes: size(&STATEMENT_CHUNK_BYTES).unwrap_or(16 * 1024 * 1024),
+            result_ttl: duration(&STATEMENT_RESULT_TTL).unwrap_or(Duration::from_secs(3600)),
+            max_store_bytes: size(&STATEMENT_MAX_STORE_BYTES).unwrap_or(50 << 30),
+            max_active_per_caller: max_active,
+            stream_idle_timeout: duration(&STATEMENT_STREAM_IDLE_TIMEOUT)
+                .unwrap_or(Duration::from_secs(300)),
+        }
+    }
+}
+
+/// What every route shares.
+#[derive(Debug)]
+pub(crate) struct StatementInner {
+    manager: Arc<SessionManager>,
+    auth: Arc<ConnectAuth>,
+    registry: Registry,
+    store: Arc<ResultStore>,
+    config: StatementConfig,
+    draining: Arc<AtomicBool>,
+}
+
+/// The statement API of one process: build it once, mount [`StatementApi::router`] on the
+/// Connect listener, and keep it (or the router) alive while the listener serves.
+#[derive(Debug, Clone)]
+pub struct StatementApi {
+    inner: Arc<StatementInner>,
+}
+
+impl StatementApi {
+    /// The API over `manager`'s sessions, authenticating with `auth` (the Connect listener's),
+    /// refusing new statements while `draining` is set. Opens the result store (module `store`):
+    /// creates its root private to this user and removes results an earlier process left; registers
+    /// the `statement.v1` row of `system.capabilities` (`preview`).
+    ///
+    /// # Errors
+    /// The I/O error that kept the store from opening.
+    pub fn new(
+        manager: Arc<SessionManager>,
+        auth: Arc<ConnectAuth>,
+        draining: Arc<AtomicBool>,
+        config: StatementConfig,
+    ) -> std::io::Result<Self> {
+        let store = ResultStore::open(StoreConfig {
+            dir: config.result_dir.clone(),
+            chunk_bytes: config.chunk_bytes,
+            max_bytes: config.max_store_bytes,
+        })?;
+        krishiv_session::register_surface(
+            "statement.v1",
+            &STATEMENT_V1_REVISION.to_string(),
+            "preview",
+        );
+        Ok(Self {
+            inner: Arc::new(StatementInner {
+                manager,
+                auth,
+                registry: Registry::new(config.max_active_per_caller),
+                store: Arc::new(store),
+                config,
+                draining,
+            }),
+        })
+    }
+
+    /// The routes under [`PREFIX`], each authenticating its request.
+    pub fn router(&self) -> axum::Router {
+        routes::router(Arc::clone(&self.inner))
+    }
+
+    /// One pass of the age sweep: results past `krishiv.statement.resultTtl` are removed and their
+    /// statements read `closed`; statements finished a day ago are forgotten.
+    pub async fn sweep(&self) {
+        let expired = self
+            .inner
+            .registry
+            .sweep(tokio::time::Instant::now(), self.inner.config.result_ttl);
+        if expired.is_empty() {
+            return;
+        }
+        let store = Arc::clone(&self.inner.store);
+        let _ = tokio::task::spawn_blocking(move || {
+            for (id, bytes) in expired {
+                store.remove(&id, bytes);
+            }
+        })
+        .await;
+    }
+
+    /// Runs [`Self::sweep`] every 30 seconds until the returned task is aborted.
+    pub fn spawn_sweeper(&self) -> tokio::task::JoinHandle<()> {
+        let api = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(SWEEP_INTERVAL);
+            loop {
+                tick.tick().await;
+                api.sweep().await;
+            }
+        })
+    }
+
+    /// Cancels every statement still pending or running (at shutdown).
+    pub fn cancel_all(&self) {
+        for r in self.inner.registry.unfinished() {
+            r.cancel();
+        }
+    }
+
+    /// Bytes the kept results take now.
+    #[must_use]
+    pub fn stored_bytes(&self) -> u64 {
+        self.inner.store.used_bytes()
+    }
+}

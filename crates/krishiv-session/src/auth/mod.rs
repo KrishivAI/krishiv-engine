@@ -148,6 +148,8 @@ pub enum Surface {
     Ui,
     /// The Arrow Flight SQL service (on the Spark Connect listener).
     FlightSql,
+    /// The SQL statement API (`/api/sql/v1/`, on the Spark Connect listener; ADR 0067).
+    Statement,
 }
 
 impl Surface {
@@ -171,11 +173,12 @@ impl Surface {
             crate::Transport::Connect => Some(Self::Connect),
             crate::Transport::FlightSql => Some(Self::FlightSql),
             crate::Transport::Ui => Some(Self::Ui),
+            crate::Transport::Statement => Some(Self::Statement),
             crate::Transport::Embedded | crate::Transport::Mcp => None,
         }
     }
 
-    /// The label value: `connect`, `admin`, `metrics`, `ui` or `flight-sql`.
+    /// The label value: `connect`, `admin`, `metrics`, `ui`, `flight-sql` or `statement`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -184,6 +187,7 @@ impl Surface {
             Self::Metrics => "metrics",
             Self::Ui => "ui",
             Self::FlightSql => "flight-sql",
+            Self::Statement => "statement",
         }
     }
 }
