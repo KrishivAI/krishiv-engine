@@ -53,10 +53,15 @@ MASTER = "local[2]"
 
 def ordered(sql: str) -> bool:
     """Whether the query has an ORDER BY outside every parenthesis (its rows are compared in order)."""
-    depth, out, quote = 0, [], None
+    depth, out, quote, escaped = 0, [], None, False
     for ch in sql:
-        if quote:  # inside a string literal: no parenthesis counts (a doubled quote reopens at once)
-            quote = None if ch == quote else quote
+        if quote:  # inside a string literal: no parenthesis or ORDER BY counts (a doubled quote reopens at once)
+            if escaped:  # Spark reads a backslash as an escape in a quoted string
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
             out.append(" ")
             continue
         if ch in "'\"":

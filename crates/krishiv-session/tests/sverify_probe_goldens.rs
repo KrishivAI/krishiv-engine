@@ -7,7 +7,8 @@
 //! each probe, ANSI on and off, keyed by the probe's `construct` and checked by the sha256 of its SQL, on both
 //! of Spark's paths (folded VALUES, and a real table's). A case compares as Spark's `CAST(col AS STRING)` of each
 //! column with Spark's names, types and nullability, or the error class and SQLSTATE. `GAPS` lists the cases
-//! that differ today and must match the actual mismatches exactly; `FOLDED_ONLY` those that differ from the
+//! that differ today on the real-table path and must match the actual mismatches exactly (`PINNED` fixes how each
+//! one fails); `FOLDED_ONLY` those that differ from the
 //! folded path alone.
 //!
 //! Who runs it: nothing in CI sets `KRISHIV_SVERIFY_DIR`, so the test is a no-op there. Run it after a change
@@ -84,12 +85,114 @@ const GAPS: &[&str] = &[
     "timestamp-overflow|ansi=false",
     // #1276: ANSI on only: Krishiv raises INVALID_UTF8_STRING where Spark returns the non-UTF-8 bytes.
     "cast-to-string|ansi=true",
+    // Krishiv gives the driver-side (folded) result; on a real table Spark's executor raises a bare Java
+    // PatternSyntaxException with no error class or SQLSTATE.
+    "string-regex-invalid|ansi=true",
+    "string-regex-invalid|ansi=false",
 ];
 
 /// Under the 4.2 profile only (#1272): `variance` over an overflowing double sum is NaN in 4.2.0, 0.0 in 4.3.0.
 const GAPS_4_2: &[&str] = &[
     "sum-double-overflow|ansi=true",
     "sum-double-overflow|ansi=false",
+    // Spark 4.2.0 on a real table returns NULL for an out-of-range array subscript even under ANSI (the folded
+    // path raises INVALID_ARRAY_INDEX, as 4.3.0 does on both); Krishiv raises.
+    "array-subscript-out|ansi=true",
+    "array-subscript-negative|ansi=true",
+];
+
+/// The approved outcome of every gap: a piece of the mismatch report that must stay in it, so a gap that turns
+/// into another failure (a new error class, other digits) fails the test and is looked at, not silently kept.
+const PINNED: &[(&str, &str)] = &[
+    (
+        "decimal-overflow-subtract|ansi=true",
+        "error class NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION, Spark NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION",
+    ),
+    (
+        "decimal-overflow-subtract|ansi=false",
+        "ran, Spark raised \"NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION\"",
+    ),
+    (
+        "decimal-negate-max|ansi=true",
+        "ran, Spark raised \"NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION\"",
+    ),
+    (
+        "decimal-negate-max|ansi=false",
+        "ran, Spark raised \"NUMERIC_VALUE_OUT_OF_RANGE.WITHOUT_SUGGESTION\"",
+    ),
+    (
+        "decimal-negate-34-digits|ansi=true",
+        "got  [[String(\"-12345678901234567890123456789012345678\"), String(\"12345678901234567890123456789012345678\")",
+    ),
+    (
+        "decimal-negate-34-digits|ansi=false",
+        "got  [[String(\"-12345678901234567890123456789012345678\"), String(\"12345678901234567890123456789012345678\")",
+    ),
+    (
+        "decimal-aggregates|ansi=true",
+        "String(\"0.5208333333333333\")",
+    ),
+    (
+        "decimal-aggregates|ansi=false",
+        "String(\"0.5208333333333333\")",
+    ),
+    (
+        "var-types|ansi=true",
+        "String(\"1.083333333333333\"), String(\"0.9285714285714284\")",
+    ),
+    (
+        "var-types|ansi=false",
+        "String(\"1.083333333333333\"), String(\"0.9285714285714284\")",
+    ),
+    (
+        "try-variants|ansi=true",
+        "try_to_timestamp(nope):timestamp:true",
+    ),
+    (
+        "try-variants|ansi=false",
+        "try_to_timestamp(nope):timestamp:true",
+    ),
+    ("try-still-raises|ansi=true", "failed with DIVIDE_BY_ZERO"),
+    (
+        "try-still-raises|ansi=false",
+        "TRY_CAST(array(a) AS ARRAY<INT>):array<int>:true",
+    ),
+    (
+        "timestamp-overflow|ansi=true",
+        "SQLSTATE Some(\"22008\"), Spark None",
+    ),
+    (
+        "timestamp-overflow|ansi=false",
+        "SQLSTATE Some(\"22008\"), Spark None",
+    ),
+    (
+        "cast-to-string|ansi=true",
+        "failed with INVALID_UTF8_STRING",
+    ),
+    (
+        "string-regex-invalid|ansi=true",
+        "SQLSTATE Some(\"22023\"), Spark None",
+    ),
+    (
+        "string-regex-invalid|ansi=false",
+        "SQLSTATE Some(\"22023\"), Spark None",
+    ),
+    (
+        "sum-double-overflow|ansi=true",
+        "String(\"Infinity\"), String(\"0.0\")]]",
+    ),
+    (
+        "sum-double-overflow|ansi=false",
+        "String(\"Infinity\"), String(\"0.0\")]]",
+    ),
+    (
+        "array-subscript-out|ansi=true",
+        "failed with INVALID_ARRAY_INDEX",
+    ),
+    (
+        "array-subscript-negative|ansi=true",
+        "failed with INVALID_ARRAY_INDEX",
+    ),
 ];
 
 fn sverify_probes() -> Option<Vec<(String, String)>> {
@@ -269,6 +372,7 @@ fn run(version: &str, profile: SparkProfile, gaps: &[&str]) {
     }
     let (mut failing, mut folded_only, mut stale) = (Vec::new(), Vec::new(), Vec::new());
     let (mut report, mut hex, mut seen) = (String::new(), 0, 0);
+    let mut reports = std::collections::BTreeMap::new();
     let mut visited = std::collections::BTreeSet::new();
     for (construct, sql) in &probes {
         if NONDET.contains(&construct.as_str()) {
@@ -295,16 +399,20 @@ fn run(version: &str, profile: SparkProfile, gaps: &[&str]) {
                         outcome,
                     };
                     let r = check(&s, &id, sql, &case(&c["folded"]), &mut hex);
-                    if r.is_empty() {
+                    // The unfolded run is a second run of the same case: its hex cases are already counted.
+                    let u = check(&s, &id, sql, &case(&c["unfolded"]), &mut 0);
+                    if u.is_empty() && r.is_empty() {
                         continue;
                     }
-                    // Spark's folded-VALUES path differs from a real table's here, and Krishiv gives the latter.
-                    // A second run of the same case: its hex cases are already counted.
-                    if check(&s, &id, sql, &case(&c["unfolded"]), &mut 0).is_empty() {
+                    if u.is_empty() {
+                        // Spark's folded-VALUES path differs from a real table's here, and Krishiv gives the latter.
                         folded_only.push(id);
                     } else {
+                        // A real table's path is the one users run: a mismatch there counts, folded or not.
+                        let shown = if r.is_empty() { u } else { r };
+                        report.push_str(&shown);
+                        reports.insert(id.clone(), shown);
                         failing.push(id);
-                        report.push_str(&r);
                     }
                 }
             }
@@ -337,6 +445,17 @@ fn run(version: &str, profile: SparkProfile, gaps: &[&str]) {
         failing, want,
         "sverify probes that differ from Spark {version} (update GAPS when a list changes):\n{report}"
     );
+    for g in &want {
+        let pin = PINNED.iter().find(|(id, _)| id == g);
+        let Some((_, fragment)) = pin else {
+            panic!("gap {g} has no approved outcome in PINNED");
+        };
+        assert!(
+            reports[g].contains(fragment),
+            "gap {g} no longer fails the approved way ({fragment}); now:\n{}",
+            reports[g]
+        );
+    }
     let mut want_folded: Vec<String> = FOLDED_ONLY.iter().map(|g| (*g).to_owned()).collect();
     want_folded.sort();
     assert_eq!(
