@@ -5,7 +5,7 @@
 //!
 //! * The file holds two tables, `iceberg_tables` (one row per table: its current and previous metadata file) and
 //!   `iceberg_namespace_properties` (one row per namespace property). Their columns, and where they come from, are in
-//!   [`schema`]. A file without them gets them; a file that has them is never altered.
+//!   the private `schema` module. A file without them gets them; a file that has them is never altered.
 //! * Rows are keyed by `catalog_name`, so one file can hold several catalogs; this one reads and writes only the rows
 //!   of the name it is opened with.
 //! * A namespace is its levels joined with `.` (`a.b`), as in both sources; a level containing `.` is refused, as it
