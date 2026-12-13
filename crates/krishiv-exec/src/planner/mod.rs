@@ -35,6 +35,7 @@ pub(crate) mod eval;
 mod explain;
 mod file_table;
 mod finalize;
+mod footer_summary;
 mod join;
 mod key_count;
 mod late_fetch;

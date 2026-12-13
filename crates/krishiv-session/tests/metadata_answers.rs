@@ -312,12 +312,12 @@ const ANSWERS: &[(&str, [bool; 2], [bool; 2])] = &[
     ),
     (
         "SELECT count(v), min(id) FROM t",
-        [false, false],
+        [false, true],
         [false, true],
     ),
     (
         "SELECT count(*), max(id) FROM t",
-        [false, false],
+        [false, true],
         [true, true],
     ),
     (
@@ -479,7 +479,7 @@ fn files_without_a_row_give_no_bound() {
     same_rows(
         &s,
         &format!("SELECT count(*), max(id) FROM parquet.`{path}/d=9`"),
-        [false, false],
+        [false, true],
     );
     same_rows(
         &s,
@@ -491,11 +491,15 @@ fn files_without_a_row_give_no_bound() {
 #[test]
 fn a_frame_run_again_after_an_append_agrees_with_the_scan() {
     let mut seen = Vec::new();
-    for mode in ["off", "spark"] {
+    for mode in ["off", "spark", "all"] {
         let (dir, s) = table("parquet");
         block_on(s.sql(&format!("SET krishiv.optimizer.metadataAnswers = {mode}"))).unwrap();
-        let df = block_on(s.sql("SELECT count(*) FROM t")).unwrap();
-        let count = || format!("{:?}", block_on(df.collect()).unwrap());
+        let rows = block_on(s.sql("SELECT count(*) FROM t")).unwrap();
+        let data = block_on(s.sql("SELECT count(v), max(id) FROM t")).unwrap();
+        let count = || {
+            let run = |df: &krishiv_session::DataFrame| block_on(df.collect()).unwrap();
+            format!("{:?} {:?}", run(&rows), run(&data))
+        };
         let first = count();
         let path = dir.path().join("t").display().to_string();
         let more = block_on(s.sql("SELECT id, 1 AS v, 'x' AS s, 7 AS d FROM range(5)")).unwrap();
@@ -510,6 +514,7 @@ fn a_frame_run_again_after_an_append_agrees_with_the_scan() {
         seen.push((first, count()));
     }
     assert_eq!(seen[0], seen[1]);
+    assert_eq!(seen[0], seen[2]);
 }
 
 #[cfg(feature = "delta")]
@@ -987,4 +992,106 @@ fn a_renamed_column_keeps_its_statistics() {
     let new = format!("SELECT min(a), max(a) FROM {t}");
     assert!(rows(&s, "spark", &new).ends_with("\nNULL|NULL|"));
     same_rows(&s, &new, [false, false]);
+}
+
+/// Data columns of plain Parquet, from the footers, under `all` only: each type, with NULLs, a file
+/// of NULLs, several row groups and an empty file.
+#[test]
+fn data_columns_from_the_parquet_footers() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let path = dir.path().join("t").display().to_string();
+    let columns = "CAST(id % 2 = 0 AS BOOLEAN) AS b, CAST(id - 3 AS TINYINT) AS i1, \
+         CAST(id - 300 AS SMALLINT) AS i2, CAST(if(id % 3 = 0, NULL, id - 70000) AS INT) AS i4, \
+         id - 5000000000 AS i8, CAST(id AS FLOAT) AS f, CAST(id AS DOUBLE) AS g, \
+         CAST(id - 4.25 AS DECIMAL(10,2)) AS dec, CAST(id AS DECIMAL(30,2)) AS wide, \
+         date_add(DATE'2024-01-01', CAST(id AS INT)) AS d, \
+         timestamp_seconds(id) AS ts, CAST(timestamp_seconds(id) AS TIMESTAMP_NTZ) AS tn, \
+         CAST(id AS STRING) AS s, CAST(CAST(id AS STRING) AS BINARY) AS bin, \
+         CAST(NULL AS INT) AS none, array(id) AS a";
+    let nulls = "CAST(NULL AS BOOLEAN) b, CAST(NULL AS TINYINT) i1, CAST(NULL AS SMALLINT) i2, \
+         CAST(NULL AS INT) i4, CAST(NULL AS BIGINT) i8, CAST(NULL AS FLOAT) f, CAST(NULL AS DOUBLE) g, \
+         CAST(NULL AS DECIMAL(10,2)) dec, CAST(NULL AS DECIMAL(30,2)) wide, CAST(NULL AS DATE) d, \
+         CAST(NULL AS TIMESTAMP) ts, CAST(NULL AS TIMESTAMP_NTZ) tn, CAST(NULL AS STRING) s, \
+         CAST(NULL AS BINARY) bin, CAST(NULL AS INT) none, CAST(NULL AS ARRAY<BIGINT>) a";
+    for (select, rows) in [(columns, 100), (nulls, 5), (columns, 0)] {
+        let df = block_on(s.sql(&format!("SELECT {select} FROM range(0, {rows}, 1, 2)"))).unwrap();
+        let df = df.write().format("parquet").mode("append");
+        block_on(df.save(&path)).unwrap();
+    }
+    for c in [
+        "b", "i1", "i2", "i4", "i8", "dec", "d", "ts", "tn", "none", "f", "g", "wide", "s", "bin",
+        "a",
+    ] {
+        let count = c != "a";
+        same_rows(
+            &s,
+            &format!("SELECT count({c}) FROM parquet.`{path}`"),
+            [false, count],
+        );
+        if c == "a" {
+            continue;
+        }
+        let bounds = !matches!(c, "f" | "g" | "wide" | "s" | "bin");
+        same_rows(
+            &s,
+            &format!("SELECT min({c}), max({c}), count(*) FROM parquet.`{path}`"),
+            [false, bounds],
+        );
+    }
+}
+
+/// What the footers do not prove is scanned: a column a file lacks or stores in another type, and
+/// dates from before the calendars agree.
+#[test]
+fn parquet_data_columns_not_proven_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Session::new().unwrap();
+    let write = |name: &str, sql: &str| {
+        let path = dir.path().join(name).display().to_string();
+        let df = block_on(s.sql(sql)).unwrap();
+        block_on(df.write().format("parquet").mode("append").save(&path)).unwrap();
+        path
+    };
+    let t = write(
+        "t",
+        "SELECT 1 AS a, 2 AS b, DATE'1500-01-01' AS d, DATE'2024-01-01' AS e",
+    );
+    write(
+        "t",
+        "SELECT 3 AS a, DATE'2024-01-01' AS d, DATE'2025-01-01' AS e",
+    );
+    run(
+        &s,
+        &[&format!(
+            "CREATE TEMPORARY VIEW t (a INT, b INT, d DATE, e DATE) USING parquet OPTIONS (path '{t}')"
+        )],
+    );
+    same_rows(&s, "SELECT min(a), max(a), count(a) FROM t", [false, true]);
+    same_rows(&s, "SELECT min(e), max(e), count(e) FROM t", [false, true]);
+    same_rows(&s, "SELECT min(b), max(b) FROM t", [false, false]);
+    same_rows(&s, "SELECT count(b) FROM t", [false, false]);
+    same_rows(&s, "SELECT min(d), max(d) FROM t", [false, false]);
+    same_rows(&s, "SELECT count(d) FROM t", [false, false]);
+    // Read as another type than the files'.
+    run(
+        &s,
+        &[&format!(
+            "CREATE TEMPORARY VIEW wide (a BIGINT) USING parquet OPTIONS (path '{t}')"
+        )],
+    );
+    same_rows(&s, "SELECT min(a), max(a) FROM wide", [false, false]);
+    same_rows(&s, "SELECT count(a) FROM wide", [false, false]);
+}
+
+/// A table opened under another value has no summary: a query after the change still agrees.
+#[test]
+fn a_frame_opened_before_all_agrees_with_the_scan() {
+    let (_dir, s) = table("parquet");
+    let sql = "SELECT count(v), min(id), max(id) FROM t";
+    let df = block_on(s.sql(sql)).unwrap();
+    let before = format!("{:?}", block_on(df.collect()).unwrap());
+    block_on(s.sql("SET krishiv.optimizer.metadataAnswers = all")).unwrap();
+    assert_eq!(format!("{:?}", block_on(df.collect()).unwrap()), before);
+    assert!(answered(&s, "all", sql));
 }

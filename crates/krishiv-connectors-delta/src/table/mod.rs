@@ -707,16 +707,7 @@ impl TableProvider for DeltaTable {
             }
             fold.file(live, value)?;
         }
-        let MetadataAnswer {
-            values: folded,
-            files,
-        } = fold.finish();
-        let mut folded = folded.into_iter();
-        let values = values
-            .into_iter()
-            .map(|v| v.or_else(|| folded.next()))
-            .collect::<Option<_>>()?;
-        Some(MetadataAnswer { values, files })
+        fold.finish().complete(values)
     }
 
     /// Every data file is Parquet, whose row groups declare their rows. A file with a deletion

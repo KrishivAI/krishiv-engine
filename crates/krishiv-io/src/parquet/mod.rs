@@ -59,6 +59,7 @@ use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use parquet::file::properties::WriterPropertiesBuilder;
 
+pub use self::calendar::reads_as_stored;
 pub use self::meta::ParquetMetadata;
 use self::meta::SchemaOptions;
 pub use self::write::SPARK_FILE_VERSION;

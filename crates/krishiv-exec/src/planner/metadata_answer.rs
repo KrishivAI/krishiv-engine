@@ -63,7 +63,7 @@ pub enum AnswerMode {
 }
 
 impl AnswerMode {
-    fn of(config: &Config) -> Option<Self> {
+    pub(super) fn of(config: &Config) -> Option<Self> {
         match config.get(&METADATA_ANSWERS).and_then(ConfigValue::as_str) {
             Some("spark") => Some(Self::Spark),
             Some("all") => Some(Self::All),
@@ -197,6 +197,20 @@ pub struct MetadataAnswer {
     pub values: Vec<Literal>,
     /// How many data files a scan would have read.
     pub files: usize,
+}
+
+impl MetadataAnswer {
+    /// This answer, with the aggregates it lacks answered by `values`: one per aggregate of the
+    /// question, `None` where this answer has the next value.
+    #[must_use]
+    pub fn complete(self, values: Vec<Option<Literal>>) -> Option<Self> {
+        let mut folded = self.values.into_iter();
+        let values = values
+            .into_iter()
+            .map(|v| v.or_else(|| folded.next()))
+            .collect::<Option<_>>()?;
+        Some(Self { values, ..self })
+    }
 }
 
 /// Folds a table's files into an answer about its rows and partition columns.
@@ -346,7 +360,7 @@ fn literal(a: &ArrayRef, t: &DataType) -> Option<Literal> {
 }
 
 /// The order of two literals [`literal`] made of one type.
-fn compare(a: &Literal, b: &Literal) -> Option<Ordering> {
+pub(super) fn compare(a: &Literal, b: &Literal) -> Option<Ordering> {
     Some(match (a, b) {
         (Literal::Boolean(a), Literal::Boolean(b)) => a.cmp(b),
         (Literal::Byte(a), Literal::Byte(b)) => a.cmp(b),

@@ -249,7 +249,9 @@ pub static METADATA_ANSWERS: ConfigEntry = ConfigEntry {
           and `count`, `min` and `max` of partition columns, also under a filter that reads \
           only partition columns (on Delta with `all`); on Delta also `min` and `max` of \
           integer and date columns, and with `all` `count` of any column, from the statistics in \
-          the log.",
+          the log; on Parquet with `all` also `count` of any column that is not nested, and `min` \
+          and `max` of integer, boolean, decimal (up to 18 digits), date and timestamp columns, \
+          from the file footers.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
