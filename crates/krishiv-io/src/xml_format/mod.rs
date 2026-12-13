@@ -42,6 +42,7 @@ impl FileFormat for XmlFormat {
     fn capabilities(&self, _o: &FormatOptions) -> Capabilities {
         let mut c = Capabilities::new(Splittable::No);
         c.write = true;
+        c.row_index = true;
         c
     }
 

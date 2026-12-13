@@ -298,7 +298,7 @@ fn special(v: Vec<Option<i64>>, seed: u64) -> Vec<Option<f64>> {
 }
 
 fn word(v: i64) -> String {
-    let letters = ["ab", "Ab", "abc", "b", "B", "ba", "zz", "é", "a\u{0}", ""];
+    let letters = ["ab", "Ab", "abc", "b", "B", "ba", "zz", "é", "a\t", ""]; // a low control character that XML 1.0 can hold (U+0000 it cannot)
     let i = usize::try_from(v.rem_euclid(letters.len() as i64)).unwrap_or(0);
     format!("{}{}", letters[i], v.rem_euclid(97))
 }

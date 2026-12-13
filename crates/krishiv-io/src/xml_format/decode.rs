@@ -17,7 +17,7 @@ use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::options::FormatOptions;
-use crate::request::ScanRequest;
+use crate::request::{ROW_INDEX_COLUMN, ScanRequest};
 use crate::text::reader::WholeReader;
 use crate::text::{BATCH_ROWS, TextMetadata};
 use crate::xml::XmlReader;
@@ -92,6 +92,7 @@ impl XmlDecoder {
         let docs = StringArray::from_iter_values(
             self.ranges[self.next..end].iter().map(|r| &text[r.clone()]),
         );
+        let first = self.next;
         self.next = end;
         let read = self.reader.read(&docs).map_err(FormatError::Failed)?;
         let rows = read.as_struct().clone();
@@ -103,6 +104,14 @@ impl XmlDecoder {
         });
         let mut arrays: Vec<ArrayRef> = Vec::with_capacity(self.schema.fields().len());
         for f in self.schema.fields() {
+            if f.name() == ROW_INDEX_COLUMN {
+                // `_metadata.row_index`: the record's place among the file's records.
+                let base = i64::try_from(first).unwrap_or(i64::MAX);
+                arrays.push(Arc::new(arrow_array::Int64Array::from_iter_values(
+                    (0..rows.len() as i64).map(|i| base + i),
+                )));
+                continue;
+            }
             let col = rows
                 .column_by_name(f.name())
                 .ok_or_else(|| FormatError::Other(internal(format!("no column {}", f.name()))))?;

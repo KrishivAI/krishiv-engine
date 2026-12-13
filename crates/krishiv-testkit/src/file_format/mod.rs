@@ -49,6 +49,7 @@ pub mod drive;
 pub mod json;
 pub mod mock;
 pub mod parquet;
+pub mod xml;
 
 use std::collections::BTreeMap;
 use std::future::Future;
