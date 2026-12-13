@@ -221,8 +221,8 @@ impl JsonConverter<'_> {
     }
 }
 
-/// Why a value did not read, as a part of the record. A record may hold as
-/// many failed values as it has bytes, and only the first failure's error is
+/// Why a value did not read, as a part of the record. A record may hold
+/// one failed value per few bytes, and only the first failure's error is
 /// shown (`mode=FAILFAST`): its texts are copied then ([`Cause::error`]), as
 /// Spark's `BadRecordException` takes the record's text when it is asked for.
 #[derive(Debug)]
