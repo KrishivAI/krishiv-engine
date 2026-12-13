@@ -7,6 +7,9 @@
 //! `krishiv server` (`krishiv-cli`).
 
 #![forbid(unsafe_code)]
+// The session future nests deeper with each statement path (UNDROP, SHOW DROPPED); the `Send` check of
+// `execute::catalog_call::run` overflows the default limit of 128.
+#![recursion_limit = "256"]
 // Requests decode only through `krishiv_connect::wire` (the codec here).
 #![deny(clippy::disallowed_methods)]
 
