@@ -147,3 +147,16 @@ def test_a_type_the_schema_parser_lacks_does_not_fail_a_result_with_a_user_struc
     df = krishiv.session().sql("select named_struct('srid', 1, 'wkb', X'00') s, TIME '12:00:00' t")
     [row] = df.collect()
     assert (row.s["srid"], bytes(row.s["wkb"])) == (1, b"\x00")
+
+
+def test_a_geometry_beside_a_type_the_schema_parser_lacks_in_one_struct_stays_a_geometry(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Only the unparsed leaf (`time(6)`) falls back; the geometry in the same struct keeps its type."""
+    pytest.importorskip("pandas")
+    df = krishiv.session().sql(f"select named_struct('g', st_geomfromwkb({POINT}, 4326), 't', TIME '12:00:00') s")
+    [row] = df.collect()
+    assert isinstance(row.s["g"], Geometry)
+    assert isinstance(df.toPandas().iloc[0, 0]["g"], Geometry)
+    df.show(truncate=False)
+    assert "BinaryView@" in capsys.readouterr().out

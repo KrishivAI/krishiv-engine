@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import json
 import random
 import re
 import sys
@@ -37,7 +38,16 @@ from krishiv.sql.observation import Observation, _pyspark_error
 from krishiv.sql.profile_view import ProfileView
 from krishiv.sql.row import Row
 from krishiv.sql.stat import DataFrameStatFunctions
-from krishiv.sql.types import DataType, StringType, StructField, StructType, _parse_datatype_json_string
+from krishiv.sql.types import (
+    ArrayType,
+    DataType,
+    MapType,
+    StringType,
+    StructField,
+    StructType,
+    _parse_datatype_json_string,
+    _parse_datatype_json_value,
+)
 from krishiv.storagelevel import StorageLevel
 
 if TYPE_CHECKING:
@@ -155,6 +165,29 @@ def _eager_max_rows(session: SparkSession) -> int:
     return min(max(rows, 0), _SHOW_MAX)
 
 
+def _tolerant_type(value: Any) -> DataType:
+    """The type of a JSON type value, where a leaf the schema parser lacks (``time(6)``) is a string and
+    its siblings keep their types: a geometry nested beside it stays a geometry."""
+    if isinstance(value, dict):
+        kind = value.get("type")
+        if kind == "array":
+            return ArrayType(_tolerant_type(value["elementType"]), value.get("containsNull", True))
+        if kind == "map":
+            return MapType(
+                _tolerant_type(value["keyType"]),
+                _tolerant_type(value["valueType"]),
+                value.get("valueContainsNull", True),
+            )
+        if kind == "struct":
+            return StructType(
+                [StructField(f["name"], _tolerant_type(f["type"]), f.get("nullable", True)) for f in value["fields"]]
+            )
+    try:
+        return _parse_datatype_json_value(value)
+    except Exception:
+        return StringType()
+
+
 class DataFrame:
     """A query over a session's data. Transformations return a new DataFrame."""
 
@@ -183,9 +216,8 @@ class DataFrame:
         for n, t, nullable in self._df.schema_json():
             kind: DataType = StringType()
             if "geometry" in t.lower() or "geography" in t.lower():
-                # a nested type the parser lacks beside the spatial one: not a spatial value
                 with contextlib.suppress(Exception):
-                    kind = _parse_datatype_json_string(t)
+                    kind = _tolerant_type(json.loads(t))
             fields.append(StructField(n, kind, nullable))
         return StructType(fields)
 

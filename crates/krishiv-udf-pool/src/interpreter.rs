@@ -181,7 +181,7 @@ impl Interpreter {
         let missing = self.missing_modules();
         (!missing.is_empty()).then(|| {
             format!(
-                "{}: missing {} (install pyspark-client of the clients' version and pyarrow)",
+                "{}: missing {} (install pyspark-client, or pyspark for a 3.5 client, of the clients' version and pyarrow)",
                 self.path.display(),
                 missing.join(" and ")
             )

@@ -592,7 +592,7 @@ SQLSTATE `54000`.
 SQLSTATE `0A000`.
 
 ~~~text
-Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (the clients' version) and pyarrow in an interpreter listed in "krishiv.python.worker.executables".
+Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in "krishiv.python.worker.executables".
 ~~~
 
 ## KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY

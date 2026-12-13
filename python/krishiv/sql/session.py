@@ -917,12 +917,15 @@ def _session_zone(session: SparkSession) -> str:
     return session.conf.get("spark.sql.session.timeZone", "UTC") or "UTC"
 
 
-def _qualified(name: str, db: str | None) -> str:
+def _qualified(name: str, db: str | None, *, global_temp_bare: bool = False) -> str:
     """``name``, or ``db`` and ``name`` each quoted as one part: Spark reads neither argument of the
-    two-argument forms as a dotted name."""
+    two-argument forms as a dotted name. An explicit ``db`` is a database of ``spark_catalog`` (as Spark 4.2
+    prefixes it), so ``builtin`` and ``session`` name no function or view namespace here; ``tableExists``
+    alone keeps ``global_temp`` unprefixed (``global_temp_bare``)."""
     if db is None:
         return name
-    return ".".join("`" + part.replace("`", "``") + "`" for part in (db, name))
+    parts = (db, name) if global_temp_bare and db.lower() == "global_temp" else ("spark_catalog", db, name)
+    return ".".join("`" + part.replace("`", "``") + "`" for part in parts)
 
 
 class Catalog:
@@ -1020,7 +1023,7 @@ class Catalog:
             raise not_expected_type("dbName", "str", dbName)
         if _is_hidden_table(tableName):
             return False
-        return bool(self._n.catalog_table_exists(_qualified(tableName, dbName)))
+        return bool(self._n.catalog_table_exists(_qualified(tableName, dbName, global_temp_bare=True)))
 
     def listColumns(self, tableName: str, dbName: str | None = None) -> list[Column]:
         """The columns of ``tableName`` (in ``dbName`` when given)."""

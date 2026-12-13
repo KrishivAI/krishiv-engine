@@ -212,3 +212,18 @@ def test_two_argument_forms_read_the_database_as_one_part(spark: SparkSession) -
     assert spark.catalog.tableExists("t", "spark_catalog.default") is False
     with pytest.raises(Exception, match="NESTED_DATABASE_UNSUPPORTED_BY_V1_SESSION_CATALOG"):
         spark.catalog.listFunctions("a.b")
+
+
+def test_two_argument_forms_do_not_read_builtin_or_session_as_a_namespace(spark: SparkSession) -> None:
+    """Spark 4.2 prefixes an explicit database with `spark_catalog`: `builtin` and `session` hold nothing there
+    (`tableExists` alone reads `global_temp` as the global temporary views' database)."""
+    spark.sql("CREATE TEMPORARY VIEW v AS SELECT 1 a")
+    spark.sql("CREATE GLOBAL TEMPORARY VIEW gv AS SELECT 1 a")
+    assert spark.catalog.functionExists("abs") is True
+    assert spark.catalog.functionExists("abs", "builtin") is False
+    assert spark.catalog.functionExists("abs", "session") is False
+    assert spark.catalog.tableExists("v") is True
+    assert spark.catalog.tableExists("v", "session") is False
+    assert spark.catalog.tableExists("gv", "global_temp") is True
+    with pytest.raises(Exception, match="TABLE_OR_VIEW_NOT_FOUND"):
+        spark.catalog.listColumns("v", "session")

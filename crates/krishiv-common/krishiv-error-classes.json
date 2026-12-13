@@ -449,7 +449,7 @@
   },
   "KRISHIV_PYTHON_WORKER_MODULE_MISSING" : {
     "message" : [
-      "Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (the clients' version) and pyarrow in an interpreter listed in \"krishiv.python.worker.executables\"."
+      "Python UDFs cannot run on this server: no interpreter for UDF workers has <modules> installed. Install pyspark-client (Spark 4.0 and later) or pyspark (3.5), of the clients' version, and pyarrow in an interpreter listed in \"krishiv.python.worker.executables\"."
     ],
     "sqlState" : "0A000"
   },
