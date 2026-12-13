@@ -270,7 +270,14 @@ pub(super) async fn run_stream(
     };
     let (tx, rx) = mpsc::channel(2);
     tokio::spawn(async move {
-        let outcome = stream_out(&record, started, &tx, idle_timeout).await;
+        let outcome = stream_out(
+            &record,
+            started,
+            &tx,
+            idle_timeout,
+            inner.config.max_result_bytes,
+        )
+        .await;
         let (state, error) = match outcome {
             Ok(()) => (State::Succeeded, None),
             Err(e) => failure(&record, &e),
@@ -307,7 +314,9 @@ async fn stream_out(
     started: Started,
     tx: &mpsc::Sender<Result<Bytes, std::io::Error>>,
     idle_timeout: Duration,
+    max_result_bytes: u64,
 ) -> Result<(), KrishivError> {
+    let mut sent: u64 = 0;
     let Started {
         session,
         schema,
@@ -341,6 +350,13 @@ async fn stream_out(
         };
         w.write(&batch).map_err(|e| internal("stream batch", &e))?;
         let bytes = std::mem::take(w.get_mut());
+        sent = sent.saturating_add(bytes.len() as u64);
+        if let Err(e) = super::store::check_result_size(sent, max_result_bytes) {
+            let _ = tx
+                .send(Err(std::io::Error::other("the statement failed")))
+                .await;
+            return Err(e);
+        }
         send(record, tx, bytes, idle_timeout).await?;
     }
     let mut w = match writer {

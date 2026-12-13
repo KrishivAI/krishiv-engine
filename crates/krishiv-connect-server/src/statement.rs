@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use krishiv_common::config::{
     Config, ConfigEntry, ConfigValue, STATEMENT_CHUNK_BYTES, STATEMENT_MAX_ACTIVE_PER_CALLER,
-    STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR, STATEMENT_RESULT_TTL,
-    STATEMENT_STREAM_IDLE_TIMEOUT,
+    STATEMENT_MAX_RESULT_BYTES, STATEMENT_MAX_STORE_BYTES, STATEMENT_RESULT_DIR,
+    STATEMENT_RESULT_TTL, STATEMENT_STREAM_IDLE_TIMEOUT,
 };
 
 use crate::auth::ConnectAuth;
@@ -60,6 +60,8 @@ pub struct StatementConfig {
     pub result_ttl: Duration,
     /// The most bytes all kept results take.
     pub max_store_bytes: u64,
+    /// The most bytes one statement's result takes, kept or streamed.
+    pub max_result_bytes: u64,
     /// The most pending or running statements per caller.
     pub max_active_per_caller: usize,
     /// How long a streamed result may go unread.
@@ -93,6 +95,7 @@ impl StatementConfig {
             chunk_bytes: size(&STATEMENT_CHUNK_BYTES).unwrap_or(16 * 1024 * 1024),
             result_ttl: duration(&STATEMENT_RESULT_TTL).unwrap_or(Duration::from_secs(3600)),
             max_store_bytes: size(&STATEMENT_MAX_STORE_BYTES).unwrap_or(50 << 30),
+            max_result_bytes: size(&STATEMENT_MAX_RESULT_BYTES).unwrap_or(10 << 30),
             max_active_per_caller: max_active,
             stream_idle_timeout: duration(&STATEMENT_STREAM_IDLE_TIMEOUT)
                 .unwrap_or(Duration::from_secs(300)),
@@ -136,6 +139,7 @@ impl StatementApi {
             dir: config.result_dir.clone(),
             chunk_bytes: config.chunk_bytes,
             max_bytes: config.max_store_bytes,
+            max_statement_bytes: config.max_result_bytes,
         })?;
         krishiv_session::register_surface(
             "statement.v1",

@@ -78,6 +78,22 @@ pub static STATEMENT_MAX_STORE_BYTES: ConfigEntry = ConfigEntry {
     spark_alias: None,
 };
 
+/// The most bytes one statement's result may take.
+pub static STATEMENT_MAX_RESULT_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.statement.maxResultBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(10 * 1024 * MIB)),
+    doc: "The most bytes one statement's result may take through the statement API, kept on disk \
+          or streamed (Arrow IPC bytes). A statement whose result would pass it fails with \
+          `KRISHIV_STATEMENT_RESULT_TOO_LARGE`, its kept files are removed and a streamed body \
+          ends early; write large results with `INSERT INTO` or an export. \
+          `krishiv.statement.maxStoreBytes` still bounds all results together.",
+    scope: Scope::Cluster,
+    settable_by: SettableBy::Startup,
+    version_added: "0.3.3",
+    spark_alias: None,
+};
+
 /// The most statements one caller may have pending or running.
 pub static STATEMENT_MAX_ACTIVE_PER_CALLER: ConfigEntry = ConfigEntry {
     key: "krishiv.statement.maxActivePerCaller",

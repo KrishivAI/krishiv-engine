@@ -22,6 +22,21 @@ use super::model::Chunk;
 /// The config key named when the store is full.
 const STORE_LIMIT_KEY: &str = "krishiv.statement.maxStoreBytes";
 
+/// The key of the per-statement limit.
+pub(super) const RESULT_LIMIT_KEY: &str = "krishiv.statement.maxResultBytes";
+
+/// `KRISHIV_STATEMENT_RESULT_TOO_LARGE` when `total` bytes pass the per-statement `max`.
+pub(super) fn check_result_size(total: u64, max: u64) -> Result<(), KrishivError> {
+    if total > max {
+        return Err(KrishivStatementResultTooLarge {
+            limit_bytes: max.to_string(),
+            limit_key: RESULT_LIMIT_KEY.to_owned(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// How the store is laid out and bounded.
 #[derive(Debug, Clone)]
 pub(crate) struct StoreConfig {
@@ -31,6 +46,8 @@ pub(crate) struct StoreConfig {
     pub(crate) chunk_bytes: u64,
     /// The most bytes all results may take.
     pub(crate) max_bytes: u64,
+    /// The most bytes one statement's result may take.
+    pub(crate) max_statement_bytes: u64,
 }
 
 /// The store: its root and the bytes its results take.
@@ -258,6 +275,7 @@ impl ChunkWriter {
         };
         let total: u64 =
             self.chunks.iter().map(|c| c.bytes).sum::<u64>() + open.writer.get_ref().written;
+        check_result_size(total, self.store.config.max_statement_bytes)?;
         if total > self.reserved {
             self.store.reserve(total - self.reserved)?;
             self.reserved = total;
@@ -286,6 +304,7 @@ impl ChunkWriter {
         });
         self.rows_before += open.rows;
         let total: u64 = self.chunks.iter().map(|c| c.bytes).sum();
+        check_result_size(total, self.store.config.max_statement_bytes)?;
         if total > self.reserved {
             self.store.reserve(total - self.reserved)?;
             self.reserved = total;
@@ -385,6 +404,7 @@ mod tests {
                 dir: dir.join("results"),
                 chunk_bytes,
                 max_bytes,
+                max_statement_bytes: u64::MAX,
             })
             .unwrap(),
         )

@@ -906,3 +906,72 @@ async fn a_key_with_a_different_request_is_422_and_a_bad_key_is_400() {
         assert_eq!(a.status, 400, "{bad:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_past_the_statement_limit_fails_whether_kept_or_streamed() {
+    let api = api_with(|c| c.max_result_bytes = 64 * 1024);
+    let big = "SELECT id, repeat('x', 100) AS s FROM range(20000)";
+    let kept = submit(&api, OPERATOR, json!({"statement": big}))
+        .await
+        .json();
+    assert_eq!(kept["state"], "failed", "{kept}");
+    assert_eq!(
+        kept["error"]["error_class"],
+        "KRISHIV_STATEMENT_RESULT_TOO_LARGE"
+    );
+    assert!(
+        kept["error"]["message_parameters"]["limitKey"]
+            .as_str()
+            .is_some_and(|k| k == "krishiv.statement.maxResultBytes"),
+        "{kept}"
+    );
+    // Streamed: the body ends early with an error; the statement's own record says why.
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(BASE)
+        .header(header::AUTHORIZATION, format!("Bearer {OPERATOR}"))
+        .header(header::ACCEPT, "application/vnd.apache.arrow.stream")
+        .body(Body::from(
+            json!({"statement": big, "disposition": "stream"}).to_string(),
+        ))
+        .expect("request");
+    request.extensions_mut().insert(PeerInfo {
+        remote: Some(SocketAddr::from(([127, 0, 0, 1], 40_000))),
+        leaf: None,
+    });
+    let response = api.router.clone().oneshot(request).await.expect("answer");
+    let id = response.headers()["krishiv-statement-id"]
+        .to_str()
+        .expect("id")
+        .to_owned();
+    assert!(
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .is_err(),
+        "the body ends with an error"
+    );
+    let s = call(
+        &api,
+        "GET",
+        &format!("{BASE}/{id}?wait_timeout=10"),
+        Some(OPERATOR),
+        None,
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(s["state"], "failed", "{s}");
+    assert_eq!(
+        s["error"]["error_class"],
+        "KRISHIV_STATEMENT_RESULT_TOO_LARGE"
+    );
+    // A small result passes.
+    let ok = submit(
+        &api,
+        OPERATOR,
+        json!({"statement": "SELECT 1", "format": "json"}),
+    )
+    .await
+    .json();
+    assert_eq!(ok["state"], "succeeded", "{ok}");
+}

@@ -34,10 +34,36 @@ curl -s https://host:15002/api/sql/v1/statements \
 ```
 
 Body fields (only `statement` is required): `catalog`, `schema`, `tags` (as Spark Connect operation tags),
-`settings` (`spark.sql.session.timeZone`, `spark.sql.ansi.enabled`, `spark.sql.shuffle.partitions`),
+`parameters` (below), `settings` (`spark.sql.session.timeZone`, `spark.sql.ansi.enabled`,
+`spark.sql.shuffle.partitions`),
 `wait_timeout` (seconds, 0 to 30, default 10), `on_wait_timeout` (`continue` or `cancel`), `disposition` (`kept`
 or `stream`) and `format` (`arrow_stream`, the default, or `json`). A statement is one SQL statement or a script.
 Each statement runs in a fresh session, so temporary views and variables live only inside one script.
+
+### Parameters
+
+Write values as markers and send them in `parameters`, never spliced into the text. An array fills `?` markers in
+order; an object fills `:name` markers (names are letters, digits and underscores; a statement uses one kind). A
+value is a JSON string, number, boolean or null, or `{"value": .., "type": ..}` with `type` one of `BOOLEAN`,
+`TINYINT`, `SMALLINT`, `INT`, `BIGINT`, `FLOAT`, `DOUBLE`, `DECIMAL(p,s)`, `STRING`, `DATE` (`YYYY-MM-DD`),
+`TIMESTAMP` (`YYYY-MM-DD HH:MM:SS[.ffffff]`, optional `Z` or `+HH:MM`, else UTC) or `TIMESTAMP_NTZ`. Without a
+type a number is `INT` when it fits, else `BIGINT`, and a fraction is `DOUBLE`. Values only, not identifiers; at
+most 1,024. A marker with no value fails the statement with `UNBOUND_SQL_PARAMETER`; a bad value is a `400`.
+
+```sh
+curl -s https://host:15002/api/sql/v1/statements -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"statement": "SELECT :n * 2 AS twice, :d AS day", "format": "json",
+       "parameters": {"n": 21, "d": {"value": "2026-12-13", "type": "DATE"}}}'
+```
+
+### Retrying a `POST`
+
+Send an `Idempotency-Key` header (1 to 255 printable ASCII characters) and a repeated `POST` with the same key
+and the same body answers with the first statement, marked `Idempotent-Replayed: true`, instead of running it
+again. A key belongs to its caller. The same key with a different body is `422`. A key holds for as long as the
+server process lives and at most 24 hours, and the first statement must still be known (statements are forgotten a
+day after they finish): a change that must not happen twice is written as a `MERGE` or checked by the caller.
 
 The `POST` answers when the statement finished or the wait ran out. States: `pending`, `running`, `succeeded`,
 `failed`, `cancelled`, `closed` (the result is gone). A statement that fails is `200` with `state: failed` and an
@@ -70,7 +96,9 @@ UTC with `Z`, `timestamp_ntz` without an offset, binary as base64, maps as `[[ke
 A result is kept on the server's local disk (`krishiv.statement.resultDir`) for `krishiv.statement.resultTtl` (1 hour)
 after the statement finished, and never across a restart; then the statement reads `closed` and its result answers
 `410`. All kept results together are limited to `krishiv.statement.maxStoreBytes` (50 GiB); a statement past it fails
-with `KRISHIV_STATEMENT_RESULT_TOO_LARGE`: write large results with `INSERT INTO` or an export.
+with `KRISHIV_STATEMENT_RESULT_TOO_LARGE`: write large results with `INSERT INTO` or an export. One statement's
+result, kept or streamed, is limited to `krishiv.statement.maxResultBytes` (10 GiB) with the same error; a streamed
+body then ends early and the statement's own record says why.
 
 ### Stream instead
 
