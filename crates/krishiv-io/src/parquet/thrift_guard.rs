@@ -15,6 +15,8 @@
 //! an unknown field without reading a byte per element, so a count of
 //! 2^31 costs seconds of CPU per header).
 
+use parquet::basic::Compression;
+
 /// Nesting deeper than this is corrupt: the Parquet footer is about six
 /// levels deep.
 const MAX_DEPTH: usize = 32;
@@ -332,23 +334,6 @@ const fn low32(v: i64) -> i32 {
     v as i32
 }
 
-/// Checks the page headers of the column chunk `chunk`: each is walked as
-/// arrow-rs reads it (see [`Schema`]), then its `compressed_page_size` bytes
-/// of page data are stepped over, up to the end of the chunk.
-///
-/// A count larger than the bytes left and nesting that are too deep are
-/// errors (arrow-rs reads them in time that does not follow the bytes), and
-/// so is a varint longer than 10 bytes or past 64 bits (arrow-rs reads it
-/// with wrapping shifts and would go on to headers this walk did not see).
-/// So is anything that runs past the end of the chunk, a binary or UUID
-/// value, a header or a page: the pages of a chunk tile it, and arrow-rs
-/// reads on past the end into whatever follows, bytes this walk never
-/// checks. The work budget is one for the whole chunk. A header that does
-/// not parse for another reason (an unknown type, a missing page size) ends
-/// the walk: arrow-rs rejects it at once.
-///
-/// # Errors
-/// Which of these was found.
 /// The `uncompressed_page_size` the first page header of `page` declares
 /// (`None` when the header does not carry it), walked under the same
 /// bounds as [`check_pages`]: what arrow-rs would allocate to decompress it.
@@ -364,7 +349,52 @@ pub(super) fn first_page_uncompressed_size(page: &[u8]) -> Result<Option<usize>,
         .and_then(|raw| usize::try_from(low32(unzigzag(raw))).ok()))
 }
 
-pub(super) fn check_pages(chunk: &[u8]) -> Result<(), &'static str> {
+/// The most bytes one compressed byte of `codec` can decompress to, rounded
+/// up; `None` when there is no useful bound (Brotli, whose meta-block makes
+/// 16 MiB of a few bytes) or arrow-rs allocates nothing from the header
+/// (uncompressed pages).
+///
+/// - Snappy: a copy element takes 3 bytes and makes 64.
+/// - LZ4: a match length grows by 255 per byte (the Hadoop framing of `LZ4`
+///   only adds bytes).
+/// - Deflate: 258 bytes per 2 bits, 1032 per byte.
+/// - Zstandard: a block makes at most 128 KiB and its header alone takes 3
+///   bytes.
+fn max_expansion(codec: Compression) -> Option<usize> {
+    match codec {
+        Compression::SNAPPY => Some(22),
+        Compression::LZ4 | Compression::LZ4_RAW => Some(255),
+        Compression::GZIP(_) => Some(1032),
+        Compression::ZSTD(_) => Some((128 << 10) / 3 + 1),
+        Compression::UNCOMPRESSED | Compression::LZO | Compression::BROTLI(_) => None,
+    }
+}
+
+/// Checks the page headers of the column chunk `chunk`: each is walked as
+/// arrow-rs reads it (see [`Schema`]), then its `compressed_page_size` bytes
+/// of page data are stepped over, up to the end of the chunk.
+///
+/// A count larger than the bytes left and nesting that are too deep are
+/// errors (arrow-rs reads them in time that does not follow the bytes), and
+/// so is a varint longer than 10 bytes or past 64 bits (arrow-rs reads it
+/// with wrapping shifts and would go on to headers this walk did not see).
+/// So is anything that runs past the end of the chunk, a binary or UUID
+/// value, a header or a page: the pages of a chunk tile it, and arrow-rs
+/// reads on past the end into whatever follows, bytes this walk never
+/// checks. The work budget is one for the whole chunk. A header that does
+/// not parse for another reason (an unknown type, a missing page size) ends
+/// the walk: arrow-rs rejects it at once.
+///
+/// The last check is the size arrow-rs allocates, and zeroes, before it
+/// decompresses a page: the header's `uncompressed_page_size`, trusted. One
+/// larger than `codec` can make of the page's compressed bytes
+/// ([`max_expansion`]) is an error, so what a page allocates follows the
+/// bytes the file really has.
+///
+/// # Errors
+/// Which of these was found.
+pub(super) fn check_pages(chunk: &[u8], codec: Compression) -> Result<(), &'static str> {
+    let expansion = max_expansion(codec);
     let mut pos = 0_usize;
     let mut work = 0_usize;
     let limit = chunk.len().saturating_mul(8).saturating_add(1024);
@@ -378,16 +408,21 @@ pub(super) fn check_pages(chunk: &[u8]) -> Result<(), &'static str> {
             ) => return Err(e),
             Err(_) => return Ok(()),
         };
-        let Some(next) = walked
-            .field_3
-            .and_then(|raw| usize::try_from(low32(unzigzag(raw))).ok())
-            .and_then(|size| size.checked_add(walked.len))
-            .and_then(|step| pos.checked_add(step))
-        else {
+        let size =
+            |field: Option<u64>| field.and_then(|raw| usize::try_from(low32(unzigzag(raw))).ok());
+        let Some((compressed, next)) = size(walked.field_3).and_then(|compressed| {
+            let step = compressed.checked_add(walked.len)?;
+            Some((compressed, pos.checked_add(step)?))
+        }) else {
             return Ok(());
         };
         if next > chunk.len() {
             return Err(PAGE_PAST_END);
+        }
+        if let (Some(max), Some(uncompressed)) = (expansion, size(walked.field_2))
+            && uncompressed > compressed.saturating_mul(max)
+        {
+            return Err(PAGE_TOO_LARGE);
         }
         pos = next;
     }
@@ -400,6 +435,7 @@ fn unzigzag(raw: u64) -> i64 {
 }
 
 const PAGE_PAST_END: &str = "a page runs past the end of its column chunk";
+const PAGE_TOO_LARGE: &str = "a page larger than its compressed bytes can decompress to";
 const HEADER_PAST_END: &str = "a page header runs past the end of its column chunk";
 const TOO_MUCH_WORK: &str = "more values than the bytes can hold";
 const BINARY_PAST_END: &str = "a binary value longer than the bytes left";
@@ -554,10 +590,69 @@ impl Walk<'_> {
 
 #[cfg(test)]
 mod tests {
+    use parquet::basic::{BrotliLevel, Compression, GzipLevel, ZstdLevel};
+
     use super::{
         BINARY_PAST_END, COUNT_TOO_LARGE, ENTRIES_TOO_MANY, HEADER_PAST_END, PAGE_PAST_END,
-        TOO_MUCH_WORK, check, check_pages, first_page_uncompressed_size,
+        PAGE_TOO_LARGE, TOO_MUCH_WORK, check, first_page_uncompressed_size,
     };
+
+    /// The walk without a size bound (a chunk without compression).
+    fn check_pages(chunk: &[u8]) -> Result<(), &'static str> {
+        super::check_pages(chunk, Compression::UNCOMPRESSED)
+    }
+
+    /// A page header that declares `uncompressed` bytes over `compressed`
+    /// bytes of page data.
+    fn page_of(uncompressed: u64, compressed: u8) -> Vec<u8> {
+        let mut p = vec![0x15, 0x00, 0x15];
+        let mut raw = uncompressed << 1;
+        while raw > 0x7f {
+            p.push(u8::try_from(raw & 0x7f).expect("7 bits") | 0x80);
+            raw >>= 7;
+        }
+        p.push(u8::try_from(raw).expect("7 bits"));
+        p.extend([0x15, compressed * 2, 0x00]);
+        p.extend(std::iter::repeat_n(0xAB, usize::from(compressed)));
+        p
+    }
+
+    /// arrow-rs allocates the declared size before it decompresses: a size
+    /// the codec cannot make of the page's bytes is refused, the largest it
+    /// can make is not.
+    #[test]
+    fn rejects_a_page_its_bytes_cannot_decompress_to() {
+        // The size the nightly fuzz run found (2026-12-13).
+        const FUZZED: u64 = 1_922_591_308;
+        for (codec, max) in [
+            (Compression::SNAPPY, 22),
+            (Compression::LZ4, 255),
+            (Compression::LZ4_RAW, 255),
+            (Compression::GZIP(GzipLevel::default()), 1032),
+            (Compression::ZSTD(ZstdLevel::default()), 43_691),
+        ] {
+            let walk = |chunk: &[u8]| super::check_pages(chunk, codec);
+            assert_eq!(walk(&page_of(10 * max, 10)), Ok(()), "{codec:?}");
+            assert_eq!(
+                walk(&page_of(10 * max + 1, 10)),
+                Err(PAGE_TOO_LARGE),
+                "{codec:?}"
+            );
+            assert_eq!(walk(&page_of(FUZZED, 10)), Err(PAGE_TOO_LARGE), "{codec:?}");
+            // Any page of the chunk, not only the first.
+            let mut chunk = page_of(10, 10);
+            chunk.extend(page_of(FUZZED, 10));
+            assert_eq!(walk(&chunk), Err(PAGE_TOO_LARGE), "{codec:?}");
+            assert_eq!(walk(&page_of(0, 0)), Ok(()), "{codec:?}");
+        }
+        // No bound: nothing is allocated from the header, or none is known.
+        for codec in [
+            Compression::UNCOMPRESSED,
+            Compression::BROTLI(BrotliLevel::default()),
+        ] {
+            assert_eq!(super::check_pages(&page_of(FUZZED, 10), codec), Ok(()));
+        }
+    }
 
     #[test]
     fn accepts_a_nested_footer() {

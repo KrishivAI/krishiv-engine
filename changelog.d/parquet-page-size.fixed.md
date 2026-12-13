@@ -1,0 +1,1 @@
+A corrupt or crafted Parquet file could make the reader allocate up to 2 GiB for one page, from the size its page header declares. A page whose declared size is larger than its codec can decompress its bytes to is now refused as a corrupt file.
