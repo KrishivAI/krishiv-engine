@@ -35,7 +35,11 @@
 //! - Every Delta table is checked at Serializable, also one whose stored level is
 //!   `WriteSerializable` (stricter, never looser).
 
+pub mod actions;
+pub mod column_mapping;
+mod committer;
 pub mod conflict;
+pub(crate) mod protocol;
 pub(crate) mod replace;
 mod run;
 pub mod winner;
@@ -89,6 +93,13 @@ pub enum CommitOperation {
     Update,
     /// `MERGE`.
     Merge,
+    /// `ALTER TABLE`: a metadata-only commit of kernel schema operations
+    /// ([`actions::SchemaOp`]); committed with `dataChange = false`.
+    AlterTable,
+    /// Another operation name, recorded verbatim (`SET TBLPROPERTIES`, `CHANGE COLUMN`,
+    /// `UPGRADE PROTOCOL`, …): for commits of injected actions ([`actions`]). Never one of the
+    /// names above or a create/replace name (the kernel refuses those).
+    Custom(&'static str),
 }
 
 impl CommitOperation {
@@ -99,7 +110,14 @@ impl CommitOperation {
             Self::Delete => K::Delete,
             Self::Update => K::Update,
             Self::Merge => K::Merge,
+            Self::AlterTable => K::AlterTable,
+            Self::Custom(name) => K::Custom(name.to_owned()),
         }
+    }
+
+    /// The kernel's `data_change` flag for the operation.
+    fn data_change(self) -> bool {
+        !matches!(self, Self::AlterTable)
     }
 }
 
@@ -144,6 +162,9 @@ pub struct StagedCommit {
     pub read_set: ReadSet,
     /// `commitInfo.userMetadata`: Delta's `userMetadata` write option.
     pub user_metadata: Option<String>,
+    /// The actions beyond files the commit writes: kernel schema operations and the actions
+    /// Krishiv writes itself ([`actions`]).
+    pub actions: actions::TableActions,
 }
 
 /// The bounds of the commit loop.
