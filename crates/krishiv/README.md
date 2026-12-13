@@ -45,8 +45,9 @@ Actions are `async` and run on the session's own executor, so any runtime (or no
 
 ## Cargo features
 
-Reserved features: `kafka`, `iceberg`, `cdc`, `connect`, `flight-sql`, `mcp`, `python`, `wasm-udf`, `celeborn`
-and `mimalloc` are reserved names that enable no code yet. Naming them is safe.
+`iceberg` (`krishiv::catalogs`), `connect` (`krishiv::connect`), `flight-sql` (`krishiv::flight_sql`) and `mcp`
+(`krishiv::mcp`) re-export the crate of that name; `delta`, `cloud`, `ui` and `full` add backends. The 0.3 names
+`kafka`, `cdc`, `python`, `celeborn` and `mimalloc` did nothing and are removed in 0.4 (ADR 0066).
 
 ## Speed
 

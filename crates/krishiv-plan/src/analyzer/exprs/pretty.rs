@@ -421,15 +421,13 @@ pub(super) fn pretty_node(
                 format!("{}({})", f.id.name().to_lowercase(), kids.join(", "))
             } else {
                 // `window_time` runs as the internal registry scalar `__window_time`; a name shows Spark's.
-                // A session UDF of that name keeps it.
-                let shown = if matches!(f.id, FunctionId::Registry { .. })
-                    && f.id.name() == "__window_time"
-                {
-                    "window_time"
-                } else {
-                    f.id.name()
+                // `random` prints as `rand`. A session UDF keeps its own name in both cases.
+                let name = match f.id.name() {
+                    "__window_time" if matches!(f.id, FunctionId::Registry { .. }) => "window_time",
+                    "random" if !matches!(f.id, FunctionId::Udf { .. }) => "rand",
+                    name => name,
                 };
-                call(shown, op, f.distinct, kids, None, Some(&f.data_type))
+                call(name, op, f.distinct, kids, None, Some(&f.data_type))
             };
             // The filter child follows the arguments, when the call has
             // one; any `WITHIN GROUP` ordering keys follow it.

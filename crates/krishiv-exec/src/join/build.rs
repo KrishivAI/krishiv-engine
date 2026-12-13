@@ -18,7 +18,7 @@ use krishiv_types::batch::{Batch, Weights};
 
 use super::direct::{Direct, DirectBudget, KeyRange, MAX_ROWS};
 use super::grace::{
-    Grace, Part, SPILL_MIN, SPILL_SCRATCH, choose, reserve_chunks, spill_parts, write_sliced,
+    Grace, Part, SPILL_MIN, choose, fund_slice, reserve_chunks, spill_parts, write_in_slices,
 };
 use super::keys::{Encoded, Hashing, any_invalid};
 use super::table::{JoinTable, RowArena, key_bytes};
@@ -348,7 +348,7 @@ impl SpillUnread for IdleBuild {
             // The writers' scratch the tables cannot fund comes from the
             // pool now, or the spill frees nothing.
             let mut topup = self.consumer.reservation().for_spill_scratch();
-            let (jobs, freed) = {
+            let (jobs, freed, slice) = {
                 let mut st = lock(&self.state);
                 let IdleState { built, memory } = &mut *st;
                 let Some(built) = built.as_mut() else {
@@ -381,10 +381,14 @@ impl SpillUnread for IdleBuild {
                         more
                     })
                     .collect();
-                if chosen.is_empty() || topup.try_grow(SPILL_SCRATCH.saturating_sub(freed)).is_err()
-                {
+                let slice = if chosen.is_empty() {
+                    None
+                } else {
+                    fund_slice(&mut topup, freed)
+                };
+                let Some(slice) = slice else {
                     return Ok(0);
-                }
+                };
                 topup.shrink_to_credit(topup.size());
                 let mut jobs = Vec::with_capacity(chosen.len());
                 for p in chosen {
@@ -408,7 +412,7 @@ impl SpillUnread for IdleBuild {
                 lock(&self.grace).writing += jobs.len();
                 let left: usize = memory.iter().map(|m| held(m)).sum();
                 self.hook.set_spillable_bytes(left);
-                (jobs, freed)
+                (jobs, freed, slice)
             };
             let writing = Writing {
                 grace: Arc::clone(&self.grace),
@@ -428,7 +432,7 @@ impl SpillUnread for IdleBuild {
                     let rows = table.arena().len() as u64;
                     let mut w = scope.writer(Arc::clone(&schema), scratch)?;
                     for block in table.arena().blocks() {
-                        write_sliced(&mut w, block)?;
+                        write_in_slices(&mut w, block, slice)?;
                     }
                     drop(table);
                     files.push((p, w.finish()?, rows));

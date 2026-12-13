@@ -7,7 +7,7 @@ import time
 import duckdb
 
 from ..paths import data_root
-from .base import Dataset, Engine, Measure, Query
+from .base import CpuReading, Dataset, Engine, Measure, Query
 from .proc_mem import LocalProc
 
 # DuckDB's `default_null_order` values; Spark sorts NULLs first ascending and last descending.
@@ -119,6 +119,10 @@ class DuckDBEngine(Engine):
             read_bytes=io.read_bytes,
             syscr=io.syscr,
         )
+
+    def cpu_seconds_total(self) -> CpuReading | None:
+        # This process only: DuckDB runs in it, and a Krishiv runner beside it is a child process.
+        return CpuReading(self._p.read()[2], os.getpid())
 
     def teardown(self) -> None:
         if self.con:

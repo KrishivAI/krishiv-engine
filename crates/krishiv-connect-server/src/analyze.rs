@@ -56,7 +56,9 @@ use krishiv_plan::{LogicalPlan, PlanNode, ReadSource};
 use krishiv_session::{DataFrame, ExplainMode, QueryOptions};
 
 use crate::cache::{proto_of, storage_level_of};
-use crate::execute::{load_persisted_udfs, request_plan, request_relation, schema};
+use crate::execute::{
+    load_persisted_udfs, request_plan, request_relation, request_schema_plan, schema,
+};
 use crate::manager::SessionEntry;
 use crate::operation::ExecuteLimits;
 
@@ -115,6 +117,20 @@ async fn frame(
         .await
 }
 
+/// [`frame`] for a request that answers only the schema.
+async fn schema_frame(
+    entry: &SessionEntry,
+    options: &QueryOptions,
+    plan: Option<&pb::Plan>,
+    limits: &ExecuteLimits,
+) -> Result<DataFrame, KrishivError> {
+    let empty = pb::Plan::default();
+    request_schema_plan(entry, plan.unwrap_or(&empty), limits, options)
+        .await?
+        .frame(entry.session(), options.clone())
+        .await
+}
+
 async fn analyze(
     entry: &SessionEntry,
     options: &QueryOptions,
@@ -130,7 +146,7 @@ async fn analyze(
             .into());
         }
         Some(Analyze::Schema(s)) => {
-            let df = frame(entry, options, s.plan.as_ref(), limits).await?;
+            let df = schema_frame(entry, options, s.plan.as_ref(), limits).await?;
             res::Result::Schema(res::Schema {
                 schema: Some(schema::proto_schema(&*df.schema_for_metadata().await?)?),
             })
@@ -147,7 +163,7 @@ async fn analyze(
             })
         }
         Some(Analyze::TreeString(t)) => {
-            let df = frame(entry, options, t.plan.as_ref(), limits).await?;
+            let df = schema_frame(entry, options, t.plan.as_ref(), limits).await?;
             let spark = schema::spark_schema(&*df.schema_for_metadata().await?)?;
             res::Result::TreeString(res::TreeString {
                 tree_string: types::tree_string(&spark, t.level),
