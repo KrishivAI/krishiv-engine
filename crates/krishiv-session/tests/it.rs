@@ -542,6 +542,8 @@ mod session_time_zone;
 mod session_variables;
 #[path = "set_redaction.rs"]
 mod set_redaction;
+#[path = "sharp_edge_goldens.rs"]
+mod sharp_edge_goldens;
 #[path = "short_circuit_operands.rs"]
 mod short_circuit_operands;
 #[path = "show_as_json.rs"]
@@ -582,6 +584,8 @@ mod sql_commands;
 mod sql_function_lateral;
 #[path = "sql_functions.rs"]
 mod sql_functions;
+#[path = "sql_over.rs"]
+mod sql_over;
 #[path = "sql_path.rs"]
 mod sql_path;
 #[path = "sql_query.rs"]
@@ -668,6 +672,8 @@ mod time_gate_off;
 mod time_json;
 #[path = "time_only_timestamps.rs"]
 mod time_only_timestamps;
+#[path = "time_parser_exception.rs"]
+mod time_parser_exception;
 #[path = "time_precision.rs"]
 mod time_precision;
 #[path = "time_precision_goldens.rs"]
@@ -696,6 +702,8 @@ mod udaf;
 mod udf;
 #[path = "udt_columns.rs"]
 mod udt_columns;
+#[path = "undrop.rs"]
+mod undrop;
 #[path = "union_cast_nullability.rs"]
 mod union_cast_nullability;
 #[path = "union_join_order.rs"]
@@ -760,6 +768,15 @@ mod write_modes_oracle;
 mod write_under_file;
 #[path = "xml_functions.rs"]
 mod xml_functions;
+
+#[path = "distinct_map_order.rs"]
+mod distinct_map_order;
+#[path = "random_names_and_lengths.rs"]
+mod random_names_and_lengths;
+#[path = "schema_of_xml_time.rs"]
+mod schema_of_xml_time;
+#[path = "sort_ordinals_and_frames.rs"]
+mod sort_ordinals_and_frames;
 
 /// `autotests = false` means a new `tests/*.rs` file is silently never built: fail until it is listed
 /// above (or given its own `[[test]]` entry in `Cargo.toml`, as the feature-gated ones are).

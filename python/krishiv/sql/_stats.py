@@ -11,6 +11,7 @@ and finish in Python (the result is a handful of values, or a local frame of the
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
@@ -82,15 +83,29 @@ def _require(message: str) -> IllegalArgumentException:
 
 
 def _java_double(value: float) -> str:
-    """A double as Scala's ``toString`` prints it, for messages."""
+    """A double as Java's ``Double.toString`` prints it (the shortest digits; ``1.5E7`` outside [1e-3, 1e7))."""
     if math.isnan(value):
         return "NaN"
     if math.isinf(value):
         return "Infinity" if value > 0 else "-Infinity"
-    if value != 0 and (abs(value) >= 1e7 or abs(value) < 1e-3):
-        mantissa, _, exponent = f"{value:.17g}".partition("e")
-        return repr(value) if not exponent else f"{float(mantissa)!r}E{int(exponent)}"
-    return repr(value)
+    if value == 0 or 1e-3 <= abs(value) < 1e7:
+        return repr(value)
+    # Digits and exponent straight from the tuple: ``normalize()`` rounds under the caller's decimal context.
+    sign, digits, exponent = Decimal(repr(value)).as_tuple()
+    if not isinstance(exponent, int):  # NaN / Infinity carry a letter; the finite check above rules them out
+        return repr(value)
+    kept = list(digits)
+    while len(kept) > 1 and kept[-1] == 0:
+        kept.pop()
+        exponent += 1
+    text = "".join(map(str, kept))
+    return f"{'-' if sign else ''}{text[0]}.{text[1:] or '0'}E{int(exponent) + len(kept) - 1}"
+
+
+def _decimal_percentile(value: float | None) -> str | None:
+    """A percentile of a decimal column as Spark's ``summary`` prints it: the plain digits of
+    ``BigDecimal.valueOf(double)``, not the column's scale (``1.0``, ``15000000``, ``0.00000010``)."""
+    return None if value is None else format(Decimal(_java_double(value)), "f")
 
 
 # ---- describe / summary -----------------------------------------------------------------------------------
@@ -165,7 +180,8 @@ def _statistic_column(statistic: str, name: str, dtype: str) -> Column:
         agg = F.min(column)
     else:
         agg = F.max(column)
-    return agg.cast("string")
+    # A percentile of a decimal column is formatted from the double once collected (`_decimal_percentile`).
+    return agg.cast("double" if fraction is not None and dtype.startswith("decimal") else "string")
 
 
 def summary_frame(df: DataFrame, statistics: tuple[str, ...]) -> DataFrame:
@@ -195,7 +211,9 @@ def summary_frame(df: DataFrame, statistics: tuple[str, ...]) -> DataFrame:
             ]
             if batch:
                 values = df.agg(*[c for _, _, c in batch]).collect()[0]
-                cells.update({(i, j): values[k] for k, (i, j, _) in enumerate(batch)})
+                for k, (i, j, _) in enumerate(batch):
+                    value = values[k]
+                    cells[(i, j)] = _decimal_percentile(value) if isinstance(value, float) else value
         rows = [(s, *[cells[(i, j)] for j in range(width)]) for i, s in enumerate(statistics)]
     else:
         rows = [(s, *[None] * len(dtypes)) for s in statistics]

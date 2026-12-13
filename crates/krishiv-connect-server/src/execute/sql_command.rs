@@ -25,7 +25,9 @@ use krishiv_connect::proto::v4_3::execute_plan_response::{
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::plan::compressed_operation::OpType as CompressedOpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
-use krishiv_connect::translate::{sql_command_relation, sql_has_parameters, translate_relation};
+use krishiv_connect::translate::{
+    TranslateConf, sql_command_relation, sql_has_parameters, translate_relation,
+};
 use krishiv_plan::PlanNode;
 use krishiv_session::{QueryOptions, Session, SqlOutcome};
 
@@ -146,8 +148,30 @@ pub(super) async fn run(
     max_batch_size: usize,
 ) -> Result<Answer, KrishivError> {
     let relation = sql_command_relation(command)?;
-    let query = text_of(session, &relation)?;
-    match session.sql_command_with(&query, options).await? {
+    let Some(RelType::Sql(sql)) = &relation.rel_type else {
+        return Err(internal(
+            "a SQL command did not translate to a SQL relation",
+        ));
+    };
+    let outcome = if sql_has_parameters(sql) {
+        // The values are written into the text that runs now. The relation answered keeps its
+        // arguments, as Spark's does, so each later analysis binds them under its own settings.
+        // The text is translated as written: `sql_command_bound` substitutes it, once. An
+        // expression-string argument is substituted here, as Spark's `parseExpression` does.
+        let base = super::translate_conf(session);
+        let conf = TranslateConf {
+            variables: base.variables.clone().keeping_sql_text(),
+            ..base
+        };
+        let plan = translate_relation(&relation, &conf)?;
+        let PlanNode::Sql { query, args } = &plan.root().node else {
+            return Err(internal("a SQL relation did not translate to SQL text"));
+        };
+        session.sql_command_bound(query, args, options).await?
+    } else {
+        session.sql_command_with(&sql.query, options).await?
+    };
+    match outcome {
         SqlOutcome::Query(_) => Ok(Answer {
             relation,
             is_command: false,
@@ -212,7 +236,12 @@ fn text_of(session: &Session, relation: &pb::Relation) -> Result<String, Krishiv
     }
     // The values are written into the text that runs now. The relation answered keeps its
     // arguments, as Spark's does, so each later analysis binds them under its own settings.
-    let plan = translate_relation(relation, &super::translate_conf(session))?;
+    let base = super::translate_conf(session);
+    let conf = TranslateConf {
+        variables: base.variables.clone().keeping_sql_text(),
+        ..base
+    };
+    let plan = translate_relation(relation, &conf)?;
     let PlanNode::Sql { query: text, args } = &plan.root().node else {
         return Err(internal("a SQL relation did not translate to SQL text"));
     };
