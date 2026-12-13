@@ -162,6 +162,45 @@ const SHAPES: &[(&str, &str)] = &[
 +- Project [(id + 1L) AS x]
    +- Scan [id]",
     ),
+    (
+        "SELECT max(x) FROM (SELECT v AS x FROM t)",
+        "Aggregate [], [max(x) AS max(x)]
++- Project [v AS x]
+   +- Scan [v]",
+    ),
+    (
+        "SELECT max(v) FROM t UNION ALL SELECT max(id) FROM t",
+        "Union
+:- Aggregate [], [CAST(max(v) AS BIGINT) AS max(v)]
+:  +- Project [v AS v]
+:     +- Scan (shared #1)
++- Aggregate [], [max(id) AS max(id)]
+   +- Project [id AS id]
+      +- Shared #1, printed above",
+    ),
+    (
+        "SELECT n + 1 AS m FROM (SELECT count(*) AS n FROM t)",
+        "Aggregate [], [(count(1) + 1L) AS m]
++- Scan []",
+    ),
+    (
+        "SELECT n AS m FROM (SELECT count(*) AS n FROM t)",
+        "Aggregate [], [count(1) AS m]
++- Scan []",
+    ),
+    (
+        "SELECT CAST(count(*) AS INT) AS n FROM t",
+        "Aggregate [], [CAST(count(1) AS INT) AS n]
++- Scan []",
+    ),
+    (
+        "SELECT x + 1 AS y FROM (SELECT max(v) AS x FROM t) WHERE x > 3",
+        "Project [(x + 1) AS y]
++- Filter (x > 3)
+   +- Aggregate [], [max(v) AS x]
+      +- Project [v AS v]
+         +- Scan [v]",
+    ),
 ];
 
 /// `plan` without the `#n` of its attributes and without the source and path of its scans.
