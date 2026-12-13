@@ -104,10 +104,12 @@ impl Session {
 
     /// As [`Self::physical_inspected`] for a plan that only feeds a number or a list
     /// (`DataFrame::warnings`, `DataFrame::estimate`): no scan that decides once runs user code.
+    /// `reads` is as in [`Self::physical_read`]: false for the source of a write.
     pub(crate) async fn physical_counted(
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
+        reads: bool,
     ) -> Result<(Plan, Planned), KrishivError> {
         self.authorize_shown_definer_reads(analyzed).await?;
         let (optimized, physical, _) = self
@@ -116,7 +118,7 @@ impl Session {
                 env,
                 PlanFor {
                     inspected: true,
-                    answers: true,
+                    answers: reads,
                     ..PlanFor::default()
                 },
             )

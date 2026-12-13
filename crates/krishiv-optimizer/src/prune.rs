@@ -706,15 +706,19 @@ const COUNTED_WITHOUT_COLUMNS: &[&str] = &["parquet", "csv", "json"];
 /// without tokenizing, as Spark's `UnivocityParser` with column pruning) or
 /// JSON (records parsed, no value converted: as Spark's `JacksonParser` with
 /// an empty schema, a `DROPMALFORMED` read drops only the records that are not
-/// JSON objects), or a table (a temporary view over files, a catalog table) whose
-/// provider says so through `stats` ([`Statistics::reads_rows_without_columns`]).
+/// JSON objects), or any other read (a table format by path, a temporary view over files, a catalog
+/// table) whose provider says so through `stats` ([`Statistics::reads_rows_without_columns`]).
 /// Any other source, or one whose rows on disk are not its rows (deletion
 /// files), keeps one.
 fn reads_rows_without_columns(scan: &Scan, stats: Option<&dyn Statistics>) -> bool {
     match &scan.source {
-        ReadSource::Files { format, .. } => COUNTED_WITHOUT_COLUMNS
-            .iter()
-            .any(|f| format.eq_ignore_ascii_case(f)),
+        ReadSource::Files { format, .. }
+            if COUNTED_WITHOUT_COLUMNS
+                .iter()
+                .any(|f| format.eq_ignore_ascii_case(f)) =>
+        {
+            true
+        }
         _ => stats.is_some_and(|s| s.reads_rows_without_columns(scan)),
     }
 }

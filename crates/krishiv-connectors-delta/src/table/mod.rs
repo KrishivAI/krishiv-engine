@@ -665,6 +665,12 @@ impl TableProvider for DeltaTable {
         Some(fold.finish())
     }
 
+    /// Every data file is Parquet, whose row groups declare their rows. A file with a deletion
+    /// vector holds rows the table does not, so with one the scan keeps a column.
+    fn reads_rows_without_columns(&self) -> bool {
+        !self.inner.units.iter().any(|u| u.dv.has_vector())
+    }
+
     /// One unit per live file.
     fn scan_units(&self) -> Option<u64> {
         u64::try_from(self.inner.units.len()).ok()

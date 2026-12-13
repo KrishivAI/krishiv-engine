@@ -1476,7 +1476,10 @@ impl DataFrame {
                     return Ok(a.analyzed.warnings.iter().chain(planned).cloned().collect());
                 }
                 let a = df.analysis().await?;
-                let (_, physical) = df.session.physical_counted(&a.analyzed, &a.env).await?;
+                let (_, physical) = df
+                    .session
+                    .physical_counted(&a.analyzed, &a.env, true)
+                    .await?;
                 let mut all = a.analyzed.warnings.clone();
                 all.extend(physical.warnings().iter().cloned());
                 Ok(all)

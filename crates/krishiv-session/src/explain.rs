@@ -307,10 +307,10 @@ impl Session {
         {
             statement = &e.statement;
         }
-        let source = match statement {
-            Statement::Query(q) => q,
+        let (source, reads) = match statement {
+            Statement::Query(q) => (q, true),
             Statement::Insert(i) if i.source.is_none() && i.clauses.len() == 1 => {
-                &i.clauses[0].query
+                (&i.clauses[0].query, false)
             }
             _ => return Ok(None),
         };
@@ -318,7 +318,7 @@ impl Session {
             crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end)
         })?;
         DataFrame::new(self.clone(), Arc::clone(plan.root()))
-            .estimate_inner()
+            .estimate_inner(reads)
             .await
             .map(Some)
     }
@@ -341,15 +341,17 @@ impl DataFrame {
     pub async fn estimate(&self) -> Result<Estimate, KrishivError> {
         let df = self.clone();
         self.session
-            .on_executor(async move { df.estimate_inner().await })
+            .on_executor(async move { df.estimate_inner(true).await })
             .await
     }
 
-    async fn estimate_inner(&self) -> Result<Estimate, KrishivError> {
+    /// `reads` is false for the source of a write, which scans where a read may be answered from
+    /// table metadata.
+    async fn estimate_inner(&self, reads: bool) -> Result<Estimate, KrishivError> {
         let analysis = self.analysis().await?;
         let (optimized, physical) = self
             .session
-            .physical_counted(&analysis.analyzed, &analysis.env)
+            .physical_counted(&analysis.analyzed, &analysis.env, reads)
             .await?;
         Ok(estimate_of(&optimized, &physical, &analysis.env.catalog))
     }

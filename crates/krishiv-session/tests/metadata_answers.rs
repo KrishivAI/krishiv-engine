@@ -38,8 +38,7 @@ fn table(format: &str) -> (tempfile::TempDir, Session) {
     (dir, s)
 }
 
-/// Each query and its plan over Parquet, without attribute ids and the scanned path. Delta keeps a
-/// column (`id`) where Parquet reads none, only to count rows.
+/// Each query and its plan over Parquet and Delta, without attribute ids and the scanned path.
 const SHAPES: &[(&str, &str)] = &[
     (
         "SELECT count(*) FROM t",
@@ -241,8 +240,7 @@ fn optimized_plan_of_each_shape_over_parquet() {
 fn optimized_plan_of_each_shape_over_delta() {
     let (_dir, s) = table("delta");
     for (sql, plan) in SHAPES {
-        let plan = plan.replace("Scan []", "Scan [id]");
-        assert_eq!(normalized(&optimized(&s, sql)), plan, "{sql}");
+        assert_eq!(normalized(&optimized(&s, sql)), *plan, "{sql}");
     }
 }
 
@@ -259,6 +257,15 @@ fn rows(s: &Session, mode: &str, sql: &str) -> String {
         for row in 0..b.num_rows() {
             out.push('\n');
             for column in b.columns() {
+                // A timestamp as its microseconds: formatting one needs a time zone database.
+                let micros;
+                let column = match column.data_type() {
+                    arrow_schema::DataType::Timestamp(..) => {
+                        micros = arrow_cast::cast(column, &arrow_schema::DataType::Int64).unwrap();
+                        &micros
+                    }
+                    _ => column,
+                };
                 let cell = arrow_cast::display::array_value_to_string(column, row).unwrap();
                 let null = if column.is_null(row) { "NULL" } else { "" };
                 out.push_str(&format!("{null}{cell}|"));
@@ -457,7 +464,13 @@ fn deletion_vectors_are_subtracted() {
         "INSERT INTO delta.`{path}` SELECT id, CAST(id % 3 AS INT) FROM range(0, 30, 1, 1)"
     )))
     .unwrap();
+    let filtered = format!("SELECT count(*) FROM delta.`{path}` WHERE d = 1");
+    let plain = format!("SELECT count(*) FROM delta.`{path}`");
+    assert!(normalized(&optimized(&s, &plain)).contains("Scan []"));
     block_on(s.sql(&format!("DELETE FROM delta.`{path}` WHERE id IN (2, 4, 5)"))).unwrap();
+    // Rows of the files are not rows of the table now: the scan keeps a column.
+    assert!(normalized(&optimized(&s, &plain)).contains("Scan [id]"));
+    same_rows(&s, &filtered, [false, false]);
     for sql in [
         format!("SELECT count(*), min(d), max(d) FROM delta.`{path}`"),
         format!("SELECT count(*) FROM delta.`{path}`"),
@@ -470,4 +483,215 @@ fn deletion_vectors_are_subtracted() {
         &format!("SELECT count(*), min(d), max(d) FROM delta.`{path}`"),
         [true, true],
     );
+}
+
+/// Runs each of `statements`.
+fn run(s: &Session, statements: &[&str]) {
+    for sql in statements {
+        block_on(s.sql(sql)).unwrap();
+    }
+}
+
+/// Deletes the data files (`*.parquet`) below `dir`; the Delta log stays.
+#[cfg(feature = "delta")]
+fn delete_data_files(dir: &std::path::Path) -> usize {
+    let mut deleted = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|n| n != "_delta_log") {
+                deleted += delete_data_files(&path);
+            }
+        } else if path.extension().is_some_and(|e| e == "parquet") {
+            std::fs::remove_file(&path).unwrap();
+            deleted += 1;
+        }
+    }
+    deleted
+}
+
+/// Partition columns of every type, one of their values NULL: `spark` answers `min` and `max` of
+/// integers and dates, `all` those of every type with `count`; a float or double value scans.
+#[cfg(feature = "delta")]
+#[test]
+fn partition_columns_by_type() {
+    for (ty, values, bounds) in [
+        ("TINYINT", ["'-3'", "'7'"], [true, true]),
+        ("SMALLINT", ["'-300'", "'7'"], [true, true]),
+        ("INT", ["'-9'", "'10'"], [true, true]),
+        ("BIGINT", ["'-9000000000'", "'10'"], [true, true]),
+        ("DATE", ["'1969-12-31'", "'2024-02-29'"], [true, true]),
+        ("BOOLEAN", ["'false'", "'true'"], [false, true]),
+        ("DECIMAL(10,2)", ["'-9.50'", "'10.25'"], [false, true]),
+        (
+            "TIMESTAMP",
+            ["'1969-12-31 23:59:59.5'", "'2024-02-29 01:02:03'"],
+            [false, true],
+        ),
+        ("STRING", ["'10'", "'9'"], [false, true]),
+        ("FLOAT", ["'-0.0'", "'1.5'"], [false, false]),
+        ("DOUBLE", ["'-0.0'", "'1.5'"], [false, false]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Session::new().unwrap();
+        let t = format!("delta.`{}`", dir.path().join("t").display());
+        let [low, high] = values;
+        run(
+            &s,
+            &[
+                &format!("CREATE TABLE {t} (id BIGINT, p {ty}) USING delta PARTITIONED BY (p)"),
+                &format!(
+                    "INSERT INTO {t} SELECT id, CAST(CASE id % 3 WHEN 0 THEN {low} WHEN 1 THEN {high} END AS {ty}) \
+                     FROM range(0, 10, 1, 1)"
+                ),
+            ],
+        );
+        same_rows(&s, &format!("SELECT min(p), max(p) FROM {t}"), bounds);
+        same_rows(
+            &s,
+            &format!("SELECT count(*), count(p) FROM {t}"),
+            [false, true],
+        );
+        same_rows(&s, &format!("SELECT count(*) FROM {t}"), [true, true]);
+        // Only the NULL partition is left: the bounds are NULL, whatever the type's order.
+        run(&s, &[&format!("DELETE FROM {t} WHERE p IS NOT NULL")]);
+        same_rows(
+            &s,
+            &format!("SELECT min(p), max(p) FROM {t}"),
+            [bounds[0], true],
+        );
+    }
+}
+
+/// A scan that skips files it cannot read counts what it read, which the metadata does not know.
+fn scans_when_files_are_skipped(format: &str) {
+    for key in [
+        "spark.sql.files.ignoreCorruptFiles",
+        "spark.sql.files.ignoreMissingFiles",
+    ] {
+        let (_dir, s) = table(format);
+        let sql = "SELECT count(*), max(d) FROM t";
+        assert!(answered(&s, "spark", sql), "{format}");
+        run(&s, &[&format!("SET {key} = true")]);
+        same_rows(&s, sql, [false, false]);
+    }
+}
+
+#[test]
+fn parquet_scans_when_files_are_skipped() {
+    scans_when_files_are_skipped("parquet");
+}
+
+#[cfg(feature = "delta")]
+#[test]
+fn delta_scans_when_files_are_skipped() {
+    scans_when_files_are_skipped("delta");
+}
+
+/// An answer reads no data file, and only a read is answered: an `INSERT` scans its source.
+#[cfg(feature = "delta")]
+#[test]
+fn an_answer_reads_no_data_file_and_a_write_scans() {
+    let (dir, s) = table("delta");
+    let out = format!("delta.`{}`", dir.path().join("out").display());
+    run(
+        &s,
+        &[
+            &format!("CREATE TABLE {out} (n BIGINT) USING delta"),
+            "SET krishiv.optimizer.metadataAnswers = spark",
+        ],
+    );
+    let insert = format!("INSERT INTO {out} SELECT count(*) FROM t");
+    run(&s, &[&insert]);
+    let estimate = |sql: &str| {
+        let e = block_on(s.estimate_sql(sql)).unwrap().unwrap();
+        e.plan.join("\n").contains("MetadataAnswer")
+    };
+    assert!(estimate("SELECT count(*) FROM t"));
+    assert!(!estimate(&insert));
+    assert!(delete_data_files(&dir.path().join("t")) > 0);
+    let answer = rows(&s, "spark", "SELECT count(*), min(d), max(d) FROM t");
+    assert!(answer.ends_with("\n100|0|3|"), "{answer}");
+    assert!(
+        block_on(s.sql(&insert)).is_err(),
+        "the write reads the files"
+    );
+    assert!(
+        rows(&s, "off", &format!("SELECT n FROM {out}")).ends_with("\n100|"),
+        "only the first insert wrote"
+    );
+}
+
+/// A profile of an answered query reads nothing.
+#[cfg(feature = "delta")]
+#[test]
+fn explain_analyze_of_an_answer_scans_nothing() {
+    let (_dir, s) = table("delta");
+    let sql = "EXPLAIN ANALYZE SELECT count(*) FROM t";
+    let scanned = rows(&s, "off", sql);
+    assert!(scanned.contains("DeltaScan"), "{scanned}");
+    let text = rows(&s, "spark", sql);
+    assert!(
+        text.contains("MetadataAnswer") && !text.contains("DeltaScan"),
+        "{text}"
+    );
+    rows(&s, "spark", "SELECT count(*) AS answered FROM t");
+    let read = rows(
+        &s,
+        "off",
+        "SELECT rows_read, bytes_read, files_read FROM system.queries \
+         WHERE query_text LIKE 'SELECT count(*) AS answered%'",
+    );
+    assert!(read.ends_with("\n0|0|0|"), "{read}");
+}
+
+/// Files whose log entries carry no statistics (a delta-spark table): the count scans.
+#[cfg(feature = "delta")]
+#[test]
+fn delta_files_without_statistics_scan() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/delta-4.4.1/dvs-no-stats/no-stats/before")
+        .canonicalize()
+        .unwrap();
+    let s = Session::new().unwrap();
+    same_rows(
+        &s,
+        &format!("SELECT count(*) FROM delta.`{}`", path.display()),
+        [false, false],
+    );
+}
+
+/// A file another writer left with every row deleted: its partition gives no bound, and what
+/// delta-spark answers is not known, so the bounds scan. The count takes it as no rows.
+#[cfg(feature = "delta")]
+#[test]
+fn a_file_of_deleted_rows_gives_no_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("t");
+    let t = format!("delta.`{}`", root.display());
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &[
+            &format!(
+                "CREATE TABLE {t} (id BIGINT, d INT) USING delta PARTITIONED BY (d) \
+                 TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')"
+            ),
+            &format!("INSERT INTO {t} SELECT id, 1 FROM range(0, 5, 1, 1)"),
+            &format!("INSERT INTO {t} SELECT id, 9 FROM range(0, 2, 1, 1)"),
+            &format!("DELETE FROM {t} WHERE d = 9 AND id = 0"),
+        ],
+    );
+    // The log of the last commit, with the file said to hold only the deleted row.
+    let commit = root.join("_delta_log/00000000000000000003.json");
+    let log = std::fs::read_to_string(&commit).unwrap();
+    let edited = log.replace("\\\"numRecords\\\":2", "\\\"numRecords\\\":1");
+    assert_ne!(log, edited, "{log}");
+    std::fs::write(&commit, edited).unwrap();
+    let s = Session::new().unwrap();
+    for mode in ["spark", "all"] {
+        assert!(!answered(&s, mode, &format!("SELECT max(d) FROM {t}")));
+        let count = rows(&s, mode, &format!("SELECT count(*) FROM {t}"));
+        assert!(count.ends_with("\n5|"), "{count}");
+    }
 }
