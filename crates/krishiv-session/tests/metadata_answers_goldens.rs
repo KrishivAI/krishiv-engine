@@ -157,6 +157,7 @@ fn check(spark: &str, format: &str, scanned: &[&str]) {
             let text = block_on(async { s.sql(&sql).await?.explain(ExplainMode::Simple).await });
             let Ok(text) = text else { continue };
             // A query with several aggregates over the table is answered when none of them scans.
+            // One with an answered and a scanned branch counts as scanned: it needs the data files all the same.
             let answered = text.contains("MetadataAnswer") && !text.contains("Scan");
             answers += usize::from(answered);
             match (answered, case["answered"].as_bool().unwrap()) {
