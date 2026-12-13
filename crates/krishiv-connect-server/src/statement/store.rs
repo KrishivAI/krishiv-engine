@@ -9,13 +9,15 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 use arrow_array::RecordBatch;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::SchemaRef;
-use krishiv_common::error::{InternalError, KrishivError, KrishivStatementResultTooLarge};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivStatementResultTooLarge, KrishivStatementUnavailable,
+};
 
 use super::model::Chunk;
 
@@ -38,6 +40,10 @@ pub(crate) struct StoreConfig {
 pub(crate) struct ResultStore {
     config: StoreConfig,
     used: AtomicU64,
+    /// Set by [`Self::remove_all`] (shutdown). Creating a statement directory or a chunk, and
+    /// committing a result, hold the read side and refuse once it is set, so nothing is created
+    /// or committed after the store was emptied.
+    closed: RwLock<bool>,
 }
 
 fn internal(what: &str, e: &dyn std::fmt::Display) -> KrishivError {
@@ -79,6 +85,7 @@ impl ResultStore {
         Ok(Self {
             config,
             used: AtomicU64::new(0),
+            closed: RwLock::new(false),
         })
     }
 
@@ -86,6 +93,21 @@ impl ResultStore {
     #[must_use]
     pub(crate) fn used_bytes(&self) -> u64 {
         self.used.load(Ordering::Acquire)
+    }
+
+    /// The read side of [`Self::closed`], held while files are created or a result is committed.
+    ///
+    /// # Errors
+    /// `KRISHIV_STATEMENT_UNAVAILABLE` once the store was emptied at shutdown.
+    fn creating(&self) -> Result<RwLockReadGuard<'_, bool>, KrishivError> {
+        let closed = self.closed.read().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            return Err(KrishivStatementUnavailable {
+                reason: "the server is stopping".to_owned(),
+            }
+            .into());
+        }
+        Ok(closed)
     }
 
     fn statement_dir(&self, id: &str) -> PathBuf {
@@ -131,6 +153,7 @@ impl ResultStore {
         id: &str,
         schema: SchemaRef,
     ) -> Result<ChunkWriter, KrishivError> {
+        let _open = self.creating()?;
         let dir = self.statement_dir(id);
         create_private_dir(&dir).map_err(|e| internal("a statement directory", &e))?;
         Ok(ChunkWriter {
@@ -157,6 +180,21 @@ impl ResultStore {
         fs::read(self.chunk_path(id, index))
     }
 
+    /// Chunk `index` of statement `id`'s result, opened, with its length (blocking). The open
+    /// file stays readable when the sweep removes the result, so a read in progress completes.
+    ///
+    /// # Errors
+    /// The I/O error, `NotFound` when the result or chunk is gone.
+    pub(crate) fn open_chunk(&self, id: &str, index: usize) -> io::Result<(File, u64)> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "callers run it on the blocking pool"
+        )]
+        let file = File::open(self.chunk_path(id, index))?;
+        let len = file.metadata()?.len();
+        Ok((file, len))
+    }
+
     /// Removes statement `id`'s result, which took `bytes` (blocking). A result already gone is fine.
     pub(crate) fn remove(&self, id: &str, bytes: u64) {
         #[expect(
@@ -179,10 +217,14 @@ impl ResultStore {
 }
 
 impl ResultStore {
-    /// Removes every statement directory under the root and counts nothing as used (blocking; at
-    /// shutdown). A writer still open after it removes nothing more of its own and releases what
-    /// it holds without going below zero. Nothing else in the root is touched.
+    /// Closes the store and removes every statement directory under the root, counting nothing as
+    /// used (blocking; at shutdown). Closing waits for a file being created or a result being
+    /// committed; after it no writer creates a file or commits (`KRISHIV_STATEMENT_UNAVAILABLE`),
+    /// so a statement still running then ends `failed`, never `succeeded` without its files. A
+    /// writer still open removes nothing more of its own and releases what it holds without going
+    /// below zero. Nothing else in the root is touched.
     pub(crate) fn remove_all(&self) {
+        *self.closed.write().unwrap_or_else(PoisonError::into_inner) = true;
         let entries = match fs::read_dir(&self.config.dir) {
             Ok(e) => e,
             Err(e) => {
@@ -274,6 +316,8 @@ impl std::fmt::Debug for ChunkWriter {
 
 impl ChunkWriter {
     fn open_chunk(&mut self) -> Result<(), KrishivError> {
+        let store = Arc::clone(&self.store);
+        let _open = store.creating()?;
         let path = self.store.chunk_path(&self.id, self.chunks.len());
         #[expect(clippy::disallowed_methods, reason = "writes run on the blocking pool")]
         let file = File::create(&path).map_err(|e| internal("a chunk file", &e))?;
@@ -367,6 +411,8 @@ impl ChunkWriter {
         if self.chunks.is_empty() && self.open.is_none() {
             self.open_chunk()?;
         }
+        let store = Arc::clone(&self.store);
+        let _open = store.creating()?;
         self.close_chunk()?;
         self.committed = true;
         Ok((std::mem::take(&mut self.chunks), self.reserved))
@@ -524,6 +570,22 @@ mod tests {
         drop(w);
         assert_eq!(s.used_bytes(), 0);
         assert!(!dir.path().join("results").join(ID).exists());
+    }
+
+    #[test]
+    fn after_remove_all_no_writer_creates_or_commits() {
+        const OTHER: &str = "fedcba9876543210fedcba9876543210";
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), 1 << 20, 1 << 30);
+        let mut w = s.writer(ID, schema()).unwrap();
+        w.write(&batch(0, 3)).unwrap();
+        s.remove_all();
+        let e = w.finish().unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivStatementUnavailable);
+        let e = s.writer(OTHER, schema()).unwrap_err();
+        assert_eq!(e.error_class(), ErrorClass::KrishivStatementUnavailable);
+        assert!(!s.statement_dir(OTHER).exists());
+        assert_eq!(s.used_bytes(), 0);
     }
 
     #[test]

@@ -355,8 +355,6 @@ pub fn request_surface<T>(request: &Request<T>) -> Surface {
         .unwrap_or(Surface::Connect)
 }
 
-/// The gRPC status of an authentication failure (the failure is logged and counted by the
-/// authenticator; the status never carries the credential).
 /// Why [`ConnectAuth::authenticate_refusal`] refused a request.
 #[derive(Debug)]
 pub(crate) enum Refusal {
@@ -380,6 +378,8 @@ impl Refusal {
     }
 }
 
+/// The gRPC status of an authentication failure (the failure is logged and counted by the
+/// authenticator; the status never carries the credential).
 fn failure_status(failure: AuthFailure) -> Status {
     if failure.is_retryable() {
         Status::unavailable(failure.message())

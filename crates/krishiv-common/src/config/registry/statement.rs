@@ -65,11 +65,11 @@ pub static STATEMENT_MAX_STORE_BYTES: ConfigEntry = ConfigEntry {
 /// The most statements one caller may have pending or running.
 pub static STATEMENT_MAX_ACTIVE_PER_CALLER: ConfigEntry = ConfigEntry {
     key: "krishiv.statement.maxActivePerCaller",
-    value_type: ValueType::Int,
+    value_type: ValueType::PositiveInt,
     default: Some(ConfigValue::Int(20)),
     doc: "The most statements of the statement API one caller (the token's subject and tenant) \
           may have pending or running at once. One more answers 429 \
-          `KRISHIV_STATEMENT_TOO_MANY` with `Retry-After`. Must be at least 1.",
+          `KRISHIV_STATEMENT_TOO_MANY` with `Retry-After`. At least 1: 0 or less is refused at start-up.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     version_added: "0.3.3",
