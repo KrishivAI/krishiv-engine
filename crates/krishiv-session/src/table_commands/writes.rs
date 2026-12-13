@@ -360,33 +360,6 @@ impl Session {
                             &analysis.env.catalog,
                         )
                     }));
-        // How an overwrite of a partitioned file table replaces, decided once from the statement's
-        // configuration and the merged options; the write takes that decision.
-        let replacing = if overwrite && !delta && table.is_partitioned() {
-            static_overwrite(&env, table, statics, target.options)?
-        } else {
-            None
-        };
-        // delta-spark overwrites a table the query reads (it reads the snapshot it commits on). Spark
-        // overwrites one too when the overwrite is dynamic (`DataSourceAnalysis` checks
-        // `verifyNotReadPath` only without `dynamicPartitionOverwrite`): it replaces only the
-        // partitions written, at commit, after the read (`DirectoryWrite::begin` deletes nothing then).
-        let dynamic = overwrite && table.is_partitioned() && replacing.is_none();
-        if overwrite
-            && !delta
-            && !dynamic
-            && crate::catalog::reads_stored_table(
-                analysis.analyzed.plan.root(),
-                &name.namespace,
-                &name.name,
-                crate::catalog::NAMESPACE,
-            )
-        {
-            return Err(UnsupportedOverwriteTable {
-                table: name.quoted(),
-            }
-            .into());
-        }
         let output: Vec<TableColumn> = analysis
             .analyzed
             .output
@@ -453,6 +426,34 @@ impl Session {
             legacy_store,
             self.state.profile,
         )?;
+        // After the arity check, as Spark's `PreprocessTableInsertion` runs before `DataSourceAnalysis`.
+        // How an overwrite of a partitioned file table replaces, decided once from the statement's
+        // configuration and the merged options; the write takes that decision.
+        let replacing = if overwrite && !delta && table.is_partitioned() {
+            static_overwrite(&env, table, statics, target.options)?
+        } else {
+            None
+        };
+        // delta-spark overwrites a table the query reads (it reads the snapshot it commits on). Spark
+        // overwrites one too when the overwrite is dynamic (`DataSourceAnalysis` checks
+        // `verifyNotReadPath` only without `dynamicPartitionOverwrite`): it replaces only the
+        // partitions written, at commit, after the read (`DirectoryWrite::begin` deletes nothing then).
+        let dynamic = overwrite && table.is_partitioned() && replacing.is_none();
+        if overwrite
+            && !delta
+            && !dynamic
+            && crate::catalog::reads_stored_table(
+                analysis.analyzed.plan.root(),
+                &name.namespace,
+                &name.name,
+                crate::catalog::NAMESPACE,
+            )
+        {
+            return Err(UnsupportedOverwriteTable {
+                table: name.quoted(),
+            }
+            .into());
+        }
         let renamed: Vec<String> = (0..output.len())
             .map(|i| format!("__krishiv_c{i}"))
             .collect();

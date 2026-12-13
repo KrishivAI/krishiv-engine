@@ -724,6 +724,23 @@ fn a_dynamic_overwrite_may_read_its_own_table() {
         col0(&s, "SELECT concat(a, ':', id) FROM r ORDER BY id"),
         ["x:1", "y!:2"]
     );
+    // Spark 4.2.0 checks the arity (`PreprocessTableInsertion`) before the overwrite mode
+    // (`DataSourceAnalysis`), and the mode before the self-read (run in local mode).
+    run(
+        &s,
+        "CREATE TABLE b (a STRING, c INT, id INT) USING parquet OPTIONS (partitionOverwriteMode 'bogus') PARTITIONED BY (id)",
+    );
+    assert_eq!(
+        class(&s, "INSERT OVERWRITE TABLE b PARTITION (id) SELECT 'x', 1"),
+        "INSERT_COLUMN_ARITY_MISMATCH.NOT_ENOUGH_DATA_COLUMNS"
+    );
+    assert_eq!(
+        class(
+            &s,
+            "INSERT OVERWRITE TABLE b PARTITION (id) SELECT a, c, id FROM b"
+        ),
+        "KRISHIV_INVALID_FORMAT_OPTION_VALUE"
+    );
 }
 
 #[test]
