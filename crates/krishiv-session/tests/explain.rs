@@ -279,3 +279,11 @@ fn collected_batches_carry_the_frames_nullability() {
         }
     }
 }
+
+/// `EXPLAIN INCREMENTAL` (P4-T046, shell): one `plan` row with the five fixed sections.
+#[test]
+fn explain_incremental_prints_the_fixed_sections() {
+    let s = Session::new().unwrap();
+    let text = explain_sql(&s, "EXPLAIN INCREMENTAL SELECT 1 AS x");
+    assert_eq!(headers(&text), krishiv_sql::explain_incremental::SECTIONS);
+}

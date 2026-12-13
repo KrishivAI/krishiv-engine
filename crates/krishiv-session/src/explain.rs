@@ -69,6 +69,11 @@ impl Session {
                 .to_json();
             return self.one_row(&json).await;
         }
+        // `EXPLAIN INCREMENTAL` (P4-T046): the shell, until the incrementalization pass (M1) fills it.
+        if e.mode == krishiv_sql::ast::ExplainMode::Incremental {
+            let shell = krishiv_sql::explain_incremental::IncrementalExplain::shell(Vec::new());
+            return self.one_row(&shell.render()).await;
+        }
         if !matches!(&*e.statement, Statement::Query(_)) {
             let text = command_plan(&e.statement)?;
             return self.one_row(&text).await;
