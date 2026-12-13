@@ -48,8 +48,10 @@ pub const STATEMENT_V1_REVISION: i64 = 1;
 /// How often kept results are checked for their age.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
-/// The statement API's settings (`krishiv.statement.*`).
+/// The statement API's settings (`krishiv.statement.*`). Built with
+/// [`StatementConfig::from_config`]; later fields are added without a breaking change.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct StatementConfig {
     /// The result store's root.
     pub result_dir: PathBuf,
@@ -194,6 +196,25 @@ impl StatementApi {
         for r in self.inner.registry.unfinished() {
             r.cancel();
         }
+    }
+
+    /// Stops the API at shutdown (ADR 0067 §4, "when the process stops"; HQ-E7 calls it after the
+    /// listener stopped accepting): cancels every unfinished statement, waits at most `grace` for
+    /// them to end, then removes every kept result from the store, so a stopped server leaves none
+    /// on disk. Every statement then reads `closed` (succeeded ones) or its final state.
+    pub async fn shutdown(&self, grace: Duration) {
+        self.cancel_all();
+        let deadline = tokio::time::Instant::now() + grace;
+        for r in self.inner.registry.unfinished() {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            r.wait_final(left).await;
+        }
+        for r in self.inner.registry.all() {
+            // The bytes come back through `remove_all`'s reset; only the state changes here.
+            let _ = r.close_result();
+        }
+        let store = Arc::clone(&self.inner.store);
+        let _ = tokio::task::spawn_blocking(move || store.remove_all()).await;
     }
 
     /// Bytes the kept results take now.

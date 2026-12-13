@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Running one statement (ADR 0067 §2, §4, §5): a fresh session of the caller from the Connect
-//! session manager (transport `statement`), the request's settings, catalog and schema, the text
-//! with its tags, then the result batches in Spark's Arrow shapes into the result store (kept) or
-//! onto the response (stream). The session is released when the statement ends.
+//! session manager (transport `statement`, opened before admission so a session limit is a `429`),
+//! the request's settings, catalog and schema, the text with its tags, then the result batches in
+//! Spark's Arrow shapes into the result store (kept) or onto the response (stream). The session is
+//! released, without a tombstone, when the statement ends.
+//!
+//! Every await of a running statement goes through [`guarded`]: it ends at once on a cancel (the
+//! flag stays set, so a cancel between two steps is never lost) and, for a stream, when the client
+//! went away. Dropping the awaited future ends the query it was running.
 
+use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use arrow_array::RecordBatch;
@@ -16,11 +23,11 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_session::auth::Authenticated;
 use krishiv_session::{QueryOptions, RecordBatchStream, Session, Transport};
 use krishiv_types::DataType as SparkType;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::StatementInner;
 use super::model::{Column, ErrorBody, Manifest, State, SubmitRequest};
-use super::registry::Record;
+use super::registry::{Record, Removal};
 use crate::auth::SessionOwner;
 use crate::execute::arrow::spark_batch;
 
@@ -53,8 +60,9 @@ fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
-/// The statement's session, released when dropped.
-struct StatementSession {
+/// The statement's session, released when dropped. Its id is random and never shown to a client,
+/// so the release leaves no tombstone (the manager's tombstones are for Connect clients' ids).
+pub(super) struct StatementSession {
     inner: Arc<StatementInner>,
     owner: SessionOwner,
     id: String,
@@ -65,7 +73,56 @@ impl Drop for StatementSession {
     fn drop(&mut self) {
         self.inner
             .manager
-            .release_owned(&self.owner, &self.id, false);
+            .release_owned(&self.owner, &self.id, true);
+    }
+}
+
+/// Opens a fresh session of `caller` for one statement.
+///
+/// # Errors
+/// What the session manager refuses: `KRISHIV_SESSION_LIMIT` past `krishiv.connect.maxSessions`
+/// or `maxSessionsPerPrincipal`, `INVALID_HANDLE.SESSION_CLOSED` while it shuts down.
+pub(super) fn open_session(
+    inner: &Arc<StatementInner>,
+    caller: &Authenticated,
+) -> Result<StatementSession, KrishivError> {
+    let id = session_uuid()?;
+    let entry = inner
+        .manager
+        .get_or_create_with(caller, &id, None, "", Transport::Statement)?;
+    Ok(StatementSession {
+        inner: Arc::clone(inner),
+        owner: SessionOwner::of(caller),
+        id,
+        session: entry.session().clone(),
+    })
+}
+
+/// The sending half of a streamed statement's body.
+type BodySender = mpsc::Sender<Result<Bytes, std::io::Error>>;
+
+/// `work`, unless a cancel is asked or (for a stream) the client goes away first: then the
+/// statement is cancelled and `work` dropped, which ends the query it was running.
+async fn guarded<T>(
+    record: &Record,
+    client: Option<&BodySender>,
+    work: impl Future<Output = Result<T, KrishivError>>,
+) -> Result<T, KrishivError> {
+    let gone = async {
+        match client {
+            Some(tx) => tx.closed().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        () = record.cancelled() => Err(cancelled()),
+        () = gone => {
+            // A dropped connection cancels a stream (ADR 0067 §5, HQ6 a).
+            record.cancel();
+            Err(cancelled())
+        }
+        r = work => r,
     }
 }
 
@@ -78,61 +135,65 @@ struct Started {
     time_zone: Option<Arc<str>>,
 }
 
-/// Opens the session, applies the request, runs the text and returns its batch stream.
+/// Applies the request in `session`, runs the text and returns its batch stream. Each step is
+/// [`guarded`]; `client` is a stream's body.
 async fn start(
-    inner: &Arc<StatementInner>,
     record: &Record,
+    session: StatementSession,
     request: &SubmitRequest,
-    caller: &Authenticated,
+    client: Option<&BodySender>,
 ) -> Result<Started, KrishivError> {
-    let id = session_uuid()?;
-    let entry = inner
-        .manager
-        .get_or_create_with(caller, &id, None, "", Transport::Statement)?;
-    let session = StatementSession {
-        inner: Arc::clone(inner),
-        owner: SessionOwner::of(caller),
-        id,
-        session: entry.session().clone(),
-    };
-    drop(entry);
     if !record.attach_session(&session.session) {
         return Err(cancelled());
     }
     record.set_running();
-    let conf = session.session.conf();
+    let s = &session.session;
+    let conf = s.conf();
     for (k, v) in &request.settings {
         conf.set(k, v)?;
     }
-    if let Some(catalog) = &request.catalog {
-        session
-            .session
-            .sql_boxed(&format!("USE CATALOG {}", quote(catalog)))
-            .await?;
-    }
-    if let Some(schema) = &request.schema {
-        session
-            .session
-            .sql_boxed(&format!("USE {}", quote(schema)))
-            .await?;
+    // Spark's `USE`: `USE cat.ns` sets both, `USE cat` a catalog (when one has that name), `USE ns`
+    // a namespace of the current catalog.
+    let target = match (&request.catalog, &request.schema) {
+        (Some(c), Some(n)) => Some(format!("{}.{}", quote(c), quote(n))),
+        (Some(c), None) => Some(quote(c)),
+        (None, Some(n)) => Some(quote(n)),
+        (None, None) => None,
+    };
+    if let Some(target) = target {
+        let text = format!("USE {target}");
+        guarded(record, client, s.sql_boxed(&text)).await?;
     }
     let options = QueryOptions::new().tags(request.tags.iter().cloned());
-    let frame = session
-        .session
-        .sql_with_boxed(&request.statement, options)
-        .await?;
-    let schema = frame.schema().await?;
+    let frame = guarded(
+        record,
+        client,
+        s.sql_with_boxed(&request.statement, options),
+    )
+    .await?;
+    let schema = guarded(record, client, frame.schema()).await?;
     let columns = schema
         .fields()
         .iter()
-        .map(|f| Column {
-            name: f.name().clone(),
-            type_name: SparkType::from_arrow_field(f)
-                .map_or_else(|_| f.data_type().to_string(), |t| t.simple_string()),
-            nullable: f.is_nullable(),
+        .map(|f| {
+            let spark = SparkType::from_arrow_field(f).ok();
+            Column {
+                name: f.name().clone(),
+                type_name: spark
+                    .as_ref()
+                    .map_or_else(|| f.data_type().to_string(), SparkType::simple_string),
+                nullable: f.is_nullable(),
+                spark,
+            }
         })
         .collect();
-    let stream = frame.execute_stream().await?;
+    let stream = guarded(record, client, frame.execute_stream()).await?;
+    // The query is registered now: a cancel that landed while it started ends it here, whatever
+    // the interrupt it sent found running.
+    if record.cancel_requested() {
+        s.interrupt_all();
+        return Err(cancelled());
+    }
     let time_zone = conf.get("spark.sql.session.timeZone").map(Arc::from);
     Ok(Started {
         session,
@@ -154,7 +215,7 @@ fn failure(record: &Record, e: &KrishivError) -> (State, Option<ErrorBody>) {
     } else {
         State::Failed
     };
-    (state, Some(ErrorBody::of(e)))
+    (state, Some(ErrorBody::failed(e)))
 }
 
 /// The schema `schema`'s batches have in Spark's shapes: that of `spark_batch` on an empty batch.
@@ -162,30 +223,91 @@ fn shaped_schema(schema: &SchemaRef, tz: Option<&Arc<str>>) -> Result<SchemaRef,
     Ok(spark_batch(&RecordBatch::new_empty(Arc::clone(schema)), tz)?.schema())
 }
 
+/// Removes the kept results `removals` names (on the blocking pool; from a drop, as a task).
+fn remove_results(inner: &Arc<StatementInner>, removals: Vec<Removal>) {
+    if removals.is_empty() {
+        return;
+    }
+    let store = Arc::clone(&inner.store);
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        drop(handle.spawn_blocking(move || {
+            for (id, bytes) in removals {
+                store.remove(&id, bytes);
+            }
+        }));
+    }
+}
+
+/// Ends a statement once: in the state given to [`Finisher::finish`], or `failed` with an internal
+/// error when its task ends without one (a panic), so no record stays `running` holding its
+/// caller's slot.
+struct Finisher {
+    inner: Arc<StatementInner>,
+    record: Arc<Record>,
+    done: bool,
+}
+
+impl Finisher {
+    fn new(inner: &Arc<StatementInner>, record: &Arc<Record>) -> Self {
+        Self {
+            inner: Arc::clone(inner),
+            record: Arc::clone(record),
+            done: false,
+        }
+    }
+
+    fn finish(
+        mut self,
+        state: State,
+        error: Option<ErrorBody>,
+        manifest: Option<Manifest>,
+        bytes: u64,
+    ) {
+        self.done = true;
+        let removals = self
+            .inner
+            .registry
+            .finish(&self.record, state, error, manifest, bytes);
+        remove_results(&self.inner, removals);
+    }
+}
+
+impl Drop for Finisher {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let error = ErrorBody::failed(&internal("task", &"ended without an outcome"));
+        let removals =
+            self.inner
+                .registry
+                .finish(&self.record, State::Failed, Some(error), None, 0);
+        remove_results(&self.inner, removals);
+    }
+}
+
 /// Runs a kept statement to its end and records the outcome.
 pub(super) async fn run_kept(
     inner: Arc<StatementInner>,
     record: Arc<Record>,
+    session: StatementSession,
     request: SubmitRequest,
-    caller: Authenticated,
 ) {
-    let (state, error, manifest, bytes) = match kept(&inner, &record, &request, &caller).await {
-        Ok((manifest, bytes)) => (State::Succeeded, None, Some(manifest), bytes),
+    let finisher = Finisher::new(&inner, &record);
+    match kept(&inner, &record, session, &request).await {
+        Ok((manifest, bytes)) => finisher.finish(State::Succeeded, None, Some(manifest), bytes),
         Err(e) => {
             let (state, error) = failure(&record, &e);
-            (state, error, None, 0)
+            finisher.finish(state, error, None, 0);
         }
-    };
-    inner
-        .registry
-        .finish(&record, state, error, manifest, bytes);
+    }
 }
 
 async fn kept(
     inner: &Arc<StatementInner>,
     record: &Record,
+    session: StatementSession,
     request: &SubmitRequest,
-    caller: &Authenticated,
 ) -> Result<(Manifest, u64), KrishivError> {
     let Started {
         session,
@@ -193,38 +315,42 @@ async fn kept(
         schema,
         mut stream,
         time_zone,
-    } = start(inner, record, request, caller).await?;
+    } = start(record, session, request, None).await?;
     let mut writer = None;
-    while let Some(batch) = stream.next().await {
-        if record.cancel_requested() {
-            return Err(cancelled());
-        }
+    while let Some(batch) = guarded(record, None, async { Ok(stream.next().await) }).await? {
         let batch = spark_batch(&batch?, time_zone.as_ref())?;
-        let mut w = match writer.take() {
-            Some(w) => w,
-            None => inner.store.writer(&record.id, batch.schema())?,
-        };
-        let w = tokio::task::spawn_blocking(move || w.write(&batch).map(|()| w))
-            .await
-            .map_err(|e| internal("result write", &e))??;
+        let store = Arc::clone(&inner.store);
+        let id = record.id.clone();
+        let w = writer.take();
+        // The statement's directory is made with its first write, on the blocking pool.
+        let w = tokio::task::spawn_blocking(move || {
+            let mut w = match w {
+                Some(w) => w,
+                None => store.writer(&id, batch.schema())?,
+            };
+            w.write(&batch).map(|()| w)
+        })
+        .await
+        .map_err(|e| internal("result write", &e))??;
         writer = Some(w);
     }
     if record.cancel_requested() {
         return Err(cancelled());
     }
     drop(session);
-    let w = match writer {
-        Some(w) => w,
-        None => {
+    let store = Arc::clone(&inner.store);
+    let id = record.id.clone();
+    let empty = shaped_schema(&schema, time_zone.as_ref())?;
+    let (chunks, bytes) = tokio::task::spawn_blocking(move || {
+        let w = match writer {
+            Some(w) => w,
             // No batch at all: the schema alone, one chunk without rows.
-            inner
-                .store
-                .writer(&record.id, shaped_schema(&schema, time_zone.as_ref())?)?
-        }
-    };
-    let (chunks, bytes) = tokio::task::spawn_blocking(move || w.finish())
-        .await
-        .map_err(|e| internal("result write", &e))??;
+            None => store.writer(&id, empty)?,
+        };
+        w.finish()
+    })
+    .await
+    .map_err(|e| internal("result write", &e))??;
     Ok((
         Manifest {
             format: request.format,
@@ -235,59 +361,102 @@ async fn kept(
     ))
 }
 
-/// What a streamed statement answers.
+/// How a streamed statement began.
 pub(super) enum StreamStart {
-    /// The Arrow stream's body: the schema message first, then batches.
-    Body(mpsc::Receiver<Result<Bytes, std::io::Error>>),
-    /// The statement ended before its first batch (failed or cancelled): answer the statement.
+    /// Its body is on the way: the schema message first, then batches.
+    Body,
+    /// The statement ended before its first message (failed or cancelled): answer the statement.
     Ended,
 }
 
-/// Starts a streamed statement: the first message is ready when this returns `Body`. The rest is
-/// produced by a task that cancels the statement when the client stops reading for
-/// `idle_timeout` or drops the response.
-pub(super) async fn run_stream(
-    inner: Arc<StatementInner>,
-    record: Arc<Record>,
-    request: SubmitRequest,
-    caller: Authenticated,
-    idle_timeout: Duration,
-) -> StreamStart {
-    let started = match start(&inner, &record, &request, &caller).await {
-        Ok(s) => s,
-        Err(e) => {
-            let (state, error) = failure(&record, &e);
-            inner.registry.finish(&record, state, error, None, 0);
-            return StreamStart::Ended;
-        }
-    };
-    let (tx, rx) = mpsc::channel(2);
-    tokio::spawn(async move {
-        let outcome = stream_out(&record, started, &tx, idle_timeout).await;
-        let (state, error) = match outcome {
-            Ok(()) => (State::Succeeded, None),
-            Err(e) => failure(&record, &e),
-        };
-        // Nothing is kept: a streamed statement has no manifest and reads `closed` once done.
-        let state = if state == State::Succeeded {
-            State::Closed
-        } else {
-            state
-        };
-        inner.registry.finish(&record, state, error, None, 0);
-    });
-    StreamStart::Body(rx)
+/// The body of a streamed answer and what it needs to end: the receiving half, and the flag the
+/// statement's task sets once the Arrow end-of-stream message is in the channel.
+pub(super) struct StreamBody {
+    /// The messages.
+    pub(super) rx: mpsc::Receiver<Result<Bytes, std::io::Error>>,
+    /// Set after the last message was sent: a channel that closes without it was cut short.
+    pub(super) complete: Arc<AtomicBool>,
 }
 
+impl StreamBody {
+    /// The body as a stream of bytes that ends in an error unless the whole Arrow stream was sent,
+    /// so a client never reads a stream cut short (idle timeout, cancel, a failure) as complete.
+    pub(super) fn into_stream(
+        self,
+    ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+        futures::stream::unfold(Some(self), |body| async move {
+            let mut body = body?;
+            match body.rx.recv().await {
+                Some(item) => Some((item, Some(body))),
+                // The sender dropped after setting the flag (Release before the drop): complete.
+                None if body.complete.load(Ordering::Acquire) => None,
+                None => Some((
+                    Err(std::io::Error::other(
+                        "the statement ended before its result was complete",
+                    )),
+                    None,
+                )),
+            }
+        })
+    }
+}
+
+/// Starts a streamed statement in a task of its own and answers how it began. Its body goes to
+/// `tx`; the task cancels the statement when the client drops the body (also while the statement
+/// starts) or stops reading for `idle_timeout`.
+pub(super) fn run_stream(
+    inner: Arc<StatementInner>,
+    record: Arc<Record>,
+    session: StatementSession,
+    request: SubmitRequest,
+    tx: BodySender,
+    complete: Arc<AtomicBool>,
+    idle_timeout: Duration,
+) -> oneshot::Receiver<StreamStart> {
+    let (began_tx, began_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let finisher = Finisher::new(&inner, &record);
+        let started = match start(&record, session, &request, Some(&tx)).await {
+            Ok(s) => s,
+            Err(e) => {
+                let (state, error) = failure(&record, &e);
+                finisher.finish(state, error, None, 0);
+                let _ = began_tx.send(StreamStart::Ended);
+                return;
+            }
+        };
+        let _ = began_tx.send(StreamStart::Body);
+        let outcome = stream_out(&record, started, &tx, idle_timeout).await;
+        match outcome {
+            Ok(()) => {
+                complete.store(true, Ordering::Release);
+                // Nothing is kept: a streamed statement has no manifest and reads `closed`.
+                finisher.finish(State::Closed, None, None, 0);
+            }
+            Err(e) => {
+                let (state, error) = failure(&record, &e);
+                finisher.finish(state, error, None, 0);
+            }
+        }
+        drop(tx);
+    });
+    began_rx
+}
+
+/// Sends one message of the body; a client that reads nothing for `idle_timeout`, or went away,
+/// cancels the statement (HQ6 a).
 async fn send(
     record: &Record,
-    tx: &mpsc::Sender<Result<Bytes, std::io::Error>>,
+    tx: &BodySender,
     bytes: Vec<u8>,
     idle_timeout: Duration,
 ) -> Result<(), KrishivError> {
-    match tokio::time::timeout(idle_timeout, tx.send(Ok(Bytes::from(bytes)))).await {
+    let sent = guarded(record, None, async {
+        Ok(tokio::time::timeout(idle_timeout, tx.send(Ok(Bytes::from(bytes)))).await)
+    })
+    .await?;
+    match sent {
         Ok(Ok(())) => Ok(()),
-        // The client went away or stopped reading: the statement stops (HQ6 a).
         Ok(Err(_)) | Err(_) => {
             record.cancel();
             Err(cancelled())
@@ -298,7 +467,7 @@ async fn send(
 async fn stream_out(
     record: &Record,
     started: Started,
-    tx: &mpsc::Sender<Result<Bytes, std::io::Error>>,
+    tx: &BodySender,
     idle_timeout: Duration,
 ) -> Result<(), KrishivError> {
     let Started {
@@ -308,41 +477,18 @@ async fn stream_out(
         time_zone,
         ..
     } = started;
-    let mut writer: Option<StreamWriter<Vec<u8>>> = None;
-    while let Some(batch) = stream.next().await {
-        if record.cancel_requested() {
-            return Err(cancelled());
-        }
-        let batch = match batch.and_then(|b| spark_batch(&b, time_zone.as_ref())) {
-            Ok(b) => b,
-            Err(e) => {
-                // Ends the body early: the client sees a truncated stream, `GET` the error.
-                let _ = tx
-                    .send(Err(std::io::Error::other("the statement failed")))
-                    .await;
-                return Err(e);
-            }
-        };
-        if writer.is_none() {
-            writer = Some(
-                StreamWriter::try_new(Vec::new(), &batch.schema())
-                    .map_err(|e| internal("stream schema", &e))?,
-            );
-        }
-        let Some(w) = writer.as_mut() else {
-            return Err(internal("stream", &"no writer"));
-        };
+    // The schema message goes at once, before the first batch is ready.
+    let shaped = shaped_schema(&schema, time_zone.as_ref())?;
+    let mut w =
+        StreamWriter::try_new(Vec::new(), &shaped).map_err(|e| internal("stream schema", &e))?;
+    let bytes = std::mem::take(w.get_mut());
+    send(record, tx, bytes, idle_timeout).await?;
+    while let Some(batch) = guarded(record, Some(tx), async { Ok(stream.next().await) }).await? {
+        let batch = spark_batch(&batch?, time_zone.as_ref())?;
         w.write(&batch).map_err(|e| internal("stream batch", &e))?;
         let bytes = std::mem::take(w.get_mut());
         send(record, tx, bytes, idle_timeout).await?;
     }
-    let mut w = match writer {
-        Some(w) => w,
-        None => {
-            let schema = shaped_schema(&schema, time_zone.as_ref())?;
-            StreamWriter::try_new(Vec::new(), &schema).map_err(|e| internal("stream schema", &e))?
-        }
-    };
     w.finish().map_err(|e| internal("stream end", &e))?;
     let bytes = std::mem::take(w.get_mut());
     send(record, tx, bytes, idle_timeout).await?;
@@ -367,5 +513,28 @@ mod tests {
     fn identifiers_are_quoted() {
         assert_eq!(quote("a`b"), "`a``b`");
         assert_eq!(quote("sales"), "`sales`");
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#[tokio::test] blocks on its own runtime"
+    )]
+    async fn a_body_cut_short_ends_in_an_error_and_a_whole_one_does_not() {
+        for complete in [false, true] {
+            let (tx, rx) = mpsc::channel(2);
+            let flag = Arc::new(AtomicBool::new(false));
+            let body = StreamBody {
+                rx,
+                complete: Arc::clone(&flag),
+            };
+            tx.send(Ok(Bytes::from_static(b"one"))).await.unwrap();
+            flag.store(complete, Ordering::Release);
+            drop(tx);
+            let items: Vec<_> = body.into_stream().collect().await;
+            assert!(items[0].is_ok());
+            assert_eq!(items.len(), if complete { 1 } else { 2 });
+            assert_eq!(items.last().unwrap().is_err(), !complete);
+        }
     }
 }
