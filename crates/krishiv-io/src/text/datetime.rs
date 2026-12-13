@@ -3,7 +3,7 @@
 //! zone, Spark's default grammars and the `dateFormat` / `timestampFormat` /
 //! `timestampNTZFormat` / `timeFormat` patterns.
 
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{CastInvalidInput, KrishivError};
 use krishiv_kernels::cast::{format_time, parse_time, parse_time_nanos};
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone, zone_id};
 use krishiv_kernels::datetime_pattern::{DateTimePattern, Purpose, Zone};
@@ -28,6 +28,25 @@ const LEGACY_TIMESTAMP: &str = "yyyy-MM-dd'T'HH:mm:ss.SSSXXX";
 /// Spark's `TimestampFormatter.defaultPattern`: the legacy formatter an
 /// unnamed `timestampFormat` is checked against under EXCEPTION.
 const DEFAULT_TIMESTAMP_PATTERN: &str = "yyyy-MM-dd HH:mm:ss";
+
+/// A text as a SQL string literal (Spark's `toSQLValue`).
+pub(crate) fn sql_text(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// The error Spark's default grammar raises for a text that is not a value of
+/// the type `target` (its SQL name): the cause of a malformed record.
+///
+/// Spark's reader of `TIMESTAMP_NTZ` raises an `INTERNAL_ERROR` instead; here
+/// such a record has no cause.
+pub(crate) fn cast_invalid_input(s: &str, target: &str) -> KrishivError {
+    CastInvalidInput {
+        expression: sql_text(s),
+        source_type: "\"STRING\"".to_owned(),
+        target_type: format!("\"{target}\""),
+    }
+    .into()
+}
 
 /// Dates and timestamps as text in one session time zone.
 #[derive(Debug)]
@@ -286,6 +305,16 @@ impl Datetimes {
             id: &self.zone_id,
             rules: self.rules()?,
         })
+    }
+
+    /// Whether a `DATE` is read by the default grammar: no `dateFormat`, no legacy parser.
+    pub(crate) fn default_date(&self) -> bool {
+        self.date.is_none()
+    }
+
+    /// Whether a `TIMESTAMP` is read by the default grammar: no `timestampFormat`, no legacy parser.
+    pub(crate) fn default_timestamp(&self) -> bool {
+        self.timestamp.is_none()
     }
 
     /// A `DATE` from text; `Ok(None)` when it does not parse.

@@ -88,7 +88,8 @@ pub(crate) enum Member {
     /// Not in its place: the root never reaches its name, or reads it as
     /// another object's member. Its column is not set.
     Unread,
-    /// Its value fails, or leaves the parser outside it: the column is null.
+    /// Its value fails, or leaves the parser outside it: the column keeps the
+    /// value of an earlier member of the name, or is null.
     Null,
     /// Read as a column: its value converts, or converts in part (a struct,
     /// map or list holding a failed value), as the converters read it.

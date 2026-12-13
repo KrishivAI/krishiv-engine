@@ -122,6 +122,8 @@ def test_native_stub_matches_runtime() -> None:
         "count_star",
         "count_distinct",
         "_pressure_epoch",
+        "_spatial_crs",
+        "_spatial_srid",
         "_udf_pool_shutdown",
         "_udf_runner_conf",
     }

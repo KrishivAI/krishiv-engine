@@ -13,6 +13,7 @@
   import History from "./pages/History.svelte";
   import Resources from "./pages/Resources.svelte";
   import Sessions from "./pages/Sessions.svelte";
+  import Streams from "./pages/Streams.svelte";
   import Workload from "./pages/Workload.svelte";
   import Advisor from "./pages/Advisor.svelte";
   import { Badge } from "@krishiv/ui/components/badge";
@@ -94,6 +95,7 @@
     queries: "Queries",
     history: "History",
     sessions: "Sessions",
+    streams: "Streams",
     workload: "Workload",
     advisor: "Advisor",
     resources: "Resources",
@@ -210,6 +212,8 @@
       <History />
     {:else if page === "sessions"}
       <Sessions />
+    {:else if page === "streams"}
+      <Streams />
     {:else if page === "workload"}
       <Workload />
     {:else if page === "advisor"}

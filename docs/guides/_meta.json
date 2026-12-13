@@ -21,6 +21,7 @@
   "lakehouse-tables": "Iceberg and Delta tables, and catalogs",
   "access-control": "Access control",
   "flight-sql": "Arrow Flight SQL",
+  "dbt": "Use dbt with Krishiv",
   "metric-views": "Metric views",
   "time-types": "The TIME type",
   "python-data-sources": "Python data sources",

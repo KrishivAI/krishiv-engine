@@ -74,7 +74,7 @@ pub(crate) fn record<'s>(
                 Leaf::Fails
             };
         }
-        match conv.value(shape, "", nodes.get(node).copied().flatten(), raw) {
+        match conv.value(shape, None, nodes.get(node).copied().flatten(), raw) {
             Ok(_) | Err(Fail::Partial(..)) => Leaf::Converts,
             Err(Fail::Whole(_)) => Leaf::Fails,
             Err(Fail::Fatal(e)) => {
@@ -204,7 +204,7 @@ impl Reader<'_, '_> {
                 Some(Tok::End(false)) => NVal::Leaf(Val::Text("]".to_owned())),
                 _ => match self.conv.value(
                     shape,
-                    "",
+                    None,
                     self.nodes.get(*node).copied().flatten(),
                     self.raw,
                 ) {
