@@ -69,20 +69,24 @@ Remote mode talks [Arrow Flight SQL](../guides/flight-sql.md) to a Krishiv serve
 ```bash
 export KRISHIV_TOKEN="$(openssl rand -hex 24)"
 docker run -d --name krishiv -p 127.0.0.1:15002:15002 -e KRISHIV_AUTH_TOKEN="$KRISHIV_TOKEN" \
-  ghcr.io/krishivai/krishiv:0.3.0
+  ghcr.io/krishivai/krishiv:0.3.2
+docker cp krishiv:/var/lib/krishiv/tls/cert.pem .   # the self-signed certificate it generated on first start
+export GRPC_DEFAULT_SSL_ROOTS_FILE_PATH="$PWD/cert.pem"   # read when the client loads: set it before starting Node
 ```
 
-Only the connection differs from the embedded example:
+The image always serves TLS. Without your own certificate it generates a self-signed one for `localhost`, so the client
+must trust that file, as above. Only the connection differs from the embedded example:
 
 ```js
 const spark = await Session.builder()
-  .remote("krishiv://localhost:15002") // krishivs:// for TLS
+  .remote("krishivs://localhost:15002") // TLS; krishiv:// is plaintext
   .token(process.env.KRISHIV_TOKEN)
   .getOrCreate();
 ```
 
-The server on `localhost` above speaks plaintext. Over a network, turn TLS on and use `krishivs://`, or the token
-travels unencrypted: see [Securing a single-node server](../guides/single-node-server-security.md). A session keeps its
+A server you start yourself without TLS speaks plaintext and takes `krishiv://`; anywhere but `localhost` that sends
+the token unencrypted, so turn TLS on: see [Securing a single-node server](../guides/single-node-server-security.md).
+The [Docker guide](../guides/run-krishiv-in-docker.md) shows how to supply your own certificate. A session keeps its
 settings and temporary views between calls. File paths are read by the server, not by your program.
 
 ## Results and types

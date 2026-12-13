@@ -22,7 +22,9 @@ const rows = await spark
 
 `Session.builder().remote("krishiv://host:port")` talks Arrow Flight SQL to `krishiv server` (the Spark Connect port,
 `krishiv.connect.port`, default 15002). The token is sent as a bearer token. A session keeps its settings and temporary
-views between calls (the server's session cookie). Remote mode needs no native binary.
+views between calls (the server's session cookie). Remote mode needs no native binary. With `krishivs://` the
+server's certificate is checked against the system roots; to trust a self-signed one (the Docker image generates
+one), set `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` to its PEM file before starting Node.
 
 ## Results
 
