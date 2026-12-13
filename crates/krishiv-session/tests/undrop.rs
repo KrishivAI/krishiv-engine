@@ -519,10 +519,7 @@ fn an_undrop_by_id_alone_is_checked_where_the_id_may_restore() {
     policy.0.lock().unwrap().clear();
     block_on(s.sql("UNDROP SCHEMA WITH ID 'sch'")).unwrap();
     let checked = policy.0.lock().unwrap().clone();
-    assert!(
-        checked.iter().any(|c| c.contains("Namespace([\"bin\"])")),
-        "{checked:?}"
-    );
+    assert_eq!(checked, vec!["Namespace([\"bin\"])".to_owned()]);
     assert!(kept(&bin, DroppedKind::Schema, &[], Some("sch")));
     // A nested schema is not the catalog's own: `UNDROP SCHEMA x.y` asks `CREATE` on `x`, which an
     // id alone (authorized on the catalog) does not carry.
@@ -532,7 +529,12 @@ fn an_undrop_by_id_alone_is_checked_where_the_id_may_restore() {
 
     let e = refusal(&s, "UNDROP TABLE WITH ID 'nested'");
     assert_eq!(e.error_class(), ErrorClass::TableOrViewNotFound, "{e}");
+    policy.0.lock().unwrap().clear();
     block_on(s.sql("UNDROP TABLE WITH ID 'direct'")).unwrap();
+    assert_eq!(
+        *policy.0.lock().unwrap(),
+        vec!["Namespace([\"bin\", \"default\"])".to_owned()]
+    );
     assert!(kept(&bin, DroppedKind::Table, &[], Some("direct")));
     assert!(!kept(&bin, DroppedKind::Table, &[], Some("nested")));
 

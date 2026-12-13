@@ -643,8 +643,14 @@ mod slot_tests {
         let mut held = held.into_iter();
         let first = held.next().unwrap();
         drop(held.next());
+        let rest: Vec<Slot> = held.collect();
         let fresh = t.slot((-1, 0)).unwrap();
         assert!(Arc::ptr_eq(&t.slot((0, 0)).unwrap(), &first));
+        // Every other held slot survives the eviction, each as its own handle.
+        for (i, slot) in rest.iter().enumerate() {
+            let key = i as i64 + 2;
+            assert!(Arc::ptr_eq(&t.slot((key, 0)).unwrap(), slot), "slot {key}");
+        }
         assert!(Arc::ptr_eq(&t.slot((-1, 0)).unwrap(), &fresh));
         assert_eq!(t.0.len(), CreatedTables::LIMIT);
     }

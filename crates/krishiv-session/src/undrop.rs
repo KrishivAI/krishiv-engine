@@ -285,15 +285,12 @@ impl Session {
         let found = soft_delete(env, &catalog, &statement)?;
         let mut rows = Vec::new();
         if let Some(sd) = found.as_soft_delete() {
-            rows = sd
-                .list_dropped(kind_of(s.kind), &scope)
-                .await?
-                .iter()
-                .map(row)
-                .collect();
-        }
-        if let Some(limit) = s.limit {
-            rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+            let listed = sd.list_dropped(kind_of(s.kind), &scope).await?;
+            // LIMIT before the rows are built: a discarded object is never formatted.
+            let keep = s
+                .limit
+                .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+            rows = listed.iter().take(keep).map(row).collect();
         }
         let frame = self.ordered_frame(SHOW_DROPPED, &[], rows).await?;
         // `dropped_at` is a timestamp, not text: seconds since the epoch cast through a decimal.
