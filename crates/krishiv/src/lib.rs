@@ -10,8 +10,8 @@
 //!
 //! # Cargo features
 //!
-//! Every feature links something (ADR 0066). `iceberg` ([`catalogs`]: declared `iceberg-rest` catalogs), `connect`
-//! ([`connect`]: Spark Connect server), `flight-sql` ([`flight_sql`], implies `connect`) and `mcp` ([`mcp`]) re-export
+//! Every feature links something (ADR 0066). `iceberg` (`catalogs`: declared `iceberg-rest` catalogs), `connect`
+//! (`connect`: Spark Connect server), `flight-sql` (`flight_sql`, implies `connect`) and `mcp` (`mcp`) re-export
 //! the crate of that name, which keeps its own semver. The others are `delta`, `cloud`, `collations-icu` (on by
 //! default), `ui`, `unstable-ir`, `tokio-console`, `telemetry-logs` and `telemetry-otlp`; `full` turns on the
 //! optional backends together. The 0.3 names `kafka`, `cdc`, `python`, `celeborn`, `mimalloc` and `wasm-udf` did nothing and are
