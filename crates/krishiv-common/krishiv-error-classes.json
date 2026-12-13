@@ -621,6 +621,72 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_STATEMENT_ACCESS_DENIED" : {
+    "message" : [
+      "The statement <statementId> does not exist or belongs to another caller."
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_STATEMENT_EXPIRED" : {
+    "message" : [
+      "The result of statement <statementId> is no longer kept (\"krishiv.statement.resultTtl\"). Run the statement again."
+    ],
+    "sqlState" : "24000"
+  },
+  "KRISHIV_STATEMENT_INVALID_REQUEST" : {
+    "message" : [
+      "The statement request is invalid: <reason>."
+    ],
+    "sqlState" : "22023"
+  },
+  "KRISHIV_STATEMENT_NOT_FINISHED" : {
+    "message" : [
+      "The statement <statementId> is <state>; its result can be read once it has succeeded."
+    ],
+    "sqlState" : "55000"
+  },
+  "KRISHIV_STATEMENT_RESULT_TOO_LARGE" : {
+    "message" : [
+      "The result of the statement passed the limit of <limitBytes> bytes (\"<limitKey>\"). Write large results with INSERT INTO or an export instead."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_RESULT_TOO_LARGE_FOR_JSON" : {
+    "message" : [
+      "The result has <rows> rows and <bytes> bytes; JSON serves at most <maxRows> rows and <maxBytes> bytes. Ask for application/vnd.apache.arrow.stream."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_TOO_LARGE" : {
+    "message" : [
+      "The statement text is <bytes> bytes long, over the limit of <limit> bytes."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATEMENT_TOO_MANY" : {
+    "message" : [
+      "The caller has <active> statements pending or running, the limit of \"krishiv.statement.maxActivePerCaller\". Retry when one has finished."
+    ],
+    "sqlState" : "53400"
+  },
+  "KRISHIV_STATEMENT_UNAUTHENTICATED" : {
+    "message" : [
+      "The statement API needs a valid bearer token: <reason>."
+    ],
+    "sqlState" : "28000"
+  },
+  "KRISHIV_STATEMENT_UNAVAILABLE" : {
+    "message" : [
+      "The statement API cannot serve the request now: <reason>. Retry later."
+    ],
+    "sqlState" : "08001"
+  },
+  "KRISHIV_STATEMENT_UNSUPPORTED_FORMAT" : {
+    "message" : [
+      "The statement API cannot answer in <format>: <reason>."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_STATISTICS_PERCENTILE_OUT_OF_RANGE" : {
     "message" : [
       "requirement failed: Percentiles must be in the range [0, 1]"
