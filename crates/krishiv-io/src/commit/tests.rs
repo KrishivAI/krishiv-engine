@@ -742,6 +742,22 @@ fn the_root_always_exists() {
     );
 }
 
+/// An empty directory of an Azure account with a hierarchical namespace exists, as for Spark.
+#[test]
+fn an_empty_azure_directory_exists_for_a_save_mode() {
+    let fault = crate::io::FaultStore::new(Arc::new(InMemory::new()));
+    fault.set_empty_directory(Path::from("out"));
+    let env = Env::new(fault, "abfss://c@a.dfs.core.windows.net");
+    let e = env.begin("out", SaveMode::ErrorIfExists, "u").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::PathAlreadyExists);
+    assert!(env.begin("out", SaveMode::Ignore, "u").unwrap().is_none());
+    assert!(
+        env.begin("new", SaveMode::ErrorIfExists, "u")
+            .unwrap()
+            .is_some()
+    );
+}
+
 /// Parquet whose encoder hands out its bytes before `finish` (as formats
 /// with a file header do): all but the last eight bytes up front.
 #[derive(Debug)]

@@ -21,7 +21,7 @@ scheduler's I/O runtime, error mapping both ways (a Krishiv error keeps its clas
 of `krishiv-exec`'s `FileScan` (Parquet, Spark split planning), columns by field id with Java's positional fallback
 for files without ids (`FieldMapping::FieldIdOr`; under `schema.name-mapping.default` by the mapping's names instead, `types.rs` `parse_name_mapping`, strict as Java: `names` required, no name twice at a level; PR-25c. Equality delete files ignore the mapping, as Java's delete loader does), identity-partition
 columns constant in every file's spec read from the manifest (`FileConstants`, FC S4), a mixed-spec identity
-column that a file of an identity spec lacks refused (footers of the files a scan reads, on its first batch), pushed
+column that a file of an identity spec lacks refused (footers of the files a scan reads, on its first batch, kept pinned for the scan), pushed
 filters pruning files through `Pruner` when the scan is built (still applied above), deletes assigned (`DeleteIndex::for_data_file`)
 to the files that survive pruning when the scan is built, `statistics` (`stats.rs`), `scan_units` and the scan's
 `EXPLAIN` text (`Snapshot: <id>, DataFiles: <read>/<total>, DeleteFiles: [position=, dv=, equality=]`, through
@@ -136,7 +136,7 @@ whose finalize commits an `OverwriteFiles` (the touched files and their DVs remo
 change commits an `overwrite` snapshot) validated on every rebase from S0 with the read filter (`RowLevelWrite::read_filter_pushdown`,
 none: every row): `serializable` (default of `write.{delete,update,merge}.isolation-level`) added data files and new
 deletes for the replaced files, `snapshot` the deletes only; on v3 the rows must carry `_row_id` and
-`_last_updated_sequence_number` (else `KRISHIV_UNSUPPORTED_FEATURE`); `SparkMergeCardinality`, no output rows; tests
+`_last_updated_sequence_number` (else `KRISHIV_UNSUPPORTED_FEATURE`); `SparkMergeCardinality`, no output rows; the metadata-only DELETE (commit protocol §3, W1 step 1): `can_delete_where` as Spark's `SparkTable.canDeleteWhere` (the filter converts and every pinned data file the scan's filter keeps is taken whole, `plan::strict` `RowFilter::deletes_whole`: strict partition projection or strict metrics over the whole predicate, no residual), `delete_where` a `DeleteFiles` (`Removals::streaming_delete`: operation `delete`, no validation, removals decided on every attempt's head, a file matched in part `KRISHIV_ICEBERG_COMMIT_CONFLICT` 40001 with Java's text, an always-false filter commits nothing), tests `delete_where_tests.rs`; tests
 `cow_tests.rs` (the session planner's find and rewrite queries driven by hand over `sink_tests`' catalog: DELETE on
 unpartitioned and partitioned v2, UPDATE, MERGE, v3 lineage kept, an empty DELETE, a DV and an old position delete removed
 with their file, a foreign append under both levels, a foreign removal, `rebase_after_foreign_manifest_merge`, a cancelled

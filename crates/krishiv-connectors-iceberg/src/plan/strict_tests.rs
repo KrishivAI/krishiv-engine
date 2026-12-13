@@ -716,3 +716,41 @@ fn display_renders_every_form() {
         "is_null(ref(name=\"a.b\"))"
     );
 }
+
+/// Spark's `canDeleteWhere` rule (`deletes_whole`): the strict partition
+/// projection or the strict metrics over the **whole** predicate, where the
+/// commit's `rows_must_match` answers each leaf on the residual. A file of
+/// `id = 5` (identity) without `id` metrics, `f` in `[1.0, 2.0]`: the
+/// residual proves `id = 5 AND f >= 0.5`, neither whole evaluator does.
+#[test]
+fn deleting_whole_files_needs_one_evaluator_for_the_whole_predicate() {
+    let (specs, mut f) = partitioned(Transform::Identity, 1, T::Long, Some(&S::Int64(5)));
+    f.lower_bounds
+        .insert(2, encode(&S::Float64(1.0), &T::Double).unwrap());
+    f.upper_bounds
+        .insert(2, encode(&S::Float64(2.0), &T::Double).unwrap());
+    f.value_counts.insert(2, 3);
+    f.null_counts.insert(2, 0);
+    f.nan_counts.insert(2, 0);
+    let fields = fields();
+    let whole = |p: Pred| RowFilter::new(p, &fields, &specs).deletes_whole(&f);
+    let id5 = || leaf("id", Leaf::Eq(S::Int64(5)));
+    let f_ge = || leaf("f", Leaf::GtEq(S::Float64(0.5)));
+    let both = Pred::And(vec![id5(), f_ge()]);
+    assert!(must_in(&specs, both.clone(), &f));
+    assert!(!whole(both));
+    // The partition alone, or the metrics alone, prove it.
+    assert!(whole(id5()));
+    assert!(whole(f_ge()));
+    // A file the scan's filter skips (inclusive partition or metrics) is not asked.
+    assert!(whole(leaf("id", Leaf::Eq(S::Int64(6)))));
+    assert!(whole(leaf("f", Leaf::Gt(S::Float64(3.0)))));
+    // Unknowns and unresolved columns may match and never prove a match.
+    assert!(!whole(Pred::Unknown));
+    assert!(!whole(leaf("zz", Leaf::IsNull)));
+    assert!(whole(Pred::Or(vec![Pred::Unknown, id5()])));
+    // A file of no rows is never scanned.
+    let mut empty = f.clone();
+    empty.record_count = 0;
+    assert!(RowFilter::new(Pred::Unknown, &fields, &specs).deletes_whole(&empty));
+}

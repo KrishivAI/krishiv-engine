@@ -72,6 +72,23 @@ def test_render_marks_failures_indicative_runs_and_limits_columns(tmp_path):
     assert "**geomean**" in text
 
 
+def test_render_shows_the_cpu_geomean_of_the_runs_that_have_one(tmp_path):
+    write(tmp_path, "a_abba_x.json", "2026-10-01T00:00:00", {"q1": 2.0})
+    assert "| **geomean, CPU time** |" not in trend.render(trend.load_runs(tmp_path))
+    write(tmp_path, "b_abba_x.json", "2026-10-02T00:00:00", {"q1": 1.0}, summary={"cpu_geomean": 2.0})
+    write(tmp_path, "c_abba_x.json", "2026-10-03T00:00:00", {"q1": 1.0}, summary={"cpu_geomean": 1.5})
+    text = trend.render(trend.load_runs(tmp_path))
+    assert "| **geomean, CPU time** |  | 2.00 | 1.50 |  █▁ | -25% |  |" in text
+    assert text.index("| **geomean** |") < text.index("| **geomean, CPU time** |") < text.index("| q1 |")
+
+
+@pytest.mark.parametrize("bad", [0, -1.0, True, "1.2", math.inf, math.nan, None])
+def test_a_cpu_geomean_that_is_no_positive_number_is_left_out(tmp_path, bad):
+    write(tmp_path, "a_abba_x.json", "2026-10-01T00:00:00", {"q1": 2.0}, summary={"cpu_geomean": bad})
+    (run,) = trend.load_runs(tmp_path)[("tpch", "10")]
+    assert run["cpu_geomean"] is None
+
+
 def test_render_without_results():
     assert "No `abba` results found." in trend.render({})
 

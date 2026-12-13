@@ -1,0 +1,29 @@
+┌───────┬───────────────────────────────────────────────────────────────┐
+│   k   │                               s                               │
+│ int64 │                            varchar                            │
+├───────┼───────────────────────────────────────────────────────────────┤
+│     0 │                                                               │
+│     1 │ url|with|bars http://example.com/x                            │
+│     2 │ url|with|bars http://example.com/xx                           │
+│     3 │ url|with|bars http://example.com/xxx                          │
+│     4 │ url|with|bars http://example.com/xxxx                         │
+│     5 │ url|with|bars http://example.com/xxxxx                        │
+│     6 │ url|with|bars http://example.com/xxxxxx                       │
+│     7 │                                                               │
+│     8 │ url|with|bars http://example.com/xxxxxxxx                     │
+│     9 │ url|with|bars http://example.com/xxxxxxxxx                    │
+│     · │                     ·                                         │
+│     · │                     ·                                         │
+│     · │                     ·                                         │
+│   110 │ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxx         │
+│   111 │ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxx        │
+│   112 │                                                               │
+│   113 │ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxx      │
+│   114 │ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxx     │
+│   115 │ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxx    │
+│   116 │ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxx   │
+│   117 │ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxx  │
+│   118 │ url|with|bars http://example.com/xxxxxxxxxxxxxxxxxxxxxxxxxxxx │
+│   119 │                                                               │
+└───────┴───────────────────────────────────────────────────────────────┘
+  120 rows (20 shown)                                         2 columns

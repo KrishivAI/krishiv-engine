@@ -34,8 +34,8 @@ import urllib.parse
 from pathlib import Path
 
 from . import session_modes
-from .base import Dataset, Engine, Measure, Query
-from .proc_mem import TreeProc, tree_measure
+from .base import CpuReading, Dataset, Engine, Measure, Query
+from .proc_mem import TreeProc, tree_cpu_seconds, tree_measure
 
 
 def _enc(path: Path) -> str:
@@ -130,7 +130,8 @@ class KrishivEngine(Engine):
     def begin_measure(self) -> None:
         """Opens a resource window (peak RSS, CPU, I/O) over the runner process, starting it first if need be."""
         self.end_measure()
-        if self._proc is None and self._dataset is not None:
+        if (self._proc is None or self._proc.poll() is not None) and self._dataset is not None:
+            self._kill()  # a runner that died since the last command: the window must cover its successor
             self._start()
         if self._proc is not None:
             self._tree = TreeProc(self._proc.pid)
@@ -139,6 +140,12 @@ class KrishivEngine(Engine):
     def end_measure(self) -> Measure:
         tree, self._tree = self._tree, None
         return tree_measure(tree)
+
+    def cpu_seconds_total(self) -> CpuReading | None:
+        if self._proc is None or self._proc.poll() is not None:
+            return None
+        seconds = tree_cpu_seconds(self._proc.pid)
+        return None if seconds is None else CpuReading(seconds, self._starts)
 
     def config(self) -> dict:
         return {

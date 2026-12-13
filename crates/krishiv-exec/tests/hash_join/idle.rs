@@ -70,7 +70,7 @@ async fn run_held(
     limit: usize,
     pressure: usize,
 ) -> (Vec<String>, Arc<krishiv_exec::QueryContext>) {
-    let (rows, q, _) = run_held_with(case, probe, build, limit, pressure, None).await;
+    let (rows, q, _) = run_held_with(case, probe, build, limit, pressure, None, false).await;
     (rows, q)
 }
 
@@ -84,7 +84,10 @@ struct AtFinalize {
 /// As [`run_held`]; with a `finalize_gate`, the join runs below a sink whose
 /// `finalize` waits at it (on real threads: the deterministic executor
 /// runs a blocking call on the test's own thread), and the result also
-/// says what the pool held while it waited.
+/// says what the pool held while it waited. With `pre_fill`, a plain
+/// reservation takes everything the pool has free before the filler asks,
+/// so the idle build's spill gets nothing from the pool but the arbitrator's
+/// scratch floor.
 async fn run_held_with(
     case: &Case,
     probe: &[super::Row],
@@ -92,13 +95,20 @@ async fn run_held_with(
     limit: usize,
     pressure: usize,
     finalize_gate: Option<Arc<BlockingGate>>,
+    pre_fill: bool,
 ) -> (
     Vec<String>,
     Arc<krishiv_exec::QueryContext>,
     Option<AtFinalize>,
 ) {
     const HANG: Duration = Duration::from_secs(60);
-    let root = root(limit);
+    // A pre-filled pool also gets a small scratch floor, so the old rule's
+    // ask (a full slice's scratch less the tables) is more than it holds.
+    let root = if pre_fill {
+        root_with_floor(limit, 64 << 10)
+    } else {
+        root(limit)
+    };
     let (_manager, scope) = spill();
     let config = ExecConfig {
         join_row_layout: case.row_layout,
@@ -141,7 +151,13 @@ async fn run_held_with(
         "filler",
         Some(owner.signal() as Arc<dyn Spillable>),
     );
-    let free = q.pool().available().unwrap_or(0);
+    let mut free = q.pool().available().unwrap_or(0);
+    let plug = ConsumerHandle::register(Arc::clone(q.pool()), "plug", None);
+    let mut plugged = plug.reservation();
+    if pre_fill {
+        plugged.try_grow(free).unwrap();
+        free = 0;
+    }
     owner
         .reserve_for(&filler, free + pressure, || async {})
         .await
@@ -149,6 +165,8 @@ async fn run_held_with(
     let mut taken = filler.reservation();
     taken.try_grow(free + pressure).unwrap();
     drop(taken);
+    drop(plugged);
+    drop(plug);
     drop(filler);
     open.send(true).unwrap();
     let held = match &finalize_gate {
@@ -221,8 +239,16 @@ async fn an_idle_spilled_build_goes_back_before_the_sink_above_the_probe_finaliz
             row_layout: false,
         };
         let gate = BlockingGate::new();
-        let (rows, q, at) =
-            run_held_with(&case, &probe, &build, 16 * MIB, 512 << 10, Some(gate)).await;
+        let (rows, q, at) = run_held_with(
+            &case,
+            &probe,
+            &build,
+            16 * MIB,
+            512 << 10,
+            Some(gate),
+            false,
+        )
+        .await;
         let at = at.unwrap();
         assert_eq!(rows, case.oracle(&probe, &build), "{case:?}");
         assert!(
@@ -250,4 +276,34 @@ async fn an_idle_spilled_build_goes_back_before_the_sink_above_the_probe_finaliz
             at.sink_bytes
         );
     }
+}
+
+/// An idle build whose tables hold less than a 64 KiB write slice's
+/// scratch, in a pool with nothing free, spills in the narrower slice its
+/// tables and the arbitrator's scratch floor fund instead of declining: the
+/// requester gets its memory and the join is still right. Asking the pool
+/// for a full slice's scratch less the tables (the old rule) takes more than
+/// the floor holds, declines the spill, and the request fails
+/// `UNABLE_TO_ACQUIRE_MEMORY`.
+#[tokio::test(start_paused = true)]
+async fn an_idle_build_below_a_full_slice_spills_in_narrower_slices() {
+    let build = skewed(2_000, 1_500);
+    let probe = skewed(1_000, 2_000);
+    let case = Case {
+        join_type: JoinType::Inner,
+        keys: 2,
+        null_safe: vec![false, false],
+        filter: false,
+        row_layout: false,
+    };
+    let (rows, q, _) = run_held_with(&case, &probe, &build, 768 << 10, 16 << 10, None, true).await;
+    assert_eq!(rows, case.oracle(&probe, &build));
+    // The tables (about 140 KB) sit below a 64 KiB slice's scratch
+    // (about 327 KiB), so only a narrower slice can fund the spill.
+    let tables = metric(&q, "HashJoinBuild", "steady_reserved_bytes");
+    assert!(tables > 0 && tables < 320 << 10, "build tables {tables}");
+    assert!(
+        metric(&q, "HashJoinProbe", "idle_spills") > 0,
+        "the idle build spilled"
+    );
 }
