@@ -255,6 +255,20 @@ impl SessionCatalog {
         }
     }
 
+    /// [`Self::position_pair`] and the declared namespace's parts (none unless the current
+    /// catalog is a declared one), read together so a concurrent `USE` cannot split them.
+    pub(crate) fn position_with_declared(&self) -> (String, String, Vec<String>) {
+        let p = self.position.read().unwrap_or_else(PoisonError::into_inner);
+        let catalog = if p.0.is_empty() { CATALOG } else { &p.0 };
+        let namespace = if p.1.is_empty() { NAMESPACE } else { &p.1 };
+        let declared = if catalog.eq_ignore_ascii_case(CATALOG) || crate::system::is_system(&p.0) {
+            Vec::new()
+        } else {
+            p.2.clone()
+        };
+        (catalog.to_owned(), namespace.to_owned(), declared)
+    }
+
     /// The stored path entries, `None` for the default.
     pub(crate) fn stored_path(&self) -> Option<Vec<crate::sql_path::Entry>> {
         self.path

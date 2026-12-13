@@ -38,12 +38,9 @@ impl ViewBinding {
         functions: BTreeSet<String>,
         catalogs: Vec<String>,
     ) -> Arc<Self> {
-        let (current, namespace) = catalog.position_pair();
-        let declared_namespace = if current.eq_ignore_ascii_case(CATALOG) {
-            Vec::new()
-        } else {
-            catalog.position_parts().1
-        };
+        // One read: a concurrent `USE` cannot pair one position's catalog with another's
+        // namespace.
+        let (current, namespace, declared_namespace) = catalog.position_with_declared();
         let mut temps = BTreeSet::new();
         collect(catalog, plan, case_sensitive, &mut temps);
         Arc::new(Self {

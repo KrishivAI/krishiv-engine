@@ -412,6 +412,7 @@ fn the_catalog_api_never_lists_embedded_namespaces_as_a_declared_catalogs() {
     }
     // `USE NAMESPACE a.b` names `lake`.`a`.`b`, which a catalog listing no namespaces takes.
     block_on(async { s.sql("USE NAMESPACE a.b").await?.collect().await }).unwrap();
+    assert_eq!(c.current_database(), "a.b");
     for name in ["default", "lake.db"] {
         assert_eq!(class(block_on(c.get_database(name))), unsupported, "{name}");
         assert_eq!(
