@@ -2,12 +2,14 @@
 //! MCAP, the container format of ROS 2 robot logs: a read-only reader,
 //! labelled preview (row F2). `spark.read.format("mcap")` returns one row per
 //! message (the envelope: topic, channel, times, raw payload), or one of the
-//! side tables (`table` = channels, schemas, attachments or metadata). Spark
-//! has no MCAP source, so the format and its options are a Krishiv extension.
+//! side tables (`table` = channels, schemas, attachments or metadata). With
+//! `decode` = typed, protobuf and JSON payloads decode into a `message`
+//! struct (the `typed` module). Spark has no MCAP source, so the format and
+//! its options are a Krishiv extension.
 //!
 //! Files are read with the sans-IO readers of the `mcap` crate (pinned,
 //! without its default features), and chunks decompress through the
-//! engine's own `zstd` and `lz4_flex` ([`codec`]). A file with a summary
+//! engine's own `zstd` and `lz4_flex` (the `codec` module). A file with a summary
 //! section and a chunk index is read chunk by chunk: each chunk is a scan
 //! unit, pruned by the `topics`, `startTime` and `endTime` options and by
 //! pushed predicates on `log_time`, `channel_id` and `topic`. A file without
