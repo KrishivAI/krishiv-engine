@@ -52,8 +52,11 @@ server, use the `external` provider. For authentication and token roles see
 A Spark Connect or Flight SQL client can ask for less than its role allows: send the gRPC header
 `x-krishiv-read-only: true` on every request and the server gives that caller a session that only reads. Writes,
 `CREATE`, `DROP`, setting a config key, temporary views, caching, client code such as Python UDFs and reads by path are
-refused with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`. The value must be exactly `true`; any other value, or the header
-twice, is refused, never read as writable. A read-only and a writable session never share a session id.
+refused with `KRISHIV_MCP_STATEMENT_NOT_ALLOWED`. The one change the session may make is its own current catalog and
+schema: `USE`, `spark.catalog.setCurrentCatalog` and `spark.catalog.setCurrentDatabase` (over Flight SQL, the session
+options `catalog` and `schema`). A catalog or schema the caller may not see answers as a missing one. The value must be
+exactly `true`; any other value, or the header twice, is refused, never read as writable. A read-only and a writable
+session never share a session id.
 
 Every response to such a request, a refusal included, carries the header `x-krishiv-read-only: applied`. A server that
 does not support read-only sessions ignores the request header and runs the statement with the caller's full role, so a

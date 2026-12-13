@@ -488,7 +488,7 @@ The MCP server already has <maxQueued> calls waiting behind the running query, s
 SQLSTATE `42501`.
 
 ~~~text
-The read-only MCP server runs one read statement; this statement is of class <statementClass>.
+A read-only session runs read statements only; this statement is of class <statementClass>.
 ~~~
 
 ## KRISHIV_NATIVE_ENGINE_UNAVAILABLE

@@ -480,6 +480,8 @@ mod range_string_bounds;
 mod range_temp_view;
 #[path = "range_tvf.rs"]
 mod range_tvf;
+#[path = "read_only_use.rs"]
+mod read_only_use;
 #[path = "read_user_schema_goldens.rs"]
 mod read_user_schema_goldens;
 #[path = "recursion.rs"]

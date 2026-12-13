@@ -370,7 +370,7 @@
   },
   "KRISHIV_MCP_STATEMENT_NOT_ALLOWED" : {
     "message" : [
-      "The read-only MCP server runs one read statement; this statement is of class <statementClass>."
+      "A read-only session runs read statements only; this statement is of class <statementClass>."
     ],
     "sqlState" : "42501"
   },

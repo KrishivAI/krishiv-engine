@@ -54,7 +54,8 @@ query; `IdentityKey::limit_key` is the principal without groups, for per-princip
   wrap the policy in `ReadOnlyPolicy::for_session` (also refuses every privilege on a `Path`: no read by path) and set
   `SessionState::read_only` (kept by `new_session*` from it and `clone_session`; `Session::is_read_only`);
   `access.rs` `authorize_statement` (the one check `Session::sql` and the catalog API's `authorize_as` pass) refuses a
-  statement whose class is not `READ` or that names a target needing a privilege outside `READ_ONLY_PRIVILEGES`;
+  statement whose class is not `READ` (but for a top-level `USE`, the session's own position: `tests/read_only_use.rs`;
+  the MCP gate's own check still refuses it) or that names a target needing a privilege outside `READ_ONLY_PRIVILEGES`;
   `authorize_set_key` and `Session::conf()`'s `set`/`unset` every key, `DataFrame::temp_view` every view,
   `Catalog::drop_global_temp_view` before its existence check (`Session::drop_temp_view` and `Catalog::drop_temp_view` answer `false`, audited; Connect refuses
   it), `register_udf`, `register_udaf` and `register_python_udtf` every function (`register_python_udf` has no error to
