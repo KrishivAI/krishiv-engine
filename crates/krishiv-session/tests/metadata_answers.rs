@@ -313,12 +313,12 @@ const ANSWERS: &[(&str, [bool; 2], [bool; 2])] = &[
     (
         "SELECT count(v), min(id) FROM t",
         [false, false],
-        [false, false],
+        [false, true],
     ),
     (
         "SELECT count(*), max(id) FROM t",
         [false, false],
-        [false, false],
+        [true, true],
     ),
     (
         "SELECT count(*) FROM t WHERE d = 1",
@@ -610,8 +610,12 @@ fn an_answer_reads_no_data_file_and_a_write_scans() {
     assert!(estimate("SELECT count(*) FROM t"));
     assert!(!estimate(&insert));
     assert!(delete_data_files(&dir.path().join("t")) > 0);
-    let answer = rows(&s, "spark", "SELECT count(*), min(d), max(d) FROM t");
-    assert!(answer.ends_with("\n100|0|3|"), "{answer}");
+    let answer = rows(
+        &s,
+        "spark",
+        "SELECT count(*), min(d), max(d), min(id), max(id) FROM t",
+    );
+    assert!(answer.ends_with("\n100|0|3|0|99|"), "{answer}");
     assert!(
         block_on(s.sql(&insert)).is_err(),
         "the write reads the files"
@@ -694,4 +698,212 @@ fn a_file_of_deleted_rows_gives_no_bound() {
         let count = rows(&s, mode, &format!("SELECT count(*) FROM {t}"));
         assert!(count.ends_with("\n5|"), "{count}");
     }
+}
+
+/// Commits a new schema to the Delta table at `root`, as another writer's `ALTER TABLE` does (Krishiv has
+/// none for Delta yet): `fields` edits the fields, `actions` go before the metadata.
+#[cfg(feature = "delta")]
+fn change_schema(
+    root: &std::path::Path,
+    version: u64,
+    actions: &str,
+    properties: &[(&str, &str)],
+    fields: impl Fn(&mut Vec<serde_json::Value>),
+) {
+    use serde_json::Value;
+    let commit = |v: u64| root.join(format!("_delta_log/{v:020}.json"));
+    let first = std::fs::read_to_string(commit(0)).unwrap();
+    let mut action = first
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|a| a.get("metaData").is_some())
+        .unwrap();
+    let metadata = &mut action["metaData"];
+    let mut schema: Value =
+        serde_json::from_str(metadata["schemaString"].as_str().unwrap()).unwrap();
+    fields(schema["fields"].as_array_mut().unwrap());
+    metadata["schemaString"] = schema.to_string().into();
+    for (k, v) in properties {
+        metadata["configuration"][*k] = (*v).into();
+    }
+    assert!(!commit(version).exists());
+    std::fs::write(commit(version), format!("{actions}{action}\n")).unwrap();
+}
+
+/// Bounds and counts of data columns from the log: NULLs, a file of NULLs only, the ends of BIGINT,
+/// a column added after the first files, and types whose bounds always scan.
+#[cfg(feature = "delta")]
+#[test]
+fn data_columns_from_the_delta_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = format!("delta.`{}`", dir.path().join("t").display());
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &[
+            &format!(
+                "CREATE TABLE {t} (b BIGINT, i INT, d DATE, f DOUBLE, s STRING, m DECIMAL(10, 2)) USING delta"
+            ),
+            &format!(
+                "INSERT INTO {t} VALUES (-9223372036854775808, 1, DATE'2020-01-02', 'NaN', 'x', 1.5), \
+                 (9007199254740993, NULL, NULL, -0.0, NULL, NULL)"
+            ),
+            &format!("INSERT INTO {t} VALUES (NULL, NULL, NULL, NULL, NULL, NULL)"),
+            &format!(
+                "INSERT INTO {t} VALUES (9223372036854775807, -7, DATE'0001-01-01', 0.0, '', 2.5)"
+            ),
+        ],
+    );
+    same_rows(
+        &s,
+        &format!("SELECT min(b), max(b), min(i), max(i), min(d), max(d), count(*) FROM {t}"),
+        [true, true],
+    );
+    same_rows(
+        &s,
+        &format!(
+            "SELECT count(b), count(i), count(d), count(f), count(s), count(m), max(b) FROM {t}"
+        ),
+        [false, true],
+    );
+    for scanned in ["min(f)", "max(s)", "max(m)", "max(i), max(f)"] {
+        same_rows(&s, &format!("SELECT {scanned} FROM {t}"), [false, false]);
+    }
+    change_schema(&dir.path().join("t"), 4, "", &[], |fields| {
+        fields.push(
+            serde_json::json!({"name": "late", "type": "integer", "nullable": true, "metadata": {}}),
+        );
+    });
+    run(&s, &[&format!("INSERT INTO {t} (b, late) VALUES (1, 5)")]);
+    same_rows(
+        &s,
+        &format!("SELECT max(late), min(late) FROM {t}"),
+        [false, false],
+    );
+    same_rows(&s, &format!("SELECT count(late) FROM {t}"), [false, false]);
+    same_rows(&s, &format!("SELECT max(b), min(i) FROM {t}"), [true, true]);
+}
+
+/// Deleted rows take the bounds with them: with a deletion vector they scan.
+#[cfg(feature = "delta")]
+#[test]
+fn bounds_scan_once_a_file_has_a_deletion_vector() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = format!("delta.`{}`", dir.path().join("t").display());
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &[
+            &format!(
+                "CREATE TABLE {t} (id BIGINT) USING delta \
+                 TBLPROPERTIES ('delta.enableDeletionVectors' = 'true')"
+            ),
+            &format!("INSERT INTO {t} SELECT id FROM range(0, 30, 1, 1)"),
+        ],
+    );
+    let bounds = format!("SELECT min(id), max(id) FROM {t}");
+    same_rows(&s, &bounds, [true, true]);
+    run(&s, &[&format!("DELETE FROM {t} WHERE id = 29")]);
+    same_rows(&s, &bounds, [false, false]);
+}
+
+/// Every table of the Delta fixtures (delta-spark's, with column mapping, deletion vectors, widened
+/// types, no statistics and checkpoints of each kind): each column's count and bounds equal the scan's.
+#[cfg(feature = "delta")]
+#[test]
+fn delta_fixture_columns_equal_the_scan() {
+    fn tables(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        if dir.join("_delta_log").is_dir() {
+            found.push(dir.to_owned());
+            return;
+        }
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                tables(&path, found);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/delta-4.4.1")
+        .canonicalize()
+        .unwrap();
+    let mut found = Vec::new();
+    tables(&root, &mut found);
+    found.sort();
+    let s = Session::new().unwrap();
+    let (mut compared, mut from_log) = (0, 0);
+    for path in &found {
+        let t = format!("delta.`{}`", path.display());
+        block_on(s.sql("SET krishiv.optimizer.metadataAnswers = off")).unwrap();
+        // A table refused for its features is refused under every value.
+        let Ok(df) = block_on(s.sql(&format!("SELECT * FROM {t}"))) else {
+            continue;
+        };
+        let schema = block_on(df.schema()).unwrap();
+        for f in schema.fields() {
+            let (c, bounded) = (
+                f.name(),
+                f.data_type().is_signed_integer()
+                    || *f.data_type() == arrow_schema::DataType::Date32,
+            );
+            let count = Some(format!("SELECT count(`{c}`) FROM {t}"));
+            // Bounds of the other types are never answered.
+            let bounds = bounded.then(|| format!("SELECT min(`{c}`), max(`{c}`) FROM {t}"));
+            for sql in [count, bounds].into_iter().flatten() {
+                block_on(s.sql("SET krishiv.optimizer.metadataAnswers = off")).unwrap();
+                let scans = match block_on(s.sql(&sql)) {
+                    Ok(df) => block_on(df.collect()).is_ok(),
+                    Err(_) => false,
+                };
+                if !scans {
+                    continue;
+                }
+                let expected = rows(&s, "off", &sql);
+                for mode in ["spark", "all"] {
+                    assert_eq!(rows(&s, mode, &sql), expected, "{mode}: {sql}");
+                    from_log += usize::from(answered(&s, mode, &sql));
+                }
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 100 && from_log > 50, "{from_log} of {compared}");
+}
+
+/// Statistics are kept by physical name: after `a` is renamed, a new `a` is another column.
+#[cfg(feature = "delta")]
+#[test]
+fn a_renamed_column_keeps_its_statistics() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("t");
+    let t = format!("delta.`{}`", root.display());
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &[
+            &format!("CREATE TABLE {t} (a INT) USING delta"),
+            &format!("INSERT INTO {t} VALUES (1), (2)"),
+        ],
+    );
+    let field = |name: &str, id: i64, physical: &str| {
+        serde_json::json!({"name": name, "type": "integer", "nullable": true, "metadata": {
+            "delta.columnMapping.id": id, "delta.columnMapping.physicalName": physical}})
+    };
+    change_schema(
+        &root,
+        2,
+        "{\"protocol\":{\"minReaderVersion\":2,\"minWriterVersion\":5}}\n",
+        &[
+            ("delta.columnMapping.mode", "name"),
+            ("delta.columnMapping.maxColumnId", "2"),
+        ],
+        |fields| *fields = vec![field("old_a", 1, "a"), field("a", 2, "col-2")],
+    );
+    let old = format!("SELECT min(old_a), max(old_a) FROM {t}");
+    assert!(rows(&s, "spark", &old).ends_with("\n1|2|"));
+    same_rows(&s, &old, [true, true]);
+    let new = format!("SELECT min(a), max(a) FROM {t}");
+    assert!(rows(&s, "spark", &new).ends_with("\nNULL|NULL|"));
+    same_rows(&s, &new, [false, false]);
 }

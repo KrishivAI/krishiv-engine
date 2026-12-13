@@ -29,17 +29,18 @@
 pub mod cache;
 pub mod predicate;
 pub mod scan;
+mod summary;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Schema, SchemaRef};
 use delta_kernel::expressions::Scalar;
-use delta_kernel::scan::state::DvInfo;
+use delta_kernel::scan::state::{DvInfo, ScanFile};
 use delta_kernel::schema::{DataType, StructField};
 use delta_kernel::table_features::ColumnMappingMode;
 use delta_kernel::{KernelError, Snapshot, SnapshotRef};
-use krishiv_common::config::Config;
+use krishiv_common::config::{Config, ConfigValue, METADATA_ANSWERS};
 use krishiv_common::error::{DeltaTableNotFound, InternalError, KrishivError, PathNotFound};
 use krishiv_exec::ScanPushdown;
 use krishiv_exec::planner::{
@@ -55,6 +56,7 @@ use crate::features::{ReadProtocol, check_read, snapshot_error};
 
 pub use self::cache::{CacheKey, SnapshotCache, listing_bytes};
 pub use self::scan::{DeltaScan, DeltaScanSource};
+use self::summary::{Summarizer, Summary};
 
 /// How [`DeltaTable::open_with`] opens a table.
 #[derive(Debug, Clone, Default)]
@@ -247,6 +249,8 @@ pub(crate) struct Inner {
     pub(crate) partitions: Vec<PartitionColumn>,
     pub(crate) mapping: FieldMapping,
     pub(crate) units: Arc<[ScanUnit]>,
+    /// The data columns' exact counts and bounds; `None` with `metadataAnswers` off.
+    summary: Option<Arc<Summary>>,
     pub(crate) scan_options: ScanOptions,
     pub(crate) limits: crate::commit::RetryLimits,
     /// delta-spark's `spark.databricks.delta.{delete,update,merge}.deletionVectors.persistent`
@@ -330,12 +334,16 @@ impl DeltaTable {
         let root = engine.table_root().as_str().to_owned();
         let cache = cache.filter(|_| version.is_none());
         let cached = cache.as_ref().and_then(|(c, k)| c.lookup(k));
+        let summarize = config
+            .get(&METADATA_ANSWERS)
+            .and_then(ConfigValue::as_str)
+            .is_some_and(|mode| mode != "off");
         let label = name.clone();
         let entry = cache.clone();
         let opened = engine
             .delta_blocking(move |e| -> Result<Opened, KrishivError> {
                 if let Some(c) = cached {
-                    if let Some(opened) = refresh(e, &c, &label) {
+                    if let Some(opened) = refresh(e, &c, &label, summarize) {
                         return Ok(opened);
                     }
                     // A refresh cut short by the query's cancellation says nothing about the
@@ -364,13 +372,13 @@ impl DeltaTable {
                 };
                 // The allow-list before the file listing: a refused table reads no more.
                 check_read(&label, &ReadProtocol::of(&snapshot))?;
-                let units: Arc<[ScanUnit]> = list_units(e, &snapshot, None)
-                    .map_err(|err| from_kernel(&err, &label))?
-                    .into();
+                let (units, summary) =
+                    list_all(e, &snapshot, summarize).map_err(|err| from_kernel(&err, &label))?;
                 let stamp = entry.as_ref().and_then(|_| listed_commit(e, &snapshot));
                 Ok(Opened {
                     snapshot,
                     units,
+                    summary,
                     stamp,
                 })
             })
@@ -378,6 +386,7 @@ impl DeltaTable {
         let Opened {
             snapshot,
             units,
+            summary,
             stamp,
         } = opened;
         if let Some((cache, key)) = cache {
@@ -387,6 +396,7 @@ impl DeltaTable {
                     cache::Cached {
                         snapshot: Arc::clone(&snapshot),
                         units: Some(Arc::clone(&units)),
+                        summary: summary.clone(),
                         last,
                     },
                 ),
@@ -438,6 +448,7 @@ impl DeltaTable {
                 partitions,
                 mapping,
                 units,
+                summary,
                 scan_options: ScanOptions::from_config(config),
                 limits: crate::commit::RetryLimits::from_config(config),
                 persistent_dvs: PersistentDvs::from_config(config),
@@ -557,6 +568,8 @@ impl DeltaTable {
             partitions: i.partitions.clone(),
             mapping: i.mapping.clone(),
             units,
+            // It covers every file, not these.
+            summary: None,
             scan_options: i.scan_options,
             limits: i.limits,
             persistent_dvs: i.persistent_dvs,
@@ -611,9 +624,9 @@ impl TableProvider for DeltaTable {
         })
     }
 
-    /// The log's record counts, deletion vectors' cardinalities and partition values. `spark` answers
-    /// what delta-spark does: bare calls only, and of partition columns only `min` and `max` of
-    /// integers and dates.
+    /// The log's record counts, deletion vectors' cardinalities, partition values and statistics.
+    /// `spark` answers what delta-spark does: bare calls only, `min` and `max` of integers and
+    /// dates, and `count` of a column only of a table without a file.
     fn answer(&self, question: &MetadataQuestion) -> Option<MetadataAnswer> {
         let options = &self.inner.scan_options;
         if options.ignore_corrupt_files || options.ignore_missing_files {
@@ -629,26 +642,45 @@ impl TableProvider for DeltaTable {
                 .iter()
                 .find(|p| p.field.name() == name)
         };
+        let summary = self.inner.summary.as_deref();
         let mut bounds = false;
+        // The values of data columns, from the summary; the other aggregates are folded below.
+        let mut values = Vec::with_capacity(question.aggregates.len());
+        let mut folded = Vec::new();
         for a in &question.aggregates {
-            match a {
-                MetadataAggregate::Rows => {}
+            let value = match a {
+                MetadataAggregate::Rows => None,
                 MetadataAggregate::Count(c) => {
-                    partition(c)?;
-                    if spark {
+                    if spark && !self.inner.units.is_empty() {
                         return None;
+                    }
+                    match partition(c) {
+                        Some(_) => None,
+                        None => Some(summary?.count(c)?),
                     }
                 }
                 MetadataAggregate::Min(c, t) | MetadataAggregate::Max(c, t) => {
-                    partition(c)?;
-                    bounds = true;
                     if spark && !answered_bound(t) {
                         return None;
                     }
+                    if partition(c).is_some() {
+                        bounds = true;
+                        None
+                    } else {
+                        let (min, max) = summary?.bounds(c)?;
+                        Some(match a {
+                            MetadataAggregate::Min(..) => min,
+                            _ => max,
+                        })
+                    }
                 }
+            };
+            if value.is_none() {
+                folded.push(a.clone());
             }
+            values.push(value);
         }
-        let mut fold = PartitionFold::new(&question.aggregates);
+        let mut fold = PartitionFold::new(&folded);
         for u in self.inner.units.iter() {
             let deleted = u.dv.cardinality().ok()?.unwrap_or(0);
             let live = u.records?.checked_sub(deleted)?;
@@ -662,7 +694,16 @@ impl TableProvider for DeltaTable {
                 partition_array(p, u.partition_values.get(&p.physical), &self.inner.name).ok()
             })?;
         }
-        Some(fold.finish())
+        let MetadataAnswer {
+            values: folded,
+            files,
+        } = fold.finish();
+        let mut folded = folded.into_iter();
+        let values = values
+            .into_iter()
+            .map(|v| v.or_else(|| folded.next()))
+            .collect::<Option<_>>()?;
+        Some(MetadataAnswer { values, files })
     }
 
     /// Every data file is Parquet, whose row groups declare their rows. A file with a deletion
@@ -709,6 +750,7 @@ impl TableProvider for DeltaTable {
 struct Opened {
     snapshot: SnapshotRef,
     units: Arc<[ScanUnit]>,
+    summary: Option<Arc<Summary>>,
     /// The snapshot's last commit file, when it is to be cached.
     stamp: Option<cache::CommitStamp>,
 }
@@ -748,7 +790,12 @@ fn listed_commit(engine: &DeltaEngine, snapshot: &SnapshotRef) -> Option<cache::
 /// The cached table `c` brought up to date (ADR 0037 `per_query`): `None` when its last commit
 /// is gone or rewritten (the table was removed or recreated at its root) or when anything on
 /// the way fails, so the caller builds the table afresh.
-fn refresh(engine: &DeltaEngine, c: &cache::Cached, label: &str) -> Option<Opened> {
+fn refresh(
+    engine: &DeltaEngine,
+    c: &cache::Cached,
+    label: &str,
+    summarize: bool,
+) -> Option<Opened> {
     if last_commit(engine, &c.snapshot) != Some(c.last) {
         return None;
     }
@@ -760,10 +807,13 @@ fn refresh(engine: &DeltaEngine, c: &cache::Cached, label: &str) -> Option<Opene
     check_read(label, &ReadProtocol::of(&snapshot)).ok()?;
     if snapshot.version() == c.snapshot.version()
         && let Some(units) = &c.units
+        // Listed under `off`: without a summary, so the files are listed again.
+        && (c.summary.is_some() || !summarize)
     {
         return Some(Opened {
             snapshot,
             units: Arc::clone(units),
+            summary: c.summary.clone(),
             stamp: Some(c.last),
         });
     }
@@ -773,13 +823,26 @@ fn refresh(engine: &DeltaEngine, c: &cache::Cached, label: &str) -> Option<Opene
     if last_commit(engine, &c.snapshot) != Some(c.last) {
         return None;
     }
-    let units: Arc<[ScanUnit]> = list_units(engine, &snapshot, None).ok()?.into();
+    let (units, summary) = list_all(engine, &snapshot, summarize).ok()?;
     let stamp = listed_commit(engine, &snapshot);
     Some(Opened {
         snapshot,
         units,
+        summary,
         stamp,
     })
+}
+
+/// All live files of `snapshot`, and the summary of their statistics when `summarize`.
+#[expect(clippy::type_complexity, reason = "the two fields of `Opened`")]
+fn list_all(
+    engine: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    summarize: bool,
+) -> Result<(Arc<[ScanUnit]>, Option<Arc<Summary>>), KernelError> {
+    let mut summary = summarize.then(|| Summarizer::of(snapshot));
+    let units = list(engine, snapshot, None, summary.as_mut())?;
+    Ok((units.into(), summary.map(|s| Arc::new(s.finish()))))
 }
 
 /// The live files of `snapshot`, pruned by `predicate`. Drains the kernel's lazy iterator, so
@@ -789,34 +852,50 @@ pub(crate) fn list_units(
     snapshot: &SnapshotRef,
     predicate: Option<delta_kernel::expressions::PredicateRef>,
 ) -> Result<Vec<ScanUnit>, KernelError> {
+    list(engine, snapshot, predicate, None)
+}
+
+fn list(
+    engine: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    predicate: Option<delta_kernel::expressions::PredicateRef>,
+    mut summary: Option<&mut Summarizer>,
+) -> Result<Vec<ScanUnit>, KernelError> {
     let scan = Arc::clone(snapshot)
         .scan_builder()
         .with_predicate(predicate)
         .with_cancellation_token(engine.kernel_cancellation())
         .build()?;
-    let mut files: Vec<delta_kernel::scan::state::ScanFile> = Vec::new();
+    let mut units = Vec::new();
     for metadata in scan.scan_metadata(engine)? {
-        files = metadata?.visit_scan_files(files, Vec::push)?;
+        let metadata = metadata?;
+        let files: Vec<ScanFile> = metadata.visit_scan_files(Vec::new(), Vec::push)?;
+        let start = units.len();
+        for f in files {
+            units.push(unit(f)?);
+        }
+        if let Some(s) = &mut summary {
+            s.batch(&metadata, units.get(start..).unwrap_or_default())?;
+        }
     }
-    files
-        .into_iter()
-        .map(|f| {
-            let size = u64::try_from(f.size).map_err(|_| {
-                KernelError::generic(format!(
-                    "the Delta log gives the data file {} a negative size ({})",
-                    f.path, f.size
-                ))
-            })?;
-            Ok(ScanUnit {
-                path: f.path,
-                size,
-                records: f.stats.map(|s| s.num_records),
-                modification_time: f.modification_time,
-                partition_values: f.partition_values,
-                dv: f.dv_info,
-            })
-        })
-        .collect()
+    Ok(units)
+}
+
+fn unit(f: ScanFile) -> Result<ScanUnit, KernelError> {
+    let size = u64::try_from(f.size).map_err(|_| {
+        KernelError::generic(format!(
+            "the Delta log gives the data file {} a negative size ({})",
+            f.path, f.size
+        ))
+    })?;
+    Ok(ScanUnit {
+        path: f.path,
+        size,
+        records: f.stats.map(|s| s.num_records),
+        modification_time: f.modification_time,
+        partition_values: f.partition_values,
+        dv: f.dv_info,
+    })
 }
 
 /// Whether delta-spark answers `min` and `max` of type `t` from the log.

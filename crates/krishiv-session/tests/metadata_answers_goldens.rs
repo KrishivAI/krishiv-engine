@@ -261,29 +261,6 @@ const SCANNED_PARQUET: &[&str] = &[
 /// Answered by delta-spark, scanned here.
 #[cfg(feature = "delta")]
 const SCANNED_DELTA: &[&str] = &[
-    // `min` and `max` of data columns, from the log's statistics: MD-2.
-    "data columns: select count(*), max(distinct i) from {t}",
-    "data columns: select count(*), min(i), max(i) from {t}",
-    "data columns: select max(distinct i) from {t}",
-    "data columns: select min(dt), max(dt) from {t}",
-    "data columns: select min(i), max(i) from {t}",
-    "data columns: select min(l), max(l) from {t}",
-    "data columns: select min(nn), max(nn) from {t}",
-    "data columns: select min(si), max(si) from {t}",
-    "data columns: select min(ti), max(ti) from {t}",
-    "null partition: select min(i), max(i) from {t}",
-    "partition deleted in two steps: select min(i), max(i) from {t}",
-    "partition deleted: select min(i), max(i) from {t}",
-    "plan forms: select (select count(*) from {t}) c, (select max(i) from {t}) m",
-    "plan forms: select count(*), max(i) from (select i from {t})",
-    "plan forms: select id from range(30) where id < (select max(i) from {t})",
-    "plan forms: select max(i) from {t}",
-    "plan forms: select max(i) from {t} union all select 1",
-    "plan forms: select max(i) m from {t} order by m",
-    // A table without a file, asked about a data column (MD-2) or for `count` of a partition column (`all`).
-    "no file: select count(i) from {t}",
-    "no file: select count(p) from {t}",
-    "no file: select min(i), max(i) from {t}",
     // Float and double: Krishiv never answers their bounds.
     "data columns: select min(f), max(f) from {t}",
     "data columns: select min(g), max(g) from {t}",

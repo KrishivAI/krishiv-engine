@@ -44,16 +44,21 @@ fn key(env: &Env, credential: &str) -> CacheKey {
 }
 
 fn open_cached(env: &Env, cache: &Arc<SnapshotCache>, key: CacheKey) -> DeltaTable {
+    open_cached_with(env, cache, key, &Config::new())
+}
+
+fn open_cached_with(
+    env: &Env,
+    cache: &Arc<SnapshotCache>,
+    key: CacheKey,
+    config: &Config,
+) -> DeltaTable {
     let options = OpenOptions {
         cache: Some((Arc::clone(cache), key)),
         ..OpenOptions::default()
     };
-    env.block_on(DeltaTable::open_with(
-        env.engine.clone(),
-        options,
-        &Config::new(),
-    ))
-    .unwrap()
+    env.block_on(DeltaTable::open_with(env.engine.clone(), options, config))
+        .unwrap()
 }
 
 #[test]
@@ -218,8 +223,11 @@ fn a_cached_entry_whose_refresh_fails_is_dropped() {
 #[test]
 fn the_cache_is_bounded_by_bytes() {
     let env = two_commits();
-    let one = cache::ENTRY_BYTES + listing_bytes(env.open().unwrap().units());
-    assert!(listing_bytes(env.open().unwrap().units()) > 0);
+    let table = env.open().unwrap();
+    let listing = listing_bytes(table.units());
+    let summary = table.inner.summary.as_ref().unwrap().bytes();
+    assert!(listing > 0 && summary > 0);
+    let one = cache::ENTRY_BYTES + listing + summary;
     let cache = Arc::new(SnapshotCache::bounded(8, one + one / 2));
     open_cached(&env, &cache, key(&env, "alice"));
     assert_eq!(cache.bytes(), one);
@@ -227,6 +235,31 @@ fn the_cache_is_bounded_by_bytes() {
     assert_eq!((cache.len(), cache.bytes()), (1, one));
     assert_eq!(cache.cached_version(&key(&env, "alice")), None);
     assert_eq!(cache.cached_version(&key(&env, "bob")), Some(1));
+}
+
+/// A listing made with `metadataAnswers` off has no summary of the statistics: the first query that
+/// asks for one lists the files again, and later ones under either value reuse that listing.
+#[test]
+fn a_listing_without_a_summary_is_made_again_for_one() {
+    let env = two_commits();
+    let cache = Arc::new(SnapshotCache::new(4));
+    let mut off = Config::new();
+    off.set("krishiv.optimizer.metadataAnswers", "off").unwrap();
+    let first = open_cached_with(&env, &cache, key(&env, "alice"), &off);
+    assert!(first.inner.summary.is_none());
+    let second = open_cached(&env, &cache, key(&env, "alice"));
+    assert!(second.inner.summary.is_some());
+    assert!(!Arc::ptr_eq(&first.inner.units, &second.inner.units));
+    for config in [&off, &Config::new()] {
+        let t = open_cached_with(&env, &cache, key(&env, "alice"), config);
+        assert!(Arc::ptr_eq(&second.inner.units, &t.inner.units));
+    }
+    // A commit brings a new listing, and a new summary with it.
+    commit_last(&env);
+    let newer = open_cached(&env, &cache, key(&env, "alice"));
+    assert_eq!(newer.version(), 2);
+    let (old, new) = (second.inner.summary.as_ref(), newer.inner.summary.as_ref());
+    assert!(!Arc::ptr_eq(old.unwrap(), new.unwrap()));
 }
 
 /// A table whose listing alone exceeds the bound keeps only its snapshot: the next query
