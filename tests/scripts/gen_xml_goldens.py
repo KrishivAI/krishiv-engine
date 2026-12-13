@@ -26,12 +26,12 @@ DOC = """<?xml version="1.0"?>
   <book id="3" lang="fr"><title>C &amp; D</title><price>n/a</price><!-- c --></book>
 </books>
 """
-CDATA = '<r><row><v><![CDATA[a < b]]></v></row><row><v>plain</v></row></r>'
+CDATA = "<r><row><v><![CDATA[a < b]]></v></row><row><v>plain</v></row></r>"
 NS = '<r xmlns:p="urn:p"><row><p:v>1</p:v><w>2</w></row></r>'
-DATES = '<r><row><d>2020-01-02</d><t>2020-01-02T03:04:05.678Z</t></row></r>'
+DATES = "<r><row><d>2020-01-02</d><t>2020-01-02T03:04:05.678Z</t></row></r>"
 VALTAG = '<r><row id="1">text<c>2</c></row><row id="2">only</row></r>'
-BAD = '<r><row><n>1</n></row><row><n>oops</n></row><row><n>3</n></row></r>'
-NULLV = '<r><row><a>NA</a><b>1</b></row><row><a>x</a><b></b></row></r>'
+BAD = "<r><row><n>1</n></row><row><n>oops</n></row><row><n>3</n></row></r>"
+NULLV = "<r><row><a>NA</a><b>1</b></row><row><a>x</a><b></b></row></r>"
 
 READS = [
     ("infer_default", DOC, {"rowTag": "book"}, None),
@@ -42,20 +42,40 @@ READS = [
     ("namespaces_kept", NS, {"rowTag": "row"}, None),
     ("namespaces_ignored", NS, {"rowTag": "row", "ignoreNamespace": "true"}, None),
     ("dates_inferred", DATES, {"rowTag": "row"}, None),
-    ("dates_formats", DATES, {"rowTag": "row", "dateFormat": "yyyy-MM-dd", "timestampFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSX"}, None),
+    (
+        "dates_formats",
+        DATES,
+        {"rowTag": "row", "dateFormat": "yyyy-MM-dd", "timestampFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSX"},
+        None,
+    ),
     ("value_tag_default", VALTAG, {"rowTag": "row"}, None),
     ("value_tag_custom", VALTAG, {"rowTag": "row", "valueTag": "VT"}, None),
     ("null_value", NULLV, {"rowTag": "row", "nullValue": "NA"}, None),
-    ("schema_permissive", BAD, {"rowTag": "row", "mode": "PERMISSIVE", "columnNameOfCorruptRecord": "_corrupt_record"}, "n INT, _corrupt_record STRING"),
+    (
+        "schema_permissive",
+        BAD,
+        {"rowTag": "row", "mode": "PERMISSIVE", "columnNameOfCorruptRecord": "_corrupt_record"},
+        "n INT, _corrupt_record STRING",
+    ),
     ("schema_dropmalformed", BAD, {"rowTag": "row", "mode": "DROPMALFORMED"}, "n INT"),
     ("schema_failfast", BAD, {"rowTag": "row", "mode": "FAILFAST"}, "n INT"),
     ("infer_permissive_corrupt", BAD, {"rowTag": "row"}, None),
-    ("whitespace_trimmed", "<r><row><a>  s  </a></row></r>", {"rowTag": "row", "ignoreSurroundingSpaces": "true"}, None),
+    (
+        "whitespace_trimmed",
+        "<r><row><a>  s  </a></row></r>",
+        {"rowTag": "row", "ignoreSurroundingSpaces": "true"},
+        None,
+    ),
     ("whitespace_kept", "<r><row><a>  s  </a></row></r>", {"rowTag": "row", "ignoreSurroundingSpaces": "false"}, None),
     ("rowtag_missing", DOC, {}, None),
     ("rowtag_absent_in_doc", DOC, {"rowTag": "nothing"}, None),
     ("xsd_option", DOC, {"rowTag": "book", "rowValidationXSDPath": "/nonexistent.xsd"}, None),
-    ("entity_expansion", '<!DOCTYPE r [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]><r><row><v>&b;</v></row></r>', {"rowTag": "row"}, None),
+    (
+        "entity_expansion",
+        '<!DOCTYPE r [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]><r><row><v>&b;</v></row></r>',
+        {"rowTag": "row"},
+        None,
+    ),
     ("external_dtd", '<!DOCTYPE r SYSTEM "file:///etc/passwd"><r><row><v>1</v></row></r>', {"rowTag": "row"}, None),
 ]
 
@@ -67,7 +87,11 @@ WRITES = [
     ("write_value_tag", "select 'text' `_VALUE`, 3 `_n`", {"rowTag": "row"}),
     ("write_null_value", "select cast(null as string) a, 'b' b", {"rowTag": "row", "nullValue": "NULLED"}),
     ("write_dates", "select date'2020-01-02' d, timestamp'2020-01-02 03:04:05.678' t", {"rowTag": "row"}),
-    ("write_date_formats", "select date'2020-01-02' d, timestamp'2020-01-02 03:04:05.678' t", {"rowTag": "row", "dateFormat": "dd/MM/yyyy", "timestampFormat": "yyyy/MM/dd HH:mm"}),
+    (
+        "write_date_formats",
+        "select date'2020-01-02' d, timestamp'2020-01-02 03:04:05.678' t",
+        {"rowTag": "row", "dateFormat": "dd/MM/yyyy", "timestampFormat": "yyyy/MM/dd HH:mm"},
+    ),
     ("write_escape", "select 'a<b&c\"d' s", {"rowTag": "row"}),
     ("write_decl_off", "select 1 id", {"rowTag": "row", "declaration": ""}),
     ("write_no_rowtag", "select 1 id", {}),
@@ -114,13 +138,23 @@ def run_read(spark, tmp, name, doc, opts, schema):
         df = r.xml(p)
         df.cache()
         return {
-            "name": name, "kind": "read", "input": doc, "options": opts, "schema_ddl": schema,
+            "name": name,
+            "kind": "read",
+            "input": doc,
+            "options": opts,
+            "schema_ddl": schema,
             "columns": [[f.name, f.dataType.simpleString(), f.nullable] for f in df.schema.fields],
             "rows": rows_of(df),
         }
-    except Exception as e:  # noqa: BLE001 - the error class is the golden
-        return {"name": name, "kind": "read", "input": doc, "options": opts, "schema_ddl": schema,
-                "error": first_line_error(e)}
+    except Exception as e:
+        return {
+            "name": name,
+            "kind": "read",
+            "input": doc,
+            "options": opts,
+            "schema_ddl": schema,
+            "error": first_line_error(e),
+        }
 
 
 def run_write(spark, tmp, name, query, opts):
@@ -131,7 +165,7 @@ def run_write(spark, tmp, name, query, opts):
         with open(part) as f:
             text = f.read()
         return {"name": name, "kind": "write", "query": query, "options": opts, "output": text}
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         return {"name": name, "kind": "write", "query": query, "options": opts, "error": first_line_error(e)}
 
 
@@ -146,7 +180,12 @@ def main():
     tmp = tempfile.mkdtemp(prefix="xmlgold")
     cases = [run_read(spark, tmp, *c) for c in READS] + [run_write(spark, tmp, *c) for c in WRITES]
     shutil.rmtree(tmp, ignore_errors=True)
-    out = {"format_version": 1, "generator": "tests/scripts/gen_xml_goldens.py", "spark_version": spark.version, "cases": cases}
+    out = {
+        "format_version": 1,
+        "generator": "tests/scripts/gen_xml_goldens.py",
+        "spark_version": spark.version,
+        "cases": cases,
+    }
     with open(sys.argv[1], "w") as f:
         json.dump(out, f, indent=1, sort_keys=True)
         f.write("\n")
